@@ -110,6 +110,19 @@ let statusAtStart: DecisionStatus = { working: false, decided: 0 };
 let decisionAtStart: Record<string, unknown> = {};
 const retries: number[] = [];
 export const decisionRetries = () => retries.length;
+let deferDecisionRead = false;
+let finishDecisionRead: (() => void) | undefined;
+export function openDecisionLoading() {
+  useWaftmailStore.setState({ decisionConfig: null });
+  deferDecisionRead = true;
+  open("decision");
+}
+export const decisionReadPending = () => !!finishDecisionRead;
+export const decisionProvider = () => useWaftmailStore.getState().decisionConfig?.provider;
+export function finishDecisionLoad() {
+  finishDecisionRead?.();
+  finishDecisionRead = undefined;
+}
 export function openDecisionFailure() {
   decisionAtStart = { enabled: true, hasApiKey: true };
   statusAtStart = {
@@ -203,7 +216,14 @@ export function open(
           ? { ok: true, message: "Fixture POP3 passed" }
           : { ok: false, message: "Fixture timeout" };
       }
-      case "get_decision_config": return decision;
+      case "get_decision_config": {
+        const snapshot = decision;
+        if (deferDecisionRead) {
+          deferDecisionRead = false;
+          await new Promise<void>(resolve => { finishDecisionRead = resolve; });
+        }
+        return snapshot;
+      }
       case "test_decision_connection": return { ok: true, message: "Connection available", latencyMs: 1 };
       case "save_decision_config": {
         const { req } = args as { req: typeof decision & { apiKey: string | null } };

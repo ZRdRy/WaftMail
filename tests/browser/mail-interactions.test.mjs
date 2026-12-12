@@ -287,6 +287,26 @@ for (const engine of availableEngines()) {
         await until("document.body.innerText.includes('开始补分拣')");
         assert.deepEqual(await read("fixture.backfillActions()"), [true, false]);
       });
+      await t.test("a late initial read preserves the selected decision service and pending edits", async () => {
+        await run("openDecisionLoading");
+        await until("fixture.decisionReadPending()");
+        await run("type", "#decision-model", "unsaved-model");
+        await run("finishDecisionLoad");
+        await until("fixture.decisionProvider() === 'jev'");
+        assert.equal(await read("document.querySelector('#decision-model')?.value"), "unsaved-model");
+        assert.deepEqual(await read("fixture.decisionSaves()"), []);
+
+        await run("openDecisionLoading");
+        await until("fixture.decisionReadPending()");
+        await read("document.querySelector('[role=radio][data-service=custom]').click()");
+        await until("fixture.decisionProvider() === 'custom' && !!document.querySelector('#decision-address')");
+        await run("type", "#decision-model", "edited-model");
+        await run("finishDecisionLoad");
+        await delay(100);
+        assert.equal(await read("fixture.decisionProvider()"), "custom");
+        assert.equal(await read("document.querySelector('#decision-model')?.value"), "edited-model");
+        assert.ok(await read("[...document.querySelectorAll('label')].some(l => l.textContent.trim() === '接口类型')"));
+      });
     } finally {
       await browser.close();
     }
