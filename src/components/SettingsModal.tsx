@@ -1900,6 +1900,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                           {mailboxName(acc, settings.accountOrganization)}
                                         </span>
                                         {group && <span title={group} className="max-w-[45%] truncate rounded bg-[var(--waftmail-wash)] px-1.5 py-0.5 text-[10px] text-[var(--waftmail-ink-3)]">{group}</span>}
+                                        {acc.serverConfig?.receiveOnly && <span className="shrink-0 text-[11px] text-[var(--waftmail-ink-3)]">{uiText("仅收信")}</span>}
                                         {acc.needsReauth && (
                                           <span className="rounded bg-[rgba(217,119,6,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--waftmail-amber)]">
                                             {acc.authMethod === "password"

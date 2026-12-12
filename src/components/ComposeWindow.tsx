@@ -154,6 +154,8 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   const { accounts, aiConfig, settings } = useWaftmailSelect("accounts", "aiConfig", "settings");
 
   const [accountId, setAccountId] = useState(compose.accountId);
+  const activeAccount = accounts.find((a) => a.id === accountId);
+  const receiveOnly = activeAccount?.serverConfig?.receiveOnly;
   const [fromPickerOpen, setFromPickerOpen] = useState(false);
   const [toList, setToList] = useState<string[]>(compose.to);
   const [toInput, setToInput] = useState("");
@@ -201,16 +203,6 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       Placeholder.configure({ placeholder: uiText("输入正文内容…（支持 {0} 发送）", SEND_SHORTCUT) }),
     ],
-    editorProps: {
-      handlePaste: (_view, event) => {
-        const clipboard = event.clipboardData;
-        if (!clipboard) return false;
-        const images = Array.from(clipboard.files).filter((file) => file.type.startsWith("image/"));
-        if (images.length === 0) return false;
-        handleAttachFiles(images);
-        return !clipboard.types.includes("text/plain") && !clipboard.types.includes("text/html");
-      },
-    },
     content: initialContent.editorHtml || "",
     onUpdate: () => setRevision((n) => n + 1),
   });
@@ -458,7 +450,8 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   function handleAttachFiles(files: ArrayLike<File> | null) {
     if (!files) return;
     for (const file of Array.from(files)) {
-      const filename = file.name || "image." + (file.type.match(/^image\/([a-z0-9]+)$/i)?.[1] ?? "png");
+      const filename = file.name || (file.type.startsWith("image/")
+        ? "image." + (file.type.match(/^image\/([a-z0-9]+)$/i)?.[1] ?? "png") : "attachment");
       if (file.size > 20 * 1024 * 1024) {
         toast.error(uiText("附件 {0} 超过 20 MB 限制", filename));
         continue;
@@ -492,6 +485,10 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
 
   const handleSend = async () => {
     if (submitting.current || checkingDraft.current || readingFiles) return;
+    if (receiveOnly) {
+      toast.error(uiText("此账号仅收信，请选择其他发件账号"));
+      return;
+    }
     const request = buildRequest();
     const incomplete = [...request.to, ...request.cc, ...request.bcc].find(incompleteAddress);
     if (incomplete) {
@@ -656,7 +653,6 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     setQuoteExpanded(false);
   };
 
-  const activeAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
   // A reply written by AI can be written again from here: another version, shorter, longer.
   const [aiDraftShown, setAiDraftShown] = useState(Boolean(compose.aiReply));
   const draftRedo = useAiDraftRedo(
@@ -668,6 +664,18 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
 
   return (
     <div
+      onDragOverCapture={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDropCapture={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        handleAttachFiles(e.dataTransfer.files);
+      }}
       onKeyDown={(e) => {
         if (!e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
           e.preventDefault();
@@ -709,6 +717,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
                       ? `${activeAccount.displayName} <${activeAccount.email}>`
                       : uiText("选择发件账号")}
                   </span>
+                  {receiveOnly && <span className="shrink-0 text-[var(--waftmail-amber)]">{uiText("仅收信")}</span>}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--waftmail-ink-3)] shrink-0" />
               </button>
@@ -723,6 +732,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
                   <button
                     key={a.id}
                     type="button"
+                    disabled={a.serverConfig?.receiveOnly}
                     onClick={() => {
                       setAccountId(a.id);
                       setFromPickerOpen(false);
@@ -732,7 +742,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
                     <AccountIcon account={a} size={15} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12px] font-medium text-[var(--waftmail-ink)]">
-                        {a.displayName}
+                        {a.displayName}{a.serverConfig?.receiveOnly && " · " + uiText("仅收信")}
                       </div>
                       <div className="truncate text-[11px] text-[var(--waftmail-ink-3)]">
                         {a.email}
@@ -791,6 +801,16 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
       <div className="relative flex-1 min-h-0 flex flex-col">
       <div
         data-has-reply-quote={quote ? "true" : undefined}
+        onPasteCapture={(e) => {
+          const { files, types } = e.clipboardData;
+          if (!files.length) return;
+          handleAttachFiles(files);
+          // Preserve rich text with embedded images. File copies can also carry local paths.
+          if (Array.from(files).every((file) => file.type.startsWith("image/")) &&
+              (types.includes("text/plain") || types.includes("text/html"))) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         className={cn(
           "flex-1 overflow-y-auto waftmail-scroll px-4 py-3 bg-[var(--waftmail-paper)]",
           showDraftBar && "pb-14"
@@ -894,14 +914,14 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
             transition={{ duration: 0.15, ease: EASE_APPLE }}
             className="overflow-hidden border-t border-[var(--waftmail-border-subtle)]"
           >
-            <div className="px-4 py-1.5 flex flex-wrap gap-1.5">
+            <div className="max-h-[25vh] overflow-y-auto waftmail-scroll px-4 py-1.5 flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
                 <span
                   key={`${att.filename}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-wash)] px-2 py-1 text-[11.5px]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--waftmail-border)] bg-[var(--waftmail-wash)] px-2 py-1 text-[11.5px]"
                 >
-                  <Paperclip className="w-3 h-3" />
-                  <span>{att.filename}</span>
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  <span className="truncate" title={att.filename}>{att.filename}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1216,6 +1236,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
           <PressButton
             variant="primary"
             size="md"
+            disabled={receiveOnly || readingFiles > 0}
             onClick={() => void handleSend()}
             className="rounded-full px-4"
           >

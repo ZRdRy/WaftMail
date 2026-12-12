@@ -10,7 +10,7 @@ import { DecisionSettings } from "@/components/DecisionSettings";
 import { SnoozePopover } from "@/components/SnoozePopover";
 import { applyUiLanguage } from "@/i18n";
 import type { UiLanguage } from "@/i18n/languages";
-import { replyFields } from "@/lib/reply";
+import { editAsNewFields, replyFields } from "@/lib/reply";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type {
   AiConfig, AiPolishRequest, AiReplyRequest, ComposeDraft, DecisionStatus, MessageDetail, ProviderPreset, SaveAiConfigRequest,
@@ -152,7 +152,9 @@ export function open(
   mockIPC(async (command, args) => {
     switch (command) {
       case "get_settings": return { ...useWaftmailStore.getState().settings, language };
-      case "list_accounts": return [account];
+      case "list_accounts": return [account, {
+        ...account, id: "inbox", email: "inbox@example.test", serverConfig: { receiveOnly: true },
+      }];
       case "compose_window_draft": return activeDraft;
       case "stage_attachment": {
         const { dataBase64 } = args as { dataBase64: string };
@@ -189,7 +191,8 @@ export function open(
       }
       case "test_imap_connection": {
         accountRequests.push({ command, args });
-        const { email, serverConfig } = args as { email: string; serverConfig: { pop3?: { port: number } } };
+        const { email, serverConfig } = args as { email: string; serverConfig: { pop3?: { port: number }; receiveOnly?: boolean } };
+        if (serverConfig.receiveOnly) return { ok: true, message: "Fixture incoming passed" };
         if (email === "certificate@example.test") {
           return { ok: false, message: "无法验证 IMAP 服务器的证书。请检查网络或联系邮箱管理员。" };
         }
@@ -305,6 +308,17 @@ export function pasteImage(selector: string) {
   data.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], "截图.png", { type: "image/png" }));
   document.querySelector(selector)!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
 }
+export function openSentCopy() {
+  const fields = editAsNewFields({
+    ...originalReplyMessage, isSent: true, from: { name: "Example", email: account.email },
+    to: [originalReplyMessage.from], cc: [{ name: "", email: "cc@example.test" }],
+    bcc: [{ name: "", email: "bcc@example.test" }], htmlBody: "", textBody: "Title\nA < B",
+  });
+  open("compose", "zh-CN", { ...fields, draftId: "draft:copy", attachments: [
+    { filename: "report.pdf", mimeType: "application/pdf", stagedId: "staged-copy", size: 3, dataBase64: "" },
+  ] });
+}
+
 export function openReplyFixture(language: UiLanguage = "zh-CN") {
   applyUiLanguage(language);
   const replyDraft: ComposeDraft = {

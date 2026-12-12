@@ -59,7 +59,7 @@ impl From<&super::Profile> for Version {
                 Some(pop3) => format!("{}:{}", pop3.host, pop3.port),
                 None => format!("{}:{}", s.imap_host, s.imap_port),
             }),
-            outgoing: server.map(|s| format!("{}:{}", s.smtp_host, s.smtp_port)),
+            outgoing: server.filter(|s| !s.receive_only).map(|s| format!("{}:{}", s.smtp_host, s.smtp_port)),
         }
     }
 }

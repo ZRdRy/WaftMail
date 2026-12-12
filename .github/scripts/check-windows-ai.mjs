@@ -1,6 +1,8 @@
 // The installed Windows app's AI features, driven through its WebView2 pages over the loopback
 // debug port the installer smoke test opened. The compose window is a page of its own.
-import { writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkInstalledAi } from "./desktop-ai-fixture.mjs";
@@ -79,6 +81,50 @@ async function findPage(accept, description, seconds) {
   }, Boolean, description, seconds);
 }
 
+// Only the disposable Windows runner may replace the system clipboard.
+async function checkDocuments(page) {
+  const paste = join(process.env.RUNNER_TEMP, "Waft 报告.docx");
+  const drop = join(process.env.RUNNER_TEMP, "Waft 计划.pdf");
+  writeFileSync(paste, "fixture document");
+  writeFileSync(drop, "fixture PDF");
+  const original = await page.evaluate("document.querySelector('.tiptap').innerText");
+  await page.send("Page.bringToFront");
+  await page.evaluate("document.querySelector('.tiptap').focus()");
+  execFileSync("powershell.exe", ["-NoProfile", "-STA", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Windows.Forms
+    $files = New-Object System.Collections.Specialized.StringCollection
+    [void]$files.Add($env:WAFT_PASTE_FILE)
+    [System.Windows.Forms.Clipboard]::SetFileDropList($files)
+  `], { env: { ...process.env, WAFT_PASTE_FILE: paste } });
+  for (const type of ["rawKeyDown", "keyUp"]) {
+    await page.send("Input.dispatchKeyEvent", { type, modifiers: 2, windowsVirtualKeyCode: 86, key: "v", code: "KeyV" });
+  }
+  await waitFor(() => page.evaluate("document.body.innerText.includes('Waft 报告.docx')"), Boolean, "Paste a document with Ctrl+V");
+  const point = await page.evaluate(`(() => {
+    const box = document.querySelector(".tiptap").getBoundingClientRect();
+    return { x: box.left + 15, y: box.top + 10 };
+  })()`);
+  for (const type of ["dragEnter", "dragOver", "drop"]) {
+    await page.send("Input.dispatchDragEvent", { type, ...point, data: { items: [], files: [drop], dragOperationsMask: 1 } });
+  }
+  await waitFor(() => page.evaluate("document.body.innerText.includes('Waft 计划.pdf')"), Boolean, "Drop a file on the editor");
+  const files = await waitFor(() => page.evaluate(`(async () => {
+    const { invoke } = window.__TAURI_INTERNALS__;
+    const { draftId } = await invoke("compose_window_draft");
+    const saved = await invoke("edit_local_draft", { id: draftId, confirmUncertain: false });
+    return saved?.attachments;
+  })()`), (items) => items?.length === 2, "Auto-save both attachments");
+  assert.deepEqual(files.map(file => file.filename), ["Waft 报告.docx", "Waft 计划.pdf"]);
+  for (const [i, file] of files.entries()) {
+    const bytes = readFileSync(join(process.env.APPDATA, "app.waftmail.desktop", "staged-attachments", file.stagedId));
+    assert.deepEqual(bytes, readFileSync([paste, drop][i]));
+  }
+  assert.equal(await page.evaluate("document.querySelector('.tiptap').innerText"), original);
+  await page.capture("compose-documents");
+  console.log("WebView2 verified Ctrl+V and document drop, unchanged body and both saved attachment payloads.");
+}
+
 const main = await findPage((label) => label === "main", "Find the installed Waft main WebView", 30);
 try {
   await main.evaluate(`(async () => {
@@ -106,6 +152,7 @@ try {
       return {
         evaluate: page.evaluate,
         capture: page.capture,
+        checkDocuments: process.env.GITHUB_ACTIONS === "true" ? () => checkDocuments(page) : undefined,
         done: async () => {
           await waitFor(async () => (await pages()).some((target) => target.id === page.target.id), (open) => !open,
             "Close the compose window", 20);

@@ -1,5 +1,5 @@
 import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
-import { escapeText, latestReplyMessage } from "@/lib/reply";
+import { escapeText, latestReplyMessage, type ComposeAction } from "@/lib/reply";
 import { openMailLink } from "@/lib/mailConfirmation";
 import { deleteEntry } from "@/lib/deleteEntry";
 import { canPreviewImage, openAttachment, saveAttachments } from "@/lib/attachmentActions";
@@ -243,7 +243,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
   translationForceRefresh?: boolean;
   translationProvider?: string;
   onTranslationUpdate?: (messageId: string, state: EmailTranslationState) => void;
-  onReply: (mode: "reply" | "replyAll" | "forward", msg: MessageDetail) => void;
+  onReply: (mode: ComposeAction, msg: MessageDetail) => void;
   onEditDraft: (msg: MessageDetail) => void;
   onDiscardDraft: (msg: MessageDetail) => void;
   onPreviewAttachment: (att: AttachmentInfo) => void;
@@ -320,8 +320,7 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
         <div className="min-w-0 flex-1">
           {/* Line 1: Sender + Email + Timestamp */}
           <div className="flex items-center justify-between gap-2 min-h-[20px]">
-            {/* A draft has two actions beside the name; in a narrow reader they move to a line of their own. */}
-            <div className={cn("flex items-center gap-2 min-w-0", msg.isDraft && "flex-wrap gap-y-1")}>
+            <div className={cn("flex items-center gap-2 min-w-0", (msg.isDraft || msg.isSent) && "flex-wrap gap-y-1")}>
               <span
                 className={cn(
                   "max-w-[60%] shrink-0 font-semibold text-[var(--waftmail-ink)] truncate",
@@ -362,17 +361,19 @@ const MessageBodyBlock = memo(function MessageBodyBlock({
                   <span>{unsubscribing ? uiText("正在退订…") : uiText("退订")}</span>
                 </button>
               )}
-              {msg.isDraft && (
+              {(msg.isDraft || msg.isSent) && (
                 <button
                   type="button"
+                  data-edit-as-new={msg.isSent && !msg.isDraft ? "" : undefined}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onEditDraft(msg);
+                    if (msg.isDraft) onEditDraft(msg);
+                    else onReply("editAsNew", msg);
                   }}
                   className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--waftmail-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--waftmail-accent-text)] hover:brightness-105 press-scale cursor-default"
                 >
                   <SquarePen className="w-3 h-3" />
-                  <span>{uiText("继续编辑草稿")}</span>
+                  <span>{uiText(msg.isDraft ? "继续编辑草稿" : "再次编辑")}</span>
                 </button>
               )}
               {/* Only the draft goes; the mail it answers stays. Not offered once it is on its way out. */}
@@ -862,13 +863,13 @@ export const ThreadReader = memo(function ThreadReader({
   // same data, and they reach the handlers of the latest render through `blockHandlers`.
   const flatLabels = useJsonStable(activeDetail?.summary.labels);
   const blockHandlers = useRef<{
-    reply: (mode: "reply" | "replyAll" | "forward", msg: MessageDetail) => void;
+    reply: (mode: ComposeAction, msg: MessageDetail) => void;
     editDraft: (msg: MessageDetail) => void;
     discardDraft: (msg: MessageDetail) => void;
     unsubscribe: (msg: MessageDetail) => void;
   } | null>(null);
   const replyFromBlock = useCallback(
-    (mode: "reply" | "replyAll" | "forward", msg: MessageDetail) =>
+    (mode: ComposeAction, msg: MessageDetail) =>
       blockHandlers.current?.reply(mode, msg),
     []
   );
@@ -1037,7 +1038,7 @@ export const ThreadReader = memo(function ThreadReader({
     lastMessage?.listUnsubscribe?.match(/https:\/\/[^\s<>,]+/i)?.[0];
 
   const handleReply = (
-    mode: "reply" | "replyAll" | "forward",
+    mode: ComposeAction,
     msg: MessageDetail
   ) => {
     void openReply(msg, mode);

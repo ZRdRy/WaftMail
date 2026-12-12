@@ -33,6 +33,20 @@ fn account(email: &str, needs_reauth: bool) -> Account {
     }
 }
 
+#[test]
+fn receive_only_vault_bindings_do_not_require_smtp() {
+    let mut mailbox = account("inbox@example.test", false);
+    mailbox.server_config = ServerConfig {
+        imap_host: "imap.example.test".into(),
+        imap_port: 993,
+        receive_only: true,
+        ..Default::default()
+    };
+    assert!(Binding::from_account(&mailbox).unwrap().server.receive_only);
+    mailbox.server_config.receive_only = false;
+    assert!(Binding::from_account(&mailbox).is_none());
+}
+
 fn entry(account: &Account, password: &str) -> (String, Entry) {
     let binding = Binding::from_account(account).unwrap();
     (

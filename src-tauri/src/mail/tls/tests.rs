@@ -229,9 +229,6 @@ async fn serve(
 
 async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
     let config = ServerConfig {
-        imap_host: "localhost".into(),
-        imap_port: port,
-        imap_tls: !starttls,
         smtp_host: "localhost".into(),
         smtp_port: port,
         smtp_tls: if starttls { "starttls" } else { "tls" }.into(),
@@ -239,7 +236,14 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
     };
     match flow {
         Flow::Imap => {
-            let result = imap::test_imap_connection(&config, EMAIL, PASSWORD).await;
+            let incoming = ServerConfig {
+                imap_host: "localhost".into(),
+                imap_port: port,
+                imap_tls: !starttls,
+                receive_only: true,
+                ..Default::default()
+            };
+            let result = crate::commands::check_password_connection(&incoming, EMAIL, PASSWORD).await;
             if result.ok {
                 assert_eq!(result.capabilities, ["Imap4rev1"]);
                 Ok(())
@@ -258,11 +262,19 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                     Pop3Security::Tls
                 },
             };
-            pop3::test_connection(&pop, EMAIL, PASSWORD)
-                .await
-                .inspect_err(|error| {
-                    assert!(!pop3::login_rejected(error));
-                })
+            let incoming = ServerConfig {
+                pop3: Some(pop),
+                receive_only: true,
+                ..Default::default()
+            };
+            let result = crate::commands::check_password_connection(&incoming, EMAIL, PASSWORD).await;
+            if result.ok {
+                assert_eq!(result.capabilities, ["UIDL"]);
+                Ok(())
+            } else {
+                assert!(!pop3::login_rejected(&result.message));
+                Err(result.message)
+            }
         }
         Flow::SmtpCheck => smtp::test_smtp_connection(&config, EMAIL, PASSWORD)
             .await

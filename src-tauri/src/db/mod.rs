@@ -1950,6 +1950,7 @@ impl Database {
                     is_unread: input.is_unread,
                     is_starred: input.is_starred,
                     is_answered: input.is_answered,
+                    is_sent: input.is_sent,
                     is_draft: input.is_draft,
                     is_spam: input.is_spam,
                     body_version: Some(1),
@@ -4056,7 +4057,7 @@ const MESSAGE_SELECT: &str = "SELECT m.id,m.thread_id,m.account_id,m.remote_uid,
     CASE WHEN ?3 THEN '' ELSE COALESCE(g.text,b.text,'') END,m.tracker_count,
     m.tracker_vendors_json,m.otp_code,m.list_unsubscribe,m.list_unsubscribe_post,m.local_state,
     m.reply_to_json,s.payload_json,m.is_spam,CASE WHEN ?3 THEN COALESCE(b.body_version,0) END,
-    (m.is_answered OR m.answered_here)
+    (m.is_answered OR m.answered_here),m.is_sent
     FROM messages m LEFT JOIN message_bodies b ON b.message_id=m.id
     LEFT JOIN gmail_message_bodies g ON g.id=b.shared_body_id
     LEFT JOIN security_analyses s ON s.message_id=m.id";
@@ -4105,6 +4106,7 @@ fn map_message(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         is_spam: row.get(26)?,
         body_version: row.get(27)?,
         is_answered: row.get(28)?,
+        is_sent: row.get(29)?,
         html_body: row.get(16)?,
         text_body: row.get(17)?,
         tracker_count: row.get(18)?,

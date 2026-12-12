@@ -72,6 +72,60 @@ for (const engine of availableEngines()) {
       const sent = (await read("fixture.deliveries()"))[0];
       assert.deepEqual([sent.to, sent.cc, sent.bcc], [["lin1@example.test"], ["lin2@example.test"], ["lin1@example.test", "extra@example.test"]]);
 
+      await run("openSentCopy");
+      await until("document.querySelector('.tiptap')?.innerText.includes('A < B')");
+      await run("paste", ".tiptap", "Revised ");
+      await until("document.querySelector('.tiptap').innerText.includes('Revised')");
+      await run("click", "发送");
+      await until("fixture.deliveries().length === 1");
+      const copy = (await read("fixture.deliveries()"))[0];
+      assert.equal(copy.accountId, "demo");
+      assert.deepEqual([copy.to, copy.cc, copy.bcc], [["zhixia@example.test"], ["cc@example.test"], ["bcc@example.test"]]);
+      assert.equal(copy.attachments[0].stagedId, "staged-copy");
+      assert.match(copy.textBody, /Revised/);
+      assert.equal(copy.subject, "项目报价核对");
+
+      await run("open", "compose", "zh-CN", {
+        accountId: "inbox", mode: "new", subject: "Blocked", to: ["team@example.test"],
+        cc: [], bcc: [], htmlBody: "<p>Body</p>", attachments: [],
+      });
+      await until("!!document.querySelector('.tiptap') && document.body.innerText.includes('仅收信')");
+      assert.ok(await read("[...document.querySelectorAll('button')].some(b => b.textContent.trim().startsWith('发送') && b.disabled)"));
+      for (const modifier of ["ctrlKey", "metaKey"]) {
+        await read(`document.querySelector('.tiptap').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', ${modifier}:true, bubbles:true}))`);
+      }
+      await until("document.body.innerText.includes('此账号仅收信')");
+      assert.deepEqual(await read("fixture.deliveries()"), []);
+
+      for (const protocol of ["imap", "pop3"]) {
+        await run("open", "account");
+        await run("click", "自定义邮箱");
+        await until("!!document.querySelector('#waft-account-email')");
+        await run("type", "#waft-account-email", "inbox@example.test");
+        await run("type", "#waft-account-password", "synthetic");
+        await run("type", "#waft-smtp-port", "99999");
+        if (protocol === "pop3") await run("type", "#waft-imap-port", "99999");
+        await run("select", "#waft-incoming-protocol", protocol);
+        await run("type", "#waft-incoming-host", protocol + ".example.test");
+        await read("document.querySelector('#waft-receive-only').click()");
+        await until("!document.querySelector('#waft-smtp-port')");
+        await run("type", "#waft-" + protocol + "-port", "0");
+        await until("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '添加邮箱' && b.disabled)");
+        await run("type", "#waft-" + protocol + "-port", protocol === "imap" ? "993" : "995");
+        await run("click", "测试收信连接");
+        await until("document.body.innerText.includes('Fixture incoming passed')");
+        const config = (await read("fixture.accountsSubmitted()"))[0].args.serverConfig;
+        assert.equal(config.receiveOnly, true);
+        assert.equal(config.smtpHost, "");
+        assert.equal(config.smtpPort, 0);
+        assert.equal(config.imapPort, protocol === "imap" ? 993 : 0);
+        assert.equal(config.pop3?.host ?? config.imapHost, protocol + ".example.test");
+        await run("click", "添加邮箱");
+        await until("fixture.accountsSubmitted().length === 2");
+        assert.deepEqual((await read("fixture.accountsSubmitted()"))[1].args.req.serverConfig, config);
+        await until("!document.querySelector('#waft-account-email')");
+      }
+
       await run("open", "account");
       await run("click", "自定义邮箱");
       await until("!!document.querySelector('#waft-account-email')");
