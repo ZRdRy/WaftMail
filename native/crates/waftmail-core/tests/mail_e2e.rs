@@ -1,0 +1,421 @@
+//! The mail code end to end through `Core`, against loopback servers (tests/support): add
+//! accounts (IMAP+SMTP and POP3+SMTP), sync, send through the outbox with Cc, Bcc, an
+//! attachment and reply headers, a send whose outcome is unknown, read/star/move/delete
+//! pushed to the server, folder rename and delete, IDLE and the new-mail event, removal.
+//!
+//! Nothing leaves the machine: the servers listen on 127.0.0.1, accounts keep their
+//! passwords in memory (`CredentialStore::Memory`), and TLS trusts only a certificate
+//! authority made for this run (`SSL_CERT_FILE`, honoured in test builds only; see the
+//! dev-dependencies in Cargo.toml). The desktop's mail code keeps process-wide state, so
+//! everything runs in this one test, in this one process.
+
+#[path = "support/mock_servers.rs"]
+mod mock_servers;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use mail_parser::{MessageParser, MimeHeaders};
+use mock_servers::{ImapFolder, MockImap, MockPop3, MockSmtp, TestTls};
+use waftmail_core::models::{
+    AddPasswordAccountRequest, ComposeAttachment, ComposeRequest, Pop3Config, Pop3Security, ProviderKind, SendOutcome,
+    ServerConfig,
+};
+use waftmail_core::{Core, MailEvent, MailOptions, ThreadChange, ThreadQuery};
+
+const USER: &str = "reader@example.test";
+const POP_USER: &str = "pop-reader@example.test";
+const PASSWORD: &str = "loopback-app-password";
+const WAIT: Duration = Duration::from_secs(30);
+
+fn mail(id: &str, from: &str, to: &str, subject: &str, body: &str) -> Vec<u8> {
+    let date = chrono::Utc::now().to_rfc2822();
+    format!(
+        "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    )
+    .into_bytes()
+}
+
+fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(started.elapsed() < WAIT, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn header<'a>(message: &'a mail_parser::Message<'a>, name: &str) -> Option<String> {
+    message.header_raw(name).map(|value| value.trim().to_owned())
+}
+
+#[test]
+fn mail_end_to_end_against_loopback_servers() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mail-e2e-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let tls = TestTls::new();
+    let ca = root.join("loopback-ca.pem");
+    std::fs::write(&ca, &tls.ca_pem).unwrap();
+    // Before any TLS connection: the mail code reads its trust anchors once.
+    std::env::set_var("SSL_CERT_FILE", &ca);
+
+    let servers = tokio::runtime::Runtime::new().unwrap();
+    let mut folders = vec![
+        ImapFolder::new("INBOX", "", 11),
+        ImapFolder::new("Sent", r"\Sent", 12),
+        ImapFolder::new("Drafts", r"\Drafts", 13),
+        ImapFolder::new("Trash", r"\Trash", 14),
+        ImapFolder::new("Junk", r"\Junk", 15),
+        ImapFolder::new("Archive", r"\Archive", 16),
+        ImapFolder::new("Projects", "", 17),
+    ];
+    folders[0].add(mail("m1@example.test", "Alice <alice@example.test>", USER, "Quarterly plan", "Can you look at the plan?"), &[]);
+    folders[0].add(mail("m2@example.test", "Bob <bob@example.test>", USER, "Lunch on Friday", "Lunch?"), &[]);
+    // Archived mail from long ago, for the storage cleanup below.
+    let old_report = String::from_utf8(mail("old@example.test", "Dora <dora@example.test>", USER, "Old report", "Figures from 2024"))
+        .unwrap()
+        .replace(&format!("Date: {}", chrono::Utc::now().to_rfc2822()), "Date: Mon, 15 Jan 2024 09:00:00 +0000");
+    assert!(old_report.contains("Date: Mon, 15 Jan 2024"));
+    folders[5].add(old_report.into_bytes(), &[r"\Seen"]);
+    let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
+    let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
+    let pop_smtp = servers.block_on(MockSmtp::start(&tls, POP_USER, PASSWORD));
+    let pop3 = servers.block_on(MockPop3::start(
+        &tls,
+        POP_USER,
+        PASSWORD,
+        vec![("uidl-1".into(), mail("p1@example.test", "Carol <carol@example.test>", POP_USER, "Kept on the server", "POP3 mail"))],
+    ));
+
+    let core = Core::open(root.join("data")).unwrap();
+    let events = Arc::new(Mutex::new(Vec::<MailEvent>::new()));
+    let _listening = {
+        let events = events.clone();
+        core.subscribe(move |event| events.lock().unwrap().push(event.clone()))
+    };
+    let seen = |pick: &dyn Fn(&MailEvent) -> bool| events.lock().unwrap().iter().filter(|e| pick(e)).count();
+
+    // Nothing reaches a server or the credential store before the mail code is started.
+    assert!(block_on(core.sync_account(None)).is_err());
+    core.start_mail(MailOptions::default()).unwrap();
+    core.start_mail(MailOptions::default()).unwrap();
+    assert!(core.mail_started());
+
+    let config = ServerConfig {
+        imap_host: "127.0.0.1".into(),
+        imap_port: imap.addr.port(),
+        imap_tls: true,
+        pop3: None,
+        smtp_host: "127.0.0.1".into(),
+        smtp_port: smtp.addr.port(),
+        smtp_tls: "tls".into(),
+        needs_imap_id: false,
+        oauth_client_id: None,
+    };
+
+    // Connection test, as the account dialog runs it.
+    let refused = block_on(core.test_connection(config.clone(), USER, "wrong", Some(ProviderKind::CustomImap))).unwrap();
+    assert!(!refused.ok, "{}", refused.message);
+    let checked = block_on(core.test_connection(config.clone(), USER, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(checked.ok, "{}", checked.message);
+    // Certificates are checked: servers whose certificate comes from another authority are
+    // refused before anything is sent to them.
+    let stranger_tls = TestTls::new();
+    let stranger_imap = servers.block_on(MockImap::start(&stranger_tls, USER, PASSWORD, vec![ImapFolder::new("INBOX", "", 1)]));
+    let stranger_smtp = servers.block_on(MockSmtp::start(&stranger_tls, USER, PASSWORD));
+    let untrusted_imap = ServerConfig { imap_port: stranger_imap.addr.port(), ..config.clone() };
+    let refused = block_on(core.test_connection(untrusted_imap, USER, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(!refused.ok, "{}", refused.message);
+    let untrusted_smtp = ServerConfig { smtp_port: stranger_smtp.addr.port(), ..config.clone() };
+    let refused = block_on(core.test_connection(untrusted_smtp, USER, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(!refused.ok, "{}", refused.message);
+    assert!(stranger_imap.state.lock().unwrap().log.is_empty(), "nothing was sent to the untrusted IMAP server");
+    assert_eq!(stranger_smtp.state.lock().unwrap().logins, 0, "no password was sent to the untrusted SMTP server");
+
+    // Add the IMAP account; its first sync starts by itself.
+    let account = block_on(core.add_password_account(AddPasswordAccountRequest {
+        provider: ProviderKind::CustomImap,
+        email: USER.into(),
+        display_name: Some("Reader".into()),
+        password: PASSWORD.into(),
+        color: None,
+        server_config: config.clone(),
+    }))
+    .unwrap();
+    let inbox = ThreadQuery::role("inbox").account(account.id.clone());
+    let threads = wait_for("the inbox to sync", || {
+        let threads = core.list_threads(&inbox).unwrap();
+        (threads.len() == 2).then_some(threads)
+    });
+    let plan = threads.iter().find(|t| t.subject == "Quarterly plan").expect("first message synced").clone();
+    let lunch = threads.iter().find(|t| t.subject == "Lunch on Friday").expect("second message synced").clone();
+    assert!(plan.is_unread && lunch.is_unread);
+    let folders = core.list_folders(Some(&account.id)).unwrap();
+    for role in ["inbox", "sent", "drafts", "trash", "spam", "archive"] {
+        assert!(folders.iter().any(|f| f.role == role), "{role} folder listed: {folders:?}");
+    }
+    let projects = folders.iter().find(|f| f.remote_name == "Projects").expect("user folder listed").clone();
+    assert_eq!(projects.role, "label");
+    wait_for("a sync status event", || {
+        (seen(&|e| matches!(e, MailEvent::SyncStatus(s) if s.account_id == account.id)) > 0).then_some(())
+    });
+    assert!(core.sync_statuses().iter().any(|s| s.account_id == account.id));
+
+    // Send a reply through the outbox: To, Cc, Bcc, an attachment, reply headers. The
+    // server's confirmation of the Sent copy (APPEND) is lost the first time.
+    imap.state.lock().unwrap().lose_next_append_reply = true;
+    let attachment: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+    let staged = core.stage_attachment(&attachment).unwrap();
+    let reply = ComposeRequest {
+        account_id: account.id.clone(),
+        to: vec!["alice@example.test".into()],
+        cc: vec!["carol@example.test".into()],
+        bcc: vec!["hidden@example.test".into()],
+        subject: "Re: Quarterly plan".into(),
+        html_body: "<p>Looks good.</p>".into(),
+        text_body: "Looks good.".into(),
+        in_reply_to: Some("<m1@example.test>".into()),
+        references: Some("<m1@example.test>".into()),
+        thread_id: Some(plan.id.clone()),
+        draft_id: None,
+        attachments: vec![ComposeAttachment {
+            filename: "figures.bin".into(),
+            mime_type: "application/octet-stream".into(),
+            data_base64: String::new(),
+            staged_id: Some(staged.staged_id.clone()),
+            size: Some(staged.size),
+        }],
+    };
+    let queued = core.queue_delivery(reply, 0).unwrap();
+    assert!(!queued.delivery_id.is_empty());
+    wait_for("the reply to be sent", || {
+        (seen(&|e| matches!(e, MailEvent::Delivery(r) if r.outcome == SendOutcome::Sent)) == 1).then_some(())
+    });
+    let sent = {
+        let state = smtp.state.lock().unwrap();
+        assert_eq!(state.messages.len(), 1, "exactly one message reached the SMTP server");
+        state.messages[0].clone()
+    };
+    assert!(sent.confirmed);
+    assert_eq!(sent.mail_from, USER);
+    let mut recipients = sent.rcpt_to.clone();
+    recipients.sort();
+    assert_eq!(recipients, ["alice@example.test", "carol@example.test", "hidden@example.test"]);
+    let parsed = MessageParser::default().parse(&sent.data).unwrap();
+    assert_eq!(parsed.subject(), Some("Re: Quarterly plan"));
+    assert!(header(&parsed, "From").unwrap().contains(USER));
+    assert!(header(&parsed, "To").unwrap().contains("alice@example.test"));
+    assert!(header(&parsed, "Cc").unwrap().contains("carol@example.test"));
+    assert!(header(&parsed, "Bcc").is_none(), "Bcc only in the envelope");
+    assert!(!String::from_utf8_lossy(&sent.data).contains("hidden@example.test"));
+    assert_eq!(header(&parsed, "In-Reply-To").as_deref(), Some("<m1@example.test>"));
+    assert_eq!(header(&parsed, "References").as_deref(), Some("<m1@example.test>"));
+    let message_id = header(&parsed, "Message-ID").unwrap();
+    assert!(message_id.ends_with("@waftmail.local>"), "{message_id}");
+    let attached = parsed.attachments().next().expect("attachment sent");
+    assert_eq!(attached.attachment_name(), Some("figures.bin"));
+    assert_eq!(attached.contents(), attachment.as_slice(), "attachment bytes intact");
+    assert_eq!(parsed.body_text(0).as_deref().map(str::trim), Some("Looks good."));
+
+    // The Sent copy reached the server once, although its first confirmation was lost: the
+    // retry finds it by Message-ID instead of storing it again.
+    wait_for("the Sent copy to be stored", || (imap.state.lock().unwrap().count("APPEND") == 1).then_some(()));
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    {
+        let state = imap.state.lock().unwrap();
+        assert!(!state.lose_next_append_reply, "the first confirmation was lost");
+        assert_eq!(state.count("APPEND"), 1, "the Sent copy was not stored twice");
+        assert!(state.count("UID SEARCH HEADER Message-ID") >= 2, "checked before the APPEND and again on the retry");
+        let copies: Vec<_> =
+            state.folder("Sent").unwrap().messages.iter().filter(|m| String::from_utf8_lossy(&m.raw).contains(&message_id)).collect();
+        assert_eq!(copies.len(), 1);
+        let copy = MessageParser::default().parse(&copies[0].raw).unwrap();
+        assert!(header(&copy, "Bcc").unwrap().contains("hidden@example.test"), "the sender's copy keeps Bcc");
+        assert!(state.log.iter().any(|c| c.starts_with("UID SEARCH HEADER Message-ID")), "{:?}", state.log);
+        // Replying marked the original answered on the server.
+        let original = state.folder("INBOX").unwrap().messages.iter().find(|m| String::from_utf8_lossy(&m.raw).contains("m1@example.test")).unwrap();
+        assert!(original.flags.contains(r"\Answered"), "{:?}", original.flags);
+    }
+    assert!(core.list_threads(&ThreadQuery::role("sent").account(account.id.clone())).unwrap().iter().any(|t| t.subject == "Re: Quarterly plan"));
+
+    // A send whose outcome is unknown: the server takes the message, the connection drops
+    // before its reply. It is never sent again by itself, and cannot be queued, saved or
+    // edited again until the user confirms they checked.
+    smtp.state.lock().unwrap().lose_next_reply = true;
+    let unsure = ComposeRequest {
+        account_id: account.id.clone(),
+        to: vec!["dave@example.test".into()],
+        cc: vec![],
+        bcc: vec![],
+        subject: "Contract".into(),
+        html_body: "<p>Signed copy attached later.</p>".into(),
+        text_body: "Signed copy attached later.".into(),
+        in_reply_to: None,
+        references: None,
+        thread_id: None,
+        draft_id: None,
+        attachments: vec![],
+    };
+    let unsure_queued = core.queue_delivery(unsure.clone(), 0).unwrap();
+    wait_for("the unknown outcome", || {
+        (seen(&|e| matches!(e, MailEvent::Delivery(r) if r.outcome == SendOutcome::Uncertain)) == 1).then_some(())
+    });
+    let again = ComposeRequest { draft_id: Some(unsure_queued.delivery_id.clone()), ..unsure.clone() };
+    assert!(core.queue_delivery(again.clone(), 0).is_err(), "queueing it again is refused");
+    assert!(core.save_draft(again).is_err(), "saving over it is refused");
+    assert!(core.edit_local_draft(&unsure_queued.delivery_id, false).is_err(), "editing needs confirmation");
+    std::thread::sleep(Duration::from_secs(4));
+    {
+        let state = smtp.state.lock().unwrap();
+        let contract: Vec<_> = state.messages.iter().filter(|m| String::from_utf8_lossy(&m.data).contains("Subject: Contract")).collect();
+        assert!(!state.lose_next_reply);
+        assert_eq!(contract.len(), 1, "an unknown outcome is never retried by itself");
+        assert!(!contract[0].confirmed);
+    }
+    assert_eq!(
+        imap.state.lock().unwrap().folder("Sent").unwrap().messages.len(),
+        1,
+        "no server copy of a send that may not have gone out"
+    );
+    // After the user checked Sent and confirms it did not go out, it is a draft again and
+    // can be sent: exactly once more.
+    let draft = core.edit_local_draft(&unsure_queued.delivery_id, true).unwrap().expect("back as a draft");
+    core.queue_delivery(draft, 0).unwrap();
+    wait_for("the confirmed resend", || {
+        (seen(&|e| matches!(e, MailEvent::Delivery(r) if r.outcome == SendOutcome::Sent)) == 2).then_some(())
+    });
+    let contract = smtp.state.lock().unwrap().messages.iter().filter(|m| String::from_utf8_lossy(&m.data).contains("Subject: Contract")).count();
+    assert_eq!(contract, 2);
+
+    // An immediate send (no outbox) goes out exactly once.
+    let before = smtp.state.lock().unwrap().messages.len();
+    let now = block_on(core.send_message(ComposeRequest {
+        subject: "Quick note".into(),
+        to: vec!["erin@example.test".into()],
+        ..unsure.clone()
+    }))
+    .unwrap();
+    assert_eq!(now.outcome, SendOutcome::Sent, "{}", now.detail);
+    assert_eq!(smtp.state.lock().unwrap().messages.len(), before + 1);
+
+    // Read, star, archive and delete are pushed to the server.
+    let flags_of = |subject: &str| {
+        imap.state.lock().unwrap().folders.iter().flat_map(|f| f.messages.iter().map(move |m| (f.name.clone(), m.clone())))
+            .find(|(_, m)| String::from_utf8_lossy(&m.raw).contains(&format!("Subject: {subject}")))
+    };
+    core.set_read(&[lunch.id.clone()], true).unwrap();
+    wait_for("read to reach the server", || flags_of("Lunch on Friday").filter(|(_, m)| m.flags.contains(r"\Seen")));
+    core.set_starred(&[lunch.id.clone()], true).unwrap();
+    wait_for("star to reach the server", || flags_of("Lunch on Friday").filter(|(_, m)| m.flags.contains(r"\Flagged")));
+    core.mutate_threads(&[lunch.id.clone()], ThreadChange::Archive, false).unwrap();
+    wait_for("archive to reach the server", || flags_of("Lunch on Friday").filter(|(folder, _)| folder == "Archive"));
+    core.mutate_threads(&[plan.id.clone()], ThreadChange::Trash, false).unwrap();
+    wait_for("delete to reach the server", || flags_of("Quarterly plan").filter(|(folder, _)| folder == "Trash"));
+    {
+        let state = imap.state.lock().unwrap();
+        assert!(state.log.iter().any(|c| c.starts_with(r"UID STORE") && c.contains(r"+FLAGS.SILENT (\Seen)")), "{:?}", state.log);
+        assert!(state.log.iter().any(|c| c.starts_with(r"UID MOVE") && c.contains("Archive")), "{:?}", state.log);
+        assert!(state.folder("INBOX").unwrap().messages.is_empty());
+    }
+    wait_for("the inbox to be empty locally", || core.list_threads(&inbox).unwrap().is_empty().then_some(()));
+
+    // Rename and delete a folder on the server.
+    block_on(core.rename_folder(&projects.id, "Clients")).unwrap();
+    {
+        let state = imap.state.lock().unwrap();
+        assert!(state.folder("Clients").is_some() && state.folder("Projects").is_none());
+    }
+    let clients = wait_for("the renamed folder", || {
+        core.list_folders(Some(&account.id)).unwrap().into_iter().find(|f| f.remote_name == "Clients")
+    });
+    assert_eq!(clients.name, "Clients");
+    block_on(core.delete_folder(&clients.id)).unwrap();
+    assert!(imap.state.lock().unwrap().folder("Clients").is_none());
+    wait_for("the folder to go", || {
+        (!core.list_folders(Some(&account.id)).unwrap().iter().any(|f| f.remote_name == "Clients")).then_some(())
+    });
+
+    // New mail while the client waits in IDLE: synced at once and announced.
+    wait_for("the IDLE watcher", || (imap.idling.load(std::sync::atomic::Ordering::SeqCst) > 0).then_some(()));
+    let announced = seen(&|e| matches!(e, MailEvent::NewMail(_)));
+    imap.deliver_to_inbox(mail("m3@example.test", "Frank <frank@example.test>", USER, "Arrived just now", "Hello"));
+    wait_for("IDLE mail to sync", || core.list_threads(&inbox).unwrap().iter().any(|t| t.subject == "Arrived just now").then_some(()));
+    wait_for("the new-mail event", || (seen(&|e| matches!(e, MailEvent::NewMail(n) if n.count >= 1)) > announced).then_some(()));
+    // Not while a window is in use.
+    core.set_window_in_use(true);
+    let announced = seen(&|e| matches!(e, MailEvent::NewMail(_)));
+    imap.deliver_to_inbox(mail("m4@example.test", "Grace <grace@example.test>", USER, "Seen in the window", "Hi"));
+    wait_for("the second IDLE mail", || core.list_threads(&inbox).unwrap().iter().any(|t| t.subject == "Seen in the window").then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(seen(&|e| matches!(e, MailEvent::NewMail(_))), announced);
+    core.set_window_in_use(false);
+
+    // A POP3 account.
+    let pop_config = ServerConfig {
+        imap_host: String::new(),
+        imap_port: 0,
+        imap_tls: true,
+        pop3: Some(Pop3Config { host: "127.0.0.1".into(), port: pop3.addr.port(), security: Pop3Security::Tls }),
+        smtp_host: "127.0.0.1".into(),
+        smtp_port: pop_smtp.addr.port(),
+        smtp_tls: "tls".into(),
+        needs_imap_id: false,
+        oauth_client_id: None,
+    };
+    let pop_account = block_on(core.add_password_account(AddPasswordAccountRequest {
+        provider: ProviderKind::CustomImap,
+        email: POP_USER.into(),
+        display_name: None,
+        password: PASSWORD.into(),
+        color: None,
+        server_config: pop_config,
+    }))
+    .unwrap();
+    wait_for("the POP3 inbox", || {
+        core.list_threads(&ThreadQuery::role("inbox").account(pop_account.id.clone())).unwrap().iter()
+            .any(|t| t.subject == "Kept on the server").then_some(())
+    });
+    assert!(pop3.log.lock().unwrap().iter().any(|line| line.starts_with("RETR")));
+    assert_eq!(pop3.messages.lock().unwrap().len(), 1, "POP3 mail stays on the server");
+
+    // Data-changed events reached the listener throughout.
+    assert!(seen(&|e| matches!(e, MailEvent::DataChanged(_))) > 0);
+
+    // Every change made above has reached the server; nothing waits for review.
+    wait_for("the change queue to drain", || (core.count_pending_ops(Some(&account.id)).unwrap() == 0).then_some(()));
+    assert!(core.review_sync_ops().unwrap().is_empty());
+
+    // Storage cleanup (Settings › 账号 › 本地存储): with a sync range set, the stored body of
+    // older mail is removed once the server is checked to still have it; reading the mail
+    // then downloads the body again.
+    let archive = ThreadQuery::role("archive").account(account.id.clone());
+    let old = wait_for("the old archived mail", || core.list_threads(&archive).unwrap().into_iter().find(|t| t.subject == "Old report"));
+    core.update_settings(|s| s.sync_window_days = Some(30)).unwrap();
+    let info = core.local_storage_info(&account.id).unwrap();
+    assert!(info.can_clear && info.older_bodies >= 1, "{info:?}");
+    let cleaned = block_on(core.clear_local_storage(&account.id, true)).unwrap();
+    core.update_settings(|s| s.sync_window_days = None).unwrap();
+    assert!(cleaned.bodies >= 1, "{cleaned:?}");
+    assert!(imap.state.lock().unwrap().log.iter().any(|c| c.starts_with("UID SEARCH BEFORE")));
+    let message = core.get_thread_detail(&old.id, false).unwrap().unwrap().messages.remove(0);
+    let version = message.body_version.unwrap();
+    assert!(core.get_message_body(&message.id, version).unwrap().is_none(), "the body is only on the server now");
+    assert!(core.is_body_evicted(&message.id, version).unwrap());
+    let body = block_on(core.load_message_body(&message.id, version)).unwrap().expect("downloaded again");
+    assert!(body.text_body.contains("Figures from 2024"), "{body:?}");
+    assert!(!core.is_body_evicted(&message.id, version).unwrap());
+    assert!(core.get_message_body(&message.id, version).unwrap().is_some_and(|b| b.text_body.contains("Figures from 2024")));
+
+    // Remove both accounts: their mail goes, nothing changes on the servers.
+    let on_server = imap.state.lock().unwrap().folders.iter().map(|f| f.messages.len()).sum::<usize>();
+    for id in [&account.id, &pop_account.id] {
+        block_on(core.remove_account(id)).unwrap();
+        assert!(!core.list_accounts().unwrap().iter().any(|a| &a.id == id));
+        assert!(core.list_threads(&ThreadQuery::role("inbox").account(id.clone())).unwrap().is_empty());
+    }
+    assert_eq!(imap.state.lock().unwrap().folders.iter().map(|f| f.messages.len()).sum::<usize>(), on_server);
+    let _ = std::fs::remove_dir_all(&root);
+}

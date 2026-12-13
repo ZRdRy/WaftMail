@@ -1,0 +1,107 @@
+[
+  {
+    "name": "simple-p",
+    "quote": {
+      "attribution": "在 2026年3月1日 10:00，张三 <zhang@example.com> 写道：",
+      "html": "<p>你好，附件是本周的报告。</p><p>谢谢</p>",
+      "text": "你好，附件是本周的报告。\n\n谢谢"
+    }
+  },
+  {
+    "name": "div-br",
+    "quote": {
+      "attribution": "On Mar 2, 2026, 9:00 AM, Sam <sam@example.com> wrote:",
+      "html": "<div>Hi,<br>Line two<br><br>Line four</div><div>Second div</div>",
+      "text": "Hi,\nLine two\n\nLine four\nSecond div"
+    }
+  },
+  {
+    "name": "table",
+    "quote": {
+      "attribution": "Kim <kim@example.com>:",
+      "html": "<table><tbody><tr><td>Item</td><td>Price</td></tr><tr><td>Apple</td><td>3</td></tr></tbody></table><p>Total</p>",
+      "text": "Item Price\nApple 3\nTotal"
+    }
+  },
+  {
+    "name": "list-links",
+    "quote": {
+      "attribution": "在 2026年3月3日 08:30，李四 <li@example.com> 写道：",
+      "html": "<ul><li>first <a href=\"https://example.com/a?x=1&amp;y=2\">link</a></li><li><b>bold</b> and <i>italic</i></li></ul><ol><li>one</li><li>two</li></ol>",
+      "text": "first link\nbold and italic\none\ntwo"
+    }
+  },
+  {
+    "name": "unsafe-link",
+    "quote": {
+      "attribution": "x@example.com:",
+      "html": "<p><a href=\"javascript:alert(1)\">bad</a> <a href=\"mailto:a@example.com\">mail</a></p>",
+      "text": "bad mail"
+    }
+  },
+  {
+    "name": "emoji-cjk",
+    "quote": {
+      "attribution": "鈴木 <suzuki@example.jp>:",
+      "html": "<p>こんにちは 😀👍🏽 👨‍👩‍👧</p><p>한국어 텍스트 🇰🇷</p>",
+      "text": "こんにちは 😀👍🏽 👨‍👩‍👧\n\n한국어 텍스트 🇰🇷"
+    }
+  },
+  {
+    "name": "nested-quote",
+    "quote": {
+      "attribution": "Ann <ann@example.com>:",
+      "html": "<p>Top</p><blockquote><p>Older</p><blockquote><p>Oldest</p></blockquote></blockquote>",
+      "text": "Top\nOlder\nOldest"
+    }
+  },
+  {
+    "name": "headings-pre",
+    "quote": {
+      "attribution": "Dev <dev@example.com>:",
+      "html": "<h1>Title</h1><h3>Sub</h3><h5>Five</h5><pre><code>fn main() {\n    println!(\"hi\");\n}</code></pre>",
+      "text": "Title\nSub\nFive\nfn main()"
+    }
+  },
+  {
+    "name": "spans-styles",
+    "quote": {
+      "attribution": "Styled <s@example.com>:",
+      "html": "<p><span>plain span</span> <u>under</u> <s>strike</s> <del>del</del> <code>c</code></p><hr><p>after rule</p>",
+      "text": "plain span under strike del c\nafter rule"
+    }
+  },
+  {
+    "name": "empty-html-fallback-text",
+    "quote": {
+      "attribution": "Plain <p@example.com>:",
+      "html": "<div><img src=\"x.png\"></div>",
+      "text": "Only text fallback\n\nSecond paragraph\nwith break"
+    }
+  },
+  {
+    "name": "no-attribution",
+    "quote": {
+      "attribution": "",
+      "html": "<p>No attribution quote</p>",
+      "text": "No attribution quote"
+    }
+  },
+  {
+    "name": "escape-attribution",
+    "quote": {
+      "attribution": "A & B <ab@example.com> \"quoted\" 'single':",
+      "html": "<p>1 &lt; 2 &amp; 3 &gt; 2</p>",
+      "text": "1 < 2 & 3 > 2"
+    }
+  },
+  {
+    "name": "word-like",
+    "quote": {
+      "attribution": "Office <o@example.com>:",
+      "html": "<div><p>Dear team,</p><p><b>Agenda</b></p><ul><li>Budget</li><li>Hiring</li></ul></div><div><table><tr><th>Q1</th><th>Q2</th></tr><tr><td>10</td><td>12</td></tr></table></div>",
+      "text": "Dear team"
+    },
+    "current": "<p>Agreed.</p><p></p>"
+  }
+]

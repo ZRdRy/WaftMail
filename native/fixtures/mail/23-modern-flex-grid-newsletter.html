@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixelmoor Weekly — Design systems, motion and a free icon set</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --accent: #7c3aed;
+    --accent-2: #06b6d4;
+    --card: #ffffff;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; background: #eef2f7; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  .page { max-width: 680px; margin: 0 auto; padding: 24px 16px 40px; }
+  .hero {
+    border-radius: 24px;
+    padding: 40px 32px;
+    color: #ffffff;
+    background: linear-gradient(135deg, #7c3aed 0%, #6366f1 45%, #06b6d4 100%);
+    box-shadow: 0 20px 40px -12px rgba(76, 29, 149, 0.45);
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::after { content: ""; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.35), rgba(255,255,255,0) 70%); }
+  .hero h1 { margin: 8px 0 10px; font-size: clamp(28px, 6vw, 40px); line-height: 1.1; letter-spacing: -0.02em; }
+  .hero p { margin: 0; font-size: 16px; opacity: .9; max-width: 46ch; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.18); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; backdrop-filter: blur(4px); }
+  .row { display: flex; gap: 16px; margin-top: 20px; flex-wrap: wrap; }
+  .stat { flex: 1 1 140px; background: var(--card); border-radius: var(--radius); padding: 16px 18px; box-shadow: 0 1px 2px rgba(15,23,42,.06), 0 4px 12px rgba(15,23,42,.06); }
+  .stat b { display: block; font-size: 24px; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  h2.section { margin: 32px 4px 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .card { background: var(--card); border-radius: var(--radius); overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,.06), 0 8px 24px -8px rgba(15,23,42,.12); display: flex; flex-direction: column; }
+  .card.wide { grid-column: span 2; flex-direction: row; }
+  .card .thumb { aspect-ratio: 16 / 9; width: 100%; object-fit: cover; display: block; }
+  .card.wide .thumb { width: 44%; aspect-ratio: auto; height: auto; }
+  .card .body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .card h3 { margin: 0; font-size: 17px; line-height: 1.3; }
+  .card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .card .meta { margin-top: auto; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
+  .tag { padding: 2px 8px; border-radius: 6px; background: #f1f5f9; color: #334155; font-weight: 600; }
+  .tag.motion { background: #ede9fe; color: #5b21b6; }
+  .tag.tokens { background: #cffafe; color: #155e75; }
+  .tag.a11y { background: #dcfce7; color: #166534; }
+  .areas { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: auto auto; grid-template-areas: "main side1" "main side2"; gap: 12px; margin-top: 16px; }
+  .areas > div { border-radius: 14px; padding: 16px; color: #fff; min-height: 90px; }
+  .a-main { grid-area: main; background: linear-gradient(160deg, #0f172a, #334155); }
+  .a-s1 { grid-area: side1; background: linear-gradient(160deg, #f97316, #f43f5e); }
+  .a-s2 { grid-area: side2; background: linear-gradient(160deg, #10b981, #0ea5e9); }
+  .cta { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 28px; padding: 20px 22px; border-radius: 20px; background: #0f172a; color: #e2e8f0; }
+  .cta a { flex-shrink: 0; padding: 12px 18px; border-radius: 12px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #fff; font-weight: 700; text-decoration: none; box-shadow: 0 6px 16px -4px rgba(124,58,237,.6); }
+  .foot { text-align: center; color: var(--muted); font-size: 12px; margin-top: 28px; line-height: 1.6; }
+  .foot a { color: var(--muted); }
+  @media (max-width: 600px) {
+    .grid { grid-template-columns: 1fr; }
+    .card.wide { grid-column: auto; flex-direction: column; }
+    .card.wide .thumb { width: 100%; aspect-ratio: 16 / 9; }
+    .areas { grid-template-columns: 1fr; grid-template-areas: "main" "side1" "side2"; }
+    .cta { flex-direction: column; align-items: stretch; text-align: center; }
+  }
+</style>
+</head>
+<body>
+<div style="display:none;max-height:0;overflow:hidden;">Design tokens that scale, motion that respects reduced-motion, and 240 free icons.</div>
+<div class="page">
+  <header class="hero">
+    <span class="pill">✦ Issue 112 · Dec 12, 2026</span>
+    <h1>Design systems that survive contact with reality</h1>
+    <p>Three teams share what broke when their component library hit 400 screens — and the boring fixes that worked.</p>
+  </header>
+
+  <div class="row">
+    <div class="stat"><b>12 min</b><span>reading time</span></div>
+    <div class="stat"><b>5</b><span>stories this week</span></div>
+    <div class="stat"><b>240</b><span>free icons inside</span></div>
+  </div>
+
+  <h2 class="section">Top stories</h2>
+  <section class="grid">
+    <article class="card wide">
+      <img class="thumb" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='560' height='420' viewBox='0 0 280 210'><defs><linearGradient id='a' x1='0' x2='1' y1='0' y2='1'><stop offset='0' stop-color='%23c4b5fd'/><stop offset='1' stop-color='%2367e8f9'/></linearGradient></defs><rect width='280' height='210' fill='url(%23a)'/><g fill='white' opacity='.85'><rect x='30' y='40' width='100' height='14' rx='7'/><rect x='30' y='66' width='160' height='10' rx='5'/><rect x='30' y='84' width='140' height='10' rx='5'/><rect x='30' y='130' width='70' height='28' rx='8'/></g></svg>" width="280" height="210" alt="">
+      <div class="body">
+        <span class="tag tokens" style="align-self:flex-start;">Tokens</span>
+        <h3>From 900 colour variables to 64: a token migration story</h3>
+        <p>How one team collapsed years of drift into a semantic layer, kept dark mode working, and shipped without a freeze. Includes the codemod they used and the spreadsheet that convinced leadership.</p>
+        <div class="meta"><span>By R. Okonkwo</span><a href="https://pixelmoor.example.com/112/tokens" style="color:#7c3aed;font-weight:600;text-decoration:none;">Read →</a></div>
+      </div>
+    </article>
+    <article class="card">
+      <img class="thumb" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><rect width='320' height='180' fill='%23ede9fe'/><circle cx='90' cy='90' r='36' fill='%237c3aed'/><circle cx='160' cy='90' r='36' fill='%237c3aed' opacity='.6'/><circle cx='230' cy='90' r='36' fill='%237c3aed' opacity='.3'/></svg>" width="320" height="180" alt="">
+      <div class="body">
+        <span class="tag motion" style="align-self:flex-start;">Motion</span>
+        <h3>Motion that respects <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;">prefers-reduced-motion</code></h3>
+        <p>Not just turning animations off: swapping slides for fades, shortening durations, and keeping state changes legible.</p>
+        <div class="meta"><span>6 min</span><a href="https://pixelmoor.example.com/112/motion" style="color:#7c3aed;font-weight:600;text-decoration:none;">Read →</a></div>
+      </div>
+    </article>
+    <article class="card">
+      <img class="thumb" src="https://img.example.test/pixelmoor/112/a11y-640x360.png" width="320" height="180" alt="Accessibility audit screenshot" style="background:#dcfce7;">
+      <div class="body">
+        <span class="tag a11y" style="align-self:flex-start;">Accessibility</span>
+        <h3>Focus rings are a feature, not a bug</h3>
+        <p>A field guide to <code>:focus-visible</code>, high-contrast mode and the three components that always get it wrong.</p>
+        <div class="meta"><span>4 min</span><a href="https://pixelmoor.example.com/112/focus" style="color:#7c3aed;font-weight:600;text-decoration:none;">Read →</a></div>
+      </div>
+    </article>
+  </section>
+
+  <h2 class="section">Quick hits</h2>
+  <section class="areas">
+    <div class="a-main">
+      <div style="font-size:12px;opacity:.7;text-transform:uppercase;letter-spacing:.1em;">Free download</div>
+      <div style="font-size:22px;font-weight:700;margin:6px 0 8px;">Driftline Icons — 240 icons, 2 weights</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <span style="display:inline-flex;width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.12);align-items:center;justify-content:center;">◎</span>
+        <span style="display:inline-flex;width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.12);align-items:center;justify-content:center;">◇</span>
+        <span style="display:inline-flex;width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.12);align-items:center;justify-content:center;">△</span>
+        <span style="display:inline-flex;width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.12);align-items:center;justify-content:center;">☰</span>
+        <span style="display:inline-flex;width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.12);align-items:center;justify-content:center;">✎</span>
+      </div>
+    </div>
+    <div class="a-s1"><b>Event</b><br><span style="font-size:13px;opacity:.9;">Systems Summit (online), Jan 21</span></div>
+    <div class="a-s2"><b>Job board</b><br><span style="font-size:13px;opacity:.9;">14 new design-systems roles</span></div>
+  </section>
+
+  <div class="cta">
+    <div><b style="color:#fff;">Enjoying Pixelmoor?</b><br><span style="font-size:14px;">Forward it to one teammate who maintains a component library.</span></div>
+    <a href="https://pixelmoor.example.com/share?i=112">Share this issue</a>
+  </div>
+
+  <footer class="foot">
+    Pixelmoor is a fictional newsletter for rendering tests.<br>
+    <a href="https://pixelmoor.example.com/preferences">Preferences</a> · <a href="https://pixelmoor.example.com/unsubscribe">Unsubscribe</a>
+    <img src="https://img.example.test/pixelmoor/open/112.gif" width="1" height="1" alt="" style="display:block;margin:0 auto;">
+  </footer>
+</div>
+</body>
+</html>

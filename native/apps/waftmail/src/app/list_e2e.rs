@@ -1,0 +1,571 @@
+//! `--demo list-e2e` (with `--data-dir … --seed-large N`, N in the thousands): the list's
+//! paging, scopes, filters, refreshes and stale reads, checked against `list_threads` read
+//! whole (no page, no cursor) for the same scope. Each step is printed; it ends with
+//! `[list-e2e] PASS` and quits, or prints `[list-e2e] FAIL: …` and exits with 1.
+//! tests/list_paging_e2e.rs runs it.
+
+use std::time::{Duration, Instant};
+
+use gpui::{px, AppContext, AsyncWindowContext, Context, ListOffset, WeakEntity, Window};
+use waftmail_core::models::SearchResultItem;
+use waftmail_core::{Core, DataChange, MailEvent, ThreadChange};
+
+use super::list::list_settles;
+use super::{Row, WaftApp};
+use crate::model::{ListScope, ThreadAction, PAGE_SIZE};
+
+type Step<T> = Result<T, String>;
+
+impl WaftApp {
+    pub(super) fn list_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = self.mailbox.core.clone() else {
+            println!("[list-e2e] FAIL: needs --data-dir with --seed-large");
+            std::process::exit(1);
+        };
+        cx.spawn_in(window, async move |this, cx| match run(&this, core, cx).await {
+            Ok(()) => {
+                println!("[list-e2e] PASS");
+                cx.update(|_, cx| cx.quit()).ok();
+            }
+            Err(e) => {
+                println!("[list-e2e] FAIL: {e}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    }
+}
+
+fn gone(_: anyhow::Error) -> String {
+    "the window closed".to_owned()
+}
+
+async fn settle(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str) -> Step<()> {
+    if list_settles(this, cx, Duration::from_secs(20)).await {
+        Ok(())
+    } else {
+        Err(format!("the list did not settle: {what}"))
+    }
+}
+
+async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
+    cx.background_executor().timer(Duration::from_millis(ms)).await;
+}
+
+/// Polls `check` every 5 ms for up to ten seconds.
+async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str, check: impl Fn(&WaftApp) -> bool) -> Step<()> {
+    let started = Instant::now();
+    loop {
+        if this.update(cx, |app, _| check(app)).map_err(gone)? {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("timed out: {what}"));
+        }
+        pause(cx, 5).await;
+    }
+}
+
+/// What the list holds: its ids, `listLimit`, `hasMoreThreads`, and whether 加载更早的邮件 is
+/// its last row.
+struct Shown {
+    ids: Vec<String>,
+    limit: usize,
+    has_more: bool,
+    footer: bool,
+}
+
+fn shown(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Shown> {
+    this.update(cx, |app, _| Shown {
+        ids: app.mailbox.threads.iter().map(|t| t.id.clone()).collect(),
+        limit: app.list.limit,
+        has_more: app.list.has_more,
+        footer: matches!(app.rows.last(), Some(Row::More)),
+    })
+    .map_err(gone)
+}
+
+/// Every conversation of the scope, read whole.
+async fn everything(core: &Core, cx: &mut AsyncWindowContext, scope: &ListScope) -> Step<Vec<String>> {
+    let (core, query) = (core.clone(), scope.query(1_000_000, None, None));
+    let rows = cx
+        .background_spawn(async move { core.list_threads(&query) })
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    Ok(rows.into_iter().map(|t| t.id).collect())
+}
+
+/// The list shows the first `limit` of the scope, in order, with 加载更早的邮件 exactly when
+/// there are more.
+async fn check(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWindowContext, what: &str, limit: usize) -> Step<Shown> {
+    settle(this, cx, what).await?;
+    let scope = this.update(cx, |app, _| app.list_scope()).map_err(gone)?.ok_or("no scope")?;
+    let all = everything(core, cx, &scope).await?;
+    let got = shown(this, cx)?;
+    let want = &all[..all.len().min(limit)];
+    if got.ids != want {
+        let first = got.ids.iter().zip(want).position(|(a, b)| a != b);
+        return Err(format!("{what}: {} listed, expected {} (first difference at {first:?})", got.ids.len(), want.len()));
+    }
+    let more = all.len() > want.len();
+    if got.has_more != more || got.footer != more {
+        return Err(format!("{what}: has more {} / footer {}, expected {more}", got.has_more, got.footer));
+    }
+    if got.limit != limit {
+        return Err(format!("{what}: listLimit {}, expected {limit}", got.limit));
+    }
+    println!("[list-e2e] {what}: {} of {} listed, more {more}", got.ids.len(), all.len());
+    Ok(got)
+}
+
+async fn scroll_to_end(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str, want: usize) -> Step<()> {
+    this.update(cx, |app, cx| {
+        let last = app.rows.len().saturating_sub(1);
+        app.list_state.scroll_to(ListOffset { item_ix: last, offset_in_item: px(0.) });
+        cx.notify();
+    })
+    .map_err(gone)?;
+    wait_until(this, cx, what, |app| app.mailbox.threads.len() >= want && app.list.settled()).await
+}
+
+async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(gone)
+    };
+
+    // The unified Inbox as the window opened on it: one page, more after it.
+    let first = check(this, &core, cx, "unified Inbox at start", PAGE_SIZE).await?;
+    if !first.has_more {
+        return Err("the synthetic mailbox needs more than one page in the Inbox".into());
+    }
+
+    // The end of the list scrolled into view reads the next page.
+    scroll_to_end(this, cx, "the second page", 2 * PAGE_SIZE).await?;
+    check(this, &core, cx, "after scrolling to the end", 2 * PAGE_SIZE).await?;
+
+    // J on the last conversation loaded reads the next page too.
+    let mut last = String::new();
+    update(cx, &mut |app, _, cx| {
+        let n = app.mailbox.threads.len();
+        let id = app.mailbox.threads[n - 2].id.clone();
+        app.select_thread(&id);
+        app.step(1, cx);
+        last = app.mailbox.threads[n - 1].id.clone();
+    })?;
+    wait_until(this, cx, "J at the end", |app| app.mailbox.threads.len() >= 3 * PAGE_SIZE).await?;
+    check(this, &core, cx, "after J at the end", 3 * PAGE_SIZE).await?;
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != Some(last.as_str()) {
+        return Err(format!("J opened {selected:?}, expected {last}"));
+    }
+
+    // One mailbox: its own Inbox from one page, the first conversation open.
+    update(cx, &mut |app, window, cx| app.select_account(Some("acct-team".into()), window, cx))?;
+    let team = check(this, &core, cx, "acct-team Inbox", PAGE_SIZE).await?;
+    let (selected, accounts) = this
+        .update(cx, |app, _| {
+            (app.selected.clone(), app.mailbox.threads.iter().filter(|t| t.account_id != "acct-team").count())
+        })
+        .map_err(gone)?;
+    if accounts != 0 {
+        return Err(format!("{accounts} conversations of other mailboxes in acct-team's Inbox"));
+    }
+    if selected != team.ids.first().cloned() {
+        return Err(format!("acct-team opened {selected:?}, expected its first conversation"));
+    }
+    if team.has_more {
+        scroll_to_end(this, cx, "acct-team's second page", 2 * PAGE_SIZE).await?;
+        check(this, &core, cx, "acct-team Inbox, two pages", 2 * PAGE_SIZE).await?;
+    }
+    let limit = this.update(cx, |app, _| app.list.limit).map_err(gone)?;
+
+    // The filters, each and together; they keep listLimit, as in the app.
+    for (unread, attachment, what) in [
+        (true, false, "未读"),
+        (true, true, "未读 + 有附件"),
+        (false, true, "有附件"),
+        (false, false, "全部"),
+    ] {
+        update(cx, &mut |app, _, cx| app.set_filters(unread, attachment, cx))?;
+        check(this, &core, cx, &format!("acct-team {what}"), limit).await?;
+        let wrong = this
+            .update(cx, |app, _| app.mailbox.threads.iter().filter(|t| (unread && !t.unread) || (attachment && !t.attachments)).count())
+            .map_err(gone)?;
+        if wrong != 0 {
+            return Err(format!("{what}: {wrong} conversations outside the filter"));
+        }
+    }
+    // A filter stays on in another folder (selectFolder keeps it), from one page there.
+    update(cx, &mut |app, _, cx| {
+        app.set_filters(true, false, cx);
+        app.select_folder("archive", None, cx);
+    })?;
+    check(this, &core, cx, "acct-team 未读 in Archive", PAGE_SIZE).await?;
+    let kept = this.update(cx, |app, _| app.list.only_unread && app.mailbox.threads.iter().all(|t| t.unread)).map_err(gone)?;
+    if !kept {
+        return Err("未读 was not kept in Archive".into());
+    }
+    update(cx, &mut |app, _, cx| {
+        app.set_filters(false, false, cx);
+        app.select_folder("inbox", None, cx);
+    })?;
+    check(this, &core, cx, "acct-team Inbox again", PAGE_SIZE).await?;
+
+    // Every folder of all mailboxes, and labels: from one page each.
+    update(cx, &mut |app, window, cx| app.select_account(None, window, cx))?;
+    check(this, &core, cx, "all mailboxes", PAGE_SIZE).await?;
+    for role in ["archive", "sent", "drafts", "trash", "spam", "starred", "snoozed", "inbox"] {
+        update(cx, &mut |app, _, cx| app.select_folder(role, None, cx))?;
+        check(this, &core, cx, &format!("all mailboxes, {role}"), PAGE_SIZE).await?;
+    }
+    let labels: Vec<(String, String, String)> = this
+        .update(cx, |app, _| {
+            app.mailbox
+                .folders
+                .iter()
+                .filter(|f| f.role == "label" && !f.is_hidden && !f.is_system)
+                .map(|f| (f.account_id.clone(), f.id.clone(), f.name.clone()))
+                .collect()
+        })
+        .map_err(gone)?;
+    for (account, id, name) in &labels {
+        update(cx, &mut |app, window, cx| {
+            app.select_account(Some(account.clone()), window, cx);
+            app.select_folder("label", Some(id.clone()), cx);
+        })?;
+        check(this, &core, cx, &format!("{account} label {name}"), PAGE_SIZE).await?;
+    }
+
+    // Refreshes keep the pages loaded, the open conversation and where the list is.
+    update(cx, &mut |app, window, cx| app.select_account(None, window, cx))?;
+    settle(this, cx, "back to all mailboxes").await?;
+    scroll_to_end(this, cx, "page 2 again", 2 * PAGE_SIZE).await?;
+    scroll_to_end(this, cx, "page 3 again", 3 * PAGE_SIZE).await?;
+    let open = this.update(cx, |app, _| app.mailbox.threads[200].id.clone()).map_err(gone)?;
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&open);
+        app.list_state.scroll_to(ListOffset { item_ix: 150, offset_in_item: px(20.) });
+        cx.notify();
+    })?;
+    pause(cx, 100).await;
+    let top = this.update(cx, |app, _| app.list_state.logical_scroll_top()).map_err(gone)?;
+    let (target, account) = this
+        .update(cx, |app, _| (app.mailbox.threads[210].id.clone(), app.mailbox.threads[210].account_id.clone()))
+        .map_err(gone)?;
+    for (what, change, ids) in [
+        ("a precise change on page 2 (only that row read)", ThreadChange::Unread, true),
+        ("a change to a whole mailbox (the list read again)", ThreadChange::Read, false),
+    ] {
+        let patched = this.update(cx, |app, _| app.list.patched).map_err(gone)?;
+        let (writer, id) = (core.clone(), target.clone());
+        cx.background_spawn(async move { writer.mutate_threads(&[id], change, false) })
+            .await
+            .map_err(|e| e.message().to_owned())?;
+        let change = DataChange {
+            account_id: account.clone(),
+            account_changed: false,
+            folders_changed: false,
+            thread_ids: ids.then(|| vec![target.clone()]),
+        };
+        update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
+        // Gathered for 70 ms first.
+        pause(cx, 120).await;
+        let got = check(this, &core, cx, what, 3 * PAGE_SIZE).await?;
+        let (selected, now_top, unread) = this
+            .update(cx, |app, _| {
+                (app.selected.clone(), app.list_state.logical_scroll_top(), app.mailbox.thread(&target).map(|t| t.unread))
+            })
+            .map_err(gone)?;
+        if selected.as_deref() != Some(open.as_str()) {
+            return Err(format!("{what}: the open conversation became {selected:?}"));
+        }
+        if now_top != top {
+            return Err(format!("{what}: the list moved from {top:?} to {now_top:?}"));
+        }
+        if unread != Some(ids) || got.ids.len() != 3 * PAGE_SIZE {
+            return Err(format!("{what}: the change isn't shown ({unread:?})"));
+        }
+        // Only the precise change is read row by row (`canPatch`).
+        let now = this.update(cx, |app, _| app.list.patched).map_err(gone)?;
+        if (now == patched + 1) != ids {
+            return Err(format!("{what}: rows patched {patched} → {now}"));
+        }
+    }
+    // A conversation archived elsewhere leaves; the list still holds 450.
+    let archived = this.update(cx, |app, _| app.mailbox.threads[5].clone()).map_err(gone)?;
+    let (writer, id) = (core.clone(), archived.id.clone());
+    cx.background_spawn(async move { writer.mutate_threads(&[id], ThreadChange::Archive, false) })
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let change = DataChange {
+        account_id: archived.account_id.clone(),
+        account_changed: false,
+        folders_changed: false,
+        thread_ids: Some(vec![archived.id.clone()]),
+    };
+    update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
+    pause(cx, 120).await;
+    let got = check(this, &core, cx, "a conversation archived elsewhere", 3 * PAGE_SIZE).await?;
+    if got.ids.contains(&archived.id) {
+        return Err("the archived conversation is still listed".into());
+    }
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != Some(open.as_str()) {
+        return Err(format!("after the archive elsewhere the open conversation became {selected:?}"));
+    }
+
+    // Archiving here: it leaves at once, the next one opens, and the refresh keeps that.
+    let (gone_id, next) = this.update(cx, |app, _| (app.mailbox.threads[3].id.clone(), app.mailbox.threads[4].id.clone())).map_err(gone)?;
+    update(cx, &mut |app, window, cx| {
+        app.select_thread(&gone_id);
+        app.mutate(vec![gone_id.clone()], ThreadAction::Archive, window, cx);
+    })?;
+    let (selected, listed) =
+        this.update(cx, |app, _| (app.selected.clone(), app.mailbox.threads.iter().any(|t| t.id == gone_id))).map_err(gone)?;
+    if listed || selected.as_deref() != Some(next.as_str()) {
+        return Err(format!("archive here: still listed {listed}, open {selected:?}, expected {next}"));
+    }
+    check(this, &core, cx, "after archiving here", 3 * PAGE_SIZE).await?;
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != Some(next.as_str()) {
+        return Err(format!("after the refresh the open conversation became {selected:?}"));
+    }
+
+    // Stale reads are dropped: two scopes chosen before the first read came back, and a
+    // page asked for before a filter changed.
+    let dropped = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
+    update(cx, &mut |app, window, cx| {
+        app.list.delay = Some(Duration::from_millis(300));
+        app.select_account(Some("acct-personal".into()), window, cx);
+        app.select_folder("archive", None, cx);
+    })?;
+    let got = check(this, &core, cx, "acct-personal archive, chosen right after acct-personal", PAGE_SIZE).await?;
+    let (now, folder, account) = this
+        .update(cx, |app, _| (app.list.dropped, app.folder, app.sidebar.active_account.clone()))
+        .map_err(gone)?;
+    if now < dropped + 1 || folder != "archive" || account.as_deref() != Some("acct-personal") {
+        return Err(format!("stale scope: dropped {} → {now}, {folder} of {account:?}", dropped));
+    }
+    let wrong = this.update(cx, |app, _| app.mailbox.threads.iter().filter(|t| t.account_id != "acct-personal").count()).map_err(gone)?;
+    if wrong != 0 || got.ids.is_empty() {
+        return Err(format!("stale scope: {wrong} of other mailboxes, {} listed", got.ids.len()));
+    }
+    update(cx, &mut |app, window, cx| {
+        app.list.delay = None;
+        app.select_account(None, window, cx);
+    })?;
+    // The page is asked for while nothing else is read (a refresh after a change in the
+    // database would make it wait instead of reading).
+    let mut dropped = 0;
+    for attempt in 0.. {
+        settle(this, cx, "all mailboxes again").await?;
+        let mut asked = false;
+        update(cx, &mut |app, _, cx| {
+            if app.list.settled() {
+                dropped = app.list.dropped;
+                app.list.delay = Some(Duration::from_millis(300));
+                app.load_more(cx);
+                app.set_filters(true, false, cx);
+                asked = true;
+            }
+        })?;
+        if asked {
+            break;
+        }
+        if attempt == 20 {
+            return Err("the list never stayed settled".into());
+        }
+    }
+    let got = check(this, &core, cx, "未读, chosen while a page was being read", PAGE_SIZE).await?;
+    let now = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
+    if now < dropped + 1 || got.ids.len() > PAGE_SIZE {
+        return Err(format!("stale page: dropped {dropped} → {now}, {} listed", got.ids.len()));
+    }
+
+    // Opened while 未读 is on, it stays open after a refresh drops it from the list.
+    let unread = this.update(cx, |app, _| app.mailbox.threads.get(2).map(|t| t.id.clone())).map_err(gone)?.ok_or("no unread mail")?;
+    update(cx, &mut |app, _, cx| {
+        app.list.delay = None;
+        app.select_thread(&unread);
+        app.refresh_all(None, cx);
+    })?;
+    let got = check(this, &core, cx, "未读 after opening one", PAGE_SIZE).await?;
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if got.ids.contains(&unread) || selected.as_deref() != Some(unread.as_str()) {
+        return Err(format!("the one opened under 未读: listed {}, open {selected:?}", got.ids.contains(&unread)));
+    }
+    update(cx, &mut |app, _, cx| app.set_filters(false, false, cx))?;
+    check(this, &core, cx, "全部 again", PAGE_SIZE).await?;
+
+    // A search hit in another mailbox, far down its archive: the list moves to that
+    // mailbox's Inbox and the conversation stays open, outside the list.
+    update(cx, &mut |app, window, cx| app.select_account(Some("acct-work".into()), window, cx))?;
+    settle(this, cx, "acct-work").await?;
+    let archive = ListScope { account_id: Some("acct-team".into()), folder_role: "archive".into(), ..ListScope::inbox() };
+    let deep = everything(&core, cx, &archive).await?.into_iter().last().ok_or("acct-team has no archive")?;
+    let (reader, id) = (core.clone(), deep.clone());
+    let detail = cx
+        .background_spawn(async move { reader.get_thread_detail(&id, false) })
+        .await
+        .map_err(|e| e.message().to_owned())?
+        .ok_or("the archived conversation is gone")?;
+    let message = detail.messages.last().ok_or("no message")?;
+    let hit = SearchResultItem {
+        thread_id: deep.clone(),
+        message_id: message.id.clone(),
+        account_id: "acct-team".into(),
+        account_color: String::new(),
+        subject: detail.summary.subject.clone(),
+        from_name: String::new(),
+        from_email: String::new(),
+        highlighted_snippet: String::new(),
+        is_spam: false,
+        date: message.date,
+        is_unread: false,
+        has_attachments: false,
+    };
+    update(cx, &mut |app, _, cx| app.open_search_hit(&hit, cx))?;
+    // Read and checked in the background first (app/detail.rs).
+    wait_until(this, cx, "the search hit opened", |app| app.selected.as_deref() == Some(deep.as_str())).await?;
+    let got = check(this, &core, cx, "acct-team Inbox after a search hit in its archive", PAGE_SIZE).await?;
+    let (selected, account, reader_open) = this
+        .update(cx, |app, _| (app.selected.clone(), app.sidebar.active_account.clone(), app.selected_thread().map(|t| t.id.clone())))
+        .map_err(gone)?;
+    if selected.as_deref() != Some(deep.as_str()) || reader_open.as_deref() != Some(deep.as_str()) || got.ids.contains(&deep) {
+        return Err(format!("search hit: open {selected:?} / {reader_open:?}, listed {}", got.ids.contains(&deep)));
+    }
+    if account.as_deref() != Some("acct-team") {
+        return Err(format!("search hit: the list shows {account:?}"));
+    }
+    // A refresh keeps it open.
+    update(cx, &mut |app, _, cx| app.refresh_all(None, cx))?;
+    check(this, &core, cx, "acct-team Inbox refreshed", PAGE_SIZE).await?;
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != Some(deep.as_str()) {
+        return Err(format!("the search hit was closed by a refresh: {selected:?}"));
+    }
+    reader_reads(this, &core, cx, &hit).await
+}
+
+/// The id the reader shows cards for, if any.
+fn reader_shows(app: &WaftApp) -> Option<String> {
+    app.reader.thread.as_ref().map(|v| v.thread_id.clone())
+}
+
+/// The reader's reads (app/detail.rs): in the background with the skeleton meanwhile, a
+/// result for a conversation no longer open dropped (but kept in memory), a conversation
+/// opened again shown at once from memory, the neighbours read ahead, a search hit dropped
+/// when something else was opened meanwhile, and one outside the list read for its summary
+/// and marked read.
+async fn reader_reads(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWindowContext, hit: &SearchResultItem) -> Step<()> {
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(gone)
+    };
+    let ids: Vec<String> = this.update(cx, |app, _| app.mailbox.threads.iter().map(|t| t.id.clone()).collect()).map_err(gone)?;
+    let (a, b) = (ids[40].clone(), ids[80].clone());
+
+    // A slow read of A, overtaken by B: A's result comes back while B is open and is dropped.
+    let mut waits = false;
+    update(cx, &mut |app, _, cx| {
+        app.detail.delay = Some(Duration::from_millis(300));
+        app.select_thread(&a);
+        waits = app.reader_waits() && app.reader.thread.is_none();
+        cx.notify();
+    })?;
+    if !waits {
+        return Err("opening a conversation not read yet did not show the skeleton".into());
+    }
+    pause(cx, 60).await;
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&b);
+        cx.notify();
+    })?;
+    pause(cx, 420).await;
+    let (shown, waits, a_kept) = this
+        .update(cx, |app, _| (reader_shows(app), app.reader_waits(), app.detail.cache.get(&a, false).is_some()))
+        .map_err(gone)?;
+    if shown.is_some() || !waits {
+        return Err(format!("the stale read of {a} was shown: reader shows {shown:?}, waiting {waits}"));
+    }
+    if !a_kept {
+        return Err("the stale read was not kept in memory".into());
+    }
+    wait_until(this, cx, "B read", |app| reader_shows(app).as_deref() == Some(b.as_str()) && !app.reader_waits()).await?;
+    println!("[list-e2e] reader: skeleton while reading, the overtaken read of {a} dropped, {b} shown");
+
+    // A again: from memory at once, in the same frame.
+    let mut at_once = None;
+    update(cx, &mut |app, _, cx| {
+        app.detail.delay = None;
+        app.select_thread(&a);
+        at_once = reader_shows(app);
+        cx.notify();
+    })?;
+    if at_once.as_deref() != Some(a.as_str()) {
+        return Err(format!("{a} opened again was not shown from memory: {at_once:?}"));
+    }
+    // Its neighbours are read ahead 160ms after it opened.
+    let (above, below) = (ids[39].clone(), ids[41].clone());
+    wait_until(this, cx, "the neighbours read ahead", |app| {
+        app.detail.cache.get(&above, false).is_some() && app.detail.cache.get(&below, false).is_some()
+    })
+    .await?;
+    let mut at_once = None;
+    update(cx, &mut |app, _, cx| {
+        app.step(1, cx);
+        at_once = reader_shows(app);
+        cx.notify();
+    })?;
+    if at_once.as_deref() != Some(below.as_str()) {
+        return Err(format!("J to a neighbour read ahead was not shown at once: {at_once:?}"));
+    }
+    println!("[list-e2e] reader: opened again from memory; neighbours read ahead, J shows the next at once");
+
+    // A search hit overtaken by a click on another conversation: the hit is dropped.
+    let other = ids[5].clone();
+    update(cx, &mut |app, _, cx| {
+        app.open_search_hit(hit, cx);
+        app.select_thread(&other);
+        cx.notify();
+    })?;
+    pause(cx, 400).await;
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != Some(other.as_str()) {
+        return Err(format!("an overtaken search hit was opened: {selected:?}"));
+    }
+    println!("[list-e2e] reader: an overtaken search hit is dropped");
+
+    // A conversation outside the list, opened (as a notification or a to-do does): read for
+    // its summary, then shown and marked read.
+    let scope = ListScope { account_id: Some("acct-personal".into()), folder_role: "archive".into(), only_unread: true, ..ListScope::inbox() };
+    let outside = everything(core, cx, &scope).await?.into_iter().next().ok_or("acct-personal has no unread archived mail")?;
+    let listed = this.update(cx, |app, _| app.mailbox.threads.iter().any(|t| t.id == outside)).map_err(gone)?;
+    if listed {
+        return Err(format!("{outside} is listed"));
+    }
+    let mut waits = false;
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&outside);
+        waits = app.reader_waits();
+        cx.notify();
+    })?;
+    if !waits {
+        return Err("a conversation outside the list did not wait for its read".into());
+    }
+    wait_until(this, cx, "the one outside the list", |app| {
+        reader_shows(app).as_deref() == Some(outside.as_str()) && app.selected_thread().is_some_and(|t| t.id == outside && !t.unread)
+    })
+    .await?;
+    let (o, id) = (core.clone(), outside.clone());
+    let unread = cx
+        .background_spawn(async move { o.get_thread_detail(&id, false) })
+        .await
+        .map_err(|e| e.message().to_owned())?
+        .is_some_and(|d| d.summary.is_unread);
+    if unread {
+        return Err(format!("{outside} opened outside the list is still unread in the database"));
+    }
+    let (asked, spent) = this.update(cx, |app, _| app.detail.stats.get()).map_err(gone)?;
+    println!("[list-e2e] reader: one outside the list read, shown and marked read; {asked} background reads, {spent:?} on the UI thread showing them");
+    Ok(())
+}

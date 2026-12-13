@@ -1,0 +1,928 @@
+// Mounts the current React main window on the synthetic data in fixtures/ui/main-window.json,
+// with a mocked backend, so the WebView interface can be captured as the reference the GPUI
+// client is compared against. Nothing here talks to a real account or the network.
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { MotionGlobalConfig } from "motion/react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { toast } from "sonner";
+import { App } from "@/App";
+import { useWaftmailStore, type SettingsTab } from "@/store/useWaftmailStore";
+import type { Account, Folder, MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
+import "@/styles/index.css";
+import data from "../fixtures/ui/main-window.json";
+/** `list_provider_presets` as the native build answers it (no OAuth client id in this build). */
+import providerPresets from "./provider-presets.json";
+import nativeCargo from "../apps/waftmail/Cargo.toml?raw";
+
+const bodies = import.meta.glob("../fixtures/mail/*.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const body = (name: string) => bodies[`../fixtures/mail/${name}.html`] ?? "";
+
+const [y, mo, d, h, mi] = data.now;
+const NOW = new Date(y, mo - 1, d, h, mi).getTime();
+
+function fixClock() {
+  const Real = Date;
+  class FixedDate extends Real {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(NOW);
+      else super(...(args as [number]));
+    }
+    static now() { return NOW; }
+  }
+  (globalThis as { Date: DateConstructor }).Date = FixedDate as unknown as DateConstructor;
+}
+
+const capabilities = { labels: true, threading: "native", serverSearch: true, drafts: true, sendAs: false, changeStream: "idle", realtime: "idle" };
+const accounts: Account[] = data.accounts.map((a) => ({
+  ...a,
+  provider: a.provider as Account["provider"],
+  authMethod: a.authMethod as Account["authMethod"],
+  signature: "",
+  serverConfig: { imapHost: "imap.example.test", imapPort: 993, imapTls: true, smtpHost: "smtp.example.test", smtpPort: 465, smtpTls: "tls", needsImapId: false },
+  capabilities,
+  needsReauth: false,
+  lastSyncedAt: NOW - 60_000,
+  createdAt: NOW - 400 * 86_400_000,
+}));
+type FixtureFolder = (typeof data.folders)[number] & { color?: string; system?: boolean; hidden?: boolean };
+const toFolder = (f: FixtureFolder, i: number): Folder => ({
+  id: `${f.accountId}:${f.role === "label" ? f.name : f.role}`,
+  accountId: f.accountId, name: f.name, remoteName: f.name, role: f.role,
+  color: f.color ?? null,
+  unreadCount: f.unread, totalCount: f.total, isPinned: false, sortOrder: i,
+  isSystem: f.system ?? f.role !== "label", isHidden: f.hidden ?? false,
+});
+let folders: Folder[] = data.folders.map(toFolder);
+
+/**
+ * The "sidebar-tree" demos' extra labels for Alex Chen's Gmail (the native client's
+ * `sidebar::TREE_FOLDERS`): nested Gmail labels, a system label, and a hidden one.
+ */
+const TREE_FOLDERS: FixtureFolder[] = [
+  { accountId: "acct-personal", role: "label", name: "工作", unread: 0, total: 2 },
+  { accountId: "acct-personal", role: "label", name: "工作/客户", unread: 2, total: 5, color: "#0088FF" },
+  { accountId: "acct-personal", role: "label", name: "工作/客户/2026", unread: 0, total: 1 },
+  { accountId: "acct-personal", role: "label", name: "工作/周报", unread: 0, total: 3 },
+  { accountId: "acct-personal", role: "label", name: "重要", unread: 1, total: 4, system: true },
+  { accountId: "acct-personal", role: "label", name: "社交", unread: 0, total: 9, system: true, hidden: true },
+];
+
+function summary(t: (typeof data.threads)[number]): ThreadSummary {
+  const account = accounts.find((a) => a.id === t.account)!;
+  return {
+    id: t.id, accountId: account.id, accountColor: account.color, accountEmail: account.email,
+    subject: t.subject, snippet: t.snippet, participants: [{ name: t.from[0], email: t.from[1] }],
+    lastDate: NOW - t.ago * 60_000, messageCount: t.count ?? 1, isUnread: !!t.unread,
+    isStarred: !!t.starred, isImportant: false, inInbox: true, isArchived: false, isTrash: false,
+    isSpam: false, isSent: false, isDraft: false, hasAttachments: !!t.attachments, trackerCount: 0,
+    otpCode: t.otp ?? null, labels: t.labels ?? [], folderId: `${account.id}:inbox`,
+  };
+}
+
+function detail(t: (typeof data.threads)[number]): ThreadDetail {
+  const s = summary(t);
+  const html = body(t.fixture);
+  return {
+    summary: s,
+    messages: [{
+      id: t.id + "-m1", threadId: t.id, accountId: s.accountId, rfcMessageId: t.id + "@example.test",
+      subject: t.subject, snippet: t.snippet, from: s.participants[0], replyTo: null,
+      to: [{ name: accounts.find((a) => a.id === t.account)!.displayName, email: s.accountEmail }],
+      cc: [], bcc: [], date: s.lastDate, isUnread: s.isUnread, isStarred: s.isStarred, isDraft: false,
+      bodyVersion: 1, htmlBody: html, textBody: t.snippet, trackerCount: 0, trackerVendors: [],
+      otpCode: s.otpCode, attachments: [],
+    }],
+  };
+}
+
+/**
+ * `earlier_message` in waftmail-core/src/sample.rs: the body of a conversation's earlier
+ * message (html, and the text its snippet is).
+ */
+function earlierMessage(from: string, to: string, subject: string, n: number, count: number) {
+  const text = `Hi ${to}, a note on "${subject}" (${n} of ${count} in this conversation). Thanks, ${from}`;
+  const html = `<div style="font-family:-apple-system,sans-serif;line-height:1.6"><p>Hi ${to},</p>`
+    + `<p>A note on “${subject}” (${n} of ${count} in this conversation).</p><p>Thanks,<br>${from}</p></div>`;
+  return { html, text };
+}
+
+/**
+ * What the "thread" comparisons add to the seeded database with sqlite3 (see
+ * native/scripts/seed-thread-extras.sh), by message number: two attachments on message 3 and
+ * two people in Cc on message 4.
+ */
+const THREAD_EXTRAS: Record<number, Pick<MessageDetail, "attachments"> | Pick<MessageDetail, "cc">> = {
+  3: {
+    attachments: [
+      ["eu-cluster-rollback-plan-final-v3-reviewed.pdf", "application/pdf", 182_340],
+      ["migration-timeline.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 48_212],
+    ].map(([filename, mimeType, size], n) => ({
+      id: `m3:att:${n}`, messageId: "", filename: filename as string, mimeType: mimeType as string,
+      size: size as number, isInline: false, contentId: null, localPath: null, previewDataUrl: null,
+    })),
+  },
+  4: { cc: [{ name: "Jonas Weber", email: "jonas@lumen.example" }, { name: "Mei Tan", email: "mei@lumen.example" }] },
+};
+
+/**
+ * A conversation of several messages for the "thread" demos, as `waftmail-native --data-dir …
+ * --seed` stores it (waftmail-core/src/sample.rs): the fixture's message last, after earlier
+ * ones that alternate with the account owner's replies, 47 minutes apart; every message with
+ * the local security check's "safe" verdict, as the database has it; and THREAD_EXTRAS.
+ */
+function conversation(t: (typeof data.threads)[number]): ThreadDetail {
+  const s = summary(t);
+  const account = accounts.find((a) => a.id === t.account)!;
+  const owner = { name: account.displayName, email: account.email };
+  const sender = s.participants[0];
+  const count = t.count ?? 1;
+  const messages: MessageDetail[] = [];
+  for (let index = 0; index < count; index++) {
+    const fromEnd = count - 1 - index;
+    const last = fromEnd === 0;
+    const byOwner = fromEnd % 2 === 1;
+    const [from, to] = byOwner ? [owner, sender] : [sender, owner];
+    const { html, text } = last ? { html: body(t.fixture), text: t.snippet } : earlierMessage(from.name, to.name, t.subject, index + 1, count);
+    const id = `${t.id}-m${index + 1}`;
+    messages.push({
+      id, threadId: t.id, accountId: s.accountId, rfcMessageId: `${t.id}.${index + 1}@example.test`,
+      subject: t.subject, snippet: text, from, replyTo: null, to: [to], cc: [], bcc: [],
+      date: s.lastDate - fromEnd * 47 * 60_000, isUnread: last && s.isUnread, isStarred: last && s.isStarred,
+      isAnswered: !last && !byOwner, isDraft: false, bodyVersion: 1, htmlBody: html, textBody: text,
+      trackerCount: 0, trackerVendors: [], otpCode: null, attachments: [],
+      securityAnalysis: {
+        messageId: id, riskLevel: "safe", score: 0, summary: "本封邮件的本地规则检查未发现明显风险。",
+        senderVerdict: `发件人 ${from.email} 格式与字符集正常。`, domainVerdict: "域名记录尚未取得，已完成本地规则检查。",
+        recommendation: "涉及登录、付款或敏感资料时，请另行核实对方身份。", findings: [],
+        domainHealth: { domain: from.email.split("@")[1], punycode: null, hasMx: null, hasSpf: null, dmarcPolicy: null, dmarcFound: null, checkedLive: false },
+        analyzedAt: NOW,
+      },
+      ...THREAD_EXTRAS[index + 1],
+    } as MessageDetail);
+  }
+  return { summary: s, messages };
+}
+
+export interface MountOptions {
+  theme: "light" | "dark";
+  language: string;
+  select?: string;
+  /** Opens a menu or dialog once the window is ready: "menu", "snooze", "snooze-popover", "spam", or the reader's 更多操作 menu ("reader-menu", with "reader-menu-move" its 移到 submenu). */
+  demo?: "menu" | "snooze" | "snooze-popover" | "spam" | "toast" | "toasts" | "reader-menu" | "reader-menu-move" | "reader-menu-move-recent"
+    | "custom-snooze" | "custom-snooze-error"
+    /** Settings opened on a tab (`setSettingsOpen(true, tab)`), as the macOS desktop app shows it. */
+    | `settings-${string}`
+    /** V: the 移到文件夹 picker, with 账单 used before ("-recent"), a search ("-query") or one that matches nothing ("-empty"). */
+    | "move-picker" | "move-picker-recent" | "move-picker-query" | "move-picker-empty"
+    /** ⌘K: the command palette, empty or with a query typed ("lumen": mail results; "归档": a command). */
+    | "palette" | "palette-mail" | "palette-command"
+    /** ⌘K, then 移动到… chosen: the palette's folder list. */
+    | "palette-move"
+    /** The sidebar (`openSidebarDemo`): the account popover, a mailbox chosen, the folder tree, a label's menu, rename and delete, a drag onto a folder. */
+    | `sidebar-${string}`
+    /** A conversation of several messages (`conversation`, `openThreadDemo`): as opened, a middle message expanded, all collapsed, opened from a search at message 3. */
+    | "thread" | "thread-middle" | "thread-collapsed" | "thread-focus"
+    /** 添加邮箱账号 (`openAccountDemo`): the providers, a provider's form, a failed test, the domain menu. */
+    | "add-account" | `add-account-${string}`
+    /** The strip under the list (`openAccountDemo`): Lumen's password refused, 更新密码 open, a sync under way. */
+    | `strip-${string}`
+    /**
+     * Translation (`openTranslationDemo`, with `pseudoTranslate` answering): the toolbar's
+     * translate button pressed; a word in the body selected, then the button pressed with the
+     * body focused ("reader-translate-selection@x,y", the window point of the word).
+     */
+    | "reader-translate" | `reader-translate-selection${string}`
+    /**
+     * The list's states (the native client's app/list_view.rs): the first read still under way,
+     * the first read failing, a refresh failing over the rows, a system folder with nothing in
+     * it, and the filters on.
+     */
+    | "list-loading" | "list-error" | "list-error-inline" | `list-empty-${string}`
+    | "list-filter-unread" | "list-filter-attachment" | "list-filter-both";
+}
+
+/** `list_threads` fails from now on (the "list-error" demos). */
+let failList = false;
+/** The list demos that open nothing in the reader: no list to open it from. */
+const NOTHING_OPEN_DEMOS = ["list-loading", "list-error"];
+/**
+ * The list demos read the list again after the conversation opened was marked read; the
+ * database would answer with it read, as the native sample mailbox does.
+ */
+const LIST_STATE_DEMO = /^list-(loading|error|error-inline|empty-.+|filter-.+)$/;
+const readThreads = new Set<string>();
+
+/** The fresh database's `get_translation_config` (`TranslationConfig::default()`). */
+const FRESH_TRANSLATION_CONFIG = {
+  provider: "google", targetLanguage: "", autoTranslate: "manual", deeplEndpoint: "",
+  microsoftRegion: "global", customBaseUrl: "", customModel: "", hasApiKey: false,
+};
+
+/**
+ * The stand-in translator the native client's sample mailbox answers with
+ * (`waftmail_mail_html::pseudo_translate`, and scripts/translate-export-entry.ts): every ASCII
+ * letter outside tags and character references becomes a Chinese character.
+ */
+const PSEUDO_TABLE = "安北测大饿风高和见技看了满你哦片去人是天优为我西言字";
+function pseudoTranslate(html: string): string {
+  let out = "";
+  let inTag = false;
+  let inReference = false;
+  for (const c of html) {
+    if (inTag) {
+      inTag = c !== ">";
+      out += c;
+    } else if (c === "<") {
+      inTag = true;
+      out += c;
+    } else if (inReference) {
+      inReference = /^[A-Za-z0-9#]$/.test(c);
+      out += c;
+    } else if (c === "&") {
+      inReference = true;
+      out += c;
+    } else if (/^[A-Za-z]$/.test(c)) {
+      out += PSEUDO_TABLE[c.toLowerCase().charCodeAt(0) - 97];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/** The translation demos, as a person does them (see `MountOptions.demo`). */
+async function openTranslationDemo(demo: string) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (demo === "reader-translate") {
+    document.querySelector<HTMLElement>("[data-reader-translate]")?.click();
+    await pause(1200);
+    return;
+  }
+  // A double click on the word at the point (WebKit selects the word), then the toolbar's
+  // translate button with the body still focused (its mousedown keeps the focus there).
+  // WebKit runs no listener in the script-disabled mail document, so the frame's own `t`
+  // listener can't be driven from here.
+  const [x, y] = (demo.split("+")[0].split("@")[1] ?? "700,300").split(",").map(Number);
+  const frame = document.querySelector<HTMLIFrameElement>('[data-tour="reader"] iframe');
+  const doc = frame?.contentDocument;
+  if (!frame || !doc) return;
+  const box = frame.getBoundingClientRect();
+  const caret = doc.caretRangeFromPoint(x - box.left, y - box.top);
+  const selection = doc.getSelection();
+  if (!caret || !selection) return;
+  selection.removeAllRanges();
+  selection.addRange(caret);
+  selection.modify("move", "backward", "word");
+  selection.modify("extend", "forward", "word");
+  frame.focus();
+  document.querySelector<HTMLElement>("[data-reader-translate]")?.click();
+  await pause(900);
+  // "...+reader-translate-result-select": the answer then selected, as a triple click on it
+  // does (the press moves the focus out of the mail frame).
+  if (demo.includes("+reader-translate-result-select")) {
+    await pause(600);
+    const result = document.querySelector<HTMLElement>("[data-mail-text-result]");
+    if (!result) return;
+    frame.blur();
+    window.focus();
+    document.getSelection()?.selectAllChildren(result);
+    await pause(100);
+  }
+}
+
+/**
+ * The "thread" demos, done as a person would: "thread" is the conversation as it opens (the
+ * last message expanded); "thread-middle" then a click on message 4's header; "thread-collapsed"
+ * a click on the last message's header; "thread-focus" opens it from a search result at
+ * message 3 (`selectThread` with the hit, as CommandPalette.tsx does).
+ */
+async function openThreadDemo(demo: string, select: string | undefined) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const cards = () => Array.from(document.querySelectorAll<HTMLElement>('[data-tour="reader"] article'));
+  if (demo === "thread-middle") cards()[3]?.querySelector("header")?.click();
+  if (demo === "thread-collapsed") cards().at(-1)?.querySelector("header")?.click();
+  if (demo === "thread-focus" && select) {
+    const t = data.threads.find((x) => x.id === select)!;
+    await useWaftmailStore.getState().selectThread(select, undefined, {
+      threadId: select, messageId: `${select}-m3`, accountId: t.account, accountColor: "", subject: t.subject,
+      fromName: t.from[0], fromEmail: t.from[1], highlightedSnippet: "", isSpam: false, date: NOW, isUnread: false, hasAttachments: false,
+    });
+  }
+  await pause(900);
+}
+
+/** The native client's version (its Cargo.toml), which its About page shows. */
+const NATIVE_VERSION = /^version\s*=\s*"([^"]+)"/m.exec(nativeCargo)?.[1] ?? "0.0.0";
+
+/**
+ * What a fresh database answers to `get_settings` (`AppSettings::default()` in
+ * src-tauri/src/models.rs), the native client's sample settings. The store's own defaults
+ * differ only in `blockRemoteImages`, kept on until the saved value arrives.
+ */
+function freshSettings(language: string, theme: string) {
+  return {
+    language, theme, listDensity: "card", shortcutPreset: "modern", blockRemoteImages: false,
+    blockTrackers: true, darkenMessages: true, sendDelaySeconds: 0, newMailNotifications: true,
+    signInNotch: true, markReadOnOpen: true, archiveAfterReply: false, confirmBeforeTrash: false,
+    textZoom: 1, syncWindowDays: null, closeToTray: true, launchAtLogin: false, startMinimized: false,
+    menuBarMode: false, autoExtractTodos: false, todoScanHours: 48, todoRules: "",
+  };
+}
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+function key(target: EventTarget, key: string) {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
+/** Where the sidebar demos point: x in the label rows, and each row's middle. */
+const SIDEBAR_POINT_X = 80;
+
+/** The middle of the sidebar row that accepts drops for `selector`, or of the label `name`. */
+function rowMiddle(selector: string): { x: number; y: number } | null {
+  const row = document.querySelector<HTMLElement>(selector);
+  if (!row) return null;
+  const box = row.getBoundingClientRect();
+  return { x: SIDEBAR_POINT_X, y: Math.round(box.top + box.height / 2) };
+}
+
+/**
+ * The sidebar demos, done as a person would: "-account…"/"-label…"/"-rename"/"-delete"/
+ * "-tree…"/"-drag-label" first choose Alex Chen's mailbox in the account popover.
+ * - sidebar-accounts: the account popover open (all mailboxes); "-scoped" with Alex Chen chosen.
+ * - sidebar-account: Alex Chen chosen: the flat 文件夹 / 标签 list.
+ * - sidebar-folders: all mailboxes, the folder section and Alex Chen's labels opened.
+ * - sidebar-label: the label 账单 chosen.
+ * - sidebar-label-menu: a right click on 账单; "sidebar-rename"/"sidebar-delete" then 重命名 / 删除标签.
+ * - sidebar-tree: nested Gmail labels, a system label and a hidden one (TREE_FOLDERS), the
+ *   hidden ones shown; "-collapsed" with 工作 collapsed and the hidden ones not shown.
+ * - sidebar-drag-label / sidebar-drag-archive: the first conversation dragged onto 账单
+ *   (Alex Chen chosen) / onto 归档邮件 (all mailboxes), not dropped.
+ */
+async function openSidebarDemo(demo: string) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const store = useWaftmailStore.getState();
+  const scoped = /^sidebar-(account$|accounts-scoped|label|rename|delete|tree|drag-label)/.test(demo);
+  if (scoped) {
+    await store.selectAccount("acct-personal");
+    await pause(400);
+  }
+  if (demo === "sidebar-accounts" || demo === "sidebar-accounts-scoped") {
+    document.querySelector<HTMLElement>('[data-tour="sidebar"] header [aria-haspopup="dialog"]')?.click();
+    await pause(500);
+    return;
+  }
+  if (demo === "sidebar-folders") {
+    document.querySelectorAll<HTMLDetailsElement>('[data-tour="sidebar"] nav details').forEach((d) => { d.open = true; });
+    await pause(300);
+    return;
+  }
+  if (demo === "sidebar-label") {
+    await store.selectFolder("label", "acct-personal:账单");
+    await pause(500);
+    return;
+  }
+  if (demo.startsWith("sidebar-tree")) {
+    if (demo === "sidebar-tree") {
+      document.querySelectorAll<HTMLDetailsElement>('[data-tour="sidebar"] nav details').forEach((d) => { d.open = true; });
+    } else {
+      document.querySelector<HTMLElement>('[data-tour="sidebar"] nav button[aria-label="收起 工作"]')?.click();
+    }
+    await pause(300);
+    return;
+  }
+  if (demo === "sidebar-label-menu" || demo === "sidebar-rename" || demo === "sidebar-delete") {
+    const at = rowMiddle('[data-drop-folder="acct-personal:账单"]');
+    if (!at) return;
+    document.elementFromPoint(at.x, at.y)?.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, button: 2 }),
+    );
+    await pause(400);
+    const item = demo === "sidebar-rename" ? "重命名" : demo === "sidebar-delete" ? "删除标签" : null;
+    if (item) {
+      Array.from(document.querySelectorAll<HTMLElement>("[role=menuitem]")).find((el) => el.textContent?.includes(item))?.click();
+      await pause(600);
+    }
+    return;
+  }
+  if (demo === "sidebar-drag-label" || demo === "sidebar-drag-archive") {
+    // A press on the first conversation (420, 200), then the pointer over the folder.
+    const row = document.elementFromPoint(420, 200);
+    row?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: "mouse", clientX: 420, clientY: 200 }));
+    const at = rowMiddle(demo === "sidebar-drag-label" ? '[data-drop-folder="acct-personal:账单"]' : '[data-drop-role="archive"]');
+    if (!at) return;
+    for (const [x, y] of [[400, 200], [at.x, at.y]]) {
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: "mouse", clientX: x, clientY: y }));
+      await pause(60);
+    }
+    await pause(300);
+    return;
+  }
+  await pause(300);
+}
+
+/** Sets a React-controlled input's value as typing does. */
+function typeInto(input: HTMLInputElement | null | undefined, value: string) {
+  if (!input) return;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** A button whose text (or name) contains `text`. */
+function buttonWith(text: string, root: ParentNode = document) {
+  return [...root.querySelectorAll<HTMLButtonElement>("button")]
+    .find((b) => (b.textContent ?? "").includes(text) || b.getAttribute("aria-label") === text);
+}
+
+/**
+ * The account demos (the native client's `account_demo`), done as a person would:
+ * - add-account: 添加邮箱账号 open on its providers; "-<preset id>" (qq, customImap, outlook,
+ *   gmail, zoho) with that provider's card clicked; "-result": 自定义邮箱 with an address,
+ *   a password and the servers typed, then 测试收发连接 refused (the mocked server says the
+ *   password is wrong); "-domains": QQ 邮箱 with its domain menu open.
+ * - strip-reauth: Lumen's password refused (`needsReauth`), the strip under the list;
+ *   "strip-password": its 更新密码 clicked; "strip-syncing": Alex Chen's sync under way.
+ * - settings-accounts-edit / -remove / -password / -storage: Settings › 账号 with Alex Chen's
+ *   编辑邮箱, Alex Chen's 移除账号, Lumen's 更新密码 or 本地存储's 管理 clicked.
+ */
+async function openAccountDemo(demo: string) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const store = useWaftmailStore.getState();
+  if (demo.startsWith("add-account")) {
+    store.setAddAccountOpen(true);
+    await pause(700);
+    const preset = demo === "add-account-result" ? "customImap" : demo === "add-account-domains" ? "qq" : demo.slice("add-account-".length);
+    const chosen = providerPresets.find((p) => p.id === preset);
+    if (demo === "add-account" || !chosen) return;
+    const card = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => {
+      const text = b.textContent ?? "";
+      return preset === "customImap" ? text.startsWith(chosen.name) : text.startsWith(SHORT_TITLES[preset] ?? chosen.name);
+    });
+    card?.click();
+    await pause(700);
+    if (demo === "add-account-result") {
+      typeInto(document.querySelector<HTMLInputElement>("#waft-account-email"), "alex@lumen.example");
+      typeInto(document.querySelector<HTMLInputElement>("#waft-account-password"), "not-the-password");
+      typeInto(document.querySelector<HTMLInputElement>("#waft-incoming-host"), "imap.lumen.example");
+      const smtp = [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")].find((i) => i.previousElementSibling?.textContent === "SMTP 主机");
+      typeInto(smtp, "smtp.lumen.example");
+      await pause(200);
+      buttonWith("测试收发连接")?.click();
+      await pause(900);
+    }
+    if (demo === "add-account-domains") {
+      document.querySelector<HTMLElement>("[data-address-domain]")?.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }),
+      );
+      await pause(600);
+    }
+    return;
+  }
+  if (demo === "strip-password") {
+    await pause(300);
+    buttonWith("更新密码")?.click();
+    await pause(700);
+    return;
+  }
+  if (demo === "strip-syncing") {
+    store.setSyncStatus({
+      accountId: "acct-personal", state: "syncing", detail: "", pendingOpsCount: 0,
+      progress: { folder: "收件箱", completed: 1240, total: 3480 },
+    });
+    await pause(700);
+    return;
+  }
+  if (demo.startsWith("settings-accounts-")) {
+    store.setSettingsOpen(true, "accounts");
+    await pause(900);
+    const rows = [...document.querySelectorAll<HTMLElement>("[role=dialog] .space-y-2\\.5")];
+    const row = (email: string) => rows.find((r) => r.textContent?.includes(email)) ?? document;
+    if (demo === "settings-accounts-edit") buttonWith("编辑邮箱", row("alex.chen@example.test"))?.click();
+    if (demo === "settings-accounts-remove") buttonWith("移除账号", row("alex.chen@example.test"))?.click();
+    if (demo === "settings-accounts-password") buttonWith("更新密码", row("alex@lumen.example"))?.click();
+    if (demo === "settings-accounts-storage") buttonWith("管理")?.click();
+    await pause(900);
+  }
+}
+
+/** `SHORT_LABELS`' titles (AddAccountModal.tsx): what the gallery's cards say. */
+const SHORT_TITLES: Record<string, string> = {
+  gmail: "Gmail", outlook: "Outlook", icloud: "iCloud", qq: "QQ 邮箱", netease163: "网易 163", netease126: "网易 126",
+  fastmail: "Fastmail", yahoo: "Yahoo", zoho: "Zoho", exmailQq: "腾讯企业邮", aliyunQiye: "阿里企业邮", feishu: "飞书邮箱",
+};
+
+/** Opens what `--demo` opens in the native client, the same way a person would. */
+async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string | undefined) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (demo.startsWith("sidebar-")) {
+    await openSidebarDemo(demo);
+    return;
+  }
+  if (demo === "thread" || demo.startsWith("thread-")) {
+    await openThreadDemo(demo, select);
+    return;
+  }
+  if (demo === "palette" || demo === "palette-mail" || demo === "palette-command" || demo === "palette-move") {
+    // ⌘K, then the query typed into the palette's field.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+    await pause(400);
+    const typed = demo === "palette-mail" ? "lumen" : demo === "palette-command" ? "归档" : "";
+    const input = document.querySelector<HTMLInputElement>("[cmdk-input]");
+    if (input && typed) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, typed);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await pause(600);
+    }
+    if (demo === "palette-move") {
+      document.querySelector<HTMLElement>('[cmdk-item][data-value="cmd:move"]')?.click();
+      await pause(400);
+    }
+    return;
+  }
+  if (demo === "list-error-inline") {
+    failList = true;
+    await useWaftmailStore.getState().refreshThreads();
+    await pause(400);
+    return;
+  }
+  if (demo.startsWith("list-empty-")) {
+    await useWaftmailStore.getState().selectFolder(demo.slice("list-empty-".length));
+    await pause(500);
+    return;
+  }
+  if (demo.startsWith("list-filter-")) {
+    const { toggleFilterUnread, toggleFilterAttachment } = useWaftmailStore.getState();
+    if (demo !== "list-filter-attachment") await toggleFilterUnread();
+    if (demo !== "list-filter-unread") await toggleFilterAttachment();
+    await pause(700);
+    return;
+  }
+  if (demo === "list-loading" || demo === "list-error") {
+    // The skeleton drawn still, as the native demo draws it (its pulse is checked by a test).
+    const still = document.head.appendChild(document.createElement("style"));
+    still.textContent = ".animate-pulse { animation: none !important; }";
+    await pause(300);
+    return;
+  }
+  if (demo === "list-compact") {
+    // 列表密度 紧凑单行, as the setting or the list header's toggle leaves it.
+    useWaftmailStore.setState((s) => ({ settings: { ...s.settings, listDensity: "list" } }));
+    await pause(500);
+    return;
+  }
+  if (demo === "trackers-off") {
+    // 阻止跟踪器 turned off while the mail is open: its frame is sanitized again.
+    useWaftmailStore.setState((s) => ({ settings: { ...s.settings, blockTrackers: false } }));
+    await pause(700);
+    return;
+  }
+  if (demo.startsWith("add-account") || demo.startsWith("strip-") || demo.startsWith("settings-accounts-")) {
+    await openAccountDemo(demo);
+    return;
+  }
+  if (demo.startsWith("settings-agent")) {
+    // Agent 访问 has no tab of its own (normalizeTab opens 通用): its item is clicked.
+    useWaftmailStore.getState().setSettingsOpen(true, "general");
+    await pause(900);
+    const item = [...document.querySelectorAll<HTMLButtonElement>("aside button")]
+      .find((b) => /Agent/.test(b.textContent ?? ""));
+    item?.click();
+    await pause(600);
+    return;
+  }
+  if (demo === "settings-contacts-preview") {
+    // 导入联系人 with a file chosen: the hidden file input changes, then the preview shows.
+    useWaftmailStore.getState().setSettingsOpen(true, "contacts");
+    await pause(900);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    if (input) {
+      const files = new DataTransfer();
+      files.items.add(new File([CONTACTS_CSV], "contacts.csv", { type: "text/csv" }));
+      input.files = files.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await pause(600);
+    return;
+  }
+  if (demo === "settings-translation-test") {
+    // 翻译, then 测试翻译 (answered as the native sample mailbox answers it).
+    useWaftmailStore.getState().setSettingsOpen(true, "translation");
+    await pause(900);
+    buttonWith("测试翻译")?.click();
+    await pause(600);
+    return;
+  }
+  if (demo.startsWith("settings-translation-")) {
+    // 翻译, then another engine chosen in its select (the page's third).
+    useWaftmailStore.getState().setSettingsOpen(true, "translation");
+    await pause(900);
+    const engine = document.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')[2];
+    if (engine) {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(engine, demo.slice("settings-translation-".length));
+      engine.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    await pause(600);
+    return;
+  }
+  if (demo.startsWith("settings-")) {
+    // The sidebar's gear button or ⌘, with a tab chosen, as `setSettingsOpen(true, tab)` does
+    // from elsewhere in the app; then the lazily loaded dialog settles.
+    useWaftmailStore.getState().setSettingsOpen(true, demo.slice("settings-".length) as SettingsTab);
+    await pause(900);
+    return;
+  }
+  if (demo === "toast" || demo === "toasts") {
+    // mutateThreads' toast after archiving (useWaftmailStore.ts), and two before it.
+    if (demo === "toasts") {
+      toast("没有未读邮件");
+      await pause(120);
+      toast.error("操作未完成：网络连接已断开");
+      await pause(120);
+    }
+    toast.success("已归档", { action: { label: "撤销", onClick: () => {} } });
+    await pause(1200);
+    return;
+  }
+  if (demo === "custom-snooze" || demo === "custom-snooze-error") {
+    // L, then 自定义提醒时间: the dialog with its date and time field focused.
+    key(document.body, "l");
+    await pause(500);
+    const custom = Array.from(document.querySelectorAll<HTMLElement>("button, [role=menuitem]"))
+      .find((el) => el.textContent?.includes("自定义提醒时间"));
+    custom?.click();
+    await pause(600);
+    if (demo === "custom-snooze-error") {
+      // A time an hour ago (the fixture's clock is 09:30), then 设置提醒: the message under
+      // the field.
+      const input = document.querySelector<HTMLInputElement>('dialog input[type="datetime-local"]');
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, "2026-12-10T08:30");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await pause(100);
+        Array.from(document.querySelectorAll<HTMLButtonElement>("dialog button"))
+          .find((el) => el.textContent?.includes("设置提醒"))?.click();
+        await pause(300);
+      }
+    }
+    return;
+  }
+  if (demo.startsWith("move-picker")) {
+    // V with the conversation open (useHotkeys.ts), then, for "-query" and "-empty", text typed
+    // into the picker's search box.
+    key(document.body, "v");
+    await pause(500);
+    const query = demo === "move-picker-query" ? "a" : demo === "move-picker-empty" ? "zz" : null;
+    const input = document.querySelector<HTMLInputElement>('[role=dialog] input[role=combobox]');
+    if (query !== null && input) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await pause(300);
+    }
+    await pause(300);
+    return;
+  }
+  if (demo.startsWith("reader-translate")) {
+    await openTranslationDemo(demo);
+    return;
+  }
+  if (demo === "snooze-popover") {
+    // L: the snooze choices below the reader's clock button (SnoozePopover).
+    key(document.body, "l");
+    await pause(800);
+    return;
+  }
+  if (demo === "reader-menu" || demo === "reader-menu-move" || demo === "reader-menu-move-recent") {
+    // A click on the reader's 更多操作 button (Radix opens on pointerdown), then ArrowDown to
+    // the first item; for the move submenu, down to 移到 and ArrowRight.
+    const trigger = document.querySelector<HTMLElement>('button[aria-label="更多操作"]');
+    trigger?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+    await pause(300);
+    const content = document.querySelector<HTMLElement>("[role=menu]");
+    if (!content) return;
+    const items = Array.from(content.querySelectorAll<HTMLElement>("[role=menuitem]"));
+    const target = demo === "reader-menu" ? 0 : items.findIndex((el) => el.textContent?.includes("移到"));
+    for (let i = 0; i <= target; i++) {
+      key(document.activeElement ?? content, "ArrowDown");
+      await pause(30);
+    }
+    if (demo !== "reader-menu") {
+      key(document.activeElement ?? content, "ArrowRight");
+      await pause(300);
+    }
+    await pause(500);
+    return;
+  }
+  if (demo === "spam") {
+    void useWaftmailStore.getState().mutateThreads(select ? [select] : [], "spam");
+    await pause(500);
+    return;
+  }
+  // In the app a key pressed in an open context menu also reaches the window's list
+  // shortcuts (useHotkeys doesn't check for open menus), so ArrowDown moved the reader to
+  // the next conversation as well. Keep the reader still so the menus can be compared;
+  // the native client doesn't pass menu keys on.
+  document.addEventListener("keydown", (e) => {
+    if ((e.target as Element | null)?.closest?.("[role=menu]")) e.stopPropagation();
+  });
+  const row = document.elementFromPoint(420, 200);
+  row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 420, clientY: 200, button: 2 }));
+  await pause(300);
+  const content = document.querySelector<HTMLElement>("[role=menu]");
+  if (!content) return;
+  const presses = demo === "menu" ? 2 : 5;
+  for (let i = 0; i < presses; i++) {
+    key(document.activeElement ?? content, "ArrowDown");
+    await pause(30);
+  }
+  if (demo === "snooze") {
+    key(document.activeElement ?? content, "ArrowRight");
+    await pause(300);
+    key(document.activeElement ?? content, "ArrowDown");
+  }
+  await pause(500);
+}
+
+/** The file 联系人 previews; the native demo reads the same rows from native/target/settings-contacts.csv. */
+const CONTACTS_CSV = "Name,E-mail Address\n林晓,lin.xiao@example.test\nMara Ortiz,mara@example.test\n,not-an-address\nMara again,MARA@example.test\n";
+
+/** The backend's answers the Settings dialog needs, as a fresh database gives them. */
+function settingsAnswer(command: string, options: MountOptions, args: Record<string, unknown> = {}): unknown {
+  switch (command) {
+    case "get_settings": return freshSettings(options.language, options.theme);
+    case "plugin:app|version": return NATIVE_VERSION;
+    // Supported, so 检查更新 shows; nothing here checks or downloads anything.
+    case "desktop_update_target": return "darwin-aarch64";
+    case "get_cache_stats":
+      return [data.threads.length, data.threads.reduce((sum, t) => sum + utf8Length(body(t.fixture)), 0)];
+    case "list_allowed_image_senders": return [];
+    case "get_translation_config": return FRESH_TRANSLATION_CONFIG;
+    // What a fresh database saves: no key for any engine but Google's (none needed).
+    case "save_translation_config": {
+      const req = (args.req ?? {}) as Record<string, unknown>;
+      const { apiKey: _key, ...saved } = req;
+      return { ...FRESH_TRANSLATION_CONFIG, ...saved, hasApiKey: saved.provider === "google" };
+    }
+    // The native sample mailbox's engine test: the stand-in translator, no network.
+    case "test_translation_config":
+      return { ok: true, translatedSample: pseudoTranslate("Hello, your monthly invoice is ready to review."), detectedLanguage: null, message: "Google 翻译 连接成功", latencyMs: 0 };
+    case "get_ai_config":
+      return { enabled: false, providerPreset: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", autoAnalyzePhishing: false, hasApiKey: false };
+    // The native client doesn't read the system's notification permission: no row.
+    case "notification_permission": return "unsupported";
+    case "menu_bar_icon_in_view": return true;
+    // Agent 访问: off in a fresh database; `-on` and `-ready` with the first mailbox and
+    // drafts allowed, the listener not running (as in the native client) or running.
+    case "get_agent_access": {
+      const on = options.demo === "settings-agent-on" || options.demo === "settings-agent-ready";
+      return {
+        enabled: on, accountId: on ? accounts[0]?.id ?? null : null, allowDrafts: on,
+        listening: options.demo === "settings-agent-ready",
+        command: "'/Applications/Waft.app/Contents/MacOS/Waft' agent",
+      };
+    }
+    // What the native client's database counts for CONTACTS_CSV in a fresh seeded mailbox.
+    case "preview_contact_import": return { added: 2, duplicates: 1, invalid: 1 };
+    // Settings › 账号 as the native sample mailbox has it: nothing to review, nothing kept
+    // that removing would lose, no attachment cached.
+    case "review_sync_ops": return [];
+    case "account_removal_counts": return [0, 0, 0];
+    case "local_storage_info": return { canClear: true, attachmentBytes: 0, olderBodies: 0, olderBodyBytes: 0, reclaimableDbBytes: 0 };
+    default: return undefined;
+  }
+}
+
+export function mount(options: MountOptions) {
+  fixClock();
+  if (options.demo?.startsWith("sidebar-tree")) folders = [...data.folders, ...TREE_FOLDERS].map(toFolder);
+  // The strip demos: Lumen's server stopped taking its password.
+  if (options.demo === "strip-reauth" || options.demo === "strip-password") accounts[1].needsReauth = true;
+  // Captures show every motion animation at its end state.
+  MotionGlobalConfig.skipAnimations = true;
+  try {
+    localStorage.setItem("waftmail.firstRun.intro", "1");
+    localStorage.setItem("waftmail.firstRun.tour", "1");
+    // WebKit keeps localStorage between captures; only the "-recent" demos have a recent move
+    // target (账单, as after one move there), set before the window first renders.
+    if (options.demo?.endsWith("-recent")) localStorage.setItem("waftmail.moveTargets.v1", JSON.stringify(["acct-personal:账单"]));
+    else localStorage.removeItem("waftmail.moveTargets.v1");
+    // Every label starts expanded (the "-collapsed" demo collapses one itself).
+    localStorage.removeItem("waftmail.collapsedLabels");
+  } catch {}
+  // Settings as the macOS desktop app draws it (its Agent 访问 page, the notch and
+  // lightweight-mode rows, the version and 检查更新 under About), which the native client ports.
+  const settingsDemo = options.demo?.startsWith("settings-") ?? false;
+  if (settingsDemo) (globalThis as { isTauri?: boolean }).isTauri = true;
+  // Conversations of several messages are served whole only for the "thread" demos; the
+  // others keep the one-message conversations the earlier captures were made with.
+  const threadDemo = options.demo === "thread" || (options.demo?.startsWith("thread-") ?? false);
+  mockWindows("main");
+  mockIPC(async (command, args) => {
+    const a = (args ?? {}) as Record<string, unknown>;
+    if (settingsDemo) {
+      const answer = settingsAnswer(command, options, a);
+      if (answer !== undefined) return answer;
+    }
+    switch (command) {
+      case "get_settings":
+        return { ...useWaftmailStore.getState().settings, language: options.language, theme: options.theme };
+      case "list_accounts": return accounts;
+      case "list_folders": return a.accountId ? folders.filter((f) => f.accountId === a.accountId) : folders;
+      case "update_folder_meta": return null;
+      case "set_folder_hidden": return null;
+      case "list_provider_presets": return providerPresets;
+      // 测试收发连接 in the "add-account-result" demo: the server refuses the password.
+      case "test_imap_connection": return { ok: false, message: "邮箱服务器拒绝了密码或授权码: AUTHENTICATIONFAILED" };
+      case "mutate_threads": {
+        const req = (a.req ?? {}) as { threadIds?: string[]; action?: string };
+        if (LIST_STATE_DEMO.test(options.demo ?? "") && req.action === "read") for (const id of req.threadIds ?? []) readThreads.add(id);
+        return null;
+      }
+      case "list_threads": {
+        // The list demos: the first read never comes back, or fails; an empty system folder.
+        if (options.demo === "list-loading") return new Promise(() => {});
+        if (failList || options.demo === "list-error") throw new Error("list_threads failed");
+        if (options.demo?.startsWith("list-empty-") && a.folderRole !== "inbox") return [];
+        if (LIST_STATE_DEMO.test(options.demo ?? "")) {
+          const { onlyUnread, hasAttachment } = a as { onlyUnread?: boolean; hasAttachment?: boolean };
+          return data.threads.filter((t) => !a.accountId || t.account === a.accountId).map(summary)
+            .map((s) => (readThreads.has(s.id) ? { ...s, isUnread: false } : s))
+            .filter((s) => (!onlyUnread || s.isUnread) && (!hasAttachment || s.hasAttachments));
+        }
+        const accountId = a.accountId as string | undefined;
+        // A label lists what is filed in it; the fixture files everything in the Inbox.
+        const folderId = a.folderId as string | undefined;
+        return data.threads.filter((t) => !accountId || t.account === accountId).map(summary)
+          .filter((s) => !folderId || s.folderId === folderId)
+          .filter((s) => !(a as { onlyUnread?: boolean }).onlyUnread || s.isUnread);
+      }
+      case "get_thread_detail": {
+        const t = data.threads.find((x) => x.id === a.threadId);
+        return t ? (threadDemo && (t.count ?? 1) > 1 ? conversation(t) : detail(t)) : null;
+      }
+      case "get_message_body": {
+        if (threadDemo) {
+          const m = data.threads.filter((t) => (t.count ?? 1) > 1).flatMap((t) => conversation(t).messages)
+            .find((x) => x.id === a.messageId);
+          if (m) return { htmlBody: m.htmlBody, textBody: m.textBody, inlinePreviews: {} };
+        }
+        const t = data.threads.find((x) => x.id + "-m1" === a.messageId);
+        return t ? { htmlBody: body(t.fixture), textBody: t.snippet, inlinePreviews: {} } : null;
+      }
+      case "get_triage_counts": return {};
+      case "get_translation_config": return FRESH_TRANSLATION_CONFIG;
+      case "translate_segments": {
+        const req = (a.req ?? {}) as { segments?: string[] };
+        return {
+          translations: (req.segments ?? []).map(pseudoTranslate),
+          detectedLanguage: null, provider: "google", providerLabel: "Google 翻译", fromCache: false,
+        };
+      }
+      case "list_mail_todos": return [];
+      case "search_messages": {
+        // A plain substring match over subject and snippet, the first match in the snippet
+        // marked as FTS5 marks it (the native client's sample mode searches the same way).
+        const req = (a.req ?? {}) as { query?: string; accountId?: string | null; limit?: number };
+        const query = String(req.query ?? "").trim().toLowerCase();
+        if (!query) return [];
+        return data.threads
+          .filter((t) => !req.accountId || t.account === req.accountId)
+          .filter((t) => (t.subject + "\n" + t.snippet).toLowerCase().includes(query))
+          .slice(0, req.limit ?? 20)
+          .map((t) => {
+            const s = summary(t);
+            const at = t.snippet.toLowerCase().indexOf(query);
+            const snippet = at < 0 ? t.snippet
+              : t.snippet.slice(0, at) + "\u0001" + t.snippet.slice(at, at + query.length) + "\u0002" + t.snippet.slice(at + query.length);
+            return {
+              threadId: t.id, messageId: t.id + "-m1", accountId: s.accountId, accountColor: s.accountColor,
+              subject: t.subject, fromName: t.from[0], fromEmail: t.from[1], highlightedSnippet: snippet,
+              isSpam: false, date: s.lastDate, isUnread: s.isUnread, hasAttachments: s.hasAttachments,
+            };
+          });
+      }
+      default: return null;
+    }
+  }, { shouldMockEvents: true });
+  const host = document.body.appendChild(document.createElement("div"));
+  host.id = "root";
+  const root = createRoot(host);
+  flushSync(() => root.render(<App />));
+  const ready = async () => {
+    const nothingOpen = NOTHING_OPEN_DEMOS.includes(options.demo ?? "");
+    for (let i = 0; i < 100 && !nothingOpen && useWaftmailStore.getState().threads.length === 0; i++) await new Promise((r) => setTimeout(r, 30));
+    if (options.select && !nothingOpen) await useWaftmailStore.getState().selectThread(options.select);
+    // Let the reader frame load and settle its height.
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const frame = document.querySelector<HTMLIFrameElement>('[data-tour="reader"] iframe');
+      if (!options.select || (frame && frame.getBoundingClientRect().height > 150)) break;
+    }
+    await new Promise((r) => setTimeout(r, 700));
+    if (options.demo) await openDemo(options.demo, options.select);
+    (window as { __waftReady?: boolean }).__waftReady = true;
+  };
+  void ready();
+}

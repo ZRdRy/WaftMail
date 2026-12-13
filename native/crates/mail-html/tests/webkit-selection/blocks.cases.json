@@ -1,0 +1,21 @@
+{
+  "all": [{"op": "selectAll"}],
+  "tri_first_line": [{"op": "clickText", "text": "First line", "char": 1, "count": 3}],
+  "tri_second_line": [{"op": "clickText", "text": "Second", "char": 1, "count": 3}],
+  "drag_br": [{"op": "dragText", "from": "First line", "fromChar": 1, "to": "Nested", "toChar": 2}],
+  "drag_lists": [{"op": "dragText", "from": "heading", "fromChar": 2, "to": "First", "toNth": 1, "toChar": 3}],
+  "drag_pre": [{"op": "dragText", "from": "pre line 1", "fromChar": 1, "to": "No margin one", "toChar": 3}],
+  "drag_no_margin": [{"op": "dragText", "from": "No margin one", "fromChar": 1, "to": "Head B", "toChar": 2}],
+  "drag_table": [{"op": "dragText", "from": "No margin two", "fromChar": 1, "to": "Cell 2", "toChar": 2}],
+  "drag_cells": [{"op": "dragText", "from": "Head A", "fromChar": 1, "to": "Cell 1", "toChar": 3}],
+  "drag_inline_block": [{"op": "dragText", "from": "Before", "fromChar": 1, "to": "upper", "toChar": 1}],
+  "drag_last": [{"op": "dragText", "from": "upper", "fromChar": 1, "to": "Last block", "toChar": 4}],
+  "drag_quote_heading": [{"op": "dragText", "from": "Nested", "fromChar": 0, "to": "heading", "toChar": 3}],
+  "dbl_upper": [{"op": "clickText", "text": "upper", "char": 1, "count": 2}],
+  "dbl_nbsp": [{"op": "clickText", "text": "nbsp", "char": 1, "count": 2}],
+  "dbl_pre": [{"op": "clickText", "text": "pre line 2", "char": 5, "dx": 0.3, "count": 2}],
+  "tri_cell": [{"op": "clickText", "text": "Cell 1", "char": 1, "count": 3}],
+  "tri_li": [{"op": "clickText", "text": "Two item", "char": 1, "count": 3}],
+  "tri_heading": [{"op": "clickText", "text": "heading", "char": 1, "count": 3}],
+  "tri_pre": [{"op": "clickText", "text": "pre line 1", "char": 1, "count": 3}]
+}

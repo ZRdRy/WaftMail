@@ -1,0 +1,96 @@
+//! The desktop app's data layer for the native client: the same SQLite database (schema,
+//! migrations, queries) and the same models, compiled from `src-tauri/src` without Tauri.
+//!
+//! Use [`Core`]: open a data directory, then read accounts, folders, conversations and message
+//! bodies, and change read/star flags, exactly as the app's commands of the same names do.
+//! [`Core::start_mail`] turns on the app's mail protocols (IMAP, POP3, SMTP, Gmail, Graph):
+//! adding and removing accounts, sync, IDLE, the outbox and server-side changes. See README.md.
+
+// The app's own source files, compiled as they are. The directory path keeps their nested
+// modules (`security/phrases.rs`, `db/*.rs`) where they are in the app.
+#[path = "../../../../src-tauri/src"]
+// `deprecated`: rustls marks the ring provider the app's mail TLS uses (`mail/tls.rs`); the
+// app's own build reports that.
+#[allow(dead_code, unused_imports, deprecated, clippy::all)]
+mod app {
+    pub mod credentials;
+    // `db/mod.rs` as it is, plus one child module of ours: the app's write connection for the
+    // native client's own writes (see db_writer.rs). Its `mod schema;` and the rest still load
+    // from `src-tauri/src/db/`.
+    pub mod db {
+        include!("../../../../src-tauri/src/db/mod.rs");
+        #[path = "../../../native/crates/waftmail-core/src/db_writer.rs"]
+        pub(crate) mod native_writer;
+    }
+    pub mod http;
+    // The AI assistant and mail translation, whole (src/translation.rs, src/assistant.rs).
+    pub mod ai;
+    pub mod translate;
+    pub mod mail;
+    pub mod models;
+    pub mod privacy;
+    pub mod security;
+    pub mod sign_in;
+    pub mod providers {
+        pub mod discovery;
+        pub mod presets;
+    }
+}
+
+// The desktop's mail code opens OAuth sign-in pages with `tauri_plugin_opener::OpenerExt`; the
+// stand-in for `tauri` (crates/waftmail-host) provides it too, opening the default browser.
+extern crate tauri as tauri_plugin_opener;
+
+// What the shared files reach as `crate::…` but cannot be compiled here as a whole.
+#[allow(dead_code, unused_imports, clippy::all)]
+mod shim;
+
+// The paths the shared files use (`crate::db`, `crate::models`, `crate::mail::imap`, …).
+#[cfg(target_os = "macos")]
+use shim::agent;
+#[cfg(test)]
+use shim::outbox::open_startup_database;
+#[cfg(test)]
+use shim::perf_tests;
+use shim::outbox::{DELIVERY_CHANGED, DELIVERY_SLOTS};
+use shim::{
+    account_sync, commands, decision, desktop_update, mail_notifications, main_window, sign_in_notch, todos,
+};
+use app::{credentials, db, mail, privacy, providers, security, sign_in};
+use app::{ai, translate};
+// `http.rs` as it is, with a test-only route for the translation services (see shim/mod.rs).
+use shim::http;
+
+pub use app::models;
+pub use app::security::LinkPreview;
+
+mod api;
+mod events;
+pub mod sample;
+mod service;
+mod settings;
+// Mail translation and the AI assistant (translate.rs, ai.rs).
+pub mod assistant;
+mod translation;
+pub use translation::provider_display_name;
+
+pub use settings::{AccountProfile, MailboxProfile};
+pub use api::{AgentAccess, ContactImport};
+// The local Agent bridge and `waftmail-native --data-dir DIR agent …` (src-tauri/src/agent).
+mod agent_bridge;
+#[cfg(target_os = "macos")]
+pub use agent_bridge::{desktop_agent_cli_if_requested, AgentDraftOpen};
+pub use agent_bridge::{run_agent_cli_if_requested, AgentStatus, EditingDraft};
+
+pub use api::{
+    link_preview, link_warning_for_sender, Core, DiscardedDrafts, Error, PageCursor, Result, ThreadChange, ThreadFlag, ThreadQuery,
+    DATABASE_FILE,
+};
+pub use events::{DataChange, Events, MailEvent, NewMail, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
+pub use service::{
+    CredentialStore, LocalStorageInfo, MailOptions, QueuedDelivery, StorageCleanup, DESKTOP_SERVICE, NATIVE_DEV_SERVICE,
+};
+pub use models::{
+    Account, AttachmentInfo, AuthMethod, Folder, MessageBody, MessageDetail, Participant, PendingOp,
+    ProviderKind, ThreadDetail, ThreadSummary,
+};

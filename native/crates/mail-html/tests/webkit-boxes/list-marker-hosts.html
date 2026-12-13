@@ -1,0 +1,68 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.25"><title>Where an outside list marker goes</title></head>
+<!-- A list item whose content doesn't begin with a line: WebKit puts the outside marker in the
+first block that makes no line (empty, white space or empty inlines), whose margins then don't
+collapse through it although it stays 0px tall; a run of empty inlines in the item itself gets a
+full line; an item beginning with a table or image gets a collapsed line ahead of it, and one
+beginning with an inline that begins with a block gets it just ahead of that block. Each case
+sits in a bordered box so that margins can't collapse from one case into the next. -->
+<body style="margin:0;padding:2px 0;font:14.5px/1.7 Helvetica">
+<div style="border-top:1px solid #000"><ul><li><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin:20px 0"></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin-bottom:20px"></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin-top:20px"></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><div><table><tr><td>cell</td></tr></table></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><p></p></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><div></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p style="margin:20px 0 0"></p><p style="margin:0 0 10px"></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><div style="display:flex">x</div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin-bottom:20px"></div><div>x</div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin-bottom:20px"></div><ul><li>x</li></ul></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><hr></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin:20px 0"></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><table style="margin-top:20px"><tr><td>c</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><img style="display:block;margin-top:20px;width:10px;height:10px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin:0 0 20px"><p style="margin:5px 0 0"></p></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="margin:5px 0 0"><p style="margin:0 0 20px"></p></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="padding-top:3px"></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="height:10px;margin-bottom:20px"></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="float:left;width:5px;height:5px"></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><font></font><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><br><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><table><tr><td>cell</td></tr></table></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div> </div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><span></span></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><font></font></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><h2 style="margin:20px 0"></h2><p>text</p></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><p></p></div><div>x</div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><table><tr><td>cell</td></tr></table><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><img style="display:block;width:10px;height:10px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div style="position:absolute"></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><!-- c --><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p>text</li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span></span><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><font></font></div><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><font></font><div>x</div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li> <p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span></span>  <span></span><p></p><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><font></font><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div></div><font></font><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><font></font><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><font></font><div></div></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><a name="x"></a><p>text</p></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span><p></p></span><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span style="display:contents"><p></p></span><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ol><li><div style="margin:20px 0"></div></li></ol></div>
+<div style="border-top:1px solid #000"><ul><li><span><p>x</p></span></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span><p></p>text</span></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><b><span><p></p></span></b><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span>  <p></p></span><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><div><span><p></p></span></div><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><p></p><span><p></p></span><table><tr><td>cell</td></tr></table></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span><table style="margin-top:20px"><tr><td>c</td></tr></table></span></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span><div style="margin-top:20px">x</div></span></li></ul></div>
+<div style="border-top:1px solid #000"><ul><li><span><p></p></span><p>t</p></li></ul></div>
+</body></html>

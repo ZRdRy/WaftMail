@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.01"><title>layout units</title></head>
+<!-- WebKit keeps box geometry in 1/64px layout units and converts a length to them by cutting
+it toward zero (`LayoutUnit(float)`): a 1em margin at 16.965px is 16.953125px, not 16.965. A
+number or percentage `line-height` multiplies the font size as a layout unit and cuts the
+product too: 1.7 at 16.965px is 28.8125px. Each case stacks several such boxes, so a 1/64px
+difference per box shows up in the ones after it. Font sizes, margins and paddings that are
+whole 64ths (14.5px, 4px) are unaffected. -->
+<body style="margin:0;padding:2px 0;font-family:-apple-system;font-size:14.5px;line-height:1.7">
+<div style="padding:4px"><h3>Heading one</h3><div>body text</div><h3>Heading two</h3><div>more text</div></div>
+<div style="font-size:13.333px"><p style="margin:0.777em 0;padding:0.333em">p one</p><p style="margin:0.777em 0;padding:0.333em">p two</p><p style="margin:0.777em 0;padding:0.333em">p three</p></div>
+<div style="font-size:11px;line-height:170%"><div>percent one</div><div>percent two</div><div>percent three</div></div>
+<div style="font-size:17.3px;line-height:1.33"><div>number one</div><div>number two</div><div>number three</div></div>
+<div><div style="height:20.777px">h</div><div style="height:20.777px">h</div><div style="min-height:10.51px;margin-top:-0.777em"></div><div style="height:7.3px">h</div></div>
+<div style="font-size:1.17em"><div style="width:100.33px;padding-left:1.1em;margin-left:0.37em;border-left:1px solid">x</div><div style="width:10.4em">y</div></div>
+<div style="font-size:0.83em"><span style="display:inline-block;width:3.33em;height:1.11em;margin:0.29em">a</span><span style="display:inline-block;width:3.33em;height:1.11em;margin:0.29em">b</span></div>
+<table style="border-spacing:0.37em;font-size:13px"><tr><td style="padding:0.29em;height:1.77em">c</td><td style="padding:0.29em">d</td></tr><tr><td style="padding:0.29em">e</td><td style="padding:0.29em">f</td></tr></table>
+<ul style="font-size:15.3px;margin:0.7em 0;padding-left:2.1em"><li>one</li><li>two</li></ul>
+</body></html>

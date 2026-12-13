@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.1"><title>ruby annotations</title></head>
+<!-- `<ruby>` as WebKit lays it out: each annotation over its base, on the top of the base's
+content area, as tall as its fonts' content area (Hiragino's text box descent is 3px); pairs as
+wide as the wider of base and annotation, both spread space-around; a wide annotation overhangs
+plain neighbours by up to half its font size, but not another ruby or the block's edge. The line
+grows by the annotation less the leading (on a block's first line, less the half-leading above
+it). `<rp>` is hidden. Hiragino lines also check WebKit's text box: the leading is shared
+around a 16.2px box at 15px, not a 15px one. -->
+<body style="margin:0;padding:2px 0;font-family:'Hiragino Kaku Gothic ProN';font-size:15px">
+<div style="line-height:1.7;width:300px"><span>あ</span><br><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:1.2;width:300px"><span>あ</span><br><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:2.5;width:300px"><span>あ</span><br><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:normal;width:300px"><span>あ</span><br><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>字<rt>ながいよみがな</rt></ruby><span>う</span><br><span>え</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px;font-size:30px"><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>漢字<rt>か</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px;font-family:-apple-system"><span>i</span><ruby>base<rt>annotation</rt></ruby><span>u</span></div>
+<div style="line-height:24px;width:300px"><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby><rb>漢字</rb><rt>かんじ</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px;padding-top:10px"><ruby>漢字<rt>かんじ</rt></ruby><span>あ</span></div>
+<div style="line-height:1.7;width:300px"><span>い</span><ruby>漢字<rt>ながいながいよみがな</rt></ruby><ruby>字<rt>ながいよみ</rt></ruby><span>う</span></div>
+<div style="line-height:1.7;width:300px;font-family:'Helvetica Neue'"><span>い</span><ruby>漢字<rt>かんじ</rt></ruby><span>う</span></div>
+<div lang="ja" style="font-family:-apple-system;font-size:14.5px;line-height:1.7;width:300px">一行目のテキストです。<br>ルビ：<ruby>漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>、半角ｶﾀｶﾅ。</div>
+<p style="line-height:1.7;width:300px;margin:0"><span>あいうえお</span></p>
+</body></html>

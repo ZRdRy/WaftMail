@@ -1,0 +1,504 @@
+//! Toasts, as the app shows them: sonner 2.0.8 with App.tsx's options (bottom-right, rich
+//! colours, a close button, 12px corners, 12.5px text). Sonner's own theme is its default,
+//! light, in both app themes, so toasts stay light in dark mode as they do in the app.
+//!
+//! Geometry and colours are sonner's stylesheet (`node_modules/sonner/dist/styles.css`),
+//! checked against the app rendered by WebKit (`ui-reference` demos "toast" and "toasts"):
+//! 356px wide, 24px from the window's right and bottom edges, 16px padding and a 1px border;
+//! the newest toast in front, up to two behind it shrunk by 5% each and raised 14px, with
+//! their content hidden; hovering the stack spreads it out 14px apart. Each toast leaves
+//! after 4 s, paused while the pointer is over the stack.
+
+use std::time::{Duration, Instant};
+
+use gpui::{div, prelude::*, px, Context, FontWeight, MouseButton, Rgba, Window};
+
+use super::{MenuAction, WaftApp};
+use crate::theme::{shadows, Shadow};
+use crate::widgets::icon;
+
+const WIDTH: f32 = 356.;
+const OFFSET: f32 = 24.;
+const GAP: f32 = 14.;
+const VISIBLE: usize = 3;
+const LIFETIME: Duration = Duration::from_millis(4000);
+const TRANSITION: Duration = Duration::from_millis(400);
+const UNMOUNT: Duration = Duration::from_millis(200);
+const TITLE_SIZE: f32 = 12.5;
+const TITLE_LINE: f32 = 18.75;
+const PADDING: f32 = 16.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToastKind {
+    Normal,
+    Success,
+    Error,
+    Info,
+    Warning,
+}
+
+pub struct Toast {
+    id: u64,
+    kind: ToastKind,
+    title: String,
+    action: Option<(String, MenuAction)>,
+    born: Instant,
+    deadline: Instant,
+    closing: Option<Instant>,
+    /// Sonner's `id`: a toast given one is updated in place (the 撤销发送 countdown).
+    key: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Toaster {
+    /// Oldest first; the last one is in front.
+    toasts: Vec<Toast>,
+    next_id: u64,
+    hovered: bool,
+    hovered_since: Option<Instant>,
+    /// When `hovered` last changed, for the spread-out transition.
+    hover_changed: Option<Instant>,
+}
+
+/// CSS `hsl()`.
+fn hsl(h: f32, s: f32, l: f32) -> Rgba {
+    let (s, l) = (s / 100., l / 100.);
+    let a = s * l.min(1. - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.) % 12.;
+        l - a * (k - 3.).min(9. - k).clamp(-1., 1.)
+    };
+    Rgba { r: f(0.), g: f(8.), b: f(4.), a: 1. }
+}
+
+/// Background, border and text of a toast (`--{type}-bg/-border/-text`, light theme).
+fn colors(kind: ToastKind) -> (Rgba, Rgba, Rgba) {
+    match kind {
+        ToastKind::Normal => (hsl(0., 0., 100.), hsl(0., 0., 93.), hsl(0., 0., 9.)),
+        ToastKind::Success => (hsl(143., 85., 96.), hsl(145., 92., 87.), hsl(140., 100., 27.)),
+        ToastKind::Info => (hsl(208., 100., 97.), hsl(221., 91., 93.), hsl(210., 92., 45.)),
+        ToastKind::Warning => (hsl(49., 100., 97.), hsl(49., 91., 84.), hsl(31., 92., 45.)),
+        ToastKind::Error => (hsl(359., 100., 97.), hsl(359., 100., 94.), hsl(360., 100., 45.)),
+    }
+}
+
+fn icon_name(kind: ToastKind) -> Option<&'static str> {
+    match kind {
+        ToastKind::Normal => None,
+        ToastKind::Success => Some("toast-success"),
+        ToastKind::Error => Some("toast-error"),
+        ToastKind::Info => Some("toast-info"),
+        ToastKind::Warning => Some("toast-warning"),
+    }
+}
+
+/// CSS `ease`: cubic-bezier(0.25, 0.1, 0.25, 1).
+fn ease(t: f32) -> f32 {
+    if t <= 0. || t >= 1. {
+        return t.clamp(0., 1.);
+    }
+    // Solve x(u) = t for the curve's parameter, then return y(u).
+    let (x1, y1, x2, y2) = (0.25f32, 0.1f32, 0.25f32, 1.0f32);
+    let bez = |u: f32, a: f32, b: f32| 3. * a * u * (1. - u).powi(2) + 3. * b * u.powi(2) * (1. - u) + u.powi(3);
+    let (mut lo, mut hi) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.;
+        if bez(mid, x1, x2) < t { lo = mid } else { hi = mid }
+    }
+    bez((lo + hi) / 2., y1, y2)
+}
+
+fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
+    (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.)
+}
+
+impl WaftApp {
+    /// `toast.success(title, { action })` and the like.
+    pub(super) fn toast(&mut self, kind: ToastKind, title: String, action: Option<(String, MenuAction)>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let id = self.toaster.next_id;
+        self.toaster.next_id += 1;
+        let deadline = now + LIFETIME;
+        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline, closing: None, key: None });
+        self.schedule_toast_check(LIFETIME, cx);
+        cx.notify();
+    }
+
+    /// A toast with its own `duration` (已舍弃草稿 stays 8 seconds).
+    pub(super) fn toast_for(&mut self, kind: ToastKind, title: String, action: Option<(String, MenuAction)>, lifetime: Duration, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let id = self.toaster.next_id;
+        self.toaster.next_id += 1;
+        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline: now + lifetime, closing: None, key: None });
+        self.schedule_toast_check(lifetime, cx);
+        cx.notify();
+    }
+
+    /// `toast(title, { id: key, duration: Infinity, action })`: stays until closed or
+    /// dismissed; while one is shown under `key`, it takes the new title and button in place.
+    pub(super) fn toast_keyed(&mut self, key: &str, kind: ToastKind, title: String, action: Option<(String, MenuAction)>, cx: &mut Context<Self>) {
+        if let Some(t) = self.toaster.toasts.iter_mut().find(|t| t.key.as_deref() == Some(key) && t.closing.is_none()) {
+            t.kind = kind;
+            t.title = title;
+            t.action = action;
+            cx.notify();
+            return;
+        }
+        let now = Instant::now();
+        let id = self.toaster.next_id;
+        self.toaster.next_id += 1;
+        // `Infinity`: far enough away never to come.
+        let deadline = now + Duration::from_secs(60 * 60 * 24 * 365);
+        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline, closing: None, key: Some(key.to_owned()) });
+        cx.notify();
+    }
+
+    /// `toast.dismiss(key)`.
+    pub(super) fn dismiss_toast(&mut self, key: &str, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.toaster.toasts.iter().filter(|t| t.key.as_deref() == Some(key)).map(|t| t.id).collect();
+        for id in ids {
+            self.close_toast(id, cx);
+        }
+    }
+
+    /// Whether a toast is shown under `key` (not closed or closing).
+    pub(super) fn toast_shown(&self, key: &str) -> bool {
+        self.toaster.toasts.iter().any(|t| t.key.as_deref() == Some(key) && t.closing.is_none())
+    }
+
+    /// The titles of the toasts shown, oldest first (for the end-to-end runs).
+    pub(super) fn toast_titles(&self) -> Vec<String> {
+        self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.title.clone()).collect()
+    }
+
+    fn schedule_toast_check(&mut self, after: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |app, cx| app.check_toasts(cx));
+        })
+        .detach();
+    }
+
+    /// Starts closing the toasts whose time is up and drops the ones that have left.
+    fn check_toasts(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let hovered = self.toaster.hovered;
+        let mut changed = false;
+        for t in &mut self.toaster.toasts {
+            if t.closing.is_none() && !hovered && now >= t.deadline {
+                t.closing = Some(now);
+                changed = true;
+            }
+        }
+        let before = self.toaster.toasts.len();
+        self.toaster.toasts.retain(|t| t.closing.is_none_or(|c| now.duration_since(c) < UNMOUNT));
+        changed |= self.toaster.toasts.len() != before;
+        if self.toaster.toasts.iter().any(|t| t.closing.is_some()) {
+            self.schedule_toast_check(UNMOUNT, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn close_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(t) = self.toaster.toasts.iter_mut().find(|t| t.id == id && t.closing.is_none()) {
+            t.closing = Some(Instant::now());
+            self.schedule_toast_check(UNMOUNT, cx);
+            cx.notify();
+        }
+    }
+
+    /// What a click on the newest toast's button (撤销) does, for the end-to-end demos: its
+    /// action runs and the toast closes. Returns the button's label, or `None` without one.
+    pub(super) fn press_newest_toast_action(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let toast = self.toaster.toasts.iter().rev().find(|t| t.closing.is_none())?;
+        let (id, (label, action)) = (toast.id, toast.action.clone()?);
+        self.run_menu_action(action, window, cx);
+        self.close_toast(id, cx);
+        Some(label)
+    }
+
+    fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.toaster.hovered == hovered {
+            return;
+        }
+        let now = Instant::now();
+        self.toaster.hovered = hovered;
+        self.toaster.hover_changed = Some(now);
+        if hovered {
+            self.toaster.hovered_since = Some(now);
+        } else if let Some(since) = self.toaster.hovered_since.take() {
+            // The timers were paused while the pointer was over the stack.
+            let paused = now.duration_since(since);
+            for t in &mut self.toaster.toasts {
+                t.deadline += paused;
+            }
+            if let Some(next) = self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.deadline).min() {
+                self.schedule_toast_check(next.saturating_duration_since(now), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The height a toast takes: its title (wrapped to the space the icon and button leave)
+    /// or its button, whichever is taller, plus padding and border.
+    fn toast_height(&self, toast: &Toast, window: &Window) -> f32 {
+        let mut room = WIDTH - 2. - 2. * PADDING;
+        if icon_name(toast.kind).is_some() {
+            room -= 16. - 3. + 4. + 6.;
+        }
+        if let Some((label, _)) = &toast.action {
+            room -= text_width(window, label, 12., FontWeight::MEDIUM) + 16. + 6.;
+        }
+        let mut font = gpui::font(".SystemUIFont");
+        font.weight = FontWeight::MEDIUM;
+        let run = gpui::TextRun {
+            len: toast.title.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+            letter_spacing: Default::default(),
+        };
+        let lines = window
+            .text_system()
+            .shape_text(toast.title.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None)
+            .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
+            .unwrap_or(1)
+            .max(1);
+        let content = (lines as f32 * TITLE_LINE).max(if toast.action.is_some() { 24. } else { 0. }).max(16.);
+        content + 2. * PADDING + 2.
+    }
+
+    pub(super) fn render_toasts(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.toaster.toasts.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let viewport = window.viewport_size();
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let left = vw - OFFSET - WIDTH;
+        let bottom = vh - OFFSET;
+        let heights: Vec<f32> = self.toaster.toasts.iter().map(|t| self.toast_height(t, window)).collect();
+        let front_height = *heights.last().unwrap();
+        // How spread out the stack is: 0 collapsed, 1 hovered.
+        let spread = {
+            let p = self.toaster.hover_changed.map_or(1., |c| ease(progress(c, now, TRANSITION)));
+            if self.toaster.hovered { p } else { 1. - p }
+        };
+        let mut animating = spread > 0. && spread < 1.;
+
+        let count = self.toaster.toasts.len();
+        let mut layers = Vec::new();
+        let mut height_before = 0.;
+        for (rank, (toast, &own)) in self.toaster.toasts.iter().zip(&heights).rev().enumerate() {
+            // `rank` 0 is the newest, in front. It moved back from rank - 1 as newer ones came.
+            let newer_age = self.toaster.toasts.get(count - rank).map(|n| n.born);
+            let before = match newer_age {
+                Some(born) if rank > 0 => {
+                    let p = ease(progress(born, now, TRANSITION));
+                    animating |= p < 1.;
+                    rank as f32 - 1. + p
+                }
+                _ => rank as f32,
+            };
+            let enter = ease(progress(toast.born, now, TRANSITION));
+            animating |= enter < 1.;
+            let leave = toast.closing.map(|c| progress(c, now, UNMOUNT)).unwrap_or(0.);
+            animating |= toast.closing.is_some();
+
+            // Collapsed: the front height for everyone behind, shrunk and raised.
+            let collapsed_h = if before < 1. { own + (front_height - own) * before } else { front_height };
+            let scale = 1. - 0.05 * before * (1. - spread);
+            let height = collapsed_h + (own - collapsed_h) * spread;
+            let lift = GAP * before * (1. - spread) + (height_before + GAP * rank as f32) * spread;
+            // Entering from below its own height; leaving downwards.
+            let slide = (1. - enter) * own + leave * own;
+            let center_y = bottom - height / 2. - lift + slide;
+            let (w, h) = (WIDTH * scale, height * scale);
+            let x = left + (WIDTH - w) / 2.;
+            let y = center_y - h / 2.;
+            let opacity = if rank < VISIBLE { enter * (1. - leave) } else { 0. };
+            let content_opacity = if rank == 0 { 1. } else { spread };
+            height_before += own;
+            layers.push(self.render_toast(toast, x, y, w, h, scale, opacity, content_opacity, cx));
+        }
+        if animating {
+            window.request_animation_frame();
+        }
+        layers.reverse();
+        // The area the stack covers, for hovering: from the top of the furthest visible
+        // toast down to the bottom edge.
+        let shown = heights.len().min(VISIBLE);
+        let span = if self.toaster.hovered {
+            heights.iter().rev().take(shown).sum::<f32>() + GAP * (shown as f32 - 1.)
+        } else {
+            front_height + GAP * (shown as f32 - 1.)
+        };
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .size_full()
+                    .children(layers)
+                    .child(
+                        div()
+                            .id("toaster-hover")
+                            .absolute()
+                            .left(px(left))
+                            .top(px(bottom - span))
+                            .w(px(WIDTH))
+                            .h(px(span))
+                            .on_hover(cx.listener(|app, hovered: &bool, _, cx| app.set_toasts_hovered(*hovered, cx))),
+                    ),
+            )
+            // Above menus (2), below the confirmation dialog (4), which the app shows in the
+            // browser's top layer.
+            .with_priority(3),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_toast(
+        &self,
+        toast: &Toast,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        scale: f32,
+        opacity: f32,
+        content_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (bg, border, text) = colors(toast.kind);
+        let id = toast.id;
+        let shadow = [Shadow(0., 4. * scale, 12. * scale, 0., Rgba { r: 0., g: 0., b: 0., a: 0.1 }, false)];
+        // GPUI draws a box's border over its children, CSS under them: the close button,
+        // which overlaps the corner, is a sibling of the toast's box rather than its child.
+        let mut card = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).opacity(opacity);
+        let mut surface = div()
+            .size_full()
+            .rounded(px(12. * scale))
+            .border(px(scale))
+            .border_color(border)
+            .bg(bg)
+            .shadow(shadows(&shadow));
+        if content_opacity > 0. {
+            let normal = colors(ToastKind::Normal);
+            let row = div()
+                .size_full()
+                .px(px(PADDING))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .opacity(content_opacity)
+                .font_family(".SystemUIFont")
+                .text_color(text)
+                .children(icon_name(toast.kind).map(|name| {
+                    // `[data-icon]`: a 16px box, 3px into the padding, 4px before the gap;
+                    // the 20px glyph overhangs it by 1px on the left.
+                    div().w(px(16.)).h(px(16.)).ml(px(-3.)).mr(px(4.)).flex_none().relative().child(
+                        div().absolute().left(px(-1.)).top(px(-2.)).child(icon(name, 20., text)),
+                    )
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(TITLE_SIZE))
+                        .line_height(px(TITLE_LINE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(toast.title.clone()),
+                )
+                .children(toast.action.as_ref().map(|(label, action)| {
+                    let action = action.clone();
+                    div()
+                        .id(gpui::SharedString::from(format!("toast-action-{id}")))
+                        .ml_auto()
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(normal.2)
+                        .text_color(normal.0)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label.clone())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.run_menu_action(action.clone(), window, cx);
+                            app.close_toast(id, cx);
+                        }))
+                }));
+            // `[data-close-button]`: a 20px circle at the top-left of the padding box, moved
+            // back 35% of its size.
+            let close = div()
+                .id(gpui::SharedString::from(format!("toast-close-{id}")))
+                .absolute()
+                .left(px(1. - 7.))
+                .top(px(1. - 7.))
+                .w(px(20.))
+                .h(px(20.))
+                .rounded_full()
+                .border(px(1.))
+                .border_color(border)
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(content_opacity)
+                .hover(|d| d.bg(hsl(0., 0., 97.3)).border_color(hsl(0., 0., 90.9)))
+                .child(icon("toast-close", 12., text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |app, _, _, cx| app.close_toast(id, cx)));
+            surface = surface.child(row);
+            card = card.child(surface).child(close);
+        } else {
+            card = card.child(surface);
+        }
+        card.into_any_element()
+    }
+}
+
+fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let mut font = gpui::font(".SystemUIFont");
+    font.weight = weight;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: Default::default(),
+    };
+    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_are_sonners() {
+        // hsl(143, 85%, 96%) and hsl(140, 100%, 27%) as browsers compute them.
+        let (bg, _, text) = colors(ToastKind::Success);
+        let byte = |c: f32| (c * 255.).round() as u8;
+        assert_eq!((byte(bg.r), byte(bg.g), byte(bg.b)), (236, 253, 243));
+        assert_eq!((byte(text.r), byte(text.g), byte(text.b)), (0, 138, 46));
+        let (bg, border, _) = colors(ToastKind::Normal);
+        assert_eq!((byte(bg.r), byte(border.r)), (255, 237));
+    }
+
+    #[test]
+    fn ease_is_css_ease() {
+        assert!((ease(0.5) - 0.8024).abs() < 0.002);
+        assert_eq!(ease(0.), 0.);
+        assert!((ease(1.) - 1.).abs() < 1e-4);
+    }
+}

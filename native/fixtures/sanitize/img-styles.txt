@@ -1,0 +1,148 @@
+# Inline styles of pictures in mail. A blocked remote picture gets max-width/height/border-radius
+# through the CSSOM, which makes the engine rewrite the whole attribute; each line is one style.
+display:block
+display:block;
+display: block ;
+DISPLAY:BLOCK
+display:inline-block;vertical-align:middle
+display:none
+border:0
+border:0;
+border: 0px
+border:none
+border:0 none
+border: 1px solid #ccc
+border:1px solid #CCCCCC
+border:2px dashed red
+border-width:0
+border-style:none
+border-top:1px solid #eee
+border-bottom:0
+border:0;outline:none;text-decoration:none
+outline:none
+outline:0
+outline:none;text-decoration:none
+text-decoration:none
+-ms-interpolation-mode:bicubic
+display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic
+display:block;border:0;width:100%;max-width:600px;height:auto
+width:100%
+width:100% !important
+width:100%!important
+width: 600px
+width:600px;height:300px
+width:600PX
+width:.5em
+width:0.50em
+width:auto
+width:calc(100% - 20px)
+max-width:100%
+max-width:600px
+max-width:none
+max-width:100% !important
+min-width:0
+height:auto
+height:auto !important
+height:200px !important
+height:1px!important;width:1px!important;border-width:0!important;margin:0!important;padding:0!important;
+margin:0
+margin:0 auto
+margin: 0 auto 10px
+margin:0px 0px 0px 0px
+margin:10px 5px 10px 5px
+margin:1px 2px 3px 4px
+margin-top:10px
+margin:0 auto;display:block
+padding:0
+padding:10px 20px
+padding-bottom:0
+vertical-align:top
+vertical-align:middle
+vertical-align:bottom
+vertical-align:-2px
+float:left
+float:right;margin-left:10px
+line-height:100%
+line-height:1.5
+line-height:0
+font-size:0
+font-size:12px
+font-size:0;line-height:0
+color:#ffffff
+color:#FFF
+color:red
+color:rgb(255,0,0)
+color:rgba(0,0,0,0.5)
+background:#e8e2d8
+background-color:#eee
+background:#f6efe6
+background:transparent
+background:none
+background:url(https://example.test/bg.png)
+background:#fff url(https://example.test/bg.png) no-repeat center
+display:block;border-radius:4px;background:#e8e2d8;
+display:block;width:100%;max-width:270px;height:auto;background:#f6efe6;
+display:block;width:100%;max-width:560px;height:1px;background:#d6d6d6;
+display:block;background:#dfe7e2;border-radius:0 4px 4px 0;
+max-width:135px;display:block;
+display:block;background:#eef7f5;border:0;
+background:#dcfce7;
+display:block;margin:0 auto;
+display:block;width:1px;height:1px;
+border-radius:4px
+border-radius:50%
+border-radius:0 4px 4px 0
+border-radius:8px 8px 0 0
+border-radius: 6px
+border-radius:10px/20px
+border-top-left-radius:3px
+object-fit:cover
+object-fit:contain;width:100px;height:100px
+opacity:0.5
+opacity:.5
+box-shadow:0 1px 2px rgba(0,0,0,0.2)
+position:relative;top:2px
+position:absolute
+overflow:hidden
+z-index:1
+cursor:pointer
+visibility:hidden
+max-height:0;overflow:hidden;mso-hide:all
+mso-line-height-rule:exactly
+-webkit-border-radius:4px
+-moz-border-radius:4px
+-webkit-text-size-adjust:none
+font-family:Arial, sans-serif
+font-family:'Helvetica Neue',Arial
+font-weight:bold
+font:12px Arial
+text-align:center
+filter:alpha(opacity=50)
+zoom:1
+clear:both
+width:300px;height:auto;max-width:100%;border-radius:6px
+max-width:100%;height:auto;border-radius:6px
+height:auto;max-width:100%
+border-radius:6px;height:auto
+color: red;;;;
+;color:red
+color:red;garbage
+color:red;width
+color:
+/* comment */ color: red
+color: red /* trailing */
+width: 10px !IMPORTANT
+width: 10px ! important
+width:10px important
+height: 10px !important; height: 20px
+width:1px;width:2px
+WIDTH: 50%
+width:50 %
+width:50
+height:0
+border:0 !important
+display:block !important;border:0 !important
+background-image:url("https://example.test/a.png")
+content:"x"
+--custom-prop: 1px
+x:y

@@ -1,0 +1,92 @@
+[package]
+name = "waftmail-core"
+version = "0.1.0"
+description = "The current WaftMail app's data layer and mail protocols (SQLite, IMAP, POP3, SMTP, Gmail, Graph), without Tauri"
+edition.workspace = true
+# The sources compiled here are the desktop app's own (src-tauri/src), which are Apache-2.0.
+license = "Apache-2.0"
+publish.workspace = true
+build = "build.rs"
+
+# Versions and features follow src-tauri/Cargo.toml. Native/Cargo.lock pins the ones that decide
+# what is stored or sent (rusqlite/libsqlite3-sys, lettre, mail-parser, async-imap, imap-proto,
+# mail-auth, psl, dom_query, ...) to the patch versions in src-tauri/Cargo.lock, so both apps
+# read, write and send mail with the same code.
+[dependencies]
+# The desktop's mail code says `tauri::…`, `keyring::…` and `webpki_roots::…`. These three
+# stand-ins (crates/waftmail-{host,keychain,tls-roots}) provide exactly what it uses; none of
+# them is Tauri, and no webview is linked. See README.md.
+tauri = { package = "waftmail-host", path = "../waftmail-host" }
+keyring = { package = "waftmail-keychain", path = "../waftmail-keychain" }
+webpki-roots = { package = "waftmail-tls-roots", path = "../waftmail-tls-roots" }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+base64 = "0.22"
+csv = "1.4"
+once_cell = "1"
+regex = "1"
+serde_regex = "1"
+strsim = "0.11"
+unicode-security = "0.1"
+url = "2"
+idna = "1"
+psl = "2"
+dom_query = "0.30"
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+tokio-native-tls = "0.3"
+rustls = { version = "0.23", features = ["ring"] }
+futures = "0.3"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+imap-proto = "0.17"
+mail-auth = { version = "0.13.3", default-features = false, features = ["aws-lc-rs", "arc"] }
+zeroize = "1"
+tracing = "0.1"
+# WebDAV account sync (src-tauri/src/account_sync, compiled in place): the encryption of the
+# files both apps keep on WebDAV. Native/Cargo.lock pins these and what they use (blake2,
+# chacha20, poly1305, aead, universal-hash, cipher) to the versions in src-tauri/Cargo.lock, so
+# the two apps derive the same keys and read and write the same bytes (src/webdav_tests.rs
+# checks it).
+argon2 = { version = "0.5", features = ["zeroize"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.4"
+
+# As src-tauri/Cargo.toml: the Windows credential store (credentials/windows_store.rs) and the
+# platform certificate verifier for mail TLS.
+[target.'cfg(windows)'.dependencies]
+dirs = "7"
+tempfile = "3"
+rustls-platform-verifier = "0.7.1"
+lettre = { version = "0.11", default-features = false, features = ["rustls-platform-verifier"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+# Test builds only, for the native app's end-to-end run against loopback mail servers
+# (apps/waftmail/tests): the same as this crate's dev-dependencies below. Never in a shipped build.
+[features]
+test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs"]
+
+[build-dependencies]
+# The desktop's local network probe (src-tauri/src/local_network/probe.m), compiled as its
+# src-tauri/build.rs compiles it.
+cc = "1"
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "extra-traits", "visit"] }
+quote = "1"
+proc-macro2 = "1"
+prettyplease = "0.2"
+
+[dev-dependencies]
+flate2 = "1"
+# Test builds only (dev-dependency features are not part of `cargo build`): mail TLS trusts the
+# certificates in SSL_CERT_FILE when it is set, so tests can run TLS mail servers on loopback.
+# IMAP/POP3 read their roots through waftmail-tls-roots; lettre's SMTP through rustls-native-certs,
+# which reads the same variable.
+webpki-roots = { package = "waftmail-tls-roots", path = "../waftmail-tls-roots", features = ["test-roots"] }
+lettre = { version = "0.11", default-features = false, features = ["rustls-native-certs"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

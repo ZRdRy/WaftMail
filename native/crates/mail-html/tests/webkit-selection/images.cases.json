@@ -1,0 +1,7 @@
+{
+  "all": [{"op": "selectAll"}],
+  "drag_over_logo": [{"op": "dragText", "from": "Before", "fromChar": 1, "to": "after the", "toChar": 3}],
+  "drag_logo_down": [{"op": "drag", "x0": 300, "y0": 30, "x1": 120, "y1": 150}],
+  "drag_middle": [{"op": "dragText", "from": "Middle", "fromChar": 1, "to": "aligned", "toChar": 4}],
+  "tri_logo_line": [{"op": "clickText", "text": "after the logo", "char": 1, "count": 3}]
+}

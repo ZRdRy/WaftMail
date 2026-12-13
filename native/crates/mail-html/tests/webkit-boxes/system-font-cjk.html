@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>CJK in system font stacks</title>
+<!-- WebKit expands system-ui / -apple-system into the system font and its cascade list, so CJK
+     in these stacks is set in the hidden ".PingFang UI SC" face, ideographs exactly 1em wide;
+     CJK in a named Latin font falls back to PingFang SC. -->
+<style>body{margin:0;font-size:16px;line-height:30px} p{margin:0}</style></head><body>
+<p><span style="font-family:-apple-system,'PingFang SC'">7 apple PingFang 发票</span></p>
+<p><span style="font-family:-apple-system,sans-serif">10 apple sans 发票</span></p>
+<p><span style="font-family:system-ui">11 system-ui 发票</span></p>
+<p><span style="font-family:system-ui;font-weight:600">12 system-ui semibold 发票号码</span></p>
+<p><span style="font-family:system-ui;font-weight:700;font-size:24px">13 bold 24px 电子发票</span></p>
+<p><span style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px">14 中文，标点。“引号”与 English mixed</span></p>
+<div style="font-family:Helvetica;font-size:14.5px;line-height:1.7">
+<p><span>中文中文中文中文中文</span></p>
+<p><span style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">中文中文中文中文中文</span></p>
+<p><span style="font-family:'PingFang SC'">中文中文中文中文中文</span></p>
+<p><span style="font-family:'Microsoft YaHei',Arial,sans-serif">中文中文中文中文中文</span></p>
+<p><span style="font-family:Arial">中文，中文。中文“引号”ABC</span></p>
+<p><span style="font-family:sans-serif">中文中文中文中文中文</span></p>
+<p><span style="font-family:serif">中文中文中文中文中文</span></p>
+<p><span>日本語のテキスト 한국어 텍스트</span></p>
+</div>
+</body></html>

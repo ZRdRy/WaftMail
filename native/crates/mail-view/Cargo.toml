@@ -1,0 +1,17 @@
+[package]
+name = "waftmail-mail-view"
+version = "0.1.0"
+description = "GPUI element that displays a WaftMail mail body natively (no WebView)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui = "0.3.0"
+waftmail-mail-html = { path = "../mail-html" }
+image = { version = "0.25.6", default-features = false }
+smallvec = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The weight GPUI's font matching gives a face (`platform_match_weight`); GPUI already links it.
+core-text = "21"

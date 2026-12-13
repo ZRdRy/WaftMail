@@ -1,0 +1,91 @@
+=== named colours inline
+<table><tr><td style="background-color: white; color: black">a</td><td style="background-color: WhiteSmoke; color: Navy">b</td><td style="background: silver; color: GRAY">c</td><td style="color: royalblue">d</td></tr></table>
+=== named colours as attributes
+<table bgcolor="white"><tr><td bgcolor="Yellow"><font color="navy">a</font> <font color="DarkSlateGray">b</font> <font color="whitesmoke">c</font></td></tr></table>
+=== hsl and hsla
+<div style="background-color: hsl(0, 0%, 100%); color: hsla(210, 50%, 20%, .8)"><p style="background-color: hsl(45 100% 90% / 50%); color: hsl(210 50% 20%)">x</p><p style="color: hsl(120deg, 40%, 30%)">y</p><p style="color: hsla(-30, 150%, 40%, 1.5)">z</p></div>
+=== hex forms
+<table><tr><td style="background-color:#FFF;color:#123">a</td><td style="background-color:#fffa;color:#1238">b</td><td style="background-color:#F0F0F0;color:#333333">c</td><td style="background-color:#ffffff80;color:#00000099">d</td><td bgcolor="#ggg"><font color="#12345">e</font></td><td bgcolor="#FFFFFF"><font color="#ABCDEF">f</font></td></tr></table>
+=== hashless colours in quirks mode
+<table><tr><td style="background-color: ffffff; color: 333333" bgcolor="eeeeee"><font color="222222">a</font></td></tr></table>
+=== hashless colours in standards mode
+<div style="background-color: ffffff; color: 333333">a</div>
+=== transparent
+<div style="background-color: transparent; color: transparent">a<span style="background: transparent" bgcolor="transparent">b</span></div><table bgcolor="transparent"><tr><td>c</td></tr></table>
+=== important inline
+<div style="background-color: #fff !important; color: #333 !important; border: 1px solid #eee !important">a</div><p style="background: #fafafa !important; color: rgb(10, 10, 10)">b</p>
+=== background shorthand with picture
+<div style="background: #ffffff url(cid:none.png) no-repeat; color: #222">a</div><div style="background: url(data:image/png;base64,AAAA) #f0f0f0 repeat-x">b</div>
+=== background shorthand with gradient
+<div style="background: linear-gradient(#fff, #eee); color: #111">a</div><div style="background: #fff linear-gradient(red, blue)">b</div><div style="background-image: linear-gradient(#fff, #000); background-color: #fefefe">c</div>
+=== background shorthand plain
+<div style="background: white">a</div><div style="background: rgb(250,250,250)">b</div><div style="background: hsl(0,0%,98%) none">c</div><div style="background: none">d</div><div style="background: url(a), #fff">e</div>
+=== background with var
+<div style="background: var(--x) #fff; color: var(--y)">a</div><div style="background-color: var(--z, #fff)">b</div><div style="background: var(--w) rgb(255, 255, 255)">c</div><div style="background: var(--w) #fff5 url(x)">d</div>
+=== bgcolor and inline style together
+<table bgcolor="#ffffff" style="background-color: #f8f8f8"><tr><td bgcolor="#fafafa" style="color:#444" width="10">a</td><td bgcolor="" style="background:#eee">b</td></tr></table>
+=== color attributes
+<font color="#333">a</font><font color="red">b</font><font color="333333">c</font><div color="#000">d</div><div style="color: #000" color="#000">e</div><font color="  #000  ">f</font>
+=== style sheet rewrite
+<style>body{background-color:#fff;color:#222} .a{color: red !important} p { color : #333; background-color:#fafafa } a:hover{color:#06c} td{background-color:inherit} x{COLOR:#000} y{color:  } z{background-color:#fff!IMPORTANT} w{color:#ABCDEF}v{color:rgba(0,0,0,.6);border-color:#eee}</style><p class="a">text</p>
+=== style sheet with dark scheme query is left alone
+<style>p{color:#333;background-color:#fff} @media (prefers-color-scheme: dark){p{color:#eee}}</style><p>text</p>
+=== style sheet with kelvin sign is not a dark query
+<style>p{color:#333} @media (prefers-color-scheme: dar&#x212A;){p{color:#eee}}</style><p>text</p>
+=== style sheet whitespace forms
+<style>p{color:&#xa0;#000}q{color:&#x85;#000} r{background-color:&#x3000;#fff}
+s{color
+:
+#123}	t{color:#fff	}</style><p>a</p>
+=== style sheet keeps unknown values
+<style>p{color: whitesmoke; background-color: var(--bg); color: currentcolor}div{background-color: lab(90% 0 0)}</style><p>a</p>
+=== leading style moves to head
+<style>p{color:#000}</style><p style="color:#000">a</p>
+=== style in svg and template
+<p>x</p><svg><style>rect{color:#000}</style><rect style="fill:#fff; color:#000"></rect></svg><template><style>p{color:#000}</style><p style="color:#000">t</p></template>
+=== borders
+<div style="border: 1px solid #ddd">a</div><div style="border-color: #eee #ddd">b</div><div style="border-top: 1px solid #fff">c</div><div style="border: 1px solid">d</div><div style="border-color: rgba(255,255,255,.1)">e</div><div style="border-color: red">f</div><div style="border: 2px dashed white; border-left-color: #333">g</div>
+=== light text on dark badge
+<div style="background:#1a73e8"><span style="color:#fff">ok</span> <span style="color:#cfe0ff">light</span> <a href="https://example.com/x" style="color:#ffffff;background-color:#0b57d0">button</a></div>
+=== inherit and currentcolor
+<div style="color: currentcolor; background-color: inherit">a<span style="color: inherit; border-color: currentcolor">b</span></div>
+=== nested dark backgrounds
+<table bgcolor="#000000"><tr><td><font color="#000000">black on black</font><div style="background-color:#ffffff"><span style="color:#ffffff">white on white</span></div></td></tr></table>
+=== alpha rounding
+<p style="color: rgba(0,0,0,.0625)">a</p><p style="background-color: rgba(255,255,255,.5); color: rgba(20, 20, 20, 0.1875)">b</p><p style="background-color: #ffffffcc">c</p><p style="background-color: hsla(0,0%,100%,50%)">d</p><p style="color: rgba(0,0,0,33.3%)">e</p>
+=== odd channel values
+<p style="color: rgb(300, -5, 1e3)">a</p><p style="color: rgb(50%, 50%, 50%)">b</p><p style="color: color(srgb 0.2 0.2 0.2)">c</p><p style="background-color: color(srgb 0.95 0.95 0.95 / 0.5)">d</p><font color="rgb(1,2)">e</font><font color="rgb(Infinity, 0, 0)">f</font><font color="rgb( 1 , 2 , 3 , 0.5 , 9 )">g</font><font color="rgba(1 2 3 / .5)">h</font><font color="hsl(1e1, 1e1%, 1e1%)">i</font>
+=== modern colour functions
+<p style="color: lab(50% 20 30); background-color: oklch(95% 0.02 90)">a</p><p style="color: color-mix(in srgb, red, blue)">b</p>
+=== system colours
+<p style="color: windowtext; background-color: Canvas">a</p><button style="color: ButtonText">b</button>
+=== svg elements
+<svg width="20" height="20" style="background-color: white"><rect width="10" height="10" style="fill:#fff; color: #000; background-color: #fff"></rect><text color="#000" style="color: 333333">t</text></svg>
+=== mathml elements
+<math><mi style="color: #000; background-color: #fff">x</mi><mn color="#222">1</mn></math>
+=== style attribute serialization
+<div style="COLOR:#000;MARGIN:0; Padding : 4px 8px ;font-family:Arial, 'Helvetica Neue'">a</div><div style="color:#000;color:#111">b</div><div style="background-color:#fff;background-image:url(x);background-repeat:no-repeat">c</div>
+=== mixed importance
+<div style="background-color: #fff !important; background-image: url(x)">a</div><div style="background: #fff; background-color: #fafafa !important">b</div>
+=== constructor colour attribute throws
+<p>a</p><font color="constructor">b</font>
+=== proto colour in style sheet throws
+<style>p{color:__proto__}</style><p>a</p>
+=== constructor in background var
+<div style="background: var(--x) Constructor">a</div>
+=== existing dark marks
+<div data-waftmail-dark="1" style="color:#000;background:#fff">skipped by layer 2<span style="color:#000">but not its child</span></div>
+=== has selector
+<style>div:has(> span) { background-color: #fff } span { color: #222 }</style><div><span>a</span></div>
+=== style attribute selector
+<style>[style*="color"] + p { color: #000 }</style><div style="color:#111">a</div><p>b</p>
+=== deep inherited colours
+<div style="color:#222"><div><div><p>a<span>b<b>c</b></span></p></div></div><div style="background-color:#f5f5f5"><p>d</p></div></div>
+=== quote block
+<p style="color:#333">reply</p><div class="waftmail-quote-block"><blockquote style="border-left: 2px solid #ccc; color: #666">quoted<p style="background:#fff">x</p></blockquote></div>
+=== links and table borders
+<table border="1" cellpadding="4" style="border-color:#ddd"><tr><td><a href="https://example.com/">link</a></td><td style="border: 1px solid #e5e5e5">cell</td></tr></table><hr><hr style="border-color:#eee">
+=== empty and whitespace bodies
+   
+=== text only
+just text with no elements

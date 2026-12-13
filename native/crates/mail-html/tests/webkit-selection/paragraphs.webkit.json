@@ -1,0 +1,1224 @@
+{
+ "all": {
+  "copy": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and link text, an e-mail me@example.com, and 3.14 numbers.",
+  "end": [
+   "text",
+   6,
+   50
+  ],
+  "endChar": 361,
+  "height": 202,
+  "points": [],
+  "rects": [
+   [
+    0,
+    22.28173828125,
+    678.7529296875,
+    17.0771484375
+   ],
+   [
+    0,
+    46.92236328125,
+    715.654296875,
+    17.0771484375
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ],
+   [
+    0,
+    106.921875,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    110.70361328125,
+    689.378662109375,
+    17.0771484375
+   ],
+   [
+    0,
+    149.84423828125,
+    119.5400390625,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    150.926025390625,
+    149.84423828125,
+    32.568359375,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    206.3134765625,
+    149.84423828125,
+    355.540283203125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and link text, an e-mail me@example.com, and 3.14 numbers."
+ },
+ "click_then_shift": {
+  "copy": "olor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim ve",
+  "end": [
+   "text",
+   0,
+   143
+  ],
+  "endChar": 143,
+  "height": 202,
+  "points": [
+   [
+    102.5,
+    30.8125
+   ],
+   [
+    281.5,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    98,
+    22.28125,
+    580.75,
+    17.0625
+   ],
+   [
+    0,
+    46.921875,
+    278,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   13
+  ],
+  "startChar": 13,
+  "string": "olor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim ve"
+ },
+ "dbl_bold": {
+  "copy": "bold",
+  "end": [
+   "text",
+   3,
+   4
+  ],
+  "endChar": 302,
+  "height": 202,
+  "points": [
+   [
+    133,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   3,
+   0
+  ],
+  "startChar": 298,
+  "string": "bold"
+ },
+ "dbl_cjk_comma": {
+  "copy": "，",
+  "end": [
+   "text",
+   1,
+   11
+  ],
+  "endChar": 242,
+  "height": 202,
+  "points": [
+   [
+    147.8,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    143,
+    110.703125,
+    16,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   10
+  ],
+  "startChar": 241,
+  "string": "，"
+ },
+ "dbl_cjk_ellipsis": {
+  "copy": "…",
+  "end": [
+   "text",
+   1,
+   33
+  ],
+  "endChar": 264,
+  "height": 202,
+  "points": [
+   [
+    448.6,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    445,
+    110.703125,
+    12,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   32
+  ],
+  "startChar": 263,
+  "string": "…"
+ },
+ "dbl_cjk_huiyishi": {
+  "copy": "会议",
+  "end": [
+   "text",
+   1,
+   22
+  ],
+  "endChar": 253,
+  "height": 202,
+  "points": [
+   [
+    291.8,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    287,
+    110.703125,
+    30,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   20
+  ],
+  "startChar": 251,
+  "string": "会议"
+ },
+ "dbl_cjk_quote": {
+  "copy": "引",
+  "end": [
+   "text",
+   1,
+   28
+  ],
+  "endChar": 259,
+  "height": 202,
+  "points": [
+   [
+    384.8,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    380,
+    110.703125,
+    16,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   27
+  ],
+  "startChar": 258,
+  "string": "引"
+ },
+ "dbl_cjk_shi": {
+  "copy": "室",
+  "end": [
+   "text",
+   1,
+   23
+  ],
+  "endChar": 254,
+  "height": 202,
+  "points": [
+   [
+    320.5,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    316,
+    110.703125,
+    15,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   22
+  ],
+  "startChar": 253,
+  "string": "室"
+ },
+ "dbl_cjk_xiazhou": {
+  "copy": "下周",
+  "end": [
+   "text",
+   1,
+   5
+  ],
+  "endChar": 236,
+  "height": 202,
+  "points": [
+   [
+    47.5,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    43,
+    110.703125,
+    29,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   3
+  ],
+  "startChar": 234,
+  "string": "下周"
+ },
+ "dbl_email": {
+  "copy": "example.com",
+  "end": [
+   "text",
+   6,
+   31
+  ],
+  "endChar": 342,
+  "height": 202,
+  "points": [
+   [
+    360.4,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    342,
+    149.84375,
+    90,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   6,
+   20
+  ],
+  "startChar": 331,
+  "string": "example.com"
+ },
+ "dbl_end_of_paragraph": {
+  "copy": "\n",
+  "end": [
+   "element",
+   1,
+   0
+  ],
+  "endChar": 231,
+  "height": 202,
+  "points": [
+   [
+    144.021875,
+    80.09375
+   ]
+  ],
+  "rects": [
+   [
+    144,
+    71.5625,
+    0,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   231
+  ],
+  "startChar": 231,
+  "string": "\n"
+ },
+ "dbl_hiragana": {
+  "copy": "こんにちは",
+  "end": [
+   "text",
+   1,
+   42
+  ],
+  "endChar": 273,
+  "height": 202,
+  "points": [
+   [
+    528.5,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    511,
+    110.703125,
+    68,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   37
+  ],
+  "startChar": 268,
+  "string": "こんにちは"
+ },
+ "dbl_kana": {
+  "copy": "カタカナ",
+  "end": [
+   "text",
+   1,
+   49
+  ],
+  "endChar": 280,
+  "height": 202,
+  "points": [
+   [
+    638.5,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    621,
+    110.703125,
+    54,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   45
+  ],
+  "startChar": 276,
+  "string": "カタカナ"
+ },
+ "dbl_lorem": {
+  "copy": "Lorem",
+  "end": [
+   "text",
+   0,
+   5
+  ],
+  "endChar": 5,
+  "height": 202,
+  "points": [
+   [
+    12,
+    30.8125
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    22.28125,
+    42,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Lorem"
+ },
+ "dbl_lorem_right_half": {
+  "copy": " ",
+  "end": [
+   "text",
+   0,
+   6
+  ],
+  "endChar": 6,
+  "height": 202,
+  "points": [
+   [
+    39.4,
+    30.8125
+   ]
+  ],
+  "rects": [
+   [
+    41,
+    22.28125,
+    5,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   5
+  ],
+  "startChar": 5,
+  "string": " "
+ },
+ "dbl_number": {
+  "copy": "3.14",
+  "end": [
+   "text",
+   6,
+   41
+  ],
+  "endChar": 352,
+  "height": 202,
+  "points": [
+   [
+    470,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    467,
+    149.84375,
+    29,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   6,
+   37
+  ],
+  "startChar": 348,
+  "string": "3.14"
+ },
+ "dbl_space": {
+  "copy": " ",
+  "end": [
+   "text",
+   0,
+   6
+  ],
+  "endChar": 6,
+  "height": 202,
+  "points": [
+   [
+    42.5,
+    30.8125
+   ]
+  ],
+  "rects": [
+   [
+    41,
+    22.28125,
+    5,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   5
+  ],
+  "startChar": 5,
+  "string": " "
+ },
+ "dbl_then_shift": {
+  "copy": "dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis",
+  "end": [
+   "text",
+   0,
+   153
+  ],
+  "endChar": 153,
+  "height": 202,
+  "points": [
+   [
+    102.5,
+    30.8125
+   ],
+   [
+    330.5,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    89,
+    22.28125,
+    589.75,
+    17.0625
+   ],
+   [
+    0,
+    46.921875,
+    346,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   12
+  ],
+  "startChar": 12,
+  "string": "dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis"
+ },
+ "dbl_then_shift_back": {
+  "copy": "ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam,",
+  "end": [
+   "text",
+   0,
+   148
+  ],
+  "endChar": 148,
+  "height": 202,
+  "points": [
+   [
+    281.5,
+    55.453125
+   ],
+   [
+    61.5,
+    30.8125
+   ]
+  ],
+  "rects": [
+   [
+    45,
+    22.28125,
+    633.75,
+    17.0625
+   ],
+   [
+    0,
+    46.921875,
+    314,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   6
+  ],
+  "startChar": 6,
+  "string": "ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam,"
+ },
+ "dbl_veniam": {
+  "copy": "veniam",
+  "end": [
+   "text",
+   0,
+   147
+  ],
+  "endChar": 147,
+  "height": 202,
+  "points": [
+   [
+    281.5,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    262,
+    46.921875,
+    48,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   141
+  ],
+  "startChar": 141,
+  "string": "veniam"
+ },
+ "drag_backwards": {
+  "copy": "qua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目",
+  "end": [
+   "text",
+   1,
+   8
+  ],
+  "endChar": 239,
+  "height": 202,
+  "points": [
+   [
+    108,
+    119.234375
+   ],
+   [
+    108,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    109,
+    46.921875,
+    606.640625,
+    17.0625
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ],
+   [
+    0,
+    110.703125,
+    116,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   119
+  ],
+  "startChar": 119,
+  "string": "qua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目"
+ },
+ "drag_into_gap": {
+  "copy": "magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo cons",
+  "end": [
+   "text",
+   0,
+   225
+  ],
+  "endChar": 225,
+  "height": 202,
+  "points": [
+   [
+    12,
+    30.8125
+   ],
+   [
+    52.5,
+    55.453125
+   ],
+   [
+    99,
+    80.09375
+   ]
+  ],
+  "rects": [
+   [
+    46,
+    46.921875,
+    669.640625,
+    17.0625
+   ],
+   [
+    0,
+    71.5625,
+    103,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   110
+  ],
+  "startChar": 110,
+  "string": "magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo cons"
+ },
+ "drag_lines": {
+  "copy": "olor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veni",
+  "end": [
+   "text",
+   0,
+   145
+  ],
+  "endChar": 145,
+  "height": 202,
+  "points": [
+   [
+    102.5,
+    30.8125
+   ],
+   [
+    287.5,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    98,
+    22.28125,
+    580.75,
+    17.0625
+   ],
+   [
+    0,
+    46.921875,
+    290,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   13
+  ],
+  "startChar": 13,
+  "string": "olor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veni"
+ },
+ "drag_paragraphs": {
+  "copy": "nsectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的",
+  "end": [
+   "text",
+   1,
+   6
+  ],
+  "endChar": 237,
+  "height": 202,
+  "points": [
+   [
+    209.5,
+    30.8125
+   ],
+   [
+    93.5,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    205,
+    22.28125,
+    473.75,
+    17.0625
+   ],
+   [
+    0,
+    46.92236328125,
+    715.654296875,
+    17.0771484375
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ],
+   [
+    0,
+    110.703125,
+    87,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   30
+  ],
+  "startChar": 30,
+  "string": "nsectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的"
+ },
+ "drag_three": {
+  "copy": "qua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and lin",
+  "end": [
+   "text",
+   5,
+   3
+  ],
+  "endChar": 310,
+  "height": 202,
+  "points": [
+   [
+    108,
+    55.453125
+   ],
+   [
+    194.5,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    109,
+    46.921875,
+    606.640625,
+    17.0625
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ],
+   [
+    0,
+    106.921875,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    110.70361328125,
+    689.378662109375,
+    17.0771484375
+   ],
+   [
+    0,
+    149.84423828125,
+    119.5400390625,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    150.926025390625,
+    149.84423828125,
+    32.568359375,
+    17.0771484375
+   ],
+   [
+    183,
+    149.84375,
+    16,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   119
+  ],
+  "startChar": 119,
+  "string": "qua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and lin"
+ },
+ "tri_cjk": {
+  "copy": "请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\n",
+  "end": [
+   "element",
+   2,
+   0
+  ],
+  "endChar": 281,
+  "height": 202,
+  "points": [
+   [
+    108,
+    119.234375
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    110.70361328125,
+    689.378662109375,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   0
+  ],
+  "startChar": 231,
+  "string": "请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\n"
+ },
+ "tri_last": {
+  "copy": "Second para with bold and link text, an e-mail me@example.com, and 3.14 numbers.",
+  "end": [
+   "text",
+   6,
+   50
+  ],
+  "endChar": 361,
+  "height": 202,
+  "points": [
+   [
+    13.5,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    149.84423828125,
+    119.5400390625,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    150.926025390625,
+    149.84423828125,
+    32.568359375,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    206.3134765625,
+    149.84423828125,
+    355.540283203125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   2,
+   0
+  ],
+  "startChar": 281,
+  "string": "Second para with bold and link text, an e-mail me@example.com, and 3.14 numbers."
+ },
+ "tri_lorem": {
+  "copy": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n",
+  "end": [
+   "element",
+   1,
+   0
+  ],
+  "endChar": 231,
+  "height": 202,
+  "points": [
+   [
+    273.5,
+    55.453125
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    22.28173828125,
+    678.7529296875,
+    17.0771484375
+   ],
+   [
+    0,
+    46.92236328125,
+    715.654296875,
+    17.0771484375
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n"
+ },
+ "tri_then_shift": {
+  "copy": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and link text, an e-mail me@example.com, and 3.14 numbers.",
+  "end": [
+   "text",
+   6,
+   50
+  ],
+  "endChar": 361,
+  "height": 202,
+  "points": [
+   [
+    281.5,
+    55.453125
+   ],
+   [
+    133,
+    158.375
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    22.28173828125,
+    678.7529296875,
+    17.0771484375
+   ],
+   [
+    0,
+    46.92236328125,
+    715.654296875,
+    17.0771484375
+   ],
+   [
+    0,
+    71.56298828125,
+    144.47607421875,
+    17.0771484375
+   ],
+   [
+    0,
+    106.921875,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    110.70361328125,
+    689.378662109375,
+    17.0771484375
+   ],
+   [
+    0,
+    149.84423828125,
+    119.5400390625,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    119.5400390625,
+    149.84423828125,
+    31.385986328125,
+    17.0771484375
+   ],
+   [
+    150.926025390625,
+    149.84423828125,
+    32.568359375,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    183.494384765625,
+    149.84423828125,
+    22.819091796875,
+    17.0771484375
+   ],
+   [
+    206.3134765625,
+    149.84423828125,
+    355.540283203125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\n请查看下周的项目安排，我们周四下午三点在会议室评审。“引号”测试……结束。こんにちは世界、カタカナ。\n\nSecond para with bold and link text, an e-mail me@example.com, and 3.14 numbers."
+ }
+}

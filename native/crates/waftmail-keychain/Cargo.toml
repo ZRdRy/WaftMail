@@ -1,0 +1,12 @@
+[package]
+name = "waftmail-keychain"
+version = "0.1.0"
+description = "The keyring calls of the desktop app's credentials.rs, routed to a credential store the native client chooses (in memory by default, or the OS keychain under a service name of its own)"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+# The same crate, version and features as src-tauri/Cargo.toml; only reached in `Keychain` mode.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+zeroize = "1"

@@ -1,0 +1,1944 @@
+//! ThreadReader's conversation (ThreadReader.tsx): every message of the open conversation, one
+//! card each (`MessageBodyBlock`), or the flat three-line header when it holds one message
+//! (`isFlat`). A card shows the sender, the time, the recipients (MessageRecipients.tsx),
+//! SecurityCard's line, the one-time code, the attachments (`AttachmentList`) and the body; a
+//! collapsed card shows a one-line snippet instead. A body is only read and laid out while its
+//! card is expanded (`useMessageBody(msg, expanded || isFlat)`), and folding the card drops it.
+//!
+//! The newest message is expanded when the conversation opens, or the one a search result named
+//! (`searchMessageId`, `focusedSourceId`), which is then scrolled to 8px below the reader's top.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    anchored, deferred, div, point, prelude::*, px, radians, Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div,
+    FocusHandle, FontWeight, MouseButton, SharedString, Stateful, Transformation, Window,
+};
+use waftmail_core::models::{AttachmentInfo, MessageDetail, Participant, SecurityAnalysis};
+use waftmail_mail_html::{
+    mail_frame_document, sanitize_email_html, FrameTheme, MailDocument, MailDocumentOptions, RemoteFetcher, ResourcePolicy,
+    SanitizeOptions,
+};
+use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches};
+
+use super::{toast::ToastKind, MenuAction, WaftApp, MONO};
+use crate::compose::ReplyMode;
+use crate::i18n::Lang;
+use crate::motion::{Spring, SPRING_SNAPPY, SPRING_TACTILE, TRANSITION_FAST};
+use crate::model::{reader_date, BodyRead, Thread};
+use crate::scrollbar::{gutter_px, Source};
+use crate::theme::{shadows, Shadow, Theme};
+use crate::widgets::{avatar, icon, tabular_nums, Hairline, Smoothed};
+
+/// The open conversation as the reader shows it.
+pub(crate) struct ThreadView {
+    pub thread_id: String,
+    /// The message a search result opened it at (`focusedSourceId`).
+    pub focused: Option<String>,
+    pub cards: Vec<Card>,
+}
+
+impl ThreadView {
+    /// One message: the flat layout, always with its body.
+    pub fn flat(&self) -> bool {
+        self.cards.len() == 1
+    }
+}
+
+/// One message of the conversation (`MessageBodyBlock`).
+pub(crate) struct Card {
+    pub msg: MessageDetail,
+    pub expanded: bool,
+    /// The laid-out body while the card is expanded (or flat).
+    pub body: Option<Rc<RefCell<MailBodyState>>>,
+    /// The fonts and decoded images the body paints with. They are keyed by the document's
+    /// blobs, which no other document shares, so they go with the body (and GPUI frees an
+    /// image's atlas tiles once its last handle is gone).
+    pub caches: Option<Rc<RefCell<PaintCaches>>>,
+    /// The body as read (`readMessageBody`), kept with it for appearance changes and replies.
+    pub html: Option<String>,
+    /// Trackers the sanitizer removed from the body, and their vendors.
+    pub trackers: (usize, Vec<String>),
+    /// The body version whose remote pictures 显示这封邮件的图片 allowed (`imagesAllowedFor`).
+    /// It stays while the conversation is open, the card folded or not, as the card's state
+    /// does in the app.
+    pub images_allowed_for: Option<i64>,
+    /// Whether the body shown was made with remote pictures allowed.
+    pub remote_images: bool,
+    /// Remote pictures the sanitizer blocked in the body shown (`blockedImageCount`).
+    pub blocked_images: usize,
+    /// The chevron's turn in degrees (0 open, -90 folded), on `SPRING_SNAPPY`.
+    chevron: Spring,
+    /// How many times the chevron set off, which names its animation.
+    chevron_turns: u32,
+    /// Why the body couldn't be read.
+    pub error: Option<String>,
+    /// The body's focus (the frame's in the app). Made at the first render after the card.
+    pub focus: Option<FocusHandle>,
+}
+
+impl Card {
+    fn new(msg: MessageDetail, expanded: bool) -> Self {
+        Card {
+            msg,
+            expanded,
+            body: None,
+            caches: None,
+            html: None,
+            trackers: (0, Vec::new()),
+            images_allowed_for: None,
+            remote_images: false,
+            blocked_images: 0,
+            chevron: Spring::at_rest(SPRING_SNAPPY, if expanded { 0. } else { -90. }),
+            chevron_turns: 0,
+            error: None,
+            focus: None,
+        }
+    }
+
+    /// Drops the body and everything it loaded (its pictures, downloads still running).
+    fn drop_body(&mut self) {
+        self.body = None;
+        self.caches = None;
+        self.html = None;
+        self.trackers = (0, Vec::new());
+        self.remote_images = false;
+        self.blocked_images = 0;
+        self.error = None;
+    }
+
+    /// `msg.bodyVersion ?? 0`, what 显示这封邮件的图片 allows.
+    fn image_version(&self) -> i64 {
+        self.msg.body_version.unwrap_or(0)
+    }
+}
+
+/// `useDefaultRemoteImages`' `allowByDefault`: remote pictures load by themselves unless
+/// 阻止远程图片 is on, the mail is spam, or the security check hasn't found it safe or merely
+/// worth caution (a dangerous mail, or one not checked yet, stays blocked).
+pub(crate) fn remote_images_by_default(msg: &MessageDetail, block_remote_images: bool) -> bool {
+    let risk = msg.security_analysis.as_ref().map(|a| a.risk_level.as_str());
+    !block_remote_images && !msg.is_spam && matches!(risk, Some("safe" | "caution"))
+}
+
+/// Whether a card's body loads remote pictures: by default, or because 显示这封邮件的图片 was
+/// pressed for this version of the body.
+pub(crate) fn card_allows_remote_images(msg: &MessageDetail, allowed_for: Option<i64>, block_remote_images: bool) -> bool {
+    remote_images_by_default(msg, block_remote_images) || allowed_for == Some(msg.body_version.unwrap_or(0))
+}
+
+/// The process-wide fetcher for remote pictures (crates/remote-images), made on first use.
+/// Without one (the HTTP client couldn't be made) remote pictures stay unloaded.
+fn remote_fetcher() -> Option<RemoteFetcher> {
+    static FETCHER: LazyLock<Option<RemoteFetcher>> = LazyLock::new(|| match waftmail_remote_images::RemoteImages::shared() {
+        Ok(client) => Some(client.fetcher()),
+        Err(e) => {
+            eprintln!("[reader] remote pictures unavailable: {e}");
+            None
+        }
+    });
+    FETCHER.clone()
+}
+
+/// The code bar's 复制 → 已复制 → 复制 swap in time (see `copy_label`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CodeSwap {
+    copied: Instant,
+    cleared: Option<Instant>,
+    /// Changes with every step, naming the animation that draws it.
+    pub generation: u32,
+}
+
+impl CodeSwap {
+    pub(crate) fn copied(now: Instant, generation: u32) -> Self {
+        CodeSwap { copied: now, cleared: None, generation }
+    }
+
+    pub(crate) fn clear(&mut self, now: Instant) {
+        if self.cleared.is_none() {
+            self.cleared = Some(now);
+            self.generation += 1;
+        }
+    }
+
+    /// When 已复制 starts to come in (复制 has left).
+    fn entered(&self) -> Instant {
+        self.copied + TRANSITION_FAST.duration
+    }
+
+    /// 已复制's scale and opacity springs, set off at `entered` and, once cleared, sent back.
+    fn ok_springs(&self) -> (Spring, Spring) {
+        let entered = self.entered();
+        let mut scale = Spring::at_rest(SPRING_TACTILE, 0.6);
+        let mut opacity = Spring::at_rest(SPRING_TACTILE, 0.);
+        scale.retarget(1., entered);
+        opacity.retarget(1., entered);
+        if let Some(cleared) = self.cleared {
+            let at = cleared.max(entered);
+            scale.retarget(0.6, at);
+            opacity.retarget(0., at);
+        }
+        (scale, opacity)
+    }
+
+    /// When the springs of `ok_springs` are both at rest.
+    fn ok_rest(&self) -> Instant {
+        let (scale, opacity) = self.ok_springs();
+        let from = self.cleared.unwrap_or(self.copied).max(self.entered());
+        (1..=3000u64)
+            .map(|ms| from + Duration::from_millis(ms))
+            .find(|at| scale.sample(*at).2 && opacity.sample(*at).2)
+            .unwrap_or(from + Duration::from_secs(3))
+    }
+
+    /// Which label shows at `now` (已复制 or not), its scale and its opacity.
+    pub(crate) fn at(&self, now: Instant) -> (bool, f32, f32) {
+        let fast = |since: Instant| TRANSITION_FAST.ease.at(now.saturating_duration_since(since).as_secs_f32() / TRANSITION_FAST.duration.as_secs_f32());
+        if now < self.entered() {
+            let p = fast(self.copied);
+            return (false, 1. - 0.15 * p, 1. - p);
+        }
+        if self.cleared.is_some() {
+            let back = self.ok_rest();
+            if now >= back {
+                let p = fast(back);
+                return (false, 0.85 + 0.15 * p, p);
+            }
+        }
+        let (scale, opacity) = self.ok_springs();
+        (true, scale.sample(now).0, opacity.sample(now).0.clamp(0., 1.))
+    }
+
+    /// How long it keeps moving after `now`, if it does.
+    pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
+        let end = match self.cleared {
+            None => self.ok_rest(),
+            Some(_) => self.ok_rest() + TRANSITION_FAST.duration,
+        };
+        (end > now).then(|| end - now)
+    }
+}
+
+/// One frame at 120 Hz: an animation runs this much past the time it comes to rest, so its
+/// last frame draws it at rest.
+const FRAME: Duration = Duration::from_millis(8);
+
+/// A card's chevron: ChevronDown turned by the card's spring (`rotate: expanded ? 0 : -90` on
+/// `SPRING_SNAPPY`). At rest it is the chevron drawn the way it points, as WebKit draws the
+/// turned outline.
+fn chevron_icon(card: &Card, ix: usize, ink_2: gpui::Rgba, ink: gpui::Rgba, group: SharedString) -> AnyElement {
+    let spring = card.chevron;
+    let now = Instant::now();
+    let at_rest = |angle: f32| icon(if angle == 0. { "chevron-down" } else { "chevron-right" }, 14., ink_2);
+    let (angle, _, done) = spring.sample(now);
+    if done {
+        return at_rest(angle).group_hover(group, move |s| s.text_color(ink)).into_any_element();
+    }
+    let left = (1..=2000u64)
+        .map(|ms| Duration::from_millis(ms))
+        .find(|d| spring.sample(now + *d).2)
+        .unwrap_or(Duration::from_secs(2));
+    icon("chevron-down", 14., ink_2)
+        .group_hover(group, move |s| s.text_color(ink))
+        .with_animation(
+            SharedString::from(format!("chevron-{ix}-{}", card.chevron_turns)),
+            Animation::new(left + FRAME),
+            move |svg, _| {
+                let (angle, _, done) = spring.sample(Instant::now());
+                if done && angle != 0. {
+                    svg.path("icons/chevron-right.svg")
+                } else {
+                    svg.with_transformation(Transformation::rotate(radians(angle.to_radians())))
+                }
+            },
+        )
+        .into_any_element()
+}
+
+/// A body made for the reader, with what the sanitizer counted.
+struct MadeBody {
+    state: Rc<RefCell<MailBodyState>>,
+    trackers: (usize, Vec<String>),
+    blocked_images: usize,
+}
+
+fn paint_caches() -> Rc<RefCell<PaintCaches>> {
+    Rc::new(RefCell::new(PaintCaches { fonts: FontMap::default(), images: ImageMap::default() }))
+}
+
+/// `defaultExpanded`: the message a search opened the conversation at, else the newest.
+pub(crate) fn default_expanded(ids: &[&str], focused: Option<&str>) -> Vec<bool> {
+    let n = ids.len();
+    ids.iter().enumerate().map(|(ix, id)| focused.map_or(ix + 1 == n, |f| *id == f)).collect()
+}
+
+/// `middleEllipsizeFilename` (src/lib/emailSanitizer.ts): long names keep their start, their end
+/// and their extension.
+pub(crate) fn middle_ellipsize_filename(filename: &str, max_len: usize) -> String {
+    let chars: Vec<char> = filename.chars().collect();
+    if chars.len() <= max_len {
+        return filename.to_owned();
+    }
+    let slice = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    if let Some(dot) = chars.iter().rposition(|&c| c == '.').filter(|&d| d > 0 && chars.len() - d <= 8) {
+        let ext = slice(dot, chars.len());
+        let stem = &chars[..dot];
+        let keep = 8.max(max_len.saturating_sub(chars.len() - dot + 3));
+        let head = ((keep as f64) * 0.65).ceil() as usize;
+        let tail = keep - head;
+        let head = head.min(stem.len());
+        let tail = tail.min(stem.len() - head);
+        let start: String = stem[..head].iter().collect();
+        let end: String = stem[stem.len() - tail..].iter().collect();
+        return format!("{start}…{end}{ext}");
+    }
+    let head = (((max_len - 1) as f64) * 0.6).ceil() as usize;
+    let tail = max_len - 1 - head;
+    format!("{}…{}", slice(0, head), slice(chars.len() - tail, chars.len()))
+}
+
+/// `formatBytes`: B, then KB and MB with one decimal (`toFixed(1)`, halves rounded up).
+pub(crate) fn format_bytes(bytes: i64) -> String {
+    let fixed = |v: f64| format!("{:.1}", (v * 10.).round() / 10.);
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", fixed(bytes as f64 / 1024.))
+    } else {
+        format!("{} MB", fixed(bytes as f64 / (1024. * 1024.)))
+    }
+}
+
+/// MessageRecipients' groups: 收件人, 抄送 and 密送, those that have anyone.
+pub(crate) fn recipient_groups(lang: Lang, msg: &MessageDetail) -> Vec<(String, &[Participant])> {
+    [("收件人", &msg.to), ("抄送", &msg.cc), ("密送", &msg.bcc)]
+        .into_iter()
+        .filter(|(_, people)| !people.is_empty())
+        .map(|(label, people)| (lang.t(label), people.as_slice()))
+        .collect()
+}
+
+/// The button's text: the first group's first person, how many more, then the other groups'
+/// counts ("收件人 Priya Raman", "+1", "· 抄送 2").
+pub(crate) fn recipient_summary(groups: &[(String, &[Participant])]) -> Option<(String, Option<String>, Vec<String>)> {
+    let (label, people) = groups.first()?;
+    let first = &people[0];
+    let who = if first.name.is_empty() { &first.email } else { &first.name };
+    let more = (people.len() > 1).then(|| format!("+{}", people.len() - 1));
+    let rest = groups[1..].iter().map(|(label, people)| format!("· {label} {}", people.len())).collect();
+    Some((format!("{label} {who}"), more, rest))
+}
+
+/// `offersUnsubscribe`: a List-Unsubscribe with a web or mail address, never on a draft.
+pub(crate) fn offers_unsubscribe(msg: &MessageDetail) -> bool {
+    let header = msg.list_unsubscribe.as_deref().unwrap_or("").to_ascii_lowercase();
+    !msg.is_draft && (header.contains("https://") || header.contains("mailto:"))
+}
+
+/// The name a message is from, or its address.
+fn sender_label(msg: &MessageDetail) -> &str {
+    if msg.from.name.is_empty() { &msg.from.email } else { &msg.from.name }
+}
+
+/// `summarizeReasons`: up to three kinds of finding, else the analysis' own summary.
+fn summarize_reasons(lang: Lang, analysis: &SecurityAnalysis) -> String {
+    let mut tags: Vec<&str> = Vec::new();
+    for f in &analysis.findings {
+        if f.severity == "info" {
+            continue;
+        }
+        let tag = if f.category == "homoglyph" {
+            Some("同形字伪装")
+        } else if f.id.starts_with("brand-") {
+            Some(if f.severity == "danger" { "仿冒品牌" } else { "品牌存疑" })
+        } else {
+            match f.category.as_str() {
+                "link" => Some("异常链接"),
+                "domain" => Some("域名异常"),
+                "content" => Some("社工话术"),
+                _ => None,
+            }
+        };
+        if let Some(tag) = tag.filter(|t| !tags.contains(t)) {
+            tags.push(tag);
+        }
+        if tags.len() >= 3 {
+            break;
+        }
+    }
+    if tags.is_empty() {
+        lang.diagnostic(&analysis.summary)
+    } else {
+        tags.iter().map(|t| lang.t(t)).collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// The column every part of the conversation sits in (`max-w-[780px] mx-auto px-8`).
+fn column() -> Div {
+    div().max_w(px(780.)).mx_auto().px(px(32.))
+}
+
+/// Keeps a press to the button, so the card under it doesn't fold.
+fn keep_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut gpui::App) {
+    cx.stop_propagation()
+}
+
+impl WaftApp {
+    /// Opens a conversation at one of its messages: a search result (`selectThread(id, todo,
+    /// hit)`, the reader's `searchMessageId`).
+    pub(super) fn open_thread_at(&mut self, thread_id: &str, message_id: Option<String>) {
+        self.reader.open_at = message_id;
+        self.select_thread(thread_id);
+    }
+
+    /// The bodies the reader shows, in order.
+    pub(super) fn reader_bodies(&self) -> impl Iterator<Item = &Rc<RefCell<MailBodyState>>> {
+        self.reader.thread.iter().flat_map(|v| v.cards.iter()).filter_map(|c| c.body.as_ref())
+    }
+
+    /// The card whose body has the focus.
+    pub(super) fn focused_card(&self, window: &Window) -> Option<&Card> {
+        self.reader
+            .thread
+            .as_ref()?
+            .cards
+            .iter()
+            .find(|c| c.body.is_some() && c.focus.as_ref().is_some_and(|f| f.is_focused(window)))
+    }
+
+    /// The body demos and the keyboard work on without a focused one: the newest shown.
+    pub(super) fn primary_card(&self) -> Option<&Card> {
+        self.reader.thread.as_ref()?.cards.iter().rev().find(|c| c.body.is_some())
+    }
+
+    /// ⌘C: the focused body's selection, or else the first selection in the conversation.
+    pub(super) fn selected_body_text(&self, window: &Window) -> Option<String> {
+        if let Some(text) = self.focused_card(window).and_then(|c| c.body.as_ref()?.borrow().doc.selected_text()) {
+            return Some(text);
+        }
+        self.reader_bodies().find_map(|b| b.borrow().doc.selected_text())
+    }
+
+    /// Reads the open conversation's messages and lays out the bodies it shows. Opening the
+    /// conversation it already shows, at the same message, keeps its cards as they are (the
+    /// column stays mounted in the app).
+    pub(super) fn load_thread(&mut self) {
+        self.link_preview = None;
+        self.reader.link_source = None;
+        self.reader.recipients = None;
+        let open_at = self.reader.open_at.take();
+        // Read in the background with the mail database (app/detail.rs), which shows them.
+        let Some(messages) = self.read_detail(&open_at) else { return };
+        let Some(thread) = self.selected_thread().cloned() else {
+            self.reader.thread = None;
+            return;
+        };
+        self.show_messages(thread, open_at, messages);
+    }
+
+    /// The conversation's messages read: its cards, those it showed kept as they are.
+    pub(super) fn show_messages(&mut self, thread: Thread, open_at: Option<String>, messages: Vec<waftmail_core::MessageDetail>) {
+        let focused = open_at.filter(|id| messages.iter().any(|m| &m.id == id));
+        if let Some(mut view) = self.reader.thread.take().filter(|v| v.thread_id == thread.id && v.focused == focused) {
+            let n = messages.len();
+            let mut old: Vec<Card> = std::mem::take(&mut view.cards);
+            view.cards = messages
+                .into_iter()
+                .enumerate()
+                .map(|(ix, msg)| match old.iter().position(|c| c.msg.id == msg.id) {
+                    Some(at) => {
+                        let mut card = old.swap_remove(at);
+                        // A new version of the body (a draft saved again, a body read back
+                        // from the server) is read again.
+                        if card.msg.body_version != msg.body_version {
+                            card.drop_body();
+                        }
+                        card.msg = msg;
+                        card
+                    }
+                    None => Card::new(msg, ix + 1 == n),
+                })
+                .collect();
+            self.reader.thread = Some(view);
+            self.load_bodies(&thread);
+            // A verdict or the spam state that changed can allow or block pictures.
+            self.refresh_remote_images();
+            return;
+        }
+        self.reader_scroll.set_offset(point(px(0.), px(0.)));
+        let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+        let expanded = default_expanded(&ids, focused.as_deref());
+        let focus_ix = focused.as_ref().and_then(|f| ids.iter().position(|id| id == f));
+        let n = messages.len();
+        let cards = messages.into_iter().zip(expanded).map(|(msg, expanded)| Card::new(msg, expanded)).collect();
+        self.reader.thread = Some(ThreadView { thread_id: thread.id.clone(), focused, cards });
+        self.load_bodies(&thread);
+        // Below the subject (the scroller's first child), each card is the child after it,
+        // with 8px of its own above the card.
+        if let Some(ix) = focus_ix.filter(|_| n > 1) {
+            self.reader_scroll.scroll_to_top_of_item(1 + ix);
+        }
+        if std::env::var_os("WAFT_READER_LOG").is_some() {
+            if let Some(view) = &self.reader.thread {
+                eprintln!("[reader] opened {} at {:?}", view.thread_id, view.focused);
+                for (ix, c) in view.cards.iter().enumerate() {
+                    eprintln!("[reader]   {ix} {} expanded {} body {}", c.msg.id, c.expanded, c.body.is_some());
+                }
+            }
+        }
+    }
+
+    /// The bodies of the expanded cards (or of the one flat message) that aren't laid out yet.
+    fn load_bodies(&mut self, thread: &Thread) {
+        let Some(mut view) = self.reader.thread.take() else { return };
+        let flat = view.flat();
+        for card in view.cards.iter_mut().filter(|c| (c.expanded || flat) && c.body.is_none()) {
+            self.fill_card(thread, card);
+        }
+        self.reader.thread = Some(view);
+    }
+
+    fn fill_card(&self, thread: &Thread, card: &mut Card) {
+        match self.mailbox.read_message_body(thread, &card.msg) {
+            BodyRead::Ready(html) => self.set_card_body(card, html),
+            BodyRead::Failed(e) => {
+                eprintln!("[reader] the body of {} could not be read: {e}", card.msg.id);
+                card.drop_body();
+                card.error = Some(self.lang.diagnostic(&e));
+            }
+            // Kept only on the server (storage cleanup removed it here): 正在加载邮件正文…
+            // until it is downloaded again (app/mail.rs), which calls `set_card_body`.
+            BodyRead::Downloading(download) => {
+                card.drop_body();
+                self.download_body(&thread.id, &card.msg, download);
+            }
+        }
+    }
+
+    /// A card's body laid out from what `readMessageBody` returned.
+    pub(super) fn set_card_body(&self, card: &mut Card, html: String) {
+        card.html = Some(html);
+        self.rebuild_card_body(card);
+        card.error = None;
+    }
+
+    /// Whether a card's body loads remote pictures now.
+    fn allows_remote_images(&self, card: &Card) -> bool {
+        card_allows_remote_images(&card.msg, card.images_allowed_for, self.settings.values.block_remote_images)
+    }
+
+    /// Lays a card's body out again from the body it read, as the frame reloads in the app
+    /// when what it is made from changes (the old body and its pictures go).
+    fn rebuild_card_body(&self, card: &mut Card) {
+        let Some(html) = card.html.as_ref() else { return };
+        let allow = self.allows_remote_images(card);
+        if std::env::var_os("WAFT_READER_LOG").is_some() {
+            eprintln!("[reader] body of {} made, remote pictures {}", card.msg.id, if allow { "allowed" } else { "blocked" });
+        }
+        let made = self.make_body(html, &card.msg.id, allow);
+        card.body = Some(made.state);
+        card.caches = Some(paint_caches());
+        card.trackers = made.trackers;
+        card.blocked_images = made.blocked_images;
+        card.remote_images = allow;
+    }
+
+    /// The bodies whose remote pictures are now allowed or blocked when they weren't before
+    /// (阻止远程图片 switched, a security verdict or the spam state changed), made again; the
+    /// others are left as they are, as React keeps a frame whose `srcDoc` didn't change.
+    pub(super) fn refresh_remote_images(&mut self) {
+        let Some(mut view) = self.reader.thread.take() else { return };
+        for card in view.cards.iter_mut().filter(|c| c.body.is_some()) {
+            if self.allows_remote_images(card) != card.remote_images {
+                self.rebuild_card_body(card);
+            }
+        }
+        self.reader.thread = Some(view);
+    }
+
+    /// 显示这封邮件的图片: this version of the card's body loads its remote pictures.
+    pub(super) fn show_card_images(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(mut view) = self.reader.thread.take() else { return };
+        if let Some(card) = view.cards.get_mut(ix) {
+            card.images_allowed_for = Some(card.image_version());
+            if card.body.is_some() && !card.remote_images {
+                self.rebuild_card_body(card);
+            }
+        }
+        self.reader.thread = Some(view);
+        cx.notify();
+    }
+
+    /// The bodies again after an appearance change (theme, 深色模式下调暗邮件, text size), as
+    /// the frames reload in the app. Without the conversation's cards, the conversation.
+    pub(super) fn reload_body(&mut self) {
+        self.link_preview = None;
+        if self.reader.thread.as_ref().map(|v| &v.thread_id) != self.selected.as_ref() {
+            return self.load_thread();
+        }
+        let Some(mut view) = self.reader.thread.take() else { return };
+        for card in view.cards.iter_mut().filter(|c| c.body.is_some()) {
+            self.rebuild_card_body(card);
+        }
+        self.reader.thread = Some(view);
+    }
+
+    /// As SandboxedEmailFrame does: the body sanitized, then put in the reader's document.
+    /// Remote pictures are fetched only when `allow_remote` (otherwise the sanitizer puts its
+    /// placeholders in their place and counts them); trackers are removed while 阻止跟踪器
+    /// (`blockTrackers`) is on.
+    fn make_body(&self, raw: &str, message_id: &str, allow_remote: bool) -> MadeBody {
+        let policy = ResourcePolicy { allow_remote, ..ResourcePolicy::default() };
+        let sanitized = sanitize_email_html(
+            raw,
+            &SanitizeOptions {
+                allow_remote_images: policy.allow_remote,
+                block_trackers: self.settings.values.block_trackers,
+                attachments: &[],
+            },
+        );
+        if let Some(error) = sanitized.error {
+            // The WebView reader showed no body for these; neither does this one.
+            eprintln!("[reader] {message_id} could not be sanitized: {error}");
+        }
+        // Dark mode dims the mail as the app does by default ("dim mail" on): dark layer 1
+        // rewrites the body's colours here, layer 2 lifts what is still too dark once styled.
+        let theme = match (self.theme().dark, self.darken_messages) {
+            (false, _) => FrameTheme::Light,
+            (true, true) => FrameTheme::DarkDimmed,
+            (true, false) => FrameTheme::DarkPaper,
+        };
+        let html = mail_frame_document(&sanitized, theme, self.settings.values.text_zoom as f32, policy.allow_remote);
+        let wake = Arc::new(Mutex::new(self.wake.clone()));
+        let mut doc = MailDocument::new(
+            &html,
+            MailDocumentOptions {
+                appearance: theme.into(),
+                policy,
+                fetcher: if allow_remote { remote_fetcher() } else { None },
+                on_resource: Arc::new(move || {
+                    if let Ok(tx) = wake.lock() {
+                        let _ = tx.unbounded_send(());
+                    }
+                }),
+            },
+        );
+        if theme == FrameTheme::DarkDimmed {
+            doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
+        }
+        let mut state = MailBodyState::new(doc);
+        let me = self.me.clone();
+        let source = message_id.to_owned();
+        state.on_link = Some(Rc::new(move |event, window, cx| {
+            if let Some(view) = me.upgrade() {
+                view.update(cx, |app, cx| {
+                    // The link warning checks the link against the message it is in.
+                    app.reader.link_source = Some(source.clone());
+                    app.on_link_event(event, window, cx)
+                });
+            }
+        }));
+        self.attach_reader(&mut state);
+        MadeBody {
+            state: Rc::new(RefCell::new(state)),
+            trackers: (sanitized.blocked_tracker_count, sanitized.blocked_tracker_vendors.clone()),
+            blocked_images: sanitized.blocked_image_count,
+        }
+    }
+
+    /// The bodies' focus handles, made before the reader is drawn (cards are made where there
+    /// is no context to make them).
+    pub(super) fn prepare_reader(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.reader.thread.as_mut() {
+            for card in view.cards.iter_mut().filter(|c| c.focus.is_none()) {
+                card.focus = Some(cx.focus_handle());
+            }
+        }
+        // Bodies shown since the mail was translated are translated too (`reader/translation.rs`).
+        self.sync_translation(cx);
+    }
+
+    /// A click on a card's header or its chevron: expands it (reading and laying out its body)
+    /// or folds it (dropping the body, and the focus if the body had it).
+    pub(super) fn toggle_card(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.selected_thread().cloned() else { return };
+        let Some(mut view) = self.reader.thread.take() else { return };
+        if !view.flat() {
+            if let Some(card) = view.cards.get_mut(ix) {
+                card.expanded = !card.expanded;
+                card.chevron.retarget(if card.expanded { 0. } else { -90. }, Instant::now());
+                card.chevron_turns += 1;
+                if card.expanded {
+                    self.fill_card(&thread, card);
+                } else {
+                    if card.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
+                        window.focus(&self.focus, cx);
+                    }
+                    if self.reader.recipients.as_ref().is_some_and(|(id, _)| *id == card.msg.id) {
+                        self.reader.recipients = None;
+                    }
+                    card.drop_body();
+                }
+            }
+        }
+        self.reader.thread = Some(view);
+        cx.notify();
+    }
+
+    /// 回复 / 全部回复 / 转发这封邮件 on a card: `openReply(msg, mode)` for that message.
+    fn reply_from_card(&mut self, ix: usize, mode: ReplyMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.reader.thread.as_ref().and_then(|v| v.cards.get(ix)) else { return };
+        let (msg, html) = (card.msg.clone(), card.html.clone());
+        self.reply_to_message(msg, html, mode, window, cx);
+    }
+
+    /// The sender's address, copied (`点击复制发件人邮箱`).
+    fn copy_sender(&mut self, email: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(email.clone()));
+        let title = self.lang.tf("已复制 {0}", &[&email]);
+        self.toast(ToastKind::Success, title, None, cx);
+    }
+
+    /// The one-time code, copied; the button says 已复制 for 1.4s.
+    fn copy_code(&mut self, id: String, code: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+        let title = self.lang.tf("验证码 {0} 已复制", &[&code]);
+        self.toast(ToastKind::Success, title, None, cx);
+        if self.reader.copied_code.as_deref() != Some(id.as_str()) {
+            let generation = self.reader.code_swap.as_ref().map_or(0, |(_, s)| s.generation + 1);
+            self.reader.code_swap = Some((id.clone(), CodeSwap::copied(Instant::now(), generation)));
+        }
+        self.reader.copied_code = Some(id.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1400)).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.reader.copied_code.as_deref() == Some(id.as_str()) {
+                    app.reader.copied_code = None;
+                    if let Some((_, swap)) = app.reader.code_swap.as_mut().filter(|(swap_id, _)| *swap_id == id) {
+                        swap.clear(Instant::now());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Opens or closes a message's recipient details. A press on the button that closed them
+    /// (the popover closes at any press outside it) leaves them closed.
+    fn toggle_recipients(&mut self, id: String, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.recipients_closed.take() == Some((id.clone(), position)) {
+            return;
+        }
+        let Some(card) = self.reader.thread.as_ref().and_then(|v| v.cards.iter().find(|c| c.msg.id == id)) else { return };
+        let lang = self.lang;
+        // The details' first column is as wide as its widest label (`grid-cols-[auto_…]`).
+        let width = recipient_groups(lang, &card.msg)
+            .iter()
+            .map(|(label, people)| {
+                let label = super::reader::text_width(window, label, 12., FontWeight::MEDIUM);
+                let count = if people.len() > 1 {
+                    4. + super::reader::text_width(window, &people.len().to_string(), 12., FontWeight::MEDIUM)
+                } else {
+                    0.
+                };
+                label + count
+            })
+            .fold(0f32, f32::max);
+        self.reader.recipients = Some((id, width.ceil()));
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ rendering
+
+    /// The scrolling part of the reader for the open conversation.
+    pub(super) fn render_thread(&self, th: &Thread, cx: &mut Context<Self>) -> AnyElement {
+        let scroll = div()
+            .id("reader-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.reader_scroll)
+            .pr(gutter_px(&Source::Div(&self.reader_scroll)));
+        let view = self.reader.thread.as_ref().filter(|v| v.thread_id == th.id);
+        if let Some(view) = view.filter(|v| v.flat()) {
+            return scroll.child(self.flat_message(th, &view.cards[0], cx)).into_any_element();
+        }
+        let cards = view.map(|v| &v.cards[..]).unwrap_or(&[]);
+        let n = cards.len();
+        scroll
+            // `pt-4` of the column, the subject's `pt-1`, and the 16px between it and the cards
+            // less the 8px each card keeps above itself.
+            .child(column().pt(px(16.)).pb(px(8.)).child(self.thread_subject(th)))
+            .children(cards.iter().enumerate().map(|(ix, card)| {
+                // `space-y-3` between the cards and the column's `pb-10` below the last.
+                column().pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
+            }))
+            .into_any_element()
+    }
+
+    /// The multi-message header: the subject (`text-[19px] font-semibold
+    /// tracking-[-0.022em] leading-[1.35]`) and the conversation's labels.
+    fn thread_subject(&self, th: &Thread) -> Div {
+        let t = self.theme();
+        // `displaySubject`: the translation while the conversation is shown translated.
+        let subject = self.display_subject(th);
+        let subject = if subject.is_empty() { self.lang.t("(无主题)") } else { subject };
+        div()
+            .pt(px(4.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .line_height(px(19. * 1.35))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .letter_spacing(px(-0.022 * 19.))
+                    .text_color(t.ink)
+                    .child(subject),
+            )
+            .when(!th.labels.is_empty(), |d| {
+                d.child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(6.)).children(th.labels.iter().map(|l| {
+                    div()
+                        .flex_none()
+                        .rounded(px(9999.))
+                        .bg(t.wash)
+                        .px(px(10.))
+                        .py(px(2.))
+                        .text_size(px(11.))
+                        .line_height(px(16.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.ink_2)
+                        .child(l.clone())
+                })))
+            })
+    }
+
+    /// A conversation of one message: ThreadReader's flat single-message header
+    /// (`MessageBodyBlock` with `isFlat`), then its body.
+    fn flat_message(&self, th: &Thread, card: &Card, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let lang = self.lang;
+        let msg = &card.msg;
+        let subject = self.display_subject(th);
+        let subject = if subject.is_empty() { lang.t("(无主题)") } else { subject };
+        let header = div()
+            .flex()
+            .items_start()
+            .gap(px(14.))
+            .pt(px(4.))
+            .pb(px(14.))
+            .mb(px(14.))
+            .border_b_w(1.)
+            .border_color(t.border)
+            .child(avatar(t, sender_label(msg), &msg.from.email, 36., 13.5).mt(px(2.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.sender_line(th, card, 0, true, cx))
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(8.))
+                            .gap_y(px(4.))
+                            .child(
+                                // text-[14px] font-medium tracking-[-0.012em] leading-[1.4]
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(19.6))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .letter_spacing(px(-0.012 * 14.))
+                                    .text_color(t.ink)
+                                    .child(subject),
+                            )
+                            .children(th.labels.iter().map(|l| {
+                                div()
+                                    .flex_none()
+                                    .rounded(px(9999.))
+                                    .bg(t.wash)
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .text_size(px(10.5))
+                                    .line_height(px(15.75))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink_2)
+                                    .child(l.clone())
+                            })),
+                    )
+                    .children(self.recipients(card, 0, cx)),
+            );
+        column()
+            // pt-4 of the reading column plus py-2 of the message; below the body, the message
+            // body's pb-6, the message's py-2 and the column's pb-10 (72px under the frame in
+            // the WebKit reader).
+            .pt(px(24.))
+            .pb(px(72.))
+            .child(header)
+            .child(div().mb(px(8.)).child(self.security_line(card, cx)))
+            .child(div().pt(px(4.)).children(self.body_blocks(card, 0, cx)))
+    }
+
+    /// A message of a longer conversation (`rounded-xl border bg-surface`), folded to its
+    /// header and snippet or expanded to its body.
+    fn message_card(&self, th: &Thread, card: &Card, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.theme();
+        let msg = &card.msg;
+        let expanded = card.expanded;
+        let hover = Theme::alpha(t.wash, 0.5);
+        let header = div()
+            .id(("card-header", ix))
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .on_click(cx.listener(move |app, _, window, cx| app.toggle_card(ix, window, cx)))
+            .child(
+                avatar(t, sender_label(msg), &msg.from.email, 28., 11.5)
+                    .mt(px(2.))
+                    .shadow(shadows(&[Shadow(0., 0., 0., 0.5, gpui::Rgba { r: 0., g: 0., b: 0., a: 0.08 }, true)])),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.sender_line(th, card, ix, false, cx))
+                    .map(|d| {
+                        if expanded {
+                            d.children(self.recipients(card, ix, cx))
+                        } else {
+                            let snippet = msg.snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+                            d.child(
+                                div()
+                                    .mt(px(2.))
+                                    .min_h(px(18.))
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(t.ink_3)
+                                    .child(snippet),
+                            )
+                        }
+                    }),
+            );
+        div()
+            .id(("card", ix))
+            .group(SharedString::from(format!("card-{ix}")))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .when(!expanded, |d| d.hover(move |s| s.bg(hover)))
+            .child(header)
+            .child(div().px(px(16.)).mb(px(8.)).child(self.security_line(card, cx)))
+            .when(expanded, |d| d.child(div().pl(px(56.)).pr(px(16.)).pb(px(16.)).children(self.body_blocks(card, ix, cx))))
+    }
+
+    /// Line 1 of a message's header: the sender, their address, the unsubscribe and draft chips,
+    /// then the replied mark, the card's reply buttons, the attachment mark, the time and the
+    /// chevron.
+    fn sender_line(&self, th: &Thread, card: &Card, ix: usize, flat: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let lang = self.lang;
+        let msg = &card.msg;
+        let expanded = card.expanded || flat;
+        let (wash, ink) = (t.wash, t.ink);
+        let group = SharedString::from(format!("card-{ix}"));
+        let unsubscribe = (expanded && offers_unsubscribe(msg) && th.folder != "spam" && !msg.is_spam).then(|| {
+            div()
+                .id("unsubscribe")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(9999.))
+                .border_1()
+                .border_color(t.border)
+                .px(px(8.))
+                .py(px(2.))
+                .text_size(px(10.5))
+                .line_height(px(15.75))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink_2)
+                .hover(move |s| s.bg(wash).text_color(ink))
+                .child(icon("bell-off", 12., t.ink_2))
+                .child(lang.t("退订"))
+                .on_mouse_down(MouseButton::Left, keep_press)
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.run_menu_action(MenuAction::Pending("one-click unsubscribe (MessageBodyBlock 退订)"), window, cx)
+                }))
+        });
+        let delivery = match msg.local_state.as_deref() {
+            Some(state @ ("queued" | "failed")) => Some(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(t.amber)
+                    .child(lang.t(if state == "queued" { "等待投递" } else { "投递失败，草稿已保留" }))
+                    .into_any_element(),
+            ),
+            Some("uncertain") => Some(
+                div()
+                    .flex_none()
+                    .rounded(px(4.))
+                    .bg(gpui::Rgba { r: 245. / 255., g: 158. / 255., b: 11. / 255., a: 0.14 })
+                    .px(px(6.))
+                    .py(px(2.))
+                    .text_size(px(10.))
+                    .line_height(px(15.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.amber)
+                    .child(lang.t("投递结果待确认"))
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .when(msg.is_draft, |d| d.flex_wrap().gap_y(px(4.)))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.6))
+                    .text_size(px(if flat { 14. } else { 13.5 }))
+                    .line_height(px(if flat { 21. } else { 20.25 }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .truncate()
+                    .child(sender_label(msg).to_owned()),
+            )
+            .when(!msg.from.email.is_empty() && !msg.from.name.is_empty(), |d| {
+                let email = msg.from.email.clone();
+                d.child(
+                    div()
+                        .id("sender-email")
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
+                        .text_color(t.ink_3)
+                        .truncate()
+                        .hover(move |s| s.text_color(ink))
+                        .child(format!("<{}>", msg.from.email))
+                        .on_mouse_down(MouseButton::Left, keep_press)
+                        .on_click(cx.listener(move |app, _, _, cx| app.copy_sender(email.clone(), cx))),
+                )
+            })
+            .children(unsubscribe)
+            .children(self.draft_chips(msg, cx))
+            .children(delivery);
+
+        let replies = (!flat && !msg.is_draft).then(|| {
+            [(ReplyMode::Reply, "reply"), (ReplyMode::ReplyAll, "reply-all"), (ReplyMode::Forward, "forward")].map(|(mode, name)| {
+                let own = SharedString::from(format!("card-{ix}-{name}"));
+                div()
+                    .id(name)
+                    .group(own.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(wash))
+                    .when(!card.expanded, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+                    .child(icon(name, 14., t.ink_2).group_hover(own, move |s| s.text_color(ink)))
+                    .on_mouse_down(MouseButton::Left, keep_press)
+                    .on_click(cx.listener(move |app, _, window, cx| app.reply_from_card(ix, mode, window, cx)))
+            })
+        });
+        let attachments = msg.attachments.iter().filter(|a| !a.is_inline).count();
+        let chevron = (!flat).then(|| {
+            let own = SharedString::from(format!("card-{ix}-chevron"));
+            div()
+                .id("chevron")
+                .group(own.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(px(8.))
+                .hover(move |s| s.bg(wash))
+                .child(chevron_icon(card, ix, t.ink_2, ink, own))
+                .on_mouse_down(MouseButton::Left, keep_press)
+                .on_click(cx.listener(move |app, _, window, cx| app.toggle_card(ix, window, cx)))
+        });
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_none()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .font_features(tabular_nums())
+            .text_color(t.ink_3)
+            .when(msg.is_answered, |d| d.child(icon("reply", 14., t.ink_3)))
+            .children(replies.into_iter().flatten())
+            .when(!flat && !card.expanded && attachments > 0, |d| d.child(icon("paperclip", 14., t.ink_3)))
+            .child(div().flex_none().child(reader_date(msg.date, self.mailbox.now_ms, lang)))
+            .children(chevron);
+        div().flex().items_center().justify_between().gap(px(8.)).min_h(px(20.)).child(left).child(right)
+    }
+
+    /// MessageRecipients: "收件人 Priya Raman · 抄送 2 ⌄", and the details below it when open.
+    fn recipients(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme();
+        let lang = self.lang;
+        let groups = recipient_groups(lang, &card.msg);
+        let (first, more, rest) = recipient_summary(&groups)?;
+        let open = self.reader.recipients.as_ref().filter(|(id, _)| *id == card.msg.id).map(|(_, w)| *w);
+        let own = SharedString::from(format!("recipients-{ix}"));
+        let ink = t.ink;
+        let id = card.msg.id.clone();
+        let chevron = icon("chevron-down", 12., t.ink_2)
+            .group_hover(own.clone(), move |s| s.text_color(ink))
+            .when(open.is_some(), |i| i.with_transformation(Transformation::rotate(radians(std::f32::consts::PI))));
+        let button = div()
+            .id("recipients")
+            .group(own)
+            .flex()
+            .max_w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(4.))
+            .text_size(px(12.))
+            .line_height(px(20.))
+            .text_color(t.ink_2)
+            .hover(move |s| s.text_color(ink))
+            .child(div().min_w_0().truncate().child(first))
+            .children(more.map(|m| div().flex_none().font_features(tabular_nums()).child(m)))
+            .children(rest.into_iter().map(|r| div().flex_none().font_features(tabular_nums()).child(r)))
+            .child(chevron)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    app.toggle_recipients(id.clone(), e.position, window, cx);
+                }),
+            );
+        let details = open.map(|label_w| {
+            let closing = card.msg.id.clone();
+            let rows = groups.iter().map(|(label, people)| {
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(label_w))
+                            .flex()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink_2)
+                            .child(label.clone())
+                            .when(people.len() > 1, |d| d.child(div().ml(px(4.)).font_features(tabular_nums()).child(people.len().to_string()))),
+                    )
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).children(people.iter().map(|p| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .text_color(t.ink)
+                            .when(!p.name.is_empty() && p.name != p.email, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(p.name.clone())))
+                            .when(!p.email.is_empty(), |d| d.child(div().text_color(t.ink_2).child(p.email.clone())))
+                    })))
+            });
+            let panel = div()
+                .id("recipients-details")
+                .occlude()
+                .w(px(320.))
+                .max_h(px(352.))
+                .overflow_y_scroll()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.border_strong)
+                .bg(t.surface_elevated)
+                .shadow(shadows(&t.modal_shadow))
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .text_size(px(12.))
+                .line_height(px(12. * 1.45))
+                .on_mouse_down(MouseButton::Left, keep_press)
+                .on_mouse_down_out(cx.listener(move |app, e: &gpui::MouseDownEvent, _, cx| {
+                    app.reader.recipients = None;
+                    app.reader.recipients_closed = Some((closing.clone(), e.position));
+                    cx.notify();
+                }))
+                .children(rows);
+            // `align="start" sideOffset={5} collisionPadding={12}`, below the 20px button.
+            div().absolute().top(px(25.)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(12.)).child(panel)).with_priority(2))
+        });
+        Some(div().mt(px(2.)).relative().flex().child(button).children(details))
+    }
+
+    /// SecurityCard: a quiet line or pill on ordinary mail, an alert bar when the check found
+    /// something.
+    fn security_line(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme();
+        let lang = self.lang;
+        let (blocked, vendors) = &card.trackers;
+        let blocked_label = (*blocked > 0).then(|| {
+            let kind = lang.t(if vendors.iter().any(|v| v == "微型远程图片") { "疑似追踪资源" } else { "追踪像素" });
+            lang.tf("已拦截 {0} 个{1}", &[&blocked.to_string(), &kind])
+        });
+        let pill = || {
+            div()
+                .flex()
+                .max_w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(9999.))
+                .border_1()
+                .border_color(t.border_subtle)
+                .bg(t.wash)
+                .px(px(10.))
+                .py(px(4.))
+                .text_size(px(11.))
+                .line_height(px(16.5))
+        };
+        match card.msg.security_analysis.as_ref() {
+            None => match blocked_label {
+                // A 12px span in a 16px/24px block, on that block's baseline (1.51px below where
+                // its own box would put it).
+                None => div()
+                    .h(px(24.))
+                    .pt(px(1.512))
+                    .child(div().text_size(px(12.)).line_height(px(24.)).text_color(t.ink_3).child(lang.t("本封邮件的风险检查暂不可用")))
+                    .into_any_element(),
+                Some(label) => div()
+                    .flex()
+                    .child(
+                        pill()
+                            .text_color(t.ink_3)
+                            .child(icon("shield-check", 14., t.green))
+                            .child(div().truncate().child(lang.tf("本封邮件的风险检查暂不可用 · {0}", &[&label]))),
+                    )
+                    .into_any_element(),
+            },
+            Some(analysis) if analysis.risk_level == "safe" => {
+                let strong = t.wash_strong;
+                div()
+                    .flex()
+                    .child(
+                        pill()
+                            .id("security")
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink_2)
+                            .hover(move |s| s.bg(strong))
+                            .child(icon("shield-check", 14., t.green))
+                            .child(div().flex_none().child(lang.t("未发现明显风险")))
+                            .child(div().min_w_0().truncate().text_color(t.ink_3).child(format!("· {}", lang.t("发件身份未验证"))))
+                            .when_some(blocked_label, |d, label| {
+                                d.child(div().flex_none().text_color(Theme::alpha(t.ink_3, 0.5)).child("·"))
+                                    .child(div().min_w_0().truncate().font_weight(FontWeight::NORMAL).text_color(t.ink_3).child(label))
+                            })
+                            .child(icon("chevron-right", 12., t.ink_3))
+                            .on_mouse_down(MouseButton::Left, keep_press)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.run_menu_action(MenuAction::Pending("security details (SecurityCard dialog)"), window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Some(analysis) => {
+                let danger = analysis.risk_level == "danger";
+                let (tone, line) = if danger { (t.red, (220., 38., 38.)) } else { (t.amber, (217., 119., 6.)) };
+                let rgba = |a: f32| gpui::Rgba { r: line.0 / 255., g: line.1 / 255., b: line.2 / 255., a };
+                let (strong, soft, red) = (t.wash_strong, t.accent_soft, rgba(0.12));
+                let action = |id: &'static str, label: String, color: gpui::Rgba, hover: gpui::Rgba, what: &'static str| {
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .rounded(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .hover(move |s| s.bg(hover))
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, keep_press)
+                        .on_click(cx.listener(move |app, _, window, cx| app.run_menu_action(MenuAction::Pending(what), window, cx)))
+                };
+                let red_text = t.red;
+                div()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgba(0.22))
+                    .bg(rgba(0.06))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .child(icon(if danger { "shield-alert" } else { "alert-triangle" }, 16., tone))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.5))
+                                    .line_height(px(18.75))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tone)
+                                    .child(lang.t(if danger { "高危钓鱼风险" } else { "需谨慎核实" })),
+                            )
+                            .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child({
+                                let mut reasons = summarize_reasons(lang, analysis);
+                                if let Some(label) = &blocked_label {
+                                    reasons.push_str(&format!(" · {label}"));
+                                }
+                                reasons
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(action("security-details", lang.t("查看详情"), t.ink, strong, "security details (SecurityCard dialog)"))
+                            .when(analysis.ai_review.is_none(), |d| {
+                                d.child(
+                                    action("security-ai", lang.t("AI 复核"), t.accent_text, soft, "AI security review (SecurityCard AI 复核)")
+                                        .child(icon("sparkles", 12., t.accent_text)),
+                                )
+                            })
+                            .when(!card.msg.is_spam && !card.msg.is_draft, |d| {
+                                d.child(action("security-spam", lang.t("这封移入垃圾"), red_text, red, "move one message to spam (SecurityCard)"))
+                            }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The parts of an expanded message (`space-y-3`): its one-time code, its attachments, then
+    /// its body with the quoted-history toggle, or why the body isn't there.
+    fn body_blocks(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme();
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        if let Some(code) = card.msg.otp_code.clone() {
+            blocks.push(self.code_bar(card, code, cx).mb(px(12.)).into_any_element());
+        }
+        if card.body.is_some() && card.blocked_images > 0 {
+            blocks.push(self.blocked_images_notice(card.blocked_images, ix, cx).mb(px(12.)).into_any_element());
+        }
+        if let Some(list) = self.attachment_list(card, cx) {
+            blocks.push(list.mb(px(12.)).into_any_element());
+        }
+        let frame = match (&card.body, &card.caches, &card.focus) {
+            (Some(body), Some(caches), Some(focus)) => {
+                let element = Smoothed(MailBody { state: body.clone(), caches: caches.clone() }.into_any_element()).into_any_element();
+                div().child(self.reader_body(focus, body, ix, element, cx)).children(self.quote_toggle(body, ix, cx)).into_any_element()
+            }
+            _ => div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(t.ink_3)
+                .child(card.error.clone().unwrap_or_else(|| self.lang.t("正在加载邮件正文…")))
+                .into_any_element(),
+        };
+        blocks.push(frame);
+        blocks
+    }
+
+    /// The notice above a body whose remote pictures are blocked (`flex flex-wrap items-center
+    /// gap-2 rounded-lg bg-wash px-3 py-2 text-xs`): 已屏蔽 N 张远程图片 and the button that
+    /// shows this mail's pictures.
+    fn blocked_images_notice(&self, count: usize, ix: usize, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let lang = self.lang;
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(t.wash)
+            .px(px(12.))
+            .py(px(8.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(t.ink)
+            .child(icon("image-off", 14., t.amber))
+            .child(div().child(lang.tf("已屏蔽 {0} 张远程图片", &[&count.to_string()])))
+            .child(
+                div()
+                    .id(("show-images", ix))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.accent_text)
+                    .underline()
+                    .child(lang.t("显示这封邮件的图片"))
+                    .on_mouse_down(MouseButton::Left, keep_press)
+                    .on_click(cx.listener(move |app, _, _, cx| app.show_card_images(ix, cx))),
+            )
+    }
+
+    /// The one-time code above the body, with 复制.
+    fn code_bar(&self, card: &Card, code: String, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let lang = self.lang;
+        let copied = self.reader.copied_code.as_deref() == Some(card.msg.id.as_str());
+        let soft = t.accent_soft;
+        let id = card.msg.id.clone();
+        let copy_code = code.clone();
+        div().flex().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.wash)
+                .px(px(12.))
+                .py(px(6.))
+                .child(icon("key-round", 14., t.accent))
+                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(lang.t("验证码")))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(px(14.))
+                        .line_height(px(21.))
+                        .font_weight(FontWeight::BOLD)
+                        .letter_spacing(px(1.4))
+                        .text_color(t.ink)
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .id("copy-code")
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .text_size(px(11.))
+                        .line_height(px(16.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.accent_text)
+                        .hover(move |s| s.bg(soft))
+                        .child(self.copy_label(&card.msg.id, copied))
+                        .on_click(cx.listener(move |app, _, window, cx| app.copy_code(id.clone(), copy_code.clone(), window, cx))),
+                ),
+        )
+    }
+
+    /// 复制 / ✓ 已复制 in the code bar, swapped as `AnimatePresence mode="wait"` swaps them: the
+    /// one shown leaves (复制 shrinking to 0.85 and fading on `TRANSITION_FAST`, 已复制 to 0.6
+    /// on `SPRING_TACTILE`), then the other comes in the same way. The swap is drawn scaled
+    /// over an unscaled, invisible copy that keeps the button's size, as a CSS transform does.
+    fn copy_label(&self, id: &str, copied: bool) -> AnyElement {
+        let t = self.theme();
+        let lang = self.lang;
+        let (copy, done) = (lang.t("复制"), lang.t("已复制"));
+        let label = move |ok: bool, scale: f32, opacity: f32| {
+            let color = if ok { t.green } else { t.accent_text };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4. * scale))
+                .text_size(px(11. * scale))
+                .line_height(px(16.5 * scale))
+                .text_color(color)
+                .opacity(opacity)
+                .child(icon(if ok { "check" } else { "copy" }, 12. * scale, color))
+                .child(if ok { done.clone() } else { copy.clone() })
+        };
+        let Some((_, swap)) = self.reader.code_swap.as_ref().filter(|(swap_id, _)| swap_id == id) else {
+            return label(copied, 1., 1.).into_any_element();
+        };
+        let swap = *swap;
+        let now = Instant::now();
+        let Some(left) = swap.remaining(now) else { return label(swap.at(now).0, 1., 1.).into_any_element() };
+        div()
+            .with_animation(
+                SharedString::from(format!("copy-swap-{id}-{}", swap.generation)),
+                Animation::new(left + FRAME),
+                move |d, _| {
+                    let (ok, scale, opacity) = swap.at(Instant::now());
+                    d.relative().child(label(ok, 1., 0.)).child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(label(ok, scale, opacity)),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
+    /// `AttachmentList`: the count, total size and 全部保存 when there are several, then a card
+    /// per file with its save button on hover.
+    fn attachment_list(&self, card: &Card, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme();
+        let lang = self.lang;
+        let files: Vec<&AttachmentInfo> = card.msg.attachments.iter().filter(|a| !a.is_inline).collect();
+        if files.is_empty() {
+            return None;
+        }
+        let total: i64 = files.iter().map(|a| a.size).sum();
+        let (soft, wash, strong) = (t.accent_soft, t.wash, t.wash_strong);
+        let header = (files.len() > 1).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
+                .text_color(t.ink_3)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("paperclip", 12., t.ink_3))
+                        .child(format!("{} · {}", lang.tf("{0} 个附件", &[&files.len().to_string()]), format_bytes(total))),
+                )
+                .child(
+                    div()
+                        .id("save-all")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .rounded(px(6.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.accent_text)
+                        .hover(move |s| s.bg(soft))
+                        .child(icon("download", 12., t.accent_text))
+                        .child(lang.t("全部保存"))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.run_menu_action(MenuAction::Pending("save attachments (AttachmentList 全部保存)"), window, cx)
+                        })),
+                )
+        });
+        let cards = files.iter().enumerate().map(|(i, a)| {
+            let own = SharedString::from(format!("attachment-{}-{i}", card.msg.id));
+            div()
+                .id(("attachment", i))
+                .group(own.clone())
+                .relative()
+                .w(px(232.))
+                .max_w_full()
+                .child(
+                    div()
+                        .id("open")
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.list_bg)
+                        .hover(move |s| s.bg(wash))
+                        .py(px(8.))
+                        .pl(px(12.))
+                        .pr(px(40.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(32.))
+                                .h(px(36.))
+                                .rounded(px(8.))
+                                .bg(t.accent_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("paperclip", 16., t.accent_text)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.ink)
+                                        .truncate()
+                                        .child(middle_ellipsize_filename(&a.filename, 28)),
+                                )
+                                .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(format_bytes(a.size))),
+                        )
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.run_menu_action(MenuAction::Pending("open or preview an attachment (AttachmentList)"), window, cx)
+                        })),
+                )
+                .child(
+                    // `absolute right-2 top-1/2 -translate-y-1/2 size-7`, on the 54px card.
+                    div()
+                        .id("save")
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(13.))
+                        .size(px(28.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.)
+                        .group_hover(own, |s| s.opacity(1.))
+                        .hover(move |s| s.bg(strong))
+                        .child(icon("download", 14., t.ink_2))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.run_menu_action(MenuAction::Pending("save an attachment (AttachmentList 保存至下载)"), window, cx)
+                        })),
+                )
+        });
+        Some(
+            div()
+                .pt(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(header)
+                .child(div().flex().flex_wrap().gap(px(8.)).children(cards)),
+        )
+    }
+
+    /// `--demo thread…` for screenshots and checks, on the conversation given with `--select`:
+    /// `thread-expand:<i>` (a click on card i's header, as "thread-middle" does with the 4th),
+    /// `thread-collapse` (the newest folded), `thread-focus:<i>` (opened from a search result at
+    /// message i), `thread-memory:<n>` (the newest folded and expanded n times, 150ms apart,
+    /// printing "thread-memory start" and "thread-memory done" to stderr for a footprint), and
+    /// `thread-reply:<i>` (回复 on card i), `thread-recipients:<i>` (card i's recipients open).
+    pub(super) fn thread_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, arg) = demo.split_once(':').unwrap_or((demo, ""));
+        let arg: Option<usize> = arg.parse().ok();
+        let count = self.reader.thread.as_ref().map_or(0, |v| v.cards.len());
+        match name {
+            "thread-expand" => self.toggle_card(arg.unwrap_or(3), window, cx),
+            "thread-collapse" => self.toggle_card(count.saturating_sub(1), window, cx),
+            "thread-focus" => {
+                let id = self.reader.thread.as_ref().and_then(|v| v.cards.get(arg.unwrap_or(2))).map(|c| c.msg.id.clone());
+                if let Some(thread) = self.selected.clone() {
+                    self.open_thread_at(&thread, id);
+                }
+            }
+            "thread-reply" => self.reply_from_card(arg.unwrap_or(count.saturating_sub(1)), ReplyMode::Reply, window, cx),
+            // Card i expanded, with its recipients' details open.
+            "thread-recipients" => {
+                let ix = arg.unwrap_or(3);
+                if !self.reader.thread.as_ref().and_then(|v| v.cards.get(ix)).is_some_and(|c| c.expanded) {
+                    self.toggle_card(ix, window, cx);
+                }
+                if let Some(id) = self.reader.thread.as_ref().and_then(|v| v.cards.get(ix)).map(|c| c.msg.id.clone()) {
+                    self.toggle_recipients(id, gpui::Point::default(), window, cx);
+                }
+            }
+            // Card i expanded too, every body's text selected, then each focused in turn: what
+            // ⌘C would copy and what the keyboard's text menu opens on.
+            "thread-select" => {
+                let ix = arg.unwrap_or(3);
+                if !self.reader.thread.as_ref().and_then(|v| v.cards.get(ix)).is_some_and(|c| c.expanded) {
+                    self.toggle_card(ix, window, cx);
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        app.prepare_reader(cx);
+                        let shown: Vec<(usize, FocusHandle, Rc<RefCell<MailBodyState>>)> = app
+                            .reader
+                            .thread
+                            .iter()
+                            .flat_map(|v| v.cards.iter().enumerate())
+                            .filter_map(|(i, c)| Some((i, c.focus.clone()?, c.body.clone()?)))
+                            .collect();
+                        for (_, _, body) in &shown {
+                            body.borrow_mut().doc.select_all();
+                        }
+                        for (i, focus, _) in &shown {
+                            window.focus(focus, cx);
+                            let copied = app.selected_body_text(window).unwrap_or_default();
+                            let menu = app.open_text_menu(None, true, window, cx);
+                            let menu_text = app.reader.text_menu.as_ref().map(|m| m.text().to_owned()).unwrap_or_default();
+                            eprintln!(
+                                "[thread-select] card {i} focused: copies {:?}; text menu {menu}: {:?}",
+                                copied.split_whitespace().collect::<Vec<_>>().join(" "),
+                                menu_text.split_whitespace().collect::<Vec<_>>().join(" ")
+                            );
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            "thread-memory" => {
+                let times = arg.unwrap_or(50);
+                let last = count.saturating_sub(1);
+                cx.spawn_in(window, async move |this, cx| {
+                    let executor = cx.background_executor().clone();
+                    let pause = |ms| executor.timer(std::time::Duration::from_millis(ms));
+                    pause(4000).await;
+                    eprintln!("thread-memory start");
+                    pause(4000).await;
+                    for _ in 0..times * 2 {
+                        let _ = this.update_in(cx, |app, window, cx| app.toggle_card(last, window, cx));
+                        pause(150).await;
+                    }
+                    pause(2000).await;
+                    eprintln!("thread-memory done");
+                })
+                .detach();
+            }
+            // Memory checks (measured from outside with `footprint`): the last card's body made
+            // again `n` times from a new mail, each with six pictures from the picture server
+            // at WAFT_PROBE_IMAGES (crates/remote-images/examples/fixture_server.rs), shown with
+            // 显示这封邮件的图片; or with the web font in the file WAFT_PROBE_FONT. The card is
+            // folded at the end, which drops its body.
+            "thread-images-memory" | "thread-font-memory" => {
+                let times = arg.unwrap_or(50);
+                let last = count.saturating_sub(1);
+                let images = name == "thread-images-memory";
+                let source = std::env::var(if images { "WAFT_PROBE_IMAGES" } else { "WAFT_PROBE_FONT" }).unwrap_or_default();
+                let font = (!images).then(|| std::fs::read(&source).map(|b| base64_encode(&b))).transpose();
+                let Ok(font) = font else {
+                    eprintln!("{name}: WAFT_PROBE_FONT is not a readable file");
+                    return;
+                };
+                let mail = move |i: usize| match &font {
+                    None => {
+                        let sizes = [(600, 400), (480, 320), (320, 240), (800, 200), (200, 200), (640, 480)];
+                        let pictures: String = sizes
+                            .iter()
+                            .enumerate()
+                            .map(|(k, (w, h))| format!(r#"<p><img src="{source}/png/{w}x{h}/m{i}-{k}" alt=""></p>"#))
+                            .collect();
+                        format!("<div><p>Picture mail {i}</p>{pictures}</div>")
+                    }
+                    Some(font) => format!(
+                        r#"<div><style>@font-face{{font-family:"Probe Face";src:url(data:font/ttf;base64,{font})}}</style><p style="font-family:'Probe Face';font-size:20px">Web font mail {i}: The quick brown fox jumps over the lazy dog 0123456789.</p></div>"#
+                    ),
+                };
+                let settle = if images { 600 } else { 150 };
+                let name = name.to_owned();
+                cx.spawn_in(window, async move |this, cx| {
+                    let executor = cx.background_executor().clone();
+                    let pause = |ms| executor.timer(std::time::Duration::from_millis(ms));
+                    pause(4000).await;
+                    eprintln!("{name} start");
+                    pause(4000).await;
+                    for i in 0..times {
+                        let html = mail(i);
+                        let _ = this.update_in(cx, |app, _, cx| {
+                            let Some(mut view) = app.reader.thread.take() else { return };
+                            if let Some(card) = view.cards.get_mut(last) {
+                                card.images_allowed_for = Some(card.image_version());
+                                card.html = Some(html);
+                                app.rebuild_card_body(card);
+                            }
+                            app.reader.thread = Some(view);
+                            cx.notify();
+                        });
+                        pause(settle).await;
+                        if (i + 1) % 10 == 0 {
+                            eprintln!("{name} {}", i + 1);
+                        }
+                    }
+                    pause(2000).await;
+                    eprintln!("{name} shown");
+                    pause(6000).await;
+                    let _ = this.update_in(cx, |app, window, cx| app.toggle_card(last, window, cx));
+                    pause(2000).await;
+                    eprintln!("{name} done");
+                })
+                .detach();
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(to: &[(&str, &str)], cc: &[(&str, &str)]) -> MessageDetail {
+        let people = |list: &[(&str, &str)]| list.iter().map(|(n, e)| Participant { name: n.to_string(), email: e.to_string() }).collect();
+        MessageDetail {
+            id: "m".into(),
+            thread_id: "t".into(),
+            account_id: "a".into(),
+            remote_uid: None,
+            rfc_message_id: String::new(),
+            subject: String::new(),
+            snippet: String::new(),
+            from: Participant { name: "Priya".into(), email: "priya@example.test".into() },
+            reply_to: None,
+            security_analysis: None,
+            to: people(to),
+            cc: people(cc),
+            bcc: Vec::new(),
+            date: 0,
+            is_unread: false,
+            is_starred: false,
+            is_answered: false,
+            is_draft: false,
+            is_spam: false,
+            body_version: None,
+            html_body: String::new(),
+            text_body: String::new(),
+            tracker_count: 0,
+            tracker_vendors: Vec::new(),
+            otp_code: None,
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
+            attachments: Vec::new(),
+            local_state: None,
+        }
+    }
+
+    #[test]
+    fn the_newest_or_the_searched_message_is_expanded() {
+        assert_eq!(default_expanded(&["a", "b", "c"], None), [false, false, true]);
+        assert_eq!(default_expanded(&["a", "b", "c"], Some("b")), [false, true, false]);
+        assert_eq!(default_expanded(&["a"], None), [true]);
+        assert!(default_expanded(&[], None).is_empty());
+    }
+
+    // middleEllipsizeFilename and formatBytes, as src/lib/emailSanitizer.ts gives them.
+    #[test]
+    fn file_names_and_sizes_read_as_in_the_app() {
+        assert_eq!(middle_ellipsize_filename("migration-timeline.xlsx", 28), "migration-timeline.xlsx");
+        assert_eq!(middle_ellipsize_filename("eu-cluster-rollback-plan-final-v3-reviewed.pdf", 28), "eu-cluster-rol…eviewed.pdf");
+        assert_eq!(middle_ellipsize_filename("a-very-long-file-name-without-any-extension-at-all", 28), "a-very-long-file-…ion-at-all");
+        assert_eq!(middle_ellipsize_filename("archive.backup-2026-12-01-full", 28), "archive.backup-20…12-01-full");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(182_340), "178.1 KB");
+        assert_eq!(format_bytes(182_340 + 48_212), "225.1 KB");
+        assert_eq!(format_bytes(1280), "1.3 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024 + 1), "5.0 MB");
+    }
+
+    #[test]
+    fn recipients_read_as_message_recipients_shows_them() {
+        let lang = Lang::ZhCn;
+        let msg = message(&[("Priya Raman", "priya@x.test")], &[("Jonas", "jonas@x.test"), ("", "mei@x.test")]);
+        let groups = recipient_groups(lang, &msg);
+        assert_eq!(recipient_summary(&groups), Some(("收件人 Priya Raman".into(), None, vec!["· 抄送 2".into()])));
+        let msg = message(&[("", "a@x.test"), ("B", "b@x.test")], &[]);
+        let groups = recipient_groups(lang, &msg);
+        assert_eq!(recipient_summary(&groups), Some(("收件人 a@x.test".into(), Some("+1".into()), vec![])));
+        let msg = message(&[], &[("C", "c@x.test")]);
+        assert_eq!(recipient_summary(&recipient_groups(lang, &msg)).map(|s| s.0), Some("抄送 C".into()));
+        assert_eq!(recipient_summary(&recipient_groups(lang, &message(&[], &[]))), None);
+    }
+
+    fn verdict(risk: &str) -> SecurityAnalysis {
+        serde_json::from_value(serde_json::json!({
+            "messageId": "m", "riskLevel": risk, "score": 0, "summary": "", "senderVerdict": "",
+            "domainVerdict": "", "recommendation": "", "findings": [],
+            "domainHealth": { "domain": "x.test", "punycode": null, "hasMx": null, "hasSpf": null,
+                "dmarcPolicy": null, "dmarcFound": null, "checkedLive": false },
+            "analyzedAt": 0
+        }))
+        .unwrap()
+    }
+
+    // useDefaultRemoteImages: off by 阻止远程图片, spam, a dangerous or unchecked mail.
+    #[test]
+    fn remote_pictures_load_by_default_only_for_checked_mail() {
+        let mut msg = message(&[], &[]);
+        assert!(!remote_images_by_default(&msg, false), "not checked yet");
+        for (risk, allowed) in [("safe", true), ("caution", true), ("danger", false), ("unknown", false)] {
+            msg.security_analysis = Some(verdict(risk));
+            assert_eq!(remote_images_by_default(&msg, false), allowed, "{risk}");
+            assert!(!remote_images_by_default(&msg, true), "{risk} with 阻止远程图片");
+        }
+        msg.security_analysis = Some(verdict("safe"));
+        msg.is_spam = true;
+        assert!(!remote_images_by_default(&msg, false), "spam");
+    }
+
+    // 显示这封邮件的图片 allows the body version it was pressed for (`imagesAllowedFor`), and
+    // allows it whatever the setting or the verdict says.
+    #[test]
+    fn showing_a_mails_pictures_allows_that_version_of_it() {
+        let mut msg = message(&[], &[]);
+        msg.security_analysis = Some(verdict("danger"));
+        assert!(!card_allows_remote_images(&msg, None, true));
+        assert!(card_allows_remote_images(&msg, Some(0), true), "bodyVersion ?? 0");
+        msg.body_version = Some(3);
+        assert!(!card_allows_remote_images(&msg, Some(0), false), "a newer body is blocked again");
+        assert!(card_allows_remote_images(&msg, Some(3), true));
+        msg.security_analysis = Some(verdict("safe"));
+        assert!(card_allows_remote_images(&msg, None, false));
+        assert!(!card_allows_remote_images(&msg, None, true));
+    }
+
+    #[test]
+    fn unsubscribe_needs_a_web_or_mail_address() {
+        let mut msg = message(&[], &[]);
+        assert!(!offers_unsubscribe(&msg));
+        msg.list_unsubscribe = Some("<HTTPS://news.example/u?x=1>".into());
+        assert!(offers_unsubscribe(&msg));
+        msg.list_unsubscribe = Some("<http://news.example/u>".into());
+        assert!(!offers_unsubscribe(&msg));
+        msg.list_unsubscribe = Some("<mailto:u@news.example>".into());
+        assert!(offers_unsubscribe(&msg));
+        msg.is_draft = true;
+        assert!(!offers_unsubscribe(&msg));
+    }
+
+    // The code bar's button, as AnimatePresence mode="wait" swaps its labels: 复制 leaves
+    // (scale 0.85, opacity 0, TRANSITION_FAST), then 已复制 comes in (scale 0.6 → 1, opacity
+    // 0 → 1, SPRING_TACTILE); cleared 1.4 s later, 已复制 leaves on the spring and 复制 comes
+    // back on TRANSITION_FAST. Spring values from motion's own `spring` (see motion.rs).
+    #[test]
+    fn the_copy_label_swaps_as_animate_presence_does() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut swap = CodeSwap::copied(t0, 0);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // 复制 leaving: halfway through 140 ms on EASE_APPLE (0.96138 at x = 0.5).
+        let (ok, scale, opacity) = swap.at(ms(70));
+        assert!(!ok && near(scale, 1. - 0.15 * 0.96138) && near(opacity, 1. - 0.96138), "{scale} {opacity}");
+        // 已复制 coming in, 50 and 100 ms after 复制 has left.
+        let (ok, scale, opacity) = swap.at(ms(140 + 50));
+        assert!(ok && near(scale, 0.7767) && near(opacity, 0.4418), "{scale} {opacity}");
+        let (ok, scale, _) = swap.at(ms(140 + 100));
+        assert!(ok && near(scale, 0.9798), "{scale}");
+        // At rest when motion's springs are (447 and 459 ms), and nothing moves until cleared.
+        assert_eq!(swap.at(ms(140 + 459)), (true, 1., 1.));
+        assert_eq!(swap.remaining(ms(140 + 459)), None);
+        // Cleared at 1.4 s: 已复制 leaves on the spring (opacity 1 → 0 at 50 ms is 0.5582) ...
+        swap.clear(ms(1540));
+        let (ok, _, opacity) = swap.at(ms(1540 + 50));
+        assert!(ok && near(opacity, 0.5582), "{opacity}");
+        // ... and once it is at rest (459 ms), 复制 comes back over 140 ms.
+        let (ok, scale, opacity) = swap.at(ms(1540 + 459 + 70));
+        assert!(!ok && near(scale, 0.85 + 0.15 * 0.96138) && near(opacity, 0.96138), "{scale} {opacity}");
+        assert_eq!(swap.remaining(ms(1540 + 459 + 140)), None);
+    }
+}

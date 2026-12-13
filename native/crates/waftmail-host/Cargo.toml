@@ -1,0 +1,13 @@
+[package]
+name = "waftmail-host"
+version = "0.1.0"
+description = "The few Tauri calls the desktop app's mail code makes (AppHandle, events, managed state, its async runtime, opening the browser), for the native client. Not Tauri."
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "io-util", "macros"] }
+tracing = "0.1"

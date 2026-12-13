@@ -1,0 +1,1486 @@
+# 01 · WaftMail 现有 UI 与功能清单（GPUI 原生迁移基线）
+
+> 目的：给 Tauri + React → Rust + GPUI 的“像素与行为一致”迁移提供一份**从代码推导**的清单。
+> 依据：分支 `codex/gpui-native-rewrite`（基于 `1bdc883`）里的 `src/**`、`index.html`，以及为了确认原生界面而查阅的 `src-tauri/src/*.rs`、`src-tauri/tauri.conf.json`、`tests/**`。
+> 写法约定：
+> - 路径默认相对仓库根目录；`File.tsx:123` 表示行号（以当前工作树为准，后续改动会漂移）。
+> - 文案写的是 `uiText()` 的**中文源串**（它就是 i18n key，见第 5 节）。
+> - “推断”“不确定”的地方都明确标出，需要实测确认；没有标注的内容都能在代码里找到。
+> - 只读调研：除本文件外没有改动任何文件，没有执行构建或安装。
+
+---
+
+## 原生迁移进度（自动核对）
+
+核对日期：2026-12-13。第 4 节功能表共 273 行：
+
+| 状态 | 行数 |
+|---|---|
+| 原生已完成 | 53 |
+| 原生部分完成 | 58 |
+| 原生已实现，未验证 | 41 |
+| 未开始 | 121 |
+
+状态是对照 `native/` 下的代码和已记录的证据（测试、截图对比、端到端运行）核对的，没有通过运行应用逐项确认。核对时阅读器“更多操作”菜单、选区菜单和引用展开仍在开发中，相关行最多记为“原生已实现，未验证”。
+
+---
+
+## 0. 计数汇总
+
+| 项目 | 数量 | 口径 / 说明 |
+|---|---|---|
+| `.tsx` 文件 | 48 | `src/components/` 46 个，加 `src/App.tsx`、`src/main.tsx` |
+| React 组件 | 约 88 个 | 83 个大写命名的 `function X(`，加 5 个 `memo` 常量（`MessageList`、`ThreadRow`、`ThreadReader`、`MessageBodyBlock`、`SandboxedEmailFrame`），另有 1 个 class 组件 `AppErrorBoundary`（`main.tsx`） |
+| 前端窗口 | 2 种 | 主窗口 `main`；写信窗口 `compose-*`，可同时开多个 |
+| 原生（非 `src/`）界面 | 5 种 | 托盘图标与菜单（Win/Linux）、macOS 菜单栏项与菜单（轻量模式）、macOS 刘海验证码面板、系统通知、首次隐藏 Dock 时的气泡提示 |
+| 主界面视图模式 | 3 | `inbox`（列表 + 阅读器）、`flow`（逐封处理）、`todos`（待办） |
+| 对话框 / 模态 | 12 | 设置、添加账号、命令面板、移到文件夹、重命名标签、安全详情、更新说明、附件图片预览、导出正文预览、自定义提醒时间、`MailConfirmation`、`window.confirm`（编辑投递结果未知的草稿）。另有 2 个全屏覆盖层（启动动画、新手引导），2 个全页状态（启动失败卡片、渲染异常边界） |
+| `MailConfirmation` 确认框变体 | 9 | 打开链接、打开附件、AI 复核同意、单封移入垃圾、会话移入垃圾、移至废纸篓、舍弃草稿、删除标签/文件夹（Gmail 与普通文件夹各一套文案）、写信发送前检查 |
+| 行内确认 / 流程面板 | 11 | 全部在设置窗口内（见 2.19） |
+| 菜单 | 右键 4；下拉 4（含子菜单 3）；弹层 6；原生菜单 2 | 右键：会话行、标签/文件夹、正文链接、正文选区。下拉：阅读器“更多”、TriageChips 分类、TriageTag 分类、添加账号的域名后缀。子菜单：“移到”、“稍后提醒”、“分类”。弹层：账号切换、SnoozePopover、AiReplyPopover、MessageRecipients、写信“发件人”、选区面板。原生：托盘菜单、菜单栏菜单 |
+| 原生 `<select>` 实例 | 23 | 设置窗口 16、AiQuickSetup 1、添加账号 5、选区翻译面板 1 |
+| 全局快捷键 | 28 个键位 | 全部在 `useHotkeys.ts`：6 个修饰键组合、1 条 Escape 链、21 个单键（列表与 Flow 两套上下文共用）。设置里的“快捷键”页按方案各展示 15 行（`modern` / `gmail`） |
+| 组件内局部按键处理 | 约 20 组 | 见 3.2 |
+| 设置项 | 设置窗口内 74 个控件，另有 AiQuickSetup 4 个 | 持久化字段：`AppSettings` 24、`AiConfig` 6、`DecisionConfig` 10、`TranslationConfig` 8、`AgentAccess` 3 |
+| 设置分页 | 10 个，另有 AI 子页 2 个 | 其中“Agent 访问”只在 macOS 出现 |
+| 后端命令 | 115 个不重复命令 | `src/lib/tauri.ts` 中 110 个，其余 5 个直接 `invoke`：`desktop_update_target`、`reserve_desktop_update`、`restart_after_update`、`release_desktop_update`、`ai_cancel` |
+| 后端 / 跨窗口事件 | 14 个 `waftmail://…` | 后端发出 11 个，写信窗口与主窗口之间 3 个 |
+| 页面内事件 | 4 个 | `waftmail:toggle-translate`、`waftmail:ai-reply`、`waftmail:open-snooze`、`waftmail:mail-text-action` |
+| toast 调用点 | 170 处 | `grep toast(...)` 统计，没有去重文案 |
+| localStorage 键 | 9 个 | 见 6.1 |
+| `WAFT_*` 环境变量 | 15 个 | 影响产品行为的 3 个（`WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS`、`WAFT_OUTLOOK_CLIENT_ID`、`WAFT_GMAIL_CLIENT_ID`），调试构建用 1 个，其余只在测试中使用（见 6.3） |
+| UI 语言 | 6 种 | zh-CN（源语言）、zh-Hant、en、ja、fr、es；各 1429 条译文 |
+| 功能表行数 | 273 行 | 第 4 节 |
+
+---
+
+## 1. 技术栈与全局框架
+
+### 1.1 依赖（`package.json`，版本 0.4.7）
+- React 19、Tailwind 4（`@tailwindcss/vite`）、zustand 5、motion 14（`MotionConfig reducedMotion="user"`，`App.tsx:368`）。
+- Radix：`context-menu`、`dialog`、`dropdown-menu`、`popover`、`switch`、`tooltip`。
+- `cmdk`（命令面板）、`sonner` 2（toast）、`@tanstack/react-virtual`（列表虚拟化）。
+- tiptap 3.35.1：starter-kit、color、link、placeholder、text-align、text-style、underline。
+- HeroUI 3.2.8：**只有** `RecipientField.tsx:2-6` 在用（ComboBox、Input、ListBox、Tag、TagGroup）。HeroUI 的样式表没有被引入，外观全靠 Tailwind 类，HeroUI 只提供 react-aria 的行为。
+- DOMPurify（邮件清洗）、lucide-react（图标）。
+- Tauri 插件：`plugin-opener`（`openUrl`、`revealItemInDir`）、`plugin-process`、`plugin-updater` 2.14.1、`plugin-notification`、`plugin-single-instance`（`src-tauri/src/lib.rs:170-181`）。
+
+### 1.2 入口
+- `index.html`：`<html lang="zh-CN">`、`<title>Waft</title>`、`#root`、入口 `/src/main.tsx`。运行时由 i18n 改写 `document.documentElement.lang`。
+- `src/main.tsx`（140 行）：
+  - `applyWindowsAppearance()`（`main.tsx:15`）。Windows 上设置 `data-window-platform="windows"` 和两个 CSS 变量；Linux 上设置 `data-window-platform=linux`（`main.tsx:17`）。
+  - 窗口 label 以 `compose-` 开头时，只渲染 `ComposeWindowRoot`。
+  - `AppErrorBoundary`：渲染异常时整页显示“界面渲染遇到异常”和按钮“重新加载”。
+  - `StartupGate`：并行执行 `get_startup_issue`、`take_released_view`（只取一次）和 `loadSettings`。
+    - 有启动问题时，显示整页卡片“本地邮件数据无法打开”。
+    - 没有问题且 firstRun 的 phase 为 `intro` 时，调用 `startLaunchIntro` 播放启动动画。
+  - 仅 `import.meta.env.DEV` 时调用 `installIntroDevTools`（`main.tsx:126`），挂出 `window.__waftIntro`。
+
+### 1.3 主窗口参数（`src-tauri/tauri.conf.json`）
+- 1280×820，最小 740×560。
+- `transparent: true`、`titleBarStyle: "Overlay"`、`hiddenTitle: true`，红绿灯位置 `{x:16, y:28}`，`macOSPrivateApi: true`。
+- macOS 侧栏底层材质为 `apply_vibrancy(NSVisualEffectMaterial::Sidebar)`（`src-tauri/src/main_window.rs:393-394`）。
+- CSP 已定义；updater 的 `pubkey` 为 `""`（`tauri.conf.json:37`），endpoint 为 `https://github.com/peng2132/WaftMail/releases/latest/download/latest.json`；Windows 的 `installMode` 为 `passive`。
+- NSIS 安装器语言：英、简中、繁中、日、法、西。
+
+### 1.4 App 外壳（`src/App.tsx`，503 行）
+- **懒加载并在首次打开后常驻**：`MailTodos`、`CommandPalette`、`MovePicker`、`AddAccountModal`、`FirstRunTour`、`SettingsModal`（`App.tsx:19-28, 74, 114, 479-481`）。
+- **事件订阅**（bootstrap 时）：
+  - `waftmail://delivery`、`ai-config-changed`、`sync-status`、`compose-requested`，订阅完成后调用 `take_missed_events` 补发主窗口释放期间漏掉的事件。
+  - `waftmail://compose-finished` → `finishCompose`。
+  - `waftmail://compose-open-settings` → 打开设置到指定 tab，再 `unminimize()` 和 `setFocus()`（`App.tsx:178-185`）。
+  - `waftmail://account-sync-changed`。
+  - `waftmail://data-changed`：70ms 防抖，合并后批量 `refreshAll(changes)`。
+- **窗口尺寸**：resize 时用 rAF 调 `setViewportWidth`。宽度 ≤740 时侧栏强制折叠，这个状态不持久化（`useWaftmailStore.ts:1242-1248`）。
+- **隐藏后瘦身**：`visibilitychange` 变为 hidden 15 秒后，执行 `trimInactiveCaches` 并调用 `trim_memory`。
+- **主窗口释放协议**：见 2.29。
+- **列宽分隔条**（`App.tsx:446-466`）：
+  - 命中区 8px；hover 时显示 2×32 的 `border-strong` 细条，拖动时变为 2×56 的 accent 色。
+  - 拖动中每帧 rAF 直接写 DOM，`mouseup` 才写入 store。
+  - 双击恢复 368px，带 200ms 宽度过渡。
+  - `role=separator`；title“拖拽调整列宽，双击恢复默认宽度”，aria-label“调整邮件列表宽度”。
+  - 拖动时 `body.waftmail-resizing iframe { pointer-events:none }`，防止邮件 iframe 吃掉鼠标事件。
+- **布局切换**：inbox 与 flow 互切时 opacity 0→1、y 4→0，退出 y -4，160ms，`EASE_APPLE`。窄屏（`viewportWidth < 964`）只显示列表或阅读器其一：阅读器 x 20→0 用 180ms，列表 x -12→0 用 160ms（`App.tsx:399-425`）。
+- **安装更新时**根节点设 `inert`，整页不可交互。
+- **Toaster**（`App.tsx:486-496`）：sonner，位置 `bottom-right`，开启 `richColors` 和 `closeButton`，圆角 12px，字号 12.5px。默认时长代码里没有设置（推断为 sonner 默认约 4s）。
+- **全局挂载**：一个 `MailConfirmation`（`App.tsx:485`）；`installDesktopContextMenu()`（`App.tsx:111`）；`useHotkeys(updater.installing)`；`useDesktopUpdater(closeComposeWindows)`。
+- **提取待办** `extractMessageTodos`（`App.tsx:80-94`）：AI 未启用时打开设置的 `ai` 页。否则显示 `toast.loading("正在提取…")` 并调用 `extract_mail_todos`，结果三种：“这封邮件没有可提取的内容” / “没有发现新的待办” / “新增 {0} 项待办”。
+
+### 1.5 布局常量（`useWaftmailStore.ts`）
+| 常量 | 值 |
+|---|---|
+| `SIDEBAR_WIDTH` | 220 |
+| 侧栏折叠宽度 | macOS 92（给红绿灯让位）；其它平台 64 |
+| `MIN_LIST_WIDTH` | 304 |
+| `DEFAULT_LIST_WIDTH` | 368 |
+| `MIN_DETAIL_WIDTH` | 440 |
+| `NARROW_BREAKPOINT` | 964（220 + 304 + 440） |
+| `THREAD_PAGE_SIZE` | 150 |
+| 强制折叠侧栏 | 视口宽 ≤ 740 |
+
+### 1.6 z-index 层级（迁移时要保持同样的覆盖顺序）
+| 层 | z | 例子 |
+|---|---|---|
+| 收件人弹层 | 150 | `MessageRecipients` |
+| 重命名对话框 | 210 | Sidebar 重命名 |
+| 设置 / 命令面板 / AI 回复弹层 / 链接预览气泡 | 220 | — |
+| 添加账号 / 更新说明 / MovePicker | 225 | — |
+| tooltip、下拉菜单、右键菜单、安全详情、附件预览 | 230 | — |
+| 选区操作面板 | 235 | `MailTextActions` |
+| 子菜单、添加账号域名下拉 | 240 | — |
+| 写信窗口内弹层 | 250 | — |
+| 新手引导 | 300 | `FirstRunTour` |
+| 启动动画 | 2147483646 | `launchIntro` |
+
+---
+
+## 2. 窗口与界面清单
+
+> 每节写：组件文件、显示内容、各状态（空、加载、错误、禁用、选中、hover、focus）、用到的后端命令和事件。命令名就是 `invoke` 的字符串。
+
+### 2.1 启动与外壳状态
+| 界面 | 文件 | 内容与状态 | 后端 |
+|---|---|---|---|
+| 启动失败卡片 | `main.tsx`（`StartupGate`） | 标题“本地邮件数据无法打开”，加问题详情 | `get_startup_issue` |
+| 渲染异常页 | `main.tsx`（`AppErrorBoundary`） | “界面渲染遇到异常”，加“重新加载”按钮 | — |
+| 启动动画 | `lib/launchIntro/index.ts`、`scene.ts` | Canvas 2D 场景，日间与夜间两套配色。时间轴：2.8s 出现按钮，3.4s 完全静止；点击后以 `HURRY_RATE=3.4` 倍速快进（`index.ts:12`），0.85s 退出。减少动态效果时走 `REDUCED_FADE=0.28` 的淡出分支（`index.ts:13`）。z 2147483646 | — |
+| 首次运行状态机 | `lib/firstRun.ts` | phase 依次为 `intro` → `waiting` → `tour` → `done`。localStorage 键 `waftmail.firstRun.intro`、`waftmail.firstRun.tour`；判定函数 `shouldStartTour`（`:18`），重置函数 `forgetFirstRun`（`:101`） | — |
+| 新手引导 | `FirstRunTour.tsx`（522 行） | 6 步：`sidebar`、`list`、`reader`、`flow`、`keys`、`account`（`:61-121`）。用 200vmax 阴影做聚光灯，卡片宽 336，锚点为 `data-tour="…"`。sidebar 那一步嵌入 `NotificationPermissionRow onboarding`（`:302`）。最后一步按状态分三种分支。键盘在捕获阶段吞键：Esc、←、→、Tab、Enter（`:382-399`） | 通知权限相关命令 |
+
+### 2.2 主窗口布局与标题栏
+- 结构：`Sidebar`（常驻）| `MessageList` 或 `MailTodos` | 分隔条 | `ThreadReader`。`viewMode==="flow"` 时，右侧整块换成 `FlowView`（`App.tsx:358-474`）。
+- **标题栏**：没有独立的标题栏组件。macOS 使用 Overlay 标题栏，各列顶部 52px 的头部带 `data-tauri-drag-region="deep"`，整块可拖动窗口，交互控件除外。侧栏头部按平台使用不同的 grid 布局，给红绿灯让出位置。对应测试 `tests/browser/main-titlebar.*`。
+- **Windows**：DWM 标题栏的颜色由 `src-tauri/src/windows_appearance.rs:22` 读取 `src/lib/windowsPalette.json` 设置（surface 248,249,251 / 23,24,28；text 24,24,28 / 236,238,242；frame 222,225,232 / 52,54,63）。
+
+### 2.3 侧栏 `Sidebar.tsx`（801 行）
+- **外框**：宽 220。折叠后 macOS 为 92、其它平台为 64，宽度变化用 spring 过渡，状态持久化到 `waftmail.layout.v1`。背景：macOS 为 vibrancy 加 `--waftmail-sidebar` 半透明色；Windows、Linux 为不透明色。
+- **头部**（`:435-584`）：
+  - 账号切换 popover（`:449-583`）：
+    - 第一项“全部邮箱”，显示总未读数。
+    - 按分组（`accountOrganization.group`）列出账号，显示别名或显示名；需要重新授权的账号有圆点，同步中的账号有同步点，当前账号打勾。
+    - 末项“添加邮箱账号…”。
+  - 折叠/展开按钮。
+- **导航**（`:587-706`）：
+  - 侧栏折叠时显示“写邮件”按钮（`:588`）。
+  - 系统文件夹 8 个（`SYSTEM_FOLDERS`，`:54-63`）：收件箱（计数为未读数）、星标邮件、稍后处理、已发送（与上一组之间有分隔）、草稿箱（计数为总数）、归档邮件、垃圾邮件、废纸篓。
+  - 加上“待办事项”入口（`:607`），共 9 项。
+  - 选中项背景是共享元素 `layoutId="waftmail-folder-pill"`，spring 520/38/0.9。
+  - 拖放目标：`DROP_ROLES = inbox | archive | trash`（`:66`）以及所有标签。拖入时高亮为 accent-soft 背景加 accent 色 ring（`:67-68`）。
+- **标签树**（`:280-425, 672-705`）：
+  - 缩进 `10 + 14·depth`，最多 5 级；chevron 展开/收起，状态持久化到 `waftmail.collapsedLabels`。
+  - 统一视图下，按账号分组放在 `<details>` 里，默认关闭，不持久化。
+  - 已隐藏的标签放在单独的折叠区。
+- **标签右键菜单**（Radix ContextMenu）：
+  - 6 种颜色（`LABEL_COLORS`，`:70`）→ `update_folder_meta`，toast“标签颜色已更新”。
+  - 隐藏 / 恢复显示（仅 `isSystem` 标签）→ `set_folder_hidden`。
+  - 重命名 → 重命名对话框（`ModalDialog`，`:767-798`，z 210）。Gmail 标签只取路径最后一段；错误内联显示；Enter 提交，Esc 关闭（忙时不关）。→ `rename_folder`。
+  - 删除 → `MailConfirmation`（`:226-252`），Gmail 与普通文件夹各一套文案 → `delete_folder`。
+  - demo 账号和 POP3 账号的标签不能编辑。
+- **底栏**：
+  - “添加邮箱”。
+  - 主题循环按钮：system → light → dark，图标旋转 → `save_settings`。
+  - 设置齿轮（`:744-761`），tooltip“设置”加 `⌘,`。
+  - `DesktopUpdateCard`（`:708`），见 2.23。
+- **状态**：未读计数用 `AnimatedNumber` 显示；账号同步状态来自 `waftmail://sync-status`。
+- **后端**：`list_accounts`、`list_folders`、`update_folder_meta`（API 还支持 `isPinned`，但 UI 没有置顶入口）、`rename_folder`、`delete_folder`、`set_folder_hidden`、`get_domain_icon`、`save_settings`、`start_oauth_account`（重新授权）。
+
+### 2.4 邮件列表 `MessageList.tsx`（1523 行）
+根节点 `section[data-tour=list]`，`@container/message-list`。从上到下分为：头部 → 筛选条（含批量栏）→ OTP 卡 → 列表或状态 → 同步底栏。
+
+- **头部**（`:951-1013`）：
+  - 标题：系统文件夹名或自定义文件夹名。
+  - 已加载会话数，用 `AnimatedNumber` 显示（popLayout，±6px，160ms），最多是 150 的整数倍。
+  - “逐封处理”按钮：只在收件箱根目录出现，容器宽 ≥216px 时显示文字。
+  - 同步按钮 `RefreshCw`：同步中禁用并旋转 → `sync_account`。
+  - 密度切换：`card`（行高 84）/ `list`（行高 54）→ `save_settings`。
+- **筛选条**（`:1016-1082`）：
+  - 筛选 chip：全部 / 未读 / 有附件，切换文件夹后仍然保留。
+  - `TriageChips`（只在收件箱且决策模型可用时显示）。
+  - “全部已读”按钮（条件 `canMarkAllRead`，窄时只显示图标）→ `mark_folder_read`；toast 带撤销，撤销调用 `restore_unread`。
+- **批量栏**（`:1085-1196`）：选中会话时以高度动画展开。按钮包括归档、稍后、已读/未读、星标、移动、删除/恢复、清除选择。是否可用按 any/all 规则判断。
+- **OTP 卡**（`:1200-1263`）：条件是收件箱、未读且有 `otpCode`。复制后 600ms 静默标为已读 → `mutate_threads(read)`。
+- **状态**（`:1266-1398`）：
+  - 加载：`ListSkeleton` 9 行骨架，pulse 动画，每行错开 70ms。
+  - 错误：`MailListError.tsx`，居中或内联两种布局，带重试。
+  - 空态：按文件夹和筛选条件有 8 种文案，另有兜底文案；有筛选时提供“清除筛选”。
+  - 日期分组：今天 / 昨天 / 本周（7 天内）/ 更早，跨天时自动刷新（`useMinuteClock`）。
+- **虚拟列表**：`useVirtualizer`，行高估计值为分组头 26、list 行 54、card 行 84；overscan 8；滚到最后 6 行内自动加载下一页（`list_threads` 带 `before`，`limit 151`）。底部按钮“加载更早的邮件”。
+- **`ThreadRow`**（`:188-468`）：
+  - 内容：未读点、头像（`avatarPalette`：31 进制哈希、7 种色调、亮暗两套）、风险盾、已回复图标、消息数、星标、附件、时间（`listTime`）、主题、摘要、`ReplyBadge`。
+  - hover（`:421-464`）：时间区淡出，快捷胶囊滑入（140ms），包含归档、已读切换、删除/恢复。
+  - 选中态背景 `--waftmail-row-active-bg`，带阴影。
+  - focus-visible 显示焦点环；Enter / Space 打开（`:248`）。
+- **交互**：
+  - 单击：先清空多选，再 `selectThread`。`markReadOnOpen` 开启时乐观标记已读。
+  - ⌘/Ctrl 点击或点头像：切换多选。Shift 点击：按锚点和 `rangeBase` 选择范围（`lib/threadSelection.ts`）。
+  - 宽布局下切换文件夹会自动选中第一封（不标已读），窄布局不会。
+- **会话右键菜单**（`ThreadMenuItems`，`:470-660`）：
+  - 回复、全部回复、转发、已读/未读、星标。
+  - “稍后提醒”子菜单：5 个预设加“自定义…”。
+  - “分类”子菜单：待回复（CheckboxItem）加 7 个分类。
+  - 移动…、移入垃圾邮件（每次都确认）、删除（快捷键提示 `⌫` 是写死的）。
+  - 作用对象：右键的行在多选范围内时作用于整个多选，否则只作用于该行。
+- **同步底栏**（`:1405-1520`）：
+  - 四种文案：writing / progress / retrying / error。
+  - needsReauth 时：OAuth 账号显示“重新授权”→ `start_oauth_account`；密码账号展开内联 `AccountPasswordForm` → `update_account_password`。
+  - needsReview 时：“去处理”→ 打开设置的 `accounts` 页（`:1508`）。
+- **后端**：`list_threads`、`get_thread_detail`、`mutate_threads`、`discard_drafts`、`mark_folder_read`、`restore_unread`、`sync_account`、`get_triage_counts`、`set_thread_triage`、`save_settings`；事件 `waftmail://sync-status`、`data-changed`。
+
+### 2.5 阅读器 `ThreadReader.tsx`（1867 行）
+- **挂载**：宽屏放在列表右侧（`App.tsx:468`）；窄屏以 overlay 形式挂载（`App.tsx:410`），带返回按钮。
+- **空态与加载**（`:978-1023`）：
+  - 顶栏 52px，可拖动窗口：overlay 时有返回按钮；写邮件按钮（C）；搜索胶囊。
+  - 选中但详情未到时显示 `ReaderSkeleton`（`:598-619`）。
+  - 空态：44px 图标块，文案“选择一封邮件开始阅读”，待办视图下为“选择一项待办查看原邮件”。副提示“↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索”（待办视图下不显示）。
+- **工具栏**（`:1258-1651`）：
+  - 高 52；正文滚动超过 16px 时切换为 `waftmail-glass`（`blur 22px saturate 165%`）并加底边。
+  - 左组：写邮件；liquid pill 三段（归档 E、`SnoozePopover` L、删除位）；搜索胶囊。删除位由 `deleteEntry` 三态决定：恢复 / 舍弃草稿 / 移至废纸篓。
+  - 搜索胶囊按容器宽度变化：<560 只有图标；≥560 显示“搜索”；≥600 再显示 `⌘K`。
+  - 右组：回复 R（回复最新的非草稿邮件）、星标 S（关键帧 `scale [1,1.28,0.94,1]`）、AI 回复 I（`AiReplyPopover compact`）、翻译 T（`TranslateToggleIcon`，翻译中 pulse）、更多。
+- **“更多操作”下拉**（Radix DropdownMenu，`:1412-1649`，z 230，`min-w 228`，带 `data-ignore-keyboard`）：
+  1. 全部回复
+  2. 转发（F）
+  3. 提取待办（有候选邮件时才出现）
+  4. “移到”子菜单：最近使用排序、文件夹颜色、所属邮箱名，末项“查找文件夹…”（V）
+  5. 标为已读 / 未读（U）
+  6. 移入垃圾邮件 / 不是垃圾邮件
+  7. 恢复 / 移至废纸篓 / 舍弃草稿（红色）
+  8. 下载邮件正文 (.eml) → `export_message_eml`
+  9. 查看导出正文 → `get_message_raw_source`
+  10. 导出为 PDF / 打印
+  11. 拷贝邮件信息
+  12. 深色模式下调暗邮件（勾选项）
+  13. 打开退订页面（仅当 `List-Unsubscribe` 含 https）
+- **正文列**（`:1654-1724`）：`max-w 780`，内容有 `[data-mail-wide]` 时 CSS `:has` 取消宽度上限。多封邮件时显示会话头（主题 19px、标签 chip、`TriageTag`）。只有一封邮件用 flat 版式，多封用卡片版式。默认只展开源邮件或最后一封。
+- **`MessageBodyBlock`**（`:201-595`）：
+  - 头像 36px（flat）或 28px（卡片）。
+  - 发件人邮箱按钮（视口 ≥640 才显示）：点击复制，toast“已复制 {0}”。
+  - 退订 chip → `unsubscribe_message`，有三个分支（一键退订后归档并可撤销、打开退订页、写退订邮件）。
+  - 草稿：“继续编辑草稿”→ `edit_local_draft`（投递结果未知时先弹 `window.confirm`）；“舍弃”→ `discard_drafts`，无确认，8s 内可撤销。
+  - 投递状态：queued“等待投递” / failed“投递失败，草稿已保留” / uncertain“投递结果待确认”。
+  - 已回复图标。卡片模式下 hover 时出现三个按钮：回复、全部回复、转发这封邮件。
+  - 卡片模式有折叠箭头（`SPRING_SNAPPY`）。
+  - OTP 条：复制后变为“已复制”1.4s。
+  - 远程图片屏蔽条：“已屏蔽 {0} 张远程图片”加“显示这封邮件的图片”，只对当前 `bodyVersion` 生效，不持久化。
+  - `AttachmentList`、`SandboxedEmailFrame`。
+- **附件列表**（`:107-199`）：
+  - 多于 1 个附件时有标题行和“全部保存”。
+  - 卡片宽 232；文件名按 28 字符中间省略并保留扩展名；hover 时出现保存按钮；忙碌态按附件分别记录。
+  - 点击：可预览的栅格图打开预览模态，否则 `open_attachment`（有风险原因时先确认）。
+  - 保存 `save_attachment_to_downloads`；toast 的 action 按平台显示“在访达中显示 / 在资源管理器中显示 / 在文件夹中显示”，调用 `revealItemInDir`。
+- **自建模态**（motion div，没有 Esc，没有焦点陷阱）：
+  - 附件图片预览（`:1728-1795`）。
+  - 导出正文预览（`:1798-1864`）：复制源码、下载 .eml、关闭。
+- **打印**（`:1164-1238`）：只打印最后一封；重新清洗且不加载远程图；写入隐藏 iframe（`sandbox="allow-same-origin allow-modals"`），120ms 后调用 `print()`，1200ms 后移除 iframe。
+- **翻译**（`:689-949`）：
+  - 主题单独翻译，整封分批翻译。
+  - 自动翻译条件：`autoTranslate=always`、非垃圾邮件、至少 18 个字符且不是目标语言。
+  - 失败时 toast.error，action“翻译设置”，并自动恢复原文。
+- **切换会话与恢复**：切换会话时重置滚动和状态。从待办或搜索进入时，把源邮件滚到距顶部 8px。主窗口释放后恢复：`takeRestoredReader`，每 100ms 轮询，最多 5s，用户一操作就停止（`:758-811`）。
+- **后端**：`get_thread_detail`、`get_message_body`、`load_inline_images`、`mutate_threads`、`discard_drafts`、`edit_local_draft`、`unsubscribe_message`、`export_message_eml`、`get_message_raw_source`、`open_attachment`、`save_attachment_to_downloads`、`prepare_forward_attachments`、`open_compose_window`、`translate_segments`、`extract_mail_todos`。
+
+### 2.6 邮件正文 `SandboxedEmailFrame.tsx`（719 行）——风险最集中
+- **iframe**：`sandbox="allow-same-origin"`（不允许脚本），用 srcDoc 加载。CSP 为 `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: [https:]; font-src data:; …`，并设置 `referrer no-referrer`、`<base target=_blank>`。
+- **内置样式**：字号 `14.5 × textZoom`，`line-height 1.7`；文字色深色 `#eceef2`、浅色 `#18181c`；链接色深色 `#7cb3ff`、浅色 `#1d4ed8`；选区色。深色模式下关闭“调暗邮件”时，正文显示为白纸卡片（`#fff`，padding 18/20）。
+- **高度自适应**：`max(40, ceil(max(rect, scrollHeight×scale))+16)`，初始 140，变化 ≥2px 才更新；进入 settled 后高度变化有 150ms 动画。
+- **宽邮件适配**：
+  - 内容溢出时先加 `data-mail-wide`，放宽阅读列。
+  - 仍然溢出时计算 `fit`：`fit ≥ 0.55` 用 CSS `zoom` 缩小；否则保持 1:1，显示 range 横向滚动条（支持 RTL）。
+  - `keepWideTablesReachable` 会修正祖先元素的 `overflow` 和 `justify-content`。
+- **链接**：WebKit 会阻止禁用脚本的 iframe 中的回调，所以在 iframe 上方覆盖透明 `button[role=link]` 来接管链接（`:72-88, 584-700`）。
+  - 鼠标点击时先用 `elementFromPoint` 做命中校验；中键也能打开。
+  - hover 或聚焦时调用 `preview_mail_link`，在右下角固定位置显示预览气泡。
+  - 右键菜单：“打开链接” / “复制链接地址”。
+  - 打开链接 → `open_mail_link`，需要时先确认。
+- **引用折叠**：显示“··· 展开历史引用” / “收起引用内容”，只切换 class，不重建文档。
+- **整封翻译**（`:338-447`）：按段落拆分；`ai` / `custom_llm` 引擎每批 12 段、3 路并发，其它引擎每批 30 段、串行。
+- **cid 内联图**：`load_inline_images`，最多 8 张，全局并发上限 2。
+- **iframe 内部事件**：右键和 ContextMenu 键 / Shift+F10 派发选区菜单；按 T 派发选区翻译（检查 `isComposing`）。
+- **清洗与深色**（`lib/emailSanitizer.ts`、`darkFormatter.ts`、`trackerRules.json`）：
+  - DOMPurify **只取 body**，`<head>` 里的 `<style>` 会丢失。
+  - 识别 33 家追踪器 vendor，加上微像素规则。
+  - 远程图片替换为占位 SVG。
+  - 深色模式两层处理：第 1 层写入前改写内联样式；第 2 层对 iframe 中前 4000 个元素读取 `getComputedStyle` 后回写。
+
+### 2.7 安全卡片 `SecurityCard.tsx`（714 行）与 `useDecisionPhishingHints`
+- **自动检查**：
+  - 展开且没有预存结果时，调用 `analyze_email_security(id,false,false)`。
+  - AI 已启用且开启自动复核时，再调用一次并带上 AI。
+  - 可疑邮件额外检查：OAuth 的 Gmail / Outlook 账号静默调用 `verify_sender_domain`；DNS 记录未实时查询过时静默补查。
+- **5 种外观**：
+  1. 核验中（pulse）
+  2. 不可用但有追踪器拦截
+  3. 纯文本“本封邮件的风险检查暂不可用”
+  4. 安全胶囊（`ShieldCheck` / `ShieldAlert`）
+  5. caution / danger 警示条：“高危钓鱼风险” / “需谨慎核实”，按钮有“查看详情”“AI 复核”“这封移入垃圾”
+- **详情模态**（`ModalDialog`，z 230）：
+  - 头部有风险分徽章。
+  - 正文依次为：决策模型提示、发件域名探测、认证说明（4 种）、MX / SPF / DMARC 三格、追踪拦截、发现列表、建议、AI 辅助意见。
+  - 页脚：查询域名记录、配置 AI、AI 深度复核、移入垃圾邮件。
+- **AI 复核同意**：首次复核前需要同意，同意记录在 `localStorage["waftmail.aiReviewConsent"]`（按服务地址）。
+- **单封移入垃圾**：先确认，调用 `set_message_spam`；toast 7s 内可撤销 → `undo_message_spam`。
+- **决策模型提示**：`get_message_triage`，没拿到结果时 4s 后再试一次；置信阈值 0.75；提示有三类。
+
+### 2.8 选区操作 `MailTextActions.tsx` 与收件人 `MessageRecipients.tsx`
+- **选区操作**：
+  - 事件协议：在 iframe 元素上派发 `waftmail:mail-text-action`，`action` 为 `menu` 或 `translate`。
+  - 菜单（`role=menu`）：复制 / 翻译 / 问 AI。
+  - 面板宽 332，分两种：
+    - 翻译面板：17 种目标语言，可重试 → `translate_segments`。
+    - 问 AI 面板：两个预设问题、自定义问题（2000 字）、“附上邮件正文”勾选、流式输出、停止 → `ai_ask_mail_selection`、`ai_cancel`。AI 未配置时嵌入 `AiQuickSetup`。
+  - 每 120ms 轮询一次选区（WebKit 不上报 iframe 的 `selectionchange`）。
+  - 滚动、resize、在外部右键时关闭面板。
+  - 键盘：↑/↓/Home/End 移动，Esc 关闭。
+- **收件人**：摘要行加 popover（z 150，`w-80`），列出各组的名字和邮箱；文本可选中，带 `data-ignore-keyboard`。
+
+### 2.9 Flow 逐封处理 `FlowView.tsx`（640 行）
+- **入口**：列表头部的“逐封处理”、命令面板、新手引导。普通界面上没有返回按钮，靠视图切换退出。
+- **头部**：剩余数、已处理数、进度线（spring）。
+- **卡片**：头像、日期（非今年时加年份）、主题、收件人、`SecurityCard`、OTP（复制后**不**标已读）、图片屏蔽条、正文。
+- **退出动画**：`flowCardVariants`，按动作分三种方向。
+- **底部操作条**（`:526-637`）：
+  - 完成 E：静默归档，已处理数 +1。
+  - 稍后 L：toast 可撤销，+1。
+  - AI I、翻译 T、回复 R、星标 S。
+  - 删除：toast 可撤销，**不**计入已处理。
+- **空态**：“待处理已清空”。另有加载态和错误态（`:279-324`）。
+- `flowHandledToday` 只保存在内存中，不会按日期重置。
+
+### 2.10 分拣 `TriageChips.tsx` / `TriageTag.tsx` / `lib/triage.ts`
+- **分类**（`TRIAGE_CATEGORIES`，`triage.ts:17-25`）：往来邮件、通知、订阅、账单与订单、验证码、推广、其他。
+- **`TriageChips`**：
+  - “待回复”筛选。
+  - “分类”下拉：打开时调用 `get_triage_counts` 读计数；再次选择同一项即取消筛选。
+- **`TriageTag`**：显示在阅读器主题旁的下拉，可勾选“待回复”和改分类 → `set_thread_triage`。
+- **`ReplyBadge`**：在列表行和阅读器里显示，带进出动画。
+
+### 2.11 稍后提醒 `SnoozePopover.tsx` / `CustomSnoozeDialog.tsx` / `lib/snooze.ts`
+- **预设**（`snooze.ts:59-85`）：
+  - 1 小时后
+  - 今晚 / 明晚 20:00
+  - 今天 / 明天 09:00
+  - 本周六 / 下周六 10:00
+  - 下周一 09:00
+  - 自定义…
+- **`SnoozePopover`**：
+  - 打开时聚焦上次选择的预设（`waftmail.snooze.last`）。
+  - 按键：1–5 直选；↑/↓/Home/End 移动；Esc 只关闭弹层，不清空多选（`:109-110`）。
+  - 带 `data-ignore-keyboard`。
+- **L 键协议**：派发 `waftmail:open-snooze`，由屏幕上可见的按钮认领；如果没有按钮认领，请求挂起 1.5s。
+- **`CustomSnoozeDialog`**：
+  - 原生 `<dialog>` 加 `datetime-local`，默认值为 +1 小时。
+  - 校验必须是将来的本地时间。
+  - 所有按键 `stopPropagation`（`:38`）。
+- **提交**：`mutate_threads(snooze)`，toast“将于 {0} 回到收件箱”，可撤销。
+
+### 2.12 移到文件夹 `MovePicker.tsx`（256 行）/ `lib/moveTargets.ts`
+- **入口**：V 键、右键菜单、批量栏、阅读器的“查找文件夹…”。
+- **外观**：遮罩 z 225，`data-ignore-keyboard`（`:172`）；搜索框加列表（combobox）。
+- **候选**：最近使用的 5 项；按打分（`matchScore`）排序；多账号时同路径的文件夹会合并。最近 12 个目标保存在 `waftmail.moveTargets.v1`。
+- **键盘**：↑/↓ 移动、Enter 确认，带 IME 守卫（`:207-214`）。
+- **执行**：`moveThreads` 按账号分组调用 `mutate_threads(move/archive/unarchive)`；toast“已移到「{0}」”，撤销时用 `undoMove` 的 `returnTrip` 移回。
+
+### 2.13 待办 `MailTodos.tsx`（397 行）
+- **布局**：头部 52px，标题“待办事项”、计数、范围名。两个 tab：“待处理” / “已完成”。
+- **添加行**：placeholder“添加待办”，最长 160 字；Enter 提交 → `add_mail_todo`；Esc 清空。
+- **待办行**：
+  - 勾选完成：先显示勾，延迟 280ms 后提交 → `update_mail_todo(id,true)`。
+  - 双击或铅笔图标进入重命名 → `rename_mail_todo`。
+  - X 移除：无确认，无撤销。
+  - 点击来自邮件的待办，会在阅读器中定位到源邮件。
+- **空态**：“正在加载…” / “暂无待办” / “还没有已完成的待办”。缺少配置时显示“配置自动提取”，跳到设置的 `aiTodos` 页。
+- **事件**：`waftmail://todos-changed`、`waftmail://data-changed`。
+
+### 2.14 AI 相关界面
+| 组件 | 文件 | 内容与状态 | 后端 |
+|---|---|---|---|
+| AI 回复弹层 | `AiReplyPopover.tsx`（400 行） | 阅读器中为 compact 形态（34px `Sparkles`），Flow 中带文字和 `KeyCap I`。也可由 `waftmail:ai-reply` 事件打开。z 220，`w-80`。内容：“回复给 {0}”，以及“回复全部”开关（`role=switch`）。就绪时有语气按钮（选中后持久化为 `aiReply.defaultTone`）、快捷回复两列网格、自定义要点输入。生成中流式显示文本，提供“停止”。失败显示 `AiFailureNotice`。未配置时嵌入 `AiQuickSetup`，配置成功后自动重试。成功后调用 `openCompose({aiReply})`，toast“AI 已生成回复草稿，可继续微调或润色” | `ai_generate_reply`（Channel 流式）、`ai_cancel`、`get_message_body` |
+| AI 快速配置 | `AiQuickSetup.tsx`（209 行） | 服务 select（8 个预设）、密钥框（粘贴即连）、“连接”、可折叠的“地址与模型”、`KeyPageLink`。用在三处：AI 回复、问 AI、写信窗口 | `test_ai_connection`、`save_ai_config` |
+| AI 失败提示 | `AiFailureNotice.tsx` | `kind` 为 `setup/key/quota/model/region` 时提供“更新密钥 / 修改 AI 设置”；为 `rate_limited/timeout/network/server/rejected/output/app` 时提供“重试”；`too_long`、`refused` 两者都不提供；`cancelled` 不渲染 | — |
+| AI 草稿版本条 | `AiDraftBar.tsx`（310 行） | 写信窗口中，对 AI 生成的回复提供“换一版 / 更短 / 更长”，并可在版本间切换 | `ai_generate_reply` |
+| AI 润色抽屉 | `ComposeWindow.tsx`（`AI_POLISH_ACTIONS` `:64-73`，调用 `:391`） | 9 个 chip：润色优化、整理结构、更简洁、更详尽、更专业、更友好、纠错排版、译英文、译中文；另可输入自定义指令。流式生成后预览，可选“替换 / 追加 / 再来一版”。正文为空时 toast“请先输入几句想法…” | `ai_polish_draft`、`ai_cancel` |
+| 提取待办 | 阅读器“更多”菜单 → `App.tsx:80-94` | 见 1.4 | `extract_mail_todos` |
+| 流式基础 | `lib/aiStream.ts` | 通过 Channel 接收 `{delta}`，结束时用完整结果覆盖；失败分类为 `AiFailure{kind}` | `ai_cancel` |
+
+### 2.15 翻译 UI 汇总
+- **入口**：阅读器工具栏和 T 键（整封或选区）、选区菜单“翻译”、Flow 的 T、自动翻译。
+- **整封翻译**：`SandboxedEmailFrame` 负责 DOM 分段和回填；主题单独翻译；失败 toast 带 action“翻译设置”。
+- **图标动画**：`TranslateToggleIcon` 把汉字组和 A 组两组 path 互换位置，420ms，`[.65,0,.35,1]`，中途反向时平滑回退。
+- **设置**：见 2.19 的“翻译”分页。
+- **后端**：`translate_segments`、`get_translation_config`、`save_translation_config`、`test_translation_config`、`clear_translation_cache`。
+
+### 2.16 写信窗口 `ComposeWindow.tsx`（1229 行）、`RecipientField.tsx`、`lib/composeWindow.ts`
+- **窗口**（由后端 `src-tauri/src/compose_window.rs` 创建）：
+  - 720×640，最小 520×420；新窗口层叠偏移 26px；同一草稿不会重复开窗。
+  - 1.5s 兜底显示（防止白屏期间窗口一直不出现）。
+  - macOS 使用 Overlay 标题栏，红绿灯在 (16,20)。
+  - 窗口标题跟随主题，250ms 防抖（`:374`）。
+- **布局**：
+  - 标题条 52px，macOS 左侧让出 84px 给红绿灯。
+  - “发件人”Popover（`:697-748`，`w-72`）。
+  - 收件人 / 抄送 / 密送（抄送、密送可切换显示）。
+  - 主题。
+  - tiptap 编辑区：placeholder“输入正文内容…（支持 {0} 发送）”（`:202`）；工具栏只有 B、I、U、无序列表、有序列表。
+  - 附件条。
+  - 底栏：存草稿、舍弃、发送“发送 ({0})”（`:1223`）。
+  - 模型名或“未配置”：点击调用 `requestSettings("ai")`（`:941`），发出 `waftmail://compose-open-settings`；或嵌入 `AiQuickSetup`（`:949`）。
+- **`RecipientField`**（HeroUI ComboBox + TagGroup）：
+  - 联系人建议 80ms 防抖 → `suggest_contacts`。
+  - 分隔符：`,`、`;`、`，`、`；` 或 Enter 提交；输入框为空时 Backspace 删除最后一个收件人；有 IME 守卫（`:87-100`）。
+  - 粘贴时按分隔符拆分为多个收件人。
+- **附件**：
+  - 来源：文件选择、粘贴图片（转成附件）。拖入附件**未实现**。
+  - 单个上限 20MB，超出时 toast“附件 {0} 超过 20 MB 限制”（`:462-463`）。
+  - 串行调用 `stage_attachment`。
+- **自动保存**：防抖 350ms，附件内容超过 100 万字符时改为 1500ms（`:305-307`）；比较内容指纹，没有变化不保存 → `save_draft`。
+- **关闭窗口**（`onCloseRequested`，`:337`）：静默保存草稿；附件仍在读取时 toast“附件正在读取，请稍后关闭窗口”。没有 Esc 关闭。
+- **发送前检查**（`lib/sendChecks.ts`）：
+  - 本地检查：replyNotice、accountChanged、lookalike（形似地址）、missingAttachment、emptySubject。
+  - 决策模型：`decision_check_draft`，概率阈值 0.7（`:540`）。
+  - 有问题时弹 `confirmMailAction`（`:573`），列出发件账号、收件人、抄送、密送。
+  - 地址校验 toast：“请核对收件地址「{0}」”、“请至少填写一位收件人”（`:498-502`）。
+- **投递**：
+  - `queue_delivery`（`:588`）后，主窗口显示撤销 toast（id `delivery:<id>`，每秒刷新倒计时）→ `undo_scheduled_delivery`。
+  - 主窗口通过 `waftmail://delivery` 事件跟进投递状态。
+  - `archiveAfterReply` 开启时，回复后归档会话。
+- **舍弃**：没有确认框；主窗口 toast 8s 内可撤销。
+- **跨窗口协议**（`lib/composeWindow.ts`）：
+  - `waftmail://compose-finished` → 主窗口 `finishCompose`。
+  - `waftmail://compose-open-settings`（payload 为 tab 名）。
+  - `waftmail://compose-requested`。
+  - `closeComposeWindows`：更新安装前通知所有写信窗口自行保存并关闭，最多等 6s（`composeWindow.ts:57-68`）。
+  - 写信窗口自己也挂了一个 `MailConfirmation`（`ComposeWindow.tsx:141`），并监听 `waftmail://ai-config-changed`（`:112`）。
+- **回复字段**（`lib/reply.ts`、`replyQuote.ts`）：
+  - 主题加 `Re:` / `Fwd:` 前缀，已有时不重复。
+  - 引用采用 gmail_quote 结构，署名“在 {0}，{1} 写道：”。
+  - 转发正文**没有**转发头。
+  - 签名颜色 `#6e6e73`，13px。
+  - Reply-To 与发件人不同、或回复地址尚未同步时，显示提示文案。
+- **后端**：`open_compose_window`、`compose_window_draft`、`save_draft`、`stage_attachment`、`queue_delivery`、`undo_scheduled_delivery`、`suggest_contacts`、`decision_check_draft`、`ai_polish_draft`、`ai_generate_reply`、`get_settings`、`get_ai_config`。
+
+### 2.17 草稿相关流程（分散在多个组件）
+| 流程 | 位置 | 要点 |
+|---|---|---|
+| 自动保存 | 写信窗口 | 350ms / 1500ms 防抖，比较指纹 |
+| 关窗保存 | 写信窗口 `:337` | 静默执行 `save_draft` |
+| 继续编辑 | 阅读器 chip | 投递结果 uncertain 时先 `window.confirm` 确认，再调用 `edit_local_draft` |
+| 舍弃（阅读器 chip / 草稿箱删除 / 写信窗口舍弃） | `store.discardDraft`、`deleteEntry` | `discard_drafts`；8s 内可撤销，撤销时调用 `save_draft` + `restore_messages`（`lib/draftDiscard.ts`） |
+| 草稿箱中删除 | `deleteEntry` | 等同舍弃草稿；`confirmBeforeTrash` 开启时弹确认框 |
+| 投递状态 | `MessageBodyBlock` | queued / failed / uncertain 三种标签 |
+
+### 2.18 添加账号与 OAuth `AddAccountModal.tsx`（1141 行）
+- **外观**：`ModalDialog`（`:571-575`），z 225，遮罩 `black/35`。分两步，切换方向由 `stepDir` 控制。
+- **第一步：提供商画廊**：
+  - 精选 Gmail（副标题“应用专用密码”）和 Outlook（OAuth 2.0）。
+  - 网格 10 个提供商，加“自定义”（`:38-46` 起）。
+- **第二步：表单**：
+  - 邮箱输入，固定后缀的提供商有域名后缀下拉（Radix DropdownMenu z 240，`:834`，`lib/providerDomains.ts`）。
+  - Outlook OAuth：`handleOAuth`（`:554-560`）需要 `oauthConfigured`（取决于编译期 `WAFT_OUTLOOK_CLIENT_ID`）；未配置时禁用并给出提示（`:739-750`）。成功 toast“OAuth2 授权成功：{0}”。前端只对 Outlook 开放 OAuth，Gmail 走应用专用密码。
+  - Zoho：服务器 select，选项为 standard / organization / custom（`:166, 295-296, 766-774`）。
+  - 自动发现：`discover_email_autoconfig`，按结果显示提示（`:494` 等）。
+  - 密码框：Gmail 下 label 为“应用专用密码”，其它为“密码 / 授权码 / App 专用密码”（`:921`）；Enter 添加（`:929-930`）。
+  - “服务器高级设置（IMAP / POP3 … · SMTP …）”（`:973`）。
+  - 测试连接 → `test_imap_connection`（`:512`）；添加 → `add_password_account`（`:532`）。
+  - Gmail 应用专用密码指引（`:55-76`）；“查看官方授权码获取入口” / “查看 Zoho 官方服务器配置”（`:730`）。
+  - `SyncRangeField`：同步范围 30 / 90 / 365 / 全部（`:120, 744, 1100`）。
+  - 自定义域名图标 → `get_domain_icon`。
+- **状态**：提交中所有控件禁用；错误内联显示；5 个原生 select。
+- **后端**：`list_provider_presets`、`discover_email_autoconfig`、`get_domain_icon`、`test_imap_connection`、`add_password_account`、`start_oauth_account`。
+
+### 2.19 设置窗口 `SettingsModal.tsx`（2310 行）及子组件
+- **打开入口**：
+  - 侧栏齿轮；⌘/Ctrl+,（切换）。
+  - 命令面板：“打开 waftmail 设置”，以及 8 个分页直达项（没有联系人和 Agent）。
+  - 写信窗口 `requestSettings("ai")`。
+  - 提取待办时 AI 未启用 → `ai`；AiReplyPopover → `ai` / `aiReply`；SecurityCard → `ai`；翻译失败 toast → `translation`；MailTodos → `aiTodos`；列表底栏或同步失败 toast“去处理”→ `accounts`。
+- **`normalizeTab`**（`:247-264`）：`privacy` 归到 `reading`；`aiReply` / `aiTodos` 进入 AI 子页；未知值回到 `general`。Agent 页没有深链。
+- **外观**：
+  - 遮罩 z 220，`black/32` 加 `backdrop-blur-xs`。
+  - 面板 820×590，最大高 86vh，圆角 18；左栏 196px；导航 pill `layoutId="settings-nav-pill"`（spring 520/38）；栏底文字“Waft · {0} 个账号”。
+  - 标题栏 48px，带关闭按钮。
+  - 内容区切换动画：opacity .92→1、y 4→0，0.14s。
+- **关闭**：X、Esc、点击遮罩、⌘,。焦点由 Radix FocusScope 管理，关闭后归还给打开者（`ModalDialog.tsx:34-42`）。
+- **10 个分页**（`:1113-1126`）：
+
+| # | id | 图标 | 主要内容 |
+|---|---|---|---|
+| 1 | general“通用” | Sliders | 界面语言、外观主题、列表密度、打开即已读、新邮件通知、`NotificationPermissionRow`、刘海验证码（仅 mac）、回复后归档、移至废纸篓前确认、关闭窗口后继续在后台收信、轻量模式（仅 mac）、开机自启、启动最小化 |
+| 2 | accounts“账号” | User | 账号行（重新授权 / 更新密码 / 立即同步 / 编辑资料 / 移除，移除前行内确认）、待核对同步操作（12 种动作标签）、添加邮箱账号、同步邮件范围、本地存储面板、WebDAV 卡片 |
+| 3 | contacts“联系人” | Users | CSV 导入（5MB 上限、按 BOM 判断编码、严格解码、先预览）和导出 |
+| 4 | reading“阅读” | Eye | 阻止远程图片、阻止跟踪器、AI 复核意见、深色调暗、文字大小（0.9 / 1 / 1.1 / 1.25，以及自定义值）及预览、旧版图片许可记录 |
+| 5 | compose“撰写与签名” | PenLine | 撤销发送缓冲 0 / 5 / 10 秒；签名编辑器（按账号） |
+| 6 | ai“AI 与安全” | Sparkles | SlidingTabs 切换“AI 模型 / 决策模型”。AI 模型：启用、复核意见、8 个服务商预设、地址、模型、密钥（粘贴、失焦、Enter 时自动测试）、测试、“仍然保存”、清除密钥；“AI 功能”导航到子页“AI 回复”和“待办提取”。决策模型：启用、补分拣、4 个服务卡片、接口类型、地址、模型、密钥、状态行（6 种 tone）、失败横幅加重试、4 个功能开关 |
+| 7 | translation“翻译” | Languages | 默认目标语言（17 种或跟随界面）、自动翻译策略、5 个引擎（google / ai / deepl / microsoft / custom_llm）及各自字段、测试翻译、清除缓存 |
+| 8 | shortcuts“快捷键” | Keyboard | 快捷键方案 select（modern / gmail），每个方案 15 行只读清单 |
+| 9 | agent“Agent 访问” | Terminal | 仅当 macOS 且在 Tauri 中运行（`USES_DOCK=/^Mac/i`，`:202`）。授权邮箱、允许本机 Agent 访问、允许保存回复草稿、“复制接入说明” |
+| 10 | about“关于” | Info | 版本号、“检查更新”（仅 `updater.supported` 时出现）、本地已索引邮件数、正文缓存大小、隐私声明 |
+
+- **行内确认 / 流程面板（11 个）**：
+  1. 清理本地存储确认
+  2. 移除账号确认
+  3. WebDAV 断开确认
+  4. 自签证书审查 `CertificateReview`
+  5. WebDAV 同步预览（冲突时两张 radio 卡片选择）
+  6. 联系人导入预览
+  7. 凭据同步：选择邮箱
+  8. 凭据同步：备份（展示恢复密钥，须勾选“我已保存”）
+  9. 凭据同步：解锁
+  10. 凭据同步：恢复预览 / 结果
+  11. 凭据同步：关闭
+- **子组件**：
+  - `SettingsRows.tsx`：Card、ToggleRow（Radix Switch 38×22，选中色 `#007AFF`）、SelectRow（原生 select，高 28）、NavRow。
+  - `AccountPasswordForm.tsx`、`AiReplySettings.tsx`、`AiTodoSettings.tsx`、`DecisionSettings.tsx`、`ContactSettings.tsx`、`WebDavSettings.tsx`、`WebDavCredentialSettings.tsx`、`AgentAccessSettings.tsx`、`NotificationPermissionRow.tsx`、`KeyPageLink.tsx`、`motion/SlidingTabs.tsx`。
+- **AI 子页**：左右方向滑动，进入 0.24s、退出 0.12s；用 `event.detail===0` 区分键盘与鼠标，分别恢复焦点；`PageArrival` 恢复滚动位置。
+- **保存语义**：
+  - 设置：即时保存，`updateSettings` 串行写队列，失败回滚并 toast“无法保存设置，请稍后重试”（`useWaftmailStore.ts:1830-1854`）。
+  - AI 配置：即时保存。
+  - 决策配置：串行队列。
+  - 翻译配置：串行 `enqueue`，组件卸载时提交未确认的输入。
+  - AI 回复设置、待办规则：400ms 防抖，卸载时提交。
+- **`save_settings` 的后端副作用**（`src-tauri/src/commands.rs:1047-1078`）：应用开机自启、唤醒待办扫描、`apply_window_theme`、`tray::relabel`，macOS 上还有 `menu_bar::apply`。
+- **后端**（只列设置独有的）：
+  - 设置与图片许可：`get_settings`、`save_settings`、`list_allowed_image_senders`、`revoke_image_sender`、`get_cache_stats`。
+  - AI 与决策：`get_ai_config`、`save_ai_config`、`test_ai_connection`、`get_decision_config`、`save_decision_config`、`test_decision_connection`、`decision_backfill`、`get_decision_status`、`decision_retry`。
+  - 翻译：`get_translation_config`、`save_translation_config`、`test_translation_config`、`clear_translation_cache`。
+  - 账号：`edit_account_profile`、`update_account_password`、`review_sync_ops`、`dismiss_review_op`、`retry_review_flag`、`account_removal_counts`、`remove_account`、`local_storage_info`、`clear_local_storage`、`sync_account`。
+  - WebDAV：`webdav_*` 全部 16 个命令、`inspect_webdav_certificate`、`open_local_network_settings`。
+  - 联系人：`preview_contact_import`、`import_contacts_csv`、`export_contacts_csv`。
+  - Agent：`get_agent_access`、`save_agent_access`。
+  - 通知与菜单栏：`notification_permission`、`request_notification_permission`、`open_notification_settings`、`menu_bar_icon_in_view`。
+  - 事件：`waftmail://decision-backfill`、`decision-status`、`account-sync-changed`、`mail-credential-sync-changed`、`local-network-waiting`。
+
+### 2.20 联系人、WebDAV、Agent 授权（都在设置窗口内）
+- **联系人**（`ContactSettings.tsx`）：
+  - 用隐藏的 `<input type=file accept=.csv>` 选择文件。
+  - 预览文案“将导入 {0} 位，重复 {1} 位，无效 {2} 项”，再确认导入。
+  - 导出后 toast“已保存到下载文件夹：{0}”，action“在文件夹中显示”。
+- **WebDAV**（`WebDavSettings.tsx`）：
+  - 常用服务 `<details>`：坚果云、Koofr、Nextcloud、群晖。
+  - 表单使用 HTML 原生校验：url、required，同步密码 `minLength=12`。
+  - 自签证书：靠**比对中文错误原文**触发，`WebDavSettings.tsx:14-15`。
+  - macOS 本地网络权限等待：`waftmail://local-network-waiting`，按钮“打开隐私与安全性”。
+  - 同步预览有 5 种动作，冲突时选择保留哪一版。
+  - 断开连接。
+- **凭据同步**（`WebDavCredentialSettings.tsx`）：步骤 select / backup / unlock / preview / result / disable。恢复密钥复制失败时，改为显示明文并全选。
+- **Agent 访问**（`AgentAccessSettings.tsx`）：读取失败、未监听、就绪三种状态；复制的接入说明是一段多行 CLI 用法。
+
+### 2.21 命令面板 / 搜索 `CommandPalette.tsx`（737 行）
+- **外观**：自绘 overlay（不是 Radix Dialog），z 220，`max-w 580`，glass，遮罩 `black/30`，带 `data-ignore-keyboard`（`:522`）。使用 cmdk。
+- **固定命令**（`:274-480`）：
+
+| id | 文案 | 提示键 |
+|---|---|---|
+| compose | 撰写新邮件 | C |
+| archive | 归档当前会话（有选中会话时） | E |
+| star | 星标当前会话 / 取消星标 | S |
+| move | 移动到… | — |
+| snooze | 稍后处理… | L |
+| flow | 进入逐封处理 | — |
+| sync | 立即同步邮箱 | — |
+| go-inbox / go-snoozed / go-sent | 收件箱 / 稍后处理 / 已发送 | — |
+| tour | 新手引导 | — |
+| account-all / account-{id} | 切换到 {0} | — |
+| account-add | 添加新邮箱账号 | — |
+| settings | 打开 waftmail 设置 | ⌘, |
+| settings-{tab} ×8 | 设置：{0}（general、accounts、reading、compose、ai、translation、shortcuts、about） | — |
+| move 子页：move-inbox / move-archive / move-{folderId} | 收件箱 / 归档邮件 / 文件夹路径 | — |
+
+- **检索词**：每个命令带中英文和拼音首字母（例如 `szkjj`，`:160-167`）。匹配打分 4/3/2/1。
+- **邮件搜索**：输入 120ms 防抖（`:242`），请求串行化 → `search_messages`，`limit 20`（`:224-229`）。另有“在全部账号中搜索”。搜索结果未返回前按 Enter 会记为 `pendingEnter`，结果到达后执行。
+- **按键**：输入框有 IME 守卫（`:543`）；子页中输入为空时按 Backspace 返回根页（`:544`）；cmdk 内置 ↑/↓/Enter。
+- **状态**：搜索中、无结果、已选中、子页。
+- **风险**：没有焦点陷阱；cmdk 默认的 `vimBindings`（Ctrl+N/P/J/K 导航）在 Windows/Linux 上可能与全局 Ctrl+N（写信）冲突（推断，需实测）。
+
+### 2.22 首次运行
+见 2.1 的启动动画、首次运行状态机和新手引导。另外：
+- 语言：首次运行时采用系统语言并写回设置（store 的 `adoptSettings`，`useWaftmailStore.ts:274-285`）。
+- 示例数据：清除示例邮件时 toast“示例邮件已移除”（`forgetAccounts`）。demo 账号的 id 以 `demo` 开头，很多功能会跳过 demo 账号。
+
+### 2.23 更新 UI：`useDesktopUpdater.ts` 与 `DesktopUpdateCard.tsx`
+- **是否支持**：`desktop_update_target` 返回 `darwin-aarch64 | darwin-x86_64 | windows-x86_64 | null`，并且 updater 的 `pubkey` 必须非空。当前仓库的 pubkey 为空，所以本地构建不支持更新；正式发布构建是否在 CI 注入 pubkey，**不确定**。
+- **检查**：启动 5s 后检查一次，之后每 60 分钟一次。check 超时 20s，download 超时 5min，没有进度回调。
+- **toast**：“Waft 已是最新版本”、“更新已下载，可在侧栏重启更新”、“无法检查更新，请稍后重试”、“更新已安装，请在侧栏重启 Waft”。
+- **重启更新**：
+  1. 再 check 一次，确认服务端仍提供同一个包。
+  2. `closeComposeWindows`（最多等 6s）。
+  3. `reserve_desktop_update`（有活动进行中时返回 false）。
+  4. `install()`。
+  5. macOS 调用 `restart_after_update`。
+  6. finally 中 `release_desktop_update`。
+  - 安装期间根节点 `inert`。
+- **侧栏卡片**：
+  - 完整卡显示“发现新版 Waft {0}”、主按钮（重启更新 / 正在下载 / 重新下载 / 正在重启）、次按钮“稍后”或“前往下载”。
+  - 点“稍后”后改为折叠形态：28px 图标按钮。
+- **说明对话框**：`ModalDialog`，z 225。内容三选一：按 history 分组（新功能 / 改进 / 修复）、纯文本要点、发布页链接。
+
+### 2.24 通知与 toast
+- **系统通知**（原生，`src-tauri/src/mail_notifications.rs`）：
+  - 只显示一句“你有新邮件。”（有 6 种语言），不含邮件或账号细节，因为可能出现在锁屏上。
+  - 有 Waft 窗口处于焦点时不发（`in_use`）。
+  - Windows 使用单独的发送器 `windows_sender.rs`。
+  - 权限状态见 `NotificationPermissionRow`（7 种状态）。
+- **toast**（sonner）：170 个调用点。主要类别：
+  - 会话操作：`ACTION_LABELS` 共 13 种文案，加兜底“操作已完成”；`UNDO_ACTION` 中的动作提供“撤销”（`useWaftmailStore.ts:317-342`）。
+  - 失败：“操作未完成：{0}” / “操作已保存，刷新邮箱失败”。
+  - 舍弃草稿：8000ms，可撤销。
+  - 移动：可撤销。全部已读：可撤销。
+  - 同步：成功、失败（带“去处理”）。
+  - 投递倒计时：`delivery:<id>`，每秒更新。
+  - `toast.loading`：提取待办、保存多个附件。
+  - 带 action 的：撤销、去处理、翻译设置、在访达/资源管理器/文件夹中显示。
+- **有一个隐含契约**：只要页面上还有 loading 类型的 toast，主窗口就不会被释放（`pageAtRest.ts`，`[data-sonner-toast][data-type=loading]`）。
+
+### 2.25 对话框与模态总表
+| # | 名称 | 实现 | z | Esc | 焦点陷阱 | 触发 |
+|---|---|---|---|---|---|---|
+| 1 | 设置 | `ModalDialog`（Radix Dialog） | 220 | 有 | 有，并归还焦点 | 见 2.19 |
+| 2 | 添加账号 | `ModalDialog` | 225 | 有 | 有 | 侧栏、命令面板、设置 |
+| 3 | 重命名标签 | `ModalDialog` | 210 | 有（忙时不关） | 有 | 标签右键 |
+| 4 | 安全详情 | `ModalDialog` | 230 | 有 | 有 | SecurityCard |
+| 5 | 更新说明 | `ModalDialog` | 225 | 有 | 有 | 侧栏更新卡片 |
+| 6 | 命令面板 | 自绘 overlay + cmdk | 220 | 有（`useHotkeys` Escape 链） | **无** | ⌘K、阅读器搜索胶囊 |
+| 7 | 移到文件夹 | 自绘 overlay + combobox | 225 | 有 | 无（推断） | V 等 |
+| 8 | 附件图片预览 | motion div | 230 | **无** | 无 | 点击可预览的附件 |
+| 9 | 导出正文预览 | motion div | （与 8 同层） | **无** | 无 | “更多”→查看导出正文 |
+| 10 | 自定义提醒时间 | 原生 `<dialog>` | top-layer | 有（cancel） | 原生 | 稍后 → 自定义 |
+| 11 | `MailConfirmation` | 原生 `<dialog>.showModal()`，单例 | top-layer | 有 | 原生；默认聚焦取消按钮 | 9 种变体 |
+| 12 | `window.confirm` | 浏览器原生 | — | — | — | 编辑投递结果未知的草稿 |
+| — | 新手引导 | 自绘聚光灯 | 300 | 有 | 有（捕获阶段吞键） | 首次运行、命令面板 |
+| — | 启动动画 | Canvas | 2147483646 | — | — | 首次运行 |
+
+- `ModalDialog.tsx`（59 行）有 5 个调用方（1–5）。开场动画为 opacity 加 `scale .96 / y 8` 的 `SPRING_GENTLE`。**是否有退场动画不确定**：Radix Presence 可能立即卸载，需要实测。
+
+### 2.26 菜单与弹层总表
+| 类型 | 名称 | 文件 | 项 |
+|---|---|---|---|
+| 右键 | 会话行 | `MessageList.tsx:470-660` | 10 项，加子菜单“稍后提醒”“分类” |
+| 右键 | 标签 / 文件夹 | `Sidebar.tsx` | 6 色、隐藏/恢复、重命名、删除 |
+| 右键 | 正文链接 | `SandboxedEmailFrame.tsx` | 打开链接、复制链接地址 |
+| 右键 | 正文选区 | `MailTextActions.tsx`（Popover，`role=menu`） | 复制、翻译、问 AI |
+| 下拉 | 阅读器“更多” | `ThreadReader.tsx:1412-1649` | 13 项，加子菜单“移到” |
+| 下拉 | 分类筛选 | `TriageChips.tsx` | 7 个分类，带计数 |
+| 下拉 | 分类修正 | `TriageTag.tsx` | 待回复加 7 个分类 |
+| 下拉 | 域名后缀 | `AddAccountModal.tsx:834` | 提供商的固定后缀 |
+| 弹层 | 账号切换 | `Sidebar.tsx:449-583` | 全部邮箱、分组账号、添加 |
+| 弹层 | 稍后提醒 | `SnoozePopover.tsx` | 5 个预设加自定义 |
+| 弹层 | AI 回复 | `AiReplyPopover.tsx` | 见 2.14 |
+| 弹层 | 收件人详情 | `MessageRecipients.tsx` | 分组列表 |
+| 弹层 | 发件人 | `ComposeWindow.tsx:697-748` | 账号与别名 |
+| 弹层 | 选区面板 | `MailTextActions.tsx` | 翻译 / 问 AI |
+| 原生 | 托盘菜单（Win/Linux） | `src-tauri/src/tray.rs:150-163` | 打开 Waft、分隔线、退出 Waft |
+| 原生 | 菜单栏菜单（mac 轻量模式） | `src-tauri/src/menu_bar.rs:234-268` | 未读数行、打开 Waft、写新邮件、退出 Waft |
+| 原生 | macOS 应用菜单 | 代码中未自定义（推断为 Tauri 默认菜单） | 系统的编辑菜单（剪切 / 拷贝 / 粘贴 / 撤销）在 WebView 中依赖它，**需实测** |
+
+- **Radix 菜单的通用行为**：方向键、Enter、Esc、→/← 进出子菜单、字母 typeahead、碰撞翻转。打开 160ms，关闭 110ms，`scale .95 / translateY -2`，背景 `blur 28 saturate 185%`。
+
+### 2.27 Tooltip
+- **Radix Tooltip**：延迟 380ms，`sideOffset 6`，弹出 140ms，z 230。很多 tooltip 会附带快捷键 kbd（`KeyCap`：Mac 显示 ⌘、⌫，其它平台显示 Ctrl+、Del）。
+- **原生 `title`**：链接 href、AI 测试详情、分组 chip、WebDAV URL、颜色点、签名、更新图标、“设为默认语气”、“删除”、附件全名、追踪器 vendor 列表、分隔条说明等。
+- **链接预览气泡**：不是 tooltip，固定在右下角，z 220。
+
+### 2.28 原生实现的界面（不在 `src/`，在 `src-tauri/src/`）
+| 界面 | 文件 | 现状要点 |
+|---|---|---|
+| 托盘图标（Win/Linux） | `tray.rs` | 菜单两项，文案有 6 种语言（`:47-57`）。tooltip 为“Waft”，有未读时为“Waft — 有未读邮件”（`:60-80`）。未读时在图标右下角画一个清晰的圆点（`unread_icon` `:240`，有像素级单测）。`show_main` 在主窗口页面已释放时会重建窗口（`:82-95`）。`closeToTray` 打开且存在返回途径时，关闭窗口改为隐藏（`hide_instead_of_closing` `:106`）；Linux 默认不开启 |
+| 菜单栏模式 / 轻量模式（mac） | `menu_bar.rs`、`menu_bar/item.m` | 状态栏项显示 glyph 和未读数（0 不显示，超过 99 显示“99+”，`:14-20`）。菜单：未读数行、打开 Waft、写新邮件、退出。最后一个窗口关闭一段时间后才隐藏 Dock 图标；状态栏项被刘海挡住时保留 Dock 图标（`settle_dock` `:321`）。第一次隐藏 Dock 时在状态栏项下方弹气泡（`bubble_text` `:38-47`）。前端通过 `menu_bar_icon_in_view` 查询状态栏项是否可见 |
+| 刘海验证码面板（mac） | `sign_in_notch.rs`、`sign_in_notch/notch.m`、`sign_in.rs` | 无边框、不激活应用的 NSPanel，从刘海处以 spring 动画长出黑色形状（没有刘海的屏幕从顶边长出）。内容高 68，耳角 12，底角 24；指针不在面板上时显示 15s。内容：发件人（11.5pt，60% 白），验证码（等宽数字 24pt，分组显示）或链接域名（16pt），胶囊按钮“复制 / 已复制”或“打开链接”。复制时使用 concealed 剪贴板类型，避免进入剪贴板管理器的历史。登录链接只在服务商 DMARC 或 DKIM 能为发件人担保时才提供“打开链接”。显示条件：`signInNotch` 开启，且没有 Waft 窗口在前台；否则按普通新邮件通知处理。调试用 `WAFT_QA_SIGN_IN_DIR` |
+| 系统通知 | `mail_notifications.rs`、`mail_notifications/permission.{rs,m}`、`windows_sender.rs` | 见 2.24 |
+| 右键路由 | `context_menu.rs` | macOS：NSEvent 本地监视器拦截右键和 Ctrl+点击，再用 `evaluateJavaScript("window.__waftContextMenu(x,y)")` 交给前端（`:9-104`）。Linux：WebKitGTK 的 `context-menu` 信号（`:109-`）。Windows：没有路由 |
+| 主窗口释放 | `main_window.rs` | 隐藏 120s 后释放页面，时间可用 `WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS`（`:28`）覆盖。重新显示时重建窗口；设置 vibrancy |
+| 写信窗口 | `compose_window.rs` | 见 2.16 |
+| 开机自启 | `autostart.rs` | 由 `launchAtLogin` 驱动 |
+| 单实例 | `lib.rs:170` | `tauri_plugin_single_instance`。第二次启动时推断为显示已有主窗口（回调细节没有逐行核对） |
+| Windows 标题栏配色 | `windows_appearance.rs` | 与前端共用 `windowsPalette.json` |
+
+### 2.29 主窗口释放与视图恢复
+- **触发**：后端在主窗口隐藏 120s 后发出 `waftmail://release-main-window`。
+- **前端判断**（`App.tsx:262`）：调用 `whatHoldsPage()`（`lib/releasedView.ts:117`）。以下 8 种情况会阻止释放：
+  1. `listLoading`
+  2. `overlayOpen`：DOM 中存在 dialog、menu、listbox、popper 或 `.fixed.inset-0`（`pageAtRest.ts:6-13`）
+  3. `tourActive`
+  4. `signingIn`
+  5. `selectionCount`
+  6. `working`：有 loading toast 或写操作进行中
+  7. `updatePending`
+  8. `typedText`：任何文本框或 contentEditable 里有未保存的文字
+- **结果**：有阻止原因时调用 `keep_main_window(turn, reasons)`；否则调用 `release_main_window(view, turn)`，`view` 为 `ReleasedView` v1。
+- **`ReleasedView` 字段**：viewMode、activeAccountId、activeFolderRole、activeFolderId、onlyUnread、hasAttachment、triageFilter、listLimit、selectedThreadId、todoSelection、searchMessageId、detachedSelection、flowIndex、flowHandledToday、showCompletedTodos、listScrollTop、readerScrollTop、translationTarget。
+- **恢复**：启动时 `take_released_view` 取一次视图；`take_missed_events` 补发释放期间的事件。后端最多保留 50 条未送达的投递结果，超出时丢弃最旧的（`MISSED_LIMIT`，`main_window.rs:89`）；写信请求单独挂起。列表滚动位置只恢复一次；阅读器按 2.5 的轮询方式恢复。对应测试 `tests/browser/released-view.*`。
+- **迁移决策点**：原生应用的内存占用远低于 WebView，可能不再需要“释放页面”。但“隐藏后瘦身”和“重新显示时保持原样”这两个用户可见的行为仍需保留，具体要在设计文档中定。
+
+---
+
+## 3. 键盘、焦点与交互细节
+
+### 3.1 全局快捷键（`src/hooks/useHotkeys.ts`，270 行，在 window 上监听 keydown）
+**守卫顺序**：
+1. `MailConfirmation` 打开时，全部快捷键暂停（`:21`）。
+2. 修饰键组合（命令面板、设置、添加账号打开时也有效）。
+3. Escape 链。
+4. 以下情况屏蔽单键：命令面板、设置、添加账号或 MovePicker 打开；焦点位于可编辑元素内（input、textarea、select、contentEditable、`role=textbox/combobox`）或 `[data-ignore-keyboard]` 内。
+5. 仅在 `inList` 时有效：⌘A、Shift+↑/↓。
+6. 带修饰键时直接 return。
+7. C。
+8. 待办视图下到此为止。
+9. Flow 或列表分支。
+
+| # | 键 | 方案 | 作用 | 上下文 |
+|---|---|---|---|---|
+| 1 | ⌘/Ctrl+K | 两套 | 切换命令面板 | 全局 |
+| 2 | ⌘/Ctrl+N | 两套 | 写新邮件 | 全局 |
+| 3 | ⌘/Ctrl+, | 两套 | 切换设置 | 全局 |
+| 4 | ⌘/Ctrl+= 或 + | 两套 | `textZoom` +0.1（上限 1.4） | 全局 |
+| 5 | ⌘/Ctrl+- | 两套 | `textZoom` −0.1（下限 0.8） | 全局 |
+| 6 | ⌘/Ctrl+0 | 两套 | `textZoom` 复位为 1.0 | 全局 |
+| 7 | Esc | 两套 | 依次关闭 MovePicker → 命令面板 → 添加账号 → 设置 → 清空多选 | 全局 |
+| 8 | ⌘/Ctrl+A | 两套 | 全选已加载会话 | 列表 |
+| 9 | Shift+↓ | 两套 | 向下扩展选区 | 列表 |
+| 10 | Shift+↑ | 两套 | 向上扩展选区 | 列表 |
+| 11 | ↓ / J | modern 两者都可；gmail 只认 J | 下一封 | 列表 |
+| 12 | ↑ / K | modern 两者都可；gmail 只认 K | 上一封 | 列表 |
+| 13 | X | 两套 | 勾选 / 取消当前会话 | 列表 |
+| 14 | E | 两套 | 归档（Flow 中为 `stepFlow` 完成） | 列表、Flow |
+| 15 | ⌫ / Delete | 两套 | 移至废纸篓、舍弃草稿或恢复 | 列表、Flow |
+| 16 | S | 两套 | 星标切换 | 列表、Flow |
+| 17 | U | modern | 已读 / 未读切换 | 列表、Flow |
+| 18 | Shift+I | gmail | 标为未读 | 列表、Flow |
+| 19 | T | 两套 | 派发 `waftmail:toggle-translate` | 列表、Flow |
+| 20 | I | 两套 | 派发 `waftmail:ai-reply`（要求阅读器当前显示的就是选中会话） | 列表、Flow |
+| 21 | L | 两套 | 稍后处理（`requestSnoozeChoices`，挂起 1.5s 等待按钮认领） | 列表、Flow |
+| 22 | B | 两套 | 同 L | 列表、Flow |
+| 23 | V | 两套 | 打开 MovePicker | 列表、Flow |
+| 24 | R | 两套 | 回复 | 列表、Flow |
+| 25 | F | 两套 | 转发 | 列表、Flow |
+| 26 | Shift+R | 两套 | 全部回复 | 列表、Flow |
+| 27 | A | gmail | 全部回复 | 列表、Flow |
+| 28 | C | 两套 | 写新邮件（待办视图下也有效） | 列表、Flow、待办 |
+
+- 设置的“快捷键”页展示的 15 行清单（`SettingsModal.tsx:1139-1174`）与上表一致。键名按平台显示：`PRIMARY_MODIFIER` 为 ⌘ 或 `Ctrl+`；`DELETE_KEY` 为 ⌫ 或 Del（`KeyCap.tsx:4-10`）。
+- 待确认：Radix 在捕获阶段处理 Esc。关闭设置、菜单或弹层的同一次 Esc 可能继续冒泡，触发“清空多选”。`SnoozePopover` 专门 `stopPropagation` 了（`:109-110`），其它组件没有。
+
+### 3.2 组件局部按键
+| 位置 | 按键 | 行为 | IME 守卫 |
+|---|---|---|---|
+| 会话行 `MessageList.tsx:248` | Enter / Space | 打开会话 | — |
+| `SnoozePopover.tsx:111-128` | 1–5、↑/↓、Home/End、Esc | 直选、移动、关闭（不清空多选） | — |
+| `CustomSnoozeDialog.tsx:38` | Enter / Esc | 提交 / 取消；所有按键 stopPropagation | — |
+| `MovePicker.tsx:207-214` | ↑/↓、Enter | 移动、确认 | 有 |
+| 重命名对话框 `Sidebar.tsx:767-798` | Enter / Esc | 提交 / 关闭 | 无 |
+| 拖放中 `lib/threadDrag.ts` | Esc | 取消拖动 | — |
+| `CommandPalette.tsx:542-549, 597` | Backspace（空输入）、Enter、↑/↓（cmdk） | 返回根页、执行或 pendingEnter | 有 |
+| `FirstRunTour.tsx:382-399` | Esc、→、←、Tab、Enter | 跳过、下一步、上一步、焦点循环、确认 | — |
+| `ComposeWindow.tsx:671-672` | ⌘/Ctrl+Enter | 发送 | 有（`isComposing` 和 `keyCode 229`） |
+| `RecipientField.tsx:87-100` | Enter、`,` `;` `，` `；`、Backspace | 提交地址、删除最后一个地址 | 有 |
+| tiptap 编辑器 | ⌘B/I/U、⌘Z / ⇧⌘Z、列表快捷键等 | StarterKit 与扩展的默认键位（**推断**，代码中没有显式配置） | tiptap 自带 |
+| `AddAccountModal.tsx:929-930` | Enter | 添加账号 | 无 |
+| `AccountPasswordForm.tsx:112-118` | Esc、表单 Enter | 取消（Radix 可能同时关闭设置窗，见第 9 节）、提交 | 无 |
+| 设置：AI 密钥、决策地址 / 模型 / 密钥、翻译字段 | Enter | 测试或提交 | **无** |
+| `MailTodos` 添加行 | Enter / Esc | 添加 / 清空并失焦 | 无 |
+| `MailTodos` 重命名 | Enter / Esc / 失焦 | 保存 / 取消 / 保存 | **无**（存在 IME 风险） |
+| `MailTextActions` | ↑/↓、Home/End、Esc | 菜单移动、关闭并把焦点交回阅读器 | — |
+| iframe 文档内（`SandboxedEmailFrame.tsx:473-486`） | ContextMenu 键、Shift+F10、T | 选区菜单、选区翻译 | 有 |
+| 链接覆盖层 | Tab、Enter / Space | 聚焦链接、打开链接（`detail===0`） | — |
+| `MailConfirmation` | Esc | 取消 | — |
+| Radix 组件（Dialog、Dropdown、ContextMenu、Popover） | 方向键、Enter、Esc、typeahead | 默认行为 | — |
+| 分隔条 | 双击 | 恢复默认列宽 | — |
+
+### 3.3 焦点管理
+- **store 焦点栈**：`setCommandOpen`、`setSettingsOpen`、`setAddAccountOpen` 打开时 `pushFocus`，关闭时 `popFocus`（`useWaftmailStore.ts:1682-1690`）。
+- **`ModalDialog`**：记住打开前的焦点元素，关闭时归还（`:34-42`）。Radix FocusScope 负责焦点陷阱。
+- **`MailConfirmation`**：默认聚焦取消按钮。
+- **阅读器“更多”菜单**：`onCloseAutoFocus` 中，如果 MovePicker 已打开就不把焦点还给触发按钮，让 MovePicker 的搜索框保持焦点。
+- **`SnoozePopover`**：用键盘打开时，关闭后焦点回到原处。
+- **`MailTextActions`**：打开面板时聚焦面板；`closeAndFocus` 把焦点交回阅读器 section（`tabIndex=-1`）。
+- **AI 子页**：键盘进入时聚焦 `[data-settings-back]`；返回时聚焦 `[data-ai-feature]`；焦点丢失时聚焦 `[data-ai-page]`。
+- **进入 AI 设置页**：没有密钥时，下一帧聚焦密钥输入框（`SettingsModal.tsx:1106-1111`）。
+- **输入框保焦**：`AccountPasswordForm`、待办添加行等在提交期间设为 `readOnly` 而不是 `disabled`，这样焦点不会丢失。
+- **iframe 焦点问题**：焦点进入正文 iframe 后，按键不会冒泡到父窗口，全局单键快捷键很可能失效（推断）。
+- **翻译按钮**：`onMouseDown` 时 `preventDefault`，以保留 iframe 中的选区。
+- **安装更新时**：根节点设 `inert`，整页无法获得焦点。
+
+### 3.4 拖放
+- **会话拖到侧栏**（`lib/threadDrag.ts`）：
+  - 用 pointer 事件模拟，移动超过 5px 才开始拖动。
+  - ghost 预览跟随指针，偏移 (+14, +12)。
+  - 命中规则：收件箱、归档、废纸篓和标签可以放入；高亮样式见 `Sidebar.tsx:67-68`。
+  - Esc 取消；拖动结束后 350ms 内抑制点击事件。
+  - 执行时调用 `mutate_threads`。
+- **列宽分隔条**：mousedown 后拖动，见 1.4。
+- **没有**的拖放：写信窗口拖入附件（只有粘贴图片）、把附件拖出到系统、外部文件拖入。
+
+### 3.5 剪贴板
+| 位置 | 内容 | 失败处理 |
+|---|---|---|
+| 发件人邮箱按钮 | email | toast |
+| OTP 条、列表 OTP 卡、Flow OTP | 验证码（列表复制后 600ms 标为已读） | — |
+| 拷贝邮件信息 | `"{主题}\n发件人: {name <email>}"` | — |
+| 导出正文预览“复制源码” | 原始正文 | — |
+| 链接右键“复制链接地址” | href | toast.error |
+| 选区“复制”、AI 结果“复制结果” | 文本 | — |
+| WebDAV 恢复密钥 | 密钥 | 改为显示明文并全选 |
+| Agent 接入说明 | 多行文本 | toast“无法复制接入说明。” |
+| 设置中的密钥框粘贴 | AI 和决策页拦截 `onPaste` 并立即测试；翻译页不拦截，`setTimeout` 后读取输入框 | — |
+| 写信窗口粘贴 | 图片转为附件；收件人按分隔符拆分 | — |
+| 刘海面板（原生） | 验证码，使用 concealed 类型 | — |
+
+### 3.6 撤销
+| 动作 | 时长 | 撤销实现 |
+|---|---|---|
+| archive、trash、read/unread、star/unstar、snooze | sonner 默认时长 | 反向执行 `mutate_threads(…, {silent:true})`（`UNDO_ACTION`，`useWaftmailStore.ts:333-342`） |
+| 移动 | 默认 | `undoMove` 的 `returnTrip` |
+| 全部已读 | 默认 | `restore_unread(messageIds)` |
+| 舍弃草稿 | 8000ms | `save_draft` + `restore_messages` |
+| 单封移入垃圾 | 7000ms | `undo_message_spam`；后端撤销期已过时提示“撤销期已结束…” |
+| 一键退订后归档 | 默认 | `mutate_threads(unarchive)` |
+| 定时投递 | `sendDelaySeconds`（0 / 5 / 10） | `undo_scheduled_delivery` |
+| 设置：删除快捷回复或语气、恢复默认、清空待办规则 | 默认 | 写回原值 |
+| 没有撤销的操作 | — | 移除待办、移除账号（只有事前确认）、断开 WebDAV、删除标签（只有事前确认） |
+| 文本编辑撤销 | — | tiptap 自带的 history；原生 input 依赖 WebView |
+
+### 3.7 IME
+- **有守卫**（检查 `isComposing` 或 `keyCode===229`）：写信发送、`RecipientField`、`CommandPalette`、`MovePicker`、iframe 内按键。
+- **没有守卫**：设置中所有 Enter 提交或测试的输入框、待办重命名和添加、标签重命名、添加账号的 Enter、`AccountPasswordForm`。用中文输入法按 Enter 选词时，可能会误触提交。
+- **迁移建议**：GPUI 原生输入框统一提供 marked text 状态，所有 Enter 提交都检查该状态。是否修正上面的“没有守卫”需要产品确认。
+
+### 3.8 滚动与滚动恢复
+- **阅读器**：切换会话时 `scrollTop=0`；从待办或搜索进入时，源邮件滚到距顶部 8px；主窗口释放后按 2.5、2.29 恢复。
+- **列表**：
+  - 选中项跟随滚动，`scrollToIndex(align:auto)`，`scrollPadding` 6/14。
+  - Shift 扩选时光标跟随（`MessageList.tsx:839-866`）。
+  - 释放后恢复 `listScrollTop`，只恢复一次（`:851-857`）。
+- **设置 AI 子页**：`PageArrival` 进入子页时滚到 0，返回时恢复之前的位置。
+- **WebDAV 表单**：出现时 `scrollIntoView({block:"nearest"})`。
+- **AI 流式输出框**：自动滚到底部。
+- **滚动条**：`.waftmail-scroll` 宽 10px，thumb 用 3px 透明边框，hover 时变为 2px，最小高 32px。
+
+### 3.9 列表虚拟化
+- **只有 `MessageList` 做了虚拟化**（`@tanstack/react-virtual`）：
+  - 行高不统一：分组头 26、list 行 54、card 行 84。
+  - overscan 8；滚到最后 6 行内自动加载；分页 150 条（请求 151 条，用于判断是否还有更多）。
+- **没有虚拟化**：阅读器（会话中的所有邮件都渲染，但折叠的卡片不加载正文）、MailTodos、Sidebar 标签树、命令面板（cmdk）、MovePicker。
+- **迁移建议**：GPUI 的 `uniform_list` 不支持不等行高，应使用 `list()` 或自己实现。
+
+---
+
+## 4. 功能总表
+
+> 状态列记录原生版的迁移进度（取值和统计见文首“原生迁移进度”一节）。“验证方式”优先引用现有测试：`tests/browser/*.test.mjs`（下文简写为 browser:名称）、`tests/unit/*.test.mjs`（unit:名称）、`tests/native/*.rs`。其余写手动步骤或截图对比。
+> “—”表示不涉及后端。
+
+### 4.1 外壳、启动、窗口
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 启动检查 | `main.tsx` `StartupGate` | 并行获取启动问题、释放视图、设置 | `get_startup_issue`、`take_released_view`、`get_settings` | 启动顺序；有问题时显示整页卡片 | 未开始 | 损坏数据库后启动 |
+| 渲染异常兜底 | `AppErrorBoundary` | 整页提示加“重新加载” | — | GPUI 中对应 panic 或错误视图 | 未开始 | 人为抛错 |
+| 主窗口外观 | `tauri.conf.json`、`main_window.rs` | 1280×820、最小 740×560、Overlay 标题栏、红绿灯 (16,28)、vibrancy Sidebar | — | GPUI 的 `WindowOptions`、`titlebar`、`traffic_light_position`，透明背景加 vibrancy | 原生已实现，未验证 | 截图对比；browser:main-titlebar；截图对比 main-window-*.webkit-vs-gpui.png 未覆盖红绿灯位置与 vibrancy |
+| 窗口拖动区 | 各列 52px 头部 `data-tauri-drag-region="deep"` | 整块可拖，交互控件除外 | — | GPUI 拖动区域，排除按钮 | 原生部分完成 | 手动拖动；原生缺：侧栏折叠按钮和列表头部按钮未排除在拖动区外 |
+| Windows 外观 | `windowsAppearance.ts`、`windows_appearance.rs` | CSS 变量加 DWM 标题栏颜色，两端共用 JSON | — | 继续共用 `windowsPalette.json` | 未开始 | Windows 截图 |
+| Linux 外观 | `data-window-platform=linux` | 侧栏不透明；`closeToTray` 默认关闭 | — | cfg 分支 | 未开始 | Linux 截图 |
+| 布局三栏与分隔条 | `App.tsx:446-466` | 304–(100%−440)，默认 368，双击复位，持久化到 `waftmail.layout.v1` | — | 可拖动的 splitter，并迁移已存的宽度 | 原生部分完成 | 拖动、双击、重启后检查；原生缺：分隔条拖动、双击复位、宽度持久化（现固定 368） |
+| 窄屏单栏 | `App.tsx:399-425` | <964 时列表或阅读器二选一，带滑入动画 | — | 响应式布局 | 未开始 | 把窗口缩窄 |
+| 侧栏自动折叠 | `setViewportWidth` | ≤740 强制折叠，不持久化 | — | — | 未开始 | 缩窄到 740 |
+| 视图模式切换动画 | `App.tsx` | inbox / flow 切换 160ms y±4 | — | 交叉淡入淡出 | 未开始 | 录屏 |
+| 减少动态效果 | `MotionConfig reducedMotion="user"` | 所有 motion 遵从系统设置 | — | 读取系统 reduce motion | 未开始 | 打开系统设置后录屏 |
+| 文字缩放 | ⌘= / ⌘- / ⌘0 | 0.8–1.4，步长 0.1，影响正文字号 | `save_settings` | 全局 action | 原生已实现，未验证 | 快捷键加设置页显示；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）按下 ⌘= ⌘- ⌘0 ⌘= 依次得到 1.4、1.3、1、1.1 并写入；单测 text_size_keys_step_a_tenth_within_bounds。未验证：正文字号变化没有截图对比 |
+| 主题 | 侧栏循环按钮、设置 | system / light / dark；`waftmail.theme` 缓存首帧主题，防止闪烁 | `save_settings`（`apply_window_theme`） | 跟随系统外观 | 原生已完成 | 切换系统外观；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）设置页改为深色后写入 theme=dark 并立即变暗；不带 --theme 重启后按存储的主题打开（截图） |
+| 数据变更刷新 | `App.tsx` | `waftmail://data-changed` 70ms 防抖，批量刷新 | `waftmail://data-changed` | 后端变成进程内通道 | 原生已完成 | 同步时观察；已验证：--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录）中列表只靠 data-changed 填充，发出的回复、标签改名和删除随后出现在列表和侧栏；--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）：已加载 3 页（450 封）时，只涉及一封会话的变更只重读那一行（refreshThreads 的 canPatch），整个账号的变更按 listLimit 整读（读 limit+1 判断还有没有更多），两种情况下已加载的页数、打开的会话和滚动位置（logical_scroll_top）都保持；别处归档的会话随刷新消失；未读筛选下刚打开、刷新后不再符合的会话保持打开（detachedSelection）。已实现（app/list.rs）：70ms 防抖；按 refreshAll 只刷新受影响的部分（账号、文件夹计数、列表），列表读取在后台线程，作用域或版本已变的结果丢弃；打开的会话有变化时重新载入；当前标签消失时回到收件箱，当前账号消失时回到统一视图（这两条没有端到端） |
+| 隐藏后瘦身 | `visibilitychange` | 隐藏 15s 后清理缓存并 `trim_memory` | `trim_memory` | 原生版本是否需要，待定 | 未开始 | 内存曲线 |
+| Toaster | `App.tsx:486-496` | 右下角、richColors、关闭按钮、圆角 12、字号 12.5 | — | 自建 toast 栈（堆叠、action、loading、可更新的 id） | 原生部分完成 | 截图；已验证：颜色与缓动单测（app/toast.rs）；已实现：按 id 原地更新（撤销发送倒计时，--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录）核对）；原生缺：loading 状态 |
+| 全局确认框 | `MailConfirmation` | 原生 dialog，单例，打开时快捷键暂停，替换 bidi 和零宽字符 | — | 原生模态，并保留字符替换逻辑 | 原生已完成 | browser:security-localization；已验证：垃圾邮件确认框截图对比；--demo drafts-trash 端到端出现舍弃草稿/移至废纸篓确认 |
+| 右键宿主桥 | `desktopContextMenu.ts`、`context_menu.rs` | 屏蔽原生右键菜单；macOS 合成 contextmenu 事件 | `window.__waftContextMenu` | GPUI 原生右键事件，不再需要桥 | 未开始 | 分别在正文、输入框、列表右键 |
+| 单实例 | `lib.rs:170` | 第二次启动时唤起已有窗口（推断） | — | 原生单实例锁 | 未开始 | 连续启动两次 |
+
+### 4.2 侧栏
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 侧栏折叠 / 展开 | Sidebar 头部 | 220 ↔ 92/64，spring，持久化 | — | 宽度 spring，对齐红绿灯 | 原生部分完成 | browser:main-titlebar；折叠后的窄布局已实现：账号按钮只留图标并居中、导航只留图标、标签区隐藏、顶部显示写邮件按钮（app/sidebar.rs），未截图对比；原生缺：spring 动画、持久化 |
+| 账号切换 popover | `Sidebar.tsx:449-583` | 统一视图、分组、别名、重新授权点、同步点、勾选 | `list_accounts`；`waftmail://sync-status` | popover 定位和滚动 | 原生部分完成 | unit:mailboxOrganization；已验证：app/sidebar.rs 单测 mailbox_groups_put_the_ungrouped_first_and_keep_their_order；截图对比 --demo sidebar-accounts / sidebar-accounts-scoped（弹层区浅色 0.25% / 0.20%、深色 0.15% / 0.12%，侧栏 ≤0.12%）；--demo sidebar-e2e 端到端（隔离数据目录，sqlite3 核对）切换账号后列表、计数和标签区跟着变，当前账号写入 kv_settings ui.activeAccountId，重启后恢复（截图）；命令面板的账号命令也走这里；列表按账号查询数据库：--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对） acct-team 收件箱 150/416 封、只含该账号，滚到底读第二页。原生缺：Tab 在各项间移动焦点（只支持 Esc 关闭）。同步点由 app/mail.rs 提供，未验证；当前邮箱不跨启动记住，与 React 一致（React 只在重建被释放的窗口时恢复，`releasedView.ts`）；界面状态改为经正式版写连接按顺序保存（`db_writer.rs`，单测 2 个 + `ui_values` 2 个，sidebar-e2e 连跑 5 次无“database is locked”） |
+| 添加邮箱入口 | popover 末项、底栏 | 打开 AddAccountModal | — | — | 未开始 | 手动；入口已画出（弹层末项、底栏），点击提示“原生版暂未接入这项功能”（添加账号窗口未做） |
+| 折叠态写邮件 | `Sidebar.tsx:588` | 仅在折叠时显示 | — | — | 原生已实现，未验证 | 手动；折叠时显示，点击打开写信窗口；未截图对比 |
+| 系统文件夹导航 | `SYSTEM_FOLDERS` | 8 个文件夹加待办；收件箱显示未读数，草稿箱显示总数 | `list_folders`、`list_threads` | 共享元素 pill 动画 | 原生部分完成 | 录屏；已验证：main-window 截图对比；单个账号时的计数见 --demo sidebar-accounts-scoped 截图对比（侧栏浅色 0.12%、深色 0.04%）；每个文件夹按条件查询数据库并分页：--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）在统一视图依次打开 8 个文件夹和 7 个标签，超过一页的（收件箱 1325、已发送 466、归档 285）先显示 150 封并带“加载更早的邮件”；原生缺：选中背景的共享元素动画 |
+| 待办入口 | `Sidebar.tsx:607` | 切到待办视图 | — | — | 原生部分完成 | browser:ai-sorting-todos；原生缺：待办视图（点击后只换标题，列表为空） |
+| 标签树 | labelRows | 缩进 10+14·depth，最多 5 级；收起状态存 `waftmail.collapsedLabels` | `list_folders` | 树视图 | 原生已完成 | browser:label-management；已验证：app/sidebar.rs 单测（labelRows 的 Gmail 斜杠嵌套、缺父级时只用来折叠的行、IMAP 名称、系统标签与重名、folderPath）；截图对比 --demo sidebar-tree / sidebar-tree-collapsed / sidebar-account（侧栏浅色 0.07%、深色 0.01%）；收起状态写入 kv_settings ui.collapsedLabels，重启后恢复（截图） |
+| 统一视图的账号分组 | `<details>` | 默认关闭，不持久化 | — | disclosure 组件 | 原生已完成 | 多账号；已验证：截图对比 --demo sidebar-folders（侧栏浅色 0.08%、深色 0.03%）；默认关闭、不保存，在单账号与统一视图之间切换时重建 |
+| 标签颜色 | 标签右键 | 6 色，成功 toast | `update_folder_meta` | 颜色网格菜单项 | 原生部分完成 | browser:label-management；已验证：截图对比 --demo sidebar-label-menu（菜单区浅色 0.08%、深色 0.07%）；--demo sidebar-e2e 端到端 folders.color 由 #2f9e44 改为 #16A34A（sqlite3）；原生缺：色块 hover 放大到 110% |
+| 隐藏 / 恢复标签 | 标签右键、已隐藏区 | 仅 `isSystem` 标签 | `set_folder_hidden` | — | 原生已完成 | browser:label-management；已验证：--demo sidebar-e2e 端到端隐藏再恢复一个系统标签（重新读库得到 is_hidden 1，再回到 0）；“已隐藏的标签”区截图对比 --demo sidebar-tree |
+| 重命名标签 / 文件夹 | ModalDialog z 210 | Gmail 取最后一段；错误内联 | `rename_folder` | 模态与焦点 | 原生已实现，未验证 | browser:label-management；已验证：截图对比 --demo sidebar-rename（面板标题区浅色 0.39%、深色 0.17%，按钮区 0.09% / 0.04%；输入框只差焦点色，因为参考页没有焦点；遮罩模糊参考工具画不出）；core 层已验证：tests/mail_e2e.rs 在本机回环 IMAP 服务器上改名文件夹并同步回本地（cargo test 通过）；对话框经 core.rename_folder 调用，邮件引擎没运行时提示“原生版暂未接入这项功能”。未验证：从对话框到服务器的整条路径、Gmail 标签改名、内联错误，没有真实账号 |
+| 删除标签 / 文件夹 | MailConfirmation | Gmail 与普通文件夹两套文案 | `delete_folder` | — | 原生已实现，未验证 | browser:label-management；已验证：截图对比 --demo sidebar-delete（对话框区浅色 0.37%、深色 0.29%），Gmail 与文件夹两套文案；core 层已验证：tests/mail_e2e.rs 在本机回环 IMAP 服务器上删除文件夹并同步回本地（cargo test 通过）；确认后经 core.delete_folder 调用，邮件引擎没运行时提示“原生版暂未接入这项功能”。未验证：从确认框到服务器的整条路径、Gmail 标签删除，没有真实账号 |
+| 拖放目标高亮 | `DROP_HIGHLIGHT` | 收件箱、归档、废纸篓、标签 | `mutate_threads` | 拖放 hover 状态 | 原生已实现，未验证 | browser:batch-trash；已验证：截图对比 --demo sidebar-drag-label / sidebar-drag-archive（侧栏浅色 0.08%、深色 ≤0.02%）；单测 drops_are_taken_only_where_something_would_move；--demo sidebar-e2e 经同一套悬停、松开处理：拖到标签、归档邮件、废纸篓被接受，拖到收件箱（已在其中）被拒绝。未验证：真实鼠标拖动（本机不允许用脚本合成鼠标输入） |
+| 主题循环按钮 | 底栏 | 图标旋转 | `save_settings` | — | 原生部分完成 | 手动；原生缺：图标旋转动画（写入设置已接入，未验证） |
+| 设置入口 | 底栏齿轮 | tooltip 带 ⌘, | — | — | 原生部分完成 | 手动；已验证：⌘, 关闭设置（端到端按键）；原生缺：齿轮的 tooltip（点击打开已接入，未验证） |
+| 域名图标 | `DomainIcon`、`lib/domainIcon.ts` | 每个会话期间每个域名只请求一次；失败用首字母兜底 | `get_domain_icon` | 图片缓存 | 未开始 | 添加自定义域名账号 |
+| 提供商图标 | `ProviderIcon.tsx` | 14 种资源，有缩放规则 | — | SVG 渲染 | 原生部分完成 | 截图；原生缺：imap 图标；已用于写信窗口发件人处、侧栏账号按钮和账号弹层 |
+| 同步状态点 | 账号行 | 来自 sync-status | `waftmail://sync-status` | — | 原生已实现，未验证 | browser:account-sync；已实现：账号切换 popover 的账号行在该账号同步中显示 6px 强调色圆点，2s 呼吸；未验证：没有截图，端到端只核对了同步状态 |
+
+### 4.3 邮件列表
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 列表标题与已加载数 | `MessageList.tsx:951-963` | AnimatedNumber | — | 数字滚动动画 | 原生部分完成 | 截图；已验证：数字是已加载的会话数，--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）中依次为 150、300、450；原生缺：数字滚动动画 |
+| 逐封处理入口 | 列表头部 | 仅收件箱根目录；≥216px 时显示文字 | — | 容器宽度阈值 | 未开始 | 改变宽度截图 |
+| 手动同步 | 列表头部 | 同步中禁用并旋转；请求去重 | `sync_account`；`waftmail://sync-status` | 防重入 | 原生已实现，未验证 | 断网与正常各一次；已验证：--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录）发出列表头按钮和命令面板“立即同步”共用的同步动作，同步成功，星标与已发送副本推到模拟 IMAP（\Flagged、Sent 里 1 份）；已实现：同步中按钮禁用并旋转，请求去重，“已同步 {0} 封新邮件”/“邮箱已是最新状态”/失败 toast（需要处理时带“去处理”）；未验证：断网情形，按钮旋转没有截图 |
+| 列表密度 | 列表头部、设置 | card 84 / list 54 | `save_settings` | 虚拟列表重新测量行高 | 原生已实现，未验证 | 两种密度截图；已验证：list（54）密度截图对比列表区 0.55%（card 为 0.65%），--demo list-compact 改设置后列表立即按新行高重排，写入 listDensity=list（sqlite3 核对）。未验证：列表头部切换按钮（已接上，没有实际点击） |
+| 全部 / 未读 / 有附件筛选 | 筛选条 | 筛选在切换文件夹后保留 | `list_threads` | — | 原生已完成 | 切换文件夹后检查；已验证：--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）在 acct-team 收件箱依次打开未读、未读+有附件、有附件、全部（105、7、24、300/416 封），列表与按同样条件查询的结果一致，筛选不改变 listLimit；开着未读切到归档邮件，筛选保留（25 封）；读取中改筛选，旧结果丢弃。未读和有附件是两个独立开关，“全部”清除两者，开启时用强调色（与 React 一致）。未验证：端到端直接调用 set_filters，没有点击筛选条；开启状态没有截图对比 |
+| 待回复与分类筛选 | `TriageChips` | 仅收件箱且决策模型可用；打开下拉时读计数 | `list_threads`(triage)、`get_triage_counts` | 下拉毛玻璃效果 | 未开始 | browser:ai-sorting-todos、unit:triage |
+| 全部已读 | 筛选条右侧 | 乐观清除未读点；窄时只显示图标；可撤销 | `mark_folder_read`、`restore_unread` | 测量文字是否放得下 | 未开始 | 未加载的页也被标记，撤销后恢复 |
+| 批量操作栏 | `:1085-1196` | 高度动画；any/all 规则 | `mutate_threads`、`discard_drafts` | height:auto 动画 | 未开始 | browser:batch-trash |
+| 列表 OTP 卡 | `:1200-1263` | 复制后 600ms 静默标为已读 | `mutate_threads`(read) | 剪贴板 | 原生部分完成 | 发一封验证码邮件；原生缺：复制后 600ms 标为已读、只在收件箱显示 |
+| 骨架屏 | `ListSkeleton` | 9 行，pulse 交错 70ms | — | pulse 动画 | 未开始 | 冷启动截图 |
+| 空态 | `:1272-1292` | 8 种文案加兜底；“清除筛选” | — | i18n 文案 | 未开始 | 逐个文件夹清空 |
+| 列表加载错误 | `MailListError` | 居中或内联；重试 | `list_threads` | — | 未开始 | 模拟命令失败 |
+| 日期分组 | sectionBucket | 今天 / 昨天 / 本周 / 更早，跨天刷新 | — | 按本地时区 | 原生部分完成 | 构造跨日数据；已验证：main-window 截图对比；原生缺：跨天自动刷新 |
+| 会话行 | `ThreadRow` | 未读点、头像、风险盾、已回复、消息数、星标、附件、时间、主题、摘要、待回复徽章 | — | 字号、颜色、截断 | 原生部分完成 | 像素对比（亮暗 × 两种密度）；已验证：main-window 截图对比（亮暗，card 密度）；原生缺：风险盾、已回复图标、待回复徽章、list 密度 |
+| 列表时间格式 | `lib/listTime.ts` | 刚刚 / N 分钟前 / HH:mm / 昨天 / 月日 / 年月日，6 种语言 | — | 与 ICU 输出对齐 | 原生已实现，未验证 | unit:listTime；截图只覆盖 zh-CN、en，无单测 |
+| 头像配色 | `lib/avatarPalette.ts` | 31 进制哈希，7 色，亮暗两套 | — | 按 UTF-16 码元、int32 回绕计算 | 原生已完成 | 同一邮箱对比颜色；已验证：main-window 亮暗截图对比 |
+| hover 快捷操作 | `ThreadRow :421-464` | 归档、已读切换、删除或恢复 | `mutate_threads` | 按行跟踪 hover | 原生已实现，未验证 | 截图 |
+| 打开会话并自动已读 | `ThreadRow :225-238` | `markReadOnOpen` 乐观更新；预取相邻会话 | `get_thread_detail`、`mutate_threads` | — | 原生部分完成 | browser:unread-reader；已验证：读取 markReadOnOpen（--demo settings-e2e 端到端，关闭后打开的未读会话仍为未读）；原生缺：预取相邻会话 |
+| 多选 | ThreadRow、`lib/threadSelection.ts` | ⌘/Ctrl 点击、Shift 点击、点头像 | — | Mac 与 Win 的修饰键 | 未开始 | unit:threadSelection、browser:batch-trash |
+| 行键盘与焦点环 | `:248` | Enter / Space；focus-visible | — | 焦点模型 | 未开始 | 键盘走查 |
+| 会话右键菜单 | `ThreadMenuItems :470-660` | 10 项加 2 个子菜单，作用于多选或单行 | 多个 | 原生菜单或自绘 | 原生部分完成 | 分别右键已选和未选的行；已验证：“移到文件夹…”（V）打开移动选择器（右键菜单截图对比 0.74%，差异只在右对齐的快捷键提示）；原生缺：分类子菜单、多选 |
+| 右键：分类 | 子菜单 | 待回复复选加 7 个分类 | `set_thread_triage` | CheckboxItem | 未开始 | browser:ai-sorting-todos |
+| 右键：移入垃圾邮件 | 菜单 | 每次都确认 | `mutate_threads`(spam) | 确认框 | 原生已完成 | 手动；已验证：确认框截图对比；核心测试 thread_changes.rs |
+| 拖到侧栏 | `lib/threadDrag.ts` | 5px 阈值、ghost、Esc 取消、拖后 350ms 抑制点击 | `mutate_threads` | GPUI 的 `on_drag` / `on_drop` 加自定义预览 | 原生已实现，未验证 | browser:batch-trash；已验证：拖动预览截图对比（预览区浅色 0.59–0.62%、深色 0.57%）；--demo sidebar-e2e 端到端（sqlite3）：拖到“旅行”后 threads.folder_id 改为该标签、in_inbox=0，拖到归档邮件 is_archived=1，拖到废纸篓 is_trash=1，pending_ops 依次为 move / archive / trash，ui.moveTargets.v1 记下目标；接替被移走会话的那封只显示、不标已读（与 mutateThreads 一致）。未验证：真实鼠标拖动、5px 阈值、Esc 取消和拖后 350ms 抑制点击（本机不允许用脚本合成鼠标输入） |
+| 虚拟滚动与自动加载 | `useVirtualizer` | 26/54/84、overscan 8、最后 6 行内加载、每页 150 | `list_threads`(before, limit 151) | 不等高列表 | 原生已完成 | 大收件箱滚动；已实现：GPUI list() 只布局和绘制可见行（另加 400px overdraw；React 为 overscan 8 行），最后 6 行内画出时按 before 游标读下一页（limit 151），整页都已在列表中时接着读下一页，与 loadMoreThreads 一致。已验证：--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）滚到底 150→300、J 到页末 300→450；45k 合成邮箱（3 个账号，native/target/list-large）--demo list-perf 连续加载 40 页到 6153 行，每页 7.2–28.0 ms（中位 13.4 ms），之后内存 86 MB（峰值 174 MB）；list 密度行高见“列表密度” |
+| 手动加载更多 | 列表底部 | “加载更早的邮件” | `list_threads` | — | 原生已实现，未验证 | 手动；已实现：还有更多时列表末尾显示“加载更早的邮件”，读取中显示“正在加载…”并半透明、不可点（py-3；按钮 px-4 py-1.5、12px 中等字重、wash 底）；已验证：--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）核对按钮只在还有更多时出现。未验证：点击按钮（端到端靠滚到底触发同一个 load_more），没有截图对比 |
+| 选中项跟随滚动 | `:839-866` | `align auto` | — | scroll-into-view | 原生已实现，未验证 | 连按 ↓；已验证：J 走到已加载的最后几封时读下一页（--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对），选中项为原来的最后一封）。未验证：选中行滚入视野没有截图或测试 |
+| 同步 / 写入进度底栏 | `:1405-1520` | 4 种文案，高度动画 | `waftmail://sync-status` | — | 原生部分完成 | browser:account-sync、browser:sync-storage；已实现：4 种文案和“重试”/“去处理”按钮，需要重新授权时红字加“重新授权”/“更新密码”；原生缺：高度动画；未验证：没有截图对比 |
+| 重新授权、更新密码 | 底栏 | 浏览器 OAuth；密码内联表单 | `start_oauth_account`、`update_account_password` | — | 原生部分完成 | 模拟 needsReauth；已实现：“重新授权”调用 start_oauth_account（系统浏览器加回环回调，进行中显示“等待浏览器授权”）；原生缺：“更新密码”内联表单（点了提示原生版暂未接入）；未验证：没有真实 OAuth 账号（core 测试覆盖回环回调、拒绝授权和 state 不符） |
+| 去处理 | 底栏 | 打开设置的 `accounts` 页 | — | — | 未开始 | 模拟 needsReview |
+| 操作 toast 与撤销 | `mutateThreads` | `ACTION_LABELS` 加 `UNDO_ACTION`；乐观更新，选中项前移 | `mutate_threads` | toast 系统 | 原生已完成 | 逐个动作检查；已验证：核心测试 thread_changes.rs（动作与撤销）；移动：--demo move-e2e 在隔离的示例库上移到标签“账单”、归档邮件和（经更多菜单）“旅行”，toast“已移到「…」”，3s 内按撤销，sqlite3 核对移动后与撤销后的 threads 和 pending_ops；已加载 450 封时归档：会话立即从列表移除、选中下一封，刷新后仍为 450 封、下一封仍选中（--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对）） |
+| 移至废纸篓前确认 | `confirmBeforeTrash` | 默认关闭 | — | 确认框 | 原生已完成 | browser:account-sync（trash confirmation）；已验证：开启后 --demo drafts-trash 端到端出现确认框 |
+| 废纸篓内恢复 | `deleteEntry` | 菜单、hover、批量栏都变成“恢复” | `mutate_threads`(restore) | — | 原生部分完成 | browser:drafts-trash；已验证：工具栏、右键菜单、hover 胶囊变为恢复；原生缺：批量栏（无多选） |
+| 草稿箱中删除即舍弃 | `deleteEntry`、`discardDrafts` | 8s 内可撤销 | `discard_drafts`、`save_draft`、`restore_messages` | — | 原生已完成 | browser:drafts-trash、unit:draftDiscard；已验证：model.rs 单测（移植 draftDiscard 用例）、--demo drafts-trash 端到端（8s 撤销） |
+
+### 4.4 阅读器
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 阅读器空态 | `ThreadReader.tsx:978-1023` | 写邮件、搜索；提示行；待办视图文案不同 | — | 容器宽度断点 560 / 600 | 原生部分完成 | 亮暗截图；原生缺：写邮件/搜索按钮、提示行、待办视图文案、宽度断点 |
+| 加载骨架 | `ReaderSkeleton :598-619` | pulse | — | — | 未开始 | 慢速打开截图 |
+| 窄屏 overlay 与返回 | `App.tsx:410` | x 20 滑入 180ms；返回即取消选择 | — | — | 未开始 | 缩窄窗口 |
+| 工具栏玻璃化 | `:1258` | 滚动超过 16px 切换为 glass，200ms | — | 背景模糊材质 | 原生已完成 | 滚动截图；已验证：滚到第 3 封（--demo thread-focus:2）时工具栏换成 glass 底色加背景模糊 22px、饱和度 1.65，与 React 截图对比工具栏亮 1.60%、暗 1.29%，与未滚动时相同（2026-12-13 用 --data-dir --seed 的 7 封会话重测为亮 1.69%、暗 1.35%：静止时的 glass 样式代码未变，样例库这封没有附件行，毛玻璃下面的内容不同）；200ms 过渡已实现（app/reader.rs toolbar_glass）：transition-all 的默认曲线 cubic-bezier(0.4,0,0.2,1)，底色与边框按预乘颜色插值，blur 0→22px、saturate 1→1.65 同步，中途反向按已走的比例回退；曲线数值与 motion/CSS 一致（单测 cubic_bezier_matches_motion_and_css、a_reversed_transition_takes_the_time_it_had_covered）；过渡过程本身没有逐帧截图 |
+| 归档 / 稍后 / 删除三段胶囊 | 工具栏 | `deleteEntry` 三态 | `mutate_threads`、`discard_drafts` | liquid pill 样式（以计算样式为准） | 原生已完成 | 草稿箱、废纸篓场景；已验证：草稿箱舍弃、废纸篓恢复（--demo drafts-trash）；main-window 截图对比 |
+| 搜索胶囊 | 工具栏 | 打开命令面板；按宽度断点变化 | — | — | 未开始 | 改变宽度 |
+| 回复 | 工具栏 R、每封 hover 按钮 | 回复最新的非草稿邮件 | `get_message_body`、`open_compose_window` | — | 原生已完成 | 多封会话；已验证：回复辅助函数 1575 例与 TS 一致；每封邮件的回复按钮（折叠卡片悬停才显示，展开卡片常显，截图核对）；--demo thread-reply:3 端到端打开写信窗口，收件人、主题、引用均取自第 4 封 |
+| 全部回复 / 转发 | 菜单、每封按钮、Shift+R、F | 转发时先准备原附件 | `prepare_forward_attachments` | — | 原生部分完成 | 手动；已实现：每封邮件的全部回复、转发按钮，与回复走同一路径（thread_reader.rs `reply_from_card`）；原生缺：转发不带原附件 |
+| 星标动画 | 工具栏 S | `scale [1,1.28,0.94,1]` `SPRING_TACTILE` | `mutate_threads` | spring 关键帧 | 原生部分完成 | 录屏；原生缺：缩放弹簧动画（星标切换和实心琥珀色已完成） |
+| 更多：提取待办 | 菜单 | 按候选邮件规则；toast.loading 流程 | `extract_mail_todos` | 显示条件 | 未开始 | 手动 |
+| 更多：移到子菜单 | 菜单 | 最近使用排序、文件夹颜色、“查找文件夹…” | `mutate_threads`(move) | 子菜单定位 | 原生已完成 | 手动；已验证：截图对比（子菜单 0.15%，最近用过“账单”时 0.15%，深色 0.07%）；--demo move-e2e:menu:旅行 端到端（移动与撤销，sqlite3 核对）；选项逻辑单测 move_targets.rs |
+| 更多：已读 / 未读、垃圾 / 非垃圾 | 菜单 | 会话级垃圾邮件由 store 确认 | `mutate_threads` | — | 原生已实现，未验证 | 手动；更多菜单开发中 |
+| 下载 EML | 菜单、导出模态 | toast 显示后端返回的文本 | `export_message_eml` | — | 未开始 | 手动 |
+| 导出正文预览 | 菜单 | 自绘模态；复制源码；下载；没有 Esc | `get_message_raw_source` | 是否补上键盘支持需产品决策 | 未开始 | 截图 |
+| 打印 / PDF | 菜单 | 隐藏 iframe 打印，只含最后一封，不加载远程图 | `get_message_body` | 原生打印或 PDF 管线 | 未开始 | 生成 PDF 对比 |
+| 拷贝邮件信息 | 菜单 | 主题加发件人 | — | 剪贴板 | 原生已实现，未验证 | 手动；更多菜单开发中 |
+| 深色调暗开关 | 菜单、设置 | 关闭时正文显示为白纸卡片 | `save_settings` | 两种外观 | 原生已实现，未验证 | 亮暗截图；已验证：设置页开关 --demo settings-e2e 端到端（sqlite3 核对，未知字段保留）；未验证：更多菜单里的开关（与设置页共用写入路径） |
+| 菜单：打开退订页 | 菜单 | 仅 https | `open_mail_link`、`preview_mail_link` | — | 未开始 | 手动 |
+| 退订 chip | 邮件头 | 一键退订后归档可撤销 / 打开页面 / 写退订邮件 | `unsubscribe_message`、`mutate_threads` | 三个分支 | 原生部分完成 | 各种 List-Unsubscribe 邮件；已实现：按 offersUnsubscribe 规则显示 chip（单测 unsubscribe_needs_a_web_or_mail_address）；原生缺：三个分支（点击提示“原生版暂未接入这项功能”） |
+| 复制发件人邮箱 | 邮件头 | 视口 ≥640 才显示 | — | 断点按视口宽度 | 原生已实现，未验证 | 手动；点击复制并提示“已复制 …”；原生窗口最小宽度 740，断点不会触发，按钮常显 |
+| 收件人详情 | `MessageRecipients` | 摘要行加 popover | — | — | 原生已完成 | browser:reader-details；已验证：--demo thread-recipients:3 与 React 截图对比，弹层亮 2.59%、暗 1.93%，阅读区亮 0.87%、暗 0.54%（差异为 WebKit 行高 17.4 的小数行位置造成的文字抗锯齿）；单测 recipients_read_as_message_recipients_shows_them |
+| 卡片展开 / 折叠 | header、箭头 | 默认展开源邮件或最后一封 | — | 箭头 spring 动画 | 原生部分完成 | 多封会话；已验证：7 封会话与 React 截图对比（thread / thread-middle / thread-collapsed，阅读区亮 0.91% / 0.66% / 0.91%，暗 0.48% / 0.37% / 0.48%）；折叠的卡片不加载正文，收起即释放（展开收起 1000 次后 footprint 58→56 MB、存活堆不变）；单测 the_newest_or_the_searched_message_is_expanded；箭头 spring 动画已实现（SPRING_SNAPPY 520/38/0.9，rotate 0 ↔ -90°，中途反向保留速度，静止后换回静态图标），单测 springs_move_as_motion_moves_them 与 motion 14.14 自己的 spring 在 0/50/100/150/200ms 的角度和 264ms 的静止点一致，过程没有逐帧截图；原生缺：正文展开/收起的 0.2s 淡入淡出（AnimatePresence + TRANSITION_BASE） |
+| 已回复标记 | 邮件头 | `isAnswered` | — | — | 原生已实现，未验证 | 手动；按 isAnswered 显示回复图标 |
+| 草稿继续编辑 | chip | uncertain 时先 `window.confirm` | `edit_local_draft` | 原生确认框 | 原生已实现，未验证 | 草稿场景；已验证：重新打开草稿；已实现：投递结果待确认时先弹原生确认框（文案同 window.confirm），确认后 edit_local_draft(id, true)，返回空时按这封邮件新建写信；未验证：确认框流程没有端到端（core 的 mail_e2e 验证了未确认时拒绝编辑） |
+| 舍弃单封草稿 | chip | 无确认，8s 内可撤销 | `discard_drafts` | — | 原生已实现，未验证 | browser:drafts-trash；舍弃与撤销的核心逻辑由 tests/drafts.rs 覆盖 |
+| 投递状态标签 | 邮件头 | queued / failed / uncertain | `waftmail://delivery` | — | 原生已实现，未验证 | 断网发信；按 local_state 显示标签；发信已接入（--demo mail-e2e），标签本身没有在端到端中核对 |
+| 阅读器 OTP 条 | 正文上方 | 复制后显示“已复制”1.4s | — | 动画 | 原生已完成 | 手动；已验证：t02 与 React 截图对比（scripts/compare-ui.sh … t02），邮件头加验证码条亮 0.56%、暗 0.32%、英文 0.74%，正文 0.13% / 0.11% / 0.16%；复制与“已复制”1.4s；按钮标签切换按 AnimatePresence mode="wait"：“复制”0.14s（EASE_APPLE）缩到 0.85 淡出，“已复制”以 SPRING_TACTILE 从 0.6 弹入，1.4s 后反向；单测 the_copy_label_swaps_as_animate_presence_does 用 motion 自己的数值核对；“已复制”状态与切换过程没有截图对比 |
+| 远程图片屏蔽与单封放行 | 屏蔽条 | 按风险等级决定是否默认放行；放行按 `bodyVersion` 生效 | — | 网络策略 | 原生已完成 | 带图邮件；已验证：默认放行同 useDefaultRemoteImages（未开阻止远程图片、非垃圾邮件、风险 safe/caution），“显示这封邮件的图片”按 bodyVersion 放行、换封后失效（单测 remote_pictures_load_by_default_only_for_checked_mail、showing_a_mails_pictures_allows_that_version_of_it）；端到端 tests/remote_images_e2e.rs（本地 IMAP + 本地 HTTPS 图片服务器，不联网）：设置开时 A 显示“已屏蔽 4 张远程图片”、0 次请求，关掉后加载、正文随迟到 1.5s 的图片长高 387→569px；C 默认加载；B 按按钮后加载 2 张、再切换设置不受影响，换封再打开重新屏蔽；服务器核对每张图的请求次数、追踪像素与 http（直连或重定向）0 次、不带 Cookie/Referer/Authorization/Origin/Accept-Language；屏蔽条与 React t13 截图对比：该区域亮 1.45%、暗 1.43%、英文 2.12%（WebKit 的下划线在 g 的下伸部分断开，GPUI 不断开）；网络策略见 crates/remote-images 文档（只走 https、无凭据、最多 5 次重定向且每跳复核、连接 10s/总 30s、单图 16 MiB、解码 ≤16MP、.test/.example/.invalid 不发 DNS）；内存：60 封各 6 张图来回切换存活堆持平 36.8 MB |
+| 附件列表 | `AttachmentList :107-199` | 单个保存、全部保存、hover 保存、忙碌态；28 字符中间省略 | `save_attachment_to_downloads` | 中间省略算法 | 原生部分完成 | 手动；已验证：--demo thread-expand:3 与 React thread-middle 截图对比（阅读区亮 0.66%、暗 0.37%）；中间省略与大小单测 file_names_and_sizes_read_as_in_the_app 与 TS 一致；原生缺：保存、全部保存、hover 保存、忙碌态（点击提示“原生版暂未接入这项功能”） |
+| 附件打开确认 | `openMailAttachment` | 后端给出风险原因时先确认 | `open_attachment` | — | 未开始 | exe 附件 |
+| 附件图片预览 | 自建模态 | 只支持栅格 data URL；没有 Esc | `save_attachment_to_downloads`、`open_attachment` | — | 未开始 | 截图 |
+| 在文件夹中显示 | toast action | 文案随平台 | plugin-opener `revealItemInDir` | 原生 reveal | 未开始 | 手动 |
+| 会话头（多封） | `:1654-1724` | 主题 19px、标签 chip、TriageTag | — | — | 原生部分完成 | 截图；已验证：主题区与 React 截图对比亮 1.19%、暗 1.12%；原生缺：TriageTag（AI 分拣未接入） |
+| 滚动到源邮件 | 从待办或搜索打开 | 源邮件距顶 8px | — | — | 原生部分完成 | browser:ai-sorting-todos；已验证：⌘K 搜索结果打开会话、只展开那封并滚到它（--demo palette-e2e 端到端）；--demo thread-focus:2 截图对比阅读区亮 2.91%、暗 2.39%（WebKit 停在 0.64px 的小数滚动位置，原生按整像素）；原生缺：从待办打开（待办未接入） |
+| 释放后恢复阅读位置 | `takeRestoredReader` | 每 100ms 轮询，最多 5s，用户一操作就停止 | `take_released_view` | — | 未开始 | browser:released-view |
+
+### 4.5 邮件正文渲染
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| HTML 清洗 | `lib/emailSanitizer.ts` | DOMPurify；只取 body（head 里的 style 会丢）；禁用标签和属性名单；链接只保留 http(s) 和 mailto | — | 在 Rust 中实现等价清洗（如 ammonia / html5ever），保留“只取 body”的行为 | 原生已完成 | browser:equivalence；已验证：sanitize_equivalence 2584/2592 与 WebKit 逐字节一致，其余 8 个为已记录的超深嵌套差异 |
+| 追踪器拦截 | `trackerRules.json` | 33 家 vendor 加微像素规则；计数和 vendor 名供 SecurityCard 显示 | — | 在 Rust 中复用同一份规则表 | 原生已完成 | browser:equivalence；已验证：同一份规则表，计数与 vendor 在 sanitize_equivalence 中比对 |
+| 远程图片占位 | sanitizer | 尺寸 ≤48 换成 1×1 透明图，否则换成 160×72 占位 SVG；处理 srcset 和 background | — | — | 原生已完成 | 带图邮件截图；已验证：sanitize_equivalence（含 1168 个图片样式用例） |
+| 沙箱渲染 | `SandboxedEmailFrame :185-246` | srcDoc、CSP、no-referrer、`base target`、字体、链接色、选区色 | — | 选型 Blitz 或嵌入 WebView（见第 10 节） | 原生已完成 | 像素对比语料；已验证：frame 文档与 WebKit 导出一致（sanitize_equivalence），81 份合成邮件亮暗像素差均 <1% |
+| 高度自适应 | `:248-282` | 测量公式；settled 后 150ms 动画；帧合并 | — | 布局查询 API | 原生已完成 | 截图；已验证：webkit_boxes 测试覆盖高度公式；给出正文 350ms 后（settled）高度变化走 150ms cubic-bezier(0.22,1,0.36,1)，变化不足 2px 不更新（单测 the_height_moves_only_once_settled）；图片迟到时正文长高（remote_images_e2e：387→569px）；每帧只布局一次（绘制时布局）；与 React 不同：原生在首帧前就量好高度，没有初始 140px |
+| 宽邮件缩放 | `:284-312` | `zoom`，0.55 阈值；`data-mail-wide` 放宽阅读列；`keepWideTablesReachable` | — | 整体缩放 | 原生部分完成 | 宽表格邮件；原生缺：data-mail-wide 放宽阅读列、keepWideTablesReachable |
+| 横向滚动条 | `:598-626` | range 控件，支持 RTL | — | — | 原生部分完成 | RTL 邮件；原生缺：滑块拖动（现只能滚轮/触控板）、RTL |
+| 链接点击 / 中键 | 覆盖层 | `elementFromPoint` 命中校验 | `open_mail_link` | 直接在渲染树上做 hit-test | 原生已实现，未验证 | 手动 |
+| 链接确认 | `mailConfirmation.ts` | 目标网站、实际地址、中转网站三行；替换 bidi 字符 | `open_mail_link`、`preview_mail_link` | — | 原生已完成 | 钓鱼链接邮件；已验证：核心测试 tests/link_warning.rs、--demo link-warning |
+| 链接悬停预览 | 气泡 | 固定在右下角 | `preview_mail_link` | — | 原生已完成 | 手动；已验证：--demo link-preview |
+| 链接右键菜单 | Radix ContextMenu | 打开、复制地址 | — | — | 原生已完成 | 手动；已验证：--demo link-menu |
+| 链接 Tab 顺序 | 覆盖层 | 每个链接只有第一个 rect 可聚焦 | — | 焦点顺序 | 未开始 | 键盘走查 |
+| 引用折叠 | 按钮 | 多套选择器加多语言启发式识别引用；只切换 class | — | 在 Rust 中实现引用识别 | 原生已实现，未验证 | Gmail / Outlook 回复邮件；引用识别由 sanitize_equivalence 覆盖，展开按钮开发中 |
+| 深色第 1 层 | `darkFormatter.ts` | 改写内联样式和 `<style>`；按亮度压暗背景、提亮前景 | — | 原生 DOM 上重写 | 原生已完成 | browser:equivalence；已验证：dark_equivalence 第 1 层 171/171 逐字节一致 |
+| 深色第 2 层 | `applyDarkLuminanceInversion` | 对前 4000 个元素读 computed style 并回写 `!important` | — | 需要 computed style | 原生已完成 | browser:equivalence；已验证：dark_equivalence 第 2 层，只余 2 个已记录的 Stylo 差异 |
+| cid 内联图 | `messageBody.ts` | 最多 8 张，全局并发 2 | `load_inline_images` | 异步图片注入 | 原生部分完成 | 带内联图的邮件；原生缺：阅读器加载内联图（load_inline_images）、数量与并发限制；清洗已支持 cid 映射 |
+| 正文缓存 | `messageBody.ts`、`bodyCache.ts` | LRU 8MB / 64 条；同一请求去重；窗口隐藏时裁剪 | `get_message_body` | 原生缓存 | 未开始 | unit:bodyCache、unit:lru |
+| 纯文本邮件 | 后端包成 `<pre>` | 整封翻译会跳过 PRE（推断：翻译后正文不变） | — | 保持或修正需要决策 | 未开始 | 纯文本外语邮件 |
+| 性能打点 | `lib/perf.ts` | `waft:mail-measure` 等 User Timing 标记 | — | 换成 tracing span | 未开始 | — |
+
+### 4.6 安全
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 本地安全分析 | `SecurityCard :174-217` | 展开且没有预存结果时执行 | `analyze_email_security` | — | 未开始 | browser:security-localization |
+| 安全卡片 5 种外观 | `SecurityCard` | 核验中、不可用、安全胶囊、caution、danger | — | — | 原生部分完成 | 截图；已验证：安全胶囊、不可用（多封会话截图对比）；已实现未验证：caution、danger 警示条（summarizeReasons）；原生缺：核验中（本地安全分析未接入），点击详情提示“原生版暂未接入这项功能” |
+| 安全详情模态 | ModalDialog `:478-711` | 风险分、域名三格、认证说明、发现列表、建议、AI 意见 | 同上 | — | 未开始 | 截图 |
+| 发件域核验 | 模态、自动 | 仅 OAuth 的 Gmail / Outlook 账号 | `verify_sender_domain` | — | 未开始 | OAuth 账号 |
+| 查询域名记录 | 模态、自动 | 每个会话只查一次 | `analyze_email_security`（force） | — | 未开始 | 手动 |
+| AI 复核与同意 | 警示条、模态 | 同意记录在 `waftmail.aiReviewConsent` | `analyze_email_security`（useAi） | 迁移 localStorage 中的同意记录 | 未开始 | 手动 |
+| 决策模型提示 | `useDecisionPhishingHints` | 阈值 0.75，4s 后重试一次 | `get_message_triage` | — | 未开始 | browser:mail-interactions |
+| 单封移入 / 移出垃圾 | SecurityCard | 移入前确认；7s 内可撤销 | `set_message_spam`、`undo_message_spam` | — | 未开始 | 手动 |
+| 风险盾（列表） | ThreadRow | 按 risk 等级显示 | — | — | 未开始 | 截图 |
+| 安全文案本地化 | `lib/securityText.ts`、`uiDiagnostic` | 后端中文原文按模式翻译 | — | 保留同一套 catalog | 原生部分完成 | browser:security-localization；原生缺：按占位符模式翻译（现只整句或按标题翻译） |
+
+### 4.7 选区、AI、翻译
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 选区菜单 | 右键、ContextMenu 键、Shift+F10 | 复制、翻译、问 AI；每 120ms 轮询选区 | — | 选区 API 与 range rects | 原生部分完成 | browser:mail-text-actions；已验证：多封会话中每封正文各自选择，⌘C 复制聚焦那封的选区，键盘打开的选区菜单取同一封（--demo thread-select:3）；“翻译”打开选区翻译面板（见下一行）；原生缺：问 AI |
+| 选区翻译 | 菜单、T（有选区时） | 17 种语言；重试 | `translate_segments` | 焦点保持 | 原生部分完成 | browser:mail-text-actions；已实现（app/reader/translation_panel.rs）：菜单“翻译”、正文聚焦且有选区时的 T 和工具栏按钮都打开 332px 面板，17 种语言下拉、复制（1.1s 对勾）、失败时“重试”、Esc 和点外面关闭；已验证：截图对比（--demo reader-translate-selection@870,420，对照 React 同一 demo）整窗 0.51%、面板区 2.76%、正文区 0.40%，面板区的差异是整体右移 1px（选区矩形左端 WebKit 约 859、原生 860）。原生缺：结果文字不能选中（React 有 `waftmail-selectable`，原生只能用复制按钮）。注：React 参考里禁用脚本的邮件 frame 不跑按键监听，参考截图改为正文聚焦后点工具栏按钮（走同一条 translateSelection 路径） |
+| 选区问 AI | 菜单 | 两个预设、自定义问题、附上正文、停止 | `ai_ask_mail_selection`、`ai_cancel` | 流式输出 | 未开始 | browser:mail-text-actions |
+| AI 回复弹层 | 工具栏、I、Flow | 语气、快捷回复、自定义要点、回复全部开关、流式、停止 | `ai_generate_reply`、`ai_cancel` | Channel 流式 | 未开始 | browser:mail-interactions |
+| AI 快速配置 | `AiQuickSetup` | 粘贴即连；连接后自动重试 | `test_ai_connection`、`save_ai_config` | — | 未开始 | 首次使用 AI |
+| AI 失败分类 | `AiFailureNotice` | 修配置与重试两类按钮 | — | 按 kind 映射 | 未开始 | 用错误 key 测试 |
+| 整封翻译 | 工具栏 T、Flow T | 主题单独翻译；分批；失败恢复原文 | `translate_segments` | DOM 分段与回填 | 原生已完成 | browser:reader-details；已验证：`emailTranslator.ts` 移植到 Blitz DOM（crates/mail-html/src/document/translation.rs），scripts/compare-translation.sh 对 81 封阅读器样本与 WebKit 里跑的原版逐封比较分段、回填后的正文和恢复，zh-CN 与 en 各 81/81 一致，恢复后的 DOM 与原文完全相同（React 自己只有 70/81、75/81 恢复成相同标记）；mail-html 单测覆盖恢复后节点、链接、选区、文本相同，高度随译文变化并恢复；scripts/translation-e2e.sh（种子数据目录、经 core、回环上的自定义模型替身）：主题单独 1 段，正文按 ai / custom_llm 规则 12 段一批、3 路（12/12/9），高度 773→965→773，翻译中展开的折叠邮件也会翻译、恢复时一起恢复，再次翻译 0 个新请求（缓存）；替身返回 503 时（MOCK_LLM_FAIL=1）toast“AI 服务暂时出错（503），请稍后重试”并恢复原文（toast 上的“翻译设置”按钮已实现，没有端到端）；截图对比（--demo reader-translate）整窗 0.99%（正文区 1.51%，差在粗体汉字字形，换行相同）。Flow 的 T 见 Flow 行 |
+| 自动翻译 | `autoTranslate=always` | 至少 18 字且不是目标语言 | `translate_segments` | 语言检测阈值 | 原生已完成 | 外语邮件；已验证：--demo reader-translate-auto 英文会话（t01）自动翻译，中文会话（t03、t07）不翻译，英文界面下中文会话（t03）翻成英文；mail-html 单测 a_mail_needs_translating_from_eighteen_characters_in_another_script、script_ratios_decide_what_is_already_in_the_target。垃圾邮件不自动翻译、每个会话只判断一次：已实现，没有端到端 |
+| 翻译图标动画 | `TranslateToggleIcon` | 420ms 两组 path 交换 | — | 路径动画 | 原生已实现，未验证 | 录屏；已实现：两组图形各自平移加缩放关键帧，420ms cubic-bezier(0.65,0,0.35,1)，翻译中 pulse，已翻译时强调色；已验证：单测 the_icon_eases_as_css_does，两种静止状态的截图对比（工具栏区 1.73%，图标抗锯齿）；没有录屏对比。动画中途再按会从头播放反向动画，React 是从当前位置平滑反向 |
+| 提取待办（手动） | 阅读器菜单 | AI 未启用时跳到设置 | `extract_mail_todos` | — | 未开始 | browser:ai-sorting-todos |
+| 自动提取待办 | 设置开关 | 后端按扫描窗口提取 | `save_settings`（`todos::wake_auto_scan`） | — | 未开始 | browser:ai-sorting-todos |
+
+### 4.8 Flow、分拣、稍后、移动、待办
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 进入 / 退出 Flow | 列表按钮、命令面板 | 没有显式的返回按钮 | — | 视图切换动画 160ms | 未开始 | 手动 |
+| Flow 头部进度 | `FlowView.tsx:353-373` | 剩余数、已处理数、进度条 spring | — | — | 未开始 | 截图 |
+| Flow 卡片 | `:391-519` | 头像、日期、主题、收件人、安全卡、OTP、图片屏蔽、正文 | `get_thread_detail` | 正文渲染同 4.5 | 未开始 | 截图 |
+| Flow 卡片退出方向 | flowCardVariants | 3 种方向 | — | 自绘动画 | 未开始 | 录屏 |
+| Flow 完成 | E、操作条 | 静默归档；已处理 +1 | `mutate_threads`(archive) | — | 未开始 | 手动 |
+| Flow 稍后 | L、操作条 | toast 可撤销；+1 | `mutate_threads`(snooze) | — | 未开始 | 手动 |
+| Flow 删除 | ⌫、操作条 | toast 可撤销；不计入已处理 | `mutate_threads`(trash) | — | 未开始 | 手动 |
+| Flow 翻译 / AI / 回复 / 星标 | T / I / R / S | 失败时 toast 带“翻译设置” | `translate_segments` | — | 未开始 | 手动 |
+| Flow 空态、加载、错误 | `:279-324` | “待处理已清空” | — | — | 未开始 | 清空收件箱 |
+| 待回复徽章 | `ReplyBadge` | 列表和阅读器；进出动画 | — | — | 未开始 | browser:ai-sorting-todos |
+| 分拣修正 | `TriageTag` | 待回复复选、改分类 | `set_thread_triage` | — | 未开始 | browser:ai-sorting-todos |
+| 稍后预设 | `lib/snooze.ts:59-85` | 5 项，按当前时刻计算 | — | 本地时间与夏令时 | 原生已完成 | 单测（20:00 后、周六、周日）；已验证：snooze.rs 单测（周四上午、周六 21:00、六种语言） |
+| 记住上次稍后选择 | `waftmail.snooze.last` | 打开时聚焦上次那项 | — | 迁移该键 | 原生部分完成 | 按 L 再按 Enter；已验证：存于 kv_settings ui.snooze.last（tests/ui_values.rs）；原生缺：右键子菜单不记住、未迁移旧 localStorage 值 |
+| Snooze 弹层键盘 | `SnoozePopover` | 1–5、↑/↓/Home/End；Esc 不清空多选 | — | 焦点归还 | 原生已完成 | 键盘走查；已验证：数字键、方向键；截图对比 snooze-popover.webkit-vs-gpui.png（差 0.32%） |
+| L 键挂起与认领 | `requestSnoozeChoices` | 由可见按钮认领，挂起 1.5s | — | 换成全局 action | 原生已实现，未验证 | 阅读器加载中按 L；已改为全局 action |
+| 自定义提醒时间 | `CustomSnoozeDialog` | `datetime-local`；默认 +1h；校验必须是将来 | `mutate_threads`(snooze) | 自建日期时间选择器 | 原生部分完成 | browser:mail-interactions；`native/apps/waftmail/src/datetime_field.rs` 与 `app/custom_snooze.rs` 单元测试；截图对比 custom-snooze（浅色、深色、错误提示）；隔离数据目录端到端：逐位输入 2027/01/05 08:00 后数据库 `snooze_until` 正确。原生缺：WebKit 的日历弹出面板；只核对了中文区域格式，其他区域格式与 12 小时制未与 WebKit 对照；数字获得焦点时的高亮色未与 WebKit 对照（参考截图窗口未激活，WebKit 不画） |
+| 移动选择器 | `MovePicker` | 打分、最近 5 项、多账号同路径、IME 守卫 | — | combobox | 原生部分完成 | moveTargets 逻辑单测；已验证：move_targets.rs 单测（移植 account-sync 的 moveOptions 用例：多账号同路径、Gmail 标签、打分、最近 5 项）；截图对比（浅色 0.02–0.20%，深色 0.00%）；最近目标存于 kv_settings ui.moveTargets.v1；原生缺：多选（“{0} 个会话”标记无从显示）；IME 守卫沿用输入框的组字判断，未用真实输入法验证 |
+| 移动执行与撤销 | `moveThreads`、`undoMove` | 按账号分组调用；returnTrip | `mutate_threads` | — | 原生已完成 | browser:batch-trash；已验证：move_targets.rs 单测（分组调用、returnTrip）；--demo move-e2e 端到端（标签、归档邮件，撤销后 sqlite3 核对回到收件箱） |
+| 待办列表 | `MailTodos` | 两个 tab、列表动画、空态 | `list_mail_todos`；`waftmail://todos-changed`、`data-changed` | — | 未开始 | browser:ai-sorting-todos |
+| 添加待办 | 添加行 | Enter 添加 / Esc 清空；提交时只读 | `add_mail_todo` | — | 未开始 | 手动 |
+| 完成 / 重开 / 移除待办 | 行 | 280ms 后提交；移除不可撤销 | `update_mail_todo` | — | 未开始 | 手动 |
+| 重命名待办 | 双击、铅笔 | 乐观更新，失败回滚 | `rename_mail_todo` | IME 守卫 | 未开始 | 中文输入法测试 |
+| 从待办跳到邮件 | 行点击 | `todoSelection` | — | — | 未开始 | browser:ai-sorting-todos |
+
+### 4.9 写信与草稿
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 打开写信窗口 | C、⌘N、命令面板、回复、菜单栏“写新邮件” | 后端创建窗口；层叠偏移 26px；同一草稿去重；1.5s 兜底显示 | `open_compose_window`、`compose_window_draft`；`waftmail://compose-requested` | GPUI 多窗口 | 原生部分完成 | 连开 3 个窗口；已验证：C、⌘N、回复可打开，层叠 26px、同一草稿去重；原生缺：命令面板和菜单栏入口 |
+| 写信窗口外观 | `ComposeWindow.tsx` | 720×640，最小 520×420；Overlay 标题栏，红绿灯 (16,20) | — | — | 原生已实现，未验证 | 截图；截图对比 native/target/compose-cmp-final.txt 差 <1%，未覆盖红绿灯与最小尺寸 |
+| 发件人选择 | Popover `:697-748` | 账号与别名 | — | — | 原生已实现，未验证 | 多账号 |
+| 收件人输入 | `RecipientField` | 建议 80ms；分隔符；Backspace 删除；粘贴拆分；IME 守卫 | `suggest_contacts` | tag 输入组件 | 原生已实现，未验证 | 中文输入法与粘贴列表；地址拆分、补全函数与 TS 用例一致 |
+| 抄送 / 密送切换 | 写信窗口 | 显示与隐藏 | — | — | 原生已完成 | 手动；已验证：写信窗口截图对比 new-cc（native/target/compose-cmp-final.txt，差 0.41%） |
+| 富文本编辑 | tiptap | StarterKit、Underline、Link、TextStyle、Color、TextAlign、Placeholder；工具栏 B / I / U / 两种列表 | — | 原生富文本编辑器，HTML 往返 | 原生已完成 | 编辑后保存，对比 HTML；已验证：rich-text 对照 TipTap 3.35.1 的导入与编辑测试 |
+| 粘贴图片为附件 | 写信窗口 | — | `stage_attachment` | 剪贴板图片 | 原生已实现，未验证 | 截图粘贴 |
+| 附件添加 | 文件选择 | 单个 20MB 上限；串行暂存 | `stage_attachment` | 原生文件对话框 | 原生已实现，未验证 | 选择 21MB 文件；暂存由 tests/drafts.rs 覆盖 |
+| 自动保存 | `:305-307` | 350ms / 1500ms；比较指纹 | `save_draft` | — | 原生已完成 | 输入后检查草稿箱；已验证：SQLite 核对草稿写入，核心测试 tests/drafts.rs |
+| 关窗保存 | `onCloseRequested :337` | 静默保存；附件读取中则阻止关闭 | `save_draft` | 窗口关闭钩子 | 原生已实现，未验证 | 关窗后检查草稿箱 |
+| 发送 | 按钮、⌘Enter | IME 守卫；先做发送前检查 | `queue_delivery` | — | 原生已完成 | 手动；已验证：--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录）：写信窗口发送回复（Cc、Bcc、附件）走 queue_delivery，模拟 SMTP 只收到 1 封，信封含 Bcc 而数据里没有 Bcc 头，To/Cc/主题/In-Reply-To/References 正确，附件字节一致，已发送文件夹 1 份，原邮件标为已回复；已实现：失败时 toast 并留在窗口（端到端没有构造） |
+| 发送前检查 | `lib/sendChecks.ts` | 5 种本地检查，加决策模型附件检查（阈值 0.7） | `decision_check_draft` | 确认框 | 原生部分完成 | 各种情形逐一构造；已验证：本地检查与 TS 用例一致，空收件人提示；原生缺：决策模型附件检查 |
+| 撤销发送 | 主窗口 toast `delivery:<id>` | 按 `sendDelaySeconds` 倒计时，每秒刷新 | `undo_scheduled_delivery`；`waftmail://delivery` | 可更新的 toast | 原生已完成 | 设为 10 秒后发送；已验证：--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录）设为 5 秒，主窗口出现 delivery:<id> 倒计时 toast“邮件将在 {0} 秒后发出”（每秒更新），按“撤销发送”后出现“已撤销发送，返回草稿编辑”并重新打开写信窗口，再次发送后模拟 SMTP 只收到 1 封；未验证：倒计时 toast 没有截图对比 |
+| 回复后归档 | `archiveAfterReply` | — | `mutate_threads` | — | 原生已实现，未验证 | 开启后回复；已实现：回复进入投递后（撤销发送倒计时开始时）把原会话归档并刷新，同 finishCompose；未验证：端到端没有打开这个开关 |
+| 舍弃草稿（写信窗口） | 按钮 | 无确认；主窗口 toast 8s 内可撤销 | `discard_drafts` | — | 原生已完成 | browser:drafts-trash；已验证：核心测试 tests/drafts.rs（舍弃与撤销） |
+| 存草稿按钮 | 按钮 | 带通知 | `save_draft(notify)` | — | 原生已实现，未验证 | 手动 |
+| AI 润色 | 抽屉 | 9 个 chip 加自定义；流式；替换 / 追加 / 再来一版 | `ai_polish_draft`、`ai_cancel` | 流式 | 未开始 | 手动 |
+| AI 草稿版本 | `AiDraftBar` | 换一版、更短、更长，可切版本 | `ai_generate_reply` | — | 未开始 | 手动 |
+| 写信窗口打开设置 | 模型名、“未配置” | 让主窗口打开设置并聚焦 | `waftmail://compose-open-settings` | 跨窗口消息 | 未开始 | 手动 |
+| 写信完成通知 | `reportComposeFinished` | 主窗口执行 finishCompose | `waftmail://compose-finished` | — | 原生已实现，未验证 | 手动；已验证：进入投递后主窗口显示倒计时 toast 并刷新（--demo mail-e2e（tests/mail_app_e2e.rs，回环模拟 IMAP/SMTP，隔离数据目录））；已实现：回复后归档；未验证：回复后归档 |
+| 窗口标题跟随主题 | `:374` | 250ms 防抖 | — | — | 原生已实现，未验证 | 手动 |
+| 回复引用与签名 | `lib/reply.ts`、`replyQuote.ts` | Re: / Fwd: 前缀；gmail_quote 引用；签名插入规则 | — | HTML 生成保持一致 | 原生已完成 | unit:replyQuote；与旧版本生成的 HTML 对比；已验证：compose::tests::reply_helpers_match_the_app，1575 例与 TS 一致 |
+| 更新前关闭写信窗口 | `closeComposeWindows` | 最多等 6s | 跨窗口事件 | — | 未开始 | 写信中触发更新 |
+
+### 4.10 添加账号与账号管理
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 提供商画廊 | AddAccountModal 第一步 | Gmail、Outlook 精选，10 个网格，加自定义 | `list_provider_presets` | 两步切换带方向 | 未开始 | 截图 |
+| Outlook OAuth | 第二步 | 需要编译期 client id；成功 toast | `start_oauth_account` | 打开系统浏览器并接收回调 | 未开始 | 用真实账号授权 |
+| 自动发现 | 第二步 | 根据结果给出提示 | `discover_email_autoconfig` | — | 未开始 | unit:providerDomains |
+| 域名后缀下拉 | 第二步 | 固定后缀的提供商 | — | 下拉菜单 | 未开始 | 手动 |
+| Zoho 服务器选择 | 第二步 | standard / organization / custom | — | select | 未开始 | 手动 |
+| 密码 / 应用专用密码 | 第二步 | Gmail 指引；Enter 添加 | — | IME 守卫 | 未开始 | 手动 |
+| 高级服务器设置 | 第二步 | IMAP 或 POP3，加 SMTP | — | 表单 | 未开始 | 自定义服务器 |
+| 测试连接 | 第二步 | — | `test_imap_connection` | — | 未开始 | 手动 |
+| 添加账号 | 第二步 | — | `add_password_account` | — | 未开始 | 手动 |
+| 同步范围（添加时） | `SyncRangeField` | 30 / 90 / 365 / 全部 | — | — | 未开始 | 手动 |
+| 重新授权 | 设置账号行、列表底栏 | 同一时刻只允许一个 | `start_oauth_account(reauthorizeId)` | — | 原生部分完成 | 让 token 失效；已实现：列表底栏入口，同一时刻只允许一个；原生缺：设置账号行入口；未验证：没有真实 OAuth 账号（core 测试覆盖回环回调、拒绝授权和 state 不符） |
+| 更新密码 | `AccountPasswordForm` | 先验证后保存；失败时全选输入框 | `update_account_password` | Esc 冲突 | 未开始 | 输错再输对 |
+| 编辑资料 | 设置账号行 | 别名 60 字、分组 40 字（datalist）、显示名、签名；后端三方合并 | `edit_account_profile`、`get_settings` | datalist 组件 | 未开始 | 两处同时编辑制造冲突 |
+| 移除账号 | 设置账号行 | 先取三项计数，再行内确认 | `account_removal_counts`、`remove_account` | — | 未开始 | 有草稿的账号 |
+| 待核对同步操作 | 设置账号页 | 重新提交 / 采用服务器状态 | `review_sync_ops`、`retry_review_flag`、`dismiss_review_op` | — | 未开始 | 构造冲突操作 |
+| 同步范围（设置） | 设置账号页 | 修改后执行一次全量同步 | `save_settings`、`sync_account(null)` | — | 未开始 | 手动 |
+| 本地存储清理 | `AccountStoragePanel` | 附件缓存和旧正文；三种 toast | `local_storage_info`、`clear_local_storage` | — | 未开始 | browser:sync-storage；core 已提供 local_storage_info / clear_local_storage（core tests/mail_e2e.rs：清理旧正文前用 UID SEARCH BEFORE 核对服务器仍有原件，之后 load_message_body 重新下载；--demo mail-e2e 同样清理后阅读器先显示“正在加载邮件正文…”再显示正文）；原生缺：设置页面板和三种 toast |
+| 签名编辑（撰写页） | 设置撰写页 | 选择账号只在本地有效；有未保存修改时不覆盖 | `edit_account_profile` | — | 原生已实现，未验证 | 手动；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）保存后 accounts.signature 更新、显示名不变；core 测试 settings_dialog.rs（三方合并冲突时不写入）；截图对比 0.04%。未验证：有未保存修改时不覆盖 |
+| 示例账号移除 | `forgetAccounts` | toast“示例邮件已移除” | — | — | 未开始 | 首次运行 |
+
+### 4.11 设置（逐项）
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 设置窗口外观 | `SettingsModal`、`ModalDialog` | 820×590、86vh、圆角 18、遮罩 32% 加模糊、spring | — | overlay、模糊、spring | 原生部分完成 | 亮暗截图；已验证：截图对比面板区（浅色 zh-CN 五页 0.03–0.08%，联系人、Agent 0.01–0.03%；通用、撰写、联系人、Agent 的深色 0.01–0.04%、英文 0.05–0.10%）；原生缺：进出场 spring 动画。遮罩模糊已用 `backdrop_blur(4)`，参考截图工具画不出 backdrop-filter，没有对比 |
+| 导航 pill 动画 | `:1185-1222` | `layoutId` spring 520/38 | — | 共享元素动画 | 未开始 | 录屏 |
+| 深链映射 | `normalizeTab` | privacy → reading 等 | — | 枚举映射 | 原生已完成 | 从各入口打开；已验证：单测 tabs_open_their_page。命令面板的设置项仍提示未实现（可改调 `open_settings(Some(tab))`） |
+| 界面语言 | 通用 | 6 种语言 | `save_settings`（重设托盘和菜单栏文案） | 即时切换 i18n | 原生部分完成 | 切换后看托盘菜单；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）改为 en 后写入并立即切换；不带 --lang 重启按存储的语言打开（截图）；原生缺：托盘和菜单栏文案（原生还没有托盘） |
+| 外观主题 | 通用 | system / light / dark | `save_settings` | — | 原生已完成 | 手动；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）；重启后保留 |
+| 列表密度 | 通用 | card / list | `save_settings` | — | 原生已完成 | 手动；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；列表跟随（见 4.3 列表密度行：截图对比 0.55%） |
+| 打开即已读 | 通用 | 开关 | `save_settings` | — | 原生已完成 | 手动；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）关闭后打开未读会话仍为未读 |
+| 新邮件通知 | 通用 | 开关 | `save_settings` | — | 原生部分完成 | 后台收信；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；原生缺：原生还不发通知（新邮件事件已送到主窗口，只写日志） |
+| 通知权限行 | `NotificationPermissionRow` | 7 种状态；窗口获得焦点时重查 | `notification_permission`、`request_notification_permission`、`open_notification_settings` | 读取系统权限 | 未开始 | 首次安装 |
+| 刘海验证码开关（mac） | 通用 | 开关 | `save_settings` | cfg macOS | 原生部分完成 | 收验证码；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；原生缺：刘海面板 |
+| 回复后归档 | 通用 | 开关 | `save_settings` | — | 原生已实现，未验证 | 手动；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；已实现：回复进入投递后按开关归档原会话；未验证：端到端没有打开这个开关 |
+| 移至废纸篓前确认 | 通用 | 开关 | `save_settings` | — | 原生已完成 | 手动；已验证：--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）写入后 `confirm_before_trash()` 立即读到；确认框见 4.3 同名行 |
+| 关闭窗口后继续后台 | 通用 | 关闭时连带关闭轻量模式；描述有三种 | `save_settings` | 联动逻辑 | 原生部分完成 | 关窗；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））、联动单测 changes_patch_the_settings_as_the_app_does；原生缺：关窗后继续运行（只存储，没有接入系统） |
+| 轻量模式（mac） | 通用 | 开启时连带开启 closeToTray；900ms 后及每次窗口获得焦点时查询状态栏空间 | `menu_bar_icon_in_view`、`save_settings` | 状态栏项可见性检测 | 原生部分完成 | 菜单栏挤满时观察；已验证：写入并连带 closeToTray（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；原生缺：状态栏项和空间检测（只存储） |
+| 开机自启 | 通用 | — | `save_settings`（`autostart::apply`） | 登录项 | 原生部分完成 | 重启系统；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；原生缺：登录项（只存储，不改系统） |
+| 启动最小化 | 通用 | 描述有三种 | `save_settings` | — | 原生部分完成 | 重启应用；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；原生缺：启动时最小化（只存储） |
+| 阻止远程图片 / 跟踪器 | 阅读 | 开关 | `save_settings` | — | 原生已完成 | 手动；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；阻止跟踪器由阅读器读取，切换后正文立即重新净化（--demo settings-trackers-off：t06 拦截数 1→0，“已拦截 1 个疑似追踪资源”消失；两种状态的头部截图与 React 0.28%）；阻止远程图片对打开的邮件立即生效（remote_images_e2e：打开 A 时打开设置→屏蔽 4 张、0 次请求，关闭→重新加载，已按按钮放行的 B 不受影响） |
+| AI 复核意见自动获取 | 阅读、AI | 两处共用同一状态；写入 AiConfig | `save_ai_config` | — | 原生部分完成 | 一处切换，另一处同步；已验证：阅读页开关写入 `ai_config.autoAnalyzePhishing`（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留）），core 测试 the_ai_review_switch_changes_nothing_else；原生缺：AI 页（未移植） |
+| 深色调暗邮件 | 阅读、菜单 | — | `save_settings` | — | 原生已完成 | 手动；已验证：阅读页开关 --demo settings-e2e 端到端（sqlite3 核对，未知字段保留），立即生效 |
+| 文字大小加预览 | 阅读 | 4 档加自定义值；预览字号有动画；Windows 上显示“Ctrl++” | `save_settings` | — | 原生部分完成 | 手动；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））、单测 zoom_values_read_as_the_app_writes_them、截图对比 0.05%；原生缺：预览字号动画 |
+| 旧版图片许可记录 | 阅读 | 移除时没有错误处理 | `list_allowed_image_senders`、`revoke_image_sender` | — | 原生已实现，未验证 | 有旧数据时（原生没有用含许可记录的数据运行过） |
+| 撤销发送缓冲 | 撰写 | 0 / 5 / 10 | `save_settings` | — | 原生已完成 | 手动；已验证：写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））；发送读取这一项（--demo mail-e2e：设为 5 秒时出现倒计时 toast，设为 1 秒时按时发出） |
+| AI 启用与服务商预设 | AI | 8 个预设，切换时覆盖地址和模型 | `save_ai_config` | — | 未开始 | 手动 |
+| AI 地址 / 模型 | AI | 失焦时值变化才保存 | `save_ai_config` | blur 钩子 | 未开始 | 手动 |
+| AI 密钥 | AI | 粘贴拦截，失焦或 Enter 时测试；“仍然保存”；清除密钥 | `test_ai_connection`、`save_ai_config` | paste 钩子；IME 守卫 | 未开始 | 粘贴有效和无效 key |
+| 获取密钥链接 | `KeyPageLink`、`lib/keyPages.ts` | 9 个服务 | `openUrl` | — | 未开始 | unit:keyPages |
+| AI 子页切换 | `:983-994`、`PageArrival` | 方向滑动；恢复滚动和焦点 | — | 区分键盘与鼠标 | 未开始 | 键盘进入再返回 |
+| 快捷回复 / 语气 / 长期要求 | `AiReplySettings` | 400ms 防抖；删除可撤销；恢复默认 | `save_settings`（aiReply） | — | 未开始 | 删除后撤销 |
+| 待办提取设置 | `AiTodoSettings` | AI 未就绪时显示横幅；自动提取；范围 24 / 48 / 168；规则文本加 4 个示例 chip | `save_settings` | chip 动画 | 未开始 | 手动 |
+| 决策模型开关 | `DecisionSettings` | 缺少密钥时聚焦密钥框 | `save_decision_config` | — | 未开始 | 手动 |
+| 补分拣 | `DecisionSettings` | 只有布尔状态，没有进度；用版本号丢弃过期结果 | `decision_backfill`；`waftmail://decision-backfill` | — | 未开始 | 开始后停止 |
+| 决策服务卡片 | `DecisionSettings` | jev / aliyun / tencent / custom；`role=radiogroup` | `save_decision_config` | radio 卡片 | 未开始 | 来回切换 |
+| 决策地址 / 模型 / 密钥 | `DecisionSettings` | 失焦或 Enter 提交；粘贴时测试 | `test_decision_connection`、`save_decision_config` | IME 守卫 | 未开始 | 手动 |
+| 决策状态行 | `DecisionSettings` | 6 种 tone；working 持续超过 400ms 才显示 | `get_decision_status`；`waftmail://decision-status` | 呼吸动画 | 未开始 | 运行中观察 |
+| 分拣失败与重试 | 失败横幅 | grid 展开动画 | `decision_retry` | — | 未开始 | browser:mail-interactions |
+| 4 个决策功能开关 | `DecisionSettings` | 待回复、分类、发送前查附件、可疑提示 | `save_decision_config` | — | 未开始 | 手动 |
+| 翻译目标与策略 | 翻译 | 17 种语言或跟随界面；manual / always | `save_translation_config` | Intl.DisplayNames | 原生已完成 | 手动；已验证：--demo settings-translation-e2e（scripts/translation-e2e.sh，种子数据目录）选日语和“总是”后从 core 读回 ja / always；单测 languages_are_named_as_the_reader_names_them、the_default_target_follows_the_interface_until_one_is_chosen；截图对比翻译页（面板区）0.05% |
+| 翻译引擎与字段 | 翻译 | 5 个引擎；字段失焦或 Enter 提交；先测试后保存；“仍然保存”；卸载时提交 | `test_translation_config`、`save_translation_config` | 视图销毁前提交 | 原生已完成 | 输入后直接关窗；已验证：--demo settings-translation-e2e（经 core，回环模型替身，密钥在内存凭据库）：地址和模型提交后保存；替身拒绝的密钥显示“AI 服务不认这个密钥，可能填错了或已失效”和“仍然保存”，点后保存；替身接受的密钥先测试再保存（“密钥有效，已保存”），之后“测试翻译”发出的是存下的密钥；清除密钥；在模型框输入后不离开、直接关窗，关窗时保存（读回 mock-translate-typed）；core 测试按 google / deepl / microsoft / ai / custom_llm 各自的请求和响应格式对回环替身验证；截图对比五个引擎和测试结果：面板区 0.05–0.06%，对话框区 0.04–0.05% |
+| 清除翻译缓存 | 翻译 | toast 显示清除条数 | `clear_translation_cache` | — | 原生已完成 | 手动；已验证：--demo settings-translation-e2e 在阅读器翻译之后清除，toast“已清除 5 条翻译缓存”；core 测试 translations_are_cached_per_engine_model_target_and_text_until_cleared、桌面单测 sqlite_translation_cache_roundtrip_and_clear |
+| 快捷键方案 | 快捷键 | modern / gmail；每方案 15 行清单 | `save_settings` | 按平台显示键名 | 原生部分完成 | Win / Mac 截图；已验证：Mac 截图对比 0.10%、写入（--demo settings-e2e 端到端（sqlite3 核对，未知字段保留））、单测 the_shortcut_table_follows_the_scheme；原生缺：按方案切换实际键位 |
+| 联系人导入导出 | 联系人 | 见 2.20 | `preview_contact_import`、`import_contacts_csv`、`export_contacts_csv` | 原生文件对话框与解码 | 原生已实现，未验证 | 导入 UTF-16 和 GBK 文件；已验证：单测 csv_files_read_as_the_app_reads_them（UTF-8 BOM、UTF-16 LE/BE、GBK 拒绝、5MB 上限）、an_export_never_replaces_a_file，core 测试 contacts_import_what_the_preview_counted_and_export_them；种子数据目录端到端（--demo settings-contacts-e2e）预览 2/1/1、导入后 address_book 多 2 行（sqlite3 核对）、导出两次得到“Waft Contacts.csv”和“Waft Contacts (1).csv”（UTF-8 BOM）；截图对比 0.01%（预览 0.01%，深色 0.00%，英文 0.00%）。未验证：点击按钮打开系统文件选择框、导出到“下载”后 toast 的“在文件夹中显示”。示例模式（无数据目录）下提示暂不可用 |
+| WebDAV 连接与预览 | 账号页 WebDAV | HTML 校验；自签证书；本地网络权限；冲突选择 | `webdav_status`、`preview_webdav_sync`、`confirm_webdav_sync`、`cancel_webdav_preview`、`inspect_webdav_certificate`、`open_local_network_settings`、`sync_webdav_accounts`、`disconnect_webdav`；`waftmail://account-sync-changed`、`local-network-waiting` | 自建表单校验；靠中文错误原文判断的字符串契约 | 未开始 | browser:account-sync |
+| 凭据同步 | `WebDavCredentialSettings` | 6 步状态机；恢复密钥 | `webdav_credentials_status`、`prepare_webdav_credentials`、`confirm_webdav_credentials`、`retry_webdav_credentials`、`preview_webdav_credential_restore`、`confirm_webdav_credential_restore`、`cancel_webdav_credential_preview`、`disable_webdav_credentials`；`waftmail://mail-credential-sync-changed` | — | 未开始 | 两台设备 |
+| Agent 访问（mac） | `AgentAccessSettings` | 授权邮箱、两个开关、复制接入说明 | `get_agent_access`、`save_agent_access` | — | 原生部分完成 | 用 CLI 验证；已验证：种子数据目录 --demo settings-agent-on 写入 `agent_access` = {"enabled":true,"accountId":"acct-personal","allowDrafts":true}（sqlite3 核对），core 测试 agent_access_needs_a_mailbox_that_exists，单测 the_command_is_quoted_for_a_shell、the_instructions_mention_drafts_only_when_allowed；截图对比 关闭 0.02%、开启 0.03%、就绪 0.03%（开启页深色 0.01%、英文 0.02%）。原生缺：本机接入服务（Unix socket 与 `Waft agent` CLI），开启后页面一直显示“接入未启动”。未验证：复制接入说明（就绪状态只在演示里画出） |
+| 关于 | 关于 | 版本、检查更新、缓存统计、隐私声明；`formatBytes` 没有 GB 档 | `get_cache_stats` | 编译期版本号 | 原生部分完成 | 截图；已验证：截图对比 0.08%、单测 bytes_read_as_format_bytes；原生缺：检查更新（按钮只提示未实现，不联网） |
+| 设置写入失败回滚 | store | 串行队列；失败回滚并 toast | `save_settings` | — | 原生已实现，未验证 | 模拟写入失败（存储值损坏时实测写入失败、界面不变；失败 toast 没有截图） |
+
+### 4.12 命令面板、首次运行、更新、原生界面
+
+| 功能 | 入口/组件 | 现有实现要点 | 依赖的后端命令/事件 | 原生迁移要点 | 状态 | 验证方式 |
+|---|---|---|---|---|---|---|
+| 命令面板开关 | ⌘K、搜索胶囊 | 自绘 overlay 加 cmdk | — | 命令面板组件 | 原生部分完成 | `app/palette.rs`；⌘K/Ctrl+K 切换、搜索胶囊打开、Esc 和点遮罩关闭。遮罩模糊 4px、玻璃面板 22px 加 165% 饱和度。截图对比（WebKit 屏幕实拍，因为 WebKit 的快照接口不画背景模糊；1280×820）：空面板浅色 0.17%、深色 0.07%；搜索结果 0.43% / 0.30%；“归档”命令 0.13% / 0.07%；移动子页 0.11% / 0.07%，头部 0.00% |
+| 固定命令 | `CommandPalette.tsx:274-480` | 22 个固定 id，加账号与文件夹动态项；移动子页 | 多个 | 检索词包含拼音首字母 | 原生部分完成 | 过滤和排序逐条移植（`normalize`、`match_score`、`filter_commands`），设置分页检索词含拼音首字母；单元测试 6 个通过。“归档”命令截图 0.35% / 0.30%。移动子页端到端移动并出 toast。设置命令打开设置窗口的对应分页，端到端：“szkjj”回车打开快捷键页，“设置”打开通用页，“关于”打开关于页。“立即同步”同步当前账号（React 的 activeAccountId；--demo mail-e2e 执行同一动作，命令面板输入未在端到端中操作）。原生缺：流式处理、新手引导、切换账号、添加账号（点了提示“原生版暂未接入”） |
+| 邮件搜索 | 命令面板 | 120ms 防抖；请求串行化；limit 20；可在全部账号中搜索；pendingEnter | `search_messages` | — | 原生部分完成 | 隔离数据目录端到端（`native/target/palette-e2e/`）：“包裹”立刻回车，结果返回后打开第一封；“lumen”17 条结果、↓ 回车打开；无结果显示“未找到匹配”。结果截图 0.63% / 0.51%。按当前账号搜索（侧栏切换账号后）：--demo palette-e2e:包裹 在当前账号为 acct-work 时显示“未找到匹配”和“在全部账号中搜索”，为 acct-personal 时找到并打开 t05；未验证：按“在全部账号中搜索”之后的结果列表。中文摘要的二元分词重复是现有后端的老问题 |
+| 搜索结果打开 | 命令面板 | 设置 `searchMessageId`，阅读器定位到该邮件 | `get_thread_detail` | — | 原生部分完成 | 端到端选中结果所在会话并关闭面板；命中的会话在别的账号且不在当前列表时（acct-team 的归档，当前为 acct-work），列表切到该账号的收件箱，会话保持打开，刷新后仍打开（--demo list-e2e（tests/list_paging_e2e.rs，--seed-large 2000 的隔离数据目录，每一步与 core.list_threads 按同样条件整读的前 N 个逐条比对））。原生缺：多封邮件的会话里滚动到命中的那一封（原生会话阅读器还没做） |
+| 启动动画 | `lib/launchIntro` | Canvas 场景；快进；减少动态效果分支 | — | GPUI 自绘 | 未开始 | 录屏 |
+| 新手引导 | `FirstRunTour` | 6 步聚光灯；按键在捕获阶段处理 | 通知权限相关命令 | 锚点定位 API | 未开始 | unit:firstRun |
+| 首次运行状态 | `lib/firstRun.ts` | 两个 localStorage 键 | — | 迁移这两个键 | 未开始 | unit:firstRun |
+| 自动检查更新 | `useDesktopUpdater` | 5s 后一次，之后每 60 分钟；超时 20s / 5min | `desktop_update_target`、plugin-updater | 自建 updater 并校验签名 | 未开始 | 模拟 manifest |
+| 侧栏更新卡片 | `DesktopUpdateCard` | 4 种 phase；“稍后”后折叠 | — | — | 未开始 | browser:update-notes |
+| 更新说明 | 对话框 | history 分组、纯文本 notes、发布页三选一 | — | 解析 manifest | 未开始 | unit:updateNotes |
+| 重启更新 | `restartToUpdate` | 再次确认包、关闭写信窗口、预留、安装、重启 | `reserve_desktop_update`、`restart_after_update`、`release_desktop_update` | 活动闸门、macOS 重启 | 未开始 | 发信中尝试重启 |
+| 托盘 | `tray.rs` | 两项菜单、未读 tooltip、未读圆点 | — | 原生托盘（继续用 Rust 实现） | 未开始 | 现有 Rust 单测 |
+| 菜单栏模式 | `menu_bar.rs`、`item.m` | 未读计数、4 项菜单、Dock 图标显隐、首次气泡 | `menu_bar_icon_in_view` | 保留 Obj-C 实现 | 未开始 | 菜单栏挤满测试 |
+| 刘海验证码 | `sign_in_notch.rs`、`notch.m` | NSPanel spring 动画；复制或打开链接；显示 15s | — | 保留，与 GPUI 无关 | 未开始 | `WAFT_QA_SIGN_IN_DIR` 投递 eml |
+| 系统通知 | `mail_notifications.rs` | 只有一句话；窗口在前台时不发 | — | 保留 | 未开始 | tests/native/notification_*.rs |
+| 主窗口释放 | `main_window.rs`、`releasedView.ts` | 8 种阻止原因；ReleasedView v1；补发漏掉的事件 | `release_main_window`、`keep_main_window`、`take_released_view`、`take_missed_events`；`waftmail://release-main-window` | 是否保留需决策 | 未开始 | browser:released-view、unit:releasedView |
+
+---
+
+## 5. i18n
+
+### 5.1 支持的语言
+`src/i18n/languages.ts:1-8` 的 `UI_LANGUAGES`：
+
+| 代码 | 名称 | 译文文件 | 条目数 |
+|---|---|---|---|
+| `zh-CN` | 简体中文 | 无（源语言，catalog 为空对象） | — |
+| `zh-Hant` | 繁體中文 | `src/i18n/messages/zh-Hant.json` | 1429 |
+| `en` | English | `messages/en.json` | 1429 |
+| `ja` | 日本語 | `messages/ja.json` | 1429 |
+| `fr` | Français | `messages/fr.json` | 1429 |
+| `es` | Español | `messages/es.json` | 1429 |
+
+- `DEFAULT_UI_LANGUAGE = "zh-CN"`（`languages.ts:13`）。
+- `FALLBACK_UI_LANGUAGE = "en"`（`:16`），只在系统语言无法匹配时使用（`detectUiLanguage`，`:52-58`）。
+
+### 5.2 加载与查找
+- **打包方式**：5 个 JSON 在 `catalog.ts:2-6` 静态 import，随前端一起打包，运行时没有网络或懒加载。
+- **key 就是中文源串**：调用 `uiText("中文", ...values)`（`index.ts:64`）→ `translate(lang, source, values)`（`catalog.ts:45-57`）。
+  - 当前语言没有这个 key 时，**直接返回中文源串**，不会回退到英文。
+  - 占位符为 `{0}`、`{1}`…；下标超出参数个数时保留原样。
+- **后端错误串**：`uiDiagnostic(value)` → `translateDiagnostic`（`catalog.ts:59-90`）。处理顺序：
+  1. zh-CN，或文本中没有汉字：原样返回。
+  2. 精确匹配 key。
+  3. 用 en catalog 中带占位符的 key，按需生成正则，匹配后对捕获到的值递归翻译。
+  4. 按第一个 `:` 或 `：` 拆分：前半部分没有汉字时（例如邮箱地址）保留它，只翻译后半部分；否则翻译标题，并用 ` · ` 接上原文后半部分。
+- **语言检测**：`detectUiLanguage(navigator.languages)` 按 BCP47 标签映射，zh-Hant、TW、HK、MO 都映射到 `zh-Hant`。
+- **生效与缓存**：语言缓存在 localStorage 的 `waftmail.ui-language`；生效时改写 `document.documentElement.lang`。组件通过 `useUiLanguage()`（`useSyncExternalStore`）订阅语言变化。
+- **首次运行**：采用系统语言并写回设置（`adoptSettings`，`useWaftmailStore.ts:274-285`）。后端 `language` 默认为 `""`，serde 遇到缺失时回退为 `"zh-CN"`。
+- **字体随语言切换**：`index.css:235-243` 中，`html:lang(zh-Hant)` 使用 PingFang TC 字体栈，`html:lang(ja)` 使用 Hiragino Sans 字体栈；启动动画的部分样式在 en、fr、es 下有差异（`index.css:708-710`）。
+- **Intl 依赖**：`Intl.RelativeTimeFormat`、`DateTimeFormat`（多种选项）、`NumberFormat`、`ListFormat`（追踪器 vendor 列表）、`DisplayNames`（翻译目标语言名称）、`toLocaleString` / `toLocaleTimeString`。
+- **原生侧另有文案表**：`tray.rs:47-80`、`menu_bar.rs:25-47`、`sign_in_notch.rs:41-51`、`mail_notifications.rs:10-19` 各自用 `match language` 写了 6 种语言；未知语言回退为 zh-CN。`save_settings` 修改语言后，会调用 `tray::relabel` 和 `menu_bar::apply` 刷新这些文案。
+- **与 UI 语言无关的两组语言**：
+  - 内容翻译目标语言：17 种（`emailTranslator.ts`），是另一套概念。
+  - NSIS 安装器语言：6 种（`tauri.conf.json`）。
+- **测试**：`tests/ui-localization.test.mjs`（`pnpm test:i18n`）。
+- **迁移要点**：
+  - Rust 侧继续使用同一批 JSON（例如 `include_str!` 加 serde），保留“中文源串作 key”“缺失时回退中文”“诊断串模式匹配”三条语义。
+  - Intl 输出用 ICU4X 对齐，用 `tests/unit/listTime.test.mjs` 等现有用例做对照。
+
+---
+
+## 6. 持久化、环境变量与隐藏功能
+
+### 6.1 localStorage 键（WebView 私有存储，迁移到原生后会**全部丢失**，需要写迁移逻辑或明确放弃）
+| 键 | 内容 | 写入方 |
+|---|---|---|
+| `waftmail.theme` | 主题缓存，用于首帧避免闪烁 | store |
+| `waftmail.layout.v1` | `{listWidth, sidebarCollapsed}` | store |
+| `waftmail.collapsedLabels` | 已收起的标签节点 key 数组 | Sidebar |
+| `waftmail.snooze.last` | 上次选择的稍后预设 id | SnoozePopover |
+| `waftmail.moveTargets.v1` | 最近 12 个移动目标 | store / moveTargets |
+| `waftmail.aiReviewConsent` | 已同意 AI 复核的服务地址数组 | SecurityCard |
+| `waftmail.ui-language` | 界面语言缓存 | i18n |
+| `waftmail.firstRun.intro` | 启动动画是否已看过 | firstRun |
+| `waftmail.firstRun.tour` | 新手引导进度 | firstRun |
+
+### 6.2 `AppSettings` 24 个字段（后端持久化；前端默认值见 `useWaftmailStore.ts:206-231`）
+| 字段 | 前端默认值 | 备注 |
+|---|---|---|
+| language | 系统语言 | 后端默认 `""` |
+| theme | 读缓存，否则 system | — |
+| listDensity | card | — |
+| shortcutPreset | modern | — |
+| blockRemoteImages | true | **后端默认 false**（`models.rs:631`），前端的 true 只在设置加载完成前生效 |
+| blockTrackers | true | — |
+| darkenMessages | true | — |
+| sendDelaySeconds | 0 | — |
+| markReadOnOpen | true | — |
+| archiveAfterReply | false | — |
+| confirmBeforeTrash | false | — |
+| textZoom | 1.0 | — |
+| syncWindowDays | null（全部） | — |
+| autoExtractTodos | false | — |
+| todoScanHours | 48 | — |
+| todoRules | "" | 最长 1000 字 |
+| newMailNotifications | true | — |
+| signInNotch | true | 只在 macOS 生效 |
+| closeToTray | Linux 上为 false，其它平台为 true | — |
+| launchAtLogin | false | — |
+| startMinimized | false | — |
+| menuBarMode | false | 只在 macOS 生效 |
+| aiReply | null（使用默认预设） | 包括 quickReplies、tones、defaultTone、guidance |
+| accountOrganization | — | `{[accountId]: {alias, group}}` |
+
+另外三个独立的配置对象：`AiConfig`（6 项）、`DecisionConfig`（10 项）、`TranslationConfig`（8 项）；`AgentAccess` 3 项。字段明细见 2.19。
+
+### 6.3 环境变量（`WAFT_*`）与构建开关
+| 变量 | 位置 | 时机 | 作用 |
+|---|---|---|---|
+| `WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS` | `src-tauri/src/main_window.rs:28` | 运行时 | 覆盖主窗口隐藏后释放的延迟（默认 120s） |
+| `WAFT_OUTLOOK_CLIENT_ID` | `src-tauri/src/mail/oauth.rs:45`（`option_env!`） | **编译期** | 没有设置时 Outlook OAuth 按钮禁用（`AddAccountModal.tsx:739-750`） |
+| `WAFT_GMAIL_CLIENT_ID` | `mail/oauth.rs:44` | 编译期 | 后端支持 Gmail OAuth，但前端只对 Outlook 开放 OAuth |
+| `WAFT_QA_SIGN_IN_DIR` | `sign_in_notch.rs:197-202` | 运行时，仅调试构建 | 把放入该目录的 `.eml` 当作新邮件投递，用于测试刘海面板；文件名为 `*.trusted.eml` 时视为发件人已验证 |
+| `WAFT_STAND_IN`、`WAFT_START_AT` | `desktop_update.rs:249-262` | 仅测试 | 模拟更新安装器 |
+| `WAFT_TEST_MAIL_TLS_DIR`、`WAFT_TEST_MAIL_TLS_TRUSTED` | `mail/tls/tests.rs:298-299` | 仅测试 | TLS 测试夹具 |
+| `WAFT_PROBE` | `providers/discovery.rs:1934` | 仅测试 | 探测一台真实服务器 |
+| `WAFT_DISCOVERY_EMAIL`、`_LIST`、`_OUT`、`_JOBS` | `providers/discovery.rs:1968-1985` | 仅测试 | 批量自动发现 |
+| `WAFT_ICON_DOMAIN`、`WAFT_ICON_OUT` | `providers/domain_icon.rs:505-511` | 仅测试 | 抓取网站图标 |
+| `import.meta.env.DEV` | `main.tsx:126` | 前端编译期 | 安装 `window.__waftIntro` 调试工具 |
+| updater `pubkey` | `tauri.conf.json:37` | 构建配置 | 为空时整个更新 UI 隐藏 |
+
+前端 `src/` 中没有读取任何 `WAFT_*` 变量，也没有 feature flag 系统。
+
+### 6.4 隐藏功能、边界流程与平台分支（容易漏掉）
+1. **只在 macOS 出现**：Agent 访问页、刘海验证码开关、轻量模式开关、菜单栏或程序坞相关的描述文案、`restart_after_update`、右键路由。判断方式有两种：`USES_DOCK=/^Mac/i` 和 `KeyCap` 的 `/Mac|iPhone|iPad/`，两者略有差异。
+2. **轻量模式与“关闭窗口后继续在后台收信”联动**：开启轻量模式会同时开启 closeToTray；关闭 closeToTray 会同时关闭轻量模式。
+3. **列表外的值**：文字大小和同步范围会追加一个自定义选项；`sendDelaySeconds` 和 `todoScanHours` 不会，原生 select 会显示空白。
+4. **设置 tab 与 store 不同步**：窗口开着时，再次请求与 store 当前值相同的 tab 不会切换过去（`SettingsModal.tsx:1007-1024`）。
+5. **AI 设置的竞态**：`get_ai_config` 返回前切换开关，会用默认草稿覆盖已保存的配置（潜在 bug）。
+6. **WebDAV 依赖中文错误原文**：用 `UNTRUSTED_CERTIFICATE`、`LOCAL_NETWORK_DENIED` 两个中文常量做等值比较（`WebDavSettings.tsx:14-15`）。
+7. **作用对象不一致**：EML、导出正文、打印、拷贝信息、菜单里的退订都作用于 `lastMessage`（可能是草稿）；回复、转发、AI 回复作用于最新的非草稿邮件。
+8. **退订入口不一致**：菜单只提供 https；chip 还支持 mailto 和 RFC 8058 一键退订。
+9. **垃圾邮件**：不显示退订、不提取待办、不自动翻译、不自动 AI 复核、从不默认放行远程图片。
+10. **OTP 标已读规则不同**：列表 OTP 卡复制后 600ms 标为已读；Flow 的 OTP 复制后不标已读。
+11. **Flow 计数**：删除不计入“今日已处理”；`flowHandledToday` 不会按日期重置。
+12. **在归档文件夹里归档**：仍然 toast“已归档”，撤销会把邮件移到收件箱（是否 bug 待确认）。
+13. **头像首字母**：取 `slice(0,1)`，以 emoji 或代理对开头的名字会显示半个字符。哈希 `Math.abs(INT32_MIN)` 在 Rust 中会溢出。
+14. **未来时间的邮件**显示“刚刚”。
+15. **文件夹置顶**：API 支持 `isPinned`，但 UI 没有入口。
+16. **单例确认框**：`MailConfirmation` 已打开时，新的确认请求直接返回 false。
+17. **demo 账号**：id 以 `demo` 开头。很多功能会跳过它：内联图、本地存储面板、凭据同步、标签编辑、重新授权提示。
+18. **`get_cached_security_analysis`**：在 `tauri.ts:319` 定义了，但前端没有调用。
+19. **`translationForceRefresh`**：在 UI 中永远为 false，没有“强制重新翻译”的入口。
+20. **测试用 `data-*` 属性**：`data-tour`、`data-ai-feature`、`data-settings-back`、`data-ai-page`、`data-key-page`、`data-todo-rules`、`data-service`、`data-decision-status`、`data-desktop-update`、`data-update-notes`、`data-message-id`、`data-mail-selection-source`、`data-waft-scroll`、`data-translation-target`、`data-discard-draft`、`data-ignore-keyboard` 等。浏览器测试依赖这些属性定位元素；原生版本需要提供等价的测试钩子（如 GPUI 的 test id 或 debug selector）。
+
+---
+
+## 7. 后端接口索引（前端用到的全部）
+
+### 7.1 命令（115 个，按领域分组；前 110 个来自 `src/lib/tauri.ts`）
+- **启动 / 通知 / Agent**：`get_startup_issue`、`notification_permission`、`request_notification_permission`、`open_notification_settings`、`get_agent_access`、`save_agent_access`
+- **账号**：`list_provider_presets`、`discover_email_autoconfig`、`get_domain_icon`、`test_imap_connection`、`add_password_account`、`start_oauth_account`、`list_accounts`、`edit_account_profile`、`update_account_password`、`review_sync_ops`、`dismiss_review_op`、`retry_review_flag`、`account_removal_counts`、`local_storage_info`、`clear_local_storage`、`remove_account`
+- **文件夹与会话**：`list_folders`、`update_folder_meta`、`rename_folder`、`delete_folder`、`set_folder_hidden`、`list_threads`、`get_thread_detail`、`get_message_body`、`load_inline_images`、`set_message_spam`、`undo_message_spam`、`mutate_threads`、`discard_drafts`、`restore_messages`、`mark_folder_read`、`restore_unread`、`sync_account`、`search_messages`
+- **联系人**：`suggest_contacts`、`preview_contact_import`、`import_contacts_csv`、`export_contacts_csv`
+- **发送与设置**：`send_message`、`allow_image_sender`、`revoke_image_sender`、`list_allowed_image_senders`、`get_settings`、`save_settings`
+- **窗口 / 内存**：`trim_memory`、`release_main_window`、`keep_main_window`、`take_released_view`、`menu_bar_icon_in_view`、`take_missed_events`
+- **WebDAV**：`webdav_status`、`preview_webdav_sync`、`confirm_webdav_sync`、`cancel_webdav_preview`、`inspect_webdav_certificate`、`open_local_network_settings`、`sync_webdav_accounts`、`disconnect_webdav`、`webdav_credentials_status`、`prepare_webdav_credentials`、`confirm_webdav_credentials`、`retry_webdav_credentials`、`preview_webdav_credential_restore`、`confirm_webdav_credential_restore`、`cancel_webdav_credential_preview`、`disable_webdav_credentials`
+- **安全**：`get_cache_stats`、`get_cached_security_analysis`（未使用）、`verify_sender_domain`、`analyze_email_security`
+- **决策与分拣**：`get_decision_config`、`save_decision_config`、`decision_backfill`、`test_decision_connection`、`decision_check_draft`、`get_decision_status`、`decision_retry`、`set_thread_triage`、`get_message_triage`、`get_triage_counts`
+- **AI 与待办**：`get_ai_config`、`save_ai_config`、`test_ai_connection`、`ai_generate_reply`、`ai_ask_mail_selection`、`ai_polish_draft`（后三个经 Channel 流式返回）、`list_mail_todos`、`extract_mail_todos`、`add_mail_todo`、`rename_mail_todo`、`update_mail_todo`
+- **翻译**：`get_translation_config`、`save_translation_config`、`test_translation_config`、`translate_segments`、`clear_translation_cache`
+- **写信与投递**：`stage_attachment`、`save_draft`、`queue_delivery`、`undo_scheduled_delivery`、`open_compose_window`、`compose_window_draft`、`edit_local_draft`
+- **附件与链接**：`open_attachment`、`preview_mail_link`、`open_mail_link`、`prepare_forward_attachments`、`save_attachment_to_downloads`、`unsubscribe_message`、`export_message_eml`、`get_message_raw_source`
+- **其余 5 个直接 invoke**：`desktop_update_target`、`reserve_desktop_update`、`restart_after_update`、`release_desktop_update`（`useDesktopUpdater.ts`），`ai_cancel`（`aiStream.ts`）
+- **插件调用（不是 invoke）**：`plugin-opener` 的 `openUrl`、`revealItemInDir`；`plugin-updater` 的 `check`、`download`、`install`；`@tauri-apps/api/app` 的 `getVersion`；`getCurrentWindow()` 的 `setTitle`、`onCloseRequested`、`unminimize`、`setFocus`。
+
+### 7.2 事件
+| 事件 | 发出方 | 监听方 | payload / 用途 |
+|---|---|---|---|
+| `waftmail://release-main-window` | 后端 `main_window.rs` | App | 请求释放页面 |
+| `waftmail://data-changed` | 后端 | App（70ms 合并）、MailTodos、菜单栏（Rust） | 变化的范围 |
+| `waftmail://sync-status` | 后端 | App、Sidebar、MessageList | 同步进度与错误 |
+| `waftmail://delivery` | 后端 | App | 投递状态，用于撤销 toast |
+| `waftmail://ai-config-changed` | 后端 | App、ComposeWindow | AI 配置更新 |
+| `waftmail://todos-changed` | 后端 | MailTodos | 待办变化 |
+| `waftmail://decision-backfill` | 后端 | DecisionSettings | 布尔值，补分拣是否进行中 |
+| `waftmail://decision-status` | 后端 | DecisionSettings | `DecisionStatus` |
+| `waftmail://account-sync-changed` | 后端 | App、WebDavSettings | WebDAV 账号同步状态 |
+| `waftmail://mail-credential-sync-changed` | 后端 | WebDavCredentialSettings | 凭据同步状态 |
+| `waftmail://local-network-waiting` | 后端 | WebDavSettings | 布尔值，等待 macOS 本地网络权限 |
+| `waftmail://compose-requested` | 后端 `main_window.rs:447`（推断来源是菜单栏的“写新邮件”）。页面未在监听时，请求会挂起，等下一个页面加载后再送达 | App | 请求打开写信窗口 |
+| `waftmail://compose-finished` | 写信窗口（emitTo main） | App | 写信结束 |
+| `waftmail://compose-open-settings` | 写信窗口 | App | payload 为 tab 名 |
+| `waftmail:toggle-translate`（window） | useHotkeys | ThreadReader、FlowView | T 键 |
+| `waftmail:ai-reply`（window） | useHotkeys | AiReplyPopover | I 键 |
+| `waftmail:open-snooze`（window） | `lib/snooze.ts` | 可见的 SnoozePopover 触发按钮 | L / B 键，未认领时挂起 1.5s |
+| `waftmail:mail-text-action`（iframe 元素） | SandboxedEmailFrame、desktopContextMenu | MailTextActions | `{action:"menu"\|"translate", point?}` |
+| `window.__waftContextMenu(x,y)` | Rust `context_menu.rs` 调用 | `desktopContextMenu.ts` | 返回 bool 表示是否已处理 |
+
+---
+
+## 8. 设计令牌与动效常量（像素复刻用）
+
+### 8.1 颜色（`src/styles/index.css:3-131`；“—”表示本次没有摘录，需回查源码）
+| token | 浅色 | 深色 |
+|---|---|---|
+| `--waftmail-sidebar` | `rgba(241,243,246,.72)`（叠在 vibrancy 上） | `rgba(20,21,26,.62)` |
+| `--waftmail-list-bg` | `#f6f7f9` | `#121316` |
+| `--waftmail-paper` | `#fff` | `#17181c` |
+| `--waftmail-surface` | `#fff` | `#1b1d22` |
+| `--waftmail-surface-elevated` | `#fff` | `#202229` |
+| `--waftmail-row-active-bg` | `#fff`（Windows 上为 `#eaf0fc`） | `#22242c` |
+| `--waftmail-ink` / `-2` / `-3` | `#18181c` / `#585963` / `#8c8d96` | `#eceef2` / `#9a9da8` / `#636773` |
+| `--waftmail-wash` / `-strong` | `rgba(15,18,28,.042)` / `.072` | `rgba(255,255,255,.05)` / `.088` |
+| `--waftmail-accent` / `-text` / `-soft` | `#2563eb` / `#1d4ed8` / `rgba(37,99,235,.095)` | `#3b82f6` / `#7cb3ff` / `rgba(59,130,246,.14)` |
+| `--waftmail-amber` / `green` / `red` | `#d97706` / `#16a34a` / `#dc2626` | `#f59e0b` / `#34d399` / `#f87171` |
+| `--waftmail-border` / `-subtle` / `-strong` | `rgba(15,18,28,.068)` / `.04` / `.12` | — |
+| `--waftmail-keycap-bg` | `#e9ecf2` | `#393d49` |
+| `--waftmail-settings-bg` | `#f5f5f7` | `#16171b` |
+| `--waftmail-settings-sidebar` | `rgba(244,245,248,.88)` | `rgba(28,29,34,.88)` |
+| `--waftmail-settings-card` | `#fff` | `#202127` |
+| Linux 侧栏 | `#eff1f5` | `#1d1f24` |
+| 硬编码颜色 | 开关、返回按钮、语气单选用 `#007AFF`；成功底 `rgba(22,163,74,.1)`；失败底 `rgba(220,38,38,.1)`；警告底 `rgba(217,119,6,.14)` | — |
+
+### 8.2 字体与通用类
+- **字体栈**：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI"`，`font-feature-settings "cv02","cv03","cv04","cv11"`，开启 antialiased。zh-Hant 和 ja 另有字体栈。
+- **全局 `user-select: none`**，只有 `.waftmail-selectable` 等少数元素可选中文字。
+- **材质**：
+  - `.waftmail-liquid-pill`：高 32，`blur(20px) saturate(165%)`。
+  - `.waftmail-liquid-seg`：高 31，`min-width 34`，padding `0 9px`。
+  - `.waftmail-glass`：`blur(22px) saturate(165%)`。
+  - `.waftmail-dropdown-menu`：`blur(28px) saturate(185%)`。
+  - Windows 上带拖动区的 glass 元素关闭 blur。
+- **按压效果** `.press-scale`：按下时 scale 0.97，transform 150ms，颜色 120ms。
+- **滚动条** `.waftmail-scroll`：宽 10px，thumb 最小高 32px。
+- **注意 CSS 层叠**：`index.css` 没有使用 `@layer`。这些自定义类不在任何 layer 中，优先级高于 Tailwind v4 的 utilities（它们在 `@layer utilities` 里），所以组件上写的 `w-[32px] p-0`、`h-7 rounded-lg` 等可能被覆盖。**像素值必须以 DevTools 的计算样式或截图为准，不能照搬类名**。
+
+### 8.3 动效（`src/lib/motion.ts` 等）
+| 名称 | 参数 |
+|---|---|
+| `EASE_APPLE` | cubic-bezier(0.22, 1, 0.36, 1) |
+| `SPRING_SNAPPY` | stiffness 520 / damping 38 / mass 0.9 |
+| `SPRING_GENTLE` | 380 / 34 / 1 |
+| `SPRING_TACTILE` | 600 / 28 |
+| SlidingTabs pill | 460 / 34 |
+| `TRANSITION_FAST` | 140ms EASE_APPLE |
+| `TRANSITION_BASE` | 200ms |
+| 菜单 | 打开 160ms、关闭 110ms；popover 打开 170ms、关闭 120ms |
+| tooltip | 延迟 380ms，动画 140ms |
+| Radix Switch | 颜色 180ms，拇指 200ms |
+| 共享元素 | `waftmail-folder-pill`、`settings-nav-pill`、`settings-ai-pane` |
+
+---
+
+## 9. 不确定项（需实测，不要据此直接实现）
+1. sonner toast 的默认时长：代码没有设置，推断约 4s。
+2. `ModalDialog` 是否有退场动画：Radix Presence 可能立即卸载。
+3. Radix 在捕获阶段处理 Esc：关闭设置、菜单或弹层时，是否会连带清空多选；`AccountPasswordForm` 中按 Esc 是否会关闭整个设置窗。
+4. `backdrop-blur-xs` 的实际值（推断为 Tailwind v4 的 4px）；liquid 控件的最终尺寸（见 8.2 的层叠问题）。
+5. tiptap 的默认快捷键集合（代码没有显式配置）。
+6. 写信窗口能否拖入附件：代码中没有实现，Tauri 的原生文件拖放事件也没有接入。
+7. 正式发布构建是否在 CI 注入了 updater pubkey。
+8. 焦点在 iframe 内时：WebKit 下 T、Shift+F10 是否生效；全局单键快捷键是否失效。
+9. Windows（WebView2）的右键路由：Rust 侧没有对应分支，前端的监听是否生效。
+10. cmdk 默认的 vim 绑定（Ctrl+N/P/J/K）与全局 Ctrl+N 写信是否冲突。
+11. 单实例回调的具体行为；macOS 应用菜单是否就是 Tauri 默认菜单（WebView 中拷贝、粘贴、撤销依赖它的编辑菜单）。
+12. 点击标签颜色色块后，右键菜单是否保持打开。
+13. 稍后处理文件夹的后端排序方式：如果不是按时间倒序，日期分组标题可能重复出现。
+14. 附件预览模态打开时，全局快捷键是否仍然生效（它没有设置 `data-ignore-keyboard`）。
+15. 纯文本邮件（后端包成 `<pre>`）整封翻译后正文是否不变。
+16. `NotificationPermissionRow` 返回 null 时，`SettingsCard` 是否多出一条分隔线（双线）。是否保留这个怪癖，需要设计确认。
+
+---
+
+## 10. GPUI 复刻风险（按风险从高到低）
+1. **HTML 邮件渲染**（`SandboxedEmailFrame`、`emailSanitizer`、`darkFormatter`、`emailTranslator`）。
+   - 依赖 iframe 和 DOM 的能力有：清洗（只取 body）、CSP 与网络策略、高度测量、CSS `zoom` 适配与 0.55 阈值、`:has` 放宽阅读列、链接 rect 与 `elementFromPoint` 命中校验、文本选区与 range rects、深色模式两层处理（需要 computed style）、翻译时按 computed display 分段并回填、引用折叠、cid 图片注入、打印。
+   - 每封展开的邮件各有一个独立文档。
+   - 可选方案：Blitz（Stylo + Taffy + Parley + Vello）嵌入 GPUI，或每封邮件嵌一个 WebView。两者都要用 `tests/browser/equivalence` 的语料对拍。
+2. **富文本编辑器与收件人输入**。tiptap 的 HTML 往返、粘贴图片、撤销历史、placeholder、链接和颜色，以及 `RecipientField`（react-aria ComboBox + TagGroup）的分隔符、粘贴、IME。GPUI 没有现成的富文本编辑器，写信窗口是从零实现工作量最大的部分。
+3. **材质与动效的像素一致性**：
+   - backdrop blur：liquid pill 20、glass 22、dropdown 28，以及遮罩模糊；macOS vibrancy。
+   - 共享元素 spring（文件夹 pill、设置导航、SlidingTabs）。
+   - height:auto 展开、带退场动画的 `AnimatePresence`（Flow 卡片方向、popLayout 列表、数字滚动）。
+   - CSS 层叠导致类名与实际像素不一致。
+   - 0.5px 细线与半透明叠色。
+   - 需要 spring 求解器，并支持“减少动态效果”。
+4. **键盘、焦点与控件语义**：
+   - Radix（Dialog、Dropdown、ContextMenu、Popover、Tooltip）、cmdk、react-aria 的键盘、typeahead、碰撞翻转和焦点归还规则。
+   - 28 个全局键位及其守卫顺序、Escape 链。
+   - 23 个原生 `<select>`（弹出层是系统菜单）、`datetime-local`、`<dialog>`、`datalist`、`<details>`、HTML 表单校验气泡。
+   - IME：一部分输入有守卫，一部分没有。
+   - 拖放（5px 阈值、ghost、拖后抑制点击）。
+   - 这些在 GPUI 中都要自建，并且逐项对齐行为。
+5. **多窗口协议、状态与本地化迁移**：
+   - 写信窗口与主窗口之间的跨窗口事件（完成、打开设置、更新前关闭并保存）。
+   - 主窗口释放与视图恢复（`ReleasedView` v1、补发漏掉的事件）。
+   - 9 个 localStorage 键需要迁移，否则用户的布局、引导进度、AI 复核同意、最近移动目标都会丢失。
+   - Intl 格式化逐字一致：6 种语言 × 相对时间、日期、列表、语言名。
+   - 后端中文错误串与前端的字符串契约（`uiDiagnostic` 的模式匹配、WebDAV 的等值比较）。
+
+其它中等风险：
+- 虚拟列表行高不统一（`uniform_list` 不适用）。
+- 容器查询断点：216、400、560、600、768，以及 `useTooNarrow` 的离屏测量。
+- 视口断点 `sm` = 640。
+- 自建 toast 栈：可更新、可带 action、loading 状态，并且 loading toast 会阻止主窗口释放。
+- 头像哈希的 int32 行为。
+- 可访问性：大量 aria 角色，GPUI 的 a11y 支持有限。
+- 更新链路整体替换：plugin-updater 的签名校验和 manifest 的 history 解析。
+- 原生 Obj-C 部分（刘海面板、菜单栏）可以直接保留，风险低。

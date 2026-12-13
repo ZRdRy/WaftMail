@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Table cell heights</title>
+<!-- WebKit (RenderTableCell::logicalHeightForRowSizing) takes a cell's `height` (or height
+     attribute) as the least height of its rows, adding padding and border for content-box
+     cells, and grows the rows to fit more content. min-height and max-height do not apply to
+     cells, a percentage height does not size the rows of an auto-height table, and extra
+     table height goes to the rows without a fixed height. Covers the separated and collapsed
+     border models, rowspan cells and display:table-cell boxes. --><style>body{margin:0;font:14px/20px Helvetica} table{margin-bottom:6px} td{border:1px solid #999}</style></head><body>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:30px">a<br>b<br>c<br>d</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:30px;padding:5px">a<br>b<br>c<br>d</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:30px;padding:5px;box-sizing:border-box">a<br>b<br>c<br>d</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:100px;padding:5px">a<br>b</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:100px;padding:5px;box-sizing:border-box">a<br>b</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td style="height:30px">a</td><td style="height:44px;vertical-align:top">a<br>b<br>c<br>d<br>e</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr style="height:30px"><td>a</td><td style="height:20px">a<br>b<br>c</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="height:30%">a<br>b<br>c</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300" style="height:200px"><tr><td>a</td><td style="height:30px">a<br>b<br>c</td></tr><tr><td>x</td><td>y</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td>a</td><td style="max-height:20px">a<br>b<br>c</td><td style="min-height:90px">m</td></tr></table>
+<table cellspacing="0" cellpadding="4" width="300"><tr><td>a</td><td height="20">a<br>b<br>c</td></tr></table>
+<table cellspacing="0" cellpadding="4" width="300"><tr><td>a</td><td height="90">a</td></tr></table>
+<table cellspacing="0" width="300" style="border-collapse:collapse"><tr><td style="border:3px solid #000">a</td><td style="height:30px;border:5px solid #000">a<br>b<br>c<br>d</td></tr></table>
+<table cellspacing="0" width="300" style="border-collapse:collapse"><tr><td style="border:3px solid #000">a</td><td style="height:90px;border:5px solid #000;padding:4px">a</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td rowspan="2" style="height:120px">a</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td rowspan="2" style="height:20px">a<br>b<br>c<br>d<br>e</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<div style="display:table;width:300px"><div style="display:table-cell;height:20px;border:1px solid #999">a<br>b<br>c</div><div style="display:table-cell;max-height:10px;border:1px solid #999">x</div></div>
+<table cellspacing="0" cellpadding="0" width="300"><tr><td style="height:30px;vertical-align:bottom">a<br>b<br>c<br>d</td><td style="vertical-align:middle">m</td></tr></table>
+</body></html>

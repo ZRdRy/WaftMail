@@ -1,0 +1,68 @@
+[package]
+name = "waftmail-native"
+version = "0.1.0"
+description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "waftmail-native"
+path = "src/main.rs"
+
+# `--snapshot OUT.png --scale S` (src/ui_snapshot.rs): the main window drawn off screen at any
+# scale factor, for scripts/compare-ui-2x.sh. Needs GPUI's headless test platform, so it is never
+# part of a normal build: `cargo build --release -p waftmail-native --features ui-snapshot
+# --target-dir target/hidpi`.
+[features]
+ui-snapshot = ["gpui/test-support", "dep:gpui_platform_apple", "dep:image"]
+
+[dependencies]
+regex = "1"
+image = { version = "0.25.6", default-features = false, features = ["png"], optional = true }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+waftmail-mail-html = { path = "../../crates/mail-html" }
+waftmail-mail-view = { path = "../../crates/mail-view" }
+waftmail-core = { path = "../../crates/waftmail-core" }
+# Remote pictures in mail bodies (https only, no cookies or Referer; see its lib.rs).
+waftmail-remote-images = { path = "../../crates/remote-images" }
+url = "2"
+futures = "0.3"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# The compose window: the rich-text editor, and DOMPurify for the reply quote (src/compose).
+waftmail-rich-text = { path = "../../crates/rich-text" }
+html5ever = "0.40"
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+
+# tests/mail_app_e2e.rs: the window run against waftmail-core's loopback IMAP/SMTP servers
+# (crates/waftmail-core/tests/support). `test-tls-roots` makes the mail code trust the test's own
+# certificate authority (SSL_CERT_FILE); dev-dependency features are only in test builds, never
+# in `cargo build`.
+[dev-dependencies]
+waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots"] }
+# tests/remote_images_e2e.rs: the pictures come from the test's own HTTPS server
+# (crates/remote-images/tests/support), trusted through SSL_CERT_FILE in test builds only.
+waftmail-remote-images = { path = "../../crates/remote-images", features = ["test-roots"] }
+image = { version = "0.25.6", default-features = false, features = ["png"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+
+# The custom snooze time's date field reads the Mac's region format (src/datetime_field.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit", "test-support"], optional = true }
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
+# The interface's text system on its own, for tests/system_font_cjk_symbols.rs (the same
+# package and features gpui_platform already builds).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }

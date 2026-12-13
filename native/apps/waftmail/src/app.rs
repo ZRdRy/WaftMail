@@ -1,0 +1,1615 @@
+//! The main window: sidebar, mail list and reader, laid out and styled as the current
+//! interface (Sidebar.tsx, MessageList.tsx, ThreadReader.tsx; docs/native-rewrite/02 §4).
+
+use chrono::TimeZone;
+use futures::StreamExt;
+use gpui::{
+    actions, div, list, prelude::*, px, AnyElement, App, ClipboardItem, Context, FocusHandle,
+    FontWeight, ListAlignment, ListState, MouseButton, Rgba, ScrollHandle, SharedString, Window,
+};
+
+mod composing;
+mod confirm;
+mod custom_snooze;
+mod images_e2e;
+mod palette;
+mod links;
+mod animated_number;
+mod list;
+mod list_view;
+mod detail;
+mod mark_read_e2e;
+mod list_e2e;
+mod list_perf;
+mod mail;
+mod menu;
+mod move_picker;
+pub(crate) mod reader;
+pub(crate) mod settings;
+pub(crate) mod selectable;
+mod sidebar;
+mod thread_reader;
+mod toast;
+
+pub use list_perf::started as list_perf_started;
+
+use crate::i18n::Lang;
+use crate::model::{list_time, Mailbox, Thread, ThreadAction};
+use crate::snooze::snooze_choices;
+use confirm::ConfirmState;
+use menu::{Entry, Hint, Item, MenuState};
+use crate::scrollbar::{gutter_px, scrollbar, Source};
+use crate::theme::{shadows, Theme, DARK, LIGHT};
+use crate::widgets::{tabular_nums, avatar, icon, icon_pill, liquid_pill, seg, seg_divider, Hairline};
+
+actions!(
+    waft,
+    [Copy, NextMail, PreviousMail, ToggleSidebar, Quit, Archive, ToggleRead, ToggleStar, Trash, Snooze, MoveTo, TogglePalette]
+);
+
+/// What a menu item or a confirmed dialog does.
+#[derive(Clone, Debug)]
+pub(crate) enum MenuAction {
+    Thread(Vec<String>, ThreadAction),
+    /// The action, already confirmed.
+    Apply(Vec<String>, ThreadAction),
+    /// A toast's 撤销: the reverse action, without a toast of its own (`silent: true`).
+    Undo(Vec<String>, ThreadAction),
+    /// Spam asks first (`mutateThreads` with action "spam").
+    ConfirmSpam(Vec<String>),
+    /// Delete in Drafts, confirmed: the drafts of these conversations go, nothing else.
+    DiscardThreads(Vec<String>),
+    /// 深色模式下调暗邮件, switched and saved.
+    ToggleDarken,
+    /// 拷贝邮件信息: the subject and sender, put on the clipboard.
+    CopyInfo(String),
+    /// 自定义提醒时间: the dialog that asks for a date and time (`app/custom_snooze.rs`).
+    CustomSnooze(Vec<String>),
+    /// 移到 a destination (`moveThreads`, `app/move_picker.rs`).
+    Move(Vec<String>, crate::move_targets::Destination),
+    /// 移到文件夹… / 查找文件夹…: the folder picker (V).
+    OpenMovePicker(Vec<String>),
+    /// The 移到 toast's 撤销: each conversation back where it was (`undoMove`).
+    UndoMove(Vec<move_picker::Trip>),
+    /// Not built yet in the native client (folder picker, export, AI).
+    Pending(&'static str),
+    /// New mail, reply, forward, drafts (the compose window, `app/composing.rs`).
+    Compose(composing::ComposeAction),
+    /// A link in the mail body: check it, then open it or ask first.
+    OpenLink(waftmail_mail_html::LinkHit),
+    /// A link the user chose to open after the warning.
+    OpenUrl(String),
+    CopyLink(String),
+    /// 在文件夹中显示: a saved file selected in Finder (`revealFiles`).
+    RevealFile(std::path::PathBuf),
+    /// The account switcher and the labels' dialogs (`app/sidebar.rs`).
+    Sidebar(sidebar::SidebarAction),
+    /// Sync, sign-in and 撤销发送 (`app/mail.rs`).
+    Mail(mail::MailAction),
+    /// The settings dialog at a tab (a translation error's 翻译设置).
+    OpenSettings(&'static str),
+    /// 全部已读's 撤销 (`app/list_view.rs`).
+    List(list_view::ListAction),
+}
+
+pub const SIDEBAR_WIDTH: f32 = 220.;
+/// `ui-monospace` on macOS (SF Mono).
+pub const MONO: &str = ".AppleSystemUIFontMonospaced";
+pub const COLLAPSED_SIDEBAR_WIDTH: f32 = 92.;
+pub const DEFAULT_LIST_WIDTH: f32 = 368.;
+pub const MIN_LIST_WIDTH: f32 = 304.;
+/// Where the last snooze choice is kept (`waftmail.snooze.last` in the WebView's localStorage).
+const LAST_SNOOZE_KEY: &str = "snooze.last";
+pub const MIN_DETAIL_WIDTH: f32 = 440.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone)]
+enum Row {
+    Group(String),
+    Thread(usize),
+    /// 加载更早的邮件, under the conversations while there are more (app/list.rs).
+    More,
+}
+
+pub struct Options {
+    pub lang: Lang,
+    pub theme: ThemeChoice,
+    /// Paint the capture backdrop behind the translucent sidebar (comparison screenshots).
+    pub backdrop: bool,
+    pub select: Option<String>,
+    /// Opens a menu or dialog at startup, for screenshots: `menu`, `snooze` or `spam`.
+    pub demo: Option<String>,
+    /// Start the mail code (sync, sending) with account secrets kept here (`app/mail.rs`);
+    /// `None` in sample mode and for the seeded sample mailbox.
+    pub mail: Option<waftmail_core::CredentialStore>,
+}
+
+pub struct WaftApp {
+    mailbox: Mailbox,
+    lang: Lang,
+    theme_choice: ThemeChoice,
+    system_dark: bool,
+    backdrop: bool,
+    folder: &'static str,
+    /// What the list has read and how it reads more (`app/list.rs`).
+    list: list::ListData,
+    /// The counts drawn with `AnimatedNumber` (app/animated_number.rs).
+    numbers: animated_number::Numbers,
+    sidebar_collapsed: bool,
+    list_width: f32,
+    /// The snooze choice picked last (`lastSnoozeChoice`), highlighted when the popover opens.
+    last_snooze: Option<crate::snooze::SnoozeId>,
+    /// 深色模式下调暗邮件 (`darkenMessages`, on by default): in dark mode the mail is recoloured
+    /// for the dark reader; off, it is shown on a white sheet.
+    darken_messages: bool,
+    rows: Vec<Row>,
+    list_state: ListState,
+    reader_scroll: ScrollHandle,
+    selected: Option<String>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+    pub focus: FocusHandle,
+    menu: Option<MenuState>,
+    confirm: Option<ConfirmState>,
+    custom_snooze: Option<custom_snooze::CustomSnoozeState>,
+    /// Waft 设置 and the settings it keeps (`app/settings`).
+    settings: settings::SettingsState,
+    /// ⌘K: the command palette (`app/palette.rs`).
+    palette: Option<palette::PaletteState>,
+    /// 移到: the folder picker and the recently used destinations (`app/move_picker.rs`).
+    moves: move_picker::Moves,
+    me: gpui::WeakEntity<WaftApp>,
+    /// The link under the pointer and where it leads.
+    link_preview: Option<(String, waftmail_core::LinkPreview)>,
+    toaster: toast::Toaster,
+    /// The open conversation and its bodies (`app/thread_reader.rs`), the text menu and the
+    /// quote toggle (`app/reader.rs`).
+    reader: reader::ReaderState,
+    /// The mailbox shown, the open label, the label tree and dragging (`app/sidebar.rs`).
+    sidebar: sidebar::SidebarState,
+    /// Sync statuses, refreshes after the mail code's changes, sends (`app/mail.rs`).
+    mail: mail::MailState,
+    /// The open conversation's messages, read in the background (`app/detail.rs`).
+    detail: detail::DetailState,
+}
+
+const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
+    ("inbox", "收件箱", "inbox"),
+    ("starred", "星标邮件", "star"),
+    ("snoozed", "稍后处理", "clock"),
+    ("sent", "已发送", "send"),
+    ("drafts", "草稿箱", "file-text"),
+    ("archive", "归档邮件", "archive"),
+    ("spam", "垃圾邮件", "shield-alert"),
+    ("trash", "废纸篓", "trash2"),
+];
+
+impl WaftApp {
+    pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Read before the first body is laid out, so a dark reader never shows the other way first.
+        let darken_messages = mailbox.core.as_ref().and_then(|core| core.settings().ok()).map_or(true, |s| s.darken_messages);
+        let settings_state = settings::SettingsState::new(mailbox.core.as_ref(), options.lang, options.theme);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                while rx.try_recv().is_ok() {}
+                let alive = this
+                    .update(cx, |app, cx| {
+                        for body in app.reader_bodies() {
+                            body.borrow_mut().doc.poll_resources();
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |app, window, cx| {
+            app.system_dark = matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            );
+            app.reload_body();
+            cx.notify();
+        })
+        .detach();
+        let system_dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        let list = list::ListData::new(&mailbox.threads, mailbox.first_page_more);
+        let mut app = Self {
+            mailbox,
+            lang: options.lang,
+            theme_choice: options.theme,
+            system_dark,
+            backdrop: options.backdrop,
+            folder: "inbox",
+            list,
+            numbers: Default::default(),
+            sidebar_collapsed: false,
+            list_width: DEFAULT_LIST_WIDTH,
+            last_snooze: None,
+            darken_messages,
+            rows: Vec::new(),
+            list_state: ListState::new(0, ListAlignment::Top, px(400.)),
+            reader_scroll: ScrollHandle::new(),
+            selected: None,
+            wake: tx,
+            focus: cx.focus_handle(),
+            menu: None,
+            confirm: None,
+            custom_snooze: None,
+            settings: settings_state,
+            palette: None,
+            moves: Default::default(),
+            me: cx.entity().downgrade(),
+            link_preview: None,
+            toaster: Default::default(),
+            reader: reader::ReaderState::new(cx),
+            sidebar: sidebar::SidebarState::new(),
+            mail: mail::MailState::new(cx),
+            detail: detail::DetailState::new(cx),
+        };
+        app.load_sidebar();
+        // What the interface saved in the background (Core::save_ui_value) and is not written
+        // yet is written before the app quits.
+        if let Some(core) = app.mailbox.core.clone() {
+            cx.on_app_quit(move |_, _| {
+                if let Err(e) = core.flush_ui_values() {
+                    eprintln!("[waftmail-native] could not save interface state: {e}");
+                }
+                async {}
+            })
+            .detach();
+        }
+        app.rebuild_rows();
+        app.start_mail(options.mail.clone(), window, cx);
+        if let Some(id) = options.select {
+            app.select_thread(&id);
+        }
+        // WAFT_PROBE_TEXT="13:500:Lumen Cloud|11:400:18分钟前" prints each text's width as the
+        // interface lays it out (size in px, CSS weight), for comparisons with WebKit.
+        if let Ok(spec) = std::env::var("WAFT_PROBE_TEXT") {
+            cx.defer_in(window, move |_, window, _| {
+                for item in spec.split('|') {
+                    let mut parts = item.splitn(3, ':');
+                    let (Some(size), Some(weight), Some(text)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                    let (Ok(size), Ok(weight)) = (size.parse::<f32>(), weight.parse::<f32>()) else { continue };
+                    let mut font = gpui::font(".SystemUIFont");
+                    font.weight = gpui::FontWeight(weight);
+                    let run = gpui::TextRun { letter_spacing: Default::default(), len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+                    let line = window.text_system().shape_line(text.to_string().into(), px(size), &[run], None);
+                    eprintln!("probe {size}px {weight} {text:?} width {}", f32::from(line.width));
+                }
+            });
+        }
+        // The snooze choice picked last, from an earlier run (`lastSnoozeChoice`).
+        if let Some(core) = app.mailbox.core.clone() {
+            let read = cx.background_spawn(async move { core.ui_value(LAST_SNOOZE_KEY).ok().flatten() });
+            cx.spawn(async move |this, cx| {
+                let last = read.await.as_deref().and_then(crate::snooze::SnoozeId::parse);
+                let _ = this.update(cx, |app, _| {
+                    if app.last_snooze.is_none() {
+                        app.last_snooze = last;
+                    }
+                });
+            })
+            .detach();
+        }
+        // The destinations 移到 used last, from an earlier run (`recentMoveTargets`).
+        app.load_recent_moves(cx);
+        if let Some(demo) = options.demo {
+            let ids = app.targets();
+            cx.defer_in(window, move |app, window, cx| match demo.as_str() {
+                "menu" | "snooze" => {
+                    // A right click on the first conversation (at 420, 200, as the reference does).
+                    let first = app.rows.iter().find_map(|r| match r {
+                        Row::Thread(i) => Some(app.mailbox.threads[*i].id.clone()),
+                        _ => None,
+                    });
+                    let entries = app.thread_menu_entries(first.into_iter().collect());
+                    app.open_context_menu(gpui::point(px(420.), px(200.)), entries, window, cx);
+                    if demo == "snooze" {
+                        if let Some(menu) = app.menu.as_mut() {
+                            menu.highlighted = Some(4);
+                            menu.sub = Some((4, Some(1)));
+                        }
+                    } else if let Some(menu) = app.menu.as_mut() {
+                        menu.highlighted = Some(1);
+                    }
+                }
+                // L: the snooze choices below the reader's clock button.
+                "snooze-popover" => app.open_snooze_menu(window, cx),
+                // L, then 自定义提醒时间: the dialog with an hour from now.
+                "custom-snooze" => app.open_custom_snooze(ids.clone(), window, cx),
+                // 设置提醒 with an hour ago: the message under the field.
+                "custom-snooze-error" => {
+                    app.open_custom_snooze(ids.clone(), window, cx);
+                    if let Some(state) = app.custom_snooze.as_mut() {
+                        let past = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).and_then(|d| d.and_hms_opt(8, 30, 0)).unwrap_or_default();
+                        state.field = crate::datetime_field::DateTimeField::new(state.field.format.clone(), past);
+                    }
+                    app.submit_custom_snooze(window, cx);
+                }
+                // Typed into the field, number by number, then 设置提醒: 2027/01/05 08:00.
+                "custom-snooze-type" => {
+                    app.open_custom_snooze(ids.clone(), window, cx);
+                    if let Some(state) = app.custom_snooze.as_mut() {
+                        let at = std::time::Instant::now();
+                        state.field.focus_first();
+                        for d in [2, 0, 2, 7, 0, 1, 0, 5, 0, 8, 0, 0] {
+                            state.field.type_digit(d, at);
+                        }
+                    }
+                    app.submit_custom_snooze(window, cx);
+                }
+                // The 更多操作 menu with its first item highlighted (ArrowDown after the click),
+                // or with the 移到 submenu open and its first item highlighted (ArrowRight);
+                // "-recent" after a move to 账单.
+                demo @ ("reader-menu" | "reader-menu-move" | "reader-menu-move-recent") => {
+                    if demo.ends_with("-recent") {
+                        app.moves.recent = vec!["acct-personal:账单".into()];
+                    }
+                    app.open_more_menu(window, cx);
+                    let move_sub = demo != "reader-menu";
+                    if let Some(menu) = app.menu.as_mut() {
+                        let target = if move_sub {
+                            menu.entries.iter().position(|e| matches!(e, Entry::Item(Item { submenu: Some(_), .. })))
+                        } else {
+                            Some(0)
+                        };
+                        menu.highlighted = target;
+                        if move_sub {
+                            menu.sub = target.map(|ix| (ix, Some(0)));
+                        }
+                    }
+                }
+                "spam" => app.run_menu_action(MenuAction::ConfirmSpam(ids), window, cx),
+                // Drafts, its first conversation, then delete (⌫): discards the draft, or asks
+                // first with 删除前确认 on.
+                "drafts-trash" => {
+                    app.select_folder("drafts", None, cx);
+                    app.when_list_settled(window, cx, |app, window, cx| {
+                        let first = app.visible_ids().into_iter().next();
+                        if let Some(id) = first {
+                            app.select_thread(&id);
+                            app.mutate(vec![id], ThreadAction::Trash, window, cx);
+                        }
+                        cx.notify();
+                    });
+                }
+                // A link whose text names another site, clicked; and the pointer over a link.
+                "link-warning" => app.activate_link(
+                    waftmail_mail_html::LinkHit { href: "https://evil.example/login".into(), label: "https://bank.example".into() },
+                    window,
+                    cx,
+                ),
+                "link-preview" => {
+                    // After the start-up appearance change has reloaded the body.
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update_in(cx, |app, window, cx| {
+                            app.on_link_event(
+                                waftmail_mail_view::LinkEvent::Hover(Some(
+                                    "https://www.lumen-cloud.example/billing?ref=mail".into(),
+                                )),
+                                window,
+                                cx,
+                            )
+                        });
+                    })
+                    .detach();
+                }
+                // The archive toast, and with "toasts" two before it, as ui-reference shows them.
+                demo @ ("toast" | "toasts") => {
+                    let stacked = demo == "toasts";
+                    cx.spawn_in(window, async move |this, cx| {
+                        let executor = cx.background_executor().clone();
+                        let pause = |ms| executor.timer(std::time::Duration::from_millis(ms));
+                        pause(1500).await;
+                        if stacked {
+                            let _ = this.update(cx, |app, cx| app.toast(toast::ToastKind::Normal, "没有未读邮件".into(), None, cx));
+                            pause(120).await;
+                            let _ = this.update(cx, |app, cx| {
+                                app.toast(toast::ToastKind::Error, "操作未完成：网络连接已断开".into(), None, cx)
+                            });
+                            pause(120).await;
+                        }
+                        let _ = this.update(cx, |app, cx| {
+                            let undo = Some(("撤销".into(), MenuAction::Pending("demo undo")));
+                            app.toast(toast::ToastKind::Success, "已归档".into(), undo, cx)
+                        });
+                    })
+                    .detach();
+                }
+                "link-menu" => app.on_link_event(
+                    waftmail_mail_view::LinkEvent::Menu(
+                        waftmail_mail_html::LinkHit { href: "https://www.lumen-cloud.example/billing".into(), label: "Billing".into() },
+                        gpui::point(px(800.), px(400.)),
+                    ),
+                    window,
+                    cx,
+                ),
+                // V: the 移到文件夹 picker, and `move-e2e:<search>` (app/move_picker.rs).
+                demo if demo.starts_with("move-") => app.move_demo(demo, window, cx),
+                demo if demo.starts_with("palette") => app.palette_demo(demo, window, cx),
+                demo if demo.starts_with("sidebar") => app.sidebar_demo(demo, window, cx),
+                // Timings on a large mailbox (app/list_perf.rs).
+                "list-perf" => app.list_perf_demo(window, cx),
+                // Paging, scopes, filters, refreshes and stale reads (app/list_e2e.rs).
+                "list-e2e" => app.list_demo(window, cx),
+                // A plain-text mail translated against loopback servers (app/reader/plain_translation_e2e.rs).
+                demo if demo.starts_with("translate-plain-e2e") => app.plain_translation_e2e(demo, window, cx),
+                demo if demo.starts_with("reader-") => app.reader_demo(demo, window, cx),
+                // A conversation's cards: `thread-expand:3`, `thread-focus:2`, … (app/thread_reader.rs).
+                demo if demo.starts_with("thread-") => app.thread_demo(demo, window, cx),
+                demo if demo.starts_with("compose") => app.compose_demo(demo, window, cx),
+                // 添加邮箱账号 and the strip under the list (app/mail/add_account.rs).
+                demo if demo.starts_with("add-account") || demo.starts_with("strip-") => app.account_demo(demo, window, cx),
+                // Sync and send against loopback servers (`mail-e2e:<imap>:<smtp>`, app/mail.rs).
+                demo if demo.starts_with("mail-") => app.mail_demo(demo, window, cx),
+                // Remote pictures against loopback servers (`images-e2e:<imap>:<smtp>`, app/images_e2e.rs).
+                demo if demo.starts_with("images-e2e") => app.images_demo(demo, window, cx),
+                // Waft 设置 on a page (`settings-general`, …), and `settings-e2e` (app/settings).
+                demo if demo.starts_with("settings") => app.settings_demo(demo, window, cx),
+                // 列表密度 紧凑单行, as the setting leaves the list.
+                "list-compact" => app.change_setting(settings::values::Change::ListDensity("list".into()), cx),
+                // 全部已读 against loopback servers (`mark-read-e2e:…`, app/mark_read_e2e.rs).
+                demo if demo.starts_with("mark-read-e2e") => app.mark_read_demo(demo, window, cx),
+                // The list's loading, empty and error states and its filters (app/list_view.rs).
+                demo if demo.starts_with("list-") => app.list_state_demo(demo, window, cx),
+                _ => {}
+            });
+        }
+        app
+    }
+
+    /// `rememberSnoozeChoice`: highlighted first the next time the snooze choices open, in
+    /// this run and the next ones (saved in the background).
+    pub(crate) fn remember_snooze(&mut self, id: crate::snooze::SnoozeId, cx: &mut Context<Self>) {
+        self.last_snooze = Some(id);
+        if let Some(core) = &self.mailbox.core {
+            core.save_ui_value(LAST_SNOOZE_KEY, id.as_str());
+        }
+    }
+
+    fn theme(&self) -> &'static Theme {
+        let dark = match self.theme_choice {
+            ThemeChoice::System => self.system_dark,
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
+        };
+        if dark { &DARK } else { &LIGHT }
+    }
+
+    /// The conversations the list shows: what it has read of its scope (app/list.rs).
+    fn visible_threads(&self) -> Vec<usize> {
+        (0..self.mailbox.threads.len()).collect()
+    }
+
+    fn select_thread(&mut self, id: &str) {
+        self.selected = Some(id.to_owned());
+        self.note_selected(id);
+        // Opening a conversation marks it read (settings.markReadOnOpen, on by default), in
+        // the database too, without a toast. A failed write leaves it unread, as in the app.
+        if self.settings.values.mark_read_on_open && self.mailbox.thread(id).is_some_and(|t| t.unread) {
+            self.note_marked_read(id);
+            if let Err(e) = self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
+                eprintln!("[waftmail-native] could not mark {id} read: {e}");
+            }
+        }
+        self.load_thread();
+        // MessageList follows the selection into view.
+        self.reveal_selected();
+    }
+
+    fn selected_thread(&self) -> Option<&Thread> {
+        self.selected.as_ref().and_then(|id| self.mailbox.thread(id))
+    }
+
+    /// J / K: the next or previous conversation (`threads[cur ± 1]`). Near the end of what
+    /// is loaded, the next page is read, as the list scrolling there does.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.mailbox.threads.len();
+        if n == 0 {
+            return;
+        }
+        let current = self.selected.as_ref().and_then(|id| self.mailbox.threads.iter().position(|t| &t.id == id));
+        let next = match current {
+            Some(p) => (p as isize + delta).clamp(0, n as isize - 1) as usize,
+            None => 0,
+        };
+        let id = self.mailbox.threads[next].id.clone();
+        // Scrolled into view as every selection is (`reveal_selected`).
+        self.select_thread(&id);
+        if next + 6 >= n && self.list.has_more {
+            self.load_more(cx);
+        }
+        cx.notify();
+    }
+
+    /// `mutateThreads`: applies an action to conversations and, when the open one leaves the
+    /// list, opens the one that takes its place (or the last one).
+    fn mutate(&mut self, ids: Vec<String>, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        if action == ThreadAction::Spam {
+            return self.run_menu_action(MenuAction::ConfirmSpam(ids), window, cx);
+        }
+        if action == ThreadAction::Trash {
+            // In Drafts, deleting removes the drafts and leaves the mail they answer where it
+            // is; anything else goes to the Trash. Either asks first with 删除前确认 on.
+            let discarding = self.discards_drafts(&ids);
+            if self.confirm_before_trash() {
+                let lang = self.lang;
+                let rows = vec![(lang.t("会话"), ids.len().to_string())];
+                let state = if discarding {
+                    ConfirmState {
+                        title: lang.t("舍弃草稿？"),
+                        reason: lang.t("只删除草稿，会话里的其他邮件不受影响。"),
+                        rows,
+                        cancel: lang.t("取消"),
+                        accept: lang.t("舍弃草稿"),
+                        on_accept: MenuAction::DiscardThreads(ids),
+                        focused: 0,
+                        keyboard: false,
+                        focus: cx.focus_handle(),
+                    }
+                } else {
+                    ConfirmState {
+                        title: lang.t("移至废纸篓？"),
+                        reason: lang.t("所选会话可在废纸篓中找回。"),
+                        rows,
+                        cancel: lang.t("取消"),
+                        accept: lang.t("移至废纸篓"),
+                        on_accept: MenuAction::Apply(ids, ThreadAction::Trash),
+                        focused: 0,
+                        keyboard: false,
+                        focus: cx.focus_handle(),
+                    }
+                };
+                return self.ask(state, window, cx);
+            }
+            if discarding {
+                return self.discard_threads(ids, cx);
+            }
+        }
+        self.apply(ids, action, cx);
+    }
+
+    /// `discardsDrafts`: in Drafts, when every one of these conversations holds a draft.
+    /// Mail without one that is open there (from a search, say) is deleted as usual.
+    pub(super) fn discards_drafts(&self, ids: &[String]) -> bool {
+        let holds: Vec<bool> =
+            ids.iter().map(|id| self.mailbox.thread(id).is_some_and(|t| t.is_draft)).collect();
+        crate::model::discards_drafts(self.folder, &holds)
+    }
+
+    /// 删除前确认 (`confirmBeforeTrash`), as stored when the window opened or as changed in
+    /// Settings since. Off (the app's default) without the mail database.
+    fn confirm_before_trash(&self) -> bool {
+        self.settings.values.confirm_before_trash
+    }
+
+    /// After `ids` left the list that read `before`: if the open conversation was one of
+    /// them, the one that takes its place opens (or the last one, or none). As in
+    /// `mutateThreads` it only shows it: being opened this way doesn't mark it read.
+    pub(super) fn reselect_after_removal(&mut self, before: &[String], current: Option<String>, ids: &[String]) {
+        let Some(cur) = current.filter(|c| ids.contains(c)) else {
+            return;
+        };
+        let idx = before.iter().position(|id| *id == cur).unwrap_or(0);
+        let remaining: Vec<&String> = before.iter().filter(|id| !ids.contains(id)).collect();
+        match remaining.get(idx.min(remaining.len().saturating_sub(1))) {
+            Some(id) => {
+                self.selected = Some((*id).clone());
+                self.load_thread();
+                self.reveal_selected();
+            }
+            None => {
+                self.selected = None;
+                self.reader.thread = None;
+            }
+        }
+    }
+
+    /// The ids of the conversations the list shows, in order.
+    pub(super) fn visible_ids(&self) -> Vec<String> {
+        self.visible_threads().iter().map(|&i| self.mailbox.threads[i].id.clone()).collect()
+    }
+
+    /// The action, then the toast that says what happened, with 撤销 where it can be undone.
+    fn apply(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) {
+        if !self.apply_quietly(ids.clone(), action, cx) {
+            return;
+        }
+        let lang = self.lang;
+        let title = match action {
+            ThreadAction::Snooze(until) => {
+                let when = chrono::Local.timestamp_millis_opt(until).single().map(|d| crate::snooze::medium_datetime(d, lang));
+                match when {
+                    Some(when) => lang.tf("将于 {0} 回到收件箱", &[&when]),
+                    None => lang.t("已设稍后提醒"),
+                }
+            }
+            _ => lang.t(action.toast_label()),
+        };
+        let undo = action.undo().map(|undo| (lang.t("撤销"), MenuAction::Undo(ids, undo)));
+        self.toast(toast::ToastKind::Success, title, undo, cx);
+    }
+
+    /// The action without a toast of its own; false (with an error toast) when it failed.
+    fn apply_quietly(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> bool {
+        let before = self.visible_ids();
+        let current = self.selected.clone();
+        let removing = self.removes_from_list(action);
+        if let Err(e) = self.mailbox.apply(&ids, action, self.folder) {
+            // `toast.error(uiText("操作未完成：{0}", String(error)))`; nothing changed.
+            let title = self.lang.tf("操作未完成：{0}", &[&e]);
+            self.toast(toast::ToastKind::Error, title, None, cx);
+            return false;
+        }
+        self.list_changed(&ids, removing, &before, current, cx);
+        cx.notify();
+        true
+    }
+
+    /// The conversations an action from the keyboard or toolbar applies to.
+    fn targets(&self) -> Vec<String> {
+        self.selected.iter().cloned().collect()
+    }
+
+    fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.targets();
+        let unread = ids.first().and_then(|id| self.mailbox.thread(id)).is_some_and(|t| t.unread);
+        self.mutate(ids, if unread { ThreadAction::Read } else { ThreadAction::Unread }, window, cx);
+    }
+
+    fn toggle_star(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.targets();
+        let starred = ids.first().and_then(|id| self.mailbox.thread(id)).is_some_and(|t| t.starred);
+        self.mutate(ids, if starred { ThreadAction::Unstar } else { ThreadAction::Star }, window, cx);
+    }
+
+    fn snooze_entries(&self, ids: &[String]) -> Vec<Entry> {
+        let lang = self.lang;
+        let t = self.theme();
+        let mut entries: Vec<Entry> = snooze_choices(self.now_ms(), lang)
+            .into_iter()
+            .map(|c| {
+                Entry::item(c.id.icon(), t.amber, c.label, Some(Hint::Detail(c.hint)), MenuAction::Thread(ids.to_vec(), ThreadAction::Snooze(c.until_ms)))
+            })
+            .collect();
+        entries.push(Entry::item("clock", t.amber, lang.t("自定义提醒时间"), None, MenuAction::CustomSnooze(ids.to_vec())));
+        entries
+    }
+
+    /// The row menu (`ThreadMenuItems`).
+    fn thread_menu_entries(&self, ids: Vec<String>) -> Vec<Entry> {
+        let lang = self.lang;
+        let t = self.theme();
+        let members: Vec<&Thread> = ids.iter().filter_map(|id| self.mailbox.thread(id)).collect();
+        let any_unread = members.iter().any(|x| x.unread);
+        let all_starred = !members.is_empty() && members.iter().all(|x| x.starred);
+        let all_trash = !members.is_empty() && members.iter().all(|x| x.folder == "trash");
+        let mut entries = Vec::new();
+        if ids.len() > 1 {
+            entries.push(Entry::Label(lang.tf("已选 {0} 个会话", &[&ids.len().to_string()])));
+        } else {
+            entries.push(Entry::item("reply", t.ink_2, lang.t("回复邮件"), None, composing::ComposeAction::reply(&ids)));
+        }
+        entries.push(Entry::item("archive", t.ink_2, lang.t("归档完成"), Some(Hint::Key("E".into())), MenuAction::Thread(ids.clone(), ThreadAction::Archive)));
+        entries.push(Entry::item(
+            "mail-open",
+            t.ink_2,
+            lang.t(if any_unread { "标为已读" } else { "标为未读" }),
+            Some(Hint::Key("U".into())),
+            MenuAction::Thread(ids.clone(), if any_unread { ThreadAction::Read } else { ThreadAction::Unread }),
+        ));
+        entries.push(Entry::item(
+            "star",
+            t.amber,
+            lang.t(if all_starred { "取消星标" } else { "添加星标" }),
+            Some(Hint::Key("S".into())),
+            MenuAction::Thread(ids.clone(), if all_starred { ThreadAction::Unstar } else { ThreadAction::Star }),
+        ));
+        entries.push(Entry::Item(Item {
+            icon: Some(("clock", t.amber)),
+            label: lang.t("稍后提醒"),
+            hint: Some(Hint::Key("L".into())),
+            danger: false,
+            action: MenuAction::Pending("snooze"),
+            submenu: Some(self.snooze_entries(&ids)),
+        }));
+        entries.push(Entry::item("folder-input", t.ink_2, lang.t("移到文件夹…"), Some(Hint::Key("V".into())), MenuAction::OpenMovePicker(ids.clone())));
+        entries.push(Entry::Separator);
+        entries.push(Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone())));
+        if all_trash {
+            entries.push(Entry::item("rotate-ccw", t.ink_2, lang.t("恢复"), None, MenuAction::Thread(ids, ThreadAction::Restore)));
+        } else {
+            // `deleteEntry`: in Drafts it discards the drafts only, and says so.
+            let label = if self.discards_drafts(&ids) { "舍弃草稿" } else { "移至废纸篓" };
+            entries.push(Entry::Item(Item {
+                icon: Some(("trash2", t.red)),
+                label: lang.t(label),
+                hint: Some(Hint::Key("⌫".into())),
+                danger: true,
+                action: MenuAction::Thread(ids, ThreadAction::Trash),
+                submenu: None,
+            }));
+        }
+        entries
+    }
+
+    fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            MenuAction::OpenLink(hit) => self.activate_link(hit, window, cx),
+            MenuAction::OpenUrl(url) => cx.open_url(&url),
+            MenuAction::CopyLink(href) => self.copy_link(href, cx),
+            MenuAction::RevealFile(path) => cx.reveal_path(&path),
+            MenuAction::Thread(ids, a) => self.mutate(ids, a, window, cx),
+            MenuAction::CustomSnooze(ids) => self.open_custom_snooze(ids, window, cx),
+            MenuAction::Move(ids, destination) => {
+                self.move_threads(ids, destination, cx);
+            }
+            MenuAction::OpenMovePicker(ids) => self.open_move_picker(ids, window, cx),
+            MenuAction::UndoMove(trips) => self.undo_move(trips, cx),
+            MenuAction::Apply(ids, a) => self.apply(ids, a, cx),
+            MenuAction::Undo(ids, a) => {
+                self.apply_quietly(ids, a, cx);
+            }
+            MenuAction::ConfirmSpam(ids) => {
+                let lang = self.lang;
+                let count: u32 = ids.iter().filter_map(|id| self.mailbox.thread(id)).map(|t| t.message_count).sum();
+                let state = ConfirmState {
+                    title: lang.t("将选中的会话移入垃圾邮件？"),
+                    reason: lang.t("此操作会移动选中会话中的邮件。"),
+                    rows: vec![(lang.t("会话"), ids.len().to_string()), (lang.t("邮件"), count.to_string())],
+                    cancel: lang.t("返回邮件"),
+                    accept: lang.t("移动会话"),
+                    on_accept: MenuAction::Apply(ids, ThreadAction::Spam),
+                    focused: 0,
+                    keyboard: false,
+                    focus: cx.focus_handle(),
+                };
+                self.ask(state, window, cx);
+            }
+            MenuAction::DiscardThreads(ids) => self.discard_threads(ids, cx),
+            MenuAction::Compose(action) => self.run_compose_action(action, window, cx),
+            MenuAction::Pending(what) => {
+                // A test build says so rather than doing nothing.
+                eprintln!("[waftmail-native] not available yet: {what}");
+                let text = match self.lang {
+                    crate::i18n::Lang::ZhCn => "原生版暂未接入这项功能".to_owned(),
+                    _ => "Not available in the native client yet".to_owned(),
+                };
+                self.toast(toast::ToastKind::Info, text, None, cx);
+            }
+            MenuAction::ToggleDarken => self.toggle_darken(cx),
+            MenuAction::Sidebar(action) => self.run_sidebar_action(action, window, cx),
+            MenuAction::Mail(action) => self.run_mail_action(action, window, cx),
+            MenuAction::OpenSettings(tab) => self.open_settings(Some(tab), window, cx),
+            MenuAction::List(action) => self.run_list_action(action, cx),
+            MenuAction::CopyInfo(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                let done = self.lang.t("已复制邮件主题与发件人信息");
+                self.toast(toast::ToastKind::Success, done, None, cx);
+            }
+        }
+    }
+
+    /// The reader's 更多操作 menu below its ⋯ button: the button's bottom right corner is 16px
+    /// in from the reader's right edge, 41.5px down (the 32px pill centred in the 51px bar).
+    fn open_more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_thread().is_none() {
+            return;
+        }
+        let right = f32::from(window.viewport_size().width) - 16.;
+        let entries = self.reader_menu_entries();
+        self.open_reader_menu(gpui::point(px(right), px(41.5)), entries, window, cx);
+    }
+
+    /// ThreadReader.tsx's DropdownMenu, item for item, for the open conversation.
+    fn reader_menu_entries(&self) -> Vec<Entry> {
+        let Some(th) = self.selected_thread() else { return Vec::new() };
+        let t = self.theme();
+        let lang = self.lang;
+        let id = th.id.clone();
+        let ids = vec![id.clone()];
+        let spam = th.folder == "spam";
+        let trash = th.folder == "trash";
+        let item = |icon: &'static str, label: &str, hint: Option<Hint>, action: MenuAction| {
+            Entry::Item(Item { icon: Some((icon, t.ink)), label: lang.t(label), hint, danger: false, action, submenu: None })
+        };
+        let mut entries = vec![
+            item("reply-all", "全部回复", None, MenuAction::Compose(composing::ComposeAction::Reply(id.clone(), crate::compose::ReplyMode::ReplyAll))),
+            item("forward", "转发", Some(Hint::Key("F".into())), MenuAction::Compose(composing::ComposeAction::Reply(id.clone(), crate::compose::ReplyMode::Forward))),
+        ];
+        // `todoMessage`: offered outside Junk and Trash (with AI off it opens the AI settings).
+        if !spam && !trash {
+            entries.push(item("list-todo", "提取待办", None, MenuAction::Pending("extract-todos")));
+        }
+        entries.push(Entry::Separator);
+        // `moveOptions`, the recently used first, then the folder search (app/move_picker.rs).
+        let moves = self.reader_move_entries(&id);
+        entries.push(Entry::Item(Item {
+            icon: Some(("folder-input", t.ink)),
+            label: lang.t("移到"),
+            hint: None,
+            danger: false,
+            action: MenuAction::OpenMovePicker(ids.clone()),
+            submenu: Some(moves),
+        }));
+        entries.push(if th.unread {
+            item("mail-open", "标为已读", Some(Hint::Key("U".into())), MenuAction::Thread(ids.clone(), ThreadAction::Read))
+        } else {
+            item("mail", "标为未读", Some(Hint::Key("U".into())), MenuAction::Thread(ids.clone(), ThreadAction::Unread))
+        });
+        entries.push(if spam {
+            item("ban", "不是垃圾邮件", None, MenuAction::Thread(ids.clone(), ThreadAction::NotSpam))
+        } else {
+            item("ban", "移入垃圾邮件", None, MenuAction::Thread(ids.clone(), ThreadAction::Spam))
+        });
+        // `deleteEntry`: 恢复 in the Trash, 舍弃草稿 in Drafts, else 移至废纸篓 (in red).
+        if trash {
+            entries.push(item("rotate-ccw", "恢复", None, MenuAction::Thread(ids.clone(), ThreadAction::Restore)));
+        } else {
+            let label = if self.discards_drafts(&ids) { "舍弃草稿" } else { "移至废纸篓" };
+            entries.push(Entry::Item(Item {
+                icon: Some(("trash2", t.red)),
+                label: lang.t(label),
+                hint: None,
+                danger: true,
+                action: MenuAction::Thread(ids.clone(), ThreadAction::Trash),
+                submenu: None,
+            }));
+        }
+        entries.push(Entry::Separator);
+        entries.push(item("file-down", "下载邮件正文 (.eml)", None, MenuAction::Pending("export-eml")));
+        entries.push(item("file-code2", "查看导出正文", None, MenuAction::Pending("raw-source")));
+        entries.push(item("printer", "导出为 PDF / 打印", None, MenuAction::Pending("print")));
+        // `lastMessage.from`: the newest message's sender (the conversation's, in sample mode).
+        // From the conversation the reader shows (or its copy in memory), not read again here.
+        let newest = self
+            .reader
+            .thread
+            .as_ref()
+            .filter(|v| v.thread_id == id)
+            .and_then(|v| v.cards.last().map(|c| &c.msg))
+            .or_else(|| self.detail.cache.get(&id, spam).and_then(|d| d.messages.last()))
+            .filter(|_| self.mailbox.core.is_some())
+            .map(|m| (m.from.name.clone(), m.from.email.clone()));
+        let (name, email) = newest.unwrap_or_else(|| (th.sender_name.clone(), th.sender_email.clone()));
+        let sender = if name.is_empty() { email } else { format!("{name} <{email}>") };
+        let info = lang.tf("{0}\n发件人: {1}", &[&th.subject, &sender]);
+        entries.push(item("copy", "拷贝邮件信息", None, MenuAction::CopyInfo(info)));
+        entries.push(Entry::Separator);
+        entries.push(item(
+            "sun-moon",
+            "深色模式下调暗邮件",
+            self.darken_messages.then_some(Hint::Check),
+            MenuAction::ToggleDarken,
+        ));
+        entries
+    }
+
+    /// 深色模式下调暗邮件: switched, saved with the app's settings, and the open mail redrawn.
+    fn toggle_darken(&mut self, cx: &mut Context<Self>) {
+        // As the switch in Settings (`updateSettings`): saved onto what is stored, then applied.
+        self.change_setting(settings::values::Change::DarkenMessages(!self.darken_messages), cx);
+    }
+
+    /// L: the snooze choices below the reader's snooze button (`SnoozePopover`).
+    fn open_snooze_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.targets();
+        if ids.is_empty() {
+            return;
+        }
+        // The clock button's bottom right corner: after the 16px toolbar padding, the 32px
+        // compose pill and the 8px gap, the triage pill's 0.5px edge and 2px padding, the 34px
+        // archive segment and its 0.5px divider, then the 46.5px clock segment (9px padding,
+        // 14.5px clock, 2px gap, 12px chevron), whose 31px are centred in the 51px above the
+        // toolbar's 1px bottom border: from 10 to 41px.
+        let right = self.reader_left() + 16. + 32. + 8. + 2.5 + 34. + 0.5 + 46.5;
+        self.open_snooze_popover(gpui::point(px(right), px(41.)), &ids, window, cx);
+    }
+
+    /// Where the reader column starts.
+    fn reader_left(&self) -> f32 {
+        let sidebar = if self.sidebar_collapsed { COLLAPSED_SIDEBAR_WIDTH } else { SIDEBAR_WIDTH };
+        sidebar + self.list_width
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.mailbox.now_ms
+    }
+
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        // Text selected in the window itself (a panel's answer) when that has focus.
+        if let Some(text) = self.selected_window_text(window, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
+        if let Some(text) = self.selected_body_text(window) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    // ---------------------------------------------------------------- sidebar: app/sidebar.rs
+
+    // ---------------------------------------------------------------- list
+
+    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.perf_list_frame();
+        let t = self.theme();
+        let lang = self.lang;
+        let folder_label = self.list_title().unwrap_or_else(|| {
+            SYSTEM_FOLDERS.iter().find(|(r, _, _)| *r == self.folder).map(|(_, l, _)| lang.t(l)).unwrap_or_else(|| lang.t("待办事项"))
+        });
+        let count = self.mailbox.threads.len();
+        let pad_x = if self.list_width >= 400. { 14. } else { 12. };
+
+        let header = div()
+            .h(px(52.))
+            .flex_none()
+            .px(px(pad_x))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .on_mouse_down(MouseButton::Left, |e, window, _| {
+                if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .line_height(px(22.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .letter_spacing(px(-0.02 * 15.))
+                            .text_color(t.ink)
+                            .truncate()
+                            .child(folder_label),
+                    )
+                    .child(self.numbers.draw("list", count, |d| d.text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.ink_3))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(112.))
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.))
+                    // 逐封处理 is a way of reading the Inbox: only there.
+                    .when(self.folder == "inbox", |d| {
+                        d.child(
+                            liquid_pill(t, t.list_bg)
+                                .id("focus-mode")
+                                .px(px(12.))
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(t.ink_2)
+                                .hover(|s| s.text_color(t.ink))
+                                .child(icon("list-todo", 14., t.ink_2))
+                                .child(lang.t("逐封处理")),
+                        )
+                    })
+                    .child(
+                        liquid_pill(t, t.list_bg)
+                            .px(px(2.))
+                            .child(self.sync_button(cx))
+                            .child(seg_divider(t))
+                            .child({
+                                // 切换紧凑列表 / 切换卡片视图: flips the stored `listDensity`.
+                                let compact = self.settings.values.list_density == "list";
+                                seg(t, "density", icon(if compact { "rows3" } else { "layout-list" }, 14., t.ink_2))
+                                    .w(px(32.))
+                                    .px(px(0.))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let next = if compact { "card" } else { "list" };
+                                        app.change_setting(settings::values::Change::ListDensity(next.into()), cx)
+                                    }))
+                            }),
+                    ),
+            );
+
+        // 全部 clears the filters; 未读 and 有附件 each turn on and off (`toggleFilterUnread`,
+        // `toggleFilterAttachment`), in the accent colours while on.
+        let (unread, attachment) = (self.list.only_unread, self.list.has_attachment);
+        let chip = |id: &'static str, label: String, active: bool, accent: bool, next: (bool, bool), cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .min_h(px(24.))
+                .px(px(10.))
+                .rounded(px(9999.))
+                .text_size(px(11.))
+                .line_height(px(16.5))
+                .font_weight(FontWeight::MEDIUM)
+                .when(active && accent, |d| d.bg(t.accent_soft).text_color(t.accent_text))
+                .when(active && !accent, |d| d.bg(t.wash_strong).text_color(t.ink))
+                .when(!active, |d| d.text_color(t.ink_3).hover(|s| s.bg(t.wash).text_color(t.ink_2)))
+                .child(label)
+                .on_click(cx.listener(move |app, _, _, cx| app.set_filters(next.0, next.1, cx)))
+        };
+        let filters = div()
+            .flex_none()
+            .px(px(12.))
+            .pb(px(8.))
+            .border_b_w(1.)
+            .border_color(t.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(chip("chip-all", lang.t("全部"), !unread && !attachment, false, (false, false), cx))
+                    .child(chip("chip-unread", lang.t("未读"), unread, true, (!unread, attachment), cx))
+                    .child(chip("chip-attachments", lang.t("有附件"), attachment, true, (unread, !attachment), cx))
+                    // 全部已读 (app/list_view.rs).
+                    .children(self.mark_all_read_button(cx)),
+            );
+
+        let otp = self
+            .mailbox
+            .threads
+            .iter()
+            .find(|th| th.otp.is_some() && th.unread)
+            .map(|th| {
+                let code = th.otp.clone().unwrap_or_default();
+                let copy_code = code.clone();
+                div()
+                    .flex_none()
+                    .mx(px(10.))
+                    .mt(px(8.))
+                    .rounded(px(10.))
+                    .bg(t.row_active_bg)
+                    .shadow(shadows(&t.row_active_shadow))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(24.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .bg(t.accent_soft)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("key-round", 14., t.accent_text)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .line_height(px(15.75))
+                                            .text_color(t.ink_3)
+                                            .truncate()
+                                            .child(format!("{} · {}", th.sender_name, lang.t("验证码"))),
+                                    )
+                                    .child(
+                                        // font-mono 13.5px bold, tracking-widest (0.1em after each character).
+                                        div()
+                                            .flex()
+                                            .font_family(MONO)
+                                            .text_size(px(13.5))
+                                            .line_height(px(16.875))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(t.ink)
+                                            .children(code.chars().map(|c| div().mr(px(1.35)).child(c.to_string()))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("otp-copy")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded(px(6.))
+                            .border_w(1.)
+                            .border_color(t.border_subtle)
+                            .bg(t.wash)
+                            .text_size(px(11.))
+                            .line_height(px(16.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink)
+                            .hover(|s| s.bg(t.wash_strong))
+                            .child(icon("copy", 12., t.ink))
+                            .child(lang.t("复制"))
+                            .on_click(move |_, _, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()))),
+                    )
+            });
+
+        let entity = cx.entity().downgrade();
+        let rows = list(self.list_state.clone(), move |ix, _window, cx| {
+            entity
+                .upgrade()
+                .map(|app| app.update(cx, |app, cx| app.render_row(ix, cx)))
+                .unwrap_or_else(|| div().into_any_element())
+        })
+        .size_full()
+        .pl(px(8.))
+        .pr(px(8.) + gutter_px(&Source::List(&self.list_state)))
+        .py(px(6.));
+        let list_pane = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(rows)
+            .children(scrollbar(t, Source::List(&self.list_state), 0.));
+
+        div()
+            // The strip under an empty list lies over its foot (`absolute inset-x-0 bottom-0`).
+            .relative()
+            .w(px(self.list_width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_w(1.)
+            .border_color(t.border)
+            .bg(t.list_bg)
+            .child(header)
+            .child(filters)
+            .children(otp)
+            .children(self.list_area(list_pane, cx))
+            .children(self.sync_strip(cx))
+    }
+
+    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme();
+        let lang = self.lang;
+        let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
+        // The end of the list in view reads the next page (app/list.rs).
+        self.row_drawn(ix, cx);
+        match row {
+            Row::More => self.render_more_row(cx),
+            Row::Group(label) => div()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .text_size(px(10.5))
+                .line_height(px(15.75))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink_3)
+                .child(label)
+                .into_any_element(),
+            Row::Thread(i) => {
+                let Some(th) = self.mailbox.threads.get(i) else { return div().into_any_element() };
+                let compact = self.settings.values.list_density == "list";
+                let selected = self.selected.as_deref() == Some(th.id.as_str());
+                let next_selected = match self.rows.get(ix + 1) {
+                    Some(Row::Thread(j)) => self.mailbox.threads.get(*j).is_some_and(|n| self.selected.as_deref() == Some(n.id.as_str())),
+                    _ => false,
+                };
+                let next_is_thread = matches!(self.rows.get(ix + 1), Some(Row::Thread(_)));
+                let divider = !selected && !next_selected && next_is_thread;
+                let id = th.id.clone();
+                let sender_color = if th.unread { t.ink } else { Theme::alpha(t.ink, 0.85) };
+                // Star, clip and time hide while the row's action pill shows (group-hover:opacity-0).
+                let mut right = div().flex().items_center().gap(px(4.)).flex_none().group_hover("row", |s| s.opacity(0.));
+                if th.starred {
+                    right = right.child(icon("star-fill", 12., t.amber));
+                }
+                if th.attachments {
+                    right = right.child(icon("paperclip", 12., t.ink_3));
+                }
+                right = right.child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(16.5))
+                        .text_color(t.ink_3)
+                        .font_features(tabular_nums())
+                        .child(list_time(th.date_ms, self.mailbox.now_ms, lang)),
+                );
+                let in_trash = th.folder == "trash";
+                let unread = th.unread;
+                let pill_button = |name: &'static str, icon_name: &'static str, color: Rgba, hover: Rgba, action: ThreadAction, id: String| {
+                    div()
+                        .id(name)
+                        .p(px(4.))
+                        .rounded(px(4.))
+                        .hover(move |s| s.bg(hover))
+                        .child(icon(icon_name, 14., color))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.mutate(vec![id.clone()], action, window, cx);
+                        }))
+                };
+                // The row's quick actions (MessageList L423-463): archive, read/unread, delete
+                // (or restore in the Trash), shown while the pointer is over the row.
+                let pill = div()
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(6.))
+                    .opacity(0.)
+                    .group_hover("row", |s| s.opacity(1.).right(px(8.)))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.surface)
+                    .px(px(4.))
+                    .py(px(2.))
+                    .shadow(shadows(&t.shadow_sm))
+                    .child(pill_button("pill-archive", "archive", t.ink_2, t.wash, ThreadAction::Archive, th.id.clone()))
+                    .child(pill_button(
+                        "pill-read",
+                        "mail-open",
+                        t.ink_2,
+                        t.wash,
+                        if unread { ThreadAction::Read } else { ThreadAction::Unread },
+                        th.id.clone(),
+                    ))
+                    .child(if in_trash {
+                        pill_button("pill-restore", "rotate-ccw", t.ink_2, t.wash, ThreadAction::Restore, th.id.clone())
+                    } else {
+                        pill_button("pill-trash", "trash2", t.red, gpui::rgba(0xe5484d1f).into(), ThreadAction::Trash, th.id.clone())
+                    });
+                let menu_id = th.id.clone();
+                let ctrl_menu_id = th.id.clone();
+                let press_id = th.id.clone();
+                let card = div()
+                    .id(SharedString::from(format!("row-{}", th.id)))
+                    .group("row")
+                    .relative()
+                    .h_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .pl(px(6.))
+                    .pr(px(10.))
+                    .py(px(8.))
+                    .when(selected, |d| d.bg(t.row_active_bg).shadow(shadows(&t.row_active_shadow)))
+                    .when(!selected, |d| d.hover(|s| s.bg(t.wash)))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .pt(px(9.))
+                            .when(th.unread, |d| d.child(div().size(px(6.)).rounded(px(9999.)).bg(t.accent))),
+                    )
+                    .child(div().mt(px(2.)).child(avatar(t, &th.sender_name, &th.sender_email, 28., 11.5)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(13.))
+                                                    .line_height(px(19.5))
+                                                    .font_weight(if th.unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                    .text_color(sender_color)
+                                                    .child(th.sender_name.clone()),
+                                            )
+                                            .when(th.message_count > 1, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .line_height(px(15.75))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(t.ink_3)
+                                                        .font_features(tabular_nums())
+                                                        .child(th.message_count.to_string()),
+                                                )
+                                            }),
+                                    )
+                                    .child(right),
+                            )
+                            // 列表密度 紧凑单行 (`listDensity: "list"`): subject — snippet on one line.
+                            .when(compact, |d| d.child(settings::compact_row_line(t, &th.subject, &th.snippet)))
+                            .when(!compact, |d| {
+                                d.child(
+                                    div()
+                                        .mt(px(2.))
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .line_height(px(18.75))
+                                        .font_weight(if th.unread { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                        .text_color(if th.unread { t.ink } else { t.ink_2 })
+                                        .child(if th.subject.is_empty() { lang.t("(无主题)") } else { th.subject.clone() }),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(2.))
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .line_height(px(15.8125))
+                                        .text_color(t.ink_3)
+                                        .child(th.snippet.clone()),
+                                )
+                            }),
+                    )
+                    .when(divider, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(48.))
+                                .right(px(12.))
+                                .h(px(0.5))
+                                .bg(t.border_subtle),
+                        )
+                    })
+                    .child(pill)
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
+                        let entries = app.thread_menu_entries(vec![menu_id.clone()]);
+                        app.open_context_menu(e.position, entries, window, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
+                        // Control-click is a right click on the Mac.
+                        if e.modifiers.control {
+                            cx.stop_propagation();
+                            let entries = app.thread_menu_entries(vec![ctrl_menu_id.clone()]);
+                            app.open_context_menu(e.position, entries, window, cx);
+                        } else {
+                            // It may become a drag onto the sidebar (app/sidebar.rs).
+                            app.press_thread(&press_id, e, cx);
+                        }
+                    }))
+                    .on_click(cx.listener(move |app, e: &gpui::ClickEvent, _, cx| {
+                        if e.modifiers().control || app.drag_just_ended() {
+                            return;
+                        }
+                        app.select_thread(&id);
+                        cx.notify();
+                    }));
+                div().h(px(if compact { 54. } else { 84. })).py(px(1.5)).child(card).into_any_element()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- reader
+
+    fn render_reader(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme();
+        let lang = self.lang;
+        // The toolbar sits in the window's drag region: its buttons keep the press to themselves.
+        let press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
+        let in_trash = self.selected_thread().is_some_and(|t| t.folder == "trash");
+        let starred = self.selected_thread().is_some_and(|t| t.starred);
+        // `waftmail-glass border-b` once the reader has scrolled more than 16px.
+        let scrolled = self.selected.is_some() && f32::from(self.reader_scroll.offset().y) < -16.;
+        let toolbar = div()
+            .h(px(52.))
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .border_b_w(1.)
+            .on_mouse_down(MouseButton::Left, |e, window, _| {
+                if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(icon_pill(t, t.paper, "compose", "square-pen").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(_cx.listener(|app, _, window, cx| app.run_compose_action(composing::ComposeAction::New, window, cx))))
+                    .child(
+                        liquid_pill(t, t.paper)
+                            .px(px(2.))
+                            .child(
+                                seg(t, "archive", icon("archive", 15., t.ink_2))
+                                    .on_mouse_down(MouseButton::Left, press)
+                                    .on_click(_cx.listener(|app, _, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx))),
+                            )
+                            .child(seg_divider(t))
+                            .child(
+                                seg(t, "snooze", div().flex().items_center().gap(px(2.)).child(icon("clock", 14.5, t.ink_2)).child(icon("chevron-down", 12., Theme::alpha(t.ink_2, 0.6))))
+                                    .on_mouse_down(MouseButton::Left, press)
+                                    .on_click(_cx.listener(|app, _, window, cx| app.open_snooze_menu(window, cx))),
+                            )
+                            .child(seg_divider(t))
+                            // In Trash the button restores (`deleteEntry`), as ⌫ does there.
+                            .child(
+                                seg(t, "trash", icon(if in_trash { "rotate-ccw" } else { "trash2" }, 15., t.ink_2))
+                                    .on_mouse_down(MouseButton::Left, press)
+                                    .on_click(_cx.listener(move |app, _, window, cx| {
+                                        let action = if in_trash { ThreadAction::Restore } else { ThreadAction::Trash };
+                                        app.mutate(app.targets(), action, window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        liquid_pill(t, t.paper)
+                            .id("search")
+                            .on_click(_cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
+                            .px(px(12.))
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(t.ink_2)
+                            .child(icon("search", 14., t.ink_2))
+                            .child(lang.t("搜索"))
+                            .child(div().text_size(px(10.5)).text_color(t.ink_3).font_family(MONO).child("⌘K")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_none()
+                    .child(
+                        liquid_pill(t, t.paper)
+                            .px(px(4.))
+                            .gap(px(2.))
+                            .child(seg(t, "reply", icon("reply", 15., t.ink_2)).w(px(34.)).px(px(0.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(_cx.listener(|app, _, window, cx| app.reply_to_selected(crate::compose::ReplyMode::Reply, window, cx))))
+                            .child(
+                                seg(t, "star", if starred { icon("star-fill", 15., t.amber) } else { icon("star", 15., t.ink_2) })
+                                    .w(px(34.))
+                                    .px(px(0.))
+                                    .on_mouse_down(MouseButton::Left, press)
+                                    .on_click(_cx.listener(|app, _, window, cx| app.toggle_star(window, cx))),
+                            )
+                            .child(seg(t, "ai", icon("sparkles", 15., t.ink_2)).w(px(34.)).px(px(0.)))
+                            .child(seg(t, "translate", self.translate_toggle_icon(t)).w(px(34.)).px(px(0.)).on_mouse_down(MouseButton::Left, press).on_click(_cx.listener(|app, _, window, cx| app.toggle_translate(window, cx)))),
+                    )
+                    .child(
+                        icon_pill(t, t.paper, "more", "more-horizontal")
+                            .on_mouse_down(MouseButton::Left, press)
+                            .on_click(_cx.listener(|app, _, window, cx| app.open_more_menu(window, cx))),
+                    ),
+            );
+
+        // Nothing to show yet: the toolbar without a detail, and the skeleton (app/detail.rs).
+        let waits = self.reader_waits();
+        let toolbar = if waits || self.selected_thread().is_none() { self.bare_reader_toolbar(_cx) } else { toolbar };
+        if !waits {
+            self.reader_shown();
+        }
+        let content = match self.selected_thread() {
+            _ if waits => self.reader_skeleton(),
+            None => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .child(div().size(px(44.)).rounded(px(16.)).bg(t.wash).flex().items_center().justify_center().child(icon("mail", 20., t.ink_3)))
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink_2).child(lang.t("选择一封邮件开始阅读")))
+                .into_any_element(),
+            Some(th) => self.render_thread(th, _cx),
+        };
+
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.paper)
+            .overflow_hidden()
+            // Paper, or glass once scrolled, fading between them (app/reader.rs).
+            .child(self.toolbar_glass(toolbar, scrolled))
+            .child(content)
+            .when(self.selected.is_some(), |d| d.children(scrollbar(t, Source::Div(&self.reader_scroll), 52.)))
+    }
+}
+
+impl Render for WaftApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.detail.painted = true;
+        self.prepare_reader(cx);
+        let t = self.theme();
+        let menu = self.render_menu(window, cx);
+        let text_menu = self.render_text_menu(window, cx);
+        let confirm = self.render_confirm(window, cx);
+        let custom_snooze = self.render_custom_snooze(window, cx);
+        let settings = self.render_settings(window, cx);
+        let add_account = self.render_add_account(window, cx);
+        let palette = self.render_palette(window, cx);
+        let move_picker = self.render_move_picker(window, cx);
+        let sidebar_layers = self.render_sidebar_layers(window, cx);
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .font_family(".SystemUIFont")
+            .text_color(t.ink)
+            .when(self.backdrop, |d| d.bg(t.backdrop))
+            .key_context("MailWindow")
+            .track_focus(&self.focus)
+            // Escape ends a drag before anything else sees it.
+            .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && app.cancel_drag(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|app, _: &reader::ToggleTranslate, window, cx| app.toggle_translate(window, cx)))
+            .on_action(cx.listener(|app, _: &NextMail, _, cx| app.step(1, cx)))
+            .on_action(cx.listener(|app, _: &PreviousMail, _, cx| app.step(-1, cx)))
+            .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
+                app.sidebar_collapsed = !app.sidebar_collapsed;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|app, _: &Archive, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx)))
+            .on_action(cx.listener(|app, _: &Trash, window, cx| {
+                let restore = app.selected_thread().is_some_and(|t| t.folder == "trash");
+                app.mutate(app.targets(), if restore { ThreadAction::Restore } else { ThreadAction::Trash }, window, cx)
+            }))
+            .on_action(cx.listener(|app, _: &ToggleRead, window, cx| app.toggle_read(window, cx)))
+            .on_action(cx.listener(|app, _: &ToggleStar, window, cx| app.toggle_star(window, cx)))
+            .on_action(cx.listener(|app, _: &Snooze, window, cx| app.open_snooze_menu(window, cx)))
+            .on_action(cx.listener(|app, _: &TogglePalette, window, cx| app.toggle_palette(window, cx)))
+            .on_action(cx.listener(|app, _: &MoveTo, window, cx| app.open_move_picker(app.targets(), window, cx)))
+            .map(|d| Self::with_compose_actions(d, cx))
+            .map(|d| Self::with_settings_actions(d, cx))
+            .child(self.render_sidebar(window, cx))
+            .child(self.render_list(cx))
+            .child(self.render_reader(cx))
+            .children(self.render_link_preview(window))
+            .children(self.render_toasts(window, cx))
+            .children(menu)
+            .children(text_menu)
+            .children(confirm)
+            .children(custom_snooze)
+            .children(settings)
+            .children(add_account)
+            .children(palette)
+            .children(move_picker)
+            .children(sidebar_layers)
+    }
+}

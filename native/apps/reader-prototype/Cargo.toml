@@ -1,0 +1,17 @@
+[package]
+name = "waftmail-reader-prototype"
+version = "0.1.0"
+description = "Native (GPUI) prototype of the WaftMail HTML mail reader - no browser engine"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+waftmail-mail-html = { path = "../../crates/mail-html" }
+waftmail-mail-view = { path = "../../crates/mail-view" }
+futures = "0.3"
+image = { version = "0.25.6", default-features = false }
+smallvec = "1"
+anyhow = "1"

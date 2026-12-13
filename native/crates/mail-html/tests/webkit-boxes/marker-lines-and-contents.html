@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.25"><title>Marker lines and display: contents</title></head>
+<!-- A list item whose marker is outside and whose content puts nothing on a line (nothing, or empty
+inlines) has one line for the marker; without a marker, or with only an empty block, it has none.
+Text in a display: contents element is set in that element's style, in or out of a split inline.
+Where the marker goes otherwise is in list-marker-hosts.html. -->
+<body style="margin:0;font:14.5px/1.7 -apple-system">
+<ul><li></li></ul>
+<ul><li><font></font></li></ul>
+<ul><li><font style="background-color:#065f46"></font></li></ul>
+<ul><li><span></span></li></ul>
+<ul><li><span style="padding:0 2px"></span></li></ul>
+<ul><li><b></b><!-- note --> <i></i></li></ul>
+<ul><li><span style="display:none">hidden</span></li></ul>
+<ul style="list-style:none"><li><font></font></li></ul>
+<ul style="list-style-position:inside"><li><font></font></li></ul>
+<ol><li><font></font></li></ol>
+<ul><li><font></font><div>x</div></li></ul>
+<div style="display:list-item;margin-left:40px"><font></font></div>
+<div>x <span style="display:contents;font-size:30px">big</span></div>
+<div>x <a><span style="display:contents;font-size:30px">big</span></a></div>
+<div>x <h2 style="display:contents">big</h2></div>
+<div>x <a><h2 style="display:contents">big</h2></a></div>
+<div>x <a><h2 style="display:contents">big <div>blk</div></h2></a></div>
+<div>x <h2 style="display:contents">big <div>blk</div></h2></div>
+<div>x <span style="display:contents;font-size:30px;vertical-align:20px">big</span></div>
+<blockquote style="margin:0">text <a><h2 style="display:contents">text <div>text </div></h2></a></blockquote>
+</body></html>

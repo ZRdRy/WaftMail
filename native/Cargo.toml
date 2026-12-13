@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/mail-html", "crates/mail-view", "crates/waftmail-core", "crates/waftmail-host", "crates/waftmail-keychain", "crates/waftmail-tls-roots", "crates/remote-images", "apps/reader-prototype", "apps/reader-snapshot", "apps/waftmail", "crates/rich-text", "apps/editor-demo", "crates/launch-intro"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
+
+# Blitz and Parley crates with WaftMail's patches, which make mail lay out as it does in
+# WebKit (tables, inline content, fonts, legacy attributes). See vendor/WAFTMAIL-PATCHES.md.
+[patch.crates-io]
+blitz-dom = { path = "vendor/blitz-dom" }
+parley_engine = { path = "vendor/parley_engine" }
+parley = { path = "vendor/parley" }
+fontique = { path = "vendor/fontique" }
+stylo_taffy = { path = "vendor/stylo_taffy" }
+# WAFTMAIL: font sizes kept exact, as WebKit keeps them (see vendor/WAFTMAIL-PATCHES.md)
+stylo = { path = "vendor/stylo" }
+blitz-paint = { path = "vendor/blitz-paint" }
+parley_web = { path = "vendor/parley_web" }
+taffy = { path = "vendor/taffy" }
+harfrust = { path = "vendor/harfrust" }
+# WAFTMAIL: glyph positions quantized as WebKit does on macOS (see vendor/WAFTMAIL-PATCHES.md)
+gpui = { path = "vendor/gpui" }
+# WAFTMAIL: CSS font weights set exactly on variable fonts, and the system font at weights other than
+# 400 and 700 made as WebKit makes it (see vendor/WAFTMAIL-PATCHES.md)
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }

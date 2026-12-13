@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Re: [harborlabs/quayside] Add streaming parser for multipart bodies (PR #1287)</title>
+<style>
+  .email-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.5; color: #1f2328; }
+  code, tt { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 85%; background-color: rgba(175,184,193,0.2); padding: .2em .4em; border-radius: 6px; }
+  pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; line-height: 1.45; background-color: #f6f8fa; border-radius: 6px; padding: 12px 16px; overflow: auto; }
+  pre code { background: transparent; padding: 0; font-size: 100%; }
+  blockquote { margin: 0 0 16px 0; padding: 0 1em; color: #59636e; border-left: .25em solid #d1d9e0; }
+  .diff-add { background-color: #dafbe1; display: block; }
+  .diff-del { background-color: #ffebe9; display: block; }
+  .diff-hunk { color: #59636e; background-color: #ddf4ff; display: block; }
+  .footer { color: #59636e; font-size: 12px; }
+  .footer a { color: #0969da; }
+  a { color: #0969da; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="email-body">
+<p><b>@rin-okada</b> commented on this pull request.</p>
+
+<hr style="border:0;height:1px;background:#d1d9e0;margin:12px 0;">
+
+<p>In <a href="https://code.example.test/harborlabs/quayside/pull/1287#discussion_r99120345">crates/mime/src/stream.rs</a>:</p>
+
+<pre style="color:#555"><span class="diff-hunk">@@ -212,14 +212,31 @@ impl&lt;R: AsyncRead + Unpin&gt; PartStream&lt;R&gt; {</span>     fn poll_boundary(&amp;mut self, cx: &amp;mut Context&lt;'_&gt;) -&gt; Poll&lt;Result&lt;Option&lt;Boundary&gt;&gt;&gt; {
+<span class="diff-del">-        let line = ready!(self.read_line(cx))?;</span><span class="diff-add">+        let line = match ready!(self.read_line(cx)) {</span><span class="diff-add">+            Ok(l) if l.len() &gt; MAX_HEADER_LINE =&gt; return Poll::Ready(Err(Error::LineTooLong(l.len()))),</span><span class="diff-add">+            other =&gt; other?,</span><span class="diff-add">+        };</span>         if line.starts_with(b"--") &amp;&amp; line[2..].starts_with(&amp;self.boundary) {</pre>
+
+<p>Should we treat a line that is exactly <code>MAX_HEADER_LINE</code> bytes as an error too? RFC&nbsp;5322 says lines <em>SHOULD</em> be at most 78 characters and <em>MUST</em> be no more than 998, excluding CRLF. Right now <code>&gt;</code> lets a 998+2 line through, but a bare-LF body could sneak past:</p>
+
+<pre><code>$ printf 'From: a@example.test\nSubject: %0998d\n\nbody' 0 | cargo run --example parse
+thread 'main' panicked at crates/mime/src/stream.rs:224:21:
+index out of bounds: the len is 998 but the index is 999</code></pre>
+
+<blockquote>
+<p>We only enforce the limit on header lines; body lines are passed through untouched because some senders wrap at 1000+.</p>
+</blockquote>
+
+<p>Makes sense for bodies, but this branch is in <code>poll_boundary</code>, so it sees body lines too. Suggest something like:</p>
+
+<pre><code>Ok(l) if self.state == State::Headers &amp;&amp; l.len() &gt;= MAX_HEADER_LINE =&gt; { … }</code></pre>
+
+<p>Other than that this looks good — nice work on the zero-copy path. ✅ Checklist from the description:</p>
+<ul style="list-style:none;padding-left:4px;">
+  <li>☑ streaming boundary detection</li>
+  <li>☑ nested <code>multipart/alternative</code> inside <code>multipart/mixed</code></li>
+  <li>☐ <code>message/rfc822</code> attachments (follow-up #1290)</li>
+</ul>
+
+<p style="font-size:12px;color:#59636e;">CI: <span style="color:#1a7f37;">●</span> build (ubuntu) &nbsp; <span style="color:#1a7f37;">●</span> build (macos) &nbsp; <span style="color:#cf222e;">●</span> fuzz (nightly) — <a href="https://code.example.test/harborlabs/quayside/actions/runs/88231">details</a></p>
+
+<p style="font-size:small;-webkit-text-size-adjust:none;color:#666;">—<br>Reply to this email directly, <a href="https://code.example.test/harborlabs/quayside/pull/1287#pullrequestreview-4410923">view it on CodeHarbor</a>, or <a href="https://code.example.test/notifications/unsubscribe-auth/AAEXAMPLE7Q3">unsubscribe</a>.<br>You are receiving this because you were mentioned.<img src="https://img.example.test/notifications/beacon/AAEXAMPLE7Q3.gif" height="1" width="1" alt="" /><span style="color: transparent; font-size: 0; display: none; visibility: hidden; overflow: hidden; opacity: 0; width: 0; height: 0; max-width: 0; max-height: 0; mso-hide: all">Message ID: &lt;harborlabs/quayside/pull/1287/review/4410923@code.example.test&gt;</span></p>
+<script type="application/ld+json">[
+{
+"@context": "http://schema.org",
+"@type": "EmailMessage",
+"potentialAction": {
+"@type": "ViewAction",
+"target": "https://code.example.test/harborlabs/quayside/pull/1287#pullrequestreview-4410923",
+"url": "https://code.example.test/harborlabs/quayside/pull/1287#pullrequestreview-4410923",
+"name": "View Pull Request"
+},
+"description": "View this Pull Request on CodeHarbor",
+"publisher": {
+"@type": "Organization",
+"name": "CodeHarbor",
+"url": "https://code.example.test"
+}
+}
+]</script>
+</div>
+</body>
+</html>

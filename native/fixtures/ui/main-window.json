@@ -1,0 +1,40 @@
+{
+  "comment": "Synthetic data shared by the React reference fixture (ui-reference/main-window.tsx) and the GPUI client's sample mode. Times are minutes before a fixed clock (2026-12-10 09:30 local).",
+  "now": [2026, 12, 10, 9, 30],
+  "accounts": [
+    { "id": "acct-personal", "email": "alex.chen@example.test", "displayName": "Alex Chen", "provider": "gmail", "authMethod": "oauth", "color": "#397afb", "unreadCount": 4 },
+    { "id": "acct-work", "email": "alex@lumen.example", "displayName": "Lumen", "provider": "customImap", "authMethod": "password", "color": "#e8590c", "unreadCount": 1 }
+  ],
+  "folders": [
+    { "accountId": "acct-personal", "role": "inbox", "name": "收件箱", "unread": 4, "total": 14 },
+    { "accountId": "acct-personal", "role": "sent", "name": "已发送", "unread": 0, "total": 3 },
+    { "accountId": "acct-personal", "role": "drafts", "name": "草稿箱", "unread": 0, "total": 1 },
+    { "accountId": "acct-personal", "role": "archive", "name": "归档", "unread": 0, "total": 0 },
+    { "accountId": "acct-personal", "role": "spam", "name": "垃圾邮件", "unread": 0, "total": 0 },
+    { "accountId": "acct-personal", "role": "trash", "name": "废纸篓", "unread": 0, "total": 0 },
+    { "accountId": "acct-personal", "role": "label", "name": "旅行", "unread": 0, "total": 1, "color": "#2f9e44" },
+    { "accountId": "acct-personal", "role": "label", "name": "账单", "unread": 1, "total": 3, "color": "#f08c00" },
+    { "accountId": "acct-work", "role": "inbox", "name": "Inbox", "unread": 1, "total": 2 },
+    { "accountId": "acct-work", "role": "sent", "name": "Sent", "unread": 0, "total": 0 },
+    { "accountId": "acct-work", "role": "drafts", "name": "Drafts", "unread": 0, "total": 0 },
+    { "accountId": "acct-work", "role": "trash", "name": "Trash", "unread": 0, "total": 0 }
+  ],
+  "threads": [
+    { "id": "t01", "account": "acct-personal", "fixture": "21-translation-sample-en", "from": ["Lumen Cloud", "billing@lumen-cloud.example"], "subject": "Changes to your Lumen Cloud plan and billing", "snippet": "Thank you for being a Lumen Cloud customer since 2023. We are writing to let you know about upcoming changes to our plans and billing.", "ago": 18, "unread": true, "labels": ["账单"] },
+    { "id": "t02", "account": "acct-personal", "fixture": "11-verification-code-zh-en", "from": ["流明账号", "no-reply@lumen-cloud.example"], "subject": "您的验证码 / Your verification code: 482 913", "snippet": "您正在登录流明账号，验证码 10 分钟内有效。请勿将验证码告诉他人。", "ago": 41, "unread": true, "otp": "482913" },
+    { "id": "t03", "account": "acct-work", "fixture": "17-business-mail-zh-en", "from": ["林晓雯", "xiaowen.lin@lumen.example"], "subject": "Re: Q1 发布计划和评审时间", "snippet": "好的，我们周四下午三点评审。附件是更新后的时间表，请大家提前看一下。", "ago": 66, "unread": true, "count": 4 },
+    { "id": "t04", "account": "acct-personal", "fixture": "06-dev-platform-pr-notification", "from": ["Mira Okafor", "notifications@harborlabs.example"], "subject": "Re: [harborlabs/quayside] Add streaming parser for multipart bodies (PR #1287)", "snippet": "@alexchen I pushed a fix for the boundary edge case. The fuzz corpus now passes on all three platforms.", "ago": 125, "unread": true, "count": 3 },
+    { "id": "t05", "account": "acct-personal", "fixture": "04-shipping-notice-zh", "from": ["飞鸟物流", "service@feiniao.example"], "subject": "您的包裹已发货", "snippet": "您购买的商品已由飞鸟物流揽收，预计 12 月 12 日送达。点击查看物流详情。", "ago": 190 },
+    { "id": "t06", "account": "acct-personal", "fixture": "03-order-confirmation-en", "from": ["Tidewater Shop", "orders@tidewater.example"], "subject": "Your Tidewater Shop order #TW-58213-0471", "snippet": "Thanks for your order! We'll send another email when it ships. Order summary: 3 items.", "ago": 310, "starred": true },
+    { "id": "t07", "account": "acct-personal", "fixture": "02-credit-card-bill-zh", "from": ["北风银行信用卡", "card@beifeng-bank.example"], "subject": "信用卡账单提醒", "snippet": "尊敬的客户，您 11 月的信用卡账单已出，本期应还金额 ¥3,286.40，到期还款日 12 月 25 日。", "ago": 520, "labels": ["账单"] },
+    { "id": "t08", "account": "acct-personal", "fixture": "05-e-invoice-fapiao-zh", "from": ["电子发票服务", "fapiao@lumen-cloud.example"], "subject": "【电子发票】您收到一张来自 流明云计算（示例）有限公司 的数电发票", "snippet": "发票号码 26330000000012345678，价税合计 ¥1,280.00。请在附件中查看 PDF 和 OFD 文件。", "ago": 1180, "attachments": true, "labels": ["账单"] },
+    { "id": "t09", "account": "acct-personal", "fixture": "08-security-alert-enterprise", "from": ["Meridian Security", "security@meridian.example"], "subject": "Meridian account unusual sign-in activity", "snippet": "We detected a sign-in to your Meridian account from a new device in Singapore.", "ago": 1460 },
+    { "id": "t10", "account": "acct-work", "fixture": "12-nested-table-report", "from": ["Ops Bot", "ops-bot@lumen.example"], "subject": "Weekly Operations Report — W50 2026", "snippet": "Uptime 99.982% · 3 incidents · p95 latency 182 ms · Deploys 47", "ago": 1900 },
+    { "id": "t11", "account": "acct-personal", "fixture": "10-newsletter-articles-en", "from": ["The Lumen Dispatch", "dispatch@lumen-news.example"], "subject": "The Lumen Dispatch — Issue #47", "snippet": "This week: how small teams ship reliable desktop apps, a field guide to IMAP IDLE, and five tools we love.", "ago": 2950 },
+    { "id": "t12", "account": "acct-personal", "fixture": "15-cid-gallery-hires", "from": ["Jordan Lee", "jordan.lee@example.test"], "subject": "Photos from the coast trip", "snippet": "Here are the best shots from last weekend. The third one is my favourite!", "ago": 4100, "attachments": true, "labels": ["旅行"], "starred": true },
+    { "id": "t13", "account": "acct-personal", "fixture": "09-marketing-promo-en", "from": ["Kestrel", "hello@kestrel.example"], "subject": "Winter Sale: 40% off everything", "snippet": "Our biggest sale of the year starts now. Free shipping on orders over $50.", "ago": 5600 },
+    { "id": "t14", "account": "acct-personal", "fixture": "01-bank-statement-zh", "from": ["北风银行", "statement@beifeng-bank.example"], "subject": "北风银行 2026年11月 对账单", "snippet": "尊敬的 陈先生：您 2026 年 11 月的账户对账单已生成，期末余额 ¥48,215.36。", "ago": 8700 },
+    { "id": "t15", "account": "acct-personal", "fixture": "07-minimal-receipt-en", "from": ["Kestrel", "receipts@kestrel.example"], "subject": "Your receipt from Kestrel", "snippet": "Receipt #1042-7781 · $86.00 paid with Visa ending 4242.", "ago": 13200 },
+    { "id": "t16", "account": "acct-work", "fixture": "14-long-reply-thread", "from": ["Priya Raman", "priya@lumen.example"], "subject": "Re: Re: Re: Migration window for the EU cluster", "snippet": "Agreed — let's keep the rollback plan in place until Monday and revisit after the post-mortem.", "ago": 15800, "count": 7 }
+  ]
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Table widths with collapsed borders and fixed layout</title>
+<style>td{border:1px solid #888}</style></head>
+<!-- A cell's own content-box width adds the borders it lays out with: in the collapsing model the
+halves of its collapsed borders, so <td width="90"> with 1px borders and 5px padding is 101px wide, not
+102px, with automatic and fixed layout alike. With the fixed layout algorithm a table is at least as wide
+as its fixed columns, spacing, padding and borders: three 102px columns in width="300" make it 308px. -->
+<body style="margin:0;font:14px/18px Helvetica">
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td width=90>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="0" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="0" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="0" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td width=90>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="0" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="0" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="2" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="2" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="2" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td width=90>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="2" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="2" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td width=90>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td width=90>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" cellpadding="5" cellspacing="0" style="border-collapse:collapse;border:1px solid #000"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" cellpadding="5" cellspacing="0" style="border-collapse:collapse;border:1px solid #000;"><tr><td>x</td><td>x</td><td width=90>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" cellpadding="5" cellspacing="0" style="border-collapse:collapse;border:1px solid #000"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" cellpadding="5" cellspacing="0" style="border-collapse:collapse;border:1px solid #000;"><tr><td width=90>x</td><td>x</td><td>x</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="table-layout:fixed"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="table-layout:fixed"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="table-layout:fixed"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="table-layout:fixed"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="table-layout:fixed"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td>x</td><td>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><tr><td width=90>x</td><td width=90>x</td><td width=90>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><col width="90"><col><col><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+<div style="margin-bottom:4px"><table width="300" border="3" cellpadding="5" cellspacing="0" style="border-collapse:collapse"><col><col><col style="width:90px"><tr><td>x</td><td>x</td><td>x</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table></div>
+</body></html>

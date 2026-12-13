@@ -1,0 +1,1062 @@
+# WaftMail patches to the vendored rendering crates
+
+The native reader lays mail out with Blitz (html5ever + Stylo + Taffy) and Parley, and draws
+it with GPUI. These crates are vendored from their crates.io releases and patched in through
+`[patch.crates-io]` in `native/Cargo.toml`. Every change is marked `WAFTMAIL:` in the
+source so it can be rebased or sent upstream.
+
+| Crate | Version | Upstream | Licence |
+| --- | --- | --- | --- |
+| blitz-dom | 0.3.0-beta.7 | https://github.com/DioxusLabs/blitz | MIT OR Apache-2.0 |
+| blitz-paint | 0.3.0-beta.7 | https://github.com/DioxusLabs/blitz | MIT OR Apache-2.0 |
+| stylo_taffy | 0.3.0-beta.7 | https://github.com/DioxusLabs/blitz | MIT OR Apache-2.0 |
+| stylo | 0.25.0 | https://github.com/servo/stylo | MPL-2.0 |
+| parley | 0.14.0 | https://github.com/linebender/parley | MIT OR Apache-2.0 |
+| parley_engine | 0.14.0 | https://github.com/linebender/parley | MIT OR Apache-2.0 |
+| parley_web | 0.1.0 | https://github.com/linebender/parley | MIT OR Apache-2.0 |
+| fontique | 0.14.0 | https://github.com/linebender/parley | MIT OR Apache-2.0 |
+| taffy | 0.16.1 | https://github.com/DioxusLabs/taffy | MIT |
+| harfrust | 0.16.2 | https://github.com/harfbuzz/harfrust | MIT |
+| gpui | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
+| gpui_platform_apple | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
+
+The reference for every behaviour is WebKit, the engine the current WaftMail reader uses,
+then the HTML and CSS specifications. Each change was checked by rendering the same
+document with the system WebKit (`scripts/webkit-snapshot.swift`) and natively, and
+comparing element boxes (`scripts/box-diff.py`) and pixels (`scripts/compare.sh`).
+
+Tests: `cargo test --release -p blitz-dom -p blitz-paint` for the workspace members, and
+`scripts/test-vendor.sh` for parley_engine, parley, parley_web and fontique, whose tests
+need development fonts that only ship in the upstream Parley repository, and for harfrust
+and taffy, whose crates.io packages have no tests: their unit tests and suites (HarfRust's
+shaping tests, Taffy's 7,000 layout fixtures) run from the upstream repository at the
+vendored version with the vendored source. Every Taffy test passes. GPUI's own suite needs
+Zed's repository (fonts, examples, test-support crates), so `scripts/test-vendor.sh` tests
+only WaftMail's glyph position module on its own; the backdrop filters' changes to its scene
+are tested through gpui_platform_apple, whose own tests (the Metal renderer's among them) the
+script runs in a standalone copy of that crate. Element boxes and the
+frame height of the pages in `crates/mail-html/tests/webkit-boxes/` are checked against
+WebKit's by `cargo test --release -p waftmail-mail-html --test webkit_boxes`.
+
+Two upstream Parley tests check that quantized layout puts baselines on whole pixels, which
+WebKit doesn't do (see "Exact metrics for line boxes" under parley below), so they now check
+what WebKit does: `quantized_shifted_baselines_are_whole_pixels` became
+`quantized_baseline_shifts_are_whole_pixels` (every `vertical-align` shift is still a whole
+pixel, so each run sits a whole number of pixels from the root's baseline), and
+`quantized_metrics_are_whole_pixels` became `quantized_normal_line_height_keeps_exact_baseline`
+(content area and line height whole pixels, baseline at the exact ascent plus unrounded
+half-leading). `quantized_fixed_line_height_keeps_exact_baseline` covers fixed line heights.
+
+HarfRust's upstream expectations follow HarfBuzz where WaftMail follows CoreText (see harfrust
+below). `scripts/check-harfrust-tests.py` reads the suite's log and lets a shaping test fail
+only when both outputs have the same glyphs, clusters, flags, drawn positions and total
+advance, so the kerning value merely sits on the other glyph of the pair (45 tests), plus
+three named unit tests that check the changed behaviour directly. Any other failure fails it.
+
+## blitz-dom
+
+### Tables
+- **Automatic table layout** (`layout/auto_table.rs`, `layout/table.rs`). A port of WebKit's
+  `AutoTableLayout`: per-column minimum and maximum widths with Auto, Fixed or Percent
+  types, spanning cells distributed over their columns, percentage scaling, and
+  distribution of the available width in WebKit's order (minimums, then percent, fixed,
+  auto, then shrinking auto, fixed, percent). Columns no cell starts or ends at are
+  merged as in WebKit. A fixed-width cell's maximum is the larger of its content minimum
+  and its width. Empty cells count as width 0. Unit tests are in `auto_table.rs`.
+  As in current WebKit, a column has no 1px floor: a cell with nothing in flow (empty, an
+  empty `<span>`, only an absolutely positioned or `display: none` child) makes it 0px
+  wide, where the 1px floor of older WebKit made a shrink-to-fit table 1px wider; only a
+  spanning cell with some width gives its first column a 1px minimum. Auto columns whose
+  maximums are all 0 share the width equally, as do columns that hold only empty cells when
+  every column does. A cell's minimum and maximum widths are rounded up to 1/64px, as
+  WebKit's LayoutUnits are (`ceilToFloat`): two cells holding "a" make a 24.16px table, not
+  24.12px. A `display: none` child doesn't make a cell non-empty (it has no box).
+- **Collapsed borders** (`layout/table.rs`, `node/element.rs`, `node/node.rs`). WebKit's
+  border-conflict resolution (hidden wins, none loses, wider wins, then style, then
+  cell/row/row group/column/column group/table precedence) and its device-pixel halving
+  of each shared border between the cells either side and the table's outer border. The
+  halves are applied as layout borders through `ElementData::collapsed_border`.
+- **`<col>` widths and effective columns** follow WebKit's span handling.
+
+- **Anonymous tables** (`layout/construct.rs`, `default.css`). Table parts outside a
+  table (rows, cells, row groups, columns) are wrapped in one anonymous table, as browsers
+  do (CSS 2.1 §17.2.1), e.g. the rows of `<table style="display: inline-block">`.
+- **Anonymous rows and cells** (`layout/table.rs`, `table_parts`; `default.css`). A run of
+  children of a table, row group or row that aren't rows (or row groups) there, or cells in a
+  row, is wrapped in one anonymous row or cell, as in WebKit
+  (`RenderTreeBuilder::Table::findOrCreateParentForChild`): `<td style="display: block">`,
+  which email signature generators use for divider lines and responsive mail for stacking
+  columns in narrow windows, floated cells, `display: table` cells, `display: block` rows and
+  row groups, and non-blank text. Upstream dropped them with all their content. Absolutely
+  positioned parts are wrapped too (they are blockified), so they leave an empty column or
+  row with its spacing, as in WebKit. `display: contents` children of table parts are
+  replaced by their own children, which upstream dropped. A `<form>` the parser put straight
+  into a `<table>`, `<tbody>` or `<tr>` makes no box (WebKit's
+  `HTMLFormElement::rendererIsNeeded` for demoted forms). The anonymous boxes belong to the
+  table root's `anonymous_blocks`, so they are freed when the table is constructed again.
+  Checked against WebKit by the `table-parts` page (36 cases).
+- **Rows spanned from above** (`layout/table.rs`, `ColumnCursor::place`). A cell starts at
+  the first column no `rowspan` from an earlier row occupies.
+- **Row heights with `rowspan` cells** (`layout/table.rs`, taffy). As in WebKit's
+  `RenderTableSection::calcRowLogicalHeight`, a spanning cell taller than its rows grows
+  only the last row it spans (the table sets Taffy's `table_row_spans`, see taffy), where a
+  grid shares the extra out. A row followed by one in which no cell starts (an empty `<tr>`,
+  or one covered by cells from above) takes the whole cell itself. A `rowspan` stops at the
+  end of its row group (`clamp_rowspans`; the column cursor forgets spans between groups).
+- **Cell heights** (`layout/table.rs`, stylo_taffy). A cell's `height` is only the least
+  height of its rows, with its padding and border added for `box-sizing: content-box`
+  (`RenderTableCell::logicalHeightForRowSizing`): a cell with more content grows the row
+  instead of overflowing into the rows below. `min-height` and `max-height` don't apply to
+  cells, and a percentage height doesn't size the rows of a table of auto height.
+- **Overflow of cells** (`layout/mod.rs`). A table's scrollable overflow includes its cells'
+  overflow, as in WebKit. Upstream capped it at the table's size, which cut off content
+  overflowing a cell at the bottom of the mail and left it out of the scroll width.
+- **Marquee** (`default.css`). As in WebKit, an inline-block that sizes like a block: it
+  fills the available width less its margins (`inline-size: stretch`; Gecko's
+  `-moz-available` doesn't parse here, so it shrank to its text and shared the line), and
+  its overflow clips, which puts its baseline at its bottom edge (Gecko aligned it
+  `text-bottom`). It doesn't scroll (see Known gaps).
+- **Horizontal rules** (`stylo/presentational_hints.rs`, `default.css`). `size` as WebKit's
+  `HTMLHRElement` maps it: the height is the size less the 1px borders, also with `color`
+  or `noshade` (the spec's halved border widths rounded `size="3"` down to two 1px
+  borders), and a size of 1 or less, or one that doesn't parse, drops the bottom border.
+  A `color` or `noshade` rule is filled with its colour, as in WebKit.
+- **Table height** (`layout/table.rs`). A table's `height` is only its least height: rows,
+  cell spacing and borders that need more make it taller (CSS 2.1 §17.5.3, WebKit's
+  `RenderTable`). Upstream gave it to the grid as an exact height, which cut the rows off: a
+  bar chart of 24px cells with 1px spacing in `<table height="24">` was 24px tall, not 26px.
+- **Cell widths with collapsed borders** (`layout/table.rs`). The collapsed borders are
+  resolved before the column widths, and a cell's own `content-box` width adds the halves
+  of its collapsed borders, not its own borders (`RenderTableCell::borderLeft`):
+  `<td width="90">` with 1px borders and 5px padding is 101px wide, not 102px, with the
+  automatic and the fixed algorithm (`table-widths` regression page).
+- **Fixed layout grows to its columns** (`layout/table.rs`). With `table-layout: fixed` a
+  table is at least as wide as its fixed columns, spacing, padding and borders
+  (`FixedTableLayout::computeIntrinsicLogicalWidths`): three 102px columns in
+  `width="300"` make it 308px. The grid kept the specified width and let them overflow.
+- **Captions** (`layout/table.rs` `place_captions`, `layout/mod.rs`, `default.css`,
+  `stylo/presentational_hints.rs`; blitz-paint `table_decoration_frame`). Upstream ignored a
+  `<caption>` and its text. As in WebKit's `RenderTable::layoutCaption`, captions with
+  `caption-side: top` stack above the grid in document order (wherever they are among the
+  rows) and the others below it. A caption's containing block is the table's border box:
+  an `auto` width fills it less the margins, `auto` margins share what a set width leaves,
+  and its margins never collapse but count towards the table's height. The grid's cells,
+  out-of-flow boxes and baselines move down by the captions above it; the table's `height`
+  applies to the grid. A table is at least as wide as each caption's min-content width plus
+  its margins, rounded up to 1/64px (in the automatic algorithm, and by laying a fixed
+  table or one without cells out again at that width). The table paints its background,
+  borders and box shadows around the grid only (`RenderTable::subtractCaptionRect`); its
+  outline and overflow clip include the captions. A caption's `align` sets `caption-side`
+  (`top`, `bottom`) and never its text alignment. Captions centre their content as
+  `-webkit-center` does (blocks too), and Gecko's rules giving captions in `align="center"`
+  tables `auto` margins are gone: WebKit has none. Measured in 33 cases
+  (`table-captions` regression page).
+- **Inline table baselines** (`layout/table.rs` `inline_table_baseline`). An inline table
+  sits on its line by its first row's baseline only if a cell of the row is
+  baseline-aligned; otherwise (cells are middle-aligned by default) by the bottom of the
+  lowest content of the row's cells (`RenderTableSection::firstLineBaseline`), not by the
+  baseline of their text: `text <table style="display:inline-table"><tr><td>cell` makes a
+  32px line in WebKit, not 24.6px. Measuring the cells' content takes a layout, so this is
+  done only for inline-level tables (`table-captions` page).
+- **Table attributes** (`stylo/presentational_hints.rs`, `default.css`). `border`, `frame`,
+  `rules` and `bordercolor` map as WebKit's `HTMLTableElement` maps them, measured against
+  WebKit in both border models (`table-attributes` regression page): a known `frame` gives
+  the table a thin border, solid on the sides it names, and the later of `frame` and
+  `border` sets its width; the cells keep the 1px `inset` border a non-zero `border` gives
+  them; a known `rules` collapses the borders, keeps the table `outset` under `border` (and
+  hidden without one), and decides the cells' borders and, for `groups`, the row groups';
+  `bordercolor` only colours the borders. Unknown `frame` and `rules` values are ignored.
+  These replace Gecko's UA rules, which hid the table's border for any `frame`, collapsed
+  any `rules`, dropped the cells' borders under `frame`, and coloured cells from
+  `bordercolor` even when they had no border.
+
+### Baselines (`layout/mod.rs`, `layout/inline/layout.rs`, taffy)
+- **Baselines in layout units** (`layout/inline/layout.rs`). A block's first and last
+  baselines, which place inline-blocks, table cells and flex items, are cut down to 1/64px as
+  WebKit keeps them. An inline-block whose line puts its baseline 17.9895px down sits on
+  17.984375px, and a line of two such boxes is 23.921875px tall as in WebKit, not 23.9375px
+  (the `layout-units` page).
+- **`vertical-align: -webkit-baseline-middle`** (`node/element.rs`, `layout/inline/layout.rs`).
+  Stylo drops this WebKit keyword, which email signature generators write in `style`
+  attributes. WebKit puts the vertical midpoint of the box's margin box on the parent's
+  baseline; native reads the keyword from the `style` attribute (the last `vertical-align`
+  there wins) and does the same for inline-blocks, images and inline tables (the
+  `baseline-middle` page). The keyword in `<style>` rules isn't read.
+- An inline-block's baseline is its last line box's, as in WebKit's
+  `RenderBlock::inlineBlockBaseline`; a block without one (no line boxes outside tables)
+  sits on its bottom margin edge. A flex or grid container gives its first baseline.
+- When a table cell or flex item is measured (a size-only layout), the atomic inlines in
+  its lines are laid out fully to find their baselines: a size-only layout stops early for
+  a box whose style fixes its size, block, flex and grid containers report no baselines
+  from it, and Taffy's cache keeps only sizes. Such an inline-block once sat on its bottom
+  edge while measured, so the cell measured several pixels taller than it laid out. A cell
+  is measured at its final width, so the final layout reuses the cached result.
+
+### Scrollable overflow of inline content (`layout/inline/layout.rs`, `text/parley/inline.rs`)
+- The scrollable overflow of an inline formatting context includes the border boxes of
+  its inline boxes, which reach past the line boxes when their font is taller than the line
+  height (`line-height: 1` with most CJK fonts) or they have block-axis padding or border,
+  and the border boxes and visible overflow of its atomic inlines (CSS Overflow 3 §2.2).
+  WebKit counts these in `scrollHeight`, which the reader sizes the mail's frame to, so a
+  mail ending in such an inline was cut off by a few pixels, or by its padding. Text directly
+  in the block doesn't count (the root inline box isn't a box), nor do margins.
+- The fragments of inline boxes (`node::inline_fragments`, `InlineFragment::block_extent`)
+  are shared by this and by the painting of inline backgrounds and borders (blitz-paint).
+
+### Inline content holding blocks (`layout/construct.rs`, `layout/inline/build.rs`)
+- An inline element holding a block (`<a><div>…</div></a>`, `<font><table>…`) is split
+  around its blocks as browsers do (CSS 2.1 §9.2.1.1): its text joins the line before and
+  after the block instead of the whole inline becoming a block. Its text keeps its style
+  through spans opened in the anonymous blocks. Its background and borders are painted
+  only behind its text, never as a box over the blocks.
+- A list item without in-flow content keeps one line for its marker (a U+2060 WORD JOINER
+  stands in for it).
+- List items inside a split inline (`<b><li>…</li></b>`) get their markers and numbers
+  from the enclosing container (`layout/list.rs`), since the split inline builds no box of
+  its own.
+
+### Inline box edges (`layout/inline/build.rs`, `layout/inline/layout.rs`, `text/parley/inline.rs`)
+- An inline box's non-zero inline-start and inline-end edges (margin, border and padding)
+  take up their width in the line, as in browsers (`<span style="padding: 2px 8px">`
+  badges, padded `<a>` buttons). Each edge is a zero-height Parley inline box glued to the
+  inline's content (`parley::InlineGlue`), sized from the computed margin, border and
+  padding during inline layout. Its id is the inline's node id with a high bit set
+  (`node::inline_edge`). It keeps the line box of an inline without text, takes no part in
+  white space collapsing or line breaking, and isn't copied with selected text.
+- In an anonymous block holding a split inline's content, the edge is laid out where it
+  falls among the block's children (`SplitInlineEdge::position`).
+- An inline's fragment boxes include its edges, without its own margin.
+- Fragments end before the white space hanging at the end of a line
+  (`node::HangingWhitespace`), as in WebKit, so a padded inline's background doesn't
+  cover a trailing space.
+
+### Layout units (`layout/inline/layout.rs`)
+- The height of inline content and the position of each atomic inline in it are rounded
+  down to 1/64px, as WebKit rounds the boxes it places from its floating-point line layout:
+  seven lines 23.8px tall make 166.59375px, not 166.6, and the inline-block on the fourth is
+  at 71.390625px, not 71.4. An inline-block whose lines add up to 19.0078px is 19px tall in
+  WebKit, so a row of them is too (see "Line boxes where they fall" under parley).
+
+### Text positions (feature `writing-mode`, `resolve.rs`)
+- WaftMail turns on blitz-dom's `writing-mode` feature (in `crates/mail-html`), whose
+  layout pass keeps text at its unrounded position (`content_box_subpixel_offset`) and
+  snaps only box edges to whole pixels, as WebKit does. Without it text sat up to a pixel
+  off WebKit's in lines with a fixed `line-height`.
+
+### Styles
+- **Blank legacy colours** (`stylo/presentational_hints.rs` `legacy_color`). A `color`,
+  `bgcolor`, `text` or `bordercolor` of nothing but whitespace (`<font color=" ">`) is black,
+  as the HTML rules and WebKit make it. Stylo's parser indexes the stripped value and
+  panicked, taking the reader down at its first style pass; `<hr color>` goes through the
+  same function now.
+- **Presentational hints** (`stylo/presentational_hints.rs`). The legacy attributes old
+  mail templates use, as WebKit maps them: `font color`, `body text`, `background` on the
+  page and table parts, table `border`/`bordercolor` (also on the cells), per-element
+  `align`, list `type`. Colours use the HTML legacy colour parser (named colours, hex
+  without `#`). `bgcolor` applies only to the body, table parts and `<marquee>`.
+- **`ui-*` generic families** (`text/parley/stylo_to_parley.rs`). `ui-sans-serif`,
+  `ui-serif`, `ui-monospace` and `ui-rounded` map to Parley's generic families. Stylo
+  parses them as names.
+- **No `BlinkMacSystemFont` alias.** That name is Chromium's, and WebKit treats it as an
+  unknown family.
+- **The default font only when no family is available** (`text/parley/stylo_to_parley.rs`).
+  A `font-family` list without a generic family ends with Parley's `DEFAULT_FONT_FAMILY`,
+  not `serif`, so characters the listed fonts lack take the platform's fallback for them, as
+  in WebKit and Chromium: → in `font-family: Helvetica` is Lucida Grande, not Times New
+  Roman. The default font (Times) still applies when none of the families exists. The font
+  metrics provider (`ex`, `ch`) still ends its query with `serif`, where only the first
+  font found matters.
+- **`:has()`** (`stylo/prefs.rs`). Stylo parses and matches it only with
+  `layout.css.has-selector.enabled`, which WaftMail turns on: WebKit applies
+  `.w2:has(> span[style*="color"])`, and four generated samples with `:has()` rules now
+  match it (7.8% of pixels differed, now 0.2%).
+
+### List items and `display: contents` (`layout/construct.rs`, `layout/inline/build.rs`, `text/parley/inline.rs`)
+- A list item with an outside marker whose content puts nothing on a line has a line for the
+  marker: nothing, or empty inlines, comments, collapsible white space and elements not
+  rendered (`<li><font></font></li>` is a line tall in WebKit). An item with only an empty
+  block (`<li><div></div></li>`) has none, as there.
+- Where the outside marker goes when the item's content doesn't begin with a line, as WebKit
+  decides it (`MarkerHost` in `layout/construct.rs`, `place_outside_marker`). WebKit looks for
+  the first line by descending into the first in-flow blocks (skipping floats and out-of-flow
+  boxes, and into the block an inline begins with), stopping at a table or replaced element.
+  Without one, the marker goes into the first block that makes no line (empty, or holding only
+  white space or empty inlines). That block gets a line with just the marker: it takes no
+  height, but the block's top and bottom margins no longer collapse through it, so
+  `<li><p></p><table>` puts the table a paragraph margin lower (has-3 sample, 15px). A run of
+  empty inlines directly in the item gets a full line instead (`<li><span></span><p></p>`).
+  With no such block (the item begins with a table or image), the item gets that collapsed
+  line ahead of its content, so the first child's top margin stays inside the item.
+  `<li><div></div></li>` is 0px tall in both, but no longer collapses its margins through.
+- The marker is drawn on that line (blitz-paint `marker_line_host`): aligned with the
+  baseline of the first line of the block the content begins with (`<li><h2>`), or of a line
+  in the item's font for a line holding just the marker. Before, it stood at the item's top
+  with its own font's baseline whenever the item wasn't an inline formatting context itself.
+- The text of a `display: contents` element is set in the element's style (font, size, weight,
+  colour), without its `vertical-align`, also when it sits in a split inline: the element has
+  no box, but its text inherits from it. Upstream set it in the enclosing inline's style.
+  Inline backgrounds look through such elements to the inlines around them.
+
+### Images (`net.rs`, `document.rs`, `layout/damage.rs`)
+- A damaged PNG shows the rows that decode, and the rest stays transparent. An
+  undecodable image gets a blank stand-in of up to 64 MiB, so the layout keeps its size.
+- Every image request (`<img>`, SVG `<image>`, `background-image` and `mask-image` layers)
+  carries Fetch's default `Accept` for the "image" destination,
+  `image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5` (`net::image_request`). Upstream sends
+  every request without one, so a net provider cannot tell a picture from a font or a
+  style sheet. The mail reader's provider (`crates/mail-html/src/net.rs`) uses it as a
+  Content Security Policy's `img-src` does: remote pictures may load, remote fonts and
+  style sheets never. Test: `net::tests::image_requests_advertise_images`.
+
+### Ruby (`layout/inline/ruby.rs`, `layout/inline/layout.rs`, `stylo/prefs.rs`, `assets/default.css`)
+- **`<ruby>` annotations over their bases, as WebKit lays them out.** Stylo's
+  `layout.css.display-ruby.enabled` is on, so `<ruby>` and `<rt>` get their UA displays
+  (before, the reading was plain inline text beside the characters). A ruby is an atomic
+  inline whose own line holds its bases. Each `<rt>` annotates the base before it.
+  - **Pairs.** A pair is as wide as the wider of its base and annotation. Both are spread
+    `space-around` over that width (`parley::Layout::distribute_space_around`).
+  - **Overhang.** A wider annotation overhangs plain neighbours by up to half its font size,
+    but not another ruby or the block's edge. The ruby's box includes the overhang, as
+    WebKit's does.
+  - **Annotation box.** It is as tall as its fonts' content area: the first available font
+    and the fonts the text is set in, with Hiragino's text box descent. It sits on the top of
+    the base's content area (the ruby font's exact ascent above the baseline).
+  - **Line growth.** The line grows for the annotation through
+    `parley::Layout::set_inline_box_annotation`.
+  - **UA styles.** `<rt>` takes WebKit's computed style: `line-height: normal`, no `ruby`
+    glyph variants, and none of Gecko's Chinese-only sizes and alignment.
+  - **Tests.** Measured with range rects on macOS 27: the `ruby` WebKit boxes page passes at
+    0.1px, and the multilingual sample went from 2.71% to 0.57%.
+
+### Selection highlight (`selection_paint.rs`, `document.rs`, `lib.rs`)
+- **A highlight computed by the embedder.** WaftMail selects text with its own engine
+  (`crates/mail-html/src/selection.rs`), which follows WebKit's selection rules and paints
+  as WebKit does. Upstream's `TextSelection` highlights only the selected glyph runs.
+  `BaseDocument::selection_paint` holds per-node rectangles in CSS px from each node's
+  border box, in two groups. Each group is drawn where WebKit draws that part:
+  - `under_text`: the selected part of each text box over its line's selection height, and
+    the gaps at either end of a line.
+  - `over_content`: a selection root's block gaps and the tint over a selected image.
+- When `selection_paint` is `None`, nothing changes.
+- **Checks.** The highlight was compared with WebKit's, pixel by pixel. The tool is
+  `selection-snapshot` in `apps/reader-snapshot`, and the cases are the recorded selections
+  in `crates/mail-html/tests/webkit-selection/`.
+
+## stylo_taffy
+- `TaffyStyloStyle::border_override` holds the collapsed-border halves of table cells.
+- A table cell's `height` is its minimum height, and its `min-height` and `max-height` are
+  ignored (`TaffyStyloStyle::is_table_cell`, `convert::table_cell_min_height`; see Tables).
+- `TaffyStyloStyle::split_inline` gives the block box standing in for a split inline no
+  margin, border or padding.
+- **Lengths in layout units** (`convert::layout_unit`, `convert::number_line_height`).
+  WebKit keeps box geometry in 1/64px layout units and converts a length to one by cutting
+  it toward zero (`LayoutUnit(float)`). So does `convert::length_percentage` now, for widths,
+  heights, margins, paddings and insets, and Blitz for `border-spacing`. A unitless
+  `line-height` multiplies the font size as a layout unit and is cut too
+  (`RenderStyle::computeLineHeight`; Parley's `LineHeight::resolve` does the same). A
+  percentage or length `line-height` stays exact, as in WebKit, which computes a percentage
+  to a fixed length.
+  - **Example.** An `<h3>` in 14.5px text is 16.965px. Its `1em` margins are 16.953125px and
+    its `line-height: 1.7` lines 28.8125px, not 16.965px and 28.828125px. Each such heading
+    put what followed it 3/64px lower; the mail of 45 headed tables
+    (`corpus-beyond-4000-elements`) ended 2px taller than in WebKit.
+  - **Tests.** Measured on the `layout-units` WebKit boxes page, at 0.01px: em margins,
+    paddings, widths and heights, number and percentage line heights, inline blocks, table
+    spacing and list indents.
+
+## stylo
+- **Exact font sizes** (`values/specified/font.rs` `FontSize::quantize_font_size`). Gecko
+  snaps a computed font size under 1024px to whole 1/60px app units; WebKit keeps it as
+  computed. An `<h3>` (`1.17em`) in 14.5px text was 16.9667px instead of 16.965px, so its
+  `10.4em` width came out 176.453125px where WebKit's is 176.421875px. Sizes of 1024px and
+  more, and under 0.1px, are still quantized as before.
+
+## blitz-paint
+- Collapsed table borders are painted after the cells, centred on each edge, weaker
+  borders first, with dashed, dotted and double styles. Cells in the collapsing model
+  don't paint their own borders. As in WebKit, a collapsed `inset` is drawn as `ridge` and
+  `outset` as `groove`, every collapsed border shaded as if it were a cell's left or top
+  edge, its outer half rounded up to whole device pixels (measured for 1-6px borders in
+  all four styles).
+- **Inset and outset shading** (`render/border.rs`). WebKit's (`calculateBorderStyleColor`),
+  not Chrome's: a colour no darker than `#202020` has both edges moved up a step (black
+  draws `#545454` and `#a8a8a8`); otherwise the darker edge is darkened and the lighter
+  edge lightened unless the colour is lighter than `#ebebeb`. Chrome keeps most colours
+  as they are on the lighter edge. Measured for 40 colours, all within one level.
+- **Inline box backgrounds and borders** (`render/inline_box.rs`), painted per line
+  fragment behind the text, outer inlines first, as in browsers: the content area of the
+  inline's font plus its vertical padding and border, its horizontal padding and border on
+  its first and last fragments (`box-decoration-break: slice`), with `border-radius` and
+  every border style. Replaces upstream's per-run background fill, which covered no padding
+  and drew no inline borders. The fragments come from blitz-dom's `node::inline_fragments`,
+  which the scrollable overflow of inline content uses too.
+- A split inline doesn't paint its own box.
+- **Rounded images** (`render.rs`). A replaced element with `border-radius` is clipped to
+  the curve of its content edge (css-backgrounds-3 §5.3), raster and SVG images alike, so
+  an avatar with `border-radius: 50%` is round, as in WebKit. Upstream clipped only when
+  `object-fit` made the image overflow its box, and to a square box. GPUI clips to
+  rectangles, so `crates/mail-view` draws a quad or image under a rounded clip with the
+  clip's radius at each corner it reaches (the same drawing when it fills the corner).
+- **The embedder's selection highlight** (`render.rs`, `draw_selection_rects`). This is
+  blitz-dom's `selection_paint`, drawn in the paint order WebKit uses:
+  - An inline root's `under_text` rects are drawn after its inline box decorations and
+    before its glyphs.
+  - A node's `over_content` rects are drawn after its children and collapsed table borders.
+    This puts a selection root's gaps over the backgrounds of the blocks inside it, and an
+    image's tint over the image.
+
+## taffy
+- **Last baseline of a block container** (`compute/block.rs`): that of its last in-flow
+  child that has one, tables skipped (see Baselines above).
+- **Table row spans** (`style/mod.rs`, `style/grid.rs`, `compute/grid/track_sizing.rs`). A
+  grid container with `Style::table_row_spans` (off by default; blitz-dom sets it for
+  tables) gives the extra height of an item spanning several rows to the last row it spans,
+  or to an earlier row followed by one in which no item starts, instead of sharing it out
+  over the rows (see Tables above). The track sizing functions take the flag for the block
+  axis. Taffy's XML fixture loader spells out every `Style` field, so `test-vendor.sh` adds
+  the field there before running the suite.
+
+## harfrust
+- **`trak` only while the `trak` feature is on** (`planner.rs`), as in HarfBuzz
+  (`plan.requested_tracking`), so that a `trak=0` feature turns the table off where
+  CoreText doesn't apply it (see parley_engine).
+- **Tracking truncated to whole font units** (`aat/trak.rs`). CoreText interpolates between
+  the sizes the `trak` table lists, then truncates toward zero; HarfBuzz keeps the fraction
+  and rounds after scaling. PingFang SC at 500 and 33px tracks by 8 units, not 9; the system
+  font at 14.25px by -24, not -25. Page `tracking-sizes`.
+- **Spaces keep their plain advance** (`buffer.rs`, `shape.rs`). WebKit re-sets the width of
+  the characters it treats as spaces (U+0020, U+00A0) after shaping, so a kerning pair that
+  starts with a space (Arial's and Times New Roman's space+A, space+T, space+Y; Helvetica's
+  through its `kern` table) never pulls the next word in, while one that ends with it does.
+  Those two characters carry HarfBuzz's `SPACE` fallback type from the start, which
+  `fallback_spaces` ignores, and their advance is put back after GPOS, `kerx` and `kern`,
+  before tracking, which WebKit's spaces keep. Page `space-kerning`.
+- **An adjacent kerning pair's value on the first glyph** (`aat/kern.rs`, used by `kern` and
+  `kerx`), as CoreText applies it, where HarfBuzz splits it and moves the second glyph back
+  by half. Every glyph is drawn in the same place either way, but the reset above has to
+  undo all of a space+A pair and none of an A+space pair. With a skipped mark between the
+  two glyphs, HarfBuzz's split stays, so the mark doesn't move.
+
+## parley_engine
+- **Line metrics as WebKit reads them** (`platform_metrics.rs`). Ascent, descent and line
+  gap follow CoreText's rules per font (hhea versus OS/2 typo metrics, the system UI
+  font's cascade metrics). All 29 font families in the line-height fixture match WebKit.
+- **Tracking as CoreText applies it** (`platform_metrics::applies_tracking`,
+  `shape/shaper.rs`). On macOS a font's `trak` table is applied to the hidden system UI
+  fonts, and to a variable font asked for a `wght` other than that of the instance it was
+  created as. WebKit asks fonts found by family name, and fallback fonts, for the CSS
+  weight; fonts found by PostScript or full name are left alone. So PingFang SC by name is
+  tracked (0.02em) at every weight but 400, `PingFangSC-Semibold` never is, and CJK
+  falling back from Arial or Helvetica uses the instance nearest the primary face's
+  weight: bold text after a bold face isn't tracked. `FontInstance::named_instance` and
+  `FontInstance::instance_weight` carry what that needs. Elsewhere `trak` is applied as
+  HarfBuzz does.
+
+- **A fallback at its own instance** (`FontInstance::own_variations`, `shape/shaper.rs`).
+  A font marked so is shaped at the coordinates of the instance it was created as, without
+  the item's variations (see parley, CJK symbols in the system font).
+- **Fallback metrics after the system UI font** (`platform_metrics.rs`). CoreText gives the
+  hidden CJK and emoji faces the system font cascades to (PingFang UI, Hiragino's interface
+  face, Apple Color Emoji UI) San Francisco's ascent and descent; every other fallback
+  reports its own hhea (`.SF` script faces with no line gap: SF Arabic's hhea has one), and
+  WebKit makes the line box from them. The CJK Symbols Fallback face keeps its own
+  (0.9518em and 0.2409em): a line with `[` or `“` in Chinese text is 19px at 16px. Measured
+  with lines of Hebrew, Thai, Arabic, Devanagari, Korean, CJK and symbols after the system
+  font at 14.5, 16 and 20px with no `lang`, `zh-CN` and `en`: 135 of 135 match (54 before;
+  Thai was 18px instead of 22px at 16px).
+
+- **WebKit's line breaking** (`webkit_line_break.rs`, `webkit_break_table.rs`,
+  `AnalysisOptions::line_breaking`). With `LineBreaking::WebKit`, soft wrap opportunities
+  are found as WebKit's `BreakablePositions` does: a break before each breakable space run
+  (taken after it, Parley's convention), after `-` before a digit only when the character
+  before is an ASCII letter or digit, WebKit's pair table for U+0021–U+00FF (Chromium's
+  table plus nine breaks after `-`), its coarse classes for the rest, then ICU's line
+  iterator, the system's on macOS (`libicucore`, the one WebKit uses), ICU4X elsewhere. The
+  table is generated from WebKit's source and keeps its BSD notice. Measured against
+  WebKit on macOS 27 with min-content and max-content boxes: all 8,836 ASCII pairs and
+  26,508 Latin-1 pairs break as in WebKit (386 ASCII pairs differed with UAX #14), and of
+  14,720 pairs of 126 representative characters 20 still differ, all a lone combining
+  accent at the start of the text (a width difference, not a break). `!“` breaks except in
+  `ja` and `de`, as WebKit's ICU does. The default stays `Unicode`.
+- **Apple Color Emoji as CoreText sets it** (`platform_metrics::apple_emoji_size`,
+  `apple_emoji_advances`, `shape/shaper.rs`, `shape/reshape.rs`). Up to 24px CoreText draws
+  Apple Color Emoji larger than the font size (1.25 times up to 16px, then 20px at 16px
+  rising to 24px at 24px), takes Apple Color Emoji's ascent and descent at that size, and
+  gives each glyph its `hmtx` advance plus the face's `trak` value at the font size
+  (truncated to a whole unit), scaled to the drawn size and rounded to a whole pixel: 21px
+  at 16px, 23px for the hidden UI variant (".Apple Color Emoji UI", whose tracking is
+  larger), not 16px. Matches `CTFontGetAdvancesForGlyphs` at every half pixel from 2px to
+  60px for both faces, and WebKit's widths and drawn emoji (pixel for pixel, page `emo` in
+  the probes) in Helvetica and system-font text. HarfRust's own `trak` is off for these
+  faces. Reshaping now turns `trak` off where shaping does, as it should have before.
+- **Metrics font** (`FontInstance::metrics_font`, `shape/shaped_text.rs`). WebKit sizes a
+  line with `line-height: normal` by the font each character has on its own
+  (`TextUtil::fallbackFontsForText`), not by the font a cluster is drawn in: "❤️" (U+2764
+  with VS16) is drawn in Apple Color Emoji, but U+2764 alone falls back to Zapf Dingbats,
+  so the line stays 18px in Helvetica at 16px, not 26px. A run can take its line metrics
+  from another font for this. `CharCluster::leading_is_emoji_presentation` tells such
+  clusters apart.
+
+- **Glued inline objects** (`analyzer.rs`, `analysis.rs`). `InlineObject::glue` marks an
+  object as an inline box edge, transparent to line breaking: the text's soft wrap
+  opportunities are found with each glued object read as a combining mark (UAX #14 LB9),
+  then the one at a run of glued objects is placed before its first start edge, or else
+  after the run.
+
+- **Text box descent** (`platform_metrics::content_descent`, `FontMetrics::content_descent`).
+  WebKit makes a Hiragino face's descent 3px when it is under 3px and the line gap is at
+  least 3px, taking the difference from the gap (`Font::platformInit`). So a 15px Hiragino
+  text box is 16.2px tall. `line_metrics` keeps the line spacing metrics, which WebKit takes
+  before that change; text boxes use `content_descent`.
+
+## parley
+- **`InlineBox::glue`** passes the above through, for edges pushed by parley_web.
+- **Exact metrics for line boxes** (`layout/style_metrics.rs`). WebKit places every inline
+  box from the fonts' exact ascent and descent with unrounded half-leading (its
+  `FontMetrics::ascent` is a float). With a fixed or numeric `line-height` that is all;
+  measured on the `system-font-cjk` WebKit boxes page (Helvetica 14.5px/1.7 with SF,
+  PingFang, Arial and Times spans). With `line-height: normal` the line spacing is the
+  rounded sum (round(ascent) + round(descent) + round(gap)), but the baseline is still
+  exact: Arial at 16px makes an 18px line with its baseline 14.55px down, not 14px, and
+  text, drawn at the baseline rounded to a pixel, a pixel lower than before. A line with a
+  fallback font is then a fraction of a pixel taller, as in WebKit (18.72px for `→` in
+  Helvetica at 16px). Measured with inline-blocks on the baseline in Arial, Helvetica,
+  Georgia, the system font and PingFang SC at 14.5, 16 and 20px, alone and with ✓, ❤️, 😀
+  and 中 on the line: 73 of 75 lines match (page `bl` in the probes).
+- **Line boxes where they fall** (`layout/line_break.rs`). A quantized layout no longer
+  rounds each line's top and bottom, the offsets of `vertical-align: top | bottom` subtrees or
+  the height of such boxes to whole pixels. WebKit stacks lines in floating point and rounds
+  the boxes it places from them down to 1/64px layout units (blitz-dom does that, see "Layout
+  units" there) and glyphs to device pixels where it draws them (GPUI rounds each glyph's
+  baseline). Rounding made the row of an inline-block 24.13px tall 24px, so the emoji page
+  came out a pixel shorter, and put inline-blocks on lines 23.8px apart up to half a pixel
+  off WebKit's.
+- **Unitless line heights in layout units** (`style/mod.rs`). WebKit computes a unitless
+  `line-height` in 1/64px layout units, rounded down, and a length or percentage in floating
+  point: at 14px, 50 lines of `line-height: 1.7` are 1189.84375px tall (23.796875 each), of
+  `23.8px`, `170%` or `1.7em` 1190px. Measured on this machine (page `lu`, `lu2` in the
+  probes: 101 of 101 boxes exact).
+- **WebKit line breaking** (`BuilderOptions::line_breaking`, `set_line_breaking` on the three
+  builders) passes `LineBreaking` (see parley_engine) through.
+- **The ideographic space doesn't hang** (`layout/whitespace.rs`). WebKit counts U+3000 at
+  the end of a line at its full width, so `合　　计` is as wide as `合　　` at min-content.
+- **Emoji after the system UI font** (`shape/mod.rs`). The system font cascades emoji to its
+  hidden Apple Color Emoji variant, which WebKit takes for emoji after `system-ui` in the
+  stack; it goes right after the UI family. Other stacks get Apple Color Emoji.
+- **The font a character has on its own** (`FontSelector::text_font_for`), for the metrics
+  font above: the first of the style's families (with the platform cascade families) that
+  has the character, else CoreText's cascade for it.
+- **CSS family names** (`resolve/mod.rs`) are looked up with fontique's
+  `Collection::css_family_id` (see fontique).
+- **Fallback instance weight** (`shape/mod.rs`). A font from outside the style's families
+  gets the weight of the style's primary face (`Query::matched_weight`), which CoreText
+  picks the fallback's instance by (see parley_engine tracking).
+- **Platform cascade per script** (`shape/mod.rs`). After the style's own families, the
+  family CoreText's cascade list gives the segment's script is tried, as WebKit does on
+  macOS (CJK in a serif stack falls back to Songti, in a sans stack to PingFang). Only for
+  the script's own characters: a cluster of punctuation, symbols or digits (script Common
+  or Inherited, `cluster_is_script_neutral`) skips it and falls back per character, so 」
+  after Hangul is PingFang's full-width one, not Apple SD Gothic Neo's narrow one, and ■
+  after kana is Lucida Grande's, as in WebKit.
+- **Platform fallback per character.** When no font in the stack covers a cluster (for
+  example U+2610 BALLOT BOX in the system font), or only a font from fontique's script
+  fallback lists does (WebKit has no such lists), CoreText is asked for those exact
+  characters, as WebKit's `systemFallbackForCharacters` does. → in Helvetica is Lucida
+  Grande (a taller line: 18.72px at 16px), ™ in PingFang SC is Helvetica's (1em wide), and
+  Hebrew in Helvetica takes the font WebKit takes. Measured with min- and max-content boxes
+  of 14,720 two-character strings in Helvetica (width differences 1,793 → 213, the rest
+  being combining marks, see Known gaps) and 330 CJK, kana and Hangul strings with
+  punctuation and symbols in Helvetica, Arial and `lang="zh-CN"` (55, 47, 55 → 0).
+- **`DEFAULT_FONT_FAMILY`** (`lib.rs`, `resolve/mod.rs`): see blitz-dom, Styles.
+- **CJK symbols in the system font** (`shape/mod.rs`, fontique's `Query::ui_font_lacks`).
+  The system UI font made for Chinese or Japanese (the element's `lang`, else the user's
+  first language) has no glyph for 35 characters: `[ ] · ‚ “ ” „`, ①–⑨ ⓪, ❶–❾ and ➊–➒.
+  CoreText's cascade gives them the hidden CJK Symbols Fallback face, at the named instance
+  the UI font's weight picks (`QueryFont::instance_weight_for`: Regular, wght 542, or Bold,
+  725) and the optical-size axis default, and WebKit draws them so. Only at CSS weights 400
+  and 700: those WebKit gets as the UI font itself (regular and emphasized); at any other
+  weight the system font is San Francisco at that weight, which keeps them. Measured with
+  min- and max-content boxes of 90 strings at every hundred from 100 to 900 and at 350,
+  399, 401, 450, 550, 650, 699, 701 and 750 (36–74 width differences per weight → 0), at
+  400 with no `lang`, `zh-CN`, `en` and after PingFang SC (72 → 0), and 330 CJK
+  punctuation strings (0). WebKit boxes page `system-font-cjk-symbols`.
+- **The system font's cascade list** (`shape/mod.rs`, fontique's `Query::ui_list_family`).
+  WebKit expands `system-ui` into the UI font followed by CoreText's default cascade list
+  for the locale, ahead of the families after it. Script letters take the list's font for
+  the script (looked up with the cluster's own letter, `cascade_family`: fontique's samples
+  start with rare letters like U+0D00 that Malayalam Sangam MN lacks); punctuation and
+  symbols the UI font lacks take the list's font for themselves, even when a named family
+  after `system-ui` has them. A face found behind a virtual list entry is shaped without
+  the style's variations (`own_variations`): WebKit's virtual font has no axes, so SF
+  Bangla stays at its default optical size. Measured against WebKit: Devanagari is Kohinoor
+  Devanagari, Gurmukhi Mukta Mahee, Gujarati Kohinoor Gujarati, Odia Noto Sans Oriya, Telugu
+  Kohinoor Telugu, Kannada Noto Sans Kannada, Malayalam Malayalam Sangam MN (SF's Indic
+  faces before), kana, ✂ and ⓐ Hiragino's interface face (kana 15.72px → 14.78px wide), ❤
+  Menlo (closing the ❤️ line-height gap): 17 of 18 scripts and symbols match in width and
+  line height (Tamil, see Known gaps).
+- **Emoji presentation needs colour glyphs** (`shape/mod.rs`, `QueryFont::has_color_glyphs`).
+  A cluster with U+FE0F skips fonts without `sbix`, `COLR`, `CBDT` or `SVG ` tables, as
+  WebKit's `ResolvedEmojiPolicy::RequireEmoji` does: "✈️" after the system font is Apple
+  Color Emoji's, not San Francisco's outline ✈ (24.0 → 31.5px wide with an `a`).
+- **Variation selectors in platform lookups** (`platform_lookup_text`). The text a cluster
+  asks the platform about keeps its variation selectors, as WebKit looks for a font that
+  renders the whole sequence: "❤︎" skips Menlo (no U+FE0E) for Zapf Dingbats, and sizes the
+  line with Menlo, ❤'s own font (`metrics_font`), as for "❤️". 144 emoji and text-selector
+  boxes in six stacks and 54 after the system font match. WebKit boxes page
+  `system-font-fallbacks`.
+
+- **Hiragino text boxes** (`layout/style_metrics.rs` `BoxMetrics::from_font`). The content
+  area reaches down to `FontMetrics::content_descent`, and the half-leading is shared around
+  ascent + that descent. At 15px with `line-height: 1.7`, Hiragino text now sits 4.65px down
+  its 25.5px line, as in WebKit, not 5.25px.
+- **`vertical-align: middle` unrounded** (`layout/style_metrics.rs`). WebKit shifts a `middle`
+  box by half its height plus half the parent's x-height, neither rounded. In a quantized
+  layout, the `middle` part of a baseline offset (`StyleMetrics::middle_offset`) stays exact
+  and only the rest is rounded (`quantized_offset`). The x-height is no longer rounded.
+  Measured on the multilingual sample: a 34px image and a 20px span, both `middle`, share
+  their top at 46.0. The invoice sample went from 0.175% to 0.028%.
+- **Ruby annotations** (`Layout::set_inline_box_annotation`, `layout/line_break.rs`
+  `finish_line`). An inline box can carry how far an annotation reaches above it. The line
+  grows at the top by whatever the annotation needs beyond the space it may use, floored to
+  1/64px. That space is:
+  - on the layout's first line, up to the line box's top;
+  - on later lines, up to the previous line's content bottom.
+  Measured at 15px with `line-height: 1.7`: the first line grows 4.94px, later lines 0.29px.
+- **`Layout::distribute_space_around`** (`layout/alignment.rs`). Spreads a one-line layout
+  over a width as `ruby-align: space-around`: a share after each word separator and between
+  CJK characters, half a share at each end, centred when there are none.
+  **`Layout::root_content_extents`** gives the root font's exact ascent and text box descent.
+
+## parley_web
+- **Shaping splits after pending white space** (`collapse.rs`, `builder.rs`).
+  `InlineBuilder::push_shaping_split` asked for while collapsible white space is pending
+  starts the new segment after the space it collapses to, which belongs to the text before
+  (upstream put it before). blitz-dom splits shaping around every text node, as WebKit
+  shapes each text node on its own: kerning and ligatures don't reach across elements, so
+  in `<span>A</span> long` the A isn't kerned with the space (9.67px, not 8.88px), while in
+  `A <span>long</span>` it is (`text-node-shaping` regression page).
+- **Inline box edges** (`collapse.rs`, `builder.rs`). `InlineBuilder::push_edge` adds a
+  glued inline box for the current span's inline-start or inline-end edge. Edges aren't
+  content for white space collapsing: white space at the start of the formatting context
+  or after a preserved break is still removed after them, and an edge pushed while white
+  space is pending goes after the space it collapses to. Tests in `tests/builder.rs`.
+
+## fontique
+- **hvgl fonts are kept** (`scan.rs`). PingFang and other current macOS CJK fonts use
+  hvgl outlines. Parley only needs their metrics and shaping tables, and the reader draws
+  glyphs through CoreText.
+- **CoreText cascade lookup** (`backend/coretext.rs`, `collection/mod.rs`) behind the two
+  Parley fallbacks above. A font file the system scan skipped is registered on first use.
+- **`ui-*` generic families** map to `.SF NS`, `.SF NS Mono`, `.New York` and
+  `.SF NS Rounded`, as in WebKit.
+- **Slanted faces count as italic** (`font.rs`). A face whose `post` table has a non-zero
+  italic angle is treated as italic even if it sets neither OS/2 bit. macOS's hidden
+  SF Mono italic file is one such face; without this it was picked for upright code.
+- **CSS family lookup as WebKit does it** (`collection/mod.rs`, `Collection::css_family_id`):
+  registered data families, then system families (not dot-prefixed hidden ones on macOS),
+  then a face's PostScript or full name (case-insensitive, variable fonts' named instances
+  included, plus `PingFang-SC-Regular`-style names), which selects exactly that face
+  (`face_family`, a variable instance pinned at its `wght`), then WebKit's alternate names
+  (`webkit_names.rs`: 宋体 and SimSun → Songti SC, 黑体 and 微软雅黑 → PingFang SC,
+  微軟正黑體 → PingFang TC, 微軟新細明體 → Songti TC, Arial ↔ Helvetica, Times ↔ Times New
+  Roman, Courier ↔ Courier New). Face names are indexed at scan time (`scan.rs`).
+- **Localized family names only where CoreText knows them** (`collection/mod.rs`,
+  `backend::coretext_family_name`). A name from a font's other-language records is taken
+  only if CoreText matches it as a family, as WebKit's font database asks: 宋体-简 is
+  Songti SC, but 苹方-简 and 冬青黑体简体中文 aren't PingFang SC or Hiragino Sans GB.
+- **CoreText's weights** (`backend::coretext_face_weights`, `Inner::family`). System
+  families are matched by the CSS weight CoreText gives each face
+  (`CTFontCSSWeightAttribute`, e.g. 400 for PingFang SC Regular, whose OS/2 table says
+  500), and the fallback instance is picked by CoreText's weight trait (Lucida Grande's
+  regular face is a Regular there, a 500 in CSS).
+- **No lookups of hidden faces by name** (`backend::coretext_face_weights`). CoreText can't
+  create ".SFNS-Regular" by name: it substitutes Times New Roman and logs a note each time.
+- **The weights are cached per font file** (`collection::coretext_face_weights`). Every
+  document has its own font context, which loads an installed font's file again as a new
+  blob, so the cache is keyed by path and face index (a cache by blob id grew with every mail
+  opened: about 13 MB over 1,000 expanded and collapsed messages). Fonts in memory (web fonts,
+  the bullet font) are cached by blob, at most 1,024 at a time.
+- **The UI font per language** (`backend/coretext.rs`). CoreText's cascade from a system
+  UI family starts from the UI font made for the segment's locale
+  (`CTFontCreateUIFontForLanguage`), and `Query::ui_font_lacks` says whether that font has
+  no glyph for a character (cached per locale), for the CJK symbols above.
+- **The UI font's cascade list** (`backend::coretext_ui_list_font`, `Inner::ui_list_family`).
+  The first font of `CTFontCopyDefaultCascadeListForLanguages` for the UI font made for the
+  locale that maps every character of the text (`CTFontGetGlyphsForCharacters`, which only
+  maps what a virtual entry stands in for). Virtual entries (".AppleJapaneseFont",
+  ".AppleIndicFont") are resolved to the face they draw with through their graphics font.
+  `coretext_cascade` from a UI family tries the list first. Cached per locale and text.
+- **Named instance by weight** (`QueryFont::instance_weight_for`). The `wght` coordinate of
+  the variable font's named instance whose subfamily name is the CoreText weight nearest a
+  CSS weight (Thin 200 … Regular 400 … Bold 700 … Heavy 800). CJKSymbolsFallback.ttc has one
+  variable face per region, with instances Thin to Heavy that CoreText lists with those
+  weight traits; its OS/2 weight is 542 for all.
+- **Synthesis within the `wght` axis** (`font.rs`). The requested weight is clamped to the
+  axis before it is compared with the default, so a pinned instance keeps its weight.
+
+## gpui
+- **Glyphs where WebKit draws them on macOS** (`text_system/waftmail_glyph_position.rs`,
+  `window.rs` `paint_glyph`). Core Graphics, as WebKit uses it, rounds each glyph's horizontal
+  position down to one of `n` evenly spaced positions in its device pixel, `n` being
+  `ceil(33.33 / size in device pixels)` from 1 to 5: thirds for 12–16px text at 1x, halves
+  for 16px text at 2x, whole pixels from 33.4 device pixels. Measured by moving a glyph
+  1/64px at a time at 26 sizes from 2 to 64px, at 1x and 2x, in Helvetica, Arial, Georgia,
+  Menlo and PingFang SC: the boundaries fall between 8.3 and 8.4, 11.1 and 11.2, 16.6 and
+  16.7, and 33.2 and 33.4px. Upstream GPUI rounds to the nearest quarter pixel, so text
+  starting at x = 129.66 (a table column) was drawn a third of a pixel right of WebKit's;
+  every sample of the comparison set was off by this, 34.63 percent points in total, 12.65
+  after. Drawn at the same positions, GPUI's glyphs (which Core Graphics rasterizes) are
+  within 3/255 of WebKit's. `SUBPIXEL_VARIANTS_X` is 60 (the least common multiple of 1 to
+  5), so a variant is a 60th of a pixel and the platform rasterizers need no change. Whole
+  pixels are floored rather than truncated, so a glyph left of 0 keeps its offset. Windows
+  and Linux keep upstream's nearest quarter until they are measured against the readers
+  there. The package is vendored without its examples.
+- **CSS text boxes for the interface** (`text_system/waftmail_css_text.rs`, `taffy.rs`,
+  `window.rs`). Off unless the application calls `set_css_text_boxes`. Line heights stay
+  exact (19.5px for 13px × 1.5), measured sizes are rounded up to 1/64 of a device pixel,
+  and text is painted from its unsnapped origin, as WebKit lays out the current interface.
+- **Box and icon edges snapped as WebKit snaps them** (`taffy.rs` `layout_bounds`,
+  `window.rs` `snap_bounds`). With CSS text boxes on, every edge is rounded half up to a
+  device pixel (`snapRectToDevicePixels`; negative halves go up too) rather than half
+  toward zero. A 15px icon centred at x = 663.5 starts at 656 upstream and 657 in WebKit;
+  the toolbar of the main window went from 2.87% to 1.61% of its pixels different from
+  the WebKit interface. The reader's 81-sample comparison is unchanged (12.52).
+- **Drop shadows snapped as WebKit snaps them** (`window.rs` `paint_drop_shadows`,
+  `snap_shadow_bounds`). With CSS text boxes on, a shadow's shape is rounded half up per
+  edge, not grown to cover every pixel it touches; upstream's cover showed a 0.5px ring on
+  all four sides of a menu. GPUI's `blur_radius` is the Gaussian's sigma, half of CSS's
+  blur radius, which callers convert.
+- **Interface `text-autospace`** (`text_system/waftmail_autospace.rs`, `line_layout.rs`
+  `apply_text_autospace`). Off unless the application calls `set_text_autospace`. Between
+  an ideograph and a letter or digit, as WebKit spaces "18分钟前", 1/8 of the ideographic
+  advance of the font the character after the boundary is drawn in: the advance of "水"
+  in that font at the line's size, or the font size when the font has no "水"
+  (`TextAutospace::textAutospaceSize`, WebKit's `ic`). So "a文" gets 0.124em at 13–16px
+  (PingFang UI's "水" is 0.9922em there; 0.12427 at 11px, 0.12415 at 12px, where its
+  optical size makes it wider) and "文a" 0.125em (San Francisco has no "水"). It was 1/8
+  of the font size everywhere, 0.010–0.016px too wide per boundary; "18分钟前" at 12px is
+  50.4751px, as in WebKit (it was 50.4853).
+  - CoreText's own spacing at these boundaries is no longer taken out first: it was
+    CoreText's CJK composition, now off (see "No CJK composition" under
+    gpui_platform_apple). The earlier patch, `remove_platform_autospace`, measured each
+    boundary's extra advance against the character laid out alone and removed up to 0.2em
+    of it; it is gone, with the extra layout per boundary it cost.
+- **`letter-spacing`** (`style.rs`, `styled.rs` `letter_spacing`, `text_system.rs`,
+  `line_layout.rs` `apply_letter_spacing`). `TextStyle`, `TextRun` and `FontRun` carry a
+  spacing added after every grapheme cluster, the last one included, as CSS does; runs with
+  different spacing are not merged. For the interface's `tracking-[-0.012em]` subject and
+  `-0.02em` folder title.
+
+- **Nothing dropped before an ellipsis** (`text_system/line_wrapper.rs`
+  `trim_truncation_end`). WebKit's `text-overflow: ellipsis` keeps every character that fits
+  in front of the ellipsis, a trailing space or comma included: the command palette's mail
+  snippet ends "let you know …" in WebKit. Upstream GPUI drops trailing whitespace and ASCII
+  punctuation there ("know…"); its function is kept as `upstream_trim_truncation_end`,
+  unused. GPUI's own truncation tests aren't run here (see `scripts/test-vendor.sh`); upstream
+  ones that expect the trimming would differ by design.
+
+- **Font smoothing switch** (`text_system/waftmail_css_text.rs`, `window.rs` `paint_glyph`).
+  `set_font_smoothing(false)` stops GPUI from thickening glyphs, process-wide.
+  `with_font_smoothing(on, f)` overrides it while `f` paints.
+  - **Why.** The app's interface CSS sets `-webkit-font-smoothing: antialiased`, so WebKit
+    draws interface text unthickened. The reader frame keeps `auto`, so mail bodies stay
+    smoothed; the app wraps the body in `widgets::Smoothed`.
+  - **Result.** Whole-window difference: dark zh-CN 1.13% → 0.63%, light zh-CN 0.78% →
+    0.76%.
+
+- **Backdrop filters** (`style.rs` `BackdropFilter`, `Style::paint`; `styled.rs`
+  `backdrop_blur`, `backdrop_saturate`, `backdrop_filter`; `window.rs` `paint_backdrop`,
+  `end_backdrop_root`; `scene.rs` `Backdrop`, `Scene::backdrops`, `start_backdrop`,
+  `end_backdrop`, `end_backdrop_root`, `batch_order`, `split_batch`; `bounds_tree.rs`
+  `insert_unshared`). CSS `backdrop-filter: blur(σ) saturate(s)`, which the React interface
+  uses for its modal scrims (`backdrop-blur-xs`, 4px), the ⌘K palette's glass (22px,
+  165%), the reader's header and the flow view's action bar.
+  - **API.** `div().backdrop_blur(px(22.)).backdrop_saturate(1.65)` (or
+    `.backdrop_filter(BackdropFilter { blur, saturation })`); `blur` is CSS's length, the
+    Gaussian's standard deviation (Tailwind's `backdrop-blur-xs` is `px(4.)`, `-sm` 8, `-md`
+    12, `-lg` 16, `-xl` 24), `saturation` 1 for none. Painted as CSS paints it: what is
+    beneath the element is blurred and saturated, behind its background, clipped to its
+    border box, corner radii and content mask, faded by its opacity.
+  - **Order.** `Style::paint` calls `paint_backdrop` in place of painting the drop shadows:
+    the scene samples the backdrop there (`start_backdrop`, an order of its own above
+    everything its bounds overlap, so it sees everything painted beneath it and nothing
+    painted later), then the element's drop shadows, then draws the filtered backdrop back
+    (`end_backdrop`, another order of its own) over them, since CSS paints an element's
+    shadow above its backdrop. Both are ordered by the element's bounds, which is all a
+    backdrop samples (WebKit leaves out what is outside them). `Backdrop` is the first
+    `PrimitiveKind`, so primitives sharing its order are drawn after it, and a text layer
+    holding a backdrop is split around it as around a native view. Cached views replay it.
+  - **Backdrop Root.** After the background the element's content is painted, up to
+    `end_backdrop_root` after its border: CSS's Backdrop Root for the backdrop filters
+    inside it. As in WebKit, such a filter sees only what the element painted beneath it
+    (from its backdrop's drawing back on), over transparency, and is drawn over what is
+    beneath it rather than replacing it (`Backdrop::root_order`). The palette's glass sits
+    inside its blurred scrim: its backdrop is then only the scrim's 30% black, drawn over the
+    page darkened once more, which is what WebKit shows (its centre 234 rather than 243).
+  - **Other renderers.** Backdrops aren't primitives: `Scene::backdrops` is a list of its
+    own, and `Primitive`, `PrimitiveBatch` and the batches are unchanged, so the crates.io
+    renderers for Linux and Windows (wgpu, D3D11), which match on them, build as before and
+    draw no backdrop filter (the element's background is drawn, unblurred beneath). Only the
+    Metal renderer applies them (see gpui_platform_apple).
+
+- **Images drawing pixels they share** (`waftmail_shared_pixels.rs`, `assets.rs`
+  `RenderImage::from_shared`, `atlas_bytes`; `window.rs` `paint_image`; `gpui.rs`).
+  - **Why.** A mail body's pictures are decoded once by Blitz into RGBA that the body keeps.
+    Upstream a `RenderImage` owns BGRA frames, so the reader copied every picture into one:
+    each picture was held twice on the CPU, plus the GPU's copy in the sprite atlas.
+  - **What.** `SharedPixels::new(width, height, bytes, ChannelOrder, premultiplied)` keeps a
+    reference to bytes owned elsewhere (`Arc<dyn AsRef<[u8]>>`, checked to hold
+    `width × height` pixels). `RenderImage::from_shared` makes a one-frame image from it.
+    When the image is uploaded to the atlas, `atlas_bytes` hands over straight-alpha BGRA
+    pixels as they are and converts others (swizzled, unpremultiplied) into a buffer that is
+    dropped right after the upload. If the atlas evicts the tile, the next draw converts
+    again. `as_bytes` is `None` for a shared image; frames, sizes and `Debug` work as before.
+  - **Result.** `--demo thread-images-memory:60` (60 mails with 6 pictures each, from a
+    loopback server) keeps a live heap of 36.8 MB while it cycles, against 38.5–40.1 MB
+    before. Tests: `waftmail_shared_pixels::tests` (run standalone by `scripts/test-vendor.sh`,
+    since GPUI's own suite needs Zed's repository).
+
+## gpui_platform_apple
+- **Backdrop filters in the Metal renderer** (`metal_renderer.rs`, `shaders.metal`,
+  `build.rs`; see "Backdrop filters" under gpui).
+  - **Frames without them** are drawn exactly as before, in one pass: the batch loop was
+    only moved into `draw_batch`, unchanged. The main window (`scripts/compare-ui.sh`, t01,
+    three variants) is pixel for pixel the same with and without this change.
+  - **Frames with them** (`draw_primitives_with_backdrops`) are drawn in passes split where
+    backdrops are sampled. Each pass draws what is ordered before the next sample, with an
+    opaque pre-pass of its own quads and a fresh depth buffer (memoryless on Apple GPUs, so
+    it only lives within a pass), loading what the passes before drew; batches are split at
+    backdrop orders (`Scene::split_batch`). Between passes each sampled backdrop's pixels
+    are copied out of the target and blurred horizontally into a half-float texture; where
+    it is drawn back the composite blurs vertically, saturates, and covers the element's
+    rounded bounds within its content mask, replacing what is beneath with dual-source
+    blending, at the depth of the next quad so that opaque quads painted later still cover
+    it. A backdrop within a Backdrop Root samples a transparent texture into which that
+    root's primitives, up to the backdrop, are drawn again (`draw_backdrop_root`), and is
+    drawn over what is beneath. Textures are pooled from frame to frame.
+  - **WebKit's filter, measured** (on-screen captures of `WKWebView`; snapshots leave
+    backdrop filters out, so `scripts/webkit-window-capture.swift`). The blur is a Gaussian
+    on the colour values as drawn (not linear light: a black and white edge is 122 at the
+    edge), and samples only inside the element's border box and the window, weighing what
+    it samples up to make up for the rest (rms 0.0015–0.006 fitting that model at element
+    and window edges; mirrored, clamped and transparent edges don't fit), so nothing
+    outside bleeds in and edges don't darken. Its standard deviation is CSS's times the
+    scale factor, less about a quarter of a device pixel (`blur(4px)` fits 3.75 at 1x and
+    7.75 at 2x; `blur(22px)` fits as well at 21.75 as at 22), which
+    `WEBKIT_BLUR_NARROWING` takes off. Saturation is CSS's `saturate()` matrix on the colour
+    values ((55, 114, 182) at 165% becomes (22, 119, 231) in WebKit; the matrix gives 21.6,
+    119.0, 231.2). The filter is clipped to the border box's rounded corners.
+  - **Wide blurs** (`backdrop_downsampling`): from a standard deviation of six device pixels
+    the blur is taken at a half, quarter or eighth of the resolution (where it is still
+    three texels or more), averaging blocks down and interpolating back up, as Core
+    Animation does; the variance those add is taken off. Against WebKit it is as close as
+    the full-resolution blur (scrim mean 0.23–0.31 either way, max 3), and within 3/255 of
+    the exact Gaussian (test `wide_backdrop_blurs_are_downsampled_and_still_gaussian`).
+  - **Drawables.** A framebuffer-only drawable can't be copied from, so the layer gives
+    that up (`setFramebufferOnly(false)`) while frames have backdrop filters, and takes it
+    back when they don't; a drawable handed out before the switch is drawn without them
+    (`backdrop_work` checks). Offscreen and headless targets are always readable.
+  - **Compared with WebKit** (`scripts/compare-backdrop-filter.sh`, 800×600, the page's
+    content under GPUI's filters being WebKit's own capture of it, compared in the
+    display's colour values): mean and largest channel difference inside the panel 0.15/1
+    (1x) and 0.12/1 (2x), in the scrim 0.23–0.31/3 at both, with the panel inside the scrim
+    0.04/1 inside it. The panel's edge and corners show up to 25 (30 at 2x) with or without
+    the filters: GPUI's rounded-corner antialiasing. For scale: WebKit's filters change the
+    scrim by 4–18.5 on average, and before Backdrop Roots the nested panel was 7.3 off.
+    ui-compare (more than 40 off) finds no pixel in any region, and 6.7% of the window when
+    GPUI leaves the filters out. 2x is WebKit's page zoom on this Mac's 1x display.
+  - **Cost** (`examples/backdrop_filter.rs bench`, GPU time of a frame drawn alone, M5 Pro):
+    a full-window 4px scrim and a 400×300 22px panel at 800×600 add 0.14 ms at 1x (0.156
+    against 0.021) and 0.22 ms at 2x (0.284 against 0.061); the panel inside the scrim
+    costs the same. Without downsampling the 2x frame took 1.56 ms.
+  - **Tests** (in `scripts/test-vendor.sh`'s copy): what is painted later isn't blurred in,
+    uniform colour stays uniform up to the edges, the saturation matrix, the rounded clip
+    and everything outside it unchanged, the orders, a backdrop inside a Backdrop Root, and
+    wide blurs. `examples/backdrop_filter.rs` (built only in that copy) renders the
+    comparison scene and runs the benchmark.
+- **Weights between a family's faces** (`text_system.rs` `weighted_variant`). WebKit sets a
+  variable font's `wght` axis to the CSS weight, so weight 500 of the system font is wght 500,
+  not its Medium face (wght 510) nor, as font-kit's matching picks, Regular. When the matched
+  face has a `wght` axis and another value, a variation of it at the clamped weight is made
+  with `CTFontDescriptorCreateCopyWithVariation` and registered as a font of its own. Faces
+  are keyed by PostScript name plus their `wght` value (`native_font_key`), since a variation
+  keeps the PostScript name of its face and upstream mapped it back to the first one
+  registered. "收件箱" at 12.5px/500 is 37.208px against WebKit's 37.21 (13px/500: 81.5126
+  against 81.5126; 14px/600: 88.707 against 88.707). Vendored to carry this and the change
+  below; the rest is upstream's.
+- **CJK symbols in the system UI font** (`text_system.rs` `sized_font`, `system_ui_font_at`,
+  `font_id`).
+  - **What.** A weighted variant of `.SystemUIFont` (any weight its faces aren't at) is made
+    at each size as WebKit makes `system-ui` (`UnrealizedCoreTextFont::realize`): a copy of
+    the face it came from (`CTFontCreateCopyWithAttributes`) with its variation set to the
+    `wght` and to an `opsz` of the font size. Runs shaped with it come back in their own font,
+    which `id_for_native_font` registers and draws. 400 and 700 make no variant and don't
+    change.
+  - **Why.** The UI font made for Chinese or Japanese (the user's first language) has no
+    glyph for the 35 characters of "CJK symbols in the system font" under parley, and
+    CoreText draws them from the hidden CJK Symbols Fallback face, at that face's instance:
+    "·" is 0.48em there. WebKit's font is that UI font only at 400 and 700. At other weights
+    the `wght` plus `opsz` variation makes CoreText return San Francisco itself
+    (".SFNS-Regular_wdth_opsz110000_GRAD_wght1F40000"), which keeps them ("·" 0.32em at 500).
+    Neither a `wght` variation alone (upstream's variant) nor a weight trait does that, and a
+    copy of a face already set to a weight goes back to the face's own weight, so the copy is
+    made from the face.
+  - **Measured.** Against `WKWebView` (`font-family: -apple-system`, no `lang`, `zh-CN` and
+    `en`) with zh-Hans first. "··· 展开历史引用" at 11px/500: 84.528 → 79.236px (WebKit 79.236),
+    11px/600 84.442 → 79.709 (79.709), 13px/500 99.557 → 92.881 (92.881). "·", "[", "“", "①",
+    "···", "a·b", "x" and that string at 11 and 13px, at every hundred from 100 to 900 and at
+    350, 399, 401, 450, 550, 650, 699, 701 and 750: 227 of 288 widths differed by more than
+    0.01px, now 36, all "“" (since matched: see "No CJK composition"). The same at weights
+    400 and 700, bit for bit. "·", "[", "①" and that string at 18 sizes from 10.5 to 32px and
+    weights 300 to 800: all match but `[` at 17px/500 and the string from 20px up (at 400 and
+    700 too; see Known gaps). Whole window (`scripts/compare-ui.sh`, t01): light zh-CN 0.76%
+    → 0.64%, dark zh-CN 0.63 → 0.51, light en 0.82 → 0.70, all from the message list's
+    subject "Re: [harborlabs/quayside] …" (list 1.21 → 0.81, 1.03 → 0.62, 1.45 → 1.05; no
+    other region changed). Compose window: 9 pixels fewer in the toolbar in every variant.
+    Test: `apps/waftmail/tests/system_font_cjk_symbols.rs`.
+- **No CJK composition** (`text_system.rs` `layout_line`, `set_composition_language_none`).
+  - **What.** The paragraph style every line is laid out with has its composition language
+    set to none (`CTParagraphStyleSetCompositionLanguage(style, kCTCompositionLanguageNone)`),
+    as WebKit sets it for every line it lays out with CoreText (`getCFStringAttributes` in
+    `SimpleFontDataCoreText.cpp`, `paragraphStyleWithCompositionLanguageNone`); its simple
+    text path shapes each font's run with `CTFontShapeGlyphs`, which doesn't compose
+    either. The setter is SPI (exported by CoreText, declared in WebKit's `CoreTextSPI.h`),
+    so it is looked up with `dlsym`; where it is missing nothing changes.
+  - **Why.** A paragraph style's composition language is unset by default, and CoreText then
+    composes the line for its language, which without `kCTLanguageAttributeName` is the
+    user's first language (`zh-CN` set on the line composes the same; `en` doesn't
+    compose). For Chinese it swaps full-width punctuation for its half-width forms and
+    spaces it itself: "（" alone is 6.72px at 14px against 13.89 (its `hwid` glyph, at x
+    −0.363), "）" 6.46, "文（" 25.28 against 27.78 (the ideograph grows by 0.31em, the
+    bracket is 0.51em), "，" mid-line 1.006em; it adds 1/8em on each side of "/" or "①"
+    between ideographs ("中/英" 35.40 against 31.90; "第①条" 2.75px wider at 11px), up to
+    1/8em between an ideograph and a letter or digit (0.04em in "12月"), and 0.085–0.108em
+    before "“" and "‘" at every weight (the old "about 0.09em after “" gap). PingFang UI has
+    no GPOS table: the spacing is CoreText's own, and the half-width glyphs are the font's
+    `hwid` substitutions, which CoreText chooses. The public API has no setting for it; only
+    the line's language changes it. GPUI's own `text-autospace` is not involved (it counts
+    "/" as other, and the widths above are `AppleTextSystem::layout_line`'s).
+  - **Measured.** `AppleTextSystem::layout_line` against `WKWebView` (`font-family:
+    -apple-system`, `lang="zh-CN"`, `text-autospace: no-autospace`) with zh-Hans first:
+    107 strings (full-width punctuation `，。、：；！？「」『』【】《》〈〉“”‘’…—` alone and in
+    context, mixed CJK, Latin and digits, English) at 11, 12, 12.5, 13, 14, 15 and 16px and
+    weights 400, 500, 600 and 700: 2,156 of 2,996 widths differed by more than 0.01px, now
+    56, all kana (see Known gaps). Through the interface's line layout, with
+    `text-autospace: normal` on both sides (and the autospace change under gpui): 2,076
+    differed, now the same 56; the interface's whole font list (`-apple-system, …,
+    "PingFang SC", …`) gives the same. "“", "“a", "‘", "第①条", "（支持中/英文）",
+    "，。、：；！？", "「」『』【】《》〈〉", "他说：“你好。”", "18分钟前" and "Hello, world" at
+    10.5–18px and weights 100–900 (14 weights): all match (20 and 24px: see Known gaps).
+    Glyph positions in "（支持中/英文）", "A（示例）", "1、2、3" and "「引用」，【通知】" equal
+    WebKit's widths of the text before each glyph to the 1/1000px. Latin-only strings
+    didn't change. Whole window
+    (`scripts/compare-ui.sh`, t01, before and after built from the same tree): light zh-CN
+    0.59% → 0.55%, dark zh-CN 0.51 → 0.49, light en 0.66 → 0.61, all in the message list
+    (0.81 → 0.65, 0.62 → 0.55, 1.05 → 0.89). Compose window (`scripts/compare-compose.sh`):
+    new light zh-CN body 0.19 → 0.00, reply notice 1.04 → 0.31, reply-quote 1.11 → 0.58,
+    forward 1.78 → 1.22; English unchanged (the new-message address row differs only by the
+    Gmail icon, an SVG that loads asynchronously and is missing from about a third of
+    captures with either build). Test: `apps/waftmail/tests/system_font_cjk_punctuation.rs`.
+
+## Known gaps
+- **Backdrop filters.**
+  - Only the Metal renderer draws them; on Linux and Windows the element is drawn without
+    its backdrop blurred.
+  - Backdrop Roots come only from backdrop filters. CSS also makes one of an element with
+    opacity below 1, a filter, a mask or a blend mode, which GPUI doesn't paint as groups;
+    and an element whose filter has no effect (`blur(0)`) isn't one here. A backdrop's root
+    content is what is ordered after the root's backdrop, so content painted earlier
+    outside the root's bounds but overlapping the inner backdrop would be included.
+  - The 2x comparison used WebKit's page zoom on a 1x display; on a Retina display Core
+    Animation's blur wasn't measured. In a transparent window the filtered backdrop
+    replaces what is beneath, which WebKit may composite differently.
+  - WebKit filters in the display's colour space, GPUI windows draw sRGB values the system
+    then converts, so on screen the blur mixes slightly different values (a few levels on
+    saturated colours).
+- **Interface text (GPUI on CoreText).**
+  - At exactly 17px CoreText keeps the UI font at every weight, so WebKit too draws the CJK
+    symbols from the fallback face, at the instance of the face its weight maps to (Medium
+    for 450–549). GPUI's variant comes from the face font-kit matches (Regular for 500), so
+    `[` at 17px/500 is 5.649px against 5.783. The interface has no 17px text.
+  - CJK text is narrower than WebKit's from 20px up, at every weight, by about 0.034em per
+    PingFang glyph: "··· 展开历史引用" by 4.02px at 20px (4.8 at 24px), "，。、：；！？" by
+    4.70 (5.60), "第①条" by 1.34 (1.60). Sizes up to 18px match.
+  - Kana falls back to a different font than WebKit's: "テスト" is 0.9–2.8px and "あ1"
+    0.3–0.9px wider than in WebKit at 11–16px. The fallback is CoreText's (the CJK Symbols
+    Fallback face); WebKit's own fallback picks a face whose "あ" and "水" are 0.923em.
+  - GPUI's system font is made for the user's first language. The English interface
+    reference is `lang="en"`, whose UI font keeps the CJK symbols at 400 and 700 too.
+- A caption's `min-width` and `max-width` apply to its `auto` width only as lengths and
+  percentages of the table's width; a caption in a right-to-left table puts an
+  over-constrained width at its left margin, where CSS ignores the right margin in LTR only.
+- Arabic letters split by elements keep their joining forms across the split (Parley's
+  shaping splits keep them); whether WebKit joins them there isn't measured.
+- `vertical-align: middle` puts an atomic inline about 0.1–0.2px from where WebKit does
+  (an inline-block cell in an anonymous cell: 2.00 against 2.11px; not re-measured since
+  `middle` shifts became unrounded).
+- **Ruby.**
+  - A base narrower than its annotation is centred, not spread between its characters.
+    WebKit spreads `漢字` under a ten-character reading 22.5px apart.
+  - Annotations overhang at the ends of wrapped lines, which WebKit doesn't do.
+  - `ruby-position: under`, `<rtc>` and ruby in vertical text aren't laid out.
+- **WebKit's extra overflow below nested block-in-inline content.** When an inline inside
+  another inline wraps a block, with a margin just above that block and nothing inline before
+  it, WebKit's scroll height runs that margin past the block's bottom once more for each level
+  of inline nesting: `<span><div style="margin-bottom:30px">a</div><font><div>b</div></font></span>`
+  makes a frame 28px taller than its content in WebKit (with the reader's 2px body padding),
+  `<font><b>` 58px. Only blank space at the end of such a mail; `<span><p>a</p><font><p>b</p></font></span>`
+  and blocks directly in one inline match. Seen in two random corpus samples (-33, -27).
+- **Marquee doesn't scroll.** WebKit animates `<marquee>` text; the native reader lays it out
+  where WebKit does but draws the text still, at its start.
+- CSS lengths that Taffy lays out (`height`, `width`, percentages of a containing block)
+  aren't rounded down to WebKit's 1/64px layout units: 50 blocks `height: 19.0078px` stack
+  to 950.39px natively, 950px in WebKit. Widths of shrink-to-fit inline-blocks likewise,
+  so positions along a row of them drift by about 0.1px. Inline content (above) is rounded.
+- Lines are stacked in f64 and the total height passed on as f32, where WebKit adds f32
+  line heights: 50 lines of `line-height: 17.99px` are 899.5px natively, 899.484375px in
+  WebKit.
+- A run of empty inlines in a block other than the list item, ahead of the block that takes
+  its marker (`<li><div><span></span><p></p></div>`), isn't given the line WebKit's
+  anonymous block gets: the search only follows the item's own anonymous blocks.
+- A `display: contents` element's span box adds its font's line height to the lines its
+  inline descendants are on, which CSS doesn't (it has no box). Only matters when its own
+  font is larger than its content's.
+- Elliptical corners on images and on boxes clipping their content (`border-radius: 50%`
+  on a non-square image): GPUI's corners are circular, so they take the smaller radius and
+  a 160×90 image is drawn as a pill, not an ellipse. Content other than solid backgrounds
+  and images (text, paths) isn't cut at a rounded clip's corners.
+- Tamil Sangam MN, whose line gap is negative (-0.103em): WebKit's `line-height: normal`
+  line is 17.64px at 16px (13.22 at 12px, 22.05 at 20px), native 18px; after the system
+  font 20.61px versus 20.80px. Not modelled yet.
+- A combining mark the base character's font lacks (`(́`, `￥́`, ZWJ after CJK): WebKit keeps
+  the base in its font and gives the mark its own advance; native moves the whole cluster
+  to a font that has both, so the base is narrower or wider.
+- Kana pairs with kerning in Hiragino (`ッア`, `ーア`) are 1.3–1.6px narrower natively.
+- WebKit caches a fallback font per primary font and character, so in a document whose
+  first use of, say, Arial with CJK is at weight 300, later 400 text keeps the tracked
+  fallback. That order dependence isn't modelled; text at a face's own weight (400, bold)
+  matches.
+- A face found by its PostScript or full name and asked for a heavier weight
+  (`font-family: ArialMT; font-weight: 700`) gets synthetic bold in WebKit, whose CJK
+  fallback is then untracked; native tracks it.
+- The system UI font is up to 0.005px per glyph off at some sizes between its `trak` sizes
+  (20.5px, 25px, 27px; none at 14, 14.25, 33, 34, 40, 48 or 70px). It isn't a whole
+  tracking unit, so it likely comes from the optical-size axis, not from tracking.
+- Lantinghei SC's three faces all have CSS weight 400 in CoreText; WebKit takes the first
+  one CoreText lists (Extralight), native a heavier one.
+- Negative inline margins are laid out as negative edge widths, which Parley handles but
+  WebKit-compared fixtures don't cover yet. `background-image` on inline boxes isn't
+  painted (only `background-color`).
+- Fixed table layout (`table-layout: fixed`) is Blitz's own implementation, not a port
+  of WebKit's.
+- In the collapsing border model, RTL tables are laid out left to right, and inset and
+  outset borders are painted solid.
+- `text-transform: capitalize` treats the start of a padded inline as a word start.
+- The content area of an inline box uses the font's exact ascent and descent, which WebKit
+  rounds to whole pixels, so an inline reaching past the end of the mail can leave its frame
+  a pixel shorter, and an inline background can be a fraction of a pixel off.
+- The trailing part of an inline split around blocks (`<i>text<div>…</div></i>` at the end
+  of a mail) adds to WebKit's `scrollHeight` in ways not yet reproduced: one generated
+  sample (corpus-random-10) is 33px shorter natively, with every element box matching.
+- In a table whose height is set, a cell's percentage height makes WebKit give the table's
+  extra height to that row first; native shares it among the rows without a fixed height.

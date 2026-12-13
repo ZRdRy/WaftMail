@@ -1,0 +1,289 @@
+//! WaftMail native desktop client (GPUI). No WebView, browser engine or JavaScript runtime.
+//!
+//! Without `--data-dir` it shows the synthetic sample mailbox (`fixtures/ui/main-window.json`).
+//! With `--data-dir DIR` it opens the WaftMail database in DIR through the shared mail core,
+//! and `--seed` first fills an empty one with that sample mailbox. It refuses the installed
+//! app's own data directory.
+//!
+//! With a data directory (other than the seeded sample mailbox, whose made-up accounts have
+//! no server) the desktop app's mail code runs: background sync, IDLE, sending. Account
+//! passwords and sign-in tokens are kept in memory for this run only, or with
+//! `--keychain native-dev` in the system keychain under `app.waftmail.native-dev`. The
+//! desktop app's own keychain entries (`app.waftmail.desktop`) are never used.
+//!
+//! Usage: waftmail-native [--lang zh-CN|en|ja|zh-Hant|fr|es] [--theme light|dark|system]
+//!                        [--size WxH] [--select THREAD_ID] [--backdrop]
+//!                        [--data-dir DIR [--seed | --seed-large N] [--keychain native-dev]]
+//!
+//! `--seed-large N` fills an empty data directory with the sample mailbox and N more made-up
+//! conversations over three mailboxes (`waftmail_core::sample::seed_large_mailbox`), for trying
+//! the list on a large mailbox.
+
+mod app;
+mod compose;
+mod datetime_field;
+mod i18n;
+#[rustfmt::skip]
+mod icons_gen;
+mod model;
+mod motion;
+mod move_targets;
+mod scrollbar;
+mod snooze;
+mod theme;
+// `--snapshot OUT.png --scale S`: the window drawn off screen at any scale (ui_snapshot.rs).
+#[cfg(feature = "ui-snapshot")]
+mod ui_snapshot;
+mod widgets;
+
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+use gpui::{
+    point, px, size, App, AppContext, AssetSource, Bounds, KeyBinding, SharedString, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions,
+};
+use gpui_platform::application;
+
+use app::{Archive, Copy, MoveTo, NextMail, Options, PreviousMail, Quit, Snooze, ThemeChoice, ToggleRead, ToggleSidebar, ToggleStar, Trash, WaftApp};
+
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(icons_gen::ICONS.iter().find(|(p, _)| *p == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(icons_gen::ICONS
+            .iter()
+            .filter(|(p, _)| p.starts_with(path))
+            .map(|(p, _)| SharedString::from(*p))
+            .collect())
+    }
+}
+
+/// Opens the database in `dir` (created if missing), seeding an empty one with the sample
+/// mailbox when `seed` is set. The installed app keeps its data in a directory named after its
+/// identifier (`app.waftmail.desktop`); any path through such a directory is refused, so a
+/// test run can't touch real mail.
+fn open_data_dir(dir: &std::path::Path, seed: bool, seed_large: Option<usize>, root: &std::path::Path) -> anyhow::Result<model::Mailbox> {
+    let refuse = |dir: &std::path::Path| -> anyhow::Result<()> {
+        if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail")) {
+            anyhow::bail!("{} belongs to the installed WaftMail; use a separate directory", dir.display());
+        }
+        Ok(())
+    };
+    // Checked before anything is created there, and again once links are resolved.
+    refuse(dir)?;
+    std::fs::create_dir_all(dir)?;
+    let dir = dir.canonicalize()?;
+    refuse(&dir)?;
+    let core = waftmail_core::Core::open(&dir).map_err(|e| anyhow::anyhow!(e.message().to_owned()))?;
+    if (seed || seed_large.is_some()) && core.list_accounts().map_err(|e| anyhow::anyhow!(e.message().to_owned()))?.is_empty() {
+        let (fixture, mail) = waftmail_core::sample::fixture_paths(root);
+        if let Some(count) = seed_large {
+            let started = std::time::Instant::now();
+            let seeded = waftmail_core::sample::seed_large_mailbox(&core, &fixture, &mail, count)
+                .map_err(|e| anyhow::anyhow!(e.message().to_owned()))?;
+            eprintln!(
+                "seeded {} with the sample mailbox and {} more conversations ({} messages) in {:.1}s",
+                dir.display(),
+                seeded.conversations,
+                seeded.messages,
+                started.elapsed().as_secs_f64()
+            );
+        } else {
+            let seeded = waftmail_core::sample::seed_ui_fixture(&core, &fixture, &mail)
+                .map_err(|e| anyhow::anyhow!(e.message().to_owned()))?;
+            eprintln!("seeded {} with {} sample conversations", dir.display(), seeded.threads.len());
+        }
+    }
+    model::Mailbox::open(core)
+}
+
+/// Whether every account in the database is one of the seeded sample mailbox's (`--seed`):
+/// made-up addresses whose servers don't exist, so the mail code isn't started for them.
+fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> bool {
+    let (fixture, _) = waftmail_core::sample::fixture_paths(root);
+    let mut sample: Vec<(String, String)> = std::fs::read_to_string(fixture)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json.get("accounts").and_then(|a| a.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|a| Some((a.get("id")?.as_str()?.to_owned(), a.get("email")?.as_str()?.to_owned())))
+        .collect();
+    // The made-up mailbox `--seed-large` adds.
+    let (id, email) = waftmail_core::sample::LARGE_EXTRA_ACCOUNT;
+    sample.push((id.to_owned(), email.to_owned()));
+    !mailbox.accounts.is_empty()
+        && mailbox.accounts.iter().all(|a| sample.iter().any(|(id, email)| *id == a.id && *email == a.email))
+}
+
+/// Where single-key shortcuts apply.
+// Not while the mail body has the focus: in the app the frame keeps the keys. Nor while the
+// 移到文件夹 picker, the ⌘K palette, settings or the 自定义提醒时间 dialog is open: what is
+// typed there is a search or a value.
+const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm";
+
+fn main() {
+    app::list_perf_started();
+    let mut lang = i18n::Lang::ZhCn;
+    let mut theme = ThemeChoice::System;
+    let mut window_size = (1280.0f32, 820.0f32);
+    let mut select: Option<String> = None;
+    let mut backdrop = false;
+    let mut demo: Option<String> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut seed = false;
+    let mut seed_large: Option<usize> = None;
+    let mut keychain = false;
+    #[cfg(feature = "ui-snapshot")]
+    let (mut snapshot, mut scale): (Option<PathBuf>, f32) = (None, 1.0);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--lang" => lang = i18n::Lang::parse(&args.next().unwrap_or_default()),
+            "--theme" => {
+                theme = match args.next().as_deref() {
+                    Some("light") => ThemeChoice::Light,
+                    Some("dark") => ThemeChoice::Dark,
+                    _ => ThemeChoice::System,
+                }
+            }
+            "--size" => {
+                if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
+                    window_size = (w.parse().unwrap_or(1280.0), h.parse().unwrap_or(820.0));
+                }
+            }
+            "--select" => select = args.next(),
+            "--backdrop" => backdrop = true,
+            "--demo" => demo = args.next(),
+            "--data-dir" => data_dir = args.next().map(PathBuf::from),
+            "--seed" => seed = true,
+            "--seed-large" => seed_large = args.next().and_then(|n| n.parse().ok()),
+            // Account secrets in the system keychain, apart from the desktop app's entries.
+            "--keychain" => match args.next().as_deref() {
+                Some("native-dev") => keychain = true,
+                other => {
+                    eprintln!("--keychain takes native-dev (got {other:?}); the desktop app's keychain entries are never used");
+                    std::process::exit(2);
+                }
+            },
+            #[cfg(feature = "ui-snapshot")]
+            "--snapshot" => snapshot = args.next().map(PathBuf::from),
+            #[cfg(feature = "ui-snapshot")]
+            "--scale" => scale = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            other => eprintln!("ignoring argument {other}"),
+        }
+    }
+    // The sample data lives next to the crate in the source tree.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let loaded = match &data_dir {
+        None => model::Mailbox::sample(&root),
+        Some(dir) => open_data_dir(dir, seed, seed_large, &root),
+    };
+    let mailbox = match loaded {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("could not load the mailbox: {e:#}");
+            std::process::exit(1);
+        }
+    };
+    // The mail code runs for a real data directory, not for the seeded sample mailbox.
+    let mail = match &mailbox.core {
+        None => None,
+        Some(_) if sample_accounts_only(&mailbox, &root) => {
+            eprintln!("sample mailbox: mail sync and sending are off");
+            None
+        }
+        Some(_) if keychain => {
+            eprintln!("account secrets: system keychain, service {}", waftmail_core::NATIVE_DEV_SERVICE);
+            Some(waftmail_core::CredentialStore::native_dev_keychain())
+        }
+        Some(_) => {
+            eprintln!("account secrets: kept in memory for this run (--keychain native-dev keeps them)");
+            Some(waftmail_core::CredentialStore::Memory)
+        }
+    };
+
+    // The interface stylesheet sets `text-autospace: normal` (index.css L146-162).
+    gpui::set_text_autospace(true);
+    // Text boxes as WebKit lays them out: exact line heights and baselines.
+    gpui::set_css_text_boxes(true);
+    // `-webkit-font-smoothing: antialiased` on the interface (index.css): no stroke thickening,
+    // which shows most on light text in dark mode. Mail bodies are drawn with smoothing, as the
+    // reader's frame sets `auto` (see widgets::Smoothed).
+    gpui::set_font_smoothing(false);
+    #[cfg(feature = "ui-snapshot")]
+    if let Some(out) = snapshot {
+        let (lang, theme) = app::settings::startup_look(mailbox.core.as_ref(), lang, theme);
+        let opts = Options { lang, theme, backdrop, select, demo, mail };
+        if let Err(e) = ui_snapshot::run(&out, scale, window_size, mailbox, opts) {
+            eprintln!("could not draw the window: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    application().with_assets(Assets).run(move |cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-c", Copy, None),
+            KeyBinding::new("ctrl-c", Copy, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-\\", ToggleSidebar, None),
+            // ⌘K opens the command palette and closes it again (useHotkeys.ts).
+            KeyBinding::new("cmd-k", app::TogglePalette, Some("MailWindow && !Confirm")),
+            KeyBinding::new("ctrl-k", app::TogglePalette, Some("MailWindow && !Confirm")),
+            // Single-key mail shortcuts (useHotkeys.ts), not while a menu or dialog is open.
+            KeyBinding::new("j", NextMail, Some(LIST)),
+            KeyBinding::new("down", NextMail, Some(LIST)),
+            KeyBinding::new("k", PreviousMail, Some(LIST)),
+            KeyBinding::new("up", PreviousMail, Some(LIST)),
+            KeyBinding::new("e", Archive, Some(LIST)),
+            KeyBinding::new("u", ToggleRead, Some(LIST)),
+            KeyBinding::new("s", ToggleStar, Some(LIST)),
+            KeyBinding::new("backspace", Trash, Some(LIST)),
+            KeyBinding::new("delete", Trash, Some(LIST)),
+            KeyBinding::new("l", Snooze, Some(LIST)),
+            KeyBinding::new("b", Snooze, Some(LIST)),
+            KeyBinding::new("v", MoveTo, Some(LIST)),
+            // The compose window (useHotkeys.ts): ⌘N and C write, R / ⇧R / F answer the open mail.
+            KeyBinding::new("cmd-n", compose::NewMail, Some("MailWindow && !Confirm")),
+            KeyBinding::new("ctrl-n", compose::NewMail, Some("MailWindow && !Confirm")),
+            KeyBinding::new("c", compose::NewMail, Some(LIST)),
+            KeyBinding::new("shift-c", compose::NewMail, Some(LIST)),
+            KeyBinding::new("r", compose::ReplyMail, Some(LIST)),
+            KeyBinding::new("shift-r", compose::ReplyAllMail, Some(LIST)),
+            KeyBinding::new("f", compose::ForwardMail, Some(LIST)),
+            KeyBinding::new("shift-f", compose::ForwardMail, Some(LIST)),
+        ]);
+        app::reader::bind_keys(cx, LIST);
+        // ⌘, (Waft 设置) and ⌘+ ⌘- ⌘0 (text size), app/settings.
+        app::settings::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Waft".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(19.))),
+            }),
+            window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },
+            window_min_size: Some(size(px(740.), px(560.))),
+            app_id: Some("app.waft.native".into()),
+            ..Default::default()
+        };
+        // The language and theme saved in Settings, unless --lang / --theme say otherwise.
+        let (lang, theme) = app::settings::startup_look(mailbox.core.as_ref(), lang, theme);
+        let opts = Options { lang, theme, backdrop, select: select.clone(), demo: demo.clone(), mail: mail.clone() };
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
+            window.focus(&view.read(cx).focus.clone(), cx);
+            view
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

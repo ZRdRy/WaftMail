@@ -1,0 +1,1166 @@
+//! How the dialog is drawn: `SettingsModal`'s panel (820×590, the page list on the left, the
+//! page on the right) and the rows of `SettingsRows.tsx`, at WebKit's sizes. Lengths WebKit
+//! keeps fractional (0.5px hairlines, kbd keys as wide as their text, the label lines of the
+//! signature editor) are measured boxes (`compose::exact`), as GPUI rounds stated lengths.
+
+use std::sync::Arc;
+
+use gpui::{
+    canvas, deferred, div, img, prelude::*, px, AnyElement, App, Context, Div, FontWeight, Image, ImageFormat, KeyDownEvent,
+    MouseButton, MouseDownEvent, RenderImage, Rgba, SharedString, Window,
+};
+
+use super::field::FieldStyle;
+use super::values::{self, Change, Page};
+use super::{SelectPopup, WaftApp};
+use crate::compose::exact::{exact_box, text_width};
+use crate::i18n::Lang;
+use crate::scrollbar::GUTTER;
+use crate::theme::{shadows, Shadow, Theme};
+use crate::widgets::{icon, tabular_nums};
+
+mod translation_page;
+
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+    Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a }
+}
+
+const fn hex(v: u32) -> Rgba {
+    rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, 1.)
+}
+
+/// The `--waftmail-settings-*` colours (index.css).
+pub struct Palette {
+    pub sidebar: Rgba,
+    pub bg: Rgba,
+    pub card: Rgba,
+    pub card_shadow: [Shadow; 2],
+    pub nav_active: Rgba,
+    pub control: Rgba,
+    pub control_hover: Rgba,
+}
+
+pub const LIGHT: Palette = Palette {
+    sidebar: rgba(244, 245, 248, 0.88),
+    bg: hex(0xf5f5f7),
+    card: hex(0xffffff),
+    card_shadow: [
+        Shadow(0., 1., 2., 0., rgba(15, 18, 28, 0.035), false),
+        Shadow(0., 0., 0., 0.5, rgba(15, 18, 28, 0.06), false),
+    ],
+    nav_active: rgba(15, 18, 28, 0.075),
+    control: rgba(15, 18, 28, 0.055),
+    control_hover: rgba(15, 18, 28, 0.09),
+};
+
+pub const DARK: Palette = Palette {
+    sidebar: rgba(28, 29, 34, 0.88),
+    bg: hex(0x16171b),
+    card: hex(0x202127),
+    card_shadow: [
+        Shadow(0., 1., 0., 0., rgba(255, 255, 255, 0.055), true),
+        Shadow(0., 1., 3., 0., rgba(0, 0, 0, 0.28), false),
+    ],
+    nav_active: rgba(255, 255, 255, 0.105),
+    control: rgba(255, 255, 255, 0.085),
+    control_hover: rgba(255, 255, 255, 0.13),
+};
+
+/// The switch's checked colour (`bg-[#007AFF]`).
+const SWITCH_ON: Rgba = hex(0x007aff);
+/// `bg-black/32` behind the dialog.
+const SCRIM: Rgba = rgba(0, 0, 0, 0.32);
+
+/// The signature editor's text: 12.5px ink, the placeholder at half its colour (Tailwind's
+/// `::placeholder`), and the system's selection colours.
+pub fn field_style(t: &Theme) -> FieldStyle {
+    let (selection, selection_inactive) = if t.dark {
+        (gpui::rgb(0x3f638b).into(), gpui::rgb(0x464646).into())
+    } else {
+        (gpui::rgb(0xb3d7ff).into(), gpui::rgb(0xdcdcdc).into())
+    };
+    FieldStyle { size: 12.5, line_height: 18.75, color: t.ink, placeholder: Theme::alpha(t.ink, 0.5), selection, selection_inactive }
+}
+
+/// The text of a page the native client hasn't got yet.
+pub fn not_ported(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "原生版暂未移植这一页。请在 Waft 桌面版中修改这些设置。",
+        Lang::ZhHant => "原生版暫未移植這一頁。請在 Waft 桌面版中修改這些設定。",
+        Lang::En => "The native client doesn’t have this page yet. Change these settings in the Waft desktop app.",
+        Lang::Ja => "ネイティブ版にはまだこのページがありません。Waft デスクトップ版で設定を変更してください。",
+        Lang::Fr => "Le client natif n’a pas encore cette page. Modifiez ces réglages dans l’app de bureau Waft.",
+        Lang::Es => "El cliente nativo aún no tiene esta página. Cambia estos ajustes en la app de escritorio de Waft.",
+    }
+}
+
+/// The app icon of 关于 (`src/assets/providers/waft.png`), decoded once so it is drawn in the
+/// first frame the page is shown (an `Image` source is decoded in the background, and shows
+/// a frame later).
+fn waft_icon(cx: &App) -> Option<Arc<RenderImage>> {
+    thread_local! {
+        static ICON: std::cell::OnceCell<Option<Arc<RenderImage>>> = const { std::cell::OnceCell::new() };
+    }
+    ICON.with(|icon| {
+        icon.get_or_init(|| {
+            Image::from_bytes(ImageFormat::Png, include_bytes!("../../../../../../src/assets/providers/waft.png").to_vec())
+                .to_image_data(cx.svg_renderer())
+                .ok()
+        })
+        .clone()
+    })
+}
+
+/// The shaped width of `text` in `ui-monospace` (the `<kbd>` keys).
+fn mono_width(window: &Window, text: &str, size: f32) -> f32 {
+    shaped_width(window, text, size, gpui::font(crate::app::MONO))
+}
+
+/// The shaped width of `text` in the system font with tabular digits (关于's numbers).
+fn tabular_width(window: &Window, text: &str, size: f32) -> f32 {
+    let mut font = gpui::font(".SystemUIFont");
+    font.features = tabular_nums();
+    shaped_width(window, text, size, font)
+}
+
+fn shaped_width(window: &Window, text: &str, size: f32, font: gpui::Font) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: Default::default(),
+    };
+    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+}
+
+/// A select's width: its widest choice plus `pl-3 pr-7` (WebKit sizes a `<select>` to fit
+/// every option).
+fn select_width(window: &Window, labels: &[String]) -> f32 {
+    labels.iter().map(|l| text_width(window, l, 12.5, FontWeight::NORMAL)).fold(0., f32::max).ceil() + 40.
+}
+
+/// The 0.5px line between a card's rows (`mx-4 h-[0.5px] bg-border`).
+fn hairline(t: &Theme) -> Div {
+    div().mx(px(16.)).bg(t.border).child(exact_box(0., 0.5))
+}
+
+/// `SettingsCard`: its rows with a hairline between each (a row that draws nothing still
+/// gets its line, as `NotificationPermissionRow` does in the app).
+pub(super) fn card(t: &Theme, p: &Palette, rows: Vec<Option<AnyElement>>) -> Div {
+    let mut d = div().flex().flex_col().rounded(px(14.)).bg(p.card).shadow(shadows(&p.card_shadow)).overflow_hidden();
+    for (ix, row) in rows.into_iter().enumerate() {
+        if ix > 0 {
+            d = d.child(hairline(t));
+        }
+        if let Some(row) = row {
+            d = d.child(row);
+        }
+    }
+    d
+}
+
+/// The title and description of a row (`text-[13px] leading-snug`, `text-[11px] mt-0.5`).
+pub(super) fn row_text(t: &Theme, title: String, description: Option<String>) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().text_size(px(13.)).line_height(px(17.875)).text_color(t.ink).child(title))
+        .when_some(description, |d, text| {
+            d.child(div().mt(px(2.)).text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_3).child(text))
+        })
+}
+
+/// The second line of a conversation in the list at 紧凑单行 density (`MessageList.tsx`,
+/// `isCompact`): `subject — snippet` in 11.5px, the subject in ink-2 medium, cut at the edge.
+pub fn compact_row_line(t: &Theme, subject: &str, snippet: &str) -> AnyElement {
+    let text = format!("{subject} — {snippet}");
+    let subject_style = gpui::HighlightStyle { color: Some(t.ink_2.into()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+    div()
+        .mt(px(2.))
+        .truncate()
+        .text_size(px(11.5))
+        .line_height(px(17.25))
+        .text_color(t.ink_3)
+        // WebKit puts this line at a fractional y (…4.625 in every row) and draws its glyphs a
+        // pixel lower than GPUI's rounded box does; moved without changing the row's layout.
+        .relative()
+        .top(px(1.))
+        .child(gpui::StyledText::new(text).with_highlights([(0..subject.len(), subject_style)]))
+        .into_any_element()
+}
+
+/// `PressButton`'s variants.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Press {
+    Primary,
+    Subtle,
+    /// The default: no border or background until hovered.
+    Ghost,
+}
+
+impl WaftApp {
+    pub(super) fn settings_palette(&self) -> &'static Palette {
+        if self.theme().dark { &DARK } else { &LIGHT }
+    }
+
+    /// `SettingsToggleRow`. The title is the switch's label: clicking it switches too.
+    pub(super) fn toggle_row(
+        &self,
+        id: &'static str,
+        title: &str,
+        description: Option<&str>,
+        on: bool,
+        change: impl Fn(&mut WaftApp, bool, &mut Context<WaftApp>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let lang = self.lang;
+        let flip = change.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .px(px(16.))
+            .py(px(12.))
+            .min_h(px(46.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-label")))
+                    .min_w_0()
+                    .child(row_text(t, lang.t(title), description.map(|d| lang.t(d))))
+                    .on_click(cx.listener(move |app, _, _, cx| flip(app, !on, cx))),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_none()
+                    .w(px(38.))
+                    .h(px(22.))
+                    .rounded_full()
+                    .bg(if on { SWITCH_ON } else { p.control_hover })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .left(px(if on { 18. } else { 2. }))
+                            .size(px(18.))
+                            .rounded_full()
+                            .bg(gpui::white())
+                            .shadow(shadows(&[Shadow(0., 1., 3., 0., rgba(0, 0, 0, 0.28), false)])),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| change(app, !on, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The `<select>` of a row: the chosen label, the up-down chevrons, and the list on click.
+    pub(super) fn select_box(&self, id: &'static str, choices: Vec<(String, String)>, current: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
+        let width = select_width(window, &labels);
+        // A value none of the choices has shows the first, as a `<select>` does.
+        let index = choices.iter().position(|(v, _)| v == current).unwrap_or(0);
+        let shown = labels.get(index).cloned().unwrap_or_default();
+        let bounds = self.settings.select_bounds.clone();
+        div().flex_none().child(
+            div()
+                .id(id)
+                .relative()
+                .w(px(width))
+                .h(px(28.))
+                .rounded(px(7.))
+                .bg(p.control)
+                .hover(|s| s.bg(p.control_hover))
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .text_size(px(12.5))
+                .text_color(t.ink)
+                .child(div().line_height(px(18.75)).whitespace_nowrap().child(shown))
+                .child(div().absolute().right(px(8.)).top(px(7.)).child(icon("chevrons-up-down", 14., t.ink_3)))
+                .child(
+                    canvas(move |b, _, _| { bounds.borrow_mut().insert(id, b); }, |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    let anchor = app.settings.select_bounds.borrow().get(id).copied().unwrap_or_default();
+                    let current = choices.get(index).map(|(v, _)| v.clone()).unwrap_or_default();
+                    app.settings.select = Some(SelectPopup { id, choices: choices.clone(), current, highlighted: index, anchor });
+                    if let Some(focus) = &app.settings.focus {
+                        window.focus(focus, cx);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// `SettingsSelectRow`. `choices` hold source texts, shown translated.
+    pub(super) fn select_row(
+        &self,
+        id: &'static str,
+        title: &str,
+        description: Option<&str>,
+        choices: Vec<(String, String)>,
+        current: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme();
+        let lang = self.lang;
+        let choices: Vec<(String, String)> = choices.into_iter().map(|(v, l)| (v, lang.t(&l))).collect();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .px(px(16.))
+            .py(px(10.))
+            .min_h(px(46.))
+            .child(div().flex_1().min_w_0().child(row_text(t, lang.t(title), description.map(|d| lang.t(d)))))
+            .child(self.select_box(id, choices, current, window, cx))
+            .into_any_element()
+    }
+
+    /// `PressButton` size sm: 28px tall, `px-2.5`, 12px medium, as wide as its text; primary
+    /// or `subtle`.
+    pub(super) fn press_button(&self, id: &'static str, label: String, primary: bool, disabled: bool, window: &Window) -> gpui::Stateful<Div> {
+        let variant = if primary { Press::Primary } else { Press::Subtle };
+        self.press_button_as(id, label, variant, disabled, window)
+    }
+
+    pub(super) fn press_button_as(&self, id: &'static str, label: String, variant: Press, disabled: bool, window: &Window) -> gpui::Stateful<Div> {
+        let t = self.theme();
+        let width = text_width(window, &label, 12., FontWeight::MEDIUM);
+        let border = if variant == Press::Subtle { 1. } else { 0. };
+        div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .rounded(px(8.))
+            .when(variant == Press::Primary, |d| d.bg(t.accent).text_color(gpui::white()).shadow(shadows(&t.shadow_sm)))
+            .when(variant == Press::Subtle, |d| {
+                d.border_1().border_color(t.border_subtle).bg(t.wash).text_color(t.ink).hover(|s| s.bg(t.wash_strong))
+            })
+            .when(variant == Press::Ghost, |d| d.text_color(t.ink_2).hover(|s| s.bg(t.wash).text_color(t.ink)))
+            .when(disabled, |d| d.opacity(0.45))
+            // The border goes round this box: `px-2.5` either side of the text inside it.
+            .child(exact_box(width + 20., 28. - 2. * border))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(10.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+    }
+
+    fn general_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let v = &self.settings.values;
+        let languages = values::UI_LANGUAGES.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect::<Vec<_>>();
+        // UI_LANGUAGES names each language in itself: not translated.
+        let language = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .px(px(16.))
+            .py(px(10.))
+            .min_h(px(46.))
+            .child(div().flex_1().min_w_0().child(row_text(t, self.lang.t("界面语言"), None)))
+            .child(self.select_box("language", languages, values::lang_tag(self.lang), window, cx))
+            .into_any_element();
+        let (close_text, minimized_text) = values::background_descriptions(v.menu_bar_mode);
+        vec![
+            card(
+                t,
+                p,
+                vec![
+                    Some(language),
+                    Some(self.select_row("theme", "外观主题", None, values::theme_choices(), values::theme_value(self.theme_choice), window, cx)),
+                    Some(self.select_row("density", "列表密度", None, values::density_choices(), &v.list_density, window, cx)),
+                    Some(self.toggle_row("mark-read", "打开邮件时自动标为已读", None, v.mark_read_on_open, |a, on, cx| a.change_setting(Change::MarkReadOnOpen(on), cx), cx)),
+                    Some(self.toggle_row(
+                        "notifications",
+                        "新邮件通知",
+                        Some("Waft 在后台时通过系统提醒新邮件"),
+                        v.new_mail_notifications,
+                        |a, on, cx| a.change_setting(Change::NewMailNotifications(on), cx),
+                        cx,
+                    )),
+                    // `NotificationPermissionRow`: nothing while notifications are allowed.
+                    None,
+                    Some(self.toggle_row(
+                        "sign-in-notch",
+                        "在屏幕顶部显示登录验证码",
+                        Some("新的验证码从刘海处弹出，可一键复制；邮件服务商认可的发件人发来的登录链接可直接打开"),
+                        v.sign_in_notch,
+                        |a, on, cx| a.change_setting(Change::SignInNotch(on), cx),
+                        cx,
+                    )),
+                ],
+            ),
+            card(
+                t,
+                p,
+                vec![
+                    Some(self.toggle_row(
+                        "archive-after-reply",
+                        "回复后自动归档会话",
+                        Some("发送回复后将当前会话移出收件箱，保持收件箱清空"),
+                        v.archive_after_reply,
+                        |a, on, cx| a.change_setting(Change::ArchiveAfterReply(on), cx),
+                        cx,
+                    )),
+                    Some(self.toggle_row("confirm-trash", "移至废纸篓前显示确认", None, v.confirm_before_trash, |a, on, cx| a.change_setting(Change::ConfirmBeforeTrash(on), cx), cx)),
+                ],
+            ),
+            card(
+                t,
+                p,
+                vec![
+                    Some(self.toggle_row("close-to-tray", "关闭窗口后继续在后台收信", Some(close_text), v.close_to_tray, |a, on, cx| a.change_setting(Change::CloseToTray(on), cx), cx)),
+                    Some(self.toggle_row(
+                        "menu-bar",
+                        "轻量模式",
+                        Some("在菜单栏显示 Waft 和未读邮件数；关闭窗口后，程序坞里不再留下图标"),
+                        v.menu_bar_mode,
+                        |a, on, cx| a.change_setting(Change::MenuBarMode(on), cx),
+                        cx,
+                    )),
+                    Some(self.toggle_row("launch-at-login", "开机自动启动", Some("登录系统时自动启动 Waft"), v.launch_at_login, |a, on, cx| a.change_setting(Change::LaunchAtLogin(on), cx), cx)),
+                    Some(self.toggle_row("start-minimized", "启动时最小化到后台", Some(minimized_text), v.start_minimized, |a, on, cx| a.change_setting(Change::StartMinimized(on), cx), cx)),
+                ],
+            ),
+        ]
+    }
+
+    fn reading_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let v = &self.settings.values;
+        let lang = self.lang;
+        let size = values::preview_size(v.text_zoom);
+        let preview = div()
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                div()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.625))
+                    .text_color(t.ink_2)
+                    .child(lang.tf("阅读字号预览：安静、清晰、跟手 —— Waft（支持 {0}+ / {0}- 缩放）。", &["⌘"])),
+            )
+            .into_any_element();
+        let mut cards = vec![
+            card(
+                t,
+                p,
+                vec![
+                    Some(self.toggle_row("block-images", "阻止远程图片", None, v.block_remote_images, |a, on, cx| a.change_setting(Change::BlockRemoteImages(on), cx), cx)),
+                    Some(self.toggle_row("block-trackers", "阻止跟踪器", None, v.block_trackers, |a, on, cx| a.change_setting(Change::BlockTrackers(on), cx), cx)),
+                    Some(self.toggle_row(
+                        "ai-phishing",
+                        "打开邮件时自动获取 AI 复核意见",
+                        Some("向所选服务发送发件域名、脱敏摘录和链接域名。风险等级由本地规则判断。"),
+                        self.settings.ai_phishing,
+                        |a, on, cx| a.set_ai_phishing(on, cx),
+                        cx,
+                    )),
+                    Some(self.toggle_row("darken", "深色模式下调暗邮件", None, self.darken_messages, |a, on, cx| a.change_setting(Change::DarkenMessages(on), cx), cx)),
+                ],
+            ),
+            card(
+                t,
+                p,
+                vec![
+                    Some(self.select_row("zoom", "文字大小", None, values::zoom_choices(v.text_zoom), &values::js_number(v.text_zoom), window, cx)),
+                    Some(preview),
+                ],
+            ),
+        ];
+        if !self.settings.allowed_senders.is_empty() {
+            let mut rows = vec![Some(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_2)
+                    .child(lang.tf("旧版图片许可记录 ({0})", &[&self.settings.allowed_senders.len().to_string()]))
+                    .into_any_element(),
+            )];
+            for (ix, sender) in self.settings.allowed_senders.iter().enumerate() {
+                let email = sender.clone();
+                rows.push(Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.75))
+                        .child(div().min_w_0().truncate().text_color(t.ink).child(sender.clone()))
+                        .child(
+                            div()
+                                .id(("revoke-sender", ix))
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(t.red)
+                                .hover(|s| s.underline())
+                                .child(lang.t("移除"))
+                                .on_click(cx.listener(move |app, _, _, cx| app.revoke_image_sender(email.clone(), cx))),
+                        )
+                        .into_any_element(),
+                ));
+            }
+            cards.push(card(t, p, rows));
+        }
+        cards
+    }
+
+    fn compose_page(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let lang = self.lang;
+        let v = &self.settings.values;
+        let mut cards = vec![card(
+            t,
+            p,
+            vec![Some(self.select_row(
+                "send-delay",
+                "撤销发送缓冲",
+                Some("点击发送后预留可撤回的时间窗口"),
+                values::send_delay_choices(),
+                &v.send_delay_seconds.to_string(),
+                window,
+                cx,
+            ))],
+        )];
+        let Some(editor) = &self.settings.signature else { return cards };
+        let accounts: Vec<(String, String)> = self.mailbox.accounts.iter().map(|a| (a.id.clone(), a.email.clone())).collect();
+        // A label in a 16px/24px line (`<label class="text-[11.5px]">` before the field): its
+        // baseline on the line's, where an 11.5px line of its own would put it 1.6px higher.
+        let label = |text: String| {
+            div()
+                .relative()
+                .child(exact_box(0., 24.))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .whitespace_nowrap()
+                        .text_size(px(11.5))
+                        .line_height(px(LABEL_LINE))
+                        .text_color(t.ink_3)
+                        .child(text),
+                )
+        };
+        let focused_border = |focused: bool| if focused { t.accent } else { t.border };
+        let name_focused = editor.name.read(cx).is_focused(window);
+        let body_focused = editor.body.read(cx).is_focused(window);
+        let fields = div()
+            .px(px(16.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div().flex().flex_col().child(label(lang.t("发件人显示名称"))).child(
+                    div()
+                        .h(px(32.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(focused_border(name_focused))
+                        .bg(p.bg)
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .when(!measuring, |d| d.child(editor.name.clone())),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(label(lang.t("默认邮件签名")))
+                    .child(
+                        div()
+                            .relative()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(focused_border(body_focused))
+                            .bg(p.bg)
+                            .child(exact_box(0., 74.25 - 2.))
+                            .child(div().absolute().top(px(8.)).left(px(10.)).right(px(10.)).h(px(3. * 18.75)).when(!measuring, |d| d.child(editor.body.clone()))),
+                    )
+                    // The line the textarea sits on goes on below its bottom edge.
+                    .child(exact_box(0., TEXTAREA_TAIL)),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    self.press_button("save-signature", lang.t(if editor.saving { "保存中…" } else { "保存签名" }), true, editor.saving, window)
+                        .on_click(cx.listener(|app, _, window, cx| app.save_signature(window, cx))),
+                ),
+            )
+            .into_any_element();
+        cards.push(card(
+            t,
+            p,
+            vec![
+                Some({
+                    let tl = self.theme();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .min_h(px(46.))
+                        .child(div().flex_1().min_w_0().child(row_text(tl, lang.t("默认签名账号"), None)))
+                        .child(self.select_box("signature-account", accounts, &editor.account, window, cx))
+                        .into_any_element()
+                }),
+                Some(fields),
+            ],
+        ));
+        cards
+    }
+
+    fn shortcuts_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let lang = self.lang;
+        let preset = self.settings.values.shortcut_preset.clone();
+        let rows = values::shortcut_pairs(&preset)
+            .into_iter()
+            .map(|(label, key)| {
+                let width = mono_width(window, key, 11.) + 16.;
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .text_size(px(12.5))
+                        .child(div().line_height(px(18.75)).text_color(t.ink).child(lang.t(label)))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .rounded(px(6.))
+                                .bg(p.control)
+                                .child(exact_box(width, 20.5))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.))
+                                        .left(px(8.))
+                                        .whitespace_nowrap()
+                                        .font_family(crate::app::MONO)
+                                        .text_size(px(11.))
+                                        .line_height(px(16.5))
+                                        .text_color(t.ink_2)
+                                        .child(key),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        vec![
+            card(t, p, vec![Some(self.select_row("shortcut-preset", "快捷键方案", None, values::shortcut_choices(), &preset, window, cx))]),
+            card(t, p, rows),
+        ]
+    }
+
+    fn about_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let lang = self.lang;
+        let (messages, bytes) = self.settings.cache;
+        let stat = |label: String, value: String| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(16.))
+                .py(px(10.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
+                .child(div().text_color(t.ink).child(label))
+                // Right-aligned at its fractional width, where GPUI would round the text's.
+                .child(
+                    div()
+                        .relative()
+                        .child(exact_box(tabular_width(window, &value, 13.), 19.5))
+                        .child(div().absolute().top_0().left_0().whitespace_nowrap().text_color(t.ink_2).font_features(tabular_nums()).child(value)),
+                )
+                .into_any_element()
+        };
+        vec![
+            card(
+                t,
+                p,
+                vec![
+                    Some(
+                        div()
+                            .px(px(16.))
+                            .py(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .children(waft_icon(cx).map(|icon| img(icon).size(px(52.)).flex_none()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Waft"))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .line_height(px(18.))
+                                            .text_color(t.ink_3)
+                                            .child(lang.tf("版本 {0} · 安静的桌面邮箱客户端", &[env!("CARGO_PKG_VERSION")])),
+                                    ),
+                            )
+                            .into_any_element(),
+                    ),
+                    // 检查更新 says the native client doesn't do it yet: it never checks or
+                    // downloads anything.
+                    Some(
+                        div()
+                            .px(px(16.))
+                            .pb(px(12.))
+                            .flex()
+                            .child(
+                                self.press_button("check-update", lang.t("检查更新"), false, false, window)
+                                    .on_click(cx.listener(|app, _, window, cx| app.settings_pending("检查更新", window, cx))),
+                            )
+                            .into_any_element(),
+                    ),
+                    Some(stat(lang.t("本地已索引邮件"), lang.tf("{0} 封", &[&messages.to_string()]))),
+                    Some(stat(lang.t("本地正文缓存"), values::format_bytes(bytes))),
+                ],
+            ),
+            card(
+                t,
+                p,
+                vec![Some(
+                    div()
+                        .px(px(16.))
+                        .py(px(12.))
+                        .text_size(px(12.))
+                        .line_height(px(19.5))
+                        .text_color(t.ink_2)
+                        .child(lang.t("邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。"))
+                        .into_any_element(),
+                )],
+            ),
+        ]
+    }
+
+    fn not_ported_page(&self) -> Vec<Div> {
+        let t = self.theme();
+        let p = self.settings_palette();
+        vec![card(
+            t,
+            p,
+            vec![Some(
+                div()
+                    .id("not-ported")
+                    .px(px(16.))
+                    .py(px(12.))
+                    .text_size(px(12.))
+                    .line_height(px(19.5))
+                    .text_color(t.ink_2)
+                    .child(not_ported(self.lang))
+                    .into_any_element(),
+            )],
+        )]
+    }
+
+    fn settings_nav(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme();
+        let p = self.settings_palette();
+        let lang = self.lang;
+        let current = self.settings.page;
+        let items = Page::ALL.iter().enumerate().map(|(ix, &page)| {
+            let active = page == current;
+            div()
+                .id(("settings-nav", ix))
+                // A label too long for one line (English "Compose & signatures") wraps and
+                // makes its item taller.
+                .min_h(px(34.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(9.))
+                .text_size(px(13.))
+                .line_height(px(16.25))
+                .when(active, |d| d.bg(p.nav_active).text_color(t.ink).font_weight(FontWeight::MEDIUM))
+                .when(!active, |d| d.text_color(t.ink_2).hover(|s| s.text_color(t.ink)))
+                .child(icon(page.icon(), 16., if active { t.ink } else { t.ink_2 }))
+                .child(div().flex_1().min_w_0().child(lang.t(page.label())))
+                .on_click(cx.listener(move |app, _, window, cx| app.select_settings_page(page, window, cx)))
+        });
+        div()
+            .w(px(196.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .border_r_1()
+            .border_color(t.border)
+            .bg(p.sidebar)
+            .rounded_tl(px(17.))
+            .rounded_bl(px(17.))
+            .px(px(10.))
+            .pt(px(16.))
+            .pb(px(12.))
+            .child(div().flex().flex_col().gap(px(2.)).children(items))
+            .child(
+                div()
+                    .px(px(10.))
+                    .text_size(px(11.))
+                    .line_height(px(16.5))
+                    .text_color(t.ink_3)
+                    .font_features(tabular_nums())
+                    .child(lang.tf("Waft · {0} 个账号", &[&self.mailbox.accounts.len().to_string()])),
+            )
+    }
+
+    fn settings_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if let Some(popup) = self.settings.select.as_mut() {
+            match key {
+                "escape" => self.settings.select = None,
+                "up" => popup.highlighted = popup.highlighted.saturating_sub(1),
+                "down" => popup.highlighted = (popup.highlighted + 1).min(popup.choices.len().saturating_sub(1)),
+                "enter" | "space" => {
+                    let (id, value) = (popup.id, popup.choices.get(popup.highlighted).map(|(v, _)| v.clone()));
+                    match value {
+                        Some(value) => self.choose_setting(id, value, window, cx),
+                        None => self.settings.select = None,
+                    }
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key == "escape" {
+            cx.stop_propagation();
+            self.close_settings(window, cx);
+        }
+    }
+
+    /// The open select's list: the system's pop-up menu, its chosen item over the select.
+    /// (WebKit's reference can't show it; this follows the app's menus' colours.)
+    fn render_select_popup(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let popup = self.settings.select.as_ref()?;
+        let t = self.theme();
+        const ITEM: f32 = 22.;
+        const PAD: f32 = 5.;
+        let viewport = window.viewport_size();
+        let widest = popup.choices.iter().map(|(_, l)| text_width(window, l, 13., FontWeight::NORMAL)).fold(0., f32::max);
+        let width = (widest + 22. + 20. + 2. * PAD).max(f32::from(popup.anchor.size.width) + 10.).ceil();
+        let height = popup.choices.len() as f32 * ITEM + 2. * PAD;
+        let anchor = popup.anchor;
+        let mut top = f32::from(anchor.top()) + (f32::from(anchor.size.height) - ITEM) / 2. - PAD - popup.highlighted as f32 * ITEM;
+        top = top.min(f32::from(viewport.height) - height - 6.).max(6.);
+        let left = (f32::from(anchor.left()) - 22. + 12. - PAD).max(6.).min(f32::from(viewport.width) - width - 6.);
+        let items = popup.choices.iter().enumerate().map(|(ix, (value, label))| {
+            let lit = ix == popup.highlighted;
+            let chosen = *value == popup.current;
+            let (id, value) = (popup.id, value.clone());
+            div()
+                .id(("settings-choice", ix))
+                .relative()
+                .h(px(ITEM))
+                .flex()
+                .items_center()
+                .pl(px(22.))
+                .pr(px(20.))
+                .rounded(px(5.))
+                .text_size(px(13.))
+                .line_height(px(16.))
+                .whitespace_nowrap()
+                .text_color(if lit { gpui::white().into() } else { t.ink })
+                .when(lit, |d| d.bg(SWITCH_ON))
+                .when(chosen, |d| {
+                    d.child(div().absolute().left(px(6.)).top(px(5.)).child(icon("check", 12., if lit { gpui::white().into() } else { t.ink })))
+                })
+                .child(label.clone())
+                .on_mouse_move(cx.listener(move |app, _, _, cx| {
+                    if let Some(p) = app.settings.select.as_mut() {
+                        if p.highlighted != ix {
+                            p.highlighted = ix;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_click(cx.listener(move |app, _, window, cx| app.choose_setting(id, value.clone(), window, cx)))
+        });
+        Some(
+            div()
+                .id("settings-select-layer")
+                .absolute()
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        app.settings.select = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("settings-select")
+                        .absolute()
+                        .top(px(top))
+                        .left(px(left))
+                        .w(px(width))
+                        .p(px(PAD))
+                        .rounded(px(10.))
+                        .bg(Theme::over(t.menu_bg, if t.dark { hex(0x22242b) } else { hex(0xffffff) }))
+                        .shadow(shadows(&t.menu_shadow))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(items),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The cards of the page on screen. `measuring`: a copy laid out only for its height,
+    /// without the text fields (whose boxes have fixed heights).
+    fn settings_cards(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        match self.settings.page {
+            page if !page.ported() => self.not_ported_page(),
+            Page::General => self.general_page(window, cx),
+            Page::Reading => self.reading_page(window, cx),
+            Page::Compose => self.compose_page(measuring, window, cx),
+            Page::Accounts => self.accounts_page(measuring, window, cx),
+            Page::Shortcuts => self.shortcuts_page(window, cx),
+            Page::About => self.about_page(window, cx),
+            Page::Contacts => self.contacts_page(window, cx),
+            Page::Agent => self.agent_page(window, cx),
+            Page::Translation => self.translation_page(measuring, window, cx),
+            _ => self.not_ported_page(),
+        }
+    }
+
+    pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.settings.open {
+            return None;
+        }
+        let t = self.theme();
+        let p = self.settings_palette();
+        // Theme changes reach the fields' colours.
+        if let Some(editor) = &self.settings.signature {
+            let style = field_style(t);
+            for f in [editor.name.clone(), editor.body.clone()] {
+                if f.read(cx).style != style {
+                    f.update(cx, |f, _| f.style = style);
+                }
+            }
+        }
+        let viewport = window.viewport_size();
+        // `w-full max-w-[820px] h-[590px] max-h-[86vh]` inside `p-4`.
+        let width = (f32::from(viewport.width) - 32.).min(820.);
+        let height = (f32::from(viewport.height) * 0.86).min(590.);
+        let page = self.settings.page;
+        // The page's height decides its scrollbar (a 10px gutter while it overflows, as
+        // `.waftmail-scroll` has): laid out once on its own at the full width, in this frame,
+        // so the first frame of a page already has it.
+        let viewport_h = height - 2. - 48.;
+        let column_w = width - 2. - 196. - 56.;
+        let mut measured = div()
+            .id("settings-measure")
+            .w(px(column_w))
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .children(self.settings_cards(true, window, cx))
+            .into_any_element();
+        let available = gpui::size(gpui::AvailableSpace::Definite(px(column_w)), gpui::AvailableSpace::MinContent);
+        let content_h = f32::from(measured.layout_as_root(available, window, cx).height) + 4. + 28.;
+        let overflow = content_h > viewport_h + 0.5;
+        let gutter = if overflow { GUTTER } else { 0. };
+        let cards = self.settings_cards(false, window, cx);
+        let lang = self.lang;
+        let handle = self.settings.scroll.clone();
+        let thumb = overflow.then(|| page_thumb(t, viewport_h, content_h, -f32::from(handle.offset().y)));
+        let header = div()
+            .h(px(48.))
+            .flex_none()
+            .px(px(28.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .letter_spacing(px(-0.01 * 14.))
+                    .text_color(t.ink)
+                    .child(lang.t(page.label())),
+            )
+            .child(
+                div()
+                    .id("settings-close")
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .hover(|s| s.bg(p.control))
+                    .child(icon("x", 16., t.ink_3))
+                    .tooltip(crate::compose::tooltip::tip(lang.t("关闭设置"), t, t.dark))
+                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                    .on_click(cx.listener(|app, _, window, cx| app.close_settings(window, cx))),
+            );
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().pl(px(28.)).pr(px(28. + gutter)).pt(px(4.)).pb(px(28.)).flex().flex_col().gap(px(20.)).children(cards)),
+            )
+            .children(thumb);
+        let panel = div()
+            .id("settings-panel")
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .overflow_hidden()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(t.border_strong)
+            .bg(p.bg)
+            .shadow(shadows(&t.modal_shadow))
+            .text_color(t.ink)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_any_mouse_down(cx.listener(|app, _, window, cx| {
+                // A click in the dialog moves the focus off a field, as WebKit's does.
+                if let Some(focus) = &app.settings.focus {
+                    window.focus(focus, cx);
+                }
+            }))
+            .child(self.settings_nav(cx))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(body));
+        let select = self.render_select_popup(window, cx);
+        let focus = self.settings.focus.clone()?;
+        Some(
+            deferred(
+                div()
+                    .id("settings-layer")
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(16.))
+                    // ModalDialog's backdrop: `bg-black/32` over `backdrop-blur-xs`.
+                    .bg(SCRIM)
+                    .backdrop_blur(px(4.))
+                    .occlude()
+                    .key_context("Settings")
+                    .track_focus(&focus)
+                    .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.settings_key_down(e, window, cx)))
+                    .on_action(cx.listener(|app, _: &super::super::Copy, window, cx| {
+                        // ⌘C in a field copies its selection, not the mail's.
+                        if let Some(editor) = &app.settings.signature {
+                            for f in [editor.name.clone(), editor.body.clone()] {
+                                if f.read(cx).is_focused(window) {
+                                    f.update(cx, |f, cx| f.copy_selection(cx));
+                                }
+                            }
+                        }
+                        if let Some(page) = &app.settings.translation.page {
+                            for f in page.fields().map(Clone::clone) {
+                                if f.read(cx).is_focused(window) {
+                                    f.update(cx, |f, cx| f.copy_selection(cx));
+                                }
+                            }
+                        }
+                    }))
+                    // A click beside the dialog closes it (Radix's outside press).
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, window, cx| app.close_settings(window, cx)))
+                    .child(panel)
+                    .children(select),
+            )
+            .with_priority(2),
+        )
+    }
+}
+
+/// The signature editor's label line: an 11.5px label whose baseline sits on a 16px/24px
+/// line's (WebKit's strut), drawn in a taller line of its own. From the system font's
+/// ascent and descent (0.952 and 0.241 of the size) that line would be 3.2px taller than the
+/// strut's; WebKit's zh-CN `system-ui` measures the strut a little differently and draws the
+/// label about a pixel lower than that, which a 1.2px taller line matches (measured against
+/// the reference: 0.04% of the page differs).
+const LABEL_LINE: f32 = 24. + (16. - 11.5) * 0.711 + 1.2;
+/// Below the `<textarea>` (an inline block on its baseline) the line's descent goes on.
+const TEXTAREA_TAIL: f32 = 104.2 - 24. - 74.25;
+
+/// The `.waftmail-scroll` thumb of a page `content` tall in a `viewport` scrolled by `offset`
+/// (as `crate::scrollbar` draws it, from this frame's measurements).
+fn page_thumb(t: &Theme, viewport: f32, content: f32, offset: f32) -> Div {
+    let thumb_h = (viewport * viewport / content).max(32.).min(viewport);
+    let travel = viewport - thumb_h;
+    let top = offset.clamp(0., content - viewport) / (content - viewport) * travel;
+    let (thumb, hover) = (t.scroll_thumb, t.scroll_thumb_hover);
+    div().absolute().top_0().right_0().w(px(GUTTER)).h(px(viewport)).child(
+        div()
+            .id("settings-thumb")
+            .absolute()
+            .top(px(top))
+            .left(px(3.))
+            .w(px(4.))
+            .h(px(thumb_h))
+            .rounded(px(999.))
+            .bg(thumb)
+            .hover(move |s| s.left(px(2.)).w(px(6.)).bg(hover)),
+    )
+}

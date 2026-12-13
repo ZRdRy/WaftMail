@@ -1,0 +1,15 @@
+[package]
+name = "waftmail-launch-intro"
+version = "0.1.0"
+description = "The welcome scene shown the first time Waft opens (src/lib/launchIntro/scene.ts), drawn with Core Graphics into a bitmap, frame by frame."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+core-text = "21"
+core-foundation = "0.10"
+foreign-types = "0.5"

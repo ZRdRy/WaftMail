@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Kerning next to spaces</title>
+<!-- WebKit puts a space (U+0020 or U+00A0) back to its plain advance after shaping, so a
+     kerning pair that starts with a space, like Arial's space+A, never pulls the next word in,
+     while one that ends with it, A+space, does. Arial and Times New Roman kern through GPOS,
+     Helvetica through the old `kern` table, Georgia not at all around spaces. Tracking still
+     widens a space (PingFang at 500), and letter- and word-spacing are added on top. The text
+     is large and the pairs repeat so that a missed kern is several pixels, past the test's
+     1px tolerance. -->
+<style>body{margin:0;font-size:40px;line-height:50px} p{margin:0}</style></head><body>
+<p><span style="font-family:Arial">5 A 5 T 5 Y 1 A</span></p>
+<p><span style="font-family:Arial">A 5 T 5 Y 5 A 1</span></p>
+<p><span style="font-family:Arial">5&nbsp;A 5&nbsp;A 5&nbsp;A</span></p>
+<p><span style="font-family:Arial;font-weight:700">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:Arial;letter-spacing:2px">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:Arial;word-spacing:3px">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:'Times New Roman'">5 A 5 T 5 Y V</span></p>
+<p><span style="font-family:'Times New Roman';font-style:italic">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:'Times New Roman'">A 5 T 5 Y 5</span></p>
+<p><span style="font-family:Helvetica">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:Helvetica">A 5 T 5 Y 5 A V</span></p>
+<p><span style="font-family:Georgia">5 A 5 T 5 Y</span></p>
+<p><span style="font-family:'PingFang SC';font-weight:500">中 中 a a 中</span></p>
+</body></html>

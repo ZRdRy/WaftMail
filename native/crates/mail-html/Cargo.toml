@@ -1,0 +1,45 @@
+[package]
+name = "waftmail-mail-html"
+version = "0.1.0"
+description = "Native layout of sanitized mail bodies for WaftMail (Blitz: html5ever + Stylo + Taffy + Parley)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = [
+    "svg",
+    "woff",
+    "system-fonts",
+    "text-transform-icu",
+    "floats",
+    "complex-scripts",
+    # Vertical writing modes, and the layout pass that keeps text at its unrounded position
+    # (only box edges snap to whole pixels, as in WebKit).
+    "writing-mode",
+] }
+blitz-html = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+blitz-paint = { version = "=0.3.0-beta.7", default-features = false, features = ["svg"] }
+anyrender = "0.16"
+kurbo = "0.13.1"
+peniko = "0.6"
+# blitz-dom pulls `image` without codecs; the formats a mail can carry are enabled here.
+image = { version = "0.25.6", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+data-url = "0.3"
+url = "2"
+skrifa = "0.44"
+# The mail sanitizer (src/sanitize): the HTML parser Blitz already uses, and the tracker rules.
+html5ever = "0.40"
+regex = "1"
+serde_json = "1"
+unicode-segmentation = "1"
+# Text selection (src/selection.rs): the inline layouts Blitz builds, the map from their text
+# to the DOM, and ICU word boundaries (dictionary segmentation for CJK, as WebKit's word
+# selection).
+parley = "0.14"
+parley_web = "0.1.0"
+icu_segmenter = { version = "~2.4.0", default-features = false, features = ["compiled_data"] }
+# Stylo as Blitz uses it (same version and features): HTML legacy colour parsing for the
+# WebKit `<hr color>` mapping (src/parity.rs).
+style = { version = "0.25.0", package = "stylo" }

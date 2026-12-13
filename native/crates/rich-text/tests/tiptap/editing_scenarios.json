@@ -1,0 +1,2971 @@
+[
+  {
+    "name": "type/plain-empty-doc",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "Hello"
+      ]
+    ]
+  },
+  {
+    "name": "type/middle",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "type",
+        "XY"
+      ]
+    ]
+  },
+  {
+    "name": "type/cjk",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "你好，世界"
+      ]
+    ]
+  },
+  {
+    "name": "type/emoji",
+    "html": "<p>a‸b</p>",
+    "ops": [
+      [
+        "type",
+        "😀👍🏽🇨🇳"
+      ]
+    ]
+  },
+  {
+    "name": "type/into-bold-end",
+    "html": "<p><strong>bold‸</strong> plain</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/after-bold-start-of-plain",
+    "html": "<p><strong>bold</strong>‸ plain</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/start-of-bold",
+    "html": "<p>plain <strong>‸bold</strong></p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/doc-start-before-bold",
+    "html": "<p><strong>‸bold</strong></p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/after-link-end",
+    "html": "<p><a href=\"https://example.com\">link‸</a> tail</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/after-code-end",
+    "html": "<p><code>code‸</code> tail</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/after-colored",
+    "html": "<p><span style=\"color: red\">red‸</span></p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/replace-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "type",
+        "X"
+      ]
+    ]
+  },
+  {
+    "name": "type/replace-range-across-paragraphs",
+    "html": "<p>ab⟦c</p><p>de⟧f</p>",
+    "ops": [
+      [
+        "type",
+        "X"
+      ]
+    ]
+  },
+  {
+    "name": "type/replace-range-across-list-items",
+    "html": "<ul><li><p>a⟦b</p></li><li><p>c⟧d</p></li></ul>",
+    "ops": [
+      [
+        "type",
+        "X"
+      ]
+    ]
+  },
+  {
+    "name": "type/in-heading",
+    "html": "<h2>Ti‸tle</h2>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "type/in-code-block",
+    "html": "<pre><code>let ‸x</code></pre>",
+    "ops": [
+      [
+        "type",
+        "mut "
+      ]
+    ]
+  },
+  {
+    "name": "enter/middle",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/start",
+    "html": "<p>‸abcd</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/end",
+    "html": "<p>abcd‸</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/empty-doc",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/heading-end",
+    "html": "<h2>Title‸</h2>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/heading-middle",
+    "html": "<h2>Ti‸tle</h2>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/heading-start",
+    "html": "<h2>‸Title</h2>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/bold-stored-marks",
+    "html": "<p><strong>bold‸</strong></p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/bold-italic-middle",
+    "html": "<p><strong><em>bo‸ld</em></strong></p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/link-not-kept",
+    "html": "<p><a href=\"https://example.com\">link‸</a></p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/color-kept",
+    "html": "<p><span style=\"color: red\">red‸</span></p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/centered",
+    "html": "<p style=\"text-align: center\">cen‸ter</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/centered-end",
+    "html": "<p style=\"text-align: center\">center‸</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/centered-heading-end",
+    "html": "<h1 style=\"text-align: right\">H‸</h1>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/range-across",
+    "html": "<p>a⟦b</p><p>c⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-middle",
+    "html": "<ul><li><p>ab‸cd</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-end",
+    "html": "<ul><li><p>abcd‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-start",
+    "html": "<ul><li><p>‸abcd</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-empty-last-top",
+    "html": "<ul><li><p>a</p></li><li><p>‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-empty-only",
+    "html": "<ul><li><p>‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-empty-middle-top",
+    "html": "<ul><li><p>a</p></li><li><p>‸</p></li><li><p>c</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-empty-nested-last",
+    "html": "<ul><li><p>a</p><ul><li><p>b</p></li><li><p>‸</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-empty-nested-middle",
+    "html": "<ul><li><p>a</p><ul><li><p>‸</p></li><li><p>c</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-ordered",
+    "html": "<ol start=\"3\"><li><p>x‸</p></li></ol>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "y"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-with-sublist",
+    "html": "<ul><li><p>a‸</p><ul><li><p>b</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-second-paragraph",
+    "html": "<ul><li><p>a</p><p>b‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/li-twice",
+    "html": "<ul><li><p>a‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "out"
+      ]
+    ]
+  },
+  {
+    "name": "enter/blockquote-empty",
+    "html": "<blockquote><p>a</p><p>‸</p></blockquote>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/blockquote-middle",
+    "html": "<blockquote><p>a‸b</p></blockquote>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/code-block",
+    "html": "<pre><code>ab‸cd</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "enter/code-block-triple-exit",
+    "html": "<pre><code>code‸</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "enter/after-hardbreak",
+    "html": "<p>a<br>‸</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "shift-enter/middle",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "key",
+        "Shift-Enter"
+      ]
+    ]
+  },
+  {
+    "name": "shift-enter/bold",
+    "html": "<p><strong>ab‸</strong></p>",
+    "ops": [
+      [
+        "key",
+        "Shift-Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shift-enter/li",
+    "html": "<ul><li><p>a‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Shift-Enter"
+      ]
+    ]
+  },
+  {
+    "name": "shift-enter/code",
+    "html": "<pre><code>a‸</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Shift-Enter"
+      ]
+    ]
+  },
+  {
+    "name": "mod-enter/paragraph",
+    "html": "<p>send‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Enter"
+      ]
+    ]
+  },
+  {
+    "name": "mod-enter/code",
+    "html": "<pre><code>a‸</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Mod-Enter"
+      ]
+    ]
+  },
+  {
+    "name": "bs/inside-text",
+    "html": "<p>abc‸d</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/emoji",
+    "html": "<p>a👨‍👩‍👧‍👦‸b</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/cjk",
+    "html": "<p>你好‸</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-p",
+    "html": "<p>one</p><p>‸two</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-heading",
+    "html": "<h2>head</h2><p>‸para</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-heading-after-p",
+    "html": "<p>para</p><h2>‸head</h2>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-list",
+    "html": "<ul><li><p>a</p></li><li><p>b</p></li></ul><p>‸after</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/empty-after-list",
+    "html": "<ul><li><p>a</p></li></ul><p>‸</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-nested-list",
+    "html": "<ul><li><p>a</p><ul><li><p>b</p></li></ul></li></ul><p>‸after</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-blockquote",
+    "html": "<blockquote><p>q</p></blockquote><p>‸after</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-in-blockquote-first",
+    "html": "<p>before</p><blockquote><p>‸q</p></blockquote>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-in-blockquote-second",
+    "html": "<blockquote><p>a</p><p>‸b</p></blockquote>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-hr",
+    "html": "<p>a</p><hr><p>‸b</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/empty-after-hr",
+    "html": "<p>a</p><hr><p>‸</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-after-code",
+    "html": "<pre><code>c</code></pre><p>‸after</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-of-code-block",
+    "html": "<p>a</p><pre><code>‸code</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/empty-code-block",
+    "html": "<p>a</p><pre><code>‸</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-first-li",
+    "html": "<ul><li><p>‸a</p></li><li><p>b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-first-li-after-p",
+    "html": "<p>x</p><ul><li><p>‸a</p></li><li><p>b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-second-li",
+    "html": "<ul><li><p>a</p></li><li><p>‸b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-second-li-prev-has-sublist",
+    "html": "<ul><li><p>a</p><ul><li><p>a1</p></li></ul></li><li><p>‸b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-nested-first-li",
+    "html": "<ul><li><p>a</p><ul><li><p>‸b</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-nested-second-li",
+    "html": "<ul><li><p>a</p><ul><li><p>b</p></li><li><p>‸c</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/empty-li-last",
+    "html": "<ul><li><p>a</p></li><li><p>‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/empty-only-li",
+    "html": "<ul><li><p>‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/start-ol-second",
+    "html": "<ol><li><p>a</p></li><li><p>‸b</p></li></ol>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/doc-start-p",
+    "html": "<p>‸abc</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/doc-start-empty-heading",
+    "html": "<h1>‸</h1><p>x</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/doc-start-heading",
+    "html": "<h1>‸Title</h1>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-in-p",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-across-p",
+    "html": "<p>ab⟦c</p><p>de⟧f</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-heading-to-p",
+    "html": "<h1>ti⟦tle</h1><p>pa⟧ra</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-p-to-li",
+    "html": "<p>ab⟦c</p><ul><li><p>de⟧f</p></li><li><p>g</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-li-to-p",
+    "html": "<ul><li><p>a⟦b</p></li></ul><p>c⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-across-li",
+    "html": "<ul><li><p>a⟦b</p></li><li><p>c</p></li><li><p>d⟧e</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-backwards",
+    "html": "<p>a⟧bc⟦d</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/range-whole-li-text",
+    "html": "<ul><li><p>⟦abc⟧</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/alt-word",
+    "html": "<p>hello world‸</p>",
+    "ops": [
+      [
+        "key",
+        "Alt-Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/mod-line",
+    "html": "<p>hello world‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/after-hardbreak",
+    "html": "<p>a<br>‸b</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "bs/twice-join",
+    "html": "<p>ab</p><p>‸cd</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ],
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "del/inside-text",
+    "html": "<p>a‸bcd</p>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/end-before-p",
+    "html": "<p>one‸</p><p>two</p>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/end-before-list",
+    "html": "<p>one‸</p><ul><li><p>a</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/end-before-hr",
+    "html": "<p>one‸</p><hr><p>two</p>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/end-of-li-before-li",
+    "html": "<ul><li><p>a‸</p></li><li><p>b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/end-of-doc",
+    "html": "<p>end‸</p>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "del/empty-p-before-heading",
+    "html": "<p>‸</p><h2>h</h2>",
+    "ops": [
+      [
+        "key",
+        "Delete"
+      ]
+    ]
+  },
+  {
+    "name": "tab/first-li",
+    "html": "<ul><li><p>‸a</p></li><li><p>b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/second-li",
+    "html": "<ul><li><p>a</p></li><li><p>b‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/second-li-with-next",
+    "html": "<ul><li><p>a</p></li><li><p>b‸</p></li><li><p>c</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/third-into-existing-sublist",
+    "html": "<ul><li><p>a</p><ul><li><p>a1</p></li></ul></li><li><p>‸b</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/ordered",
+    "html": "<ol><li><p>a</p></li><li><p>‸b</p></li></ol>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/paragraph",
+    "html": "<p>a‸b</p>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "shift-tab/nested",
+    "html": "<ul><li><p>a</p><ul><li><p>‸b</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Shift-Tab"
+      ]
+    ]
+  },
+  {
+    "name": "shift-tab/nested-middle",
+    "html": "<ul><li><p>a</p><ul><li><p>b</p></li><li><p>‸c</p></li><li><p>d</p></li></ul></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Shift-Tab"
+      ]
+    ]
+  },
+  {
+    "name": "shift-tab/top-level",
+    "html": "<ul><li><p>a</p></li><li><p>‸b</p></li><li><p>c</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Shift-Tab"
+      ]
+    ]
+  },
+  {
+    "name": "shift-tab/paragraph",
+    "html": "<p>a‸b</p>",
+    "ops": [
+      [
+        "key",
+        "Shift-Tab"
+      ]
+    ]
+  },
+  {
+    "name": "tab/range-two-items",
+    "html": "<ul><li><p>a</p></li><li><p>⟦b</p></li><li><p>c⟧</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Tab"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-caret-then-type",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-range-toggle-off",
+    "html": "<p>a⟦<strong>bc</strong>⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/italic-caret-then-type",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-i"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/italic-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-i"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/italic-range-toggle-off",
+    "html": "<p>a⟦<em>bc</em>⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-i"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/underline-caret-then-type",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-u"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/underline-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-u"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/underline-range-toggle-off",
+    "html": "<p>a⟦<u>bc</u>⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-u"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/strike-caret-then-type",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-s"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/strike-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-s"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/strike-range-toggle-off",
+    "html": "<p>a⟦<s>bc</s>⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-s"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/code-caret-then-type",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-e"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/code-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/code-range-toggle-off",
+    "html": "<p>a⟦<code>bc</code>⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-partial-range",
+    "html": "<p>⟦a<strong>bc</strong>d⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-range-across-blocks",
+    "html": "<p>a⟦b</p><h2>c⟧d</h2>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-twice-caret",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ],
+      [
+        "key",
+        "Mod-b"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-caret-inside-bold",
+    "html": "<p><strong>ab‸cd</strong></p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/code-over-bold",
+    "html": "<p>⟦<strong>bold</strong> plain⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bold-over-code",
+    "html": "<p>⟦<code>code</code> plain⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bullet-list",
+    "html": "<p>item‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-8"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/ordered-list",
+    "html": "<p>item‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-7"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bullet-list-toggle-off",
+    "html": "<ul><li><p>item‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-8"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/ordered-to-bullet",
+    "html": "<ol><li><p>item‸</p></li></ol>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-8"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/bullet-list-range",
+    "html": "<p>⟦one</p><p>two⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-8"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/blockquote",
+    "html": "<p>q‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/blockquote-off",
+    "html": "<blockquote><p>q‸</p></blockquote>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-b"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-0",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-0"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-1",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-1"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-2",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-2"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-3",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-3"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-4",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-4"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-5",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-5"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-6",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-6"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-1-toggle-off",
+    "html": "<h1>text‸</h1>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-1"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-0-from-heading",
+    "html": "<h3>text‸</h3>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-0"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-c",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-c"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/mod-alt-c-off",
+    "html": "<pre><code>text‸</code></pre>",
+    "ops": [
+      [
+        "key",
+        "Mod-Alt-c"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-left",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-l"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-left-heading-range",
+    "html": "<h2>⟦a</h2><p>b⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-l"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-center",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-center-heading-range",
+    "html": "<h2>⟦a</h2><p>b⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-right",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-r"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-right-heading-range",
+    "html": "<h2>⟦a</h2><p>b⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-r"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-justify",
+    "html": "<p>text‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-j"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-justify-heading-range",
+    "html": "<h2>⟦a</h2><p>b⟧</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-j"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/align-in-list",
+    "html": "<ul><li><p>a‸</p></li></ul>",
+    "ops": [
+      [
+        "key",
+        "Mod-Shift-e"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/select-all-type",
+    "html": "<h1>Title</h1><ul><li><p>a‸</p></li></ul><p>end</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-a"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/select-all-backspace",
+    "html": "<h1>Title‸</h1><p>end</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-a"
+      ],
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "shortcut/select-all-bold",
+    "html": "<p>a‸</p><p>b</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-a"
+      ],
+      [
+        "key",
+        "Mod-b"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleBold-caret",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "command",
+        "toggleBold"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleItalic-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "command",
+        "toggleItalic"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleUnderline-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "command",
+        "toggleUnderline"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleBulletList",
+    "html": "<p>a‸</p><p>b</p>",
+    "ops": [
+      [
+        "command",
+        "toggleBulletList"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleOrderedList-range",
+    "html": "<p>⟦a</p><p>b⟧</p>",
+    "ops": [
+      [
+        "command",
+        "toggleOrderedList"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleBulletList-in-ordered",
+    "html": "<ol><li><p>a‸</p></li><li><p>b</p></li></ol>",
+    "ops": [
+      [
+        "command",
+        "toggleBulletList"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleOrderedList-heading",
+    "html": "<h2>head‸</h2>",
+    "ops": [
+      [
+        "command",
+        "toggleOrderedList"
+      ]
+    ]
+  },
+  {
+    "name": "command/toggleBulletList-blockquote",
+    "html": "<blockquote><p>q‸</p></blockquote>",
+    "ops": [
+      [
+        "command",
+        "toggleBulletList"
+      ]
+    ]
+  },
+  {
+    "name": "command/setTextAlign-center",
+    "html": "<p>a‸</p>",
+    "ops": [
+      [
+        "command",
+        "setTextAlign",
+        "center"
+      ]
+    ]
+  },
+  {
+    "name": "command/setColor",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "command",
+        "setColor",
+        "#ff0000"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-1",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "# Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-2",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "## Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-3",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "### Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-4",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "#### Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-5",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "##### Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-6",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "###### Title"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-7-hashes",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "####### x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/heading-mid-paragraph",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "type",
+        " # x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/blockquote",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "> quote"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bullet-dash",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "- item"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bullet-star",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "* item"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bullet-plus",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "+ item"
+      ]
+    ]
+  },
+  {
+    "name": "rule/ordered-1",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "1. item"
+      ]
+    ]
+  },
+  {
+    "name": "rule/ordered-3",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "3. item"
+      ]
+    ]
+  },
+  {
+    "name": "rule/ordered-after-text",
+    "html": "<p>ab‸</p>",
+    "ops": [
+      [
+        "type",
+        " 1. x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/code-block-space",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "``` x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/code-block-lang",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "```js "
+      ]
+    ]
+  },
+  {
+    "name": "rule/code-block-enter",
+    "html": "<p>```‸</p>",
+    "ops": [
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/tilde-code-block",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "~~~ x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/hr-dashes",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "---"
+      ]
+    ]
+  },
+  {
+    "name": "rule/hr-dashes-then-type",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "---x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/hr-underscores",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "___ "
+      ]
+    ]
+  },
+  {
+    "name": "rule/hr-stars",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "*** "
+      ]
+    ]
+  },
+  {
+    "name": "rule/hr-in-middle",
+    "html": "<p>a</p><p>‸</p><p>b</p>",
+    "ops": [
+      [
+        "type",
+        "---"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bold-stars",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a **bold** b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bold-underscores",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a __bold__ b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/italic-star",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a *it* b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/italic-underscore",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a _it_ b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/code",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a `code` b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/strike",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "a ~~gone~~ b"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bold-at-start",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "**b**"
+      ]
+    ]
+  },
+  {
+    "name": "rule/bold-no-space-before",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "x**b**"
+      ]
+    ]
+  },
+  {
+    "name": "rule/undo-heading-backspace",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "# "
+      ],
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "rule/undo-bold-backspace",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "**b**"
+      ],
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "rule/undo-list-backspace",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "- "
+      ],
+      [
+        "key",
+        "Backspace"
+      ]
+    ]
+  },
+  {
+    "name": "rule/in-list-item-bullet",
+    "html": "<ul><li><p>‸</p></li></ul>",
+    "ops": [
+      [
+        "type",
+        "- x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/in-heading-hash",
+    "html": "<h2>‸</h2>",
+    "ops": [
+      [
+        "type",
+        "# x"
+      ]
+    ]
+  },
+  {
+    "name": "rule/in-code-block-no-rules",
+    "html": "<pre><code>‸</code></pre>",
+    "ops": [
+      [
+        "type",
+        "**x** # "
+      ]
+    ]
+  },
+  {
+    "name": "rule/quote-in-cjk",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "> 引用"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/https",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "see https://example.com now"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/www",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "www.example.com "
+      ]
+    ]
+  },
+  {
+    "name": "autolink/email",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "foo@example.com "
+      ]
+    ]
+  },
+  {
+    "name": "autolink/bare-domain",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "example.com "
+      ]
+    ]
+  },
+  {
+    "name": "autolink/no-trailing-space",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "https://example.com"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/enter-after",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "https://example.com"
+      ],
+      [
+        "key",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/type-after-link",
+    "html": "<p><a href=\"https://example.com\">example</a>‸</p>",
+    "ops": [
+      [
+        "type",
+        " more"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/type-at-link-end-no-space",
+    "html": "<p><a href=\"https://example.com\">example</a>‸</p>",
+    "ops": [
+      [
+        "type",
+        "xyz"
+      ]
+    ]
+  },
+  {
+    "name": "autolink/edit-inside-link",
+    "html": "<p><a href=\"https://example.com\">exa‸mple</a></p>",
+    "ops": [
+      [
+        "type",
+        "Z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/typing-one-group",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/typing-two-groups",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "tick",
+        600
+      ],
+      [
+        "type",
+        "def"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/typing-two-groups-twice",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "tick",
+        600
+      ],
+      [
+        "type",
+        "def"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/redo-shift",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ],
+      [
+        "key",
+        "Mod-Shift-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/redo-mod-y",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ],
+      [
+        "key",
+        "Mod-y"
+      ]
+    ]
+  },
+  {
+    "name": "undo/enter-groups",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "ab"
+      ],
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "type",
+        "cd"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/enter-groups-with-time",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "ab"
+      ],
+      [
+        "tick",
+        600
+      ],
+      [
+        "key",
+        "Enter"
+      ],
+      [
+        "tick",
+        600
+      ],
+      [
+        "type",
+        "cd"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/bold-toggle",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-b"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/non-adjacent",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ],
+      [
+        "select",
+        1,
+        1
+      ],
+      [
+        "type",
+        "y"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/after-backspaces",
+    "html": "<p>abcdef‸</p>",
+    "ops": [
+      [
+        "key",
+        "Backspace"
+      ],
+      [
+        "key",
+        "Backspace"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/nothing",
+    "html": "<p>a‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/paste",
+    "html": "<p>a‸</p>",
+    "ops": [
+      [
+        "type",
+        "x"
+      ],
+      [
+        "tick",
+        600
+      ],
+      [
+        "paste_text",
+        "pasted"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ]
+    ]
+  },
+  {
+    "name": "undo/redo-cleared-by-typing",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "type",
+        "abc"
+      ],
+      [
+        "key",
+        "Mod-z"
+      ],
+      [
+        "type",
+        "x"
+      ],
+      [
+        "key",
+        "Mod-Shift-z"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-inline-bold",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<b>BOLD</b>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-two-paragraphs",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<p>one</p><p>two</p>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-list-into-paragraph",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<ul><li>x</li><li>y</li></ul>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-list-into-empty-paragraph",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<ul><li>x</li><li>y</li></ul>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-list-into-list-item",
+    "html": "<ul><li><p>a‸b</p></li></ul>",
+    "ops": [
+      [
+        "paste_html",
+        "<ul><li>x</li><li>y</li></ul>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-heading-into-empty",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<h2>Heading</h2>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-heading-into-middle",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<h2>Heading</h2>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-link",
+    "html": "<p>a‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<a href=\"https://example.com\">link</a>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-word",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<p class=MsoNormal><b><span style='font-size:12.0pt;color:#1F3864'>Word bold<o:p></o:p></span></b></p><p class=MsoNormal>second<o:p></o:p></p>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-gdocs",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-x\"><span style=\"font-weight:700;\">bold</span><span style=\"font-weight:400;\"> normal</span></b>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-over-range",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<em>X</em>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-into-code-block",
+    "html": "<pre><code>a‸</code></pre>",
+    "ops": [
+      [
+        "paste_html",
+        "<p><b>x</b></p><p>y</p>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-image-only",
+    "html": "<p>a‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<img src=\"https://example.com/x.png\">"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-table",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_html",
+        "<table><tr><td>a</td><td>b</td></tr></table>"
+      ]
+    ]
+  },
+  {
+    "name": "paste/html-into-bold",
+    "html": "<p><strong>ab‸</strong></p>",
+    "ops": [
+      [
+        "paste_html",
+        "plain"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-single-line",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_text",
+        "XYZ"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-multiline",
+    "html": "<p>ab‸cd</p>",
+    "ops": [
+      [
+        "paste_text",
+        "line1\nline2\n\nline4"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-crlf",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_text",
+        "a\r\nb\r\n\r\nc"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-into-bold",
+    "html": "<p><strong>ab‸</strong></p>",
+    "ops": [
+      [
+        "paste_text",
+        "xy"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-url-over-selection",
+    "html": "<p>see ⟦here⟧ now</p>",
+    "ops": [
+      [
+        "paste_text",
+        "https://example.com/page"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-url-collapsed",
+    "html": "<p>see ‸</p>",
+    "ops": [
+      [
+        "paste_text",
+        "https://example.com/page"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-markdown-bold",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_text",
+        "a **bold** and *it* and `code` and ~~s~~"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-into-code-block",
+    "html": "<pre><code>‸</code></pre>",
+    "ops": [
+      [
+        "paste_text",
+        "a\n\nb"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-cjk-emoji",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_text",
+        "中文 😀\n日本語"
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-leading-trailing-spaces",
+    "html": "<p>a‸b</p>",
+    "ops": [
+      [
+        "paste_text",
+        "  spaced  "
+      ]
+    ]
+  },
+  {
+    "name": "paste/text-tabs",
+    "html": "<p>‸</p>",
+    "ops": [
+      [
+        "paste_text",
+        "a\tb"
+      ]
+    ]
+  },
+  {
+    "name": "copy/partial-paragraph",
+    "html": "<p>a⟦bc⟧d</p>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/across-paragraphs",
+    "html": "<p>a⟦b</p><p>c⟧d</p>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/across-list-items",
+    "html": "<ul><li><p>a⟦b</p></li><li><p>c⟧d</p></li></ul>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/heading-with-marks",
+    "html": "<h2>x⟦<strong>bo</strong><em>ld</em>⟧y</h2>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/whole-doc",
+    "html": "<h1>T</h1><ul><li><p>a</p></li></ul><blockquote><p>q</p></blockquote><pre><code>c</code></pre><hr><p>e‸</p>",
+    "ops": [
+      [
+        "key",
+        "Mod-a"
+      ],
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/link-color",
+    "html": "<p>⟦<a href=\"https://example.com\">l</a><span style=\"color: red\">r</span>⟧</p>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/code-block-part",
+    "html": "<pre><code>ab⟦cd\nef⟧g</code></pre>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/hard-break",
+    "html": "<p>⟦a<br>b⟧</p>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/ordered-start",
+    "html": "<ol start=\"4\"><li><p>⟦a</p></li><li><p>b⟧</p></li></ol>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  },
+  {
+    "name": "copy/centered",
+    "html": "<p style=\"text-align: center\">⟦abc⟧</p>",
+    "ops": [
+      [
+        "copy"
+      ]
+    ]
+  }
+]

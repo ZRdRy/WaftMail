@@ -1,0 +1,314 @@
+//! The picture client against a local HTTPS server (tests/support/server.rs). No request leaves
+//! 127.0.0.1.
+
+#[path = "support/server.rs"]
+mod server;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use server::{encode, png, ImageServer};
+use waftmail_mail_html::{
+    frame_document, Appearance, MailDocument, MailDocumentOptions, RemoteRequest, ResourcePolicy,
+};
+use waftmail_remote_images::{Limits, RemoteImages, ACCEPT, USER_AGENT};
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+}
+
+fn client(server: &ImageServer, limits: Limits) -> Arc<RemoteImages> {
+    Arc::new(RemoteImages::with_roots(limits, server.ca_pem.as_bytes()).unwrap())
+}
+
+fn fetch(rt: &tokio::runtime::Runtime, client: &RemoteImages, url: url::Url) -> Result<bytes::Bytes, String> {
+    let flag = AtomicBool::new(false);
+    rt.block_on(client.fetch(url, &flag))
+}
+
+fn dimensions(bytes: &[u8]) -> (u32, u32) {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().unwrap().into_dimensions().unwrap()
+}
+
+#[test]
+fn a_picture_is_fetched_with_webkits_headers_and_nothing_more() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let bytes = fetch(&rt, &client, server.url("/png/20x10")).unwrap();
+    assert_eq!(dimensions(&bytes), (20, 10));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let request = &seen[0];
+    assert_eq!(request.header("user-agent"), Some(USER_AGENT));
+    assert_eq!(request.header("accept"), Some(ACCEPT));
+    for header in ["cookie", "referer", "authorization", "accept-language", "origin", "proxy-authorization"] {
+        assert_eq!(request.header(header), None, "{header} must not be sent: {request:?}");
+    }
+}
+
+#[test]
+fn cookies_are_neither_kept_nor_sent() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    fetch(&rt, &client, server.url("/cookie")).unwrap();
+    fetch(&rt, &client, server.url("/png/1x1")).unwrap();
+    fetch(&rt, &client, server.url("/cookie")).unwrap();
+    assert!(server.seen().iter().all(|r| r.header("cookie").is_none()), "{:?}", server.seen());
+}
+
+#[test]
+fn every_redirect_is_checked_against_the_policy() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let redirect = |to: &str| server.url(&format!("/redirect?to={}", encode(to)));
+
+    // To https: followed, without a Referer.
+    let ok = fetch(&rt, &client, redirect(&format!("https://{}/png/4x4", server.addr))).unwrap();
+    assert_eq!(dimensions(&ok), (4, 4));
+    let target = server.seen().into_iter().find(|r| r.path == "/png/4x4").unwrap();
+    assert_eq!(target.header("referer"), None);
+
+    // To plain http, to data:, to file:, to a URL with credentials: refused, never requested.
+    let http = fetch(&rt, &client, redirect(&format!("http://{}/png/4x4", server.plain_addr))).unwrap_err();
+    assert!(http.contains("redirect"), "{http}");
+    assert_eq!(*server.plain_hits.lock().unwrap(), 0, "the http address was reached");
+    assert!(fetch(&rt, &client, redirect("data:image/png;base64,iVBORw0KGgo=")).is_err());
+    assert!(fetch(&rt, &client, redirect("file:///etc/hosts")).is_err());
+    let creds = fetch(&rt, &client, redirect(&format!("https://user:secret@{}/png/2x2", server.addr))).unwrap_err();
+    assert!(creds.contains("credentials"), "{creds}");
+    assert!(server.seen().iter().all(|r| r.path != "/png/2x2"), "the address with credentials was requested");
+    assert!(server.seen().iter().all(|r| r.header("authorization").is_none()));
+
+    // A loop stops after five redirects: six requests in all.
+    let looped = fetch(&rt, &client, server.url("/loop/0")).unwrap_err();
+    assert!(looped.contains("redirect"), "{looped}");
+    assert_eq!(server.seen().iter().filter(|r| r.path.starts_with("/loop/")).count(), 6);
+}
+
+#[test]
+fn plain_http_and_credentials_are_refused_before_asking() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let http = url::Url::parse(&format!("http://{}/png/1x1", server.plain_addr)).unwrap();
+    assert!(fetch(&rt, &client, http).unwrap_err().contains("https"));
+    assert_eq!(*server.plain_hits.lock().unwrap(), 0);
+    let creds = url::Url::parse(&format!("https://a:b@{}/png/1x1", server.addr)).unwrap();
+    assert!(fetch(&rt, &client, creds).is_err());
+    assert!(server.seen().is_empty());
+    // A name that can never exist (the fixture mails' img.example.test) is refused at once,
+    // without asking the DNS server about it, and so is a redirect to one.
+    let reserved = fetch(&rt, &client, url::Url::parse("https://img.example.test/logo.png").unwrap()).unwrap_err();
+    assert!(reserved.contains("reserved"), "{reserved}");
+    let to = server::encode("https://img.example.test/logo.png");
+    let redirected = fetch(&rt, &client, server.url(&format!("/redirect?to={to}"))).unwrap_err();
+    assert!(redirected.contains("reserved"), "{redirected}");
+}
+
+#[test]
+fn oversize_pictures_are_refused() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    // A Content-Length over the limit: refused at the headers, nothing read.
+    let started = Instant::now();
+    let declared = fetch(&rt, &client, server.url("/huge-length")).unwrap_err();
+    assert!(declared.contains("larger than"), "{declared}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // No Content-Length, 20 MiB sent: stopped once over 16 MiB.
+    let streamed = fetch(&rt, &client, server.url("/huge-stream")).unwrap_err();
+    assert!(streamed.contains("larger than"), "{streamed}");
+    // A smaller limit applies to an ordinary picture too.
+    let small = self::client(&server, Limits { max_bytes: 100, ..Limits::default() });
+    assert!(fetch(&rt, &small, server.url("/png/64x64")).unwrap_err().contains("larger than"));
+}
+
+#[test]
+fn slow_and_failing_servers_end_in_an_error() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let limits = Limits { timeout: Duration::from_millis(600), connect_timeout: Duration::from_millis(600), ..Limits::default() };
+    let client = client(&server, limits);
+    for path in ["/stall", "/slow-body"] {
+        let started = Instant::now();
+        let error = fetch(&rt, &client, server.url(path)).unwrap_err();
+        assert!(error.contains("no answer within"), "{path}: {error}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{path} took {:?}", started.elapsed());
+    }
+    assert_eq!(fetch(&rt, &client, server.url("/status/500")).unwrap_err(), "HTTP 500 Internal Server Error");
+    assert!(fetch(&rt, &client, server.url("/status/404")).unwrap_err().starts_with("HTTP 404"));
+    // Nobody listening.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let refused = fetch(&rt, &client, url::Url::parse(&format!("https://{closed}/png/1x1")).unwrap()).unwrap_err();
+    assert!(refused.contains("connect"), "{refused}");
+}
+
+#[test]
+fn a_cancelled_request_stops_at_once() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let flag = Arc::new(AtomicBool::new(false));
+    let set = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        set.store(true, Ordering::Release);
+    });
+    let started = Instant::now();
+    let error = rt.block_on(client.fetch(server.url("/stall"), &flag)).unwrap_err();
+    assert_eq!(error, "cancelled");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+}
+
+/// A body laid out by waftmail-mail-html with this client as its fetcher.
+struct Body {
+    doc: MailDocument,
+    wakes: Arc<AtomicUsize>,
+}
+
+impl Body {
+    fn new(fetcher: &Arc<RemoteImages>, html: &str, allow_remote: bool) -> Body {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        let doc = MailDocument::new(
+            &frame_document(html, waftmail_mail_html::FrameTheme::Light, 1.0, allow_remote),
+            MailDocumentOptions {
+                appearance: Appearance::Light,
+                policy: ResourcePolicy { allow_remote, ..Default::default() },
+                fetcher: Some(fetcher.fetcher()),
+                on_resource: Arc::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        );
+        Body { doc, wakes }
+    }
+
+    /// Waits until `n` resources have answered, applying them as the app does on a wake.
+    fn wait_for(&mut self, n: usize) {
+        let started = Instant::now();
+        while self.wakes.load(Ordering::SeqCst) < n {
+            assert!(started.elapsed() < Duration::from_secs(10), "only {} of {n} answered", self.wakes.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.doc.poll_resources();
+    }
+
+    fn image_sizes(&self) -> Vec<(f64, f64)> {
+        self.doc.element_boxes().into_iter().filter(|b| b.tag == "img").map(|b| (b.width, b.height)).collect()
+    }
+}
+
+#[test]
+fn a_body_grows_as_its_pictures_arrive() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let html = format!(
+        r#"<p>Before</p><img src="{a}"><p>Between</p>
+           <div style="height: 3000px">tall</div>
+           <img loading="lazy" src="{b}">
+           <div style="width: 40px; height: 30px; background-image: url({c})"></div>
+           <style>@font-face {{ font-family: Remote; src: url({font}) format("woff2"); }} p {{ font-family: Remote, sans-serif; }}</style>
+           <style>@import url({sheet});</style>"#,
+        a = server.url("/png/300x200?delay=300"),
+        b = server.url("/png/120x80/lazy"),
+        c = server.url("/png/40x30/background"),
+        font = server.url("/fonts/remote.woff2"),
+        sheet = server.url("/remote.css"),
+    );
+    let mut body = Body::new(&client, &html, true);
+    let before = body.doc.layout(600.0);
+    // Laid out before the slow picture is in: nothing waited for the network.
+    assert_eq!(body.image_sizes()[0], (0.0, 0.0));
+    body.wait_for(3);
+    let after = body.doc.layout(600.0);
+    assert_eq!(body.image_sizes(), vec![(300.0, 200.0), (120.0, 80.0)], "the lazy picture loads too");
+    // The 200px picture takes the place of a ~25px empty line.
+    assert!(after.frame_height >= before.frame_height + 170.0, "{} -> {}", before.frame_height, after.frame_height);
+    // Three pictures, and no font or stylesheet: the frame's CSP lets only images through.
+    let mut paths: Vec<String> = server.seen().into_iter().map(|r| r.path).collect();
+    paths.sort();
+    assert_eq!(paths, ["/png/120x80/lazy", "/png/300x200?delay=300", "/png/40x30/background"]);
+    assert_eq!(body.doc.remote_image_requests(), 3);
+}
+
+#[test]
+fn blocked_bodies_make_no_request() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let html = format!(r#"<img src="{}"><div style="background-image: url({})">x</div>"#, server.url("/png/10x10"), server.url("/png/5x5"));
+    let mut body = Body::new(&client, &html, false);
+    body.doc.layout(600.0);
+    std::thread::sleep(Duration::from_millis(300));
+    body.doc.poll_resources();
+    assert!(server.seen().is_empty());
+    assert_eq!(body.doc.remote_image_requests(), 0);
+    assert_eq!(body.doc.blocked_remote_urls().len(), 2);
+}
+
+#[test]
+fn a_decompression_bomb_is_not_decoded() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let mut body = Body::new(&client, &format!(r#"<img src="{}"><img src="{}">"#, server.url("/bomb"), server.url("/png/8x8")), true);
+    body.doc.layout(600.0);
+    body.wait_for(2);
+    let layout = body.doc.layout(600.0);
+    assert_eq!(body.image_sizes(), vec![(0.0, 0.0), (8.0, 8.0)]);
+    assert!(layout.frame_height < 200.0, "{}", layout.frame_height);
+}
+
+#[test]
+fn pictures_load_a_few_at_a_time_and_stop_with_their_body() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let html: String = (0..14).map(|i| format!(r#"<img src="{}">"#, server.url(&format!("/png/10x10/{i}?delay=150")))).collect();
+    let mut body = Body::new(&client, &html, true);
+    body.doc.layout(600.0);
+    body.wait_for(14);
+    assert!(server.peak.load(Ordering::SeqCst) <= 6, "peak {}", server.peak.load(Ordering::SeqCst));
+    assert_eq!(server.seen().len(), 14);
+
+    // One at a time: a body dropped after the first request starts makes no more.
+    let server = rt.block_on(ImageServer::start());
+    let slow = self::client(&server, Limits { max_concurrent: 1, ..Limits::default() });
+    let html: String = (0..6).map(|i| format!(r#"<img src="{}">"#, server.url(&format!("/png/10x10/{i}?delay=400")))).collect();
+    let mut body = Body::new(&slow, &html, true);
+    body.doc.layout(600.0);
+    std::thread::sleep(Duration::from_millis(150));
+    let wakes = body.wakes.clone();
+    drop(body);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(server.seen().len(), 1, "requests went out after the body was dropped: {:?}", server.seen());
+    assert_eq!(wakes.load(Ordering::SeqCst), 0, "a dropped body was told about a picture");
+}
+
+#[test]
+fn the_fetcher_answers_off_the_calling_thread() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let fetcher = client.fetcher();
+    let answer = Arc::new(Mutex::new(None));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = std::thread::current().id();
+    let slot = answer.clone();
+    let started = Instant::now();
+    fetcher(RemoteRequest::new(server.url("/png/7x5?delay=200"), move |result| {
+        *slot.lock().unwrap() = Some((std::thread::current().id(), result.map(|b| b.len())));
+        tx.send(()).unwrap();
+    }));
+    assert!(started.elapsed() < Duration::from_millis(100), "the fetcher blocked its caller");
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (thread, result) = answer.lock().unwrap().take().unwrap();
+    assert_ne!(thread, caller);
+    assert_eq!(result.unwrap(), png(7, 5).len());
+}
