@@ -64,8 +64,68 @@ export interface MountOptions {
   /** "new": 新邮件 (compose button, ⌘N). "reply"/"replyAll"/"forward": of `thread`. */
   scenario: "new" | "reply" | "replyAll" | "forward";
   thread?: string;
-  /** "quote": the quoted original expanded; "cc": Cc and Bcc shown. */
-  demo?: "quote" | "cc";
+  /** A new message's fields filled (compose/window/demo.rs `demo_partial`, the same values). */
+  fill?: "filled" | "attachments" | "check-subject" | "check-attachment";
+  /**
+   * "quote": the quoted original expanded; "cc": Cc and Bcc shown; "from": the account
+   * picker open; "suggest": `lumen` typed in To, its suggestions open; "invalid": an
+   * incomplete address typed in To and left; "send": 发送 pressed (the checks' dialog).
+   */
+  demo?: "quote" | "cc" | "from" | "suggest" | "invalid" | "send";
+}
+
+/** The fields `fill` puts in a new message (as compose/window/demo.rs `demo_partial`). */
+function filled(fill: MountOptions["fill"]): Partial<ComposeDraft> | undefined {
+  if (!fill) return undefined;
+  const base: Partial<ComposeDraft> = {
+    to: ["xiaowen.lin@lumen.example", "priya@lumen.example"],
+    cc: ["ops-bot@lumen.example"],
+    subject: "Q1 发布计划 / Q1 launch plan",
+    htmlBody: "<p>晓雯、Priya：评审时间定在周四下午三点。</p><p>The review is on Thursday at 3 pm.</p>",
+  };
+  const inline = (filename: string, mimeType: string, text: string) =>
+    ({ filename, mimeType, dataBase64: btoa(text), stagedId: null, size: text.length });
+  switch (fill) {
+    case "attachments":
+      return {
+        ...base,
+        attachments: [
+          inline("Q1-launch-plan.pdf", "application/pdf", "%PDF-1.4 synthetic\n"),
+          inline("review-agenda.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "synthetic"),
+        ],
+      };
+    case "check-subject": return { ...base, subject: "" };
+    case "check-attachment":
+      return { ...base, htmlBody: "<p>评审材料见附件。</p><p>The review notes are attached.</p>" };
+    default: return base;
+  }
+}
+
+/**
+ * `suggest_contacts` over the sample mailbox's correspondents, as the native client's sample
+ * mode answers it (compose/store.rs `MemoryDrafts`): the query anywhere in the address or the
+ * name, the most frequent first, then by address, at most eight.
+ */
+function suggestContacts(query: string) {
+  const contacts: { email: string; name: string; score: number }[] = [];
+  for (const t of data.threads) {
+    const [name, email] = t.from;
+    const known = contacts.find((c) => c.email.toLowerCase() === email.toLowerCase());
+    if (known) known.score += 1;
+    else contacts.push({ email, name, score: 1 });
+  }
+  const q = query.trim().toLowerCase();
+  return contacts
+    .filter((c) => c.email.toLowerCase().includes(q) || c.name.toLowerCase().includes(q))
+    .sort((a, b) => b.score - a.score || (a.email < b.email ? -1 : a.email > b.email ? 1 : 0))
+    .slice(0, 8);
+}
+
+/** Types into a React-controlled field, as the keyboard would. */
+function typeInto(input: HTMLInputElement, text: string) {
+  input.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 /** `openCompose(partial)` in useWaftmailStore.ts, with the window's draft id fixed. */
@@ -95,7 +155,7 @@ function openCompose(partial: Partial<ComposeDraft> | undefined): ComposeDraft {
 }
 
 function draftFor(options: MountOptions): ComposeDraft {
-  if (options.scenario === "new") return openCompose(undefined);
+  if (options.scenario === "new") return openCompose(filled(options.fill));
   const t = data.threads.find((x) => x.id === (options.thread ?? "t03"))!;
   const msg = latestReplyMessage([message(t)]);
   const own = accounts.find((a) => a.id === msg.accountId)!.email;
@@ -107,14 +167,14 @@ export function mount(options: MountOptions) {
   MotionGlobalConfig.skipAnimations = true;
   mockWindows("compose-1");
   let draft: ComposeDraft | undefined;
-  mockIPC(async (command) => {
+  mockIPC(async (command, args) => {
     switch (command) {
       case "compose_window_draft": return draft;
       case "get_settings":
         return { ...useWaftmailStore.getState().settings, language: options.language, theme: options.theme };
       case "list_accounts": return accounts;
       case "get_ai_config": return null;
-      case "suggest_contacts": return [];
+      case "suggest_contacts": return suggestContacts(String((args as { query?: string })?.query ?? ""));
       case "save_draft": return draft?.draftId ?? null;
       default: return null;
     }
@@ -129,6 +189,8 @@ export function mount(options: MountOptions) {
     flushSync(() => root.render(<ComposeWindowRoot />));
     void ready();
   });
+  // The send button's label in the interface language, without its shortcut.
+  const uiSend = () => document.documentElement.lang.startsWith("zh") ? "发送" : "Send";
   const ready = async () => {
     for (let i = 0; i < 100 && !document.querySelector(".ProseMirror"); i++) await new Promise((r) => setTimeout(r, 30));
     await new Promise((r) => setTimeout(r, 400));
@@ -137,6 +199,20 @@ export function mount(options: MountOptions) {
     } else if (options.demo === "cc") {
       for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button"))) {
         if (["抄送", "Cc", "密送", "Bcc"].includes(button.textContent ?? "")) button.click();
+      }
+    } else if (options.demo === "from") {
+      document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.click();
+    } else if (options.demo === "suggest" || options.demo === "invalid") {
+      const to = document.querySelector<HTMLInputElement>('input[autocomplete="off"]')!;
+      typeInto(to, options.demo === "suggest" ? "lumen" : "xiaowen.lin@");
+      if (options.demo === "invalid") {
+        // Left for the subject (RecipientField's blur).
+        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>("input"));
+        inputs.find((i) => i !== to && i.getAttribute("autocomplete") !== "off" && i.type !== "file")?.focus();
+      }
+    } else if (options.demo === "send") {
+      for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button"))) {
+        if (button.textContent?.startsWith(uiSend())) button.click();
       }
     }
     await new Promise((r) => setTimeout(r, 500));

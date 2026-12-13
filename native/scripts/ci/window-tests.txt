@@ -1,0 +1,20 @@
+# The native app's window tests: the test targets in apps/waftmail/tests that start the app
+# (CARGO_BIN_EXE_waftmail-native) and let it drive its own window. They need a desktop session
+# with a GPU device: Metal on macOS, Vulkan or OpenGL on Linux, Direct3D 11 on Windows.
+#
+# .github/workflows/native.yml runs these in a step of their own ("Window tests"), and runs
+# everything else with `-- --exact --skip <test>` for each line below, so the two steps together
+# run every test once. `scripts/ci/window-tests.sh check` fails the build when a test target
+# that starts the app is missing here, or a line names a test that no longer exists, so no test
+# is ever left out without being listed.
+#
+# Format: <test target> <test function>
+
+ai_settings_e2e ai_settings_save_test_and_keep_keys_as_the_app_does
+compose_e2e compose_windows_draft_attach_and_send_against_loopback_servers
+list_paging_e2e the_list_pages_scopes_filters_and_refreshes_like_the_app
+mail_app_e2e native_window_syncs_and_sends_against_loopback_servers
+mark_read_e2e mark_all_read_reaches_the_servers_for_exactly_its_scope
+oauth_app_e2e microsoft_sign_in_through_the_window_against_stand_ins
+plain_text_translation_e2e a_plain_text_mail_is_translated_paragraph_by_paragraph_and_comes_back
+remote_images_e2e remote_pictures_load_as_in_the_app

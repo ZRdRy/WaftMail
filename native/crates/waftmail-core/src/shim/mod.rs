@@ -126,21 +126,14 @@ pub(crate) mod mail_notifications {
     }
 }
 
-/// `src-tauri/src/sign_in_notch.rs`. There is no notch in the native client yet, so new
-/// sign-in mail is handled as the desktop handles it with the notch turned off: a mail with
-/// a code is announced like any other new mail.
-pub(crate) mod sign_in_notch {
-    use crate::db::Database;
-    use tauri::AppHandle;
+/// `src-tauri/src/sign_in_notch.rs`, compiled in place: which sign-in letter the notch shows,
+/// the sender check for a link, and the notch's words. The panel itself is the native app's
+/// (it shows `waftmail://sign-in-notch`); see shim/sign_in_notch.rs.
+pub(crate) mod sign_in_notch;
 
-    pub(crate) fn present(_app: &AppHandle, db: &Database) {
-        let mails = db.take_new_sign_in_mail();
-        if mails.is_empty() {
-            return;
-        }
-        db.announce_as_new_mail(mails.iter().filter(|mail| mail.code.is_some()).count());
-    }
-}
+/// `src-tauri/src/{tray,menu_bar,autostart}.rs`: the words of the tray and menu bar menus, the
+/// tray's unread mark, the menu bar bubble and the autostart entries; see shim/shell.rs.
+pub(crate) mod shell;
 
 /// `src-tauri/src/desktop_update.rs`: an update must not be installed in the middle of a
 /// send or an account change. The native client has no updater, so nothing is ever in the
@@ -234,38 +227,12 @@ pub(crate) mod decision {
 #[cfg(target_os = "macos")]
 pub(crate) mod agent;
 
-/// `src-tauri/src/account_sync/…`: the WebDAV account-sync state kept in `kv_settings`, so
-/// `db/account_sync.rs` reads and writes it with the same shapes. Nothing here talks to WebDAV.
-pub(crate) mod account_sync {
-    use self::crypto::Salt;
-    use crate::models::{Account, AccountOrganization, AuthMethod, ProviderKind, ServerConfig};
-    use crate::providers::presets::capabilities_for;
-    use chrono::Utc;
-    use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
-    use uuid::Uuid;
-    shared!("account_sync.rs");
+// `src-tauri/src/account_sync/` (WebDAV account sync and the mail credential vault) is
+// declared in lib.rs as `crate::account_sync`, from account_sync.rs here.
 
-    mod crypto {
-        shared!("account_sync_crypto.rs");
-    }
-
-    pub(crate) mod vault {
-        mod backup {
-            use super::*;
-            shared!("account_sync_vault_backup.rs");
-        }
-        mod format {
-            use serde::{Deserialize, Serialize};
-            shared!("account_sync_vault_format.rs");
-        }
-        pub(crate) use backup::BackupOperation;
-        use self::format::Anchor;
-        use serde::{Deserialize, Serialize};
-        use std::collections::BTreeMap;
-        shared!("account_sync_vault.rs");
-    }
-}
+/// `src-tauri/src/local_network.rs`: reaching a NAS on the person's network (see
+/// local_network.rs).
+pub(crate) mod local_network;
 
 /// `src-tauri/src/perf_tests.rs`: the helpers the app's own unit tests use.
 #[cfg(test)]

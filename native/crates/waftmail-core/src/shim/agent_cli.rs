@@ -69,18 +69,23 @@ pub(crate) fn installed_app_directory(dir: &std::path::Path) -> bool {
 }
 
 /// What `call` is given for the native data directory (see the top of this file): the
-/// directory, resolved and absolute. Anything else answers as a Waft that isn't running.
+/// directory made absolute, as given (resolving links could make the socket path longer than
+/// the 104 bytes macOS allows, `/var` being `/private/var`), once neither it nor what its links
+/// lead to is the installed app's. Anything else answers as a Waft that isn't running.
 fn native_identifier(data_dir: Option<&OsStr>) -> Result<String, Failure> {
     let stopped = || Failure::new("unavailable", "Start Waft and enable Agent Access in settings.");
+    let refuse = |dir: &std::path::Path| {
+        eprintln!("{} belongs to the installed Waft; the native client never uses it", dir.display());
+        stopped()
+    };
     let dir = std::path::Path::new(data_dir.ok_or_else(stopped)?);
     if installed_app_directory(dir) {
-        eprintln!("{} belongs to the installed Waft; the native client never uses it", dir.display());
-        return Err(stopped());
+        return Err(refuse(dir));
     }
-    let dir = dir.canonicalize().map_err(|_| stopped())?;
-    if installed_app_directory(&dir) {
-        eprintln!("{} belongs to the installed Waft; the native client never uses it", dir.display());
-        return Err(stopped());
+    let dir = std::path::absolute(dir).map_err(|_| stopped())?;
+    let resolved = dir.canonicalize().map_err(|_| stopped())?;
+    if installed_app_directory(&resolved) {
+        return Err(refuse(&resolved));
     }
     dir.to_str().map(str::to_owned).ok_or_else(stopped)
 }

@@ -1,0 +1,243 @@
+//! Where the app meets the operating system, as the desktop app does in src-tauri/src
+//! (lib.rs, tray.rs, menu_bar.rs, main_window.rs, mail_notifications.rs, sign_in_notch.rs,
+//! autostart.rs): the main menu, new-mail notifications, the menu bar item and the tray icon,
+//! the Dock, closing to the background, one instance per data directory, the window's place
+//! between runs, the sign-in notch and launching at login.
+//!
+//! The rules and words are the desktop's, compiled into waftmail-core
+//! (`waftmail_core::system`); the AppKit panels are the desktop's Objective-C, compiled in
+//! place (build.rs, macos.rs). What happens off the main thread (the mail code's events, the
+//! tray's clicks, a second launch, a click on a notification) arrives here as a
+//! [`SystemEvent`] and is handled on GPUI's thread.
+
+pub mod autostart;
+pub mod demo;
+#[cfg(target_os = "macos")]
+pub mod macos;
+pub mod menu;
+pub mod notify;
+pub mod shell;
+pub mod single_instance;
+pub mod window;
+
+use std::sync::OnceLock;
+
+use futures::channel::mpsc::{unbounded, UnboundedSender};
+use futures::StreamExt;
+use gpui::{App, Entity, Global, Window, WindowHandle};
+use waftmail_core::models::AppSettings;
+use waftmail_core::{Core, MailEvent, NewMail};
+
+use crate::app::WaftApp;
+
+/// Something the operating system or the mail code asked of the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SystemEvent {
+    /// Bring the main window back (the tray's 打开 Waft, a second launch, the Dock).
+    Show,
+    /// A click on a new-mail notification: that conversation, in the main window.
+    OpenConversation(Option<String>),
+    /// 写新邮件 in the menu bar item's menu.
+    Compose,
+    /// 退出 Waft in the tray's or the menu bar item's menu.
+    Quit,
+    /// New mail the mail code would notify about (`waftmail://new-mail`).
+    NewMail(NewMail),
+    /// A sign-in code or link for the notch (`waftmail://sign-in-notch`).
+    SignInNotch(waftmail_core::system::SignInNotch),
+    /// Mail was stored or changed: the unread count may have moved.
+    DataChanged,
+    /// The menu bar item moved (item.m).
+    ItemMoved,
+    /// The notification permission was read.
+    Permission(notify::Permission),
+}
+
+static EVENTS: OnceLock<UnboundedSender<SystemEvent>> = OnceLock::new();
+
+/// Hands `event` to the main thread, from any thread.
+pub fn send(event: SystemEvent) {
+    if let Some(events) = EVENTS.get() {
+        let _ = events.unbounded_send(event);
+    }
+}
+
+/// The main window: its GPUI handle and, on macOS, its `NSView`.
+#[derive(Clone)]
+pub struct MainWindow {
+    pub handle: WindowHandle<WaftApp>,
+    #[cfg(target_os = "macos")]
+    view: usize,
+    #[cfg(target_os = "windows")]
+    hwnd: isize,
+}
+
+/// What this module keeps for the run.
+pub struct System {
+    pub core: Option<Core>,
+    /// The settings as last saved; [`settings_changed`] keeps them current.
+    pub settings: AppSettings,
+    pub main: Option<MainWindow>,
+    /// Whether the menu bar has room for the item (`menuBarIconInView`), for Settings.
+    pub menu_bar_room: Option<bool>,
+    /// The notification permission as last read, for Settings.
+    pub permission: Option<notify::Permission>,
+    pub notifier: std::sync::Arc<dyn notify::Notifier>,
+    pub autostart: autostart::Backend,
+    _subscription: Option<waftmail_core::Subscription>,
+}
+
+impl Global for System {}
+
+/// Sets up everything that does not need the window: the menus, the mail code's events, the
+/// menu bar item or tray icon, launching at login. Call once, before the main window opens.
+pub fn start(cx: &mut App, core: Option<Core>) {
+    let (sender, mut receiver) = unbounded();
+    let _ = EVENTS.set(sender);
+    let settings = core.as_ref().and_then(|c| c.settings().ok()).unwrap_or_default();
+    // The mail code's events, from whichever thread emits them.
+    let subscription = core.as_ref().map(|core| {
+        core.subscribe(|event| match event {
+            MailEvent::NewMail(news) => send(SystemEvent::NewMail(news.clone())),
+            MailEvent::DataChanged(_) => send(SystemEvent::DataChanged),
+            MailEvent::Other { name, payload } => {
+                if let Some(notch) = waftmail_core::system::SignInNotch::decode(name, payload) {
+                    send(SystemEvent::SignInNotch(notch));
+                }
+            }
+            _ => {}
+        })
+    });
+    let data_dir = core.as_ref().map(|c| c.data_dir().to_path_buf());
+    cx.set_global(System {
+        core: core.clone(),
+        settings: settings.clone(),
+        main: None,
+        menu_bar_room: None,
+        permission: None,
+        notifier: notify::system_notifier(),
+        autostart: autostart::Backend::for_run(data_dir.as_deref()),
+        _subscription: subscription,
+    });
+    menu::install(cx);
+    #[cfg(target_os = "macos")]
+    macos::use_icon(include_bytes!("../../../../../src-tauri/icons/128x128@2x.png"));
+    notify::listen();
+    shell::setup(cx, &settings);
+    // As the desktop's setup does: the login item is written again, for a moved app.
+    if settings.launch_at_login {
+        let backend = cx.global::<System>().autostart.clone();
+        if let Err(e) = backend.apply(true, settings.start_minimized) {
+            eprintln!("[waftmail-native] 刷新开机自启项失败: {e}");
+        }
+    }
+    cx.spawn(async move |cx| {
+        while let Some(event) = receiver.next().await {
+            cx.update(|cx| handle(event, cx));
+        }
+    })
+    .detach();
+    // Like Tauri's: the app ends when its last window has closed (a hidden one still counts).
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+fn handle(event: SystemEvent, cx: &mut App) {
+    match event {
+        SystemEvent::Show => show_main(cx),
+        SystemEvent::OpenConversation(id) => {
+            show_main(cx);
+            if let (Some(main), Some(id)) = (main_window(cx), id) {
+                let _ = main.handle.update(cx, |app, window, cx| app.show_conversation(&id, window, cx));
+            }
+        }
+        SystemEvent::Compose => {
+            shell::window_shown(cx);
+            if let Some(main) = main_window(cx) {
+                let _ = main.handle.update(cx, |app, window, cx| app.compose_from_system(window, cx));
+            }
+        }
+        SystemEvent::Quit => cx.quit(),
+        SystemEvent::NewMail(news) => notify::announce(news, cx),
+        SystemEvent::SignInNotch(notch) => {
+            #[cfg(target_os = "macos")]
+            macos::notch_show(&notch);
+            #[cfg(not(target_os = "macos"))]
+            let _ = notch;
+        }
+        SystemEvent::DataChanged => shell::data_changed(cx),
+        SystemEvent::ItemMoved => shell::check_item_place(cx),
+        SystemEvent::Permission(state) => notify::set_permission(state, cx),
+    }
+}
+
+pub fn system_mut(cx: &mut App) -> Option<&mut System> {
+    if cx.has_global::<System>() {
+        Some(cx.global_mut::<System>())
+    } else {
+        None
+    }
+}
+
+pub fn main_window(cx: &App) -> Option<MainWindow> {
+    cx.try_global::<System>().and_then(|s| s.main.clone())
+}
+
+pub fn settings(cx: &App) -> AppSettings {
+    cx.try_global::<System>().map(|s| s.settings.clone()).unwrap_or_default()
+}
+
+/// The main window is open: closing it may only hide it, its place is kept, and the
+/// notification permission is read again whenever it comes to the front.
+pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut App) {
+    let main = MainWindow {
+        handle: window.window_handle().downcast::<WaftApp>().expect("the main window shows WaftApp"),
+        #[cfg(target_os = "macos")]
+        view: window::native_view(window),
+        #[cfg(target_os = "windows")]
+        hwnd: window::native_hwnd(window),
+    };
+    if let Some(system) = system_mut(cx) {
+        system.main = Some(main);
+    }
+    window.on_window_should_close(cx, |window, cx| window::should_close_main(window, cx));
+    window::keep_frame(window, view, cx);
+    notify::follow_activation(window, view, cx);
+}
+
+/// `tray::show_main`: the Dock icon comes back first, then the window is shown, restored
+/// and focused.
+pub fn show_main(cx: &mut App) {
+    shell::window_shown(cx);
+    if let Some(main) = main_window(cx) {
+        window::show(&main, cx);
+    }
+}
+
+/// After a change saved in Settings: the menu bar item, the tray's words, the Dock.
+pub fn settings_changed(settings: &AppSettings, cx: &mut App) {
+    let before = match system_mut(cx) {
+        Some(system) => std::mem::replace(&mut system.settings, settings.clone()),
+        None => return,
+    };
+    if before.menu_bar_mode != settings.menu_bar_mode || before.language != settings.language {
+        shell::apply(cx, settings);
+    }
+}
+
+/// The desktop's `save_settings` registers or removes the login item before it saves the
+/// change, and saves nothing when that fails.
+pub fn before_settings_saved(before: &AppSettings, after: &AppSettings, cx: &App) -> Result<(), String> {
+    let Some(system) = cx.try_global::<System>() else { return Ok(()) };
+    autostart::before_save(&system.autostart, before, after)
+}
+
+/// Whether the main window starts out of sight: asked on the command line or in Settings
+/// (启动时最小化到后台), as the desktop's setup decides.
+pub fn starts_hidden(cli_minimized: bool, core: Option<&Core>) -> bool {
+    cli_minimized || core.and_then(|c| c.settings().ok()).is_some_and(|s| s.start_minimized)
+}

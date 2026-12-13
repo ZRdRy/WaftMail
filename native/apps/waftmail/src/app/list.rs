@@ -28,9 +28,11 @@ use super::toast::ToastKind;
 use super::{Row, WaftApp};
 use crate::model::{cursor_after, date_group, read_accounts, read_folders, read_page, Account, Folder, ListScope, Thread, ThreadAction, PAGE_SIZE};
 
-/// What a read made to fail says (`ListData::fail`).
 /// At most this many frames to bring a row into view (a few are enough).
 const REVEAL_FRAMES: u8 = 30;
+/// The list's top padding (`py(px(6.))` in `render_list`, the scroller's `py-1.5`).
+const LIST_PAD_TOP: f32 = 6.;
+/// What a read made to fail says (`ListData::fail`).
 
 const FAILED_READ: &str = "list_threads failed (a test made it fail)";
 
@@ -452,6 +454,28 @@ fn changed(changes: &[DataChange], id: &str, account: Option<&str>) -> bool {
     })
 }
 
+/// [`WaftApp::removes_from_list`] for the folder open (`label` with a label open). Taking out
+/// at once what un-archiving, un-snoozing, 不是垃圾邮件 and unstarring in 星标邮件 move away
+/// is the window's own (React waits for the refresh); the user chose to keep it (2026-12-13).
+fn leaves_list(action: ThreadAction, folder: &str, label_open: bool) -> bool {
+    if folder == "todos" {
+        return false;
+    }
+    let home = match action {
+        ThreadAction::Archive => Some("archive"),
+        ThreadAction::Trash => Some("trash"),
+        ThreadAction::Spam => Some("spam"),
+        ThreadAction::Snooze(_) => Some("snoozed"),
+        ThreadAction::Restore => None,
+        ThreadAction::Unarchive | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
+            return action.removes_from(folder) && folder != "starred";
+        }
+        ThreadAction::Unstar => return folder == "starred",
+        ThreadAction::Read | ThreadAction::Unread | ThreadAction::Star => return false,
+    };
+    !(!label_open && home == Some(folder))
+}
+
 /// `hasChangedThreads`.
 fn has_changed_threads(c: &DataChange) -> bool {
     c.thread_ids.as_ref().is_none_or(|ids| !ids.is_empty())
@@ -602,7 +626,9 @@ impl WaftApp {
             return None;
         }
         let size = f32::from(view.size.height);
-        let (top, bottom) = (f32::from(item.top() - view.top()), f32::from(item.bottom() - view.top()));
+        // `bounds_for_item` leaves out the list's top padding, which the rows are drawn below.
+        let top = f32::from(item.top() - view.top()) + LIST_PAD_TOP;
+        let bottom = top + f32::from(item.size.height);
         Some(if bottom >= size - 8. {
             bottom - (size - 8.)
         } else if top <= 12. {
@@ -615,6 +641,11 @@ impl WaftApp {
     /// One step toward the row: exactly when it is drawn, else toward where it would be.
     /// Returns whether it is done: where it should be, or as near as the list goes.
     fn reveal_step(&self, row: usize) -> bool {
+        // Before the list's first layout its height is unknown: wait for it rather than scroll
+        // as if the list were empty.
+        if self.list_state.viewport_bounds().size.height <= px(0.) {
+            return false;
+        }
         match self.reveal_shift(row) {
             Some(shift) if shift.abs() < 0.5 => true,
             Some(shift) if self.list.reveal_last.get().is_some_and(|last| (last - shift).abs() < 0.5) => true,
@@ -945,22 +976,7 @@ impl WaftApp {
     /// them). The window also takes out at once what un-archiving, un-snoozing and 不是垃圾邮件
     /// move away, and what is unstarred in 星标邮件; the refresh that follows settles the rest.
     pub(super) fn removes_from_list(&self, action: ThreadAction) -> bool {
-        if self.folder == "todos" {
-            return false;
-        }
-        let home = match action {
-            ThreadAction::Archive => Some("archive"),
-            ThreadAction::Trash => Some("trash"),
-            ThreadAction::Spam => Some("spam"),
-            ThreadAction::Snooze(_) => Some("snoozed"),
-            ThreadAction::Restore => None,
-            ThreadAction::Unarchive | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
-                return action.removes_from(self.folder) && self.folder != "starred";
-            }
-            ThreadAction::Unstar => return self.folder == "starred",
-            ThreadAction::Read | ThreadAction::Unread | ThreadAction::Star => return false,
-        };
-        !(self.open_label().is_none() && home == Some(self.folder))
+        leaves_list(action, self.folder, self.open_label().is_some())
     }
 
     /// After a change made at once (`mutateThreads`): the conversations `ids` leave the list
@@ -1174,6 +1190,28 @@ mod tests {
     fn opened() -> (ListData, Vec<Thread>) {
         let threads = page(0, PAGE_SIZE);
         (ListData::new(&threads, true), threads)
+    }
+
+    #[test]
+    fn un_archiving_unsnoozing_not_spam_and_unstarring_leave_their_folder_at_once() {
+        use ThreadAction::*;
+        // The window's own: they leave the folder they no longer belong in at once.
+        assert!(leaves_list(Unarchive, "archive", false));
+        assert!(leaves_list(Unsnooze, "snoozed", false));
+        assert!(leaves_list(NotSpam, "spam", false));
+        assert!(leaves_list(Unstar, "starred", false));
+        // Elsewhere they stay until the refresh says otherwise.
+        assert!(!leaves_list(Unarchive, "inbox", false));
+        assert!(!leaves_list(Unsnooze, "inbox", false));
+        assert!(!leaves_list(NotSpam, "inbox", false));
+        assert!(!leaves_list(Unstar, "inbox", false));
+        assert!(!leaves_list(Unarchive, "starred", false));
+        // As `mutateThreads`: archive and the rest leave unless the folder is where they go.
+        assert!(leaves_list(Archive, "inbox", false));
+        assert!(!leaves_list(Archive, "archive", false));
+        assert!(leaves_list(Archive, "label", true));
+        assert!(!leaves_list(Read, "inbox", false));
+        assert!(!leaves_list(Archive, "todos", false));
     }
 
     #[test]

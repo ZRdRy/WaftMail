@@ -5787,7 +5787,8 @@ impl Window {
         );
         let integer_origin = Point::new(ScaledPixels(glyph_x), ScaledPixels(glyph_y.floor()));
         let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
-        // WAFTMAIL: no stroke thickening where the interface turned font smoothing off.
+        // WAFTMAIL: no stroke thickening where the interface turned font smoothing off, not even
+        // the smoothing CoreGraphics gives dark text by default (`NO_FONT_SMOOTHING`).
         let dilation = if crate::text_system::font_smoothing() {
             self.text_system().glyph_dilation_for_color(color)
         } else {

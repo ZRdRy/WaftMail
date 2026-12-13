@@ -7,11 +7,17 @@
 //! For every `<slug>.<theme>.html` in `frames-dir` writes `<out-dir>/<slug>.<theme>.native.png`
 //! and a `native.json` with the measured frame sizes and timings.
 //!
+//! `--scale S` draws off screen at scale factor S (2 for a Retina screen, on any display) with
+//! GPUI's headless platform, the same Core Text system and Metal renderer (`headless.rs`);
+//! without it each frame is drawn in a window at the display's scale.
+//!
 //! `--raw-mail`: `frames-dir` holds raw mail bodies (`*.html`, as `fixtures/mail`) instead of
 //! exported frames, and the native pipeline makes the frames: the sanitizer (remote images
 //! blocked, trackers blocked, every `cid:` given export-frames.mjs's inline picture), then the
 //! reader document for the theme (`dark` is the dark-dimmed reader, with dark layers 1 and 2).
 //! Snapshots are named `fixture-<slug>` as export-frames.mjs names the same mails.
+
+mod headless;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -65,6 +71,7 @@ fn main() {
     let theme = flag("--theme").unwrap_or_else(|| "light".into());
     let only = flag("--only");
     let max_height: f32 = flag("--max-height").and_then(|h| h.parse().ok()).unwrap_or(8000.0);
+    let scale: Option<f32> = flag("--scale").and_then(|s| s.parse().ok());
     FRAME_ONLY.store(args.iter().any(|a| a == "--frame-only"), Ordering::Relaxed);
     let raw = args.iter().any(|a| a == "--raw-mail").then_some(match theme.as_str() {
         "dark" => FrameTheme::DarkDimmed,
@@ -93,6 +100,10 @@ fn main() {
     // The reader paper behind the frame (--waftmail-paper): light #ffffff, dark #17181c.
     let background = if theme == "light" { 0xffffff } else { 0x17181c };
 
+    if let Some(scale) = scale {
+        headless::run(jobs, width, max_height, appearance, background, scale, &out);
+        return;
+    }
     application().run(move |cx: &mut App| {
         let caches = Rc::new(RefCell::new(PaintCaches { fonts: FontMap::default(), images: ImageMap::default() }));
         let results = Rc::new(RefCell::new(Vec::<serde_json::Value>::new()));
@@ -114,76 +125,12 @@ fn run_next(
     cx: &mut App,
 ) {
     let Some(job) = jobs.pop_front() else {
-        let summary = serde_json::Value::Array(results.borrow().clone());
-        std::fs::write(out.join("native.json"), serde_json::to_string_pretty(&summary).unwrap()).unwrap();
-        // Font faces the painter couldn't map to a platform font: their text is missing from
-        // the images, which a pixel diff alone doesn't point at.
-        let mut unresolved = caches.borrow().fonts.unresolved.clone();
-        unresolved.sort();
-        unresolved.dedup();
-        std::fs::write(
-            out.join("native-unresolved-fonts.json"),
-            serde_json::to_string_pretty(&unresolved).unwrap(),
-        )
-        .unwrap();
-        if !unresolved.is_empty() {
-            eprintln!("[snapshot] font faces whose text could not be drawn: {unresolved:?}");
-        }
-        // Faces no platform font matches, drawn as outlines instead.
-        let mut outlined = caches.borrow().fonts.outlined.clone();
-        outlined.sort();
-        outlined.dedup();
-        std::fs::write(
-            out.join("native-outlined-fonts.json"),
-            serde_json::to_string_pretty(&outlined).unwrap(),
-        )
-        .unwrap();
+        write_summary(&results.borrow(), &caches.borrow(), &out);
         cx.quit();
         return;
     };
-    let input = std::fs::read_to_string(&job.input).unwrap_or_default();
-    let started = Instant::now();
-    let (html, dark_layer2) = match job.raw {
-        Some(theme) => raw_mail_frame(&input, theme),
-        None => (input, None),
-    };
-    let mut doc = MailDocument::new(
-        &html,
-        MailDocumentOptions { appearance, policy: ResourcePolicy::default(), fetcher: None, on_resource: Arc::new(|| {}) },
-    );
-    if let Some(declares_dark_scheme) = dark_layer2 {
-        doc.apply_dark_luminance_inversion(declares_dark_scheme);
-    }
-    let parsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let t = Instant::now();
-    let layout = doc.layout(width);
-    let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let boxes: Vec<serde_json::Value> = doc
-        .element_boxes()
-        .into_iter()
-        .map(|b| serde_json::json!([b.tag, b.x, b.y, b.width, b.height]))
-        .collect();
-    let _ = std::fs::write(
-        job.output.with_extension("boxes.json"),
-        serde_json::to_string(&boxes).unwrap_or_default(),
-    );
-    let frame_only = FRAME_ONLY.load(Ordering::Relaxed);
-    let slider = if !frame_only && layout.overflows() { 28.0 } else { 0.0 };
-    let height = (layout.frame_height + slider).min(max_height).max(40.0);
-    let mut state = MailBodyState::new(doc);
-    state.show_slider = !frame_only;
-    let body = Rc::new(RefCell::new(state));
+    let Prepared { body, height, record } = prepare(&job, width, max_height, appearance);
     let bounds = Bounds { origin: gpui::point(px(0.), px(0.)), size: size(px(width), px(height)) };
-    let record = serde_json::json!({
-        "slug": job.slug,
-        "frameHeight": layout.frame_height,
-        "scale": layout.scale,
-        "naturalWidth": layout.natural_width,
-        "maxScrollX": layout.max_scroll_x,
-        "parseMs": parsed_ms,
-        "layoutMs": layout_ms,
-        "captured": height,
-    });
     let window = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -224,6 +171,90 @@ fn run_next(
         });
     })
     .detach();
+}
+
+/// A frame laid out for its snapshot.
+struct Prepared {
+    body: Rc<RefCell<MailBodyState>>,
+    /// The height drawn, in CSS pixels.
+    height: f32,
+    /// What native.json records for it.
+    record: serde_json::Value,
+}
+
+/// Parses and lays out `job`'s frame at `width` and writes its element boxes.
+fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance) -> Prepared {
+    let input = std::fs::read_to_string(&job.input).unwrap_or_default();
+    let started = Instant::now();
+    let (html, dark_layer2) = match job.raw {
+        Some(theme) => raw_mail_frame(&input, theme),
+        None => (input, None),
+    };
+    let mut doc = MailDocument::new(
+        &html,
+        MailDocumentOptions { appearance, policy: ResourcePolicy::default(), fetcher: None, on_resource: Arc::new(|| {}) },
+    );
+    if let Some(declares_dark_scheme) = dark_layer2 {
+        doc.apply_dark_luminance_inversion(declares_dark_scheme);
+    }
+    let parsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let layout = doc.layout(width);
+    let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let boxes: Vec<serde_json::Value> = doc
+        .element_boxes()
+        .into_iter()
+        .map(|b| serde_json::json!([b.tag, b.x, b.y, b.width, b.height]))
+        .collect();
+    let _ = std::fs::write(
+        job.output.with_extension("boxes.json"),
+        serde_json::to_string(&boxes).unwrap_or_default(),
+    );
+    let frame_only = FRAME_ONLY.load(Ordering::Relaxed);
+    let slider = if !frame_only && layout.overflows() { 28.0 } else { 0.0 };
+    let height = (layout.frame_height + slider).min(max_height).max(40.0);
+    let mut state = MailBodyState::new(doc);
+    state.show_slider = !frame_only;
+    let body = Rc::new(RefCell::new(state));
+    let record = serde_json::json!({
+        "slug": job.slug,
+        "frameHeight": layout.frame_height,
+        "scale": layout.scale,
+        "naturalWidth": layout.natural_width,
+        "maxScrollX": layout.max_scroll_x,
+        "parseMs": parsed_ms,
+        "layoutMs": layout_ms,
+        "captured": height,
+    });
+    Prepared { body, height, record }
+}
+
+/// `native.json` and the lists of font faces that couldn't be drawn, once every job is done.
+fn write_summary(results: &[serde_json::Value], caches: &PaintCaches, out: &Path) {
+    let summary = serde_json::Value::Array(results.to_vec());
+    std::fs::write(out.join("native.json"), serde_json::to_string_pretty(&summary).unwrap()).unwrap();
+    // Font faces the painter couldn't map to a platform font: their text is missing from
+    // the images, which a pixel diff alone doesn't point at.
+    let mut unresolved = caches.fonts.unresolved.clone();
+    unresolved.sort();
+    unresolved.dedup();
+    std::fs::write(
+        out.join("native-unresolved-fonts.json"),
+        serde_json::to_string_pretty(&unresolved).unwrap(),
+    )
+    .unwrap();
+    if !unresolved.is_empty() {
+        eprintln!("[snapshot] font faces whose text could not be drawn: {unresolved:?}");
+    }
+    // Faces no platform font matches, drawn as outlines instead.
+    let mut outlined = caches.fonts.outlined.clone();
+    outlined.sort();
+    outlined.dedup();
+    std::fs::write(
+        out.join("native-outlined-fonts.json"),
+        serde_json::to_string_pretty(&outlined).unwrap(),
+    )
+    .unwrap();
 }
 
 /// A raw mail body made into the reader frame of `theme` by the native pipeline, and for the

@@ -48,6 +48,13 @@ pub fn with_font_smoothing<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// WAFTMAIL: [`RenderGlyphParams::dilation`](crate::RenderGlyphParams) of a glyph painted with
+/// font smoothing off ([`set_font_smoothing`]). Level 0 is CoreGraphics' own smoothing for dark
+/// text, which a bitmap context applies unless it is told not to; this value tells the
+/// rasterizer to turn it off, as WebKit does for `-webkit-font-smoothing: antialiased`
+/// (`CGContextSetShouldSmoothFonts(false)`). Platforms that don't dilate glyphs ignore it.
+pub const NO_FONT_SMOOTHING: u8 = u8::MAX;
+
 pub(crate) fn font_smoothing() -> bool {
     SMOOTHING_OVERRIDE.with(|o| o.get()).unwrap_or_else(|| SMOOTHING.load(Ordering::Relaxed))
 }

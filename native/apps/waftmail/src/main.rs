@@ -18,6 +18,10 @@
 //! `--seed-large N` fills an empty data directory with the sample mailbox and N more made-up
 //! conversations over three mailboxes (`waftmail_core::sample::seed_large_mailbox`), for trying
 //! the list on a large mailbox.
+//!
+//! `waftmail-native --data-dir DIR agent …` is the desktop's `Waft agent …` command line for the
+//! client running on DIR (its Agent 访问 page shows the exact command): it asks that window's
+//! local socket and exits, without opening a window (waftmail_core::run_agent_cli_if_requested).
 
 mod app;
 mod compose;
@@ -30,6 +34,9 @@ mod motion;
 mod move_targets;
 mod scrollbar;
 mod snooze;
+// The menus, notifications, menu bar and tray, closing to the background, one instance per
+// data directory, the sign-in notch and launching at login (src/system).
+mod system;
 mod theme;
 // `--snapshot OUT.png --scale S`: the window drawn off screen at any scale (ui_snapshot.rs).
 #[cfg(feature = "ui-snapshot")]
@@ -128,6 +135,11 @@ fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> boo
 const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm";
 
 fn main() {
+    // `Waft agent …` before anything else starts, as the desktop's `run()` does.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = waftmail_core::run_agent_cli_if_requested(&args) {
+        std::process::exit(code);
+    }
     app::list_perf_started();
     let mut lang = i18n::Lang::ZhCn;
     let mut theme = ThemeChoice::System;
@@ -139,6 +151,9 @@ fn main() {
     let mut seed = false;
     let mut seed_large: Option<usize> = None;
     let mut keychain = false;
+    // `--minimized` / `--hidden`: start in the background (the desktop's flags).
+    let mut minimized = false;
+    let mut sized = false;
     #[cfg(feature = "ui-snapshot")]
     let (mut snapshot, mut scale): (Option<PathBuf>, f32) = (None, 1.0);
     let mut args = std::env::args().skip(1);
@@ -152,7 +167,9 @@ fn main() {
                     _ => ThemeChoice::System,
                 }
             }
+            "--minimized" | "--hidden" => minimized = true,
             "--size" => {
+                sized = true;
                 if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
                     window_size = (w.parse().unwrap_or(1280.0), h.parse().unwrap_or(820.0));
                 }
@@ -178,6 +195,16 @@ fn main() {
             other => eprintln!("ignoring argument {other}"),
         }
     }
+    // One Waft per data directory: a later launch hands over to the first and exits, before
+    // it opens the database (src/system/single_instance.rs).
+    let instance = match system::single_instance::claim(data_dir.as_deref(), minimized) {
+        system::single_instance::Claim::Handed => {
+            eprintln!("Waft is already running on this data directory; it was asked to come forward");
+            return;
+        }
+        system::single_instance::Claim::First(instance) => Some(instance),
+        system::single_instance::Claim::Alone => None,
+    };
     // The sample data lives next to the crate in the source tree.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let loaded = match &data_dir {
@@ -226,7 +253,10 @@ fn main() {
         }
         return;
     }
-    application().with_assets(Assets).run(move |cx: &mut App| {
+    let application = application().with_assets(Assets);
+    // The Dock icon clicked with no window on screen brings the main window back.
+    application.on_reopen(system::show_main);
+    application.run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-c", Copy, None),
             KeyBinding::new("ctrl-c", Copy, None),
@@ -262,9 +292,21 @@ fn main() {
         // ⌘, (Waft 设置) and ⌘+ ⌘- ⌘0 (text size), app/settings.
         app::settings::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        let core = mailbox.core.clone();
+        system::start(cx, core.clone());
+        if let Some(instance) = instance {
+            instance.listen();
+        }
+        // In the background from the start, as asked on the command line or in Settings (a
+        // demo run only follows the command line).
+        let hidden = if demo.is_some() { minimized } else { system::starts_hidden(minimized, core.as_ref()) };
         let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+        // Where the window was last time, unless --size asks for a size.
+        let restored = if sized { None } else { system::window::restored_bounds(core.as_ref(), cx) };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(restored.unwrap_or(WindowBounds::Windowed(bounds))),
+            show: !hidden,
+            focus: !hidden,
             titlebar: Some(TitlebarOptions {
                 title: Some("Waft".into()),
                 appears_transparent: true,
@@ -281,9 +323,17 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
             window.focus(&view.read(cx).focus.clone(), cx);
+            system::attach_main_window(window, &view, cx);
             view
         })
         .detach();
-        cx.activate(true);
+        if hidden {
+            system::shell::window_hidden(cx);
+        } else {
+            cx.activate(true);
+        }
+        if let Some(demo) = demo.as_deref() {
+            system::demo::run(demo, cx);
+        }
     });
 }

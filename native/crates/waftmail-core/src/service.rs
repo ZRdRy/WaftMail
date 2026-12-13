@@ -169,6 +169,9 @@ impl Core {
         if options.deliver_outbox {
             tauri::async_runtime::spawn(crate::shim::outbox::deliver_queued(app.clone(), db.clone()));
         }
+        // WebDAV account sync, which `run()` starts next to the mail sync (webdav.rs): its
+        // automatic sync runs with the background sync.
+        crate::webdav::start(&app, &db, options.background_sync);
         if options.background_sync {
             tauri::async_runtime::spawn(crate::mail::sync::background_sync(app, db));
         }
@@ -505,6 +508,21 @@ impl Core {
         let message_id = message_id.to_owned();
         when_ready(self.mail_ready(), move || async move {
             commands::prepare_forward_attachments(app.clone(), app.state::<AppState>(), message_id).await
+        })
+    }
+
+    /// `edit_local_draft` as the desktop runs it: [`Core::edit_local_draft`], and for a draft
+    /// that came from the mail server its attachment files staged again (read from the
+    /// server if they aren't kept here), so the reopened draft keeps them.
+    pub fn edit_draft_with_attachments(
+        &self,
+        id: &str,
+        confirm_uncertain: bool,
+    ) -> impl Future<Output = Result<Option<ComposeRequest>>> + Send + 'static {
+        let app = self.host().clone();
+        let id = id.to_owned();
+        when_ready(self.mail_ready(), move || async move {
+            commands::edit_local_draft(app.clone(), app.state::<AppState>(), id, confirm_uncertain).await
         })
     }
 }

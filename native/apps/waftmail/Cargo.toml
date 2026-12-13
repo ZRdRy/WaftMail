@@ -5,6 +5,9 @@ description = "WaftMail desktop client built with GPUI - no WebView, browser eng
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# The desktop's AppKit pieces (src-tauri/src: the sign-in notch, the menu bar item's watch and
+# bubble, the notification permission), compiled in place for src/system on macOS.
+build = "build.rs"
 
 [[bin]]
 name = "waftmail-native"
@@ -39,13 +42,20 @@ html5ever = "0.40"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
+# src/system: the menu bar item (macOS) and the notification-area icon (Windows, Linux), the
+# crates the desktop's Tauri tray is built on, at its versions; the glyph is a PNG.
+tray-icon = { version = "0.25.1" }
+png = "0.18"
+# The main window's NSView / HWND, to hide and show it (src/system/window.rs).
+raw-window-handle = "0.6"
 
 # tests/mail_app_e2e.rs: the window run against waftmail-core's loopback IMAP/SMTP servers
 # (crates/waftmail-core/tests/support). `test-tls-roots` makes the mail code trust the test's own
 # certificate authority (SSL_CERT_FILE); dev-dependency features are only in test builds, never
 # in `cargo build`.
 [dev-dependencies]
-waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots"] }
+# `test-support`: tests/oauth_app_e2e.rs stores its Outlook mailbox before starting the window.
+waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support"] }
 # tests/remote_images_e2e.rs: the pictures come from the test's own HTTPS server
 # (crates/remote-images/tests/support), trusted through SSL_CERT_FILE in test builds only.
 waftmail-remote-images = { path = "../../crates/remote-images", features = ["test-roots"] }
@@ -55,6 +65,24 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }
+# tests/oauth_app_e2e.rs checks the PKCE verifier against the challenge (the core's versions).
+sha2 = "0.10"
+base64 = "0.22"
+
+[build-dependencies]
+cc = "1"
+
+# 开机自动启动 on Windows: the Run key, as the desktop's autostart.rs writes it.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.6"
+
+# The notification-area icon on Linux runs a GTK loop of its own (src/system/shell/tray.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+# gpui_platform builds its Linux backend without a display server unless asked, and then never
+# opens a window. X11 and Wayland, as Zed builds them: GPUI picks Wayland when WAYLAND_DISPLAY is
+# set and X11 otherwise.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland"] }
 
 # The custom snooze time's date field reads the Mac's region format (src/datetime_field.rs).
 [target.'cfg(target_os = "macos")'.dependencies]

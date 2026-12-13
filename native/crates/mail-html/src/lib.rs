@@ -13,7 +13,7 @@ mod parity;
 pub mod sanitize;
 pub mod selection;
 
-pub use anyrender::recording::{RenderCommand, Scene};
+pub use anyrender::recording::{GlyphRunCommand, RenderCommand, Scene, StrokeCommand};
 pub use anyrender::{BoxShadowKind, Glyph, Paint};
 pub use document::{Appearance, ContentSize, ElementBox, LinkHit, MailDocument, MailDocumentOptions, ReaderLayout, TextActionSelection};
 pub use document::translation::{detect_needs_translation, is_already_in_target, pseudo_translate};

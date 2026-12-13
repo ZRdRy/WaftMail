@@ -8,6 +8,8 @@ use gpui::{
     FontWeight, ListAlignment, ListState, MouseButton, Rgba, ScrollHandle, SharedString, Window,
 };
 
+// The local Agent bridge: its socket at launch and quit, `draft open` (app/agent_bridge.rs).
+mod agent_bridge;
 mod composing;
 mod confirm;
 mod custom_snooze;
@@ -28,6 +30,8 @@ pub(crate) mod reader;
 pub(crate) mod settings;
 pub(crate) mod selectable;
 mod sidebar;
+// What src/system asks of the main window (notification clicks, the menu bar item).
+mod system_hooks;
 mod thread_reader;
 mod toast;
 
@@ -191,6 +195,8 @@ const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
 
 impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The display the first bodies choose their `srcset` pictures for (app/thread_reader.rs).
+        waftmail_mail_view::note_display_scale(window.scale_factor());
         // Read before the first body is laid out, so a dark reader never shows the other way first.
         let darken_messages = mailbox.core.as_ref().and_then(|core| core.settings().ok()).map_or(true, |s| s.darken_messages);
         let settings_state = settings::SettingsState::new(mailbox.core.as_ref(), options.lang, options.theme);
@@ -273,6 +279,7 @@ impl WaftApp {
         }
         app.rebuild_rows();
         app.start_mail(options.mail.clone(), window, cx);
+        app.start_agent_bridge(window, cx);
         if let Some(id) = options.select {
             app.select_thread(&id);
         }
@@ -461,6 +468,7 @@ impl WaftApp {
                 demo if demo.starts_with("images-e2e") => app.images_demo(demo, window, cx),
                 // Waft 设置 on a page (`settings-general`, …), and `settings-e2e` (app/settings).
                 demo if demo.starts_with("settings") => app.settings_demo(demo, window, cx),
+                demo if demo.starts_with("agent-") => app.agent_demo(demo, window, cx),
                 // 列表密度 紧凑单行, as the setting leaves the list.
                 "list-compact" => app.change_setting(settings::values::Change::ListDensity("list".into()), cx),
                 // 全部已读 against loopback servers (`mark-read-e2e:…`, app/mark_read_e2e.rs).
@@ -499,14 +507,10 @@ impl WaftApp {
     fn select_thread(&mut self, id: &str) {
         self.selected = Some(id.to_owned());
         self.note_selected(id);
-        // Opening a conversation marks it read (settings.markReadOnOpen, on by default), in
-        // the database too, without a toast. A failed write leaves it unread, as in the app.
-        if self.settings.values.mark_read_on_open && self.mailbox.thread(id).is_some_and(|t| t.unread) {
-            self.note_marked_read(id);
-            if let Err(e) = self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
-                eprintln!("[waftmail-native] could not mark {id} read: {e}");
-            }
-        }
+        // Opening a conversation marks it read (settings.markReadOnOpen, on by default) once
+        // it has been read for the reader, in the database too, without a toast
+        // (app/detail.rs `mark_opened`).
+        self.detail.mark_on_open = self.settings.values.mark_read_on_open.then(|| id.to_owned());
         self.load_thread();
         // MessageList follows the selection into view.
         self.reveal_selected();

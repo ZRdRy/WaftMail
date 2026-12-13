@@ -17,3 +17,5 @@ serde_json = "1"
 # Offscreen rendering (`Window::render_to_image`) is only compiled with the platform's test support.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_macos = { version = "0.3.0", features = ["test-support", "font-kit"] }
+# `--scale S` (src/headless.rs): the text system and Metal renderer on GPUI's headless platform.
+gpui_platform_apple = { version = "0.3.0", features = ["test-support", "font-kit"] }

@@ -1,9 +1,11 @@
 //! Agent 访问 (`AgentAccessSettings.tsx`): which mailbox a program on this Mac may read through
 //! Waft, whether it may save reply drafts, and the instructions to paste into it.
 //!
-//! The access is stored where the app keeps it (`kv_settings` `agent_access`). The local
-//! listener the app starts with it (`src-tauri/src/agent`, a socket served to `Waft agent …`)
-//! isn't in the native client, so the page says the access isn't started when it is on.
+//! The page reads and saves through the desktop's own commands (`get_agent_access`,
+//! `save_agent_access`, run by waftmail-core off the UI thread): turning access on starts the
+//! local socket (`<data dir>/agent/sock`, served to `waftmail-native --data-dir DIR agent …`),
+//! turning it off stops it, and the page shows whether it is listening. Without the mail
+//! database (the sample mailbox) the choice is kept for the run and nothing listens.
 
 use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, Window};
 use waftmail_core::AgentAccess;
@@ -29,8 +31,10 @@ pub struct AgentState {
     /// Saved without the mail database (the sample mailbox), for the run.
     pub sample: AgentAccess,
     /// `--demo settings-agent-ready`: draws the page as with the listener running, for the
-    /// screenshot of its instructions card. Nothing listens.
+    /// screenshot of its instructions card in the sample mailbox, where nothing listens.
     pub pretend_listening: bool,
+    /// The latest read or save; an answer to an earlier one is not shown.
+    pub request: u64,
 }
 
 /// `command_prefix`: this program, quoted for a shell, with `agent`.
@@ -57,61 +61,119 @@ pub fn instructions(lang: Lang, command: &str, allow_drafts: bool) -> String {
     lines.join("\n")
 }
 
-impl WaftApp {
-    /// `getAgentAccess` as the page opens.
-    pub(super) fn load_agent_access(&mut self) {
-        let command = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.to_str().map(command_prefix))
-            .unwrap_or_default();
-        let access = match &self.mailbox.core {
-            #[cfg(target_os = "macos")]
-            Some(core) => core.agent_access().map_err(|e| eprintln!("[waftmail-native] could not read the agent access: {e}")).ok(),
-            #[cfg(not(target_os = "macos"))]
-            Some(_) => None,
-            None => Some(self.settings.agent.sample.clone()),
-        };
-        let state = &mut self.settings.agent;
-        state.load_failed = access.is_none();
-        state.saving = false;
-        state.status = access.map(|access| AgentStatus { access, listening: state.pretend_listening, command });
+impl From<waftmail_core::AgentStatus> for AgentStatus {
+    fn from(status: waftmail_core::AgentStatus) -> Self {
+        Self { access: status.access, listening: status.listening, command: status.command }
     }
+}
 
-    /// `save`: stores the access; a refusal keeps what was there.
-    pub(super) fn save_agent_access(&mut self, access: AgentAccess, cx: &mut Context<Self>) {
-        let Some(status) = self.settings.agent.status.clone() else { return };
-        if self.settings.agent.saving {
-            return;
-        }
-        let saved = match &self.mailbox.core {
+impl WaftApp {
+    /// `getAgentAccess` as the page opens: read in the background, "正在读取 Agent 设置…" until then.
+    pub(crate) fn load_agent_access(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.settings.agent;
+        state.request += 1;
+        state.saving = false;
+        state.load_failed = false;
+        match self.mailbox.core.clone() {
             #[cfg(target_os = "macos")]
-            Some(core) => core.save_agent_access(&access).map_err(|e| e.message().to_owned()),
-            #[cfg(not(target_os = "macos"))]
-            Some(_) => Err("Agent access is on the Mac only".to_owned()),
-            None => {
-                let refused = access.enabled
-                    && !access.account_id.as_deref().is_some_and(|id| self.mailbox.accounts.iter().any(|a| a.id == id));
-                if refused {
-                    Err("The selected mailbox is unavailable".to_owned())
-                } else {
-                    self.settings.agent.sample = access.clone();
-                    Ok(())
-                }
+            Some(core) => {
+                state.status = None;
+                let request = state.request;
+                let read = cx.background_spawn(async move { core.agent_status() });
+                cx.spawn(async move |this, cx| {
+                    let read = read.await;
+                    let _ = this.update(cx, |app, cx| {
+                        let state = &mut app.settings.agent;
+                        if state.request != request {
+                            return;
+                        }
+                        match read {
+                            Ok(status) => state.status = Some(status.into()),
+                            Err(e) => {
+                                eprintln!("[waftmail-native] could not read the agent access: {e}");
+                                state.load_failed = true;
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
-        };
-        match saved {
-            Ok(()) => self.settings.agent.status = Some(AgentStatus { access, ..status }),
-            Err(e) => {
-                eprintln!("[waftmail-native] could not save the agent access: {e}");
-                let text = self.lang.t("暂时无法保存 Agent 设置。");
-                self.toast(ToastKind::Error, text, None, cx);
+            #[cfg(not(target_os = "macos"))]
+            Some(_) => {
+                state.status = None;
+                state.load_failed = true;
+            }
+            None => {
+                let command = std::env::current_exe().ok().and_then(|p| p.to_str().map(command_prefix)).unwrap_or_default();
+                state.status = Some(AgentStatus { access: state.sample.clone(), listening: state.pretend_listening, command });
             }
         }
         cx.notify();
     }
 
-    /// 授权邮箱: a mailbox chosen, or none (which also turns access off).
-    pub(super) fn choose_agent_account(&mut self, account_id: String, cx: &mut Context<Self>) {
+    /// `save`: stores the access and starts or stops the listener with it (in the background,
+    /// the page's controls disabled meanwhile); a refusal keeps what was there, with a notice.
+    pub(crate) fn save_agent_access(&mut self, access: AgentAccess, cx: &mut Context<Self>) {
+        if self.settings.agent.saving {
+            return;
+        }
+        match self.mailbox.core.clone() {
+            #[cfg(target_os = "macos")]
+            Some(core) => {
+                let state = &mut self.settings.agent;
+                state.saving = true;
+                state.request += 1;
+                let request = state.request;
+                let saved = cx.background_spawn(async move { core.save_agent_status(&access) });
+                cx.spawn(async move |this, cx| {
+                    let saved = saved.await;
+                    let _ = this.update(cx, |app, cx| {
+                        if app.settings.agent.request != request {
+                            return;
+                        }
+                        app.settings.agent.saving = false;
+                        match saved {
+                            Ok(status) => {
+                                app.settings.agent.status = Some(status.into());
+                                app.settings.agent.load_failed = false;
+                            }
+                            Err(e) => app.agent_access_not_saved(e.message(), cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            #[cfg(not(target_os = "macos"))]
+            Some(_) => self.agent_access_not_saved("Agent access is on the Mac only", cx),
+            None => {
+                let Some(status) = self.settings.agent.status.clone() else { return };
+                let refused = access.enabled
+                    && !access.account_id.as_deref().is_some_and(|id| self.mailbox.accounts.iter().any(|a| a.id == id));
+                if refused {
+                    self.agent_access_not_saved("The selected mailbox is unavailable", cx);
+                } else {
+                    self.settings.agent.sample = access.clone();
+                    self.settings.agent.status = Some(AgentStatus { access, ..status });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn agent_access_not_saved(&mut self, error: &str, cx: &mut Context<Self>) {
+        eprintln!("[waftmail-native] could not save the agent access: {error}");
+        let text = self.lang.t("暂时无法保存 Agent 设置。");
+        self.toast(ToastKind::Error, text, None, cx);
+    }
+
+    /// 授权邮箱: a mailbox chosen, or none (which also turns access off). As its `<fieldset>`,
+    /// not while saving or without mailboxes.
+    pub(crate) fn choose_agent_account(&mut self, account_id: String, cx: &mut Context<Self>) {
+        if self.settings.agent.saving || self.mailbox.accounts.is_empty() {
+            return;
+        }
         let Some(status) = &self.settings.agent.status else { return };
         let access = AgentAccess {
             enabled: !account_id.is_empty() && status.access.enabled,
@@ -185,6 +247,10 @@ impl WaftApp {
                 Some("在 Waft 的草稿箱查看、修改和发送。"),
                 status.access.allow_drafts,
                 move |app, allow_drafts, cx| {
+                    // `<fieldset disabled={saving}>`.
+                    if app.settings.agent.saving {
+                        return;
+                    }
                     let access = AgentAccess { enabled: true, account_id: Some(id.clone()), allow_drafts };
                     app.save_agent_access(access, cx);
                 },

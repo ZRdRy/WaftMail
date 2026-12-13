@@ -308,6 +308,36 @@ three named unit tests that check the changed behaviour directly. Any other fail
   Content Security Policy's `img-src` does: remote pictures may load, remote fonts and
   style sheets never. Test: `net::tests::image_requests_advertise_images`.
 
+### `srcset`, `sizes` and `<picture>` (`srcset.rs`, `mutator.rs`, `layout/mod.rs`, `config.rs`, `document.rs`, `node/element.rs`, `iframe.rs`)
+Upstream loads an `<img>`'s `src` only and ignores `srcset`, `sizes` and `<picture>`, so a
+mail with a 2x picture showed the blurry 1x one on a Retina display and a picture offered
+only in `srcset` showed nothing. `srcset.rs` chooses the source as WebKit does
+(`HTMLSrcsetParser.cpp` `pickBestImageCandidate`, `HTMLImageElement::bestFitSourceFromPictureElement`):
+- `srcset` is parsed by the HTML standard's algorithm (`x`, `w` and `h` descriptors, URLs with
+  commas, invalid candidates dropped). An `<img>`'s `src` is a further candidate at density 1
+  unless a candidate has a `w` descriptor.
+- A `w` candidate's density is its width over the source size: `sizes` is parsed and evaluated
+  with stylo's `SourceSizeList` (the first media condition that matches, else the last length,
+  `100vw` without one; `calc()`, `em`, `vw` work as in WebKit).
+- Candidates are ordered by density, and the first at least the display's density wins (the
+  last if none is); among equal densities, the first written.
+- In a `<picture>`, each `<source>` before the `<img>` is tried in order and skipped when its
+  `srcset` is empty, its `media` doesn't match, or its `type` is one this build can't decode
+  (PNG, JPEG, GIF, WebP, BMP, ICO, SVG with the `svg` feature; WebKit also decodes AVIF and so
+  takes an `image/avif` source that is skipped here).
+- The picture's natural size is divided by the chosen density, as WebKit's
+  `imageDevicePixelRatio` (a 2x candidate 400 px wide lays out 200 CSS px wide).
+
+The display's density is `DocumentConfig::image_pixel_density` (default 1). The choice is made
+once, when the `<img>` is added (or its `src`/`srcset`/`sizes` changes), against the viewport
+the document was created with: the mail reader creates it as wide as its column, as the app's
+frame is. Unlike WebKit, the choice is not made again when the window moves to a display with
+another scale or is resized; a body made afterwards chooses for the new display.
+Media queries in `sizes`/`<source media>` are evaluated at the viewport's own scale (the
+reader's is 1), so `(min-resolution: 2dppx)` doesn't match on a Retina display, where WebKit
+would match it. Tests: `srcset::tests::*` and `crates/mail-html/tests/webkit_srcset.rs`, which
+checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
+
 ### Ruby (`layout/inline/ruby.rs`, `layout/inline/layout.rs`, `stylo/prefs.rs`, `assets/default.css`)
 - **`<ruby>` annotations over their bases, as WebKit lays them out.** Stylo's
   `layout.css.display-ruby.enabled` is on, so `<ruby>` and `<rt>` get their UA displays
@@ -798,6 +828,15 @@ three named unit tests that check the changed behaviour directly. Any other fail
     renderers for Linux and Windows (wgpu, D3D11), which match on them, build as before and
     draw no backdrop filter (the element's background is drawn, unblurred beneath). Only the
     Metal renderer applies them (see gpui_platform_apple).
+- **List items counted at a height hint until drawn** (`elements/list.rs`
+  `ListState::reset_with_size_hints`, `ListState::splice_with_size_hints`). A list item not
+  drawn yet counts for nothing in the content height, so the mail list's scrollbar thumb was
+  as long as if the list ended a little below what was drawn, and scrolling to a row far
+  below landed short. React's list is a virtualizer whose rows not drawn count at
+  `estimateSize` (26 for a date heading, 84 or 54 for a conversation); these two calls give
+  each item such a hint (the existing `Unmeasured { size_hint }`, which upstream only sets
+  to one height for all), replaced by the real height once the item is drawn. Additive:
+  nothing upstream calls them.
 
 - **Images drawing pixels they share** (`waftmail_shared_pixels.rs`, `assets.rs`
   `RenderImage::from_shared`, `atlas_bytes`; `window.rs` `paint_image`; `gpui.rs`).

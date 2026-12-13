@@ -59,7 +59,9 @@ pub struct FontFamilyId(pub usize);
 /// `waftmail_glyph_position`).
 pub use waftmail_glyph_position::SUBPIXEL_VARIANTS_X;
 pub use waftmail_autospace::set_text_autospace;
-pub use waftmail_css_text::{set_css_text_boxes, set_font_smoothing, with_font_smoothing};
+pub use waftmail_css_text::{
+    NO_FONT_SMOOTHING, set_css_text_boxes, set_font_smoothing, with_font_smoothing,
+};
 pub(crate) use waftmail_css_text::{ceil_to_layout_unit, css_text_boxes, font_smoothing};
 pub(crate) use waftmail_autospace::{autospace_boundaries, autospace_shift, text_autospace_enabled};
 pub(crate) use waftmail_glyph_position::quantize_glyph_x;

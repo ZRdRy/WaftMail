@@ -16,11 +16,12 @@ use tokio_rustls::TlsAcceptor;
 pub struct TestTls {
     pub ca_pem: String,
     acceptor: TlsAcceptor,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
 }
 
 impl TestTls {
     pub fn new() -> Self {
-        use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -28,26 +29,37 @@ impl TestTls {
         ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let issuer = Issuer::new(ca, ca_key);
-
-        let server_key = KeyPair::generate().unwrap();
-        let mut server = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
-        server.distinguished_name.push(DnType::CommonName, "127.0.0.1");
-        server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let server_cert = server.signed_by(&server_key, &issuer).unwrap();
-
-        #[allow(deprecated)] // As in the desktop's mail/tls.rs.
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![server_cert.der().clone()],
-                rustls::pki_types::PrivateKeyDer::Pkcs8(server_key.serialize_der().into()),
-            )
-            .unwrap();
-        Self { ca_pem: ca_cert.pem(), acceptor: TlsAcceptor::from(Arc::new(config)) }
+        let acceptor = acceptor_for(&issuer, &["127.0.0.1"]);
+        Self { ca_pem: ca_cert.pem(), acceptor, issuer }
     }
+
+    /// A TLS acceptor whose certificate, from this run's authority, names `names` (for a
+    /// stand-in reached through a loopback proxy under a public name).
+    pub fn acceptor_for(&self, names: &[&str]) -> TlsAcceptor {
+        acceptor_for(&self.issuer, names)
+    }
+}
+
+fn acceptor_for(issuer: &rcgen::Issuer<'static, rcgen::KeyPair>, names: &[&str]) -> TlsAcceptor {
+    use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair};
+    let server_key = KeyPair::generate().unwrap();
+    let mut server = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
+    server.distinguished_name.push(DnType::CommonName, names[0]);
+    server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let server_cert = server.signed_by(&server_key, issuer).unwrap();
+
+    #[allow(deprecated)] // As in the desktop's mail/tls.rs.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![server_cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(server_key.serialize_der().into()),
+        )
+        .unwrap();
+    TlsAcceptor::from(Arc::new(config))
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -546,6 +558,9 @@ pub struct SmtpState {
     /// The server takes the next message, then the connection drops before its reply: the
     /// client cannot know whether it was delivered.
     pub lose_next_reply: bool,
+    /// The server refuses the next message at MAIL FROM (`550`): nothing is taken, and the
+    /// client knows it was not delivered.
+    pub reject_next_message: bool,
     /// The password AUTH takes from now on, in place of the one the server started with.
     pub password: Option<String>,
 }
@@ -600,6 +615,9 @@ async fn smtp_session(stream: Box<dyn Stream>, state: Arc<Mutex<SmtpState>>, use
         } else if upper.starts_with("MAIL FROM:") {
             if !authenticated {
                 "530 5.7.0 Authentication required\r\n".into()
+            } else if std::mem::take(&mut state.lock().unwrap().reject_next_message) {
+                envelope = None;
+                "550 5.7.1 Message refused by the test server\r\n".into()
             } else {
                 let from = line[10..].split_whitespace().next().unwrap_or("").trim_matches(['<', '>']).to_owned();
                 envelope = Some(SmtpMessage { mail_from: from, rcpt_to: Vec::new(), data: Vec::new(), confirmed: false });

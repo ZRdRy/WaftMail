@@ -70,7 +70,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # Test builds only, for the native app's end-to-end run against loopback mail servers
 # (apps/waftmail/tests): the same as this crate's dev-dependencies below. Never in a shipped build.
 [features]
-test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs"]
+# HTTPS through reqwest (OAuth token exchange, Graph, Gmail's API) also trusts SSL_CERT_FILE then:
+# reqwest adds rustls-native-certs' roots, which come from that file when it is set.
+test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs", "reqwest/rustls-tls-native-roots"]
+# Test builds only: `Core::insert_account_for_test` (an account stored as a sign-in would have,
+# without asking a server), for the app's OAuth end-to-end test.
+test-support = []
 
 [build-dependencies]
 # The desktop's local network probe (src-tauri/src/local_network/probe.m), compiled as its
@@ -90,3 +95,16 @@ flate2 = "1"
 webpki-roots = { package = "waftmail-tls-roots", path = "../waftmail-tls-roots", features = ["test-roots"] }
 lettre = { version = "0.11", default-features = false, features = ["rustls-native-certs"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# A second implementation of the WebDAV sync files (src/webdav_tests.rs), sharing no code with
+# the desktop's: the key from rust-argon2, the cipher from orion.
+independent_argon2 = { package = "rust-argon2", version = "3", default-features = false }
+orion = { version = "0.17", default-features = false }
+# Every log record of the WebDAV end-to-end test's process, checked for credentials.
+log = { version = "0.4", features = ["std"] }
+
+# The desktop's `Waft agent …` command line and the native one, run as child processes against
+# the native client's Agent bridge (tests/agent_cli.rs). The test binary is the command line
+# itself, so it has its own `main`.
+[[test]]
+name = "agent_cli"
+harness = false

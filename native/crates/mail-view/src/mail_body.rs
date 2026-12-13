@@ -78,6 +78,25 @@ struct HeightMotion {
 }
 
 const SETTLED_AFTER: Duration = Duration::from_millis(350);
+
+thread_local! {
+    static LAST_DISPLAY: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The reading column's width (CSS px) and the display's scale factor where a body was last
+/// painted on this thread, if one was: what the next body's pictures are chosen for (`srcset`
+/// is evaluated as the body is parsed, before it is laid out, as in the app's frame).
+pub fn last_painted_display() -> Option<(f32, f32)> {
+    LAST_DISPLAY.get()
+}
+
+/// Gives [`last_painted_display`] the window's scale factor before any body is painted (the
+/// column then stays unknown, 0).
+pub fn note_display_scale(scale: f32) {
+    if LAST_DISPLAY.get().is_none() {
+        LAST_DISPLAY.set(Some((0.0, scale)));
+    }
+}
 const HEIGHT_TRANSITION: Duration = Duration::from_millis(150);
 
 impl HeightMotion {
@@ -287,6 +306,7 @@ impl Element for MailBody {
             let mut st = self.state.borrow_mut();
             // The highlight's edges snap to device pixels, as WebKit's do.
             st.doc.set_device_scale(window.scale_factor());
+            LAST_DISPLAY.set(Some((st.doc.reader_layout().column_width, window.scale_factor())));
             let scene = st.doc.scene();
             if st.prepared_for.as_ref().is_none_or(|p| !Arc::ptr_eq(p, &scene)) {
                 st.prepared = Some(PreparedScene::new(scene.clone()));

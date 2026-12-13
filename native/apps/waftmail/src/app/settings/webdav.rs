@@ -1,0 +1,577 @@
+//! WebDAV 同步 on Settings › 账号 (`WebDavSettings.tsx`, with `WebDavCredentialSettings.tsx`
+//! in credentials.rs): connecting a WebDAV folder (common services, the form, a home device's
+//! own certificate to trust, macOS's local network prompt), the preview of what connecting or
+//! syncing does (conflicts decided version by version), 立即同步, 断开连接, and the problem
+//! of the last sync.
+//!
+//! Everything goes through the mail core (`waftmail_core::webdav`), which runs the desktop
+//! app's own account sync: the encrypted file, its format, every check and message are the
+//! desktop's, so both apps share one folder. Each step runs off the window's thread; the card
+//! only waits for the answer. The window listens to account sync for as long as it runs
+//! ([`WaftApp::watch_account_sync`]): when accounts or their 别名/分组 change it reads them
+//! again (App.tsx's `onAccountSyncChanged`), and the card follows its status.
+//!
+//! The sample mailbox (`--seed`) runs no mail code; the card starts account sync for it on
+//! first use, with credentials in memory.
+
+pub mod card;
+pub mod credentials;
+pub mod dates;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+
+use futures::StreamExt;
+use gpui::{prelude::*, Context, Entity, Subscription, Task, Window};
+use waftmail_core::webdav::{
+    WebDavCertificate, WebDavChoice, WebDavPreview, WebDavSetup, WebDavStatus, ACCOUNT_SYNC_CHANGED, LOCAL_NETWORK_WAITING,
+    MAIL_CREDENTIAL_SYNC_CHANGED,
+};
+use waftmail_core::{Core, CredentialStore, MailEvent};
+
+use super::field::{Field, FieldEvent, FieldStyle};
+use super::WaftApp;
+use crate::app::MenuAction;
+
+/// Answers the card meets with its own controls instead of plain text.
+pub const UNTRUSTED_CERTIFICATE: &str = "这台设备使用自己签发的证书，需要确认后才能连接";
+pub const LOCAL_NETWORK_DENIED: &str = "macOS 未允许 Waft 访问本地网络。请在“隐私与安全性 › 本地网络”中打开 Waft";
+
+/// 常用 WebDAV 服务: name, folder address, guide, and whether 填入地址 is offered.
+pub const SERVICES: [(&str, &str, &str, bool); 4] = [
+    ("坚果云", "https://dav.jianguoyun.com/dav/WaftMail/", "https://help.jianguoyun.com/?p=2064", true),
+    (
+        "Koofr",
+        "https://app.koofr.net/dav/Koofr/WaftMail/",
+        "https://koofr.eu/help/koofr_with_webdav/how-do-i-connect-a-service-to-koofr-through-webdav/",
+        true,
+    ),
+    (
+        "Nextcloud",
+        "https://cloud.example.com/remote.php/dav/files/USERNAME/WaftMail/",
+        "https://docs.nextcloud.com/server/stable/user_manual/en/files/access_webdav.html",
+        false,
+    ),
+    (
+        "群晖 NAS",
+        "https://nas.example.com:5006/WaftMail/",
+        "https://kb.synology.com/en-global/DSM/tutorial/How_to_access_files_on_Synology_NAS_with_WebDAV",
+        false,
+    ),
+];
+
+/// The setup form's four fields (`WebDavSetup`), kept while the page is open.
+pub struct SetupForm {
+    pub url: Entity<Field>,
+    pub username: Entity<Field>,
+    pub password: Entity<Field>,
+    pub passphrase: Entity<Field>,
+    /// What each field held while the card wasn't busy (`readOnly={busy}` puts it back).
+    kept: [String; 4],
+    _events: Vec<Subscription>,
+}
+
+impl SetupForm {
+    pub fn fields(&self) -> [&Entity<Field>; 4] {
+        [&self.url, &self.username, &self.password, &self.passphrase]
+    }
+
+    fn setup(&self, cx: &gpui::App) -> WebDavSetup {
+        WebDavSetup {
+            url: self.url.read(cx).text().to_owned(),
+            username: self.username.read(cx).text().to_owned(),
+            password: self.password.read(cx).text().to_owned(),
+            passphrase: self.passphrase.read(cx).text().to_owned(),
+            certificate: None,
+        }
+    }
+}
+
+/// The card's state (`WebDavSettings`' `useState`s), from when the page mounts.
+#[derive(Default)]
+pub struct WebDavState {
+    /// The page shows the card; bumped on every mount and unmount so a late answer for an
+    /// earlier one is dropped (and its preview cancelled), as `mounted.current` does.
+    pub mounted: bool,
+    pub generation: u64,
+    pub status: Option<WebDavStatus>,
+    pub expanded: bool,
+    pub disconnecting: bool,
+    pub preview: Option<WebDavPreview>,
+    pub choices: BTreeMap<String, WebDavChoice>,
+    pub busy: bool,
+    /// The app's own message; translated where it is shown.
+    pub error: Option<String>,
+    pub certificate: Option<WebDavCertificate>,
+    /// The certificate trusted for a folder address: (address, fingerprint).
+    pub trusted: Option<(String, String)>,
+    /// macOS is asking the person for local network access (`waftmail://local-network-waiting`).
+    pub asking_mac: bool,
+    /// 常用 WebDAV 服务 (`<details>`) open.
+    pub services_open: bool,
+    pub form: Option<SetupForm>,
+    /// 加密同步邮箱登录凭据 (credentials.rs).
+    pub credentials: credentials::CredentialState,
+    /// The window's subscription to account sync's events.
+    watcher: Option<Task<()>>,
+    /// Screenshots (`--demo settings-webdav-…`): the card drawn as the reference shows it,
+    /// without asking the core.
+    pub frozen: bool,
+}
+
+impl WebDavState {
+    pub fn connected(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.url.is_some())
+    }
+
+    /// The setup form shows (`expanded && !connected && !preview`).
+    pub fn show_setup(&self) -> bool {
+        self.expanded && !self.connected() && self.preview.is_none()
+    }
+
+    /// A conflict without a version chosen holds 开始同步 back.
+    pub fn waiting_for_choice(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| p.items.iter().any(|i| i.action == waftmail_core::webdav::WebDavAction::Conflict && !self.choices.contains_key(&i.id)))
+    }
+}
+
+/// What 连接并预览 or 信任并连接 came back with.
+enum Connected {
+    Preview(WebDavPreview),
+    Certificate(WebDavCertificate),
+}
+
+impl WaftApp {
+    // ------------------------------------------------------------------ the core
+
+    /// The mail core with account sync running: started here for the sample mailbox, whose
+    /// mail code doesn't run (credentials in memory, no automatic sync).
+    pub(crate) fn webdav_core(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Core> {
+        let core = self.mailbox.core.clone()?;
+        if !core.account_sync_started() {
+            if let Err(e) = core.start_account_sync(CredentialStore::Memory, false) {
+                eprintln!("[waftmail-native] WebDAV account sync did not start: {e}");
+                return None;
+            }
+        }
+        self.watch_account_sync(&core, window, cx);
+        Some(core)
+    }
+
+    /// Listens to account sync for as long as the window runs (App.tsx's listeners):
+    /// accounts and their settings read again when the sync changed them, and the card told.
+    pub(crate) fn watch_account_sync(&mut self, core: &Core, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.webdav.watcher.is_some() {
+            return;
+        }
+        let mut events = core.events();
+        self.settings.webdav.watcher = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let MailEvent::Other { name, payload } = event else { continue };
+                if ![ACCOUNT_SYNC_CHANGED, MAIL_CREDENTIAL_SYNC_CHANGED, LOCAL_NETWORK_WAITING].contains(&name.as_str()) {
+                    continue;
+                }
+                if this.update_in(cx, |app, window, cx| app.on_account_sync_event(&name, &payload, window, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn on_account_sync_event(&mut self, name: &str, payload: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
+        match name {
+            ACCOUNT_SYNC_CHANGED => {
+                if payload.as_bool() == Some(true) {
+                    // `refreshSyncedAccountSettings()` and `refreshAll()`.
+                    if let Some(core) = &self.mailbox.core {
+                        if let Ok(values) = core.settings() {
+                            self.settings.values = values;
+                        }
+                    }
+                    self.refresh_mailbox(None, window, cx);
+                    self.reload_account_details(cx);
+                }
+                if self.settings.webdav.mounted {
+                    self.load_webdav_status(cx);
+                }
+            }
+            MAIL_CREDENTIAL_SYNC_CHANGED => {
+                if self.settings.webdav.mounted {
+                    self.load_credential_status(cx);
+                }
+            }
+            LOCAL_NETWORK_WAITING => {
+                if self.settings.webdav.mounted {
+                    self.settings.webdav.asking_mac = payload.as_bool() == Some(true);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ mounting
+
+    /// The page shows the card: its status and the credential backup's, read afresh.
+    pub(crate) fn mount_webdav(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.settings.webdav;
+        if state.frozen {
+            return;
+        }
+        state.mounted = true;
+        state.generation += 1;
+        self.load_webdav_status(cx);
+        self.load_credential_status(cx);
+    }
+
+    /// The page goes: what the card held goes with it, an open preview is cancelled.
+    pub(crate) fn unmount_webdav(&mut self) {
+        let core = self.mailbox.core.clone();
+        let state = &mut self.settings.webdav;
+        if let (Some(core), Some(preview)) = (&core, &state.preview) {
+            core.cancel_webdav_preview(&preview.token);
+        }
+        if let (Some(core), Some(token)) = (&core, state.credentials.pending.take()) {
+            core.cancel_webdav_credential_preview(&token);
+        }
+        let watcher = state.watcher.take();
+        let generation = state.generation + 1;
+        *state = WebDavState { watcher, generation, ..Default::default() };
+    }
+
+    /// `webdav_status`, off the window's thread.
+    pub(crate) fn load_webdav_status(&mut self, cx: &mut Context<Self>) {
+        if self.settings.webdav.frozen {
+            return;
+        }
+        let Some(core) = self.mailbox.core.clone() else {
+            self.settings.webdav.status = Some(WebDavStatus::default());
+            return;
+        };
+        let generation = self.settings.webdav.generation;
+        let task = cx.background_spawn(async move { core.webdav_status() });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let state = &mut app.settings.webdav;
+                if state.generation != generation {
+                    return;
+                }
+                match status {
+                    Ok(status) => state.status = Some(status),
+                    Err(e) => state.error = Some(e.message().to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------ the form
+
+    fn webdav_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.webdav.form.is_some() {
+            return;
+        }
+        let t = self.theme();
+        let style = FieldStyle { size: 12., line_height: 18., ..super::view::field_style(t) };
+        let make = |placeholder: &str, secure: bool, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
+                f.secure = secure;
+                f
+            })
+        };
+        let url = make("https://", false, window, cx);
+        let username = make("", false, window, cx);
+        let password = make("", true, window, cx);
+        let passphrase = make("", true, window, cx);
+        // `maxLength`, `readOnly={busy}`, and a new address forgets the certificate shown.
+        let watch = |field: &Entity<Field>, slot: usize, max: usize, cx: &mut Context<Self>| {
+            cx.subscribe(field, move |app, field, event: &FieldEvent, cx| {
+                if *event != FieldEvent::Changed && *event != FieldEvent::Pasted {
+                    return cx.notify();
+                }
+                let state = &mut app.settings.webdav;
+                let Some(form) = state.form.as_mut() else { return };
+                let text = field.read(cx).text().to_owned();
+                if state.busy {
+                    let kept = form.kept[slot].clone();
+                    if text != kept {
+                        field.update(cx, |f, cx| f.set_text(&kept, cx));
+                    }
+                    return;
+                }
+                let text = if text.chars().count() > max {
+                    let cut: String = text.chars().take(max).collect();
+                    field.update(cx, |f, cx| f.set_text(&cut, cx));
+                    cut
+                } else {
+                    text
+                };
+                if slot == 0 && form.kept[0] != text {
+                    state.certificate = None;
+                }
+                form.kept[slot] = text;
+                cx.notify();
+            })
+        };
+        let events = vec![
+            watch(&url, 0, 2048, cx),
+            watch(&username, 1, 256, cx),
+            watch(&password, 2, 1024, cx),
+            watch(&passphrase, 3, 1024, cx),
+        ];
+        self.settings.webdav.form =
+            Some(SetupForm { url, username, password, passphrase, kept: Default::default(), _events: events });
+    }
+
+    /// 连接 / 收起.
+    pub(crate) fn webdav_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.settings.webdav;
+        if state.status.is_none() || state.busy || state.preview.is_some() {
+            return;
+        }
+        state.expanded = !state.expanded;
+        state.error = None;
+        state.certificate = None;
+        self.webdav_form(window, cx);
+        if self.settings.webdav.expanded {
+            if let Some(form) = &self.settings.webdav.form {
+                window.focus(&form.url.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn webdav_toggle_services(&mut self, cx: &mut Context<Self>) {
+        self.settings.webdav.services_open = !self.settings.webdav.services_open;
+        cx.notify();
+    }
+
+    /// 填入地址: the service's folder address, and the address field focused.
+    pub(crate) fn webdav_fill(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.settings.webdav.form.as_mut() else { return };
+        let field = form.url.clone();
+        form.kept[0] = url.to_owned();
+        self.settings.webdav.certificate = None;
+        field.update(cx, |f, cx| f.set_text(url, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn webdav_setup(&self, cx: &Context<Self>) -> Option<WebDavSetup> {
+        let form = self.settings.webdav.form.as_ref()?;
+        let mut setup = form.setup(cx);
+        setup.certificate = self.settings.webdav.trusted.as_ref().filter(|(url, _)| *url == setup.url).map(|(_, fp)| fp.clone());
+        Some(setup)
+    }
+
+    /// `perform`: one step at a time, busy meanwhile, the app's message kept when it fails.
+    fn webdav_perform<T: 'static>(
+        &mut self,
+        work: impl Future<Output = Result<T, String>> + 'static,
+        done: impl FnOnce(&mut WaftApp, Result<T, &str>, &mut Window, &mut Context<WaftApp>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.settings.webdav;
+        if state.busy {
+            return;
+        }
+        state.busy = true;
+        state.error = None;
+        if let Some(form) = &state.form {
+            let values = form.fields().map(|f| f.read(cx).text().to_owned());
+            if let Some(form) = state.form.as_mut() {
+                form.kept = values;
+            }
+        }
+        let generation = state.generation;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.settings.webdav.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(value) => done(app, Ok(value), window, cx),
+                    Err(message) => {
+                        done(app, Err(&message), window, cx);
+                        app.settings.webdav.error = Some(message);
+                    }
+                }
+                let state = &mut app.settings.webdav;
+                state.busy = false;
+                state.asking_mac = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn webdav_open_preview(&mut self, preview: WebDavPreview, cx: &mut Context<Self>) {
+        let state = &mut self.settings.webdav;
+        if !state.mounted {
+            if let Some(core) = &self.mailbox.core {
+                core.cancel_webdav_preview(&preview.token);
+            }
+            return;
+        }
+        state.choices.clear();
+        state.preview = Some(preview);
+        cx.notify();
+    }
+
+    /// 连接并预览, or 信任并连接 with `trust`: a home device's own certificate is shown for
+    /// review instead of failing; once trusted, it goes with every later attempt.
+    pub(crate) fn webdav_connect(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.webdav.busy {
+            return;
+        }
+        let Some(mut setup) = self.webdav_setup(cx) else { return };
+        if trust {
+            let Some(found) = self.settings.webdav.certificate.as_ref() else { return };
+            self.settings.webdav.trusted = Some((setup.url.clone(), found.fingerprint.clone()));
+            setup.certificate = Some(found.fingerprint.clone());
+        }
+        let Some(core) = self.webdav_core(window, cx) else {
+            return self.run_menu_action(MenuAction::Pending("WebDAV sync (sample mailbox)"), window, cx);
+        };
+        let work = async move {
+            match core.preview_webdav_sync(setup.clone()).await {
+                Ok(preview) => Ok(Connected::Preview(preview)),
+                Err(e) if e.message() == UNTRUSTED_CERTIFICATE && setup.certificate.is_none() => {
+                    core.inspect_webdav_certificate(&setup.url).await.map(Connected::Certificate).map_err(|e| e.message().to_owned())
+                }
+                Err(e) => Err(e.message().to_owned()),
+            }
+        };
+        self.webdav_perform(
+            work,
+            |app, connected, _, cx| match connected {
+                Ok(Connected::Preview(preview)) => {
+                    app.settings.webdav.certificate = None;
+                    app.webdav_open_preview(preview, cx);
+                }
+                Ok(Connected::Certificate(found)) => app.settings.webdav.certificate = Some(found),
+                Err(_) => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn webdav_cancel_certificate(&mut self, cx: &mut Context<Self>) {
+        self.settings.webdav.certificate = None;
+        cx.notify();
+    }
+
+    pub(crate) fn webdav_choose(&mut self, id: String, choice: WebDavChoice, cx: &mut Context<Self>) {
+        if self.settings.webdav.busy {
+            return;
+        }
+        self.settings.webdav.choices.insert(id, choice);
+        cx.notify();
+    }
+
+    /// 取消 on the preview.
+    pub(crate) fn webdav_close_preview(&mut self, cx: &mut Context<Self>) {
+        if let (Some(core), Some(preview)) = (&self.mailbox.core, self.settings.webdav.preview.take()) {
+            core.cancel_webdav_preview(&preview.token);
+        }
+        cx.notify();
+    }
+
+    /// 开始同步 / 应用同步: the preview applied with the versions chosen; the form emptied and
+    /// folded once it worked; the preview closed either way.
+    pub(crate) fn webdav_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &self.settings.webdav;
+        let Some(preview) = state.preview.clone() else { return };
+        if state.busy || state.waiting_for_choice() {
+            return;
+        }
+        let choices = state.choices.clone();
+        let Some(core) = self.webdav_core(window, cx) else { return };
+        let work = async move { core.confirm_webdav_sync(&preview.token, choices).await.map_err(|e| e.message().to_owned()) };
+        self.webdav_perform(
+            work,
+            |app, result, _, cx| {
+                if result.is_ok() {
+                    app.settings.webdav.expanded = false;
+                    if let Some(form) = app.settings.webdav.form.as_mut() {
+                        form.kept = Default::default();
+                        for field in form.fields() {
+                            field.update(cx, |f, cx| f.set_text("", cx));
+                        }
+                    }
+                    app.load_webdav_status(cx);
+                }
+                // `finally { closePreview() }`.
+                app.webdav_close_preview(cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// 立即同步: a conflict comes back as a preview to decide.
+    pub(crate) fn webdav_sync_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &self.settings.webdav;
+        if state.busy || state.preview.is_some() || state.disconnecting {
+            return;
+        }
+        let Some(core) = self.webdav_core(window, cx) else { return };
+        let work = async move { core.sync_webdav_accounts().await.map_err(|e| e.message().to_owned()) };
+        self.webdav_perform(
+            work,
+            |app, result, _, cx| {
+                if let Ok(Some(preview)) = result {
+                    app.webdav_open_preview(preview, cx);
+                }
+                if result.is_ok() {
+                    app.load_webdav_status(cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn webdav_ask_disconnect(&mut self, ask: bool, cx: &mut Context<Self>) {
+        let state = &mut self.settings.webdav;
+        if state.busy || (ask && state.preview.is_some()) {
+            return;
+        }
+        state.disconnecting = ask;
+        cx.notify();
+    }
+
+    /// 确认断开.
+    pub(crate) fn webdav_disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.webdav.busy {
+            return;
+        }
+        let Some(core) = self.webdav_core(window, cx) else { return };
+        let work = async move { core.disconnect_webdav().await.map_err(|e| e.message().to_owned()) };
+        self.webdav_perform(
+            work,
+            |app, result, _, cx| {
+                if result.is_ok() {
+                    app.settings.webdav.disconnecting = false;
+                    app.load_webdav_status(cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// 打开隐私与安全性: Privacy & Security, where the Local Network list is (macOS).
+    pub(crate) fn webdav_open_privacy(&mut self, cx: &mut Context<Self>) {
+        cx.open_url(waftmail_core::webdav::LOCAL_NETWORK_SETTINGS_URL);
+    }
+}

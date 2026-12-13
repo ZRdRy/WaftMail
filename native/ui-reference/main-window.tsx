@@ -199,7 +199,9 @@ export interface MountOptions {
      * it, and the filters on.
      */
     | "list-loading" | "list-error" | "list-error-inline" | `list-empty-${string}`
-    | "list-filter-unread" | "list-filter-attachment" | "list-filter-both";
+    | "list-filter-unread" | "list-filter-attachment" | "list-filter-both"
+    /** The conversation opened, its detail not read yet: ReaderSkeleton (app/detail.rs). */
+    | "list-reader-loading";
 }
 
 /** `list_threads` fails from now on (the "list-error" demos). */
@@ -210,7 +212,7 @@ const NOTHING_OPEN_DEMOS = ["list-loading", "list-error"];
  * The list demos read the list again after the conversation opened was marked read; the
  * database would answer with it read, as the native sample mailbox does.
  */
-const LIST_STATE_DEMO = /^list-(loading|error|error-inline|empty-.+|filter-.+)$/;
+const LIST_STATE_DEMO = /^list-(loading|error|error-inline|empty-.+|filter-.+|reader-loading)$/;
 const readThreads = new Set<string>();
 
 /** The fresh database's `get_translation_config` (`TranslationConfig::default()`). */
@@ -558,7 +560,7 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await pause(700);
     return;
   }
-  if (demo === "list-loading" || demo === "list-error") {
+  if (demo === "list-loading" || demo === "list-error" || demo === "list-reader-loading") {
     // The skeleton drawn still, as the native demo draws it (its pulse is checked by a test).
     const still = document.head.appendChild(document.createElement("style"));
     still.textContent = ".animate-pulse { animation: none !important; }";
@@ -610,6 +612,20 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     useWaftmailStore.getState().setSettingsOpen(true, "translation");
     await pause(900);
     buttonWith("测试翻译")?.click();
+    await pause(600);
+    return;
+  }
+  if (demo === "settings-ai-test" || demo === "settings-ai-custom") {
+    // AI 与安全, then 测试连接 (answered as the native sample mailbox answers it), or 自定义
+    // chosen in 服务商预设 (the page's first select).
+    useWaftmailStore.getState().setSettingsOpen(true, "ai");
+    await pause(900);
+    if (demo === "settings-ai-test") (buttonWith("测试连接") ?? buttonWith("Test connection"))?.click();
+    const preset = document.querySelector<HTMLSelectElement>('[role="dialog"] select');
+    if (demo === "settings-ai-custom" && preset) {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(preset, "custom");
+      preset.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     await pause(600);
     return;
   }
@@ -770,6 +786,16 @@ function settingsAnswer(command: string, options: MountOptions, args: Record<str
       return { ok: true, translatedSample: pseudoTranslate("Hello, your monthly invoice is ready to review."), detectedLanguage: null, message: "Google 翻译 连接成功", latencyMs: 0 };
     case "get_ai_config":
       return { enabled: false, providerPreset: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", autoAnalyzePhishing: false, hasApiKey: false };
+    // What a fresh database saves without a key, and the native sample mailbox's connection
+    // test (no network: the answer a working service gives).
+    case "save_ai_config": {
+      const { apiKey: _key, ...saved } = (args.req ?? {}) as Record<string, unknown>;
+      return { ...saved, hasApiKey: false };
+    }
+    case "test_ai_connection": {
+      const req = (args.req ?? {}) as Record<string, unknown>;
+      return { ok: true, message: `连接成功（模型：${String(req.model ?? "").trim()}）`, detail: "", latencyMs: 0 };
+    }
     // The native client doesn't read the system's notification permission: no row.
     case "notification_permission": return "unsupported";
     case "menu_bar_icon_in_view": return true;
@@ -859,6 +885,7 @@ export function mount(options: MountOptions) {
           .filter((s) => !(a as { onlyUnread?: boolean }).onlyUnread || s.isUnread);
       }
       case "get_thread_detail": {
+        if (options.demo === "list-reader-loading") return new Promise(() => {});
         const t = data.threads.find((x) => x.id === a.threadId);
         return t ? (threadDemo && (t.count ?? 1) > 1 ? conversation(t) : detail(t)) : null;
       }
@@ -913,9 +940,14 @@ export function mount(options: MountOptions) {
   const ready = async () => {
     const nothingOpen = NOTHING_OPEN_DEMOS.includes(options.demo ?? "");
     for (let i = 0; i < 100 && !nothingOpen && useWaftmailStore.getState().threads.length === 0; i++) await new Promise((r) => setTimeout(r, 30));
-    if (options.select && !nothingOpen) await useWaftmailStore.getState().selectThread(options.select);
+    // The reader-loading demo's read never comes back: the selection is left waiting.
+    const readerWaits = options.demo === "list-reader-loading";
+    if (options.select && !nothingOpen) {
+      const opening = useWaftmailStore.getState().selectThread(options.select);
+      if (!readerWaits) await opening;
+    }
     // Let the reader frame load and settle its height.
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 60 && !readerWaits; i++) {
       await new Promise((r) => setTimeout(r, 50));
       const frame = document.querySelector<HTMLIFrameElement>('[data-tour="reader"] iframe');
       if (!options.select || (frame && frame.getBoundingClientRect().height > 150)) break;

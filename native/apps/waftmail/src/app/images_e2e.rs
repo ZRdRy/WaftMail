@@ -269,6 +269,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     let risk = wait_for(this, cx, "C has its security verdict", 60, verdict("Pictures C")).await?;
     let c = settled(this, cx, "Pictures C").await?;
     println!("[images-e2e] C ({risk}) opened: {c:?}");
+    // C's picture has 1x and 2x candidates: the one for this display is asked for (checked on
+    // the server by the test).
+    let scale = this.update_in(cx, |_, window, _| window.scale_factor()).map_err(|_| "the window closed".to_owned())?;
+    println!("[images-e2e] display scale: {scale}");
     if !c.remote || c.blocked != 0 || c.requests != 1 {
         return Err(format!("C should load its picture by default: {c:?}"));
     }

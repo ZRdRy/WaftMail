@@ -1043,7 +1043,16 @@ impl WaftApp {
 
     /// 继续使用 Microsoft 登录 (`handleOAuth`): the sign-in in the default browser; the
     /// mailbox is added once it comes back.
-    fn add_oauth_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the Outlook form's 继续使用 Microsoft 登录 can be pressed: this build has a
+    /// Microsoft client id and nothing is under way.
+    pub(crate) fn outlook_sign_in_available(&self) -> bool {
+        self.mail
+            .add_account
+            .as_ref()
+            .is_some_and(|s| s.is("outlook") && s.preset.as_ref().is_some_and(|p| p.oauth_configured) && !s.submitting && !s.testing)
+    }
+
+    pub(crate) fn add_oauth_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.mail.add_account.as_ref() else { return };
         if !state.is("outlook") || !state.preset.as_ref().is_some_and(|p| p.oauth_configured) || state.submitting {
             return;

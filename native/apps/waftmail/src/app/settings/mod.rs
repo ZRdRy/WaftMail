@@ -16,8 +16,11 @@
 
 pub mod accounts;
 pub mod agent;
+pub mod ai;
 pub mod contacts;
 pub mod field;
+/// `NotificationPermissionRow` (src/system/notify.rs reads the state).
+pub(crate) mod notification_row;
 pub mod translation;
 pub mod values;
 mod view;
@@ -111,6 +114,8 @@ pub struct SettingsState {
     pub agent: agent::AgentState,
     /// 翻译 (`TranslationSettings`, `translation.rs`).
     pub translation: translation::TranslationSettings,
+    /// AI 与安全 (`ai.rs`), and the AI settings as last read or saved.
+    pub ai: ai::AiSettings,
 }
 
 /// The language and theme the window opens in: with a mail database, the ones saved in
@@ -151,6 +156,7 @@ impl SettingsState {
             contacts: Default::default(),
             agent: Default::default(),
             translation: Default::default(),
+            ai: Default::default(),
         }
     }
 }
@@ -182,6 +188,7 @@ impl WaftApp {
         self.settings.signature = None;
         self.leave_accounts_page();
         self.unmount_translation_page(cx);
+        self.unmount_ai_page();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -217,7 +224,7 @@ impl WaftApp {
         // The pages read afresh as they mount in the app; 联系人 forgets its preview.
         self.settings.contacts = contacts::ContactsState::default();
         if self.settings.page == Page::Agent {
-            self.load_agent_access();
+            self.load_agent_access(cx);
         }
         if self.settings.page == Page::Accounts {
             self.load_accounts_page(cx);
@@ -228,6 +235,11 @@ impl WaftApp {
             self.mount_translation_page(window, cx);
         } else {
             self.unmount_translation_page(cx);
+        }
+        if self.settings.page == Page::Ai {
+            self.mount_ai_page(window, cx);
+        } else {
+            self.unmount_ai_page();
         }
         if self.settings.page == Page::Compose {
             if self.settings.signature.is_none() {
@@ -346,6 +358,17 @@ impl WaftApp {
     /// `updateSettings`: the change saved onto what is stored, then applied. When it can't be
     /// saved nothing changes and the app's message says so.
     pub(crate) fn change_setting(&mut self, change: Change, cx: &mut Context<Self>) {
+        // 开机自动启动 is registered before the change is saved, and a failure saves nothing,
+        // as the desktop's `save_settings` does (src/system/autostart.rs).
+        let mut next = self.settings.values.clone();
+        change.apply(&mut next);
+        if let Err(e) = crate::system::before_settings_saved(&self.settings.values, &next, cx) {
+            eprintln!("[waftmail-native] could not save the settings: {e}");
+            let text = self.lang.t("无法保存设置，请稍后重试");
+            self.toast(ToastKind::Error, text, None, cx);
+            cx.notify();
+            return;
+        }
         let saved = match &self.mailbox.core {
             Some(core) => core.update_settings(|s| change.apply(s)),
             None => {
@@ -398,6 +421,8 @@ impl WaftApp {
             Change::ListDensity(_) => self.rebuild_rows(),
             _ => {}
         }
+        // The menu bar item, the tray's words and the Dock follow (src/system).
+        crate::system::settings_changed(&self.settings.values, cx);
         cx.notify();
     }
 
@@ -471,6 +496,10 @@ impl WaftApp {
             }
             "tr-target" | "tr-auto" | "tr-provider" => {
                 self.choose_translation_setting(id, value, cx);
+                None
+            }
+            "ai-preset" => {
+                self.choose_ai_preset(value, cx);
                 None
             }
             "signature-account" => {
@@ -548,6 +577,17 @@ impl WaftApp {
             }
             // 账号 with a row's form open: `accounts-edit`, `-remove`, `-password`, `-storage`.
             Some(rest) if rest.starts_with("accounts-") => self.accounts_demo(rest, window, cx),
+            // AI 与安全, then 测试连接, or 自定义 chosen in 服务商预设.
+            Some("ai-test") => {
+                self.open_settings(Some("ai"), window, cx);
+                self.test_ai(None, cx);
+            }
+            Some("ai-custom") => {
+                self.open_settings(Some("ai"), window, cx);
+                self.choose_setting("ai-preset", "custom".into(), window, cx);
+            }
+            // AI 模型 used through the mail core against a loopback model (tests/ai_settings_e2e.rs).
+            Some(rest) if rest.starts_with("ai-e2e:") => self.run_ai_settings_e2e(rest["ai-e2e:".len()..].to_owned(), window, cx),
             // 翻译 used through the mail core against a local model (scripts/translation-e2e.sh).
             Some(rest) if rest.starts_with("translation-e2e:") => {
                 self.run_translation_settings_e2e(rest["translation-e2e:".len()..].to_owned(), window, cx);

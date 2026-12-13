@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>body{margin:8px;font:14.5px -apple-system,sans-serif} img{max-width:100%;display:block;margin:4px 0}</style>
+</head><body>
+<p>Density descriptors</p>
+<img id="x" src="waftimg://img/png/100x50/x-1x" srcset="waftimg://img/png/200x100/x-2x 2x">
+<img id="t" srcset="waftimg://img/png/100x50/t-1x 1x, waftimg://img/png/200x100/t-2x 2x, waftimg://img/png/300x150/t-3x 3x">
+<img id="d" src="waftimg://img/png/100x50/d-1x" srcset="waftimg://img/png/150x75/d-15 1.5x, waftimg://img/png/150x75/d-15b 1.5x">
+<img id="a" srcset="waftimg://img/png/800x400/a-2x 2x" width="200">
+<p>Width descriptors</p>
+<img id="w" src="waftimg://img/png/400x200/w-src" srcset="waftimg://img/png/400x200/w-400 400w, waftimg://img/png/800x400/w-800 800w, waftimg://img/png/1600x800/w-1600 1600w">
+<img id="s" srcset="waftimg://img/png/400x200/s-400 400w, waftimg://img/png/800x400/s-800 800w, waftimg://img/png/1600x800/s-1600 1600w" sizes="(max-width: 600px) 100vw, 300px">
+<img id="c" srcset="waftimg://img/png/400x200/c-400 400w, waftimg://img/png/800x400/c-800 800w" sizes="calc(50vw - 8px)">
+<img id="e" srcset="waftimg://img/png/320x160/e-320 320w, waftimg://img/png/640x320/e-640 640w" sizes="20em">
+<img id="o" srcset="waftimg://img/png/600x300/o-600 600w">
+<img id="h" srcset="waftimg://img/png/400x400/h-400 400w 400h, waftimg://img/png/1200x1200/h-1200 1200w 1200h" sizes="200px">
+<p>Pictures</p>
+<picture>
+  <source type="image/x-unknown" srcset="waftimg://img/png/10x10/p-unknown">
+  <source media="(max-width: 500px)" srcset="waftimg://img/png/10x10/p-narrow">
+  <source srcset="waftimg://img/png/240x120/p-1x 1x, waftimg://img/png/480x240/p-2x 2x" type="image/png">
+  <img id="p" src="waftimg://img/png/240x120/p-fallback">
+</picture>
+<picture>
+  <source media="(min-width: 600px)" srcset="waftimg://img/png/320x160/m-wide-1x, waftimg://img/png/640x320/m-wide-2x 2x">
+  <img id="m" src="waftimg://img/png/100x50/m-fallback">
+</picture>
+<picture>
+  <source media="(max-width: 300px)" srcset="waftimg://img/png/10x10/n-narrow">
+  <source srcset="">
+  <img id="n" srcset="waftimg://img/png/50x50/n-1x, waftimg://img/png/100x100/n-2x 2x">
+</picture>
+<picture>
+  <source srcset="waftimg://img/png/400x200/q-400 400w, waftimg://img/png/800x400/q-800 800w" sizes="(min-width: 700px) 400px, 100vw">
+  <img id="q" src="waftimg://img/png/100x50/q-fallback">
+</picture>
+<picture>
+  <source type="image/avif" srcset="waftimg://img/png/240x120/v-avif">
+  <source type="image/webp" srcset="waftimg://img/png/240x120/v-webp">
+  <img id="v" src="waftimg://img/png/240x120/v-fallback">
+</picture>
+</body></html>

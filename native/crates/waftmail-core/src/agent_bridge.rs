@@ -210,7 +210,3 @@ impl Core {
         }
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[path = "agent_bridge_tests.rs"]
-mod tests;

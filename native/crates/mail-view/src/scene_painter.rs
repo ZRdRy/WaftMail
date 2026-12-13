@@ -27,6 +27,9 @@ use waftmail_mail_html::{Glyph, Paint, RenderCommand, Scene};
 pub struct PreparedScene {
     pub scene: Arc<Scene>,
     bounds: Vec<Option<kurbo::Rect>>,
+    /// The pieces of each underline that skips the glyph ink it crosses (by command index): from
+    /// and to, along the line's own x axis (see [`underline_pieces`]).
+    underlines: HashMap<usize, Vec<(f64, f64)>>,
 }
 
 impl PreparedScene {
@@ -59,8 +62,153 @@ impl PreparedScene {
                 _ => None,
             })
             .collect();
-        Self { scene, bounds }
+        let underlines = underline_pieces(&scene);
+        Self { scene, bounds, underlines }
     }
+}
+
+/// A decoration line Blitz draws (`text_decorations::draw_decoration_line`, solid and double
+/// lines): a horizontal line stroked with butt caps and no dashes, under a scale and a
+/// translation. Its start and end x and its y, in its own coordinates.
+fn decoration_line(s: &waftmail_mail_html::StrokeCommand) -> Option<(f64, f64, f64)> {
+    let [a, b, c, d, _, _] = s.transform.as_coeffs();
+    if b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0 {
+        return None;
+    }
+    if s.style.start_cap != kurbo::Cap::Butt || s.style.end_cap != kurbo::Cap::Butt || !s.style.dash_pattern.is_empty() {
+        return None;
+    }
+    match s.shape.elements() {
+        [PathEl::MoveTo(p0), PathEl::LineTo(p1)] if p0.y == p1.y && p1.x > p0.x => Some((p0.x, p1.x, p0.y)),
+        _ => None,
+    }
+}
+
+/// Where each underline of `scene` is drawn, skipping the glyph ink it crosses as WebKit's
+/// default `text-decoration-skip-ink: auto` does ([`crate::skip_ink`]). An underline is a
+/// [`decoration_line`] below the baseline of the glyphs over it (less than ¾ em below: a
+/// line-through or an overline is above the baseline, the next line's text far below); the
+/// glyphs whose origin is within its length are the text it decorates. Lines that cross no
+/// ink are left whole and not listed. The second line of a `double` underline (the next
+/// command, as long, as thick and lower) has the first one's gaps, as in WebKit, which
+/// finds them for the first line and draws both with them.
+fn underline_pieces(scene: &Scene) -> HashMap<usize, Vec<(f64, f64)>> {
+    struct Run<'a> {
+        index: usize,
+        baseline: f64,
+        em: f64,
+        glyph: &'a waftmail_mail_html::GlyphRunCommand,
+    }
+    let lines: Vec<(usize, (f64, f64, f64))> = scene
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cmd)| match cmd {
+            RenderCommand::Stroke(s) => decoration_line(s).map(|l| (i, l)),
+            _ => None,
+        })
+        .collect();
+    let mut out = HashMap::new();
+    if lines.is_empty() {
+        return out;
+    }
+    let runs: Vec<Run> = scene
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cmd)| match cmd {
+            RenderCommand::GlyphRun(g) if !g.glyphs.is_empty() => {
+                let [_, _, _, d, _, _] = g.transform.as_coeffs();
+                let baseline = (g.transform * kurbo::Point::new(0.0, g.glyphs[0].y as f64)).y;
+                Some(Run { index, baseline, em: g.font_size as f64 * d.abs(), glyph: g })
+            }
+            _ => None,
+        })
+        .collect();
+    // Glyph outlines and whether a glyph's character is drawn through, per run and glyph.
+    let mut outlines: HashMap<(usize, usize), Option<BezPath>> = HashMap::new();
+    let mut through: HashMap<(u64, u32, u32), bool> = HashMap::new();
+    let mut previous: Option<(usize, (f64, f64, f64), f64, Affine)> = None;
+    for (i, (x0, x1, y)) in lines {
+        let RenderCommand::Stroke(s) = &scene.commands[i] else { continue };
+        let first = previous.replace((i, (x0, x1, y), s.style.width, s.transform));
+        if let Some((j, (px0, px1, py), width, transform)) = first {
+            if j + 1 == i && px0 == x0 && px1 == x1 && width == s.style.width && transform == s.transform && y > py {
+                if let Some(pieces) = out.get(&j).cloned() {
+                    out.insert(i, pieces);
+                }
+                previous = None;
+                continue;
+            }
+        }
+        let [a, _, _, d, e, f] = s.transform.as_coeffs();
+        let (left, right) = (a * x0 + e, a * x1 + e);
+        let half = s.style.width * d / 2.0;
+        let (top, bottom) = (d * y + f - half, d * y + f + half);
+        let centre = (top + bottom) / 2.0;
+        let mut extents: Vec<(f64, f64)> = Vec::new();
+        for run in runs.iter().filter(|r| r.baseline < centre && centre - r.baseline < 0.75 * r.em) {
+            let g = run.glyph;
+            let coords: SmallVec<[skrifa::instance::NormalizedCoord; 4]> =
+                g.normalized_coords.iter().map(|c| skrifa::instance::NormalizedCoord::from_bits(*c)).collect();
+            let mut unmapped: Vec<u32> = Vec::new();
+            let mut crossing: Vec<(u32, (f64, f64))> = Vec::new();
+            for (k, glyph) in g.glyphs.iter().enumerate() {
+                let origin = g.transform * kurbo::Point::new(glyph.x as f64, glyph.y as f64);
+                if origin.x < left - 0.5 || origin.x >= right {
+                    continue;
+                }
+                let path = outlines
+                    .entry((run.index, k))
+                    .or_insert_with(|| glyph_outlines(&g.font_data, &coords, g.font_size, g.transform, std::slice::from_ref(glyph)).pop());
+                let Some(path) = path else { continue };
+                if let Some(extent) = crate::skip_ink::ink_extent(path.elements().iter().copied(), top, bottom) {
+                    let key = (g.font_data.data.id(), g.font_data.index, glyph.id);
+                    if !through.contains_key(&key) && !unmapped.contains(&glyph.id) {
+                        unmapped.push(glyph.id);
+                    }
+                    crossing.push((glyph.id, extent));
+                }
+            }
+            if !unmapped.is_empty() {
+                let found = glyph_chars(&g.font_data, &unmapped);
+                for (id, ch) in unmapped.iter().zip(found) {
+                    through.insert((g.font_data.data.id(), g.font_data.index, *id), ch.is_some_and(crate::skip_ink::draws_through));
+                }
+            }
+            for (id, (from, to)) in crossing {
+                if !through.get(&(g.font_data.data.id(), g.font_data.index, id)).copied().unwrap_or(false) {
+                    extents.push((from - left, to - left));
+                }
+            }
+        }
+        if extents.is_empty() {
+            continue;
+        }
+        let pieces = crate::skip_ink::segments(&extents, bottom - top, right - left);
+        out.insert(i, pieces.into_iter().map(|(p, q)| (x0 + p / a, x0 + q / a)).collect());
+    }
+    out
+}
+
+/// The character each of `glyphs` shows in `font`, through its character map (`None` for
+/// glyphs only shaping makes, such as ligatures).
+fn glyph_chars(font: &peniko::FontData, glyphs: &[u32]) -> Vec<Option<char>> {
+    let mut out = vec![None; glyphs.len()];
+    let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else { return out };
+    let mut left = glyphs.len();
+    for (cp, gid) in face.charmap().mappings() {
+        if let Some(slot) = glyphs.iter().position(|g| *g == gid.to_u32()) {
+            if out[slot].is_none() {
+                out[slot] = char::from_u32(cp);
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -838,7 +986,7 @@ impl Painter<'_> {
             f64::from(visible.origin.y - self.origin.y + visible.size.height),
         );
         let mut layers: Vec<Layer> = Vec::new();
-        for (cmd, bounds) in prepared.scene.commands.iter().zip(prepared.bounds.iter()) {
+        for (index, (cmd, bounds)) in prepared.scene.commands.iter().zip(prepared.bounds.iter()).enumerate() {
             if let Some(b) = bounds {
                 if b.intersect(visible_doc).is_zero_area() && !b.overlaps(visible_doc) {
                     continue;
@@ -879,8 +1027,21 @@ impl Painter<'_> {
                     });
                 }
                 RenderCommand::Stroke(s) => {
+                    // An underline around the ink it crosses: its pieces.
+                    let pieces = prepared.underlines.get(&index).map(|pieces| {
+                        let y = match s.shape.elements().first() {
+                            Some(PathEl::MoveTo(p)) => p.y,
+                            _ => 0.0,
+                        };
+                        let mut line = BezPath::new();
+                        for &(from, to) in pieces {
+                            line.move_to((from, y));
+                            line.line_to((to, y));
+                        }
+                        line
+                    });
                     let outline = kurbo::stroke(
-                        s.shape.iter(),
+                        pieces.as_ref().unwrap_or(&s.shape).iter(),
                         &s.style,
                         &kurbo::StrokeOpts::default(),
                         0.1,

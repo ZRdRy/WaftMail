@@ -384,11 +384,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
 
     // Opened while 未读 is on, it stays open after a refresh drops it from the list.
     let unread = this.update(cx, |app, _| app.mailbox.threads.get(2).map(|t| t.id.clone())).map_err(gone)?.ok_or("no unread mail")?;
-    update(cx, &mut |app, _, cx| {
+    update(cx, &mut |app, _, _| {
         app.list.delay = None;
         app.select_thread(&unread);
-        app.refresh_all(None, cx);
     })?;
+    // Marked read once it has been read for the reader (app/detail.rs), then a refresh.
+    wait_until(this, cx, "the one opened under 未读 marked read", |app| app.mailbox.thread(&unread).is_some_and(|t| !t.unread)).await?;
+    update(cx, &mut |app, _, cx| app.refresh_all(None, cx))?;
     let got = check(this, &core, cx, "未读 after opening one", PAGE_SIZE).await?;
     let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
     if got.ids.contains(&unread) || selected.as_deref() != Some(unread.as_str()) {

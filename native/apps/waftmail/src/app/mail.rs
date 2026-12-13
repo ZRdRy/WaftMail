@@ -20,6 +20,7 @@
 pub(crate) mod add_account;
 pub(crate) mod controls;
 pub(crate) mod password_form;
+mod oauth_e2e;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -875,6 +876,10 @@ impl WaftApp {
     /// mail with its attachment, and removes the account in Settings › 账号. Prints
     /// `[mail-e2e] PASS` and quits, or `[mail-e2e] FAIL: …` and exits with status 1.
     pub(super) fn mail_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Microsoft sign-in against the test's stand-ins (app/mail/oauth_e2e.rs).
+        if demo == "mail-oauth-e2e" {
+            return self.oauth_demo(window, cx);
+        }
         let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
         let (Some(Some(imap)), Some(Some(smtp))) = (ports.next(), ports.next()) else {
             println!("[mail-e2e] FAIL: usage --demo mail-e2e:<imap port>:<smtp port>");

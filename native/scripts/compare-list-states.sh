@@ -2,7 +2,8 @@
 # Compares the list's states (app/list_view.rs) with the React list rendered by WebKit from the
 # synthetic fixture (ui-reference/main-window.tsx), in light and dark, Chinese and English:
 # the skeleton, the read error (centered and over the rows), an empty folder, and the filters
-# on (未读, 有附件, both: nothing matches). Writes ref-*, gpui-* and cmp-* PNGs to <out-dir> and
+# on (未读, 有附件, both: nothing matches), and the reader waiting for the conversation opened
+# (ReaderSkeleton, app/detail.rs). Writes ref-*, gpui-* and cmp-* PNGs to <out-dir> and
 # prints the share of differing pixels per region, as scripts/compare-ui.sh does.
 #
 # Usage: scripts/compare-list-states.sh <out-dir> [demo...]
@@ -13,7 +14,7 @@ out=${1:?usage: scripts/compare-list-states.sh <out-dir> [demo...]}
 shift
 demos=("$@")
 if [ ${#demos[@]} -eq 0 ]; then
-  demos=(list-loading list-error list-error-inline list-empty-archive list-filter-unread list-filter-attachment list-filter-both)
+  demos=(list-loading list-error list-error-inline list-empty-archive list-filter-unread list-filter-attachment list-filter-both list-reader-loading)
 fi
 mkdir -p "$out"
 refdir=target/ui-reference-list-states

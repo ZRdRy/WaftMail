@@ -586,7 +586,13 @@ impl AppleTextSystemState {
             cx.set_allows_font_subpixel_quantization(false);
             cx.set_should_subpixel_quantize_fonts(false);
 
-            if cfg!(target_os = "macos") && params.dilation > 0 {
+            if params.dilation == gpui::NO_FONT_SMOOTHING {
+                // WAFTMAIL: font smoothing off (`-webkit-font-smoothing: antialiased`). A bitmap
+                // context smooths by default, which thickens every stem by about 0.16 device
+                // pixels (0.32 at 2x), so it is turned off as WebKit turns it off.
+                cx.set_should_smooth_fonts(false);
+                cx.set_gray_fill_color(0.0, 1.0);
+            } else if cfg!(target_os = "macos") && params.dilation > 0 {
                 let luminance = params.dilation as f64 * 0.25;
                 cx.set_should_smooth_fonts(true);
                 cx.set_gray_fill_color(luminance, 1.0);

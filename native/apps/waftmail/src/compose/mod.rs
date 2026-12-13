@@ -5,16 +5,15 @@
 //! Each message being written has its own window, 720×640 (at least 520×420), placed over the
 //! main window and cascaded 26px per open window; opening a draft that already has a window
 //! brings that window forward. Drafts are saved as the app saves them: through the app's own
-//! `persist_draft` (via `waftmail-core`) with `--data-dir`, or in memory in sample mode.
-//! Sending is not available in this build: the checks before sending run, then the window
-//! says so and nothing is sent.
+//! `persist_draft` (via `waftmail-core`) with `--data-dir`, or in memory in sample mode, on a
+//! thread of their own and in order (store.rs). With the mail code running, Send queues the
+//! message as the app does (`queue_delivery`, then 撤销发送 in the main window); in sample mode
+//! the checks before sending run, then the window says nothing can be sent.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{actions, point, px, size, App, AppContext, Bounds, Global, Pixels, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
-use waftmail_core::models::{ComposeAttachment, ComposeRequest, ContactSuggestion};
+use waftmail_core::models::{ComposeAttachment, ComposeRequest};
 
 use crate::app::ThemeChoice;
 use crate::i18n::Lang;
@@ -25,6 +24,7 @@ pub(crate) mod input;
 mod purify;
 mod quote_view;
 pub(crate) mod reply;
+mod store;
 mod toast;
 pub(crate) mod tooltip;
 mod window;
@@ -34,7 +34,7 @@ mod tests;
 
 pub use reply::{QuotedReply, ReplyMode};
 pub use window::ComposeWindow;
-pub(crate) use window::mailbox_icon;
+pub(crate) use window::{demo_partial, mailbox_icon};
 
 // The main window's shortcuts that open a compose window (useHotkeys.ts): ⌘N and C write a new
 // message; R, ⇧R and F reply, reply to all and forward the open conversation.
@@ -42,6 +42,8 @@ actions!(compose, [NewMail, ReplyMail, ReplyAllMail, ForwardMail]);
 
 pub const WIDTH: f32 = 720.;
 pub const HEIGHT: f32 = 640.;
+pub const MIN_WIDTH: f32 = 520.;
+pub const MIN_HEIGHT: f32 = 420.;
 const CASCADE: f32 = 26.;
 
 /// `ComposeDraft["mode"]`.
@@ -207,134 +209,7 @@ pub fn open_compose_draft(partial: ComposePartial, accounts: &[ComposeAccount], 
     }
 }
 
-/// Where drafts go: the app's database through the mail core, or (sample mode) this process's
-/// memory, gone when it quits.
-#[derive(Clone)]
-pub enum DraftStore {
-    Core(waftmail_core::Core),
-    Memory(Rc<RefCell<MemoryDrafts>>),
-}
-
-#[derive(Default)]
-pub struct MemoryDrafts {
-    pub drafts: HashMap<String, ComposeRequest>,
-    pub staged: HashMap<String, Vec<u8>>,
-    /// Who the sample mailbox has written with, for recipient suggestions.
-    pub contacts: Vec<ContactSuggestion>,
-}
-
-/// What discarding a draft did (`DiscardedDrafts`), kept for the toast's undo.
-#[derive(Clone, Debug, Default)]
-pub struct Discarded {
-    /// Drafts written here, deleted; saving them again brings them back.
-    pub requests: Vec<ComposeRequest>,
-    /// Server drafts moved to the Trash on their own.
-    pub trashed_messages: Vec<String>,
-    /// Conversations that held only drafts, moved to the Trash whole.
-    pub trashed_threads: Vec<String>,
-}
-
-impl Discarded {
-    pub fn anything(&self) -> bool {
-        !self.requests.is_empty() || !self.trashed_messages.is_empty() || !self.trashed_threads.is_empty()
-    }
-}
-
-impl DraftStore {
-    /// `save_draft`: the id the draft is stored under.
-    pub fn save(&self, req: ComposeRequest) -> Result<String, String> {
-        match self {
-            DraftStore::Core(core) => core.save_draft(req).map_err(|e| e.message().to_owned()),
-            DraftStore::Memory(memory) => {
-                // `persist_draft_checked`'s id rule for drafts written here.
-                let id = match req.draft_id.as_deref() {
-                    Some(id) if id.starts_with("draft:") => id.to_owned(),
-                    _ => format!("draft:{}", uuid::Uuid::new_v4()),
-                };
-                let mut req = req;
-                req.draft_id = Some(id.clone());
-                memory.borrow_mut().drafts.insert(id.clone(), req);
-                Ok(id)
-            }
-        }
-    }
-
-    /// `discard_drafts([], draftId)`.
-    pub fn discard(&self, draft_id: &str) -> Result<Discarded, String> {
-        match self {
-            DraftStore::Core(core) => core
-                .discard_drafts(&[], Some(draft_id))
-                .map(|d| Discarded { requests: d.requests, trashed_messages: d.trashed_messages, trashed_threads: d.trashed_threads })
-                .map_err(|e| e.message().to_owned()),
-            DraftStore::Memory(memory) => {
-                Ok(Discarded { requests: memory.borrow_mut().drafts.remove(draft_id).into_iter().collect(), ..Default::default() })
-            }
-        }
-    }
-
-    /// `discard_drafts(threadIds)`: the drafts of these conversations (deleting in Drafts).
-    pub fn discard_threads(&self, thread_ids: &[String]) -> Result<Discarded, String> {
-        match self {
-            DraftStore::Core(core) => core
-                .discard_drafts(thread_ids, None)
-                .map(|d| Discarded { requests: d.requests, trashed_messages: d.trashed_messages, trashed_threads: d.trashed_threads })
-                .map_err(|e| e.message().to_owned()),
-            // The sample mailbox lists no drafts, so there is no conversation to discard.
-            DraftStore::Memory(_) => Ok(Discarded::default()),
-        }
-    }
-
-    /// `undoDiscard`: the drafts saved again, the trashed ones restored.
-    pub fn undo_discard(&self, done: Discarded) -> Result<(), String> {
-        for request in done.requests {
-            self.save(request)?;
-        }
-        if let DraftStore::Core(core) = self {
-            if !done.trashed_messages.is_empty() {
-                core.restore_messages(&done.trashed_messages).map_err(|e| e.message().to_owned())?;
-            }
-            if !done.trashed_threads.is_empty() {
-                core.mutate_threads(&done.trashed_threads, waftmail_core::ThreadChange::Restore, false)
-                    .map_err(|e| e.message().to_owned())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// `stage_attachment`: the file kept once, referred to by token from then on.
-    pub fn stage(&self, bytes: Vec<u8>) -> Result<(String, i64), String> {
-        match self {
-            DraftStore::Core(core) => core.stage_attachment(&bytes).map(|s| (s.staged_id, s.size)).map_err(|e| e.message().to_owned()),
-            DraftStore::Memory(memory) => {
-                let id = uuid::Uuid::new_v4().as_hyphenated().to_string();
-                let size = bytes.len() as i64;
-                memory.borrow_mut().staged.insert(id.clone(), bytes);
-                Ok((id, size))
-            }
-        }
-    }
-
-    /// `suggest_contacts(query)`.
-    pub fn suggest(&self, query: &str) -> Vec<ContactSuggestion> {
-        match self {
-            DraftStore::Core(core) => core.suggest_contacts(query).unwrap_or_default(),
-            DraftStore::Memory(memory) => {
-                // The database's rule: the query anywhere in the address or the name.
-                let q = query.trim().to_lowercase();
-                let mut found: Vec<ContactSuggestion> = memory
-                    .borrow()
-                    .contacts
-                    .iter()
-                    .filter(|c| c.email.to_lowercase().contains(&q) || c.name.to_lowercase().contains(&q))
-                    .cloned()
-                    .collect();
-                found.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.email.cmp(&b.email)));
-                found.truncate(8);
-                found
-            }
-        }
-    }
-}
+pub use store::{Discarded, DraftStore, MemoryDrafts};
 
 /// How a compose window ended, for the main window (`ComposeFinished`).
 #[derive(Clone, Debug)]
@@ -375,6 +250,25 @@ pub struct ComposeEnv {
     pub on_finished: Rc<dyn Fn(Finished, &mut App)>,
     /// Opens a startup demo in the new window (`--demo compose…`), for screenshots.
     pub demo: Option<String>,
+    /// `decision_check_draft(subject, text)`: how likely the decision model finds it that the
+    /// draft speaks of an attachment, or `None` (off, or no answer in time). `None` here when
+    /// this build has no decision model; Send then goes on with the keyword check alone, as
+    /// the app does when the model is off.
+    pub decision_check: Option<DecisionCheck>,
+}
+
+/// See [`ComposeEnv::decision_check`].
+pub type DecisionCheck = Rc<dyn Fn(String, String) -> futures::future::LocalBoxFuture<'static, Option<f64>>>;
+
+/// Answers for the questions a run against loopback servers can't click (the
+/// `window.confirm` before editing a draft whose delivery is unknown): taken in order while
+/// any are left, instead of asking. Only the end-to-end runs put answers here.
+pub(crate) static SCRIPTED_ANSWERS: std::sync::Mutex<std::collections::VecDeque<bool>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// The next scripted answer, if a run left one (see [`SCRIPTED_ANSWERS`]).
+pub(crate) fn scripted_answer() -> Option<bool> {
+    SCRIPTED_ANSWERS.lock().ok()?.pop_front()
 }
 
 /// The open compose windows by draft id (`ComposeWindows` in compose_window.rs).
@@ -401,8 +295,12 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let cascade = (cx.global::<ComposeWindows>().open.len() % 8) as f32 * CASCADE;
-    let window_size = size(px(WIDTH), px(HEIGHT));
+    // Windows still being opened count too (the app keeps their drafts from the start).
+    let windows = cx.global::<ComposeWindows>();
+    let cascade = ((windows.open.len() + windows.pending.len()) % 8) as f32 * CASCADE;
+    // `--demo compose…+min`: the smallest the window can be, for screenshots.
+    let smallest = env.demo.as_deref().is_some_and(|d| d.split('+').any(|p| p == "min"));
+    let window_size = if smallest { size(px(MIN_WIDTH), px(MIN_HEIGHT)) } else { size(px(WIDTH), px(HEIGHT)) };
     let bounds = match main {
         Some(m) => Bounds::new(
             point(
@@ -425,7 +323,7 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(20.))),
         }),
-        window_min_size: Some(size(px(520.), px(420.))),
+        window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
         app_id: Some("app.waft.native".into()),
         ..Default::default()
     };
@@ -435,6 +333,12 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
         return;
     }
     cx.global_mut::<ComposeWindows>().pending.push(draft_id.clone());
+    // The local Agent bridge never rewrites a draft a compose window is editing (`is_editing`
+    // in the desktop's compose_window.rs): it counts as edited from now until the window is gone.
+    let editing = match &env.store {
+        DraftStore::Core(core) => Some(core.editing_draft(&draft_id)),
+        DraftStore::Memory(_) => None,
+    };
     let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ComposeWindow::new(draft, env, window, cx)));
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -443,6 +347,9 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
             match opened {
                 Ok(handle) => {
                     cx.global_mut::<ComposeWindows>().open.push((draft_id, handle));
+                    if let (Some(editing), Ok(view)) = (editing, handle.entity(&*cx)) {
+                        cx.observe_release(&view, move |_, _| drop(editing)).detach();
+                    }
                     let _ = handle.update(cx, |_, window, _| window.activate_window());
                 }
                 Err(e) => eprintln!("[waftmail-native] 无法打开写信窗口: {e:#}"),
@@ -450,4 +357,31 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
         })
     })
     .detach();
+}
+
+/// The compose windows still open, oldest first.
+pub(crate) fn open_windows(cx: &App) -> Vec<WindowHandle<ComposeWindow>> {
+    let live: Vec<_> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+    cx.try_global::<ComposeWindows>()
+        .map(|w| w.open.iter().map(|(_, h)| *h).filter(|h| live.contains(&h.window_id())).collect())
+        .unwrap_or_default()
+}
+
+/// `closeComposeWindows`: asks every compose window to close the way the user would (each
+/// saves its draft first). True once all of them are gone, false if one is still open after
+/// six seconds (a file still being read, or a save that failed). The app does this before
+/// installing an update.
+pub fn close_all_windows(cx: &mut App) -> gpui::Task<bool> {
+    for handle in open_windows(cx) {
+        let _ = handle.update(cx, |view, window, cx| view.close(window, cx));
+    }
+    cx.spawn(async move |cx| {
+        for _ in 0..40 {
+            if cx.update(|cx| open_windows(cx).is_empty()) {
+                return true;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+        }
+        false
+    })
 }

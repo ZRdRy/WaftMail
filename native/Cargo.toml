@@ -35,3 +35,7 @@ gpui = { path = "vendor/gpui" }
 # WAFTMAIL: CSS font weights set exactly on variable fonts, and the system font at weights other than
 # 400 and 700 made as WebKit makes it (see vendor/WAFTMAIL-PATCHES.md)
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+# WAFTMAIL: the Windows backend and the Linux renderer and text system, built against the patched
+# gpui above (FontRun's letter-spacing; see vendor/WAFTMAIL-PATCHES.md)
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

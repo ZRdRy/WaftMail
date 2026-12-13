@@ -37,6 +37,13 @@ pub struct Toasts {
     next_id: u64,
 }
 
+impl Toasts {
+    /// What the toasts shown say, oldest first.
+    pub(super) fn titles(&self) -> Vec<String> {
+        self.list.iter().map(|t| t.title.clone()).collect()
+    }
+}
+
 /// CSS `hsl()`.
 fn hsl(h: f32, s: f32, l: f32) -> Rgba {
     let (s, l) = (s / 100., l / 100.);

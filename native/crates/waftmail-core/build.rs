@@ -176,49 +176,29 @@ const EXTRACTS: &[Extract] = &[
         items: &["*"],
         except: &["use *", "mod cli", "mod mail", "mod tests"],
     },
+    // WebDAV account sync (`account_sync/mod.rs` and `vault/mod.rs`): every item, the commands
+    // with them (run by src/webdav.rs, as the window invokes them), and their `use` lines. The
+    // child modules (`crypto`, `dav`, `plan`, `trust`, `tests`; `backup`, `format`, `tests`)
+    // are compiled in place by src/shim/account_sync.rs, which also holds `vault`.
     Extract {
         out: "account_sync.rs",
         source: "account_sync/mod.rs",
-        items: &[
-            "const INVALID_DATA",
-            "const LOCAL_CHANGED",
-            "type Profiles",
-            "type Local",
-            "struct LocalAccount",
-            "struct Profile",
-            "fn is_google_client_id",
-            "impl Profile",
-            "struct Snapshot",
-            "impl Snapshot",
-            "struct Connection",
-            "struct Stored",
-        ],
-        ..NONE
+        items: &["*"],
+        except: &["mod crypto", "mod dav", "mod plan", "mod trust", "mod tests", "mod vault"],
     },
     Extract {
-        out: "account_sync_crypto.rs",
-        source: "account_sync/crypto.rs",
-        items: &["const SALT_LEN", "type Salt"],
-        ..NONE
+        out: "account_sync_vault.rs",
+        source: "account_sync/vault/mod.rs",
+        items: &["*"],
+        except: &["mod backup", "mod format", "mod tests"],
     },
-    Extract { out: "account_sync_vault.rs", source: "account_sync/vault/mod.rs", items: &["struct Preferences"], ..NONE },
+    // Reaching a NAS on the person's network (`local_network.rs`), with its tests, but for the
+    // command that opens System Settings (see src/shim/local_network.rs).
     Extract {
-        out: "account_sync_vault_format.rs",
-        source: "account_sync/vault/format.rs",
-        items: &["struct Anchor"],
-        ..NONE
-    },
-    Extract {
-        out: "account_sync_vault_backup.rs",
-        source: "account_sync/vault/backup.rs",
-        items: &[
-            "struct Upload",
-            "struct Version",
-            "enum Phase",
-            "struct BackupOperation",
-            "impl BackupOperation::connection_id",
-        ],
-        ..NONE
+        out: "local_network.rs",
+        source: "local_network.rs",
+        items: &["*"],
+        except: &["fn open_local_network_settings"],
     },
     // What the app shows outside its window (src/system.rs): the tray menu's words and its
     // unread mark, the macOS menu bar item's words and bubble, the sign-in notch (the choice
@@ -315,6 +295,22 @@ fn main() {
         );
         write_if_changed(&out_dir.join(extract.out), &text);
     }
+    compile_local_network_probe(&app_src);
+}
+
+/// `local_network/probe.m`, which `local_network.rs` calls to have macOS ask for local network
+/// access (a NAS holding the WebDAV folder), built as src-tauri/build.rs builds it. The Network
+/// framework is linked by name; `@available` is answered by Rust's standard library, which
+/// provides the Clang runtime's version check on Apple targets.
+fn compile_local_network_probe(app_src: &Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let probe = app_src.join("local_network/probe.m");
+    println!("cargo:rerun-if-changed={}", probe.display());
+    cc::Build::new().file(&probe).flag("-fobjc-arc").flag("-fblocks").compile("waft_local_network");
+    println!("cargo:rustc-link-lib=framework=Network");
+    println!("cargo:rustc-link-lib=framework=Foundation");
 }
 
 fn extract_items(path: &Path, extract: &Extract) -> String {

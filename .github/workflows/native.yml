@@ -1,0 +1,201 @@
+# The native GPUI client (native/) on macOS, Windows and Linux: the release build, the test
+# suites, the window tests where the runner can show a window, a screenshot of the app on the
+# seeded sample mailbox, and on Apple silicon the reader comparison with WebKit. Builds are
+# uploaded for a few days as test artifacts; nothing here signs, packages or publishes.
+name: Native client
+
+on:
+  push:
+    branches: [codex/gpui-native-rewrite]
+    paths:
+      - "native/**"
+      # waftmail-core compiles the desktop app's own sources in place.
+      - "src-tauri/src/**"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The images the desktop CI (ci.yml) uses. macos-13 is retired; the WebKit values the
+          # reader tests were recorded with come from a current macOS, whose fonts macos-26 has.
+          - name: macOS (Apple silicon)
+            runner: macos-26
+            target: aarch64-apple-darwin
+            compare: true
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+          - name: Windows (x64)
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: Linux (x64)
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GPUI's Linux backend (X11 and Wayland, wgpu), the notification-area icon (GTK 3,
+      # AppIndicator, libxdo), the system credential store (D-Bus), mail TLS through OpenSSL as
+      # the desktop app has it, fontconfig; then Xvfb, Mesa's software Vulkan and OpenGL drivers
+      # and fonts for the window tests and the screenshots.
+      - name: Install Linux build and display dependencies
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools \
+            xvfb xauth xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+
+      - name: Install the pinned Rust toolchain
+        run: rustc --version && cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native -> target
+          key: native-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Check the list of window tests
+        run: scripts/ci/window-tests.sh check
+
+      - name: Build the release binary
+        id: build
+        run: cargo build --release --locked -p waftmail-native
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: waftmail-native-${{ matrix.target }}
+          path: native/target/release/waftmail-native${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 3
+
+      # Every test of these packages except the window tests, which run in the next step.
+      # scripts/ci/window-tests.txt lists them; the step prints what it leaves out.
+      - name: Test the mail core, reader, editor and app
+        run: |
+          skip="$(scripts/ci/window-tests.sh skip)"
+          echo "Left to the window tests step: $skip"
+          cargo test --release --locked --no-fail-fast \
+            -p waftmail-core -p waftmail-mail-html -p waftmail-mail-view \
+            -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
+            -- --exact $skip
+
+      # The app is started against loopback servers and drives its own window. Exploratory for
+      # now: whether a hosted runner can show it (Metal on the macOS VMs, Direct3D 11 on WARP,
+      # Vulkan on lavapipe under Xvfb) is what these runs find out.
+      - name: Window tests
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          targets="$(scripts/ci/window-tests.sh targets)"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
+              cargo test --release --locked --no-fail-fast -p waftmail-native $targets
+          else
+            cargo test --release --locked --no-fail-fast -p waftmail-native $targets
+          fi
+
+      - name: Graphics devices
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: xvfb-run -a vulkaninfo --summary 2>&1 | head -n 40
+
+      - name: Start the app and take screenshots
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          OUT: ${{ runner.temp }}/waft-native-screenshots
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
+                scripts/ci/smoke-linux.sh target/release/waftmail-native "$OUT" ;;
+            Windows)
+              pwsh -NoProfile -File scripts/ci/smoke-windows.ps1 -Binary target/release/waftmail-native.exe -OutputDirectory "$OUT" ;;
+            macOS)
+              scripts/ci/smoke-macos.sh target/release/waftmail-native "$OUT" ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: waftmail-native-screenshots-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
+      # sanitizer and dark-mode code in Playwright's WebKit), drawn by the system WebKit and by
+      # the native reader, then diffed (scripts/compare.sh). Needs Metal, like the window tests.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.compare
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: matrix.compare
+      - name: Export the reader samples
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          npx -y playwright@1.65.1 install webkit
+          node native/scripts/export-frames.mjs
+      - name: Compare the reader samples with WebKit
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cargo build --release --locked -p waftmail-reader-snapshot
+          mkdir -p target/compare
+          for theme in light dark; do
+            scripts/compare.sh "$theme" | tee "target/compare/table.$theme.txt"
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          print("| theme | samples | under 1% | max % | mean % |")
+          print("| --- | --- | --- | --- | --- |")
+          for theme in ("light", "dark"):
+              rows = [json.loads(line) for line in open(f"target/compare/summary.{theme}.jsonl")]
+              diffs = [r["differingPct"] for r in rows if "differingPct" in r]
+              if diffs:
+                  print(f"| {theme} | {len(rows)} | {sum(d < 1 for d in diffs)} | {max(diffs):.3f} | {sum(diffs) / len(diffs):.3f} |")
+              else:
+                  print(f"| {theme} | {len(rows)} | - | - | - |")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.compare && (success() || failure())
+        with:
+          name: reader-compare-${{ matrix.target }}
+          path: |
+            native/target/compare/summary.*.jsonl
+            native/target/compare/table.*.txt
+          if-no-files-found: ignore
+          retention-days: 7

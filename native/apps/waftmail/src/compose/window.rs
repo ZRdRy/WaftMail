@@ -3,28 +3,39 @@
 //! the 52px title bar, the optional reply notice, the address rows (From 35.75, To 35.75,
 //! Subject 31.5), the scrolling body (editor at least 240px, 140px above a reply quote), the
 //! attachment strip, the AI drawer and the 49px toolbar.
+//!
+//! The draft (autosave, 存草稿, 舍弃, closing) is in `saving`, attachments in `attachments`,
+//! 发送 and its checks in `sending`, and the startup states for screenshots and the
+//! end-to-end runs in `demo`.
 
+mod attachments;
+mod demo;
+mod saving;
+mod sending;
+
+pub(crate) use demo::demo_partial;
+
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use base64::Engine as _;
 use gpui::{
-    anchored, deferred, div, img, point, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Image,
-    ImageFormat, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, Point, ScrollHandle, Subscription, Task, Window,
+    anchored, deferred, div, img, point, prelude::*, px, AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle, Subscription, Task, Window,
     WindowAppearance,
 };
 use waftmail_core::models::{ComposeAttachment, ComposeRequest, ContactSuggestion};
-use waftmail_rich_text::{EditorTheme, Format, PastedImage, RichTextEditor, RichTextEvent};
+use waftmail_rich_text::{EditorTheme, Format, RichTextEditor, RichTextEvent};
 
 use super::exact::{exact_gap, exact_text, exact_truncated};
-use super::checks::{concerns_recipients, incomplete_address, send_warnings, with_pending_addresses, Opened, SendWarning, Sending};
+use super::checks::{incomplete_address, with_pending_addresses};
 use super::input::{InputEvent, InputStyle, TextInput};
 use super::quote_view::{parse_quote, render_quote, QuoteColors, QuoteNode};
 use super::reply::{append_quoted_html, append_quoted_text, extract_compose_quoted_reply, quote_to_inline_editor_html, ui_text, QuotedReply};
-use super::toast::{ToastKind, Toasts};
+use super::toast::Toasts;
 use super::tooltip::{self, tip};
-use super::{compose_window_title, ComposeAccount, ComposeDraft, ComposeEnv, DraftStore, Finished, Queued};
+use super::{compose_window_title, ComposeAccount, ComposeDraft, ComposeEnv};
 use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 use crate::scrollbar::{gutter_px, scrollbar, Source};
@@ -99,6 +110,10 @@ pub struct ComposeWindow {
     compose: ComposeDraft,
     account_id: String,
     from_open: bool,
+    /// The account picker's keyboard focus: the account it is on, and whether Tab moved it
+    /// there (the focus ring shows only then, as `:focus-visible`).
+    from_key: (usize, bool),
+    from_focus: FocusHandle,
     fields: [Field; 3],
     show_cc: bool,
     show_bcc: bool,
@@ -111,7 +126,16 @@ pub struct ComposeWindow {
     ai_open: bool,
     saving: bool,
     submitting: bool,
+    /// The decision model is being asked about the draft before sending; Send waits.
+    checking: bool,
+    /// The draft is stored (or thrown away) and the window is on its way out.
+    closing: bool,
+    /// Files picked, pasted or dropped and not yet attached, the one being read included.
     reading_files: usize,
+    /// Those waiting to be read, one after another (`attachmentQueue`).
+    incoming: VecDeque<attachments::Incoming>,
+    /// A file is being read and staged.
+    reading: bool,
     revision: u64,
     /// The draft's fingerprint when the window opened.
     initial: Option<String>,
@@ -283,6 +307,8 @@ impl ComposeWindow {
         let mut view = ComposeWindow {
             account_id: draft.account_id.clone(),
             from_open: false,
+            from_key: (0, false),
+            from_focus: cx.focus_handle(),
             show_cc: !draft.cc.is_empty(),
             show_bcc: !draft.bcc.is_empty(),
             attachments: draft.attachments.clone(),
@@ -295,7 +321,11 @@ impl ComposeWindow {
             ai_open: false,
             saving: false,
             submitting: false,
+            checking: false,
+            closing: false,
             reading_files: 0,
+            incoming: VecDeque::new(),
+            reading: false,
             revision: 0,
             initial: None,
             dirty: false,
@@ -355,72 +385,6 @@ impl ComposeWindow {
         cx.notify();
     }
 
-    /// Startup states for screenshots (`--demo compose-…`).
-    fn run_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match demo {
-            "quote" => self.quote_expanded = true,
-            "cc" => {
-                self.show_field(1, window, cx);
-                self.show_field(2, window, cx);
-            }
-            "from" => self.from_open = true,
-            "ai" => self.ai_open = true,
-            // Checks of the draft and send paths: `type` fills the window as typing would (the
-            // autosave then stores it), `send` also presses Send, `send-empty` presses Send on
-            // an empty window. Synthetic addresses only; nothing is ever sent.
-            "type" | "send" => {
-                self.fields[0].input.update(cx, |i, cx| i.set_text("draft-check@example.test", cx));
-                self.subject.update(cx, |i, cx| i.set_text("Native draft check", cx));
-                self.editor.update(cx, |e, cx| e.set_html("<p>Saved by the native compose window.</p>", window, cx));
-                self.changed(cx);
-                if demo == "send" {
-                    self.send(window, cx);
-                }
-            }
-            "send-empty" => self.send(window, cx),
-            // The app's end-to-end run (app/mail.rs `mail-e2e`): a reply with Cc, Bcc and an
-            // attachment, sent with any warning accepted; `send-as-is` sends what the window
-            // opened with (a draft back from 撤销发送).
-            "e2e-reply" => {
-                self.show_field(1, window, cx);
-                self.show_field(2, window, cx);
-                self.fields[1].input.update(cx, |i, cx| i.set_text("carol@example.test", cx));
-                self.fields[2].input.update(cx, |i, cx| i.set_text("dave@example.test", cx));
-                self.editor.update(cx, |e, cx| e.set_html("<p>Thanks, the figures are attached.</p>", window, cx));
-                let data = b"year,total\n2024,42\n";
-                self.attachments.push(ComposeAttachment {
-                    filename: "figures.csv".into(),
-                    mime_type: "text/csv".into(),
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-                    staged_id: None,
-                    size: Some(data.len() as i64),
-                });
-                self.changed(cx);
-                self.send(window, cx);
-                if self.confirm.is_some() {
-                    self.finish_confirm(true, window, cx);
-                }
-            }
-            // The same run's forward: the original's attachment came with the window.
-            "e2e-forward" => {
-                self.fields[0].input.update(cx, |i, cx| i.set_text("erin@example.test", cx));
-                self.editor.update(cx, |e, cx| e.set_html("<p>Forwarding the budget.</p>", window, cx));
-                self.changed(cx);
-                self.send(window, cx);
-                if self.confirm.is_some() {
-                    self.finish_confirm(true, window, cx);
-                }
-            }
-            "send-as-is" => {
-                self.send(window, cx);
-                if self.confirm.is_some() {
-                    self.finish_confirm(true, window, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
     // ------------------------------------------------------------------ the draft
 
     fn account(&self, id: &str) -> Option<&ComposeAccount> {
@@ -444,90 +408,6 @@ impl ComposeWindow {
             thread_id: self.compose.thread_id.clone(),
             draft_id: Some(self.compose.draft_id.clone()),
             attachments: self.attachments.clone(),
-        }
-    }
-
-    /// Something in the draft changed: save it after a pause in typing (the autosave effect).
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        let Some(initial) = &self.initial else { return };
-        if self.submitting {
-            return;
-        }
-        if !self.dirty && self.revision == 0 && fingerprint(&self.build_request(cx)) == *initial {
-            return;
-        }
-        self.dirty = true;
-        // Each save ships the attachments along; give large ones a longer quiet period.
-        let inline: usize = self.attachments.iter().map(|a| a.data_base64.len()).sum();
-        let delay = Duration::from_millis(if inline > 1_000_000 { 1500 } else { 350 });
-        self.autosave = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |view, cx| {
-                if let Err(e) = view.persist(false, cx) {
-                    let message = view.lang().diagnostic(&e);
-                    view.toast(ToastKind::Error, message, cx);
-                }
-            });
-        }));
-    }
-
-    /// `persist(notify)`: `save_draft` with what the window holds now.
-    fn persist(&mut self, notify: bool, cx: &mut Context<Self>) -> Result<String, String> {
-        let request = self.build_request(cx);
-        let saved = self.env.store.save(request)?;
-        if notify {
-            (self.env.on_finished)(Finished::Changed, cx);
-        }
-        Ok(saved)
-    }
-
-    /// `changed()`: anything typed since the window opened.
-    fn has_changes(&self, cx: &App) -> bool {
-        self.dirty || self.initial.as_ref().is_some_and(|i| fingerprint(&self.build_request(cx)) != *i)
-    }
-
-    /// Closing the window (its close button, ⌘W) keeps what was written.
-    fn should_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.reading_files > 0 {
-            let text = self.lang().t("附件正在读取，请稍后关闭窗口");
-            self.toast(ToastKind::Info, text, cx);
-            return false;
-        }
-        if self.submitting {
-            return false;
-        }
-        if !self.has_changes(cx) {
-            return true;
-        }
-        self.submitting = true;
-        self.autosave = None;
-        match self.persist(true, cx) {
-            Ok(_) => true,
-            Err(e) => {
-                let message = self.lang().diagnostic(&e);
-                self.toast(ToastKind::Error, message, cx);
-                self.submitting = false;
-                false
-            }
-        }
-    }
-
-    /// Before the app quits.
-    pub fn save_if_changed(&mut self, cx: &mut Context<Self>) {
-        if self.submitting || !self.has_changes(cx) {
-            return;
-        }
-        self.submitting = true;
-        self.autosave = None;
-        if let Err(e) = self.persist(true, cx) {
-            eprintln!("[waftmail-native] 草稿未能保存: {e}");
-        }
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.should_close(window, cx) {
-            window.remove_window();
         }
     }
 
@@ -581,8 +461,12 @@ impl ComposeWindow {
         let store = self.env.store.clone();
         self.fields[ix].lookup = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(80)).await;
+            let items = store.suggest(&query).await;
             let _ = this.update(cx, |view, cx| {
-                let items = store.suggest(&query);
+                // Typed on meanwhile: the next lookup answers.
+                if view.fields[ix].query(cx) != query {
+                    return;
+                }
                 let field = &mut view.fields[ix];
                 field.matches = Some((query, items));
                 field.highlighted = None;
@@ -765,7 +649,7 @@ impl ComposeWindow {
                 self.changed(cx);
             }
             RichTextEvent::Send => self.send(window, cx),
-            RichTextEvent::PastedImages(images) => self.attach_pasted(images.clone(), window, cx),
+            RichTextEvent::PastedImages(images) => self.attach_pasted(images.clone(), cx),
             _ => cx.notify(),
         }
     }
@@ -799,285 +683,7 @@ impl ComposeWindow {
         self.changed(cx);
     }
 
-    // ------------------------------------------------------------------ attachments
-
-    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let _ = this.update(cx, |view, cx| {
-                for path in paths {
-                    view.attach_path(path, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn attach_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if size > MAX_ATTACHMENT {
-            let text = ui_text(self.lang(), "附件 {0} 超过 20 MB 限制", &[&filename]);
-            self.toast(ToastKind::Error, text, cx);
-            return;
-        }
-        let mime = mime_for(&path);
-        self.reading_files += 1;
-        cx.notify();
-        let read = cx.background_spawn(async move { std::fs::read(&path) });
-        cx.spawn(async move |this, cx| {
-            let bytes = read.await;
-            let _ = this.update(cx, |view, cx| {
-                view.reading_files -= 1;
-                match bytes {
-                    Ok(bytes) => view.add_attachment(filename, mime, bytes, cx),
-                    Err(_) => {
-                        let text = view.lang().t("附件读取失败，请重新选择");
-                        view.toast(ToastKind::Error, text, cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn attach_pasted(&mut self, images: Vec<PastedImage>, _window: &mut Window, cx: &mut Context<Self>) {
-        for image in images {
-            match image {
-                PastedImage::File(path) => self.attach_path(path, cx),
-                PastedImage::Data(image) => {
-                    let filename = format!("image.{}", image.format.extension());
-                    if image.bytes.len() as u64 > MAX_ATTACHMENT {
-                        let text = ui_text(self.lang(), "附件 {0} 超过 20 MB 限制", &[&filename]);
-                        self.toast(ToastKind::Error, text, cx);
-                        continue;
-                    }
-                    self.add_attachment(filename, image.format.mime_type().to_owned(), image.bytes, cx);
-                }
-            }
-        }
-    }
-
-    /// The file is handed over once (`stage_attachment`); the draft then only carries its
-    /// token. Without staging the bytes travel inline.
-    fn add_attachment(&mut self, filename: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let mime_type = if mime.is_empty() { "application/octet-stream".to_owned() } else { mime };
-        let attachment = match self.env.store.stage(bytes.clone()) {
-            Ok((staged_id, size)) => {
-                ComposeAttachment { filename, mime_type, data_base64: String::new(), staged_id: Some(staged_id), size: Some(size) }
-            }
-            Err(_) => ComposeAttachment {
-                filename,
-                mime_type,
-                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                staged_id: None,
-                size: None,
-            },
-        };
-        self.attachments.push(attachment);
-        self.changed(cx);
-    }
-
-    // ------------------------------------------------------------------ discard, save, send
-
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.reading_files > 0 {
-            return;
-        }
-        self.submitting = true;
-        self.saving = true;
-        self.autosave = None;
-        (self.env.on_finished)(Finished::Discarded(self.compose.draft_id.clone()), cx);
-        window.remove_window();
-    }
-
-    fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.reading_files > 0 {
-            return;
-        }
-        self.submitting = true;
-        self.saving = true;
-        self.autosave = None;
-        cx.notify();
-        match self.persist(false, cx) {
-            Ok(_) => {
-                (self.env.on_finished)(Finished::Saved, cx);
-                window.remove_window();
-            }
-            Err(e) => {
-                let message = self.lang().diagnostic(&e);
-                self.toast(ToastKind::Error, message, cx);
-                self.submitting = false;
-                self.saving = false;
-            }
-        }
-    }
-
-    /// `handleSend` up to the point where the app queues the delivery.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.reading_files > 0 || self.confirm.is_some() {
-            return;
-        }
-        let lang = self.lang();
-        let request = self.build_request(cx);
-        let everyone: Vec<&String> = request.to.iter().chain(&request.cc).chain(&request.bcc).collect();
-        if let Some(bad) = everyone.iter().find(|a| incomplete_address(a)) {
-            let text = ui_text(lang, "请核对收件地址「{0}」", &[bad]);
-            self.toast(ToastKind::Error, text, cx);
-            return;
-        }
-        if everyone.is_empty() {
-            self.toast(ToastKind::Error, lang.t("请至少填写一位收件人"), cx);
-            return;
-        }
-        let authored = self.editor.read(cx).text();
-        let accounts = self.env.accounts.clone();
-        let account_email =
-            move |id: &str| accounts.iter().find(|a| a.id == id).map(|a| a.email.clone()).unwrap_or_else(|| id.to_owned());
-        let warnings = send_warnings(
-            &Opened {
-                account_id: self.compose.account_id.clone(),
-                to: self.compose.to.clone(),
-                cc: self.compose.cc.clone(),
-                bcc: self.compose.bcc.clone(),
-                reply_notice: self.compose.reply_notice.clone(),
-                is_reply: self.compose.mode.is_reply() || self.compose.in_reply_to.is_some(),
-            },
-            &Sending {
-                account_id: request.account_id.clone(),
-                to: request.to.clone(),
-                cc: request.cc.clone(),
-                bcc: request.bcc.clone(),
-                subject: self.subject.read(cx).text().to_owned(),
-                text: authored,
-                attachment_count: self.attachments.len(),
-            },
-            &account_email,
-        );
-        if warnings.is_empty() {
-            self.queue_send(window, cx);
-            return;
-        }
-        let rows: Vec<(String, String)> = [
-            (lang.t("发件账号"), account_email(&request.account_id)),
-            (lang.t("收件人"), request.to.join("\n")),
-            (lang.t("抄送"), request.cc.join("\n")),
-            (lang.t("密送"), request.bcc.join("\n")),
-        ]
-        .into_iter()
-        .filter(|(_, value)| !value.is_empty())
-        .collect();
-        let reason = warnings
-            .iter()
-            .map(|w| match w {
-                SendWarning::ReplyNotice { text } => text.clone(),
-                SendWarning::AccountChanged { from, to } => ui_text(lang, "发件账号从 {0} 改成了 {1}。", &[from, to]),
-                SendWarning::Lookalike { address, similar_to } => {
-                    ui_text(lang, "{0} 和这封邮件里的 {1} 很像，请确认没有输错。", &[address, similar_to])
-                }
-                SendWarning::MissingAttachment => lang.t("正文提到了附件，但还没有添加文件。"),
-                SendWarning::EmptySubject => lang.t("邮件主题是空的。"),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let title = if concerns_recipients(&warnings) { lang.t("确认回复收件人") } else { lang.t("确认发送这封邮件？") };
-        self.ask(
-            Confirm {
-                title,
-                reason,
-                rows,
-                cancel: Some(lang.t("返回编辑")),
-                accept: lang.t("确认发送"),
-                on_accept: ConfirmAction::Send,
-                focused: 0,
-                keyboard: false,
-                focus: cx.focus_handle(),
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// `handleSend` once the checks passed: `queue_delivery` with the 撤销发送延迟 setting
-    /// (`sendDelaySeconds`), the subject trimmed (or 无主题); the main window then offers
-    /// 撤销发送 and archives the conversation if asked (`reportComposeFinished` "queued"), and
-    /// this window closes. A refusal (a message whose last delivery is unconfirmed, say) is a
-    /// toast and the window stays. Without the mail code running (sample mode) nothing can be
-    /// sent, and the window says so.
-    fn queue_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let core = match &self.env.store {
-            DraftStore::Core(core) if core.mail_started() => core.clone(),
-            _ => return self.stop_before_sending(window, cx),
-        };
-        // A screenshot demo never sends; the end-to-end run's parts send only in that run,
-        // whose account is on loopback servers.
-        let e2e = super::LOOPBACK_SEND_RUN.load(std::sync::atomic::Ordering::SeqCst);
-        if self.env.demo.as_deref().is_some_and(|d| !(e2e && matches!(d, "e2e-reply" | "e2e-forward" | "send-as-is"))) {
-            return self.stop_before_sending(window, cx);
-        }
-        let lang = self.lang();
-        self.submitting = true;
-        self.saving = true;
-        self.autosave = None;
-        cx.notify();
-        let mut request = self.build_request(cx);
-        let subject = request.subject.trim().to_owned();
-        request.subject = if subject.is_empty() { lang.t("(无主题)") } else { subject };
-        let thread_id = request.thread_id.clone();
-        let delay = core.settings().map(|s| u32::try_from(s.send_delay_seconds.max(0)).unwrap_or(u32::MAX)).unwrap_or(0);
-        match core.queue_delivery(request, delay) {
-            Ok(queued) => {
-                let queued = Queued {
-                    delivery_id: queued.delivery_id,
-                    send_at: queued.send_at,
-                    is_reply: self.compose.mode.is_reply(),
-                    thread_id,
-                };
-                (self.env.on_finished)(Finished::Queued(queued), cx);
-                window.remove_window();
-            }
-            Err(e) => {
-                let message = lang.diagnostic(e.message());
-                self.toast(ToastKind::Error, message, cx);
-                self.submitting = false;
-                self.saving = false;
-                cx.notify();
-            }
-        }
-    }
-
-    /// Sample mode: there is no mail code to send with. The draft is kept, and nothing leaves
-    /// the machine.
-    fn stop_before_sending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = self.lang();
-        self.autosave = None;
-        let saved = self.persist(true, cx).is_ok();
-        let reason = if saved {
-            native_text(
-                lang,
-                "原生客户端还没有接入邮件发送，这封邮件没有发出。内容已保存在草稿箱。",
-                "The native client can't send mail yet, so this message was not sent. It is saved in Drafts.",
-            )
-        } else {
-            native_text(lang, "原生客户端还没有接入邮件发送，这封邮件没有发出。", "The native client can't send mail yet, so this message was not sent.")
-        };
-        self.ask(
-            Confirm {
-                title: native_text(lang, "此版本暂不能发送邮件", "Sending isn't available in this build"),
-                reason,
-                rows: Vec::new(),
-                cancel: None,
-                accept: native_text(lang, "知道了", "OK"),
-                on_accept: ConfirmAction::Dismiss,
-                focused: 1,
-                keyboard: false,
-                focus: cx.focus_handle(),
-            },
-            window,
-            cx,
-        );
-    }
+    // ------------------------------------------------------------------ confirmations
 
     fn ask(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&confirm.focus, cx);
@@ -1298,11 +904,56 @@ impl ComposeWindow {
                             .child(div().min_w_0().truncate().text_color(t.ink).child(name)),
                     )
                     .child(icon("chevron-down", 14., t.ink_3))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.from_open = !view.from_open;
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if view.from_open {
+                            view.from_open = false;
+                        } else {
+                            view.open_from(window, cx);
+                        }
                         cx.notify();
                     })),
             )
+    }
+
+    /// The account picker opens with the focus on its first account (Radix's
+    /// `onOpenAutoFocus`), without a ring until the keyboard moves it.
+    fn open_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.from_open = true;
+        self.from_key = (0, false);
+        window.focus(&self.from_focus, cx);
+        cx.notify();
+    }
+
+    fn pick_from(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.env.accounts.get(at) else { return };
+        self.account_id = account.id.clone();
+        self.from_open = false;
+        self.editor.update(cx, |e, cx| e.focus(window, cx));
+        self.changed(cx);
+    }
+
+    /// The picker's keys (a Radix popover of buttons): Tab and Shift+Tab move between the
+    /// accounts, Enter or Space picks the focused one, Escape closes it.
+    fn on_from_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.env.accounts.len();
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.from_open = false;
+                self.editor.update(cx, |e, cx| e.focus(window, cx));
+            }
+            "tab" if count > 0 => {
+                let (at, _) = self.from_key;
+                let next = if event.keystroke.modifiers.shift { (at + count - 1) % count } else { (at + 1) % count };
+                self.from_key = (next, true);
+            }
+            "enter" | "space" => {
+                let at = self.from_key.0;
+                self.pick_from(at, window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn render_recipient_row(&self, ix: usize, last: bool, t: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1602,45 +1253,6 @@ impl ComposeWindow {
             .children(scrollbar(t, Source::Div(&self.body_scroll), 0.))
     }
 
-    fn render_attachments(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if self.attachments.is_empty() {
-            return None;
-        }
-        Some(
-            div().border_t_1().border_color(t.border_subtle).child(
-                div().px(px(16.)).py(px(6.)).flex().flex_wrap().gap(px(6.)).children(self.attachments.iter().enumerate().map(
-                    |(i, a)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(t.border)
-                            .bg(t.wash)
-                            .px(px(8.))
-                            .py(px(4.))
-                            .text_size(px(11.5))
-                            .line_height(px(17.25))
-                            .child(icon("paperclip", 12., t.ink))
-                            .child(a.filename.clone())
-                            .child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("attachment-x-{i}")))
-                                    .child("×")
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if i < view.attachments.len() {
-                                            view.attachments.remove(i);
-                                            view.changed(cx);
-                                        }
-                                    })),
-                            )
-                    },
-                )),
-            ),
-        )
-    }
-
     /// The AI drawer as the app shows it without an AI service set up. This build has no AI
     /// service, so it stays at that state.
     fn render_ai_drawer(&self, t: &Theme) -> Option<impl IntoElement> {
@@ -1849,9 +1461,9 @@ impl ComposeWindow {
         let notice = if self.compose.reply_notice.is_some() { 24. } else { 0. };
         let top = 52. + notice + 6. + 6. + 22.75 + 4.;
         let wash = t.wash;
-        let items = self.env.accounts.iter().map(|a| {
-            let id = a.id.clone();
+        let items = self.env.accounts.iter().enumerate().map(|(at, a)| {
             let active = a.id == self.account_id;
+            let ring = self.from_key == (at, true);
             div()
                 .id(gpui::SharedString::from(format!("from-{}", a.id)))
                 .w_full()
@@ -1862,6 +1474,7 @@ impl ComposeWindow {
                 .px(px(10.))
                 .py(px(6.))
                 .hover(move |s| s.bg(wash))
+                .when(ring, |d| d.border_2().border_color(t.accent).px(px(8.)).py(px(4.)))
                 .child(account_icon(a, 15., t))
                 .child(
                     div()
@@ -1879,17 +1492,15 @@ impl ComposeWindow {
                         .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(a.email.clone())),
                 )
                 .when(active, |d| d.child(icon("check", 14., t.accent)))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.account_id = id.clone();
-                    view.from_open = false;
-                    view.changed(cx);
-                }))
+                .on_click(cx.listener(move |view, _, window, cx| view.pick_from(at, window, cx)))
         });
         Some(
             deferred(
                 anchored().position(point(px(66.), px(top))).snap_to_window_with_margin(px(8.)).child(
                     div()
                         .id("from-popover")
+                        .track_focus(&self.from_focus)
+                        .on_key_down(cx.listener(Self::on_from_key))
                         .occlude()
                         .w(px(288.))
                         .rounded(px(12.))
@@ -2081,6 +1692,7 @@ impl Render for ComposeWindow {
             .key_context("ComposeWindow")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| view.drop_files(paths, cx)))
             .child(self.render_title_bar(t))
             .children(notice.map(|n| {
                 div().px(px(16.)).pt(px(8.)).text_size(px(12.)).line_height(px(TEXT_XS_LINE)).text_color(t.amber).child(n)

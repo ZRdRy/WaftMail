@@ -1,0 +1,337 @@
+//! New-mail notifications, as src-tauri/src/mail_notifications.rs shows them. The mail code
+//! decides (waftmail-core's `mail_notifications::announce`, compiled from the desktop's): only
+//! new unread inbox mail, at most one notification per sync round with the round's count,
+//! only with 新邮件通知 on and no Waft window in use, in the interface language. This shows it:
+//! title "Waft", the desktop's sentence, the default sound, and a click opens the newest
+//! unread conversation in the main window (the desktop's notification opens the app only).
+//!
+//! The notification centre is reached through a [`Notifier`]: the system's (macOS:
+//! UserNotifications, which needs an app bundle; without one, nothing is shown and the
+//! permission reads 无法读取系统通知状态, as on the desktop), or, with `WAFT_NOTIFY_LOG=<file>`,
+//! one that writes each notification to that file and asks nothing of the system.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::{App, AppContext, Entity, Window};
+use waftmail_core::NewMail;
+
+use super::{send, SystemEvent};
+use crate::app::WaftApp;
+
+/// The notification permission, as permission.m reads it (`NotificationPermissionState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    NotDetermined,
+    Denied,
+    Allowed,
+    Quiet,
+    NoBanners,
+    NoSound,
+    Unknown,
+    Unsupported,
+}
+
+impl Permission {
+    /// permission.m's `WaftPermission` value.
+    pub fn from_code(code: i32) -> Permission {
+        match code {
+            1 => Permission::NotDetermined,
+            2 => Permission::Denied,
+            3 => Permission::Allowed,
+            4 => Permission::Quiet,
+            5 => Permission::NoBanners,
+            6 => Permission::NoSound,
+            _ => Permission::Unknown,
+        }
+    }
+
+    /// `permissionLabel` (NotificationPermissionRow.tsx), the source text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Permission::NotDetermined => "允许系统通知，Waft 最小化时也能提醒你收新邮件。",
+            Permission::Denied => "系统已关闭 Waft 的通知",
+            Permission::Allowed => "系统已允许 Waft 发送通知",
+            Permission::NoBanners => "系统已关闭通知横幅",
+            Permission::NoSound => "系统已关闭通知声音",
+            Permission::Quiet => "系统已关闭通知横幅和声音",
+            Permission::Unknown | Permission::Unsupported => "无法读取系统通知状态",
+        }
+    }
+}
+
+/// One notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    /// The conversation a click opens.
+    pub thread: Option<String>,
+}
+
+/// The notification centre.
+pub trait Notifier: Send + Sync {
+    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>);
+    /// The permission; with `request`, the system asks the user first.
+    fn permission(&self, request: bool, done: Box<dyn FnOnce(Permission) + Send>);
+    /// 打开系统通知设置.
+    fn open_settings(&self) -> Result<(), String>;
+}
+
+/// The desktop's notification for `news`: "Waft" and its sentence in the interface
+/// language, opening `newest_unread` when clicked.
+pub fn notice_for(news: &NewMail, newest_unread: Option<String>) -> Notice {
+    Notice { title: "Waft".into(), body: news.text.clone(), thread: newest_unread }
+}
+
+/// The mail code asked for a notification: shown unless a Waft window is in front. The mail
+/// code only knows about the main window; a compose window in front counts too, as on the
+/// desktop (`is_any_window_in_use`).
+pub fn announce(news: NewMail, cx: &mut App) {
+    if cx.active_window().is_some() {
+        return;
+    }
+    let Some(system) = cx.try_global::<super::System>() else { return };
+    let notifier = system.notifier.clone();
+    let core = system.core.clone();
+    cx.background_spawn(async move {
+        // The newest unread conversation in the unified Inbox: the one a click opens.
+        let newest = core.and_then(|core| {
+            let query = waftmail_core::ThreadQuery { only_unread: true, limit: 1, ..waftmail_core::ThreadQuery::role("inbox") };
+            core.list_threads(&query).ok()?.into_iter().next().map(|t| t.id)
+        });
+        let notice = notice_for(&news, newest);
+        notifier.deliver(
+            &notice,
+            Box::new(|result| {
+                if let Err(e) = result {
+                    eprintln!("[waftmail-native] 新邮件通知发送失败: {e}");
+                }
+            }),
+        );
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn clicked(thread: *const std::ffi::c_char) {
+    let id = (!thread.is_null())
+        .then(|| unsafe { std::ffi::CStr::from_ptr(thread) }.to_string_lossy().into_owned())
+        .filter(|id| !id.is_empty());
+    send(SystemEvent::OpenConversation(id));
+}
+
+/// Listens for clicks on notifications (only in an app bundle on macOS).
+pub fn listen() {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("WAFT_NOTIFY_LOG").is_none() {
+        super::macos::notifications_listen(clicked);
+    }
+}
+
+/// Reads the permission again (Settings shows it), as the app does when its window comes to
+/// the front.
+pub fn refresh_permission(cx: &mut App) {
+    let Some(system) = cx.try_global::<super::System>() else { return };
+    let notifier = system.notifier.clone();
+    notifier.permission(false, Box::new(|state| send(SystemEvent::Permission(state))));
+}
+
+pub fn set_permission(state: Permission, cx: &mut App) {
+    crate::app::settings::notification_row::permission_read(cx);
+    if let Some(system) = super::system_mut(cx) {
+        system.permission = Some(state);
+    }
+    if let Some(main) = super::main_window(cx) {
+        let _ = main.handle.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
+/// 允许通知: macOS asks the user (its prompt), then the state is read again.
+pub fn request_permission(cx: &mut App) {
+    let Some(system) = cx.try_global::<super::System>() else { return };
+    system.notifier.permission(true, Box::new(|state| send(SystemEvent::Permission(state))));
+}
+
+pub fn open_settings(cx: &App) -> Result<(), String> {
+    match cx.try_global::<super::System>() {
+        Some(system) => system.notifier.open_settings(),
+        None => Err("no notifier".into()),
+    }
+}
+
+/// The permission is read again each time the main window comes to the front.
+pub fn follow_activation(window: &mut Window, view: &Entity<WaftApp>, cx: &mut App) {
+    refresh_permission(cx);
+    view.update(cx, |_, cx| {
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                refresh_permission(cx);
+                super::shell::check_room(cx);
+            }
+        })
+        .detach();
+    });
+}
+
+/// The notifier for this run.
+pub fn system_notifier() -> Arc<dyn Notifier> {
+    if let Some(path) = std::env::var_os("WAFT_NOTIFY_LOG") {
+        return Arc::new(Recorder { path: PathBuf::from(path) });
+    }
+    #[cfg(target_os = "macos")]
+    return Arc::new(MacNotifier);
+    #[cfg(not(target_os = "macos"))]
+    return Arc::new(Unsupported);
+}
+
+/// Writes each notification as a JSON line to a file, for tests; the permission reads as
+/// allowed.
+pub struct Recorder {
+    pub path: PathBuf,
+}
+
+impl Notifier for Recorder {
+    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        let line = serde_json::json!({ "title": notice.title, "body": notice.body, "thread": notice.thread });
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .map_err(|e| e.to_string());
+        done(written);
+    }
+
+    fn permission(&self, _request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
+        done(Permission::Allowed);
+    }
+
+    fn open_settings(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// UserNotifications, through the desktop's permission.m.
+#[cfg(target_os = "macos")]
+pub struct MacNotifier;
+
+#[cfg(target_os = "macos")]
+impl Notifier for MacNotifier {
+    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        super::macos::deliver(&notice.title, &notice.body, notice.thread.as_deref(), done);
+    }
+
+    fn permission(&self, request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
+        super::macos::notification_permission(request, move |code| done(Permission::from_code(code)));
+    }
+
+    /// The desktop's `open_notification_settings`: System Settings at Waft's notifications.
+    fn open_settings(&self) -> Result<(), String> {
+        let id = super::macos::bundle_identifier();
+        let url = if id.is_empty() {
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension".to_owned()
+        } else {
+            format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={id}")
+        };
+        std::process::Command::new("/usr/bin/open").arg(url).status().map_err(|e| e.to_string()).and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(format!("open exited with {s}"))
+            }
+        })
+    }
+}
+
+/// Windows and Linux: not built yet (the desktop uses Windows toasts and notify-rust).
+#[cfg(not(target_os = "macos"))]
+pub struct Unsupported;
+
+#[cfg(not(target_os = "macos"))]
+impl Notifier for Unsupported {
+    fn deliver(&self, _notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        done(Err("notifications are not built for this system yet".into()));
+    }
+
+    fn permission(&self, _request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
+        done(Permission::Unsupported);
+    }
+
+    fn open_settings(&self) -> Result<(), String> {
+        Err("notifications are not built for this system yet".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn the_notification_is_the_desktops_and_opens_the_newest_unread_conversation() {
+        let news = NewMail { count: 3, text: "You have new mail.".into() };
+        let notice = notice_for(&news, Some("t42".into()));
+        assert_eq!(notice, Notice { title: "Waft".into(), body: "You have new mail.".into(), thread: Some("t42".into()) });
+    }
+
+    #[test]
+    fn the_permission_codes_are_permission_ms() {
+        let states: Vec<_> = (0..=7).map(Permission::from_code).collect();
+        assert_eq!(
+            states,
+            [
+                Permission::Unknown,
+                Permission::NotDetermined,
+                Permission::Denied,
+                Permission::Allowed,
+                Permission::Quiet,
+                Permission::NoBanners,
+                Permission::NoSound,
+                Permission::Unknown
+            ]
+        );
+    }
+
+    #[test]
+    fn the_permission_row_reads_in_every_interface_language() {
+        let states = [
+            Permission::NotDetermined,
+            Permission::Denied,
+            Permission::Allowed,
+            Permission::Quiet,
+            Permission::NoBanners,
+            Permission::NoSound,
+            Permission::Unknown,
+        ];
+        let words: Vec<&str> = states
+            .iter()
+            .map(|s| s.label())
+            .chain(["允许通知", "打开系统通知设置", "无法打开系统通知设置，请在系统设置中查看 Waft 的通知。"])
+            .collect();
+        for lang in [Lang::ZhHant, Lang::En, Lang::Ja, Lang::Fr, Lang::Es] {
+            for source in &words {
+                assert_ne!(lang.t(source), *source, "{lang:?} has no words for {source}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_recorder_writes_one_line_per_notification() {
+        let dir = std::env::temp_dir().join(format!("waft-notify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let recorder = Recorder { path: path.clone() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        recorder.deliver(&notice_for(&NewMail { count: 1, text: "你有新邮件。".into() }, None), Box::new(move |r| tx.send(r).unwrap()));
+        assert_eq!(rx.recv().unwrap(), Ok(()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(line["title"], "Waft");
+        assert_eq!(line["body"], "你有新邮件。");
+        assert!(line["thread"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

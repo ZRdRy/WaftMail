@@ -1,0 +1,522 @@
+//! `--demo compose-e2e:<imap>:<smtp>`: the compose windows end to end, driven by
+//! tests/compose_e2e.rs against its loopback IMAP and SMTP servers, on a new data directory.
+//! The run adds an account on those servers, then works the compose windows as a person
+//! would, through the windows' own code (typing, 添加附件's files, a pasted picture, 发送, ⌘W,
+//! 继续编辑草稿, the `window.confirm` of an unconfirmed send). After each step it prints
+//! `[compose-e2e] check <step>` and waits for the test, which looks at what the servers hold,
+//! to answer `ok` on stdin:
+//!
+//! 1. `draft-saved`: a new message typed, edited and saved again by the autosave: one draft,
+//!    in the database only (the app never puts drafts on the server).
+//! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
+//!    text, edited and sent: delivered once, the draft gone.
+//! 3. `attachments`: a file from the picker's path, one over 20 MB (refused), one removed
+//!    after closing was refused while it was read, and a pasted picture; sent: the bytes
+//!    arrive exactly.
+//! 4. `lose-reply` / `uncertain`: the server takes a message but its reply is lost: the send
+//!    is unconfirmed; editing it is refused, then asked (`window.confirm`): no keeps it,
+//!    yes opens it, and sending again delivers it once more, nothing on its own.
+//! 5. `archived`: a reply with 回复后归档 on: delivered, the conversation archived.
+//! 6. `reject-next` / `retried`: the server refuses a message: the send failed; 发送 pressed
+//!    twice on the reopened draft: delivered exactly once.
+//! 7. `windows`: two windows at once, the same draft opened twice brings its window forward,
+//!    and closing them all (as before an update) keeps the one with text as a draft.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::{AsyncWindowContext, Context, Image, ImageFormat, WeakEntity, Window, WindowHandle};
+use waftmail_core::models::{ComposeRequest, MessageDetail};
+use waftmail_core::{Core, ThreadQuery};
+
+use super::super::settings::values::Change;
+use super::super::WaftApp;
+use super::ComposeAction;
+use crate::compose::{self, ComposeWindow, ReplyMode};
+use waftmail_rich_text::PastedImage;
+
+const PASSWORD: &str = "loopback-app-password";
+/// The mailbox, as tests/compose_e2e.rs makes it.
+const USER: &str = "writer@example.test";
+
+type Step<T> = Result<T, String>;
+
+fn gone<E>(_: E) -> String {
+    "the window closed".to_owned()
+}
+
+impl WaftApp {
+    pub(in crate::app) fn compose_e2e(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ports: Vec<u16> = demo.split(':').skip(1).filter_map(|p| p.parse().ok()).collect();
+        if ports.len() != 2 {
+            println!("[compose-e2e] FAIL: usage --demo compose-e2e:<imap port>:<smtp port>");
+            std::process::exit(1);
+        }
+        let Some(core) = self.mailbox.core.clone().filter(|core| core.mail_started()) else {
+            println!("[compose-e2e] FAIL: the mail code is not running (needs a new --data-dir)");
+            std::process::exit(1);
+        };
+        if !self.mailbox.accounts.is_empty() {
+            println!("[compose-e2e] FAIL: needs a new, empty --data-dir");
+            std::process::exit(1);
+        }
+        // Sending is allowed in this run only: its one account is on loopback servers.
+        compose::LOOPBACK_SEND_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
+        cx.spawn_in(window, async move |this, cx| match run(&this, core, &ports, cx).await {
+            Ok(()) => {
+                println!("[compose-e2e] PASS");
+                cx.update(|_, cx| cx.quit()).ok();
+            }
+            Err(e) => {
+                println!("[compose-e2e] FAIL: {e}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    }
+}
+
+async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
+    cx.background_executor().timer(Duration::from_millis(ms)).await;
+}
+
+/// Polls `check` every 50 ms for up to `seconds`.
+async fn wait_until(cx: &mut AsyncWindowContext, what: &str, seconds: u64, mut check: impl FnMut(&mut AsyncWindowContext) -> Step<bool>) -> Step<()> {
+    let started = Instant::now();
+    loop {
+        if check(cx)? {
+            println!("[compose-e2e] {what}");
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(seconds) {
+            return Err(format!("timed out waiting for: {what}"));
+        }
+        pause(cx, 50).await;
+    }
+}
+
+/// Says the step is done and waits for the test's answer about the servers.
+async fn checkpoint(cx: &mut AsyncWindowContext, step: &str) -> Step<()> {
+    println!("[compose-e2e] check {step}");
+    let answer = cx
+        .background_executor()
+        .spawn(async move {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map(|_| line)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    match answer.trim() {
+        "ok" => Ok(()),
+        other => Err(format!("after {step} the servers are wrong: {other}")),
+    }
+}
+
+fn windows(cx: &mut AsyncWindowContext) -> Step<Vec<WindowHandle<ComposeWindow>>> {
+    cx.update(|_, cx| compose::open_windows(cx)).map_err(gone)
+}
+
+/// The compose window that opened after `before` (the windows open asynchronously).
+async fn new_window(cx: &mut AsyncWindowContext, before: &[WindowHandle<ComposeWindow>], what: &str) -> Step<WindowHandle<ComposeWindow>> {
+    let mut found = None;
+    wait_until(cx, what, 10, |cx| {
+        found = windows(cx)?.into_iter().find(|h| !before.iter().any(|b| b.window_id() == h.window_id()));
+        Ok(found.is_some())
+    })
+    .await?;
+    let handle = found.ok_or("no window")?;
+    // Its first frame, so it has laid out and taken focus.
+    pause(cx, 300).await;
+    Ok(handle)
+}
+
+fn with<R>(
+    cx: &mut AsyncWindowContext,
+    handle: WindowHandle<ComposeWindow>,
+    f: impl FnOnce(&mut ComposeWindow, &mut Window, &mut Context<ComposeWindow>) -> R,
+) -> Step<R> {
+    handle.update(cx, f).map_err(|_| "the compose window closed".to_owned())
+}
+
+fn is_open(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) -> Step<bool> {
+    Ok(windows(cx)?.iter().any(|h| h.window_id() == handle.window_id()))
+}
+
+/// The conversations of one folder role with this subject, and their draft messages.
+async fn drafts_titled(core: &Core, cx: &mut AsyncWindowContext, subject: &str) -> Step<Vec<MessageDetail>> {
+    let (core, subject) = (core.clone(), subject.to_owned());
+    cx.background_executor().spawn(async move {
+        let threads = core.list_threads(&ThreadQuery::role("drafts")).map_err(|e| e.message().to_owned())?;
+        let mut drafts = Vec::new();
+        for thread in threads.iter().filter(|t| t.subject == subject) {
+            if let Some(detail) = core.get_thread_detail(&thread.id, false).map_err(|e| e.message().to_owned())? {
+                drafts.extend(detail.messages.into_iter().filter(|m| m.is_draft));
+            }
+        }
+        Ok(drafts)
+    })
+    .await
+}
+
+async fn subjects_in(core: &Core, cx: &mut AsyncWindowContext, role: &str) -> Step<Vec<String>> {
+    let (core, role) = (core.clone(), role.to_owned());
+    cx.background_executor().spawn(async move {
+        let threads = core.list_threads(&ThreadQuery::role(role)).map_err(|e| e.message().to_owned())?;
+        Ok(threads.into_iter().map(|t| t.subject).collect())
+    })
+    .await
+}
+
+async fn stored(core: &Core, cx: &mut AsyncWindowContext, draft_id: &str) -> Step<Option<ComposeRequest>> {
+    let (core, id) = (core.clone(), draft_id.to_owned());
+    cx.background_executor().spawn(async move { core.draft_request(&id).map_err(|e| e.message().to_owned()) }).await
+}
+
+/// The send of the draft `subject` ended: delivered (its draft gone), or the draft says how.
+async fn wait_delivery(core: &Core, cx: &mut AsyncWindowContext, subject: &str, outcome: &str) -> Step<()> {
+    let started = Instant::now();
+    loop {
+        let drafts = drafts_titled(core, cx, subject).await?;
+        let state = drafts.first().and_then(|d| d.local_state.clone());
+        let done = match outcome {
+            "sent" => drafts.is_empty(),
+            other => state.as_deref() == Some(other),
+        };
+        if done {
+            println!("[compose-e2e] {subject}: {outcome}");
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err(format!("{subject}: no {outcome} delivery (drafts {}, state {state:?})", drafts.len()));
+        }
+        pause(cx, 100).await;
+    }
+}
+
+/// Sends the window's message, accepting the confirmation if one comes up, and waits until
+/// the window has closed (the message is in the outbox).
+async fn send(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) -> Step<()> {
+    with(cx, handle, |view, window, cx| view.press_send(window, cx))?;
+    pause(cx, 50).await;
+    if is_open(cx, handle)? {
+        if let Ok(Some(title)) = with(cx, handle, |view, _, _| view.confirm_title()) {
+            println!("[compose-e2e] confirmed before sending: {title}");
+            with(cx, handle, |view, window, cx| view.answer_confirm(true, window, cx))?;
+        }
+    }
+    wait_until(cx, "the message is in the outbox and its window closed", 20, |cx| Ok(!is_open(cx, handle)?)).await
+}
+
+/// The files the test made for the run, beside the data directory.
+fn test_file(core: &Core, name: &str) -> PathBuf {
+    core.data_dir().parent().unwrap_or(core.data_dir()).join("files").join(name)
+}
+
+async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut AsyncWindowContext) -> Step<()> {
+    use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, ServerConfig};
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(gone)
+    };
+    let account = core
+        .add_password_account(AddPasswordAccountRequest {
+            provider: ProviderKind::CustomImap,
+            email: USER.into(),
+            display_name: Some("Writer".into()),
+            password: PASSWORD.into(),
+            color: None,
+            server_config: ServerConfig {
+                imap_host: "127.0.0.1".into(),
+                imap_port: ports[0],
+                imap_tls: true,
+                pop3: None,
+                smtp_host: "127.0.0.1".into(),
+                smtp_port: ports[1],
+                smtp_tls: "tls".into(),
+                needs_imap_id: false,
+                oauth_client_id: None,
+            },
+        })
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let account_id = account.id.clone();
+    // New compose windows read the mailboxes again.
+    update(cx, &mut |_, _, cx| WaftApp::forget_compose_accounts(cx))?;
+    wait_until(cx, "the Inbox is listed", 60, |cx| {
+        this.update(cx, |app, _| app.list_settled() && app.mailbox.threads.iter().any(|t| t.subject == "Budget question")).map_err(gone)
+    })
+    .await?;
+    // Sent at once (no 撤销发送 wait), and 回复后归档 off until step 5.
+    update(cx, &mut |app, _, cx| {
+        app.change_setting(Change::SendDelaySeconds(0), cx);
+        app.change_setting(Change::ArchiveAfterReply(false), cx);
+    })?;
+
+    // 1. A new message, typed, then edited: the autosave keeps one draft, replaced each time.
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a compose window opened").await?;
+    let draft_id = with(cx, w, |view, window, cx| {
+        view.type_message(&["dana@example.test"], "Draft lifecycle", "<p>First version.</p>", window, cx);
+        view.draft_id().to_owned()
+    })?;
+    let mut saved = None;
+    let started = Instant::now();
+    while saved.as_ref().is_none_or(|r: &ComposeRequest| !r.html_body.contains("First version.")) {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("the autosave did not store the draft".into());
+        }
+        pause(cx, 50).await;
+        saved = stored(&core, cx, &draft_id).await?;
+    }
+    println!("[compose-e2e] the autosave stored the draft");
+    with(cx, w, |view, window, cx| view.set_body("<p>Second version.</p>", window, cx))?;
+    let started = Instant::now();
+    loop {
+        let saved = stored(&core, cx, &draft_id).await?;
+        if saved.as_ref().is_some_and(|r| r.html_body.contains("Second version.") && r.to == ["dana@example.test"]) {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("the edit was not saved: {saved:?}"));
+        }
+        pause(cx, 50).await;
+    }
+    let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
+    if drafts.len() != 1 || drafts[0].id != draft_id {
+        return Err(format!("expected one draft {draft_id}, found {:?}", drafts.iter().map(|d| &d.id).collect::<Vec<_>>()));
+    }
+    checkpoint(cx, "draft-saved").await?;
+
+    // 2. ⌘W keeps it (the same draft, not a second one); 继续编辑草稿 brings it back.
+    with(cx, w, |view, window, cx| {
+        view.set_body("<p>Third version.</p>", window, cx);
+        view.close(window, cx);
+    })?;
+    wait_until(cx, "⌘W saved the draft and closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
+    let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
+    if drafts.len() != 1 || !stored(&core, cx, &draft_id).await?.is_some_and(|r| r.html_body.contains("Third version.")) {
+        return Err(format!("closing left {} drafts, or not the last text", drafts.len()));
+    }
+    let before = windows(cx)?;
+    let id = draft_id.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    let w = new_window(cx, &before, "继续编辑草稿 opened the draft").await?;
+    let reopened = with(cx, w, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;
+    if reopened.0 != draft_id || !reopened.1.html_body.contains("Third version.") || reopened.1.subject != "Draft lifecycle" {
+        return Err(format!("the draft came back as {reopened:?}"));
+    }
+    // The same draft asked for again: its window comes forward, no second one.
+    let id = draft_id.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    pause(cx, 600).await;
+    if windows(cx)?.len() != 1 {
+        return Err("the same draft opened in a second window".into());
+    }
+    with(cx, w, |view, window, cx| view.set_body("<p>Final version.</p>", window, cx))?;
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Draft lifecycle", "sent").await?;
+    if stored(&core, cx, &draft_id).await?.is_some() {
+        return Err("the sent draft is still stored".into());
+    }
+    checkpoint(cx, "draft-sent").await?;
+
+    // 3. Attachments: the picker's files (one too large), one removed, a pasted picture.
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a second compose window opened").await?;
+    let (report, huge, big) = (test_file(&core, "report.bin"), test_file(&core, "huge.bin"), test_file(&core, "big.bin"));
+    let refused = with(cx, w, |view, window, cx| {
+        view.type_message(&["erin@example.test"], "Attachment bytes", "<p>Two files.</p>", window, cx);
+        view.attach_paths(vec![report.clone(), huge.clone()], cx);
+        // A file still being read: the window won't close yet.
+        view.attach_paths(vec![big.clone()], cx);
+        view.close(window, cx);
+        view.toast_list()
+    })?;
+    if !refused.iter().any(|t| t.contains("huge.bin") && t.contains("20 MB")) {
+        return Err(format!("the file over 20 MB was not refused: {refused:?}"));
+    }
+    if !refused.iter().any(|t| t == "附件正在读取，请稍后关闭窗口") {
+        return Err(format!("closing while a file was read was not refused: {refused:?}"));
+    }
+    wait_until(cx, "the picked files were read", 20, |cx| with(cx, w, |view, _, _| view.files_being_read() == 0)).await?;
+    let names = with(cx, w, |view, _, _| view.attachment_list().iter().map(|a| a.filename.clone()).collect::<Vec<_>>())?;
+    if names != ["report.bin", "big.bin"] {
+        return Err(format!("attached {names:?}"));
+    }
+    let png = std::fs::read(test_file(&core, "pasted.png")).map_err(|e| e.to_string())?;
+    with(cx, w, |view, _, cx| {
+        view.remove_attachment(1, cx);
+        view.attach_pasted(vec![PastedImage::Data(Image::from_bytes(ImageFormat::Png, png.clone()))], cx);
+    })?;
+    wait_until(cx, "the pasted picture was attached", 20, |cx| {
+        with(cx, w, |view, _, _| view.files_being_read() == 0 && view.attachment_list().len() == 2)
+    })
+    .await?;
+    let attached = with(cx, w, |view, _, _| view.attachment_list().to_vec())?;
+    if attached.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>() != ["report.bin", "image.png"]
+        || attached[1].mime_type != "image/png"
+        || attached.iter().any(|a| a.staged_id.is_none())
+    {
+        return Err(format!("attachments: {:?}", attached.iter().map(|a| (&a.filename, &a.mime_type, &a.staged_id)).collect::<Vec<_>>()));
+    }
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Attachment bytes", "sent").await?;
+    checkpoint(cx, "attachments").await?;
+
+    // 4. A send whose outcome is unknown, then editing it only after the user says so.
+    checkpoint(cx, "lose-reply").await?;
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a compose window for the unconfirmed send").await?;
+    let draft_id = with(cx, w, |view, window, cx| {
+        view.type_message(&["frank@example.test"], "Unconfirmed send", "<p>Did this arrive?</p>", window, cx);
+        view.draft_id().to_owned()
+    })?;
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Unconfirmed send", "uncertain").await?;
+    let refused = {
+        let (core, id) = (core.clone(), draft_id.clone());
+        cx.background_executor().spawn(async move { core.edit_draft_with_attachments(&id, false).await }).await
+    };
+    match refused {
+        Err(e) if e.message() == "请先在已发送中核对这封邮件" => println!("[compose-e2e] editing without the check was refused"),
+        other => return Err(format!("editing the unconfirmed send without the check: {other:?}")),
+    }
+    // In the reader, the draft shows its state; 继续编辑草稿 asks first.
+    let thread_id = drafts_titled(&core, cx, "Unconfirmed send").await?.first().map(|d| d.thread_id.clone()).ok_or("no draft")?;
+    let t = thread_id.clone();
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&t);
+        cx.notify();
+    })?;
+    let (t, d) = (thread_id.clone(), draft_id.clone());
+    wait_until(cx, "the reader shows the unconfirmed draft", 20, |cx| {
+        this.update(cx, |app, _| {
+            app.reader.thread.as_ref().is_some_and(|v| {
+                v.thread_id == t && v.cards.iter().any(|c| c.msg.id == d && c.msg.local_state.as_deref() == Some("uncertain"))
+            })
+        })
+        .map_err(gone)
+    })
+    .await?;
+    compose::SCRIPTED_ANSWERS.lock().map_err(|e| e.to_string())?.push_back(false);
+    let before = windows(cx)?;
+    let id = draft_id.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    pause(cx, 800).await;
+    if windows(cx)?.len() != before.len() {
+        return Err("the draft opened although the confirmation was declined".into());
+    }
+    compose::SCRIPTED_ANSWERS.lock().map_err(|e| e.to_string())?.push_back(true);
+    let id = draft_id.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    let w = new_window(cx, &before, "the confirmed edit opened the draft").await?;
+    let reopened = with(cx, w, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx).html_body))?;
+    if reopened.0 != draft_id || !reopened.1.contains("Did this arrive?") {
+        return Err(format!("the unconfirmed draft came back as {reopened:?}"));
+    }
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Unconfirmed send", "sent").await?;
+    // Nothing is sent again by itself.
+    pause(cx, 3000).await;
+    checkpoint(cx, "uncertain").await?;
+
+    // 5. 回复后归档: the reply is sent and its conversation leaves the Inbox.
+    update(cx, &mut |app, _, cx| app.change_setting(Change::ArchiveAfterReply(true), cx))?;
+    let thread = this
+        .update(cx, |app, _| app.mailbox.threads.iter().find(|t| t.subject == "Budget question").map(|t| t.id.clone()))
+        .map_err(gone)?
+        .ok_or("no Budget question in the Inbox")?;
+    let before = windows(cx)?;
+    let t = thread.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::Reply(t.clone(), ReplyMode::Reply), window, cx))?;
+    let w = new_window(cx, &before, "the reply window opened").await?;
+    let reply = with(cx, w, |view, window, cx| {
+        view.set_body("<p>Approved, go ahead.</p>", window, cx);
+        view.current_request(cx)
+    })?;
+    if reply.to != ["owner@example.test"] || reply.in_reply_to.is_none() {
+        return Err(format!("the reply goes to {:?}, in reply to {:?}", reply.to, reply.in_reply_to));
+    }
+    send(cx, w).await?;
+    wait_until(cx, "the replied conversation left the Inbox", 30, |cx| {
+        this.update(cx, |app, _| !app.mailbox.threads.iter().any(|t| t.id == thread)).map_err(gone)
+    })
+    .await?;
+    let started = Instant::now();
+    loop {
+        let left = {
+            let core = core.clone();
+            let account = account_id.clone();
+            cx.background_executor().spawn(async move { core.count_pending_ops(Some(&account)) }).await.map_err(|e| e.message().to_owned())?
+        };
+        let inbox = subjects_in(&core, cx, "inbox").await?;
+        let archive = subjects_in(&core, cx, "archive").await?;
+        if left == 0 && !inbox.iter().any(|s| s == "Budget question") && archive.iter().any(|s| s == "Budget question") {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err(format!("the archive did not reach the server: {left} waiting, inbox {inbox:?}, archive {archive:?}"));
+        }
+        pause(cx, 100).await;
+    }
+    checkpoint(cx, "archived").await?;
+    update(cx, &mut |app, _, cx| app.change_setting(Change::ArchiveAfterReply(false), cx))?;
+
+    // 6. The server refuses a message: the send failed and the draft stays; sent again from
+    // the draft (发送 pressed twice): delivered once.
+    checkpoint(cx, "reject-next").await?;
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a compose window for the refused send").await?;
+    let draft_id = with(cx, w, |view, window, cx| {
+        view.type_message(&["grace@example.test"], "Retry after failure", "<p>Second try.</p>", window, cx);
+        view.draft_id().to_owned()
+    })?;
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Retry after failure", "failed").await?;
+    let before = windows(cx)?;
+    let id = draft_id.clone();
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    let w = new_window(cx, &before, "the failed draft opened").await?;
+    let pressed = with(cx, w, |view, window, cx| {
+        view.press_send(window, cx);
+        let first = view.is_submitting();
+        view.press_send(window, cx);
+        first
+    })?;
+    if !pressed {
+        return Err("发送 did not start".into());
+    }
+    wait_until(cx, "the retried message is in the outbox", 20, |cx| Ok(!is_open(cx, w)?)).await?;
+    wait_delivery(&core, cx, "Retry after failure", "sent").await?;
+    pause(cx, 3000).await;
+    checkpoint(cx, "retried").await?;
+
+    // 7. Two windows at once; closing all of them (as before an update) keeps the one with
+    // text and leaves no draft for the empty one.
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let a = new_window(cx, &before, "window A opened").await?;
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let b = new_window(cx, &before, "window B opened").await?;
+    let (id_a, id_b) = (with(cx, a, |v, _, _| v.draft_id().to_owned())?, with(cx, b, |v, _, _| v.draft_id().to_owned())?);
+    if id_a == id_b {
+        return Err("two windows share a draft".into());
+    }
+    with(cx, a, |view, window, cx| view.type_message(&["heidi@example.test"], "Kept on close", "<p>Unsent.</p>", window, cx))?;
+    let closing = cx.update(|_, cx| compose::close_all_windows(cx)).map_err(gone)?;
+    if !closing.await {
+        return Err("the compose windows did not all close".into());
+    }
+    if stored(&core, cx, &id_a).await?.is_none_or(|r| r.subject != "Kept on close") {
+        return Err("closing the window lost its text".into());
+    }
+    if stored(&core, cx, &id_b).await?.is_some() {
+        return Err("closing the empty window saved a draft".into());
+    }
+    checkpoint(cx, "windows").await?;
+    Ok(())
+}

@@ -419,6 +419,11 @@ impl WaftApp {
                 self.list.fail = true;
                 self.refresh_threads(None, cx);
             }
+            // The conversation opened, its read not back yet: ReaderSkeleton (app/detail.rs).
+            "list-reader-loading" => {
+                self.list.still = true;
+                self.reader_loading_demo();
+            }
             "list-filter-unread" => self.set_filters(true, false, cx),
             "list-filter-attachment" => self.set_filters(false, true, cx),
             "list-filter-both" => self.set_filters(true, true, cx),

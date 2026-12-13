@@ -54,8 +54,23 @@ use shim::outbox::open_startup_database;
 use shim::perf_tests;
 use shim::outbox::{DELIVERY_CHANGED, DELIVERY_SLOTS};
 use shim::{
-    account_sync, commands, decision, desktop_update, mail_notifications, main_window, sign_in_notch, todos,
+    commands, decision, desktop_update, mail_notifications, main_window, sign_in_notch, todos,
 };
+// `src-tauri/src/account_sync/` is `crate::account_sync` itself, not a shim re-export: its tests
+// name it in `pub(in crate::account_sync)` (shim/account_sync.rs).
+// `deprecated`: trust.rs pins NAS certificates with `rustls::crypto::ring::default_provider`,
+// as the mail code here does (see shim/mod.rs).
+#[allow(dead_code, unused_imports, deprecated, clippy::all)]
+#[path = "shim/account_sync.rs"]
+mod account_sync;
+// `crate::local_network`, which WebDAV account sync uses (shim/local_network.rs).
+use shim::local_network;
+// `crate::reliability_tests`, whose scratch directories the credential vault's tests use.
+#[cfg(test)]
+use shim::reliability_tests;
+// `crate::tray`, which the menu bar's tests use (shim/shell.rs).
+#[cfg(test)]
+use shim::shell::tray;
 use app::{credentials, db, mail, privacy, providers, security, sign_in};
 use app::{ai, translate};
 // `http.rs` as it is, with a test-only route for the translation services (see shim/mod.rs).
@@ -73,6 +88,10 @@ mod settings;
 pub mod assistant;
 mod translation;
 pub use translation::provider_display_name;
+// WebDAV account sync and the mail credential backup (webdav.rs).
+pub mod webdav;
+// The tray, menu bar, notch and autostart words and rules, for the native app's (system.rs).
+pub mod system;
 
 pub use settings::{AccountProfile, MailboxProfile};
 pub use api::{AgentAccess, ContactImport};

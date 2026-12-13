@@ -1,6 +1,10 @@
 //! The main window's side of the compose window: `openCompose`, `openReply`, editing and
 //! discarding a saved draft (`handleEditDraft`, `discardDraft`) and `finishCompose`, as the
-//! app's store and reader do them. The compose window itself is `crate::compose`.
+//! app's store and reader do them. The compose window itself is `crate::compose`. The
+//! compose windows' end-to-end run (`--demo compose-e2e:…`) is in compose_e2e.rs.
+
+#[path = "compose_e2e.rs"]
+mod e2e;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -103,6 +107,9 @@ impl WaftApp {
                 let _ = me.update(cx, |app, cx| app.compose_finished(finished, cx));
             }),
             demo: None,
+            // The decision model isn't part of this build's core yet: Send asks nothing more
+            // than the checks every message gets (as the app does with no model turned on).
+            decision_check: None,
         });
         cx.set_global(ComposeHost { env: env.clone() });
         env
@@ -288,6 +295,13 @@ impl WaftApp {
         if !uncertain {
             return self.open_saved_draft(message_id, false, window, cx);
         }
+        // The end-to-end run answers for the user (`window.confirm`).
+        if let Some(answer) = compose::scripted_answer() {
+            if answer {
+                self.open_saved_draft(message_id, true, window, cx);
+            }
+            return;
+        }
         let lang = self.lang;
         let (ok, cancel) = (lang.t("确定"), lang.t("取消"));
         let answer = window.prompt(
@@ -307,14 +321,27 @@ impl WaftApp {
     }
 
     /// `editLocalDraft(id, confirmUncertain)`, then the compose window with the draft; a draft
-    /// kept only on the server opens from the message itself (`mode: "new"`).
+    /// kept only on the server opens from the message itself (`mode: "new"`). The draft is
+    /// read off the window's thread, after any save still on its way.
     fn open_saved_draft(&mut self, message_id: &str, confirm_uncertain: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = self.lang;
         let env = self.compose_env(cx);
-        let saved = match &env.store {
-            DraftStore::Core(core) => core.edit_local_draft(message_id, confirm_uncertain).map_err(|e| e.message().to_owned()),
-            DraftStore::Memory(memory) => Ok(memory.borrow().drafts.get(message_id).cloned()),
-        };
+        let saved = env.store.edit(message_id, confirm_uncertain);
+        let id = message_id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = saved.await;
+            let _ = this.update_in(cx, |app, window, cx| app.open_edited_draft(&id, saved, window, cx));
+        })
+        .detach();
+    }
+
+    fn open_edited_draft(
+        &mut self,
+        message_id: &str,
+        saved: Result<Option<waftmail_core::models::ComposeRequest>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang;
         match saved {
             Ok(Some(request)) => self.open_compose(ComposePartial::from_request(request), None, window, cx),
             Ok(None) => {
@@ -349,21 +376,33 @@ impl WaftApp {
         }
     }
 
-    /// `discardDraft(messageId)`.
+    /// `discardDraft(messageId)`: after the saves still on their way (the compose windows'
+    /// writes go in order), off the window's thread.
     fn discard_draft(&mut self, message_id: &str, cx: &mut Context<Self>) {
-        let lang = self.lang;
         let env = self.compose_env(cx);
-        match env.store.discard(message_id) {
-            Ok(done) => {
-                self.reload_drafts(cx);
-                if done.anything() {
-                    let undo = MenuAction::Compose(ComposeAction::UndoDiscard(done));
-                    // A draft written here is gone for good once the notice leaves, so it stays
-                    // twice as long as the others (`discardedToast`).
-                    let lifetime = std::time::Duration::from_millis(8000);
-                    self.toast_for(ToastKind::Success, lang.t("已舍弃草稿"), Some((lang.t("撤销"), undo)), lifetime, cx);
-                }
+        let discarded = env.store.discard(message_id);
+        cx.spawn(async move |this, cx| {
+            let done = discarded.await;
+            let _ = this.update(cx, |app, cx| {
+                app.reload_drafts(cx);
+                app.drafts_discarded(done, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 已舍弃草稿 with 撤销, or why it didn't work.
+    fn drafts_discarded(&mut self, done: Result<compose::Discarded, String>, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        match done {
+            Ok(done) if done.anything() => {
+                let undo = MenuAction::Compose(ComposeAction::UndoDiscard(done));
+                // A draft written here is gone for good once the notice leaves, so it stays
+                // twice as long as the others (`discardedToast`).
+                let lifetime = std::time::Duration::from_millis(8000);
+                self.toast_for(ToastKind::Success, lang.t("已舍弃草稿"), Some((lang.t("撤销"), undo)), lifetime, cx);
             }
+            Ok(_) => {}
             Err(e) => self.toast(ToastKind::Error, reply::ui_text(lang, "操作未完成：{0}", &[&e]), None, cx),
         }
     }
@@ -372,23 +411,22 @@ impl WaftApp {
     /// conversations go and the mail they answer stays; the open one gives way to the next,
     /// then 已舍弃草稿 with 撤销.
     pub(super) fn discard_threads(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let lang = self.lang;
         let before = self.visible_ids();
         let current = self.selected.clone();
         let env = self.compose_env(cx);
-        match env.store.discard_threads(&ids) {
-            Ok(done) => {
-                // Deleting in Drafts takes them out of the list at once (`mutateThreads`).
-                self.list_changed(&ids, true, &before, current, cx);
-                cx.notify();
-                if done.anything() {
-                    let undo = MenuAction::Compose(ComposeAction::UndoDiscard(done));
-                    let lifetime = std::time::Duration::from_millis(8000);
-                    self.toast_for(ToastKind::Success, lang.t("已舍弃草稿"), Some((lang.t("撤销"), undo)), lifetime, cx);
+        let discarded = env.store.discard_threads(&ids);
+        cx.spawn(async move |this, cx| {
+            let done = discarded.await;
+            let _ = this.update(cx, |app, cx| {
+                if done.is_ok() {
+                    // Deleting in Drafts takes them out of the list (`mutateThreads`).
+                    app.list_changed(&ids, true, &before, current, cx);
+                    cx.notify();
                 }
-            }
-            Err(e) => self.toast(ToastKind::Error, reply::ui_text(lang, "操作未完成：{0}", &[&e]), None, cx),
-        }
+                app.drafts_discarded(done, cx);
+            });
+        })
+        .detach();
     }
 
     /// The lists again after drafts changed (`refreshAll`; sample drafts are not listed).
@@ -422,11 +460,18 @@ impl WaftApp {
             ComposeAction::DiscardDraft(id) => self.discard_draft(&id, cx),
             ComposeAction::UndoDiscard(done) => {
                 let env = self.compose_env(cx);
-                if let Err(e) = env.store.undo_discard(done) {
-                    let text = reply::ui_text(self.lang, "操作未完成：{0}", &[&e]);
-                    self.toast(ToastKind::Error, text, None, cx);
-                }
-                self.reload_drafts(cx);
+                let undone = env.store.undo_discard(done);
+                cx.spawn(async move |this, cx| {
+                    let undone = undone.await;
+                    let _ = this.update(cx, |app, cx| {
+                        if let Err(e) = undone {
+                            let text = reply::ui_text(app.lang, "操作未完成：{0}", &[&e]);
+                            app.toast(ToastKind::Error, text, None, cx);
+                        }
+                        app.reload_drafts(cx);
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -449,9 +494,16 @@ impl WaftApp {
     /// `--demo compose…`: a compose window at startup, for screenshots. `compose` is a new
     /// message; `compose-reply`, `compose-reply-all` and `compose-forward` answer the selected
     /// conversation (`--select`); a further `:quote`, `:cc`, `:from` or `:ai` opens that part,
-    /// and `:type`, `:send` or `:send-empty` exercise the draft and send checks.
+    /// `:filled`, `:attachments`, `:suggest` and `:invalid` show those states, `:check-subject`,
+    /// `:check-attachment` and `:check-reply` the confirmation before sending (compose/window/
+    /// demo.rs), and `:type`, `:send` or `:send-empty` exercise the draft and send checks. A
+    /// `+min` after the part opens the window at its smallest.
     /// `compose-edit` reopens the draft of the selected conversation (with `--data-dir`).
     pub(super) fn compose_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The compose windows against loopback servers (compose_e2e.rs).
+        if demo.starts_with("compose-e2e") {
+            return self.compose_e2e(demo, window, cx);
+        }
         let (what, part) = demo.split_once(':').map_or((demo, None), |(w, p)| (w, Some(p.to_owned())));
         let mode = match what {
             "compose-reply" => Some(ReplyMode::Reply),
@@ -475,7 +527,7 @@ impl WaftApp {
         match (mode, self.selected.clone()) {
             (Some(mode), Some(id)) => self.open_reply(&id, mode, part, window, cx),
             (Some(_), None) => eprintln!("[waftmail-native] {demo} needs --select THREAD_ID"),
-            (None, _) => self.open_compose(ComposePartial::default(), part, window, cx),
+            (None, _) => self.open_compose(compose::demo_partial(part.as_deref()), part, window, cx),
         }
     }
 

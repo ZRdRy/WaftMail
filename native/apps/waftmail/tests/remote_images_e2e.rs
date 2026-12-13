@@ -79,7 +79,12 @@ fn remote_pictures_load_as_in_the_app() {
     ];
     folders[0].add(html_mail("pictures-a@example.test", "Alice <alice@example.test>", "Pictures A", &now, &a), &[]);
     folders[0].add(html_mail("pictures-b@example.test", "Bea <bea@example.test>", "Pictures B", &now, &b), &[]);
-    let c = format!(r#"<p>One more.</p><p><img src="{}" alt="c"></p>"#, https("/png/220x110/c-one"));
+    // C's picture comes in 1x and 2x: the app asks for the one for its display, as WebKit.
+    let c = format!(
+        r#"<p>One more.</p><p><img src="{one}" srcset="{one} 1x, {two} 2x" alt="c"></p>"#,
+        one = https("/png/220x110/c-one"),
+        two = https("/png/440x220/c-two"),
+    );
     folders[0].add(html_mail("pictures-c@example.test", "Cy <cy@example.test>", "Pictures C", &now, &c), &[]);
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
@@ -130,7 +135,14 @@ fn remote_pictures_load_as_in_the_app() {
     // B's: only once, after 显示这封邮件的图片. C's once, opened with the setting off.
     assert_eq!(count("/png/200x150/b-one"), 1, "{paths:?}");
     assert_eq!(count("/png/160x120/b-two"), 1, "{paths:?}");
-    assert_eq!(count("/png/220x110/c-one"), 1, "{paths:?}");
+    let scale: f32 = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("[images-e2e] display scale: "))
+        .and_then(|s| s.parse().ok())
+        .expect("the app said its display scale");
+    let (c_wanted, c_not) = if scale >= 2.0 { ("/png/440x220/c-two", "/png/220x110/c-one") } else { ("/png/220x110/c-one", "/png/440x220/c-two") };
+    assert_eq!(count(c_wanted), 1, "at {scale}x: {paths:?}");
+    assert_eq!(count(c_not), 0, "at {scale}x: {paths:?}");
     // Never the tracker pixel, and nothing over plain http (directly or redirected).
     assert_eq!(count("/png/1x1/a-pixel"), 0, "{paths:?}");
     assert_eq!(*pictures.plain_hits.lock().unwrap(), 0, "plain http was asked");

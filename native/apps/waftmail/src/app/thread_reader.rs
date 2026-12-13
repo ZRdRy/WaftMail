@@ -591,7 +591,10 @@ impl WaftApp {
     /// placeholders in their place and counts them); trackers are removed while 阻止跟踪器
     /// (`blockTrackers`) is on.
     fn make_body(&self, raw: &str, message_id: &str, allow_remote: bool) -> MadeBody {
-        let policy = ResourcePolicy { allow_remote, ..ResourcePolicy::default() };
+        // `srcset` is chosen for the column and display the last body was painted in; before
+        // any was, for the window's display and the default column.
+        let (column_width, display_density) = waftmail_mail_view::last_painted_display().unwrap_or((0.0, 1.0));
+        let policy = ResourcePolicy { allow_remote, column_width, display_density, ..ResourcePolicy::default() };
         let sanitized = sanitize_email_html(
             raw,
             &SanitizeOptions {

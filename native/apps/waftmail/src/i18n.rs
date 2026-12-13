@@ -60,9 +60,9 @@ impl Lang {
             .unwrap_or_else(|| source.to_owned())
     }
 
-    /// `uiDiagnostic`: a message from the mail core, translated whole, or after a heading
-    /// ("标题：detail" or an address before the colon). The catalog's placeholder patterns
-    /// aren't matched yet, so such a message stays in Chinese.
+    /// `uiDiagnostic`: a message from the mail core, translated whole, as one of the
+    /// catalog's texts with values (`连接成功（模型：{0}）`, each value translated in turn), or
+    /// after a heading ("标题：detail" or an address before the colon).
     pub fn diagnostic(self, source: &str) -> String {
         if self == Lang::ZhCn || !source.chars().any(is_han) {
             return source.to_owned();
@@ -70,6 +70,16 @@ impl Lang {
         let exact = self.t(source);
         if exact != source {
             return exact;
+        }
+        for (key, pattern, indexes) in diagnostic_patterns() {
+            if let Some(found) = pattern.captures(source) {
+                let mut values = vec![String::new(); indexes.iter().max().map_or(0, |m| m + 1)];
+                for (position, index) in indexes.iter().enumerate() {
+                    values[*index] = self.diagnostic(&found[position + 1]);
+                }
+                let values: Vec<&str> = values.iter().map(String::as_str).collect();
+                return self.tf(key, &values);
+            }
         }
         let Some(at) = source.find([':', '：']) else { return source.to_owned() };
         let (heading, rest) = source.split_at(at);
@@ -95,7 +105,80 @@ impl Lang {
     }
 }
 
+/// `getDiagnosticPatterns`: every text of the English catalog with values, in the catalog's
+/// order, as an expression matching the source text with any values (`(.+?)` each, the
+/// whole text), and which value each group is.
+fn diagnostic_patterns() -> &'static [(String, regex::Regex, Vec<usize>)] {
+    static PATTERNS: OnceLock<Vec<(String, regex::Regex, Vec<usize>)>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let placeholder = regex::Regex::new(r"\{(\d+)\}").unwrap();
+        ordered_keys(include_str!("../../../../src/i18n/messages/en.json"))
+            .into_iter()
+            .filter(|key| placeholder.is_match(key))
+            .filter_map(|key| {
+                let mut source = String::from("(?s)^");
+                let mut indexes = Vec::new();
+                let mut last = 0;
+                for found in placeholder.captures_iter(&key) {
+                    let whole = found.get(0).unwrap();
+                    // `prefix`: a text that starts with a value is never matched.
+                    if whole.start() == 0 {
+                        return None;
+                    }
+                    source.push_str(&regex::escape(&key[last..whole.start()]));
+                    source.push_str("(.+?)");
+                    indexes.push(found[1].parse().ok()?);
+                    last = whole.end();
+                }
+                source.push_str(&regex::escape(&key[last..]));
+                source.push('$');
+                Some((key.clone(), regex::Regex::new(&source).ok()?, indexes))
+            })
+            .collect()
+    })
+}
+
+/// The keys of a catalog file, in its order (`Object.keys`).
+fn ordered_keys(json: &str) -> Vec<String> {
+    struct Keys(Vec<String>);
+    impl<'de> serde::Deserialize<'de> for Keys {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visit;
+            impl<'de> serde::de::Visitor<'de> for Visit {
+                type Value = Keys;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("an object of texts")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
+                    let mut keys = Vec::new();
+                    while let Some((key, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                        keys.push(key);
+                    }
+                    Ok(Keys(keys))
+                }
+            }
+            d.deserialize_map(Visit)
+        }
+    }
+    serde_json::from_str::<Keys>(json).map(|k| k.0).unwrap_or_default()
+}
+
 /// `\p{Script=Han}` for the characters messages use.
 fn is_han(c: char) -> bool {
     matches!(c as u32, 0x2E80..=0x2FDF | 0x3005 | 0x3007 | 0x3021..=0x3029 | 0x3038..=0x303B | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lang;
+
+    #[test]
+    fn messages_with_values_are_translated_as_the_app_translates_them() {
+        assert_eq!(Lang::En.diagnostic("连接成功（模型：deepseek-flash）"), "Connected (model: deepseek-flash)");
+        assert_eq!(Lang::Ja.diagnostic("连接成功（模型：deepseek-flash）"), "接続しました（モデル: deepseek-flash）");
+        assert_eq!(Lang::En.diagnostic("AI 服务暂时出错（503），请稍后重试"), "The AI service is having trouble (503). Try again later.");
+        assert_eq!(Lang::ZhCn.diagnostic("连接成功（模型：deepseek-flash）"), "连接成功（模型：deepseek-flash）");
+        // Neither a text of the catalog nor one with a heading it knows: as it came.
+        assert_eq!(Lang::En.diagnostic("完全未知的错误"), "完全未知的错误");
+    }
 }

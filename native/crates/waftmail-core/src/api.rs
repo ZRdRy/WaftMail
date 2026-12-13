@@ -449,6 +449,16 @@ impl Core {
         Ok(StagedAttachment { staged_id, size: bytes.len() as i64 })
     }
 
+    /// Test builds only (feature `test-support`): stores `account` as a sign-in would have,
+    /// with its default folders, without asking any server and without credentials. For tests
+    /// that need an account of some shape, such as an OAuth mailbox waiting for 重新授权.
+    #[cfg(feature = "test-support")]
+    pub fn insert_account_for_test(&self, account: &Account) -> Result<()> {
+        self.db.insert_account(account)?;
+        self.db.ensure_default_folders(&account.id)?;
+        Ok(())
+    }
+
     /// The database layer itself, for code in this crate (the sample seeding).
     pub(crate) fn database(&self) -> &Database {
         &self.db

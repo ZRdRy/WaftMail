@@ -99,6 +99,9 @@ pub(crate) struct DetailState {
     pub stats: Cell<(u64, Duration)>,
     /// A slow disk, for app/list_e2e.rs: each read waits this long before it comes back.
     pub delay: Option<Duration>,
+    /// The conversation just opened by the user, to mark read once it is read
+    /// (`markReadOnOpen`; not one opened by a refresh or in place of one moved away).
+    pub mark_on_open: Option<String>,
 }
 
 impl DetailState {
@@ -135,6 +138,7 @@ impl DetailState {
             skeleton_since: Cell::new(None),
             stats: Cell::new((0, Duration::ZERO)),
             delay: None,
+            mark_on_open: None,
         }
     }
 }
@@ -155,19 +159,26 @@ impl WaftApp {
         let spam = known.as_ref().map_or(self.folder == "spam", |t| t.folder == "spam");
         let Some(core) = self.mailbox.core.clone() else {
             self.detail.waiting = None;
+            self.mark_opened(&id, None);
+            let known = self.selected_thread().cloned();
             return Some(known.and_then(|t| self.mailbox.sample_message(&t)).into_iter().collect());
         };
         if !self.detail.painted {
             self.detail.waiting = None;
             return match core.get_thread_detail(&id, spam) {
                 Ok(Some(detail)) => {
-                    self.opened(&id, &detail, known.is_none());
+                    self.opened(&detail);
+                    self.mark_opened(&id, Some(detail.summary.is_unread));
                     self.detail.cache.put(detail.clone());
                     Some(detail.messages)
                 }
-                Ok(None) => Some(Vec::new()),
+                Ok(None) => {
+                    self.detail.mark_on_open = None;
+                    Some(Vec::new())
+                }
                 Err(e) => {
                     eprintln!("[reader] {id} could not be read: {}", e.message());
+                    self.detail.mark_on_open = None;
                     Some(Vec::new())
                 }
             };
@@ -176,7 +187,8 @@ impl WaftApp {
         if self.detail.fresh.take().as_ref() == Some(&key) {
             if let Some(detail) = self.detail.cache.get(&id, spam).cloned() {
                 self.detail.waiting = None;
-                self.opened(&id, &detail, known.is_none());
+                self.opened(&detail);
+                self.mark_opened(&id, Some(detail.summary.is_unread));
                 return Some(detail.messages);
             }
         }
@@ -194,7 +206,7 @@ impl WaftApp {
         }
         if let Some(detail) = self.detail.cache.get(&id, spam).cloned() {
             self.detail.waiting = None;
-            self.opened(&id, &detail, false);
+            self.opened(&detail);
             return Some(detail.messages);
         }
         self.detail.waiting = Some(id);
@@ -203,19 +215,30 @@ impl WaftApp {
     }
 
     /// A conversation the list doesn't hold, read for the reader: its summary is kept
-    /// (`mailbox.detached`), and when `unknown` (opened before it was read) and unread it is
-    /// marked read as opening it does (`markReadOnOpen`).
-    fn opened(&mut self, id: &str, detail: &ThreadDetail, unknown: bool) {
-        if self.mailbox.thread(id).is_some() {
+    /// (`mailbox.detached`).
+    fn opened(&mut self, detail: &ThreadDetail) {
+        if self.mailbox.thread(&detail.summary.id).is_some() {
             return;
         }
         let role = if detail.summary.is_spam { "spam" } else { "inbox" };
         self.mailbox.detached = Some(Thread::from_summary(detail.summary.clone(), role));
-        if unknown && detail.summary.is_unread && self.settings.values.mark_read_on_open {
-            self.note_marked_read(id);
-            if let Err(e) = self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
-                eprintln!("[waftmail-native] could not mark {id} read: {e}");
-            }
+    }
+
+    /// `selectThread` after its read: the conversation the user opened, if it is unread
+    /// (`detail.summary.isUnread`, or the list's flag in sample mode), is marked read, in the
+    /// database too, without a toast; under 未读 it stays open in this scope. A failed write
+    /// leaves it unread, as in the app. A read for anything else marks nothing.
+    fn mark_opened(&mut self, id: &str, unread: Option<bool>) {
+        if self.detail.mark_on_open.as_deref() != Some(id) {
+            return;
+        }
+        self.detail.mark_on_open = None;
+        if !unread.unwrap_or_else(|| self.mailbox.thread(id).is_some_and(|t| t.unread)) {
+            return;
+        }
+        self.note_marked_read(id);
+        if let Err(e) = self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
+            eprintln!("[waftmail-native] could not mark {id} read: {e}");
         }
     }
 
@@ -232,19 +255,21 @@ impl WaftApp {
             return;
         }
         let started = Instant::now();
-        let known = self.selected_thread().is_some();
         let messages = match result {
             Ok(Some(detail)) => {
-                self.opened(&read.thread_id, &detail, !known);
+                self.opened(&detail);
+                self.mark_opened(&read.thread_id, Some(detail.summary.is_unread));
                 self.prefetch_neighbours(&read.thread_id, read.spam, cx);
                 detail.messages
             }
             Ok(None) => {
                 eprintln!("[reader] conversation {} is gone", read.thread_id);
+                self.detail.mark_on_open = None;
                 Vec::new()
             }
             Err(e) => {
                 eprintln!("[reader] {} could not be read: {e}", read.thread_id);
+                self.detail.mark_on_open = None;
                 let text = self.lang.diagnostic(&e);
                 self.toast(ToastKind::Error, text, None, cx);
                 Vec::new()
@@ -419,6 +444,19 @@ impl WaftApp {
                 column.opacity(if still { 1. } else { pulse_opacity(1., Duration::ZERO, started.elapsed()) })
             }))
             .into_any_element()
+    }
+
+    /// `--demo list-reader-loading`: the open conversation as it is while its read hasn't
+    /// come back (sample mode reads it at once): nothing shown yet, and so not marked read.
+    pub(super) fn reader_loading_demo(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        self.detail.version += 1;
+        if let Err(e) = self.mailbox.apply(&[id.clone()], ThreadAction::Unread, self.folder) {
+            eprintln!("[waftmail-native] {e}");
+        }
+        self.list.touch();
+        self.detail.waiting = Some(id);
+        self.reader.thread = None;
     }
 
     /// Called when the reader shows something else than the skeleton.

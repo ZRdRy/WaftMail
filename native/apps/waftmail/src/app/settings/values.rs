@@ -73,7 +73,16 @@ impl Page {
     pub fn ported(self) -> bool {
         matches!(
             self,
-            Page::General | Page::Accounts | Page::Contacts | Page::Reading | Page::Compose | Page::Translation | Page::Shortcuts | Page::Agent | Page::About
+            Page::General
+                | Page::Accounts
+                | Page::Contacts
+                | Page::Reading
+                | Page::Compose
+                | Page::Ai
+                | Page::Translation
+                | Page::Shortcuts
+                | Page::Agent
+                | Page::About
         )
     }
 

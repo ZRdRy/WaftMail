@@ -59,6 +59,12 @@ mod tests {
     include!("../../../../../src-tauri/src/agent/tests.rs");
 }
 
+/// The bridge as the native client runs it, on a data directory of its own.
+#[cfg(test)]
+mod native_tests {
+    include!("agent_native_tests.rs");
+}
+
 pub(crate) use mail::InboxItem;
 
 /// Stands in for `tauri::WebviewWindow` as `get_agent_access` and `save_agent_access` use it:

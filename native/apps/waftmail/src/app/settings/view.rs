@@ -19,6 +19,7 @@ use crate::scrollbar::GUTTER;
 use crate::theme::{shadows, Shadow, Theme};
 use crate::widgets::{icon, tabular_nums};
 
+mod ai_page;
 mod translation_page;
 
 const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
@@ -387,7 +388,9 @@ impl WaftApp {
             .child(div().flex_1().min_w_0().child(row_text(t, self.lang.t("界面语言"), None)))
             .child(self.select_box("language", languages, values::lang_tag(self.lang), window, cx))
             .into_any_element();
-        let (close_text, minimized_text) = values::background_descriptions(v.menu_bar_mode);
+        // `menuBarRoom`: whether macOS found room for the menu bar item (src/system/shell.rs).
+        let menu_bar_room = cx.try_global::<crate::system::System>().and_then(|s| s.menu_bar_room);
+        let (close_text, minimized_text) = values::background_descriptions(v.menu_bar_mode && menu_bar_room != Some(false));
         vec![
             card(
                 t,
@@ -405,8 +408,8 @@ impl WaftApp {
                         |a, on, cx| a.change_setting(Change::NewMailNotifications(on), cx),
                         cx,
                     )),
-                    // `NotificationPermissionRow`: nothing while notifications are allowed.
-                    None,
+                    // `NotificationPermissionRow` (settings/notification_row.rs).
+                    self.notification_permission_row(window, cx),
                     Some(self.toggle_row(
                         "sign-in-notch",
                         "在屏幕顶部显示登录验证码",
@@ -440,7 +443,11 @@ impl WaftApp {
                     Some(self.toggle_row(
                         "menu-bar",
                         "轻量模式",
-                        Some("在菜单栏显示 Waft 和未读邮件数；关闭窗口后，程序坞里不再留下图标"),
+                        Some(if menu_bar_room == Some(false) {
+                            "菜单栏太满，Waft 的图标被刘海挡住了，所以关窗后程序坞图标会保留。按住 ⌘ 把几个不常用的菜单栏图标拖出菜单栏，腾出位置就好"
+                        } else {
+                            "在菜单栏显示 Waft 和未读邮件数；关闭窗口后，程序坞里不再留下图标"
+                        }),
                         v.menu_bar_mode,
                         |a, on, cx| a.change_setting(Change::MenuBarMode(on), cx),
                         cx,
@@ -974,7 +981,7 @@ impl WaftApp {
             Page::Contacts => self.contacts_page(window, cx),
             Page::Agent => self.agent_page(window, cx),
             Page::Translation => self.translation_page(measuring, window, cx),
-            _ => self.not_ported_page(),
+            Page::Ai => self.ai_page(measuring, window, cx),
         }
     }
 

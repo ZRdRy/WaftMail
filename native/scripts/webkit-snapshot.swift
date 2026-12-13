@@ -2,8 +2,12 @@
 // (the engine the current Tauri reader uses on macOS), sizes the view to the document height
 // the way the reader sizes its iframe, and writes a PNG snapshot plus the measured size.
 //
-// Usage: swift webkit-snapshot.swift <frame.html> <out.png> <css-width> [scale] [--dark]
+// Usage: swift webkit-snapshot.swift <frame.html> <out.png> <css-width> [scale] [--dark] [--hidpi]
 // Prints: "<css-width> <css-height>" on success.
+//
+// --hidpi renders at `scale` as a Retina screen does (the web view's device scale factor set to
+// it, `_setOverrideDeviceScaleFactor:`) instead of painting the 1x page larger; see
+// scripts/ui-snapshot.swift.
 import Cocoa
 import WebKit
 
@@ -17,6 +21,7 @@ let input = URL(fileURLWithPath: args[1])
 let output = URL(fileURLWithPath: args[2])
 let scale = args.count > 4 ? Double(args[4]) ?? 2.0 : 2.0
 let dark = args.contains("--dark")
+let hidpi = args.contains("--hidpi")
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
@@ -31,6 +36,15 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
         config.suppressesIncrementalRendering = true
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: cssWidth, height: 300), configuration: config)
         web.setValue(false, forKey: "drawsBackground")
+        if hidpi {
+            let setter = Selector(("_setOverrideDeviceScaleFactor:"))
+            guard web.responds(to: setter) else {
+                FileHandle.standardError.write("this WebKit has no _setOverrideDeviceScaleFactor:\n".data(using: .utf8)!)
+                exit(7)
+            }
+            typealias SetScale = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            unsafeBitCast(web.method(for: setter), to: SetScale.self)(web, setter, CGFloat(scale))
+        }
         window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: cssWidth, height: 300),
                           styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -93,7 +107,8 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
     func snapshot(height: Double) {
         let cfg = WKSnapshotConfiguration()
         cfg.rect = NSRect(x: 0, y: 0, width: cssWidth, height: height)
-        cfg.snapshotWidth = NSNumber(value: cssWidth * scale / (NSScreen.main?.backingScaleFactor ?? 1.0))
+        // The snapshot's pixels are its width times the view's device scale factor.
+        cfg.snapshotWidth = NSNumber(value: hidpi ? cssWidth : cssWidth * scale / (NSScreen.main?.backingScaleFactor ?? 1.0))
         cfg.afterScreenUpdates = true
         web.takeSnapshot(with: cfg) { image, error in
             guard let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else {
