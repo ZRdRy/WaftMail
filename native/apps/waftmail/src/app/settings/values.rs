@@ -128,6 +128,12 @@ pub enum Change {
     ShortcutPreset(String),
     /// 同步邮件范围: days, or all mail (`None`).
     SyncWindowDays(Option<u32>),
+    /// 待办提取 (AiTodoSettings.tsx): 自动提取待办事项, 待办扫描范围 (hours), 提取规则.
+    AutoExtractTodos(bool),
+    TodoScanHours(u32),
+    TodoRules(String),
+    /// AI 智能回复's quick replies and tones (`aiReply`).
+    AiReply(waftmail_core::models::AiReplySettings),
 }
 
 impl Change {
@@ -163,6 +169,10 @@ impl Change {
             Change::SendDelaySeconds(v) => s.send_delay_seconds = *v,
             Change::ShortcutPreset(v) => s.shortcut_preset = v.clone(),
             Change::SyncWindowDays(v) => s.sync_window_days = *v,
+            Change::AiReply(v) => s.ai_reply = Some(v.clone()),
+            Change::AutoExtractTodos(v) => s.auto_extract_todos = *v,
+            Change::TodoScanHours(v) => s.todo_scan_hours = *v,
+            Change::TodoRules(v) => s.todo_rules = v.clone(),
         }
     }
 }

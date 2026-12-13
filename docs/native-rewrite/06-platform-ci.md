@@ -1,0 +1,201 @@
+# 06 原生客户端的跨平台 CI
+
+> 目标：原生 GPUI 客户端（`native/`，可执行文件 `waftmail-native`）在 GitHub Actions 上为 macOS（Apple 芯片、Intel）、Windows x64 和 Linux x64 构建并测试；记录每个平台能构建什么、跑了哪些测试、哪些没过以及原因，以及离 Windows、Linux 与 macOS 同等可用还差什么。
+>
+> 每条结果都标明来源：
+>
+> - 【VM】GitHub Actions 托管虚拟机上的运行，附运行链接；
+> - 【交叉】只在 macOS 上做的交叉编译检查（`cargo check --target …`，不编译 C 代码，不链接、不运行）；
+> - 【本机】开发用 Mac 上的运行；
+> - 【未运行】没有在任何机器上运行过。
+>
+> 本文的数字全部来自下面列出的运行，没有估算。
+
+## 1. 运行记录
+
+| 次 | 提交 | 运行 | 结论 |
+| --- | --- | --- | --- |
+| 1 | `1f28ee4` | https://github.com/peng2132/WaftMail/actions/runs/49114078088 | Linux 通过；Windows、Apple 芯片在测试步骤失败；Intel 构建时托管机失联 |
+| 2 | `99c2b17` | https://github.com/peng2132/WaftMail/actions/runs/49126223163 | 四个平台的非窗口测试全部通过；窗口测试步骤在四个平台都有失败 |
+| 3 | `4fbd8cc` | https://github.com/peng2132/WaftMail/actions/runs/49138425577 | 见第 3 节 |
+
+## 2. 工作流设计（`.github/workflows/native.yml`）
+
+- **触发**：推送到 `codex/gpui-native-rewrite` 且改动了 `native/**`、`src-tauri/src/**`（`waftmail-core` 直接编译桌面端源码）或工作流本身；或手动 `workflow_dispatch`。同一分支的新推送会取消还在跑的旧运行。不在 `main`、标签或 PR 上运行，不签名、不打包、不发布；`ci.yml`、`release.yml` 没有改动。
+- **权限**：`contents: read`。不使用任何密钥。
+- **矩阵**（`fail-fast: false`）：
+
+  | 名称 | 镜像 | 目标 | 说明 |
+  | --- | --- | --- | --- |
+  | macOS (Apple silicon) | `macos-26` | `aarch64-apple-darwin` | 另跑阅读器与 WebKit 的对比 |
+  | macOS (Intel) | `macos-26-intel` | `x86_64-apple-darwin` | 同时只跑 2 个编译器（`CARGO_BUILD_JOBS=2`），超时 300 分钟 |
+  | Windows (x64) | `windows-2025` | `x86_64-pc-windows-msvc` | 测试用的回环证书颁发机构加入虚拟机的根证书库 |
+  | Linux (x64) | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | 窗口测试在 Xvfb + Openbox 里运行 |
+
+  任务要求的是 `macos-14` 和 `macos-13`。`macos-13` 已经下线；桌面端的 `ci.yml` 用的是 `macos-26` 和 `macos-26-intel`，阅读器测试里记录的 WebKit 数值也来自较新的 macOS，所以这里用同样的两个镜像（见第 7 节）。
+- **缓存**：`Swatinem/rust-cache`（工作区 `native -> target`，键 `native-<目标>`，失败时也保存）。动作的版本与桌面端工作流钉在同一提交。
+- **步骤**（工作目录 `native`）：
+  1. Linux：安装 GPUI 的 X11/Wayland/wgpu 依赖（libxkbcommon、wayland、x11-xcb、vulkan、fontconfig 等）、托盘需要的 GTK 3/AppIndicator/libxdo、Secret Service 用的 D-Bus、OpenSSL，以及 Xvfb、Openbox、Mesa 的软件 Vulkan/OpenGL 驱动和 Noto 字体；打印 Vulkan 设备和 fontconfig 为 `sans-serif`、600 字重、中文、`monospace` 选中的字体。
+  2. 删掉缓存带回的导出目录（`target/frames`、`target/sanitize`、`target/dark`、`target/compare`）。rust-cache 会保留 `target/` 下的其他目录，但会清空里面的文件，空的 `target/frames` 会被测试当成“导出了，但没有帧”。
+  3. `scripts/ci/test-lists.sh check`：窗口测试清单和已知失败清单必须与源码一致（见下）。
+  4. `cargo build --release --locked -p waftmail-native`，上传可执行文件（保留 3 天）。
+  5. **非窗口测试**（阻塞）：`waftmail-core`、`waftmail-mail-html`、`waftmail-mail-view`、`waftmail-remote-images`、`waftmail-rich-text`、`waftmail-native`、`waftmail-keychain`、`waftmail-dirs` 的全部测试，`-- --exact` 加上窗口测试和本平台已知失败的 `--skip`。步骤开头打印它留下的每个测试。
+  6. **窗口测试**（阻塞）：`scripts/ci/window-tests.txt` 列出的、会启动应用窗口的测试（`apps/waftmail/tests` 里用到 `CARGO_BIN_EXE_waftmail-native` 的全部测试），减去本平台的已知失败。Linux 上在 `scripts/ci/x11-session.sh`（Xvfb 1440x960、D-Bus 会话、Openbox）里跑。结果表写进运行摘要。
+  7. **已知失败**（不阻塞）：`scripts/ci/known-failures.txt` 里本平台的每个测试单独运行一次，摘要里写明“仍失败”还是“已通过，应从清单移除”。这些测试每次推送都会运行，并没有被跳过。
+  8. **截图**（不阻塞）：用 `--data-dir <临时目录> --seed` 启动应用三次（主窗口、`--demo palette-command`、`--theme dark --lang en`），截窗口和整个屏幕，上传（保留 7 天）。
+  9. macOS：用本机 WebKit 重新记录 `crates/mail-html/tests/webkit-boxes` 的元素盒子（只改运行目录里的副本），再跑 `webkit_boxes`（不阻塞）。
+  10. Apple 芯片：Playwright WebKit 导出 81 个阅读器样本，用系统 WebKit 和原生阅读器分别绘制后逐个比较（不阻塞），结果表写进运行摘要并上传 `summary.*.jsonl`。
+- **测试清单的规则**：
+  - 不静默跳过任何测试。`--skip` 只来自两个有说明的清单；`check` 子命令在清单漏掉一个窗口测试、或清单里的测试已不存在时让构建失败。
+  - `window-tests.txt`：会打开窗口的测试，单独成一步运行。
+  - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
+
+## 3. 各平台结果
+
+下表是第 3 次运行（`4fbd8cc`，https://github.com/peng2132/WaftMail/actions/runs/49138425577）的结果，全部【VM】。“非窗口测试”“窗口测试”“已知失败”分别是第 2 节的第 5、6、7 步。四个平台的失败里有两项相同，都与平台无关：
+
+- `app::settings::webdav::tests::every_text_of_the_card_is_the_apps_in_six_languages`：报“the native card doesn't show "连接 WebDAV"”；
+- `webdav_settings_e2e::the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons`。
+
+这两项是 WebDAV 卡片当时的半成品：React 端 `WebDavSettings.tsx:267` 的 `uiText("连接 WebDAV")` 在原生卡片里还没有，这个测试只比较源码文本，在任何机器上结果都一样。另外 Apple 芯片上的 `reader_frames_match_the_exported_frames` 失败，原因是缓存带回了上次运行的空 `target/frames` 目录，属于工作流问题，见第 4 节。
+
+### Linux x64（`ubuntu-24.04`，Mesa llvmpipe / lavapipe）【VM】
+
+任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480907 ，用时 12 分钟。
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建 `cargo build --release -p waftmail-native` | 通过，3 分 22 秒（有缓存） |
+| 非窗口测试（47 个测试程序） | 604 通过，1 失败（WebDAV 文本，见上），11 忽略 |
+| 窗口测试（Xvfb + Openbox） | 9 通过，2 失败：`the_window_opens_where_it_was_on_a_screen_that_is_there`（Openbox 自己摆放窗口，见第 6 节），WebDAV 卡片 |
+| 已知失败 | `mail_keeps_syncing_in_the_background_and_the_app_idles` 仍失败；`list_paging_e2e`、`compose_e2e`、`new_mail_is_announced_only_in_the_background_and_a_click_opens_it` 已通过，已移出清单 |
+| 截图 | 主窗口、命令面板、深色英文三张，带 Openbox 标题栏（第 5 节） |
+| 只在 macOS 上编译的窗口测试，没有运行 | `the_main_menu_is_the_shipping_apps`、`the_sign_in_notch_is_laid_out_as_notch_m_lays_it_out`、`the_menu_bar_item_shows_the_unread_count_and_the_dock_icon_follows_the_window` |
+
+`closing_the_window_keeps_waft_running_and_the_dock_brings_it_back` 在 Linux 上通过，但它在 Linux 上什么也不检查：测试按桌面端的默认值，在 Linux 上直接返回。
+
+### Windows x64（`windows-2025`，镜像 `windows-2025-vs2026` 20261207.335.1）【VM】
+
+任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480983 ，用时 29 分钟。
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建 | 通过，10 分 05 秒 |
+| 非窗口测试（47 个测试程序） | 602 通过，1 失败（WebDAV 文本），10 忽略 |
+| 窗口测试 | 4 通过，1 失败（WebDAV 卡片） |
+| 已知失败 | 测试证书颁发机构加进虚拟机根证书库后，原来报“无法验证 IMAP 服务器的证书”的 `mail_app_e2e`、`mark_read_e2e`、`plain_text_translation_e2e`、`reader_ai_e2e`、`remote_images_e2e` 全部通过，`list_paging_e2e`、`compose_e2e` 也通过，都已移出清单。仍失败的 5 个见下 |
+| 截图 | 三张，系统标题栏、不透明窗口（第 5 节） |
+
+仍失败的 5 个：
+
+- `mail_e2e::mail_end_to_end_against_loopback_servers`：测试第二次用 `TestTls::new()` 造了一个“不受信任”的颁发机构，在 Windows 上它也被加进了根证书库，于是本该被拒的连接通过了。现在改用 `TestTls::untrusted()`，见第 4 节。
+- `webdav_e2e::a_mail_password_backup_opens_on_the_other_computer_with_its_recovery_key`：测试把邮箱密码存进钥匙串，但 Windows 上桌面端的代码从 DPAPI 文件里读密码，读不到，报“所选邮箱需要先登录”。这是测试的写法与 Windows 存储方式不一致，不是同步代码的问题。
+- `system_e2e::closing_the_window_keeps_waft_running_and_the_dock_brings_it_back`：关窗后窗口仍在屏幕上（“shown true”）。
+- `system_e2e::mail_keeps_syncing_in_the_background_and_the_app_idles`：报“background hidden false”，原因同上。
+- `system_e2e::the_window_opens_where_it_was_on_a_screen_that_is_there`：托管机屏幕只有 1024x768，系统把 1280x820 的窗口缩成“0 0 1024 720”。
+
+### macOS Apple 芯片（`macos-26`，Apple Paravirtual device）【VM】
+
+任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480893 ，用时 45 分钟。
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建 | 通过，9 分 09 秒 |
+| 非窗口测试 | 622 通过，2 失败（WebDAV 文本；`reader_frames_match_the_exported_frames`，原因是缓存带回的空目录），10 忽略 |
+| 窗口测试 | 12 通过，1 失败（WebDAV 卡片） |
+| 已知失败 | `list_paging_e2e`、`compose_e2e` 通过；`plain_text_translation_e2e`（“the original did not come back as it was”）、`reader_ai_e2e`（标记数 1，应为 2）、`webkit_boxes`、窗口位置（“0 31 1024 674”）仍失败 |
+| 截图 | 三张，窗口被限制在 1024x674 |
+| 用托管机自己的 WebKit 重新记录元素盒子 | 仍不一致：`anonymous-tables` 的 `<body>` 原生 306.3px，WebKit 299.5px |
+| 81 个阅读器样本与系统 WebKit 比较（1x） | 见下 |
+
+阅读器样本比较（每个样本单独绘制，结果在运行摘要和 `reader-compare-aarch64-apple-darwin` 构件里）：
+
+| 主题 | 样本 | 比较了 | 差异 < 1% | < 5% | < 10% | 中位数 | 平均 | 最大 | 未比较 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| light | 81 | 80 | 4 | 33 | 57 | 6.378% | 7.803% | 35.190%（`corpus-translucent-ladder`） | 1 |
+| dark | 81 | 80 | 4 | 38 | 61 | 5.327% | 6.816% | 22.113%（`corpus-zebra-table`） | 1 |
+
+- 没比较的那个样本是 `corpus-beyond-4000-elements`：它有 18759px 高，超过托管机虚拟 GPU 16384px 的纹理上限，原生截图工具中止。
+- 80 个样本里有 79 个原生绘制得比 WebKit 高（例如 `corpus-declares-a-dark-scheme` 45px 对 44px，`corpus-translucent-ladder` 7181px 对 6996px）。这与元素盒子的差别方向一致：在这台托管机上，原生的行高比系统 WebKit 大。原因还没查明。这台 Mac 的系统和字体与开发机不同，开发机上的比较结果不能用来推断这里的结果。
+
+### macOS Intel（`macos-26-intel`）【VM】
+
+任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480778 ，用时 45 分钟。
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建 | 通过，19 分 02 秒（`CARGO_BUILD_JOBS=2`） |
+| 非窗口测试 | 623 通过，1 失败（WebDAV 文本），10 忽略 |
+| 窗口测试 | 12 通过，1 失败（WebDAV 卡片） |
+| 已知失败 | `compose_e2e`、`plain_text_translation_e2e`、`reader_ai_e2e` 通过；`list_paging_e2e`（“stale scope: dropped 9 → 9”）、`webkit_boxes`、窗口位置仍失败。窗口位置这里报“320 101 1280 821”：这台托管机的屏幕更大，但窗口比要求的高 1 点 |
+| 截图 | 三张，1280x821 |
+| 用托管机 WebKit 记录元素盒子 | 与 Apple 芯片相同，仍不一致 |
+| 阅读器样本比较 | 没有运行，只在 Apple 芯片上跑 |
+
+## 4. 为 Windows 和 Linux 做的改动
+
+- **Windows 后端与 Linux 渲染器能编译**【VM】：仓库内修改过的 gpui 给 `FontRun` 加了 `letter_spacing`，crates.io 上的 `gpui_platform_windows` 和 `gpui_renderer_wgpu` 0.3.0 构造 `FontRun` 时没有这个字段，编译失败。两者已放进 `native/vendor/` 并补上字段（`vendor/WAFTMAIL-PATCHES.md` 有说明），绘制内容没有其他改动。
+- **Linux 真正打开窗口**【VM】：`gpui_platform` 不开 `x11`/`wayland` 特性时 Linux 后端没有显示服务器，永远不会开窗。`apps/waftmail/Cargo.toml` 在 Linux 上打开这两个特性（和 Zed 一样：有 `WAYLAND_DISPLAY` 用 Wayland，否则 X11）。
+- **窗口外观对齐桌面端在该平台的样子**【VM 截图】：桌面端在 Windows、Linux 上窗口不透明（`src-tauri/src/lib.rs` 里 `transparent = false`）、使用系统标题栏。原生版在这两个平台：
+  - 窗口不透明（相当于 `--backdrop`），不再请求模糊的透明窗口；
+  - 使用系统标题栏（`appears_transparent` 只在 macOS 为真），主窗口和写信窗口都是；
+  - 颜色取桌面端该平台的值（`theme.rs` 的 `for_platform`）：Windows 侧栏、列表、阅读区和窗口底色都是 `windowsPalette.json` 的窗口表面色（浅色 `rgb(248,249,251)`，深色 `rgb(23,24,28)`），选中行 `#eaf0fc` / `#22242c`；Linux 侧栏 `#eff1f5` / `#1d1f24`，窗口底色是 `--waftmail-bg`。
+  - macOS 不变：这些改动在 macOS 上编译出的可执行文件与改动前**逐字节相同**【本机】（同一源码树，改动前后各构建一次，sha256 都是 `f1a5f34b…7313`；为排除行号变化，比较时去掉了新增的注释行）。
+- **Windows 上邮件代码可以启动**【VM】：桌面端在 Windows 上把账号密码和 OAuth 令牌存成 DPAPI 加密文件，路径是 `dirs::data_local_dir()\app.waftmail.desktop\account-secrets`（`credentials/windows_store.rs`）。原生版原样编译这份代码，所以以前 `Core::start_mail` 在 Windows 上直接拒绝，而 WebDAV 账号同步那条路径会写进桌面端的目录。新的 `crates/waftmail-dirs` 作为 `dirs` 提供给 core，`data_local_dir()` 按本进程选定的凭据存储回答：
+  - 内存存储（默认，测试都用它）：本进程自己的临时目录；
+  - `--keychain native-dev`：`%LOCALAPPDATA%\app.waftmail.native-dev`；
+  - 只有显式选择桌面端的服务名时才是 `%LOCALAPPDATA%` 本身（目前没有代码这样用）。
+  `start_mail` 的拒绝已去掉。第 2 次运行里 `service::tests::oauth_sign_in_opens_the_page_and_reads_the_loopback_callback` 在 Windows 上通过。
+- **Windows 上拒绝连接报为连接失败**【VM】：Windows 对被拒绝的连接会重试约 2 秒，远程图片的 600 ms 连接超时先到，日志原来写成“timed out”。现在同时是连接错误和超时的报“could not connect in time”。`slow_and_failing_servers_end_in_an_error` 在第 2 次运行的 Windows 上通过。
+- **Windows 测试信任回环证书**【VM，第 3 次运行验证】：Windows 上邮件代码经由系统校验证书（`rustls-platform-verifier`，与桌面端相同），不读 `SSL_CERT_FILE`。第 2 次运行里所有连回环 IMAP 的测试都报“无法验证 IMAP 服务器的证书”。`mock_servers.rs` 现在只在 GitHub 托管的 Windows 虚拟机上、且工作流设置了 `WAFT_TRUST_TEST_CA=machine-root` 时，把本次测试的颁发机构用 `certutil` 加进虚拟机的根证书库，做法与桌面端 CI 的 `test-windows-mail-tls.ps1` 一致；开发者的电脑上不会生效。
+- **Linux 窗口管理器**【VM】：第 2 次运行的 Xvfb 里没有窗口管理器，没有窗口能成为活动窗口，`new_mail_is_announced_only_in_the_background_and_a_click_opens_it` 因此失败。`scripts/ci/x11-session.sh` 在 Xvfb 里先启动 Openbox。
+  第 3 次运行里这个测试在 Linux 上通过。
+- **测试里“不受信任”的颁发机构**【交叉 + 本机；VM 待第 4 次运行】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。
+- **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
+
+## 5. 截图
+
+全部来自第 3 次运行【VM】。`smoke-*.sh` / `smoke-windows.ps1` 用 `--data-dir <临时目录> --seed` 启动（16 封合成会话，不连任何服务器）。每次运行的完整截图在构件 `waftmail-native-screenshots-<目标>` 里，保留 7 天。
+
+| 平台 | 截图 | 看到的情况 |
+| --- | --- | --- |
+| Linux（Xvfb 1440x960 + Openbox，lavapipe） | ![](screenshots/ci-linux-main-window-screen.png) | 整个屏幕。窗口 1280x820，Openbox 标题栏，窗口不透明。未读行的发件人和主题**没有加粗**（Windows、macOS 上加粗），见第 6 节 |
+| Linux 深色英文 | ![](screenshots/ci-linux-dark-en.png) | 深色主题和英文界面正常；同样没有加粗 |
+| Windows（1024x768） | ![](screenshots/ci-windows-main-window.png) | 系统标题栏，窗口表面是桌面端 Windows 的颜色；窗口 1000x700（屏幕放不下 1280x820） |
+| Windows 命令面板 | ![](screenshots/ci-windows-palette.png) | 面板是 84% 不透明的白色，但**没有模糊**，后面的列表文字透了出来。桌面端在 WebView2 里这里是模糊的，见第 6 节 |
+| macOS Apple 芯片（1024x768） | ![](screenshots/ci-macos-arm-main-window.png) | 与开发机上的样子一致，窗口被系统限制在 1024x674 |
+| macOS Intel | ![](screenshots/ci-macos-intel-main-window.png) | 1280x821 |
+
+## 6. Windows、Linux 与 macOS 同等可用还差什么
+
+每一项都标明依据。“桌面端”指同一平台上的 Tauri 版。
+
+| 方面 | Windows | Linux | 依据 |
+| --- | --- | --- | --- |
+| 构建和启动 | 能构建、能开窗、能同步收发（回环服务器） | 同左 | 【VM】第 3 次运行 |
+| 关窗后在后台继续收信 | 不行：`on_screen` 在非 macOS 上总是 true，关窗后窗口还在（`system/window.rs`）。系统集成那边正在做托盘（`tray-icon`）和 `ShowWindow(SW_HIDE)`，还没在 CI 上通过 | 桌面端在 Linux 上默认不开这个选项；打开后同样不行 | 【VM】`closing_the_window…`、`mail_keeps_syncing…` |
+| 托盘图标 | 代码在 `system/shell.rs`（`tray-icon`），CI 上没有检查托盘是否出现 | 同左（AppIndicator） | 【未运行】 |
+| 系统通知 | 没有：非 macOS 上 `notify.rs` 返回 `Unsupported`。桌面端用 `tauri-plugin-notification`（Windows toast，Linux 走 D-Bus）。测试只检查 `WAFT_NOTIFY_LOG` 文件 | 同左 | 【VM】只验证了日志文件 |
+| 输入法（IME） | GPUI 的 Windows 后端有 IMM 支持，没有测试过 | GPUI 的 X11（XIM）和 Wayland（text-input）支持，没有测试过 | 【未运行】 |
+| 高 DPI | 托管机都是 1x，没有测试过 125%/150%/200% | Xvfb 1x；没有测试过缩放和 Wayland 分数缩放 | 【未运行】 |
+| 毛玻璃（backdrop blur） | 仓库里改过的 gpui 只在 Metal 上画模糊，Windows 的 D3D11 渲染器不画。桌面端 Windows 上：标题栏拖动区里的玻璃（阅读器工具栏）关掉模糊，用不透明的窗口表面色；命令面板和 Flow 操作条在 WebView2 里**有模糊**。原生版在这些地方只有半透明底色，后面的文字会透出来（见命令面板截图）。阅读器工具栏在 Windows 上应改用不透明表面色，尚未改 | wgpu 渲染器同样不画模糊；WebKitGTK 开启合成时会画模糊 | 【VM 截图】+ `src/styles/index.css` |
+| 凭据 | 内存模式（默认）可用；`--keychain` 模式下密码按桌面端的做法存成 DPAPI 文件，放在 `%LOCALAPPDATA%\app.waftmail.native-dev` 下面。CI 上没有跑过钥匙串模式 | `--keychain` 模式走 Secret Service；CI 的会话里没有 Secret Service 服务，没有跑过 | 【VM】内存模式；其余【未运行】 |
+| 字体 | 界面字体走 DirectWrite 回退，截图正常。原生的等宽字体 `.AppleSystemUIFontMonospaced` 在 Windows 上解析不到；桌面端的字体栈是 `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` | `.SystemUIFont` 在 Linux 上映射到没有安装的 “IBM Plex Sans”，然后走 GPUI 的回退列表；**未读行没有加粗**（截图）；等宽字体同 Windows | 【VM 截图】；第 4 次运行起打印 `fc-match` 结果 |
+| 快捷键文字 | 原生版到处写 “⌘K”；桌面端在非 Apple 平台写 “Ctrl+”（`KeyCap.tsx` 的 `PRIMARY_MODIFIER`） | 同左 | 【VM 截图】 |
+| 恢复窗口位置 | 托管机屏幕太小，测试没法验证（1024x768） | Openbox 下不恢复位置：GPUI 的 X11 后端（`gpui_platform_linux` 0.3.0 `x11/window.rs`）在 `WM_NORMAL_HINTS` 里不写位置，窗口管理器就自己摆放窗口（“220 138” 对保存的 “100 200”）。修法是写入 `USPosition`，需要再放一份 vendor | 【VM】 |
+| 安装包 | 没有。桌面端出 NSIS 安装包 | 没有。桌面端出 deb 等 | — |
+| 自动更新 | 没有。桌面端用 `tauri-plugin-updater` | 桌面端在 Linux 上也没有 | — |
+| 单实例 | `a_second_launch_on_the_same_data_directory_hands_over_to_the_first` 通过 | 通过 | 【VM】 |
+| 阅读器与 WebKit 的像素对比 | 只在 macOS 上有基准（系统 WebKit）。Windows、Linux 上没有可比较的基准，没有做 | 同左 | — |
+
+## 7. 需要决定的事
+
+1. **macOS 镜像**：任务要求 `macos-14` 和 `macos-13`。`macos-13` 已经下线，这里用的是桌面端 CI 已经在用的 `macos-26` / `macos-26-intel`。如果一定要 `macos-14`，需要另外决定基准：阅读器测试里记录的 WebKit 数值来自较新的系统。
+2. **Intel 任务的代价**：Intel 托管机在第 1 次运行里构建时失联。现在限制为 2 个编译器、超时 300 分钟，每次推送约 45–55 分钟。可以选择保持现状，或者只在 `workflow_dispatch` 时运行 Intel。
+3. **已知失败清单**：清单里的测试每次推送都会运行，但不让任务失败。这样做是为了让各平台的状态能看出来，代价是这些测试退化了也不会挡住推送。需要确认这个做法可以接受。另外 WebDAV 那两个测试在所有平台都失败，原因是半成品（第 3 节），没有放进清单，它们会继续让四个任务失败，直到 WebDAV 那边补齐。
+4. **Windows 托管机的根证书**：为了让回环邮件测试在 Windows 上跑通，测试会把本次生成的颁发机构加进虚拟机的 LocalMachine\Root。只有在 `GITHUB_ACTIONS=true`、`RUNNER_ENVIRONMENT=github-hosted`、`WAFT_TRUST_TEST_CA=machine-root` 三个条件同时满足时才会这样做，做法与桌面端 CI 一致。自托管的 Windows 机器上不会生效，这一点要知道。
+5. **Windows、Linux 上的毛玻璃**：可以把 Metal 的模糊移植到 D3D11 和 wgpu 渲染器（工作量较大），也可以先在非 macOS 上把玻璃改成不透明。在没有模糊的情况下，不透明更接近桌面端的观感。另外有一处是确定的：阅读器工具栏在 Windows 上按桌面端应该用不透明的窗口表面色。这需要改 `app/reader.rs`，那是阅读器那边的文件，这里没有改。
+6. **Linux 恢复窗口位置**：需要给 `gpui_platform_linux` 打补丁（写 `USPosition`），也就是再放一份 vendor。也可以接受 Linux 上由窗口管理器决定窗口位置。
+7. **`webdav_e2e` 在 Windows 上的写法**：测试把密码存进钥匙串，但 Windows 上桌面端读的是 DPAPI 文件。可以让测试在 Windows 上按 DPAPI 的方式存，也可以接受这一项在 Windows 上不测。
+8. **托管 Mac 上的阅读器基准**：原生在 macOS 26 托管机上比系统 WebKit 高，79/80 个样本如此。可以去查（例如这台机器上的字体），也可以只把这项比较当作参考，以开发机为准。
+9. **提交里带着其他人的半成品**：按约定，CI 提交包括了当时 `native/` 下其他人未完成的修改，前提是本机能编译。

@@ -34,6 +34,9 @@ mod motion;
 mod move_targets;
 mod scrollbar;
 mod snooze;
+// The startup card for mail data that can't be opened, and the card for a window that failed
+// to draw (src/main.tsx's StartupGate and AppErrorBoundary).
+mod startup;
 // The menus, notifications, menu bar and tray, closing to the background, one instance per
 // data directory, the sign-in notch and launching at login (src/system).
 mod system;
@@ -83,10 +86,11 @@ fn open_data_dir(dir: &std::path::Path, seed: bool, seed_large: Option<usize>, r
     };
     // Checked before anything is created there, and again once links are resolved.
     refuse(dir)?;
-    std::fs::create_dir_all(dir)?;
-    let dir = dir.canonicalize()?;
+    // What can't be opened shows on the startup card (startup.rs), with the stage that failed.
+    std::fs::create_dir_all(dir).map_err(startup::locate_failure)?;
+    let dir = dir.canonicalize().map_err(startup::locate_failure)?;
     refuse(&dir)?;
-    let core = waftmail_core::Core::open(&dir).map_err(|e| anyhow::anyhow!(e.message().to_owned()))?;
+    let core = waftmail_core::Core::open_at_startup(&dir)?;
     if (seed || seed_large.is_some()) && core.list_accounts().map_err(|e| anyhow::anyhow!(e.message().to_owned()))?.is_empty() {
         let (fixture, mail) = waftmail_core::sample::fixture_paths(root);
         if let Some(count) = seed_large {
@@ -132,7 +136,7 @@ fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> boo
 // Not while the mail body has the focus: in the app the frame keeps the keys. Nor while the
 // 移到文件夹 picker, the ⌘K palette, settings or the 自定义提醒时间 dialog is open: what is
 // typed there is a search or a value.
-const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm";
+const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput";
 
 fn main() {
     // `Waft agent …` before anything else starts, as the desktop's `run()` does.
@@ -210,6 +214,12 @@ fn main() {
     };
     // The sample data lives next to the crate in the source tree.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // `--demo startup-failure` / `startup-locate`: the startup card with the reference page's
+    // failure (native/ui-reference/startup-setup.ts), for screenshots.
+    if let Some(issue) = demo.as_deref().and_then(startup::demo_issue) {
+        startup::run_failure(issue, lang, theme, window_size, false);
+        return;
+    }
     let loaded = match &data_dir {
         None => model::Mailbox::sample(&root),
         Some(dir) => open_data_dir(dir, seed, seed_large, &root),
@@ -217,6 +227,12 @@ fn main() {
     let mailbox = match loaded {
         Ok(m) => m,
         Err(e) => {
+            // The mail data could not be opened: the startup card says why, as the app does.
+            // (`--demo startup-check`: print the card once drawn and quit, for tests/startup_e2e.rs.)
+            if let Some(issue) = e.downcast_ref::<waftmail_core::StartupIssue>() {
+                startup::run_failure(issue.clone(), lang, theme, window_size, demo.as_deref() == Some("startup-check"));
+                return;
+            }
             eprintln!("could not load the mailbox: {e:#}");
             std::process::exit(1);
         }
@@ -292,9 +308,14 @@ fn main() {
             KeyBinding::new("shift-f", compose::ForwardMail, Some(LIST)),
         ]);
         app::reader::bind_keys(cx, LIST);
+        // Escape, ⌘A, Shift+↑/↓, X, and Tab / Enter / Space among the rows (app/multiselect.rs).
+        app::multiselect_keys(cx, LIST);
+        // 逐封处理's own key (I, its AI reply), app/flow.rs.
+        app::flow::bind_keys(cx, LIST);
         // ⌘, (Waft 设置) and ⌘+ ⌘- ⌘0 (text size), app/settings.
         app::settings::bind_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Quitting saves the open compose windows' drafts first (src/system/mod.rs).
+        cx.on_action(|_: &Quit, cx| system::quit(cx));
         let core = mailbox.core.clone();
         system::start(cx, core.clone());
         if let Some(instance) = instance {

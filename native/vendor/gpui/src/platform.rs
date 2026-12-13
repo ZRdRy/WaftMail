@@ -2291,6 +2291,12 @@ impl PlatformInputHandler {
         self.focus_id
     }
 
+    /// WAFTMAIL: the selection, read inside an update (an app's menu validation runs in one,
+    /// where [`Self::selected_text_range`] would take the app a second time).
+    pub(crate) fn selection_in_update(&mut self, window: &mut Window, cx: &mut App) -> Option<UTF16Selection> {
+        self.handler.selected_text_range(false, window, cx)
+    }
+
     pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
         self.cx
             .update(|window, cx| {

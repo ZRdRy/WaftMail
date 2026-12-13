@@ -226,6 +226,18 @@ fn native_text(lang: Lang, zh: &'static str, en: &'static str) -> String {
 }
 
 impl ComposeWindow {
+    /// Whether the body has something to undo and to redo (the Edit menu enables Undo and Redo
+    /// by it, src/system/menu.rs).
+    pub(crate) fn body_history(&self, cx: &gpui::App) -> (bool, bool) {
+        let editor = self.editor.read(cx).editor();
+        (editor.can_undo(), editor.can_redo())
+    }
+
+    /// Puts the focus in the body (the Edit menu's test types there).
+    pub(crate) fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
     pub fn new(draft: ComposeDraft, env: Rc<ComposeEnv>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lang = env.lang;
         let dark = match env.theme {

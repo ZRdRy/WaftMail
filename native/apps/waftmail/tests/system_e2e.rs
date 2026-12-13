@@ -1,8 +1,9 @@
 //! The app's system integration end to end (src/system): the release binary run with
 //! `--demo system-…` (src/system/demo.rs) on a new data directory, checked by what it prints.
-//! The main menu, the sign-in notch's layout, closing to the background and coming back, one
-//! instance per data directory, the window's place between runs, new-mail notifications and
-//! the click on one, the menu bar item and the Dock.
+//! The main menu and its Edit items' state, the sign-in notch's layout and its buttons,
+//! closing to the background and coming back, one instance per data directory, the window's
+//! place between runs, new-mail notifications and the click on one, the permission row's
+//! buttons, the menu bar item, its menu and the Dock.
 //!
 //! Nothing is registered on the machine: notifications go to a file (`WAFT_NOTIFY_LOG`), the
 //! login item to the data directory (src/system/autostart.rs), and the menu bar item and the
@@ -118,6 +119,25 @@ fn the_main_menu_is_the_shipping_apps() {
             None => panic!("`{want}` missing or out of order in {menu:#?}"),
         }
     }
+}
+
+/// The Edit menu as AppKit validates it, the way WebKit enables the shipping app's: Select
+/// All only with nothing selected; Copy with a mail body's selection; Paste in a field; Cut,
+/// Copy and Paste with text selected in it; Undo after typing in the compose body and Redo
+/// after ⌘Z. The window is named to the app, so this holds whoever has the focus.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_edit_menu_is_enabled_as_webkit_enables_it() {
+    let _serial = serial();
+    let dir = data_dir("edit-menu");
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--select", "t01", "--demo", "system-edit-menu"], &[], Duration::from_secs(60));
+    assert_eq!(line(&lines, "edit nothing "), "edit nothing Undo=0 Redo=0 Cut=0 Copy=0 Paste=0 Select All=1");
+    assert_eq!(line(&lines, "edit body selection "), "edit body selection true Undo=0 Redo=0 Cut=0 Copy=1 Paste=0 Select All=1");
+    assert_eq!(line(&lines, "edit field "), "edit field Undo=0 Redo=0 Cut=0 Copy=0 Paste=1 Select All=1");
+    assert_eq!(line(&lines, "edit field selection "), "edit field selection Undo=0 Redo=0 Cut=1 Copy=1 Paste=1 Select All=1");
+    assert_eq!(line(&lines, "edit body typed "), "edit body typed Undo=1 Redo=0 Cut=0 Copy=0 Paste=1 Select All=1");
+    assert_eq!(line(&lines, "edit body undone "), "edit body undone Undo=0 Redo=1 Cut=0 Copy=0 Paste=1 Select All=1");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// notch.m's numbers: a 24 point margin, 68 points below the housing, at least 372 wide,
@@ -266,30 +286,85 @@ fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Says something on the test's own output even when the test passes (libtest keeps only
+/// `print!` output of passing tests to itself).
+fn note(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "note: {text}");
+}
+
+/// The rule with "a Waft window is in front" told to the app (so it holds whoever has the
+/// focus): in front, nothing; hidden, one notification; a click opens its conversation. Then
+/// the rule once more with the window really in front, when macOS lets it come forward;
+/// when another app keeps the focus, that is said on the test's output.
 #[test]
 fn new_mail_is_announced_only_in_the_background_and_a_click_opens_it() {
     let _serial = serial();
     let dir = data_dir("notify");
     let log = dir.with_extension("notify.jsonl");
     let _ = std::fs::remove_file(&log);
-    // macOS can keep another app in front of a program started from a terminal; the check
-    // needs Waft in front, so it is run again (once) when it was not.
-    let mut lines = Vec::new();
-    for _ in 0..2 {
-        let _ = std::fs::remove_file(&log);
-        lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-notify"], &[("WAFT_NOTIFY_LOG", &log)], Duration::from_secs(60));
-        if line(&lines, "notify in front ").ends_with("active true") {
-            break;
-        }
-    }
-    assert_eq!(line(&lines, "notify in front "), "notify in front 0 active true");
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-notify"], &[("WAFT_NOTIFY_LOG", &log)], Duration::from_secs(60));
+    assert_eq!(line(&lines, "notify in front "), "notify in front 0");
     assert_eq!(line(&lines, "notify hidden "), "notify hidden 1");
     let body = line(&lines, "notify body ");
     assert!(body.starts_with("notify body Some(String(\"你有新邮件。\")) thread Some("), "{body}");
     let thread = body[body.find("thread Some(\"").unwrap() + 13..].trim_end_matches("\")").to_owned();
     assert_eq!(line(&lines, "notify opened "), format!("notify opened Some(\"{thread}\") shown true"));
+    let really = line(&lines, "notify really in front ");
+    if really.starts_with("notify really in front active true") {
+        assert_eq!(really, "notify really in front active true shown 0");
+    } else {
+        assert!(really.starts_with("notify really in front active false frontmost "), "{really}");
+        note(&format!(
+            "new_mail_is_announced_only_in_the_background_and_a_click_opens_it: the check with the window really in front did not run; macOS kept {} in front",
+            &really["notify really in front active false frontmost ".len()..]
+        ));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&log);
+}
+
+/// NotificationPermissionRow's buttons, clicked where they are drawn, against the recording
+/// notifier: 允许通知 asks the system once, the row turns to 系统已允许 and the button goes;
+/// 打开系统通知设置 opens the settings. No system prompt and no System Settings.
+#[test]
+fn the_permission_rows_buttons_ask_and_open_the_settings() {
+    let _serial = serial();
+    let dir = data_dir("permission");
+    let log = dir.with_extension("permission.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let undecided = PathBuf::from("notDetermined");
+    let lines = run(
+        &["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-permission-row"],
+        &[("WAFT_NOTIFY_LOG", &log), ("WAFT_NOTIFY_PERMISSION", &undecided)],
+        Duration::from_secs(60),
+    );
+    assert_eq!(line(&lines, "permission row "), "permission row Some(NotDetermined) allow true open true");
+    assert_eq!(line(&lines, "permission after allow "), "permission after allow Some(Allowed) pending false allow false open true");
+    assert_eq!(line(&lines, "permission open failed "), "permission open failed false");
+    assert_eq!(line(&lines, "permission asked "), r#"permission asked {"asked":"permission"} {"asked":"open_settings"}"#);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&log);
+}
+
+/// The live notch panel's button, clicked: 复制 puts the code on the clipboard, marked for
+/// clipboard managers to skip, says 已复制 and folds the panel 1.1 s later; 打开链接 opens
+/// the link and folds it at once. The clipboard is put back as it was; the link (a loopback
+/// address) is recorded rather than opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_notch_buttons_copy_the_code_and_open_the_link() {
+    let _serial = serial();
+    let lines = run(&["--demo", "system-notch-buttons"], &[], Duration::from_secs(60));
+    assert_eq!(line(&lines, "notch code word "), "notch code word 复制");
+    assert_eq!(line(&lines, "notch copy clicked "), "notch copy clicked true word 已复制 clipboard 482915 (concealed)");
+    let folded: f64 = line(&lines, "notch folded after copy ")["notch folded after copy ".len()..].trim_end_matches('s').parse().unwrap();
+    assert!((0.9..2.5).contains(&folded), "folded {folded}s after 复制 (notch.m: 1.1 s)");
+    assert_eq!(line(&lines, "notch link word "), "notch link word Open Link");
+    assert_eq!(line(&lines, "notch open clicked "), "notch open clicked true");
+    let folded: f64 = line(&lines, "notch folded after open ")["notch folded after open ".len()..].trim_end_matches('s').parse().unwrap();
+    assert!(folded < 1.5, "folded {folded}s after 打开链接 (notch.m: at once, then the fold animation)");
+    assert_eq!(line(&lines, "notch opened "), "notch opened https://127.0.0.1:9/waft-notch-test");
 }
 
 #[cfg(target_os = "macos")]
@@ -313,7 +388,11 @@ fn the_menu_bar_item_shows_the_unread_count_and_the_dock_icon_follows_the_window
     // keeps it.
     let in_view = item.ends_with("in view Some(true)");
     assert_eq!(line(&lines, "after close "), format!("after close dock hidden {in_view}"));
+    // 打开 Waft and 写新邮件, chosen in the item's menu as a click chooses them.
+    assert_eq!(line(&lines, "chose open "), "chose open true");
     assert_eq!(line(&lines, "after show "), "after show dock hidden false window shown true");
+    assert_eq!(line(&lines, "chose compose "), "chose compose true");
+    assert_eq!(line(&lines, "compose windows "), "compose windows 1");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

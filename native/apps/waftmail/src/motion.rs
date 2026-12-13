@@ -98,6 +98,9 @@ pub const SPRING_TACTILE: SpringConfig = SpringConfig { stiffness: 600., damping
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     config: SpringConfig,
+    /// Moves a position, size, rotation or scale (motion's `positionalKeys`): Reduce Motion
+    /// puts it at its target at once. An opacity spring is made with `fading`.
+    positional: bool,
     start: Instant,
     target: f32,
     /// `target - origin`.
@@ -109,7 +112,13 @@ pub struct Spring {
 impl Spring {
     /// At rest at `value`.
     pub fn at_rest(config: SpringConfig, value: f32) -> Self {
-        Spring { config, start: Instant::now(), target: value, delta: 0., velocity: 0. }
+        Spring { config, positional: true, start: Instant::now(), target: value, delta: 0., velocity: 0. }
+    }
+
+    /// A spring of an opacity (or a colour): it still moves with Reduce Motion on.
+    pub fn fading(mut self) -> Self {
+        self.positional = false;
+        self
     }
 
     /// Where it is heading.
@@ -124,12 +133,12 @@ impl Spring {
             return;
         }
         let (value, velocity, _) = self.sample(now);
-        *self = Spring { config: self.config, start: now, target, delta: target - value, velocity };
+        *self = Spring { config: self.config, positional: self.positional, start: now, target, delta: target - value, velocity };
     }
 
     /// The value, its speed (units per second) and whether it is at rest, at `now`.
     pub fn sample(&self, now: Instant) -> (f32, f32, bool) {
-        if self.delta == 0. && self.velocity == 0. {
+        if (self.delta == 0. && self.velocity == 0.) || (self.positional && reduced_motion()) {
             return (self.target, 0., true);
         }
         let t = now.saturating_duration_since(self.start).as_secs_f64();
@@ -198,6 +207,10 @@ impl Transition {
         let (value, _) = self.sample(now);
         // The value runs from 0 to 1, so the distance left is the share of the duration.
         self.duration = self.tween.duration.mul_f32((to - value).abs().clamp(0., 1.));
+        // `@media (prefers-reduced-motion: reduce) { transition-duration: .01ms }` (index.css).
+        if reduced_motion() {
+            self.duration = Duration::ZERO;
+        }
         self.from = value;
         self.to = to;
         self.start = now;
@@ -231,6 +244,120 @@ impl Transition {
         let progress = self.tween.ease.at(elapsed.as_secs_f32() / self.duration.as_secs_f32());
         (self.from + (self.to - self.from) * progress, false)
     }
+}
+
+// ------------------------------------------------------------------------- Reduce Motion
+
+/// 0 before it is first read, then 1 (off) or 2 (on).
+static REDUCE_MOTION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REDUCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The system's 减弱动态效果 (Reduce Motion), as the app follows it: `MotionConfig
+/// reducedMotion="user"` makes motion's positions, sizes, rotations and scales jump while
+/// opacity and colours still move, and index.css's `prefers-reduced-motion: reduce` rule
+/// makes every CSS transition and animation take 0.01 ms. `WAFT_REDUCE_MOTION=1` (or `0`)
+/// says so instead of the system, for tests; unit tests read off unless they ask
+/// (`with_reduced_motion`).
+pub fn reduced_motion() -> bool {
+    #[cfg(test)]
+    {
+        TEST_REDUCE.with(|r| r.get())
+    }
+    #[cfg(not(test))]
+    {
+        match REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => {
+                refresh_reduced_motion();
+                REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) == 2
+            }
+            v => v == 2,
+        }
+    }
+}
+
+/// Reads the setting again (at start and whenever the window comes to the front, as the
+/// WebView's media query follows it); true when it changed.
+pub fn refresh_reduced_motion() -> bool {
+    let on = reduce_motion_override().unwrap_or_else(system_reduce_motion);
+    let value = if on { 2 } else { 1 };
+    REDUCE_MOTION.swap(value, std::sync::atomic::Ordering::Relaxed) != value
+}
+
+/// `WAFT_REDUCE_MOTION`: `1` / `true` / `on`, or `0` / `false` / `off`.
+fn reduce_motion_override() -> Option<bool> {
+    match std::env::var("WAFT_REDUCE_MOTION").ok()?.trim() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// System Settings › 辅助功能 › 显示 › 减弱动态效果 (`NSWorkspace
+/// accessibilityDisplayShouldReduceMotion`, what WebKit's `prefers-reduced-motion` reads).
+#[cfg(target_os = "macos")]
+fn system_reduce_motion() -> bool {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    // SAFETY: plain Objective-C messages with the signatures AppKit declares:
+    // `+[NSWorkspace sharedWorkspace]` returns an object, and
+    // `-[NSWorkspace accessibilityDisplayShouldReduceMotion]` a BOOL (one byte).
+    unsafe {
+        let class = objc_getClass(c"NSWorkspace".as_ptr());
+        if class.is_null() {
+            return false;
+        }
+        let send_id: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let workspace = send_id(class, sel_registerName(c"sharedWorkspace".as_ptr()));
+        if workspace.is_null() {
+            return false;
+        }
+        let send_bool: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8 = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        send_bool(workspace, sel_registerName(c"accessibilityDisplayShouldReduceMotion".as_ptr())) != 0
+    }
+}
+
+/// 设置 › 辅助功能 › 视觉效果 › 动画效果 off (`SPI_GETCLIENTAREAANIMATION`, what Chromium's
+/// and WebView2's `prefers-reduced-motion` read).
+#[cfg(target_os = "windows")]
+fn system_reduce_motion() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut std::ffi::c_void, update: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut animate: i32 = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer given.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut animate as *mut i32).cast(), 0) };
+    ok != 0 && animate == 0
+}
+
+/// GNOME's 动画 off (`org.gnome.desktop.interface enable-animations`, what WebKitGTK reads).
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn system_reduce_motion() -> bool {
+    std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+}
+
+/// Runs `f` with Reduce Motion read as `on` on this thread (unit tests).
+#[cfg(test)]
+pub fn with_reduced_motion<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = TEST_REDUCE.with(|r| r.replace(on));
+    let out = f();
+    TEST_REDUCE.with(|r| r.set(before));
+    out
 }
 
 #[cfg(test)]
@@ -333,5 +460,34 @@ mod tests {
         // Asked again for where it is going: nothing changes.
         fade.animate(0., mid + Duration::from_millis(100));
         assert_eq!(fade.remaining(mid), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn reduce_motion_puts_positions_at_once_and_lets_opacity_move() {
+        with_reduced_motion(true, || {
+            let start = Instant::now();
+            // A rotation (the card chevron): at its target at once.
+            let mut chevron = Spring::at_rest(SPRING_SNAPPY, -90.);
+            chevron.retarget(0., start);
+            assert_eq!(chevron.sample(start), (0., 0., true));
+            // An opacity spring still moves.
+            let mut fade = Spring::at_rest(SPRING_TACTILE, 0.).fading();
+            fade.retarget(1., start);
+            let (value, _, done) = fade.sample(start + Duration::from_millis(50));
+            assert!(!done && (value - 0.4418).abs() < 1e-3, "{value}");
+            // A CSS transition takes no time (`transition-duration: .01ms`).
+            let mut glass = Transition::at_rest(Tween { duration: Duration::from_millis(200), ease: EASE_TAILWIND }, 0.);
+            glass.retarget(1., start);
+            assert_eq!(glass.sample(start), (1., true));
+            // A motion tween of an opacity runs its course.
+            let mut body = Transition::at_rest(TRANSITION_BASE, 0.);
+            body.animate(1., start);
+            assert!(!body.sample(start + Duration::from_millis(100)).1);
+        });
+        // Off again on this thread: the chevron moves.
+        let start = Instant::now();
+        let mut chevron = Spring::at_rest(SPRING_SNAPPY, -90.);
+        chevron.retarget(0., start);
+        assert!(!chevron.sample(start + Duration::from_millis(50)).2);
     }
 }

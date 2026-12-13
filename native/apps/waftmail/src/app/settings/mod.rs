@@ -18,6 +18,8 @@ pub mod accounts;
 pub mod agent;
 pub mod ai;
 pub mod contacts;
+// 决策模型 and 待办提取 of AI 与安全 (DecisionSettings.tsx, AiTodoSettings.tsx).
+pub mod decision;
 pub mod field;
 /// `NotificationPermissionRow` (src/system/notify.rs reads the state).
 pub(crate) mod notification_row;
@@ -120,6 +122,8 @@ pub struct SettingsState {
     pub ai: ai::AiSettings,
     /// WebDAV 同步 on 账号 (`webdav.rs`).
     pub webdav: webdav::WebDavState,
+    /// 决策模型 and 待办提取 (`decision.rs`).
+    pub decision: decision::DecisionSettings,
 }
 
 /// The language and theme the window opens in: with a mail database, the ones saved in
@@ -162,6 +166,7 @@ impl SettingsState {
             translation: Default::default(),
             ai: Default::default(),
             webdav: Default::default(),
+            decision: Default::default(),
         }
     }
 }
@@ -193,6 +198,7 @@ impl WaftApp {
         self.settings.signature = None;
         self.leave_accounts_page();
         self.unmount_translation_page(cx);
+        self.unmount_decision_page(cx);
         self.unmount_ai_page();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -244,6 +250,7 @@ impl WaftApp {
         if self.settings.page == Page::Ai {
             self.mount_ai_page(window, cx);
         } else {
+            self.unmount_decision_page(cx);
             self.unmount_ai_page();
         }
         if self.settings.page == Page::Compose {
@@ -507,6 +514,12 @@ impl WaftApp {
                 self.choose_ai_preset(value, cx);
                 None
             }
+            // 决策模型's 接口类型 and 待办提取's 待办扫描范围 (decision.rs).
+            "decision-protocol" => {
+                self.choose_decision_protocol(value, window, cx);
+                None
+            }
+            "todo-scan" => value.parse().ok().map(Change::TodoScanHours),
             "signature-account" => {
                 if self.settings.signature_account.as_deref() != Some(value.as_str()) {
                     self.settings.signature_account = Some(value);

@@ -22,6 +22,7 @@ use waftmail_mail_view::{LinkEvent, MailBodyState, TextEvent};
 
 use super::{toast, WaftApp};
 
+mod keys_e2e;
 pub(crate) mod translation;
 mod translation_panel;
 use crate::theme::shadows;
@@ -46,11 +47,15 @@ pub(crate) fn bind_keys(cx: &mut App, list: &str) {
         // useHotkeys.ts: T (any case) toggles the translation of the open mail.
         KeyBinding::new("t", ToggleTranslate, Some(list)),
         KeyBinding::new("shift-t", ToggleTranslate, Some(list)),
+        // useHotkeys.ts: I opens AiReplyPopover for the open conversation.
+        KeyBinding::new("i", super::ai_reply::AiReply, Some(list)),
     ]);
 }
 
 pub(crate) struct ReaderState {
     pub text_menu: Option<TextMenu>,
+    /// AiReplyPopover (app/ai_reply.rs).
+    pub ai_reply: super::ai_reply::AiReplyState,
     /// The open conversation's messages and bodies (`app/thread_reader.rs`).
     pub thread: Option<super::thread_reader::ThreadView>,
     /// The message the next conversation opened is opened at (a search result's).
@@ -76,6 +81,7 @@ impl ReaderState {
     pub fn new(_cx: &mut App) -> Self {
         ReaderState {
             text_menu: None,
+            ai_reply: Default::default(),
             thread: None,
             open_at: None,
             link_source: None,
@@ -577,6 +583,7 @@ impl WaftApp {
                             window.focus(&focus, cx);
                             body.borrow_mut().doc.select_all();
                         }
+                        "reader-keys-e2e" => app.reader_keys_e2e(window, cx),
                         "reader-quotes-open" => app.toggle_quotes(&Rc::downgrade(&body), cx),
                         "reader-translate" => app.translation_demo(cx),
                         "reader-translate-auto" => app.translation_auto_demo(window, cx),

@@ -88,7 +88,8 @@ impl Svg {
 
 impl Element for Svg {
     type RequestLayoutState = ();
-    type PrepaintState = Option<Hitbox>;
+    /// The hitbox, and (WAFTMAIL) the unsnapped bounds the SVG is drawn at.
+    type PrepaintState = (Option<Hitbox>, Bounds<Pixels>);
 
     fn id(&self) -> Option<crate::ElementId> {
         self.interactivity.element_id.clone()
@@ -123,8 +124,9 @@ impl Element for Svg {
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Hitbox> {
-        self.interactivity.prepaint(
+    ) -> Self::PrepaintState {
+        let exact = window.unsnapped_bounds_of(bounds);
+        let hitbox = self.interactivity.prepaint(
             global_id,
             inspector_id,
             bounds,
@@ -132,7 +134,8 @@ impl Element for Svg {
             window,
             cx,
             |_, _, hitbox, _, _| hitbox,
-        )
+        );
+        (hitbox, exact)
     }
 
     fn paint(
@@ -141,12 +144,13 @@ impl Element for Svg {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        hitbox: &mut Option<Hitbox>,
+        (hitbox, exact): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) where
         Self: Sized,
     {
+        let exact = Some(*exact);
         self.interactivity.paint(
             global_id,
             inspector_id,
@@ -179,6 +183,7 @@ impl Element for Svg {
                         window
                             .paint_animated_svg(
                                 bounds,
+                                exact,
                                 path.clone(),
                                 Some(&**data),
                                 transformation,
@@ -201,6 +206,7 @@ impl Element for Svg {
                     window
                         .paint_animated_svg(
                             bounds,
+                            exact,
                             path.clone(),
                             Some(&bytes),
                             transformation,
@@ -213,6 +219,7 @@ impl Element for Svg {
                     window
                         .paint_animated_svg(
                             bounds,
+                            exact,
                             path.clone(),
                             None,
                             transformation,

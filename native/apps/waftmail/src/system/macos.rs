@@ -75,6 +75,18 @@ unsafe extern "C" {
     // src-tauri/src/mail_notifications/permission.m
     fn waft_notification_permission(request: i32, context: *mut c_void, complete: extern "C" fn(*mut c_void, i32));
 
+    fn waft_native_edit_menu_state() -> *mut c_char;
+    fn waft_native_menu_choose(menu: *mut c_void, title: *const c_char) -> bool;
+    fn waft_native_frontmost_app() -> *mut c_char;
+    // macos/notch.m, for tests
+    fn waft_native_notch_click() -> bool;
+    fn waft_native_notch_button_word() -> *mut c_char;
+    fn waft_native_capture_opened_links(capture: bool);
+    fn waft_native_opened_links() -> *mut c_char;
+    fn waft_native_clipboard_save();
+    fn waft_native_clipboard_restore();
+    fn waft_native_clipboard_text() -> *mut c_char;
+
     fn free(pointer: *mut c_void);
 }
 
@@ -289,4 +301,56 @@ extern "C" fn answered(context: *mut c_void, state: i32) {
 pub fn notification_permission(request: bool, done: impl FnOnce(i32) + Send + 'static) {
     let context = Box::into_raw(Box::new(Box::new(done) as Answer));
     unsafe { waft_notification_permission(request as i32, context.cast(), answered) }
+}
+
+// ---- For tests (tests/system_e2e.rs, through demo.rs) ----------------------------------
+
+/// The Edit menu's items and whether AppKit enables each now ("Undo=0 … Select All=1").
+/// Call outside any GPUI update: AppKit validates through GPUI, which takes the app.
+pub fn edit_menu_state() -> String {
+    take(unsafe { waft_native_edit_menu_state() })
+}
+
+/// Chooses the item titled `title` in a muda menu, as a click does.
+pub fn menu_choose(menu: *mut c_void, title: &str) -> bool {
+    let title = c(title);
+    unsafe { waft_native_menu_choose(menu, title.as_ptr()) }
+}
+
+/// The app in front, "Name (bundle id)".
+pub fn frontmost_app() -> String {
+    take(unsafe { waft_native_frontmost_app() })
+}
+
+/// Clicks the live notch panel's button; false with no panel open.
+pub fn notch_click() -> bool {
+    unsafe { waft_native_notch_click() }
+}
+
+/// The word on the live notch panel's button.
+pub fn notch_button_word() -> String {
+    take(unsafe { waft_native_notch_button_word() })
+}
+
+/// While on, links the notch would open are recorded instead ([`opened_links`]).
+pub fn capture_opened_links(capture: bool) {
+    unsafe { waft_native_capture_opened_links(capture) }
+}
+
+pub fn opened_links() -> String {
+    take(unsafe { waft_native_opened_links() })
+}
+
+/// Keeps the clipboard as it is, for [`clipboard_restore`] after a test has copied.
+pub fn clipboard_save() {
+    unsafe { waft_native_clipboard_save() }
+}
+
+pub fn clipboard_restore() {
+    unsafe { waft_native_clipboard_restore() }
+}
+
+/// The clipboard's text, with " (concealed)" when clipboard managers are told to skip it.
+pub fn clipboard_text() -> String {
+    take(unsafe { waft_native_clipboard_text() })
 }

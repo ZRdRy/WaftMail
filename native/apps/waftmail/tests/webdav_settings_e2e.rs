@@ -127,11 +127,17 @@ fn the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons() {
     assert!(again.starts_with("connected=true accounts=2 synced=true"), "{again}");
     assert!(again.contains("error=None") && again.contains("preview=None") && again.contains("issue=None"), "{again}");
 
-    // The mail credential backup for the work mailbox: this run never signed in to it, so
-    // there is no password to back up.
+    // 凭据同步 for the work mailbox, 下一步: no backup on WebDAV yet, so a new one is staged
+    // with a new recovery key, shown once.
     let backup = step("凭据同步 下一步");
-    assert!(backup.contains("credential_error=Some(\"所选邮箱需要先登录，再开启凭据同步\")"), "{backup}");
-    assert!(backup.contains("credentials_enabled=Some(false)"), "{backup}");
+    assert!(backup.contains("credential_step=Some(Backup)") && backup.contains("credential_error=None"), "{backup}");
+    assert_eq!(step("recovery key"), "shown=true well_formed=true");
+    // 同步所选凭据 reads the mailbox password: the sample mailbox never signed in, so there is
+    // none, and nothing is uploaded.
+    let confirm = step("同步所选凭据");
+    assert!(confirm.contains("credential_error=Some(\"所选邮箱需要先登录，再开启凭据同步\")"), "{confirm}");
+    assert!(confirm.contains("credentials_enabled=Some(false)"), "{confirm}");
+    assert!(server.state().file("waftmail-credentials.v1.enc").is_none());
 
     // 恢复邮箱登录 with something that isn't a recovery key.
     let unlock = step("恢复邮箱登录 with a malformed key");
@@ -153,6 +159,8 @@ fn the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons() {
         assert!(!output.iter().any(|l| l.contains(secret)), "{secret} printed");
         assert!(!errors.contains(secret), "{secret} logged");
     }
+    // Nor the recovery key the app made (all of them begin with "wv1-").
+    assert!(!output.iter().any(|l| l.contains("wv1-")) && !errors.contains("wv1-"), "a recovery key printed");
     let mut stored = Vec::new();
     files(&data, &mut stored);
     assert!(!stored.is_empty());

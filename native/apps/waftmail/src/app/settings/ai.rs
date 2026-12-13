@@ -224,9 +224,17 @@ impl WaftApp {
             let handle = key.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
+        // `setAiDetail`: 编辑快捷回复与语气 and the to-do settings open on their page.
+        let detail = match self.settings.tab.as_str() {
+            "aiReply" => Some(AiDetail::Reply),
+            "aiTodos" => Some(AiDetail::Todos),
+            _ => None,
+        };
+        // 决策模型's and 待办提取's fields (settings/decision.rs).
+        self.mount_decision_page(window, cx);
         self.settings.ai.page = Some(AiPage {
             pane: AiPane::Assistant,
-            detail: None,
+            detail,
             arrived: None,
             enabled: cfg.enabled,
             preset: if cfg.provider_preset.is_empty() { "deepseek".into() } else { cfg.provider_preset.clone() },
@@ -294,7 +302,12 @@ impl WaftApp {
     /// The pane switch above the page.
     pub(super) fn set_ai_pane(&mut self, pane: AiPane, cx: &mut Context<Self>) {
         if let Some(page) = self.settings.ai.page.as_mut() {
+            let shown = page.pane != pane && pane == AiPane::Decision;
             page.pane = pane;
+            // DecisionSettings mounting: read afresh (settings/decision.rs).
+            if shown {
+                self.enter_decision_pane(cx);
+            }
             cx.notify();
         }
     }

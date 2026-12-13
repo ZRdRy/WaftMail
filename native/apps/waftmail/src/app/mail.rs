@@ -21,6 +21,8 @@ pub(crate) mod add_account;
 pub(crate) mod controls;
 pub(crate) mod password_form;
 mod oauth_e2e;
+mod accounts_e2e;
+pub(crate) mod probe;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -818,6 +820,7 @@ impl WaftApp {
                 });
                 let retry = retry.clone().map(|(label, action)| {
                     controls::text_link(t, "sync-retry", label)
+                        .children(probe::probe("sync-retry"))
                         .on_click(cx.listener(move |app, _, window, cx| app.run_mail_action(action.clone(), window, cx)))
                 });
                 strip
@@ -835,8 +838,41 @@ impl WaftApp {
 
     /// The strip demos (`--demo strip-…`, see `account_demo`): in the sample mailbox, Lumen's
     /// password refused (`reauth`), with 更新密码 open (`password`), or Alex Chen's sync under
-    /// way (`syncing`).
+    /// way (`syncing`). `motion` and `motion-password`, run with `WAFT_MOTION_TRACE`, time the
+    /// two reveals: 1.5 s in Alex Chen's sync starts and a second later ends (the strip comes
+    /// and goes), or Lumen's 更新密码 is pressed and a second later 取消 (the form opens and
+    /// closes); the app quits a second after that.
     pub(crate) fn strip_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rest) = demo.strip_prefix("motion") {
+            let password = rest == "-password";
+            if password {
+                self.strip_demo("reauth", window, cx);
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                let executor = cx.background_executor().clone();
+                for (step, wait) in [("in", 1500), ("out", 1000), ("quit", 1000)] {
+                    executor.timer(Duration::from_millis(wait)).await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        println!("[motion] step {step} {:.1}", controls::motion_clock());
+                        let account = |app: &Self| app.mailbox.accounts.iter().find(|a| a.auth_method == "password").map(|a| a.id.clone());
+                        match (step, password) {
+                            ("quit", _) => cx.quit(),
+                            ("in", false) => app.strip_demo("syncing", window, cx),
+                            ("out", false) => app.mail.statuses.clear(),
+                            (_, true) => {
+                                if let Some(id) = account(app) {
+                                    app.toggle_password_form(password_form::FormPlace::Strip, &id, window, cx);
+                                }
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         match demo {
             "reauth" | "password" => {
                 let Some(account) = self.mailbox.accounts.iter_mut().find(|a| a.auth_method == "password") else { return };
@@ -881,6 +917,10 @@ impl WaftApp {
         // Microsoft sign-in against the test's stand-ins (app/mail/oauth_e2e.rs).
         if demo == "mail-oauth-e2e" {
             return self.oauth_demo(window, cx);
+        }
+        // The ways in to 添加邮箱账号, 本地存储 and the changes to review (app/mail/accounts_e2e.rs).
+        if demo.starts_with("mail-accounts-e2e") || demo.starts_with("mail-review-retry-e2e") {
+            return self.accounts_e2e_demo(demo, window, cx);
         }
         let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
         let (Some(Some(imap)), Some(Some(smtp))) = (ports.next(), ports.next()) else {

@@ -134,6 +134,13 @@ impl Field {
         cx.notify();
     }
 
+    /// The caret after the last character (a value chosen from suggestions, as WebKit leaves it).
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        let end = self.content.len();
+        self.move_to(end, cx);
+        cx.notify();
+    }
+
     pub fn placeholder(&self) -> &str {
         &self.placeholder
     }

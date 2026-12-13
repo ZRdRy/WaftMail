@@ -3,7 +3,9 @@
 //! HTTP listener that only records what reaches it. Nothing leaves the machine.
 //!
 //! Paths (any query string is ignored unless named):
-//! - `/png/<w>x<h>[/<anything>]` a PNG of that size (`?delay=<ms>` waits first)
+//! - `/png/<w>x<h>[/<anything>]` a PNG of that size (`?delay=<ms>` waits first; `?cache=<v>`
+//!   sends `Cache-Control: <v>`, percent-decoded; `?etag=<t>` sends `ETag: "<t>"` and answers
+//!   `304 Not Modified` to a request whose `If-None-Match` is that tag)
 //! - `/status/<code>` that status, with a PNG body
 //! - `/huge-length` a `Content-Length` of 100 MiB, then nothing
 //! - `/huge-stream` 20 MiB with no `Content-Length`
@@ -204,7 +206,19 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, addr: SocketAdd
         if let Some(ms) = param("delay").and_then(|d| d.parse::<u64>().ok()) {
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }
-        respond(&mut stream, "200 OK", "", &png(w, h)).await;
+        let mut extra = String::new();
+        if let Some(cache) = param("cache") {
+            extra += &format!("Cache-Control: {}\r\n", percent_decode(&cache));
+        }
+        if let Some(tag) = param("etag") {
+            let tag = format!("\"{tag}\"");
+            extra += &format!("ETag: {tag}\r\n");
+            if request.header("if-none-match") == Some(tag.as_str()) {
+                respond(&mut stream, "304 Not Modified", &extra, b"").await;
+                return;
+            }
+        }
+        respond(&mut stream, "200 OK", &extra, &png(w, h)).await;
     } else if let Some(code) = path.strip_prefix("/status/") {
         respond(&mut stream, &format!("{code} Status"), "", &png(2, 2)).await;
     } else if path == "/huge-length" {

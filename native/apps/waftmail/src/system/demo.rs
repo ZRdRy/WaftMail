@@ -13,8 +13,16 @@
 //! - `system-frame`: the window's place as it opened, kept for the next run.
 //! - `system-background:<imap>:<smtp>`: an account on loopback servers, synced, then the
 //!   window closed to the background; the run goes on (tests/system_e2e.rs measures it).
-//! - `system-notify`: new mail with the window in front (nothing shown), then hidden (a
-//!   notification, through `WAFT_NOTIFY_LOG`), then a click on it.
+//! - `system-notify`: new mail with "a Waft window is in front" told to the app (nothing
+//!   shown), then hidden (a notification, through `WAFT_NOTIFY_LOG`), then a click on it; then
+//!   once more with the window really in front, if macOS lets it come forward.
+//! - `system-permission-row`: 通用's NotificationPermissionRow, its buttons clicked where they
+//!   are drawn, against the recording notifier.
+//! - `system-notch-buttons`: the live notch panel's 复制 and 打开链接, clicked.
+//! - `system-edit-menu`: the Edit menu as AppKit validates it, for a mail body's selection, a
+//!   compose field and the compose body.
+//! - `system-release-probe`: the process's memory with the window shown, hidden and let go.
+//! - `system-settings-notify-<state>`: 通用 with the permission row in that state (screenshots).
 
 use std::time::{Duration, Instant};
 
@@ -97,11 +105,32 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 });
                 wait(cx, 2500).await;
                 cx.update(|cx| println!("system: after close dock hidden {}", super::shell::dock_hidden(cx)));
+                // 打开 Waft in the item's menu, chosen as a click chooses it.
+                #[cfg(target_os = "macos")]
+                cx.update(|cx| println!("system: chose open {}", super::shell::choose_in_item_menu(cx, "open")));
+                #[cfg(not(target_os = "macos"))]
                 send(SystemEvent::Show);
                 wait(cx, 800).await;
                 cx.update(|cx| {
                     let shown = super::main_window(cx).is_some_and(|m| window::on_screen(&m));
                     println!("system: after show dock hidden {} window shown {shown}", super::shell::dock_hidden(cx));
+                });
+                // 写新邮件 in the item's menu: a compose window, the main window staying where
+                // it is.
+                let before = cx.update(|cx| cx.windows().len());
+                #[cfg(target_os = "macos")]
+                cx.update(|cx| println!("system: chose compose {}", super::shell::choose_in_item_menu(cx, "compose")));
+                #[cfg(not(target_os = "macos"))]
+                send(SystemEvent::Compose);
+                let started = Instant::now();
+                while cx.update(|cx| cx.windows().len()) <= before && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                wait(cx, 500).await;
+                cx.update(|cx| {
+                    let main = super::main_window(cx).map(|m| gpui::AnyWindowHandle::from(m.handle).window_id());
+                    let compose = cx.windows().into_iter().filter(|w| Some(w.window_id()) != main).count();
+                    println!("system: compose windows {compose}");
                     cx.quit();
                 });
             })
@@ -151,24 +180,23 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 let log_path = log.clone();
                 let lines = move || log.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
                 let news = || waftmail_core::NewMail { count: 2, text: "你有新邮件。".into() };
+                let front = |cx: &mut AsyncApp, front: Option<bool>| {
+                    cx.update(|cx| {
+                        if let Some(system) = super::system_mut(cx) {
+                            system.front = front;
+                        }
+                    })
+                };
                 wait(cx, 1000).await;
-                // The window is in front: nothing is shown. (macOS may keep another app in
-                // front of a program started from a terminal; then this says so.)
-                let started = Instant::now();
-                cx.update(|cx| {
-                    cx.activate(true);
-                    if let Some(main) = super::main_window(cx) {
-                        let _ = main.handle.update(cx, |_, w, _| w.activate_window());
-                    }
-                });
-                while !cx.update(|cx| cx.active_window().is_some()) && started.elapsed() < Duration::from_secs(5) {
-                    wait(cx, 100).await;
-                }
-                let active = cx.update(|cx| cx.active_window().is_some());
+                // The rule, with "a Waft window is in front" said rather than won from the
+                // system: in front, nothing is shown.
+                front(cx, Some(true));
                 send(SystemEvent::NewMail(news()));
                 wait(cx, 800).await;
-                println!("system: notify in front {} active {active}", lines().lines().count());
+                println!("system: notify in front {}", lines().lines().count());
                 let _ = log_reset(&log_path);
+                // Hidden: one notification.
+                front(cx, Some(false));
                 cx.update(|cx| {
                     if let Some(main) = super::main_window(cx) {
                         window::hide(&main, cx);
@@ -183,14 +211,259 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 let thread = last.as_ref().and_then(|l| l["thread"].as_str().map(str::to_owned));
                 println!("system: notify body {:?} thread {:?}", last.as_ref().map(|l| l["body"].clone()), thread);
                 // A click on it.
+                front(cx, None);
                 send(SystemEvent::OpenConversation(thread));
                 wait(cx, 2500).await;
                 cx.update(|cx| {
                     let Some(main) = super::main_window(cx) else { return };
                     let selected = main.handle.read_with(cx, |app, _| app.selected_conversation()).ok().flatten();
                     println!("system: notify opened {selected:?} shown {}", window::on_screen(&main));
+                });
+                // The same rule with the window really in front, when macOS lets Waft come
+                // forward (another app may keep the focus; then that is said, not passed over).
+                let _ = log_reset(&log_path);
+                cx.update(|cx| {
+                    cx.activate(true);
+                    if let Some(main) = super::main_window(cx) {
+                        let _ = main.handle.update(cx, |_, w, _| w.activate_window());
+                    }
+                });
+                let started = Instant::now();
+                while !cx.update(|cx| cx.active_window().is_some()) && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                if cx.update(|cx| cx.active_window().is_some()) {
+                    send(SystemEvent::NewMail(news()));
+                    wait(cx, 800).await;
+                    println!("system: notify really in front active true shown {}", lines().lines().count());
+                } else {
+                    #[cfg(target_os = "macos")]
+                    let frontmost = super::macos::frontmost_app();
+                    #[cfg(not(target_os = "macos"))]
+                    let frontmost = String::from("another app");
+                    println!("system: notify really in front active false frontmost {frontmost}");
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        // The live panel's button, clicked: 复制 puts the code on the clipboard (kept and put
+        // back around the test), turns to 已复制 and folds the panel 1.1 s later; 打开链接
+        // opens the link (recorded, not opened: a loopback address all the same) and folds it.
+        #[cfg(target_os = "macos")]
+        "system-notch-buttons" => {
+            use super::macos;
+            cx.spawn(async |cx| {
+                wait(cx, 500).await;
+                send(SystemEvent::SignInNotch(sample_notch(false, "zh-CN")));
+                wait(cx, 700).await;
+                cx.update(|_| {
+                    println!("system: notch code word {}", macos::notch_button_word());
+                    macos::clipboard_save();
+                    let clicked = macos::notch_click();
+                    let copied = macos::clipboard_text();
+                    macos::clipboard_restore();
+                    println!("system: notch copy clicked {clicked} word {} clipboard {copied}", macos::notch_button_word());
+                });
+                let started = Instant::now();
+                while cx.update(|_| macos::notch_showing()) && started.elapsed() < Duration::from_secs(20) {
+                    wait(cx, 50).await;
+                }
+                println!("system: notch folded after copy {:.1}s", started.elapsed().as_secs_f64());
+                let link = "https://127.0.0.1:9/waft-notch-test";
+                let notch = waftmail_core::system::SignInNotch::for_letter("GitHub", None, Some(link), "en").expect("a notch for a link");
+                cx.update(|_| macos::capture_opened_links(true));
+                send(SystemEvent::SignInNotch(notch));
+                wait(cx, 700).await;
+                cx.update(|_| {
+                    println!("system: notch link word {}", macos::notch_button_word());
+                    println!("system: notch open clicked {}", macos::notch_click());
+                });
+                let started = Instant::now();
+                while cx.update(|_| macos::notch_showing()) && started.elapsed() < Duration::from_secs(20) {
+                    wait(cx, 50).await;
+                }
+                cx.update(|cx| {
+                    println!("system: notch folded after open {:.1}s", started.elapsed().as_secs_f64());
+                    println!("system: notch opened {}", macos::opened_links());
+                    macos::capture_opened_links(false);
                     cx.quit();
                 });
+            })
+            .detach();
+        }
+        // NotificationPermissionRow's buttons clicked where they are drawn (mouse events through
+        // the window, as a click arrives), against the recording notifier
+        // (`WAFT_NOTIFY_LOG`, `WAFT_NOTIFY_PERMISSION=notDetermined`): 允许通知 asks, and the
+        // row follows the answer; 打开系统通知设置 opens the settings.
+        "system-permission-row" => {
+            use crate::app::settings::notification_row;
+            cx.spawn(async |cx| {
+                wait(cx, 800).await;
+                cx.update(|cx| {
+                    if let Some(main) = super::main_window(cx) {
+                        let _ = main.handle.update(cx, |app, w, cx| app.open_general_settings(w, cx));
+                    }
+                });
+                fn drawn(cx: &mut AsyncApp, id: &'static str) -> Option<gpui::Bounds<gpui::Pixels>> {
+                    cx.update(|cx| notification_row::button_bounds(cx, id))
+                }
+                fn state(cx: &mut AsyncApp) -> Option<super::notify::Permission> {
+                    cx.update(|cx| cx.try_global::<super::System>().and_then(|s| s.permission))
+                }
+                let started = Instant::now();
+                while drawn(cx, "allow-notifications").is_none() && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                wait(cx, 300).await;
+                println!(
+                    "system: permission row {:?} allow {} open {}",
+                    state(cx),
+                    drawn(cx, "allow-notifications").is_some(),
+                    drawn(cx, "open-notification-settings").is_some()
+                );
+                if let Some(bounds) = drawn(cx, "allow-notifications") {
+                    cx.update(|cx| click(cx, bounds.center()));
+                }
+                let started = Instant::now();
+                while state(cx) != Some(super::notify::Permission::Allowed) && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                wait(cx, 400).await;
+                println!(
+                    "system: permission after allow {:?} pending {} allow {} open {}",
+                    state(cx),
+                    cx.update(|cx| notification_row::row_state(cx).0),
+                    drawn(cx, "allow-notifications").is_some(),
+                    drawn(cx, "open-notification-settings").is_some()
+                );
+                if let Some(bounds) = drawn(cx, "open-notification-settings") {
+                    cx.update(|cx| click(cx, bounds.center()));
+                }
+                wait(cx, 400).await;
+                cx.update(|cx| {
+                    println!("system: permission open failed {}", notification_row::row_state(cx).1);
+                    let log = std::env::var_os("WAFT_NOTIFY_LOG").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+                    println!("system: permission asked {}", log.lines().collect::<Vec<_>>().join(" "));
+                    cx.quit();
+                });
+            })
+            .detach();
+        }
+        // The Edit menu as AppKit validates it (`update`, outside any GPUI update, as AppKit
+        // does), for the window the test names (it holds whoever has the focus): nothing
+        // selected; a mail body's selection; a compose field with the caret, then with text
+        // selected; the compose body after typing, then after ⌘Z.
+        #[cfg(target_os = "macos")]
+        "system-edit-menu" => {
+            use gpui::{AnyWindowHandle, Keystroke};
+            fn front(cx: &mut AsyncApp, window: Option<AnyWindowHandle>) {
+                cx.update(|cx| {
+                    if let Some(system) = super::system_mut(cx) {
+                        system.front_window = window;
+                    }
+                })
+            }
+            fn keys(cx: &mut AsyncApp, window: AnyWindowHandle, keys: &[&'static str]) {
+                cx.update(|cx| {
+                    let _ = window.update(cx, |_, w, cx| {
+                        for key in keys {
+                            w.dispatch_keystroke(Keystroke::parse(key).expect("a keystroke"), cx);
+                        }
+                    });
+                })
+            }
+            cx.spawn(async |cx| {
+                wait(cx, 2000).await;
+                let Some(main) = cx.update(|cx| super::main_window(cx)) else { return };
+                front(cx, Some(main.handle.into()));
+                wait(cx, 300).await;
+                println!("system: edit nothing {}", super::macos::edit_menu_state());
+                let selected = cx.update(|cx| main.handle.update(cx, |app, _, cx| app.select_all_in_first_body(cx)).unwrap_or(false));
+                wait(cx, 300).await;
+                println!("system: edit body selection {selected} {}", super::macos::edit_menu_state());
+                let open = cx.update(|cx| cx.windows().len());
+                cx.update(|cx| {
+                    let _ = main.handle.update(cx, |app, window, cx| app.compose_from_system(window, cx));
+                });
+                let started = Instant::now();
+                while cx.update(|cx| cx.windows().len()) <= open && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                let main_id = AnyWindowHandle::from(main.handle).window_id();
+                let Some(compose) = cx.update(|cx| cx.windows().into_iter().find(|w| w.window_id() != main_id)) else {
+                    println!("system: edit no compose window");
+                    cx.update(|cx| cx.quit());
+                    return;
+                };
+                front(cx, Some(compose));
+                wait(cx, 800).await;
+                println!("system: edit field {}", super::macos::edit_menu_state());
+                keys(cx, compose, &["h", "e", "l", "l", "o", "cmd-a"]);
+                wait(cx, 300).await;
+                println!("system: edit field selection {}", super::macos::edit_menu_state());
+                cx.update(|cx| {
+                    let _ = compose.update(cx, |root, window, cx| {
+                        if let Ok(view) = root.downcast::<crate::compose::ComposeWindow>() {
+                            view.update(cx, |view, cx| view.focus_body(window, cx));
+                        }
+                    });
+                });
+                wait(cx, 300).await;
+                keys(cx, compose, &["x"]);
+                wait(cx, 300).await;
+                println!("system: edit body typed {}", super::macos::edit_menu_state());
+                keys(cx, compose, &["cmd-z"]);
+                wait(cx, 300).await;
+                println!("system: edit body undone {}", super::macos::edit_menu_state());
+                front(cx, None);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        // What the hidden main window costs: the process's memory with the window shown
+        // (after opening `WAFT_PROBE_OPEN` conversations in turn), hidden, and let go.
+        // Prints `system: probe <phase>` and waits `WAFT_PROBE_PAUSE` ms (default 6000) for
+        // the caller to measure.
+        "system-release-probe" => {
+            let pause = std::env::var("WAFT_PROBE_PAUSE").ok().and_then(|v| v.parse().ok()).unwrap_or(6000);
+            let open = std::env::var("WAFT_PROBE_OPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            cx.spawn(async move |cx| {
+                wait(cx, 2500).await;
+                let ids = cx.update(|cx| {
+                    super::main_window(cx).and_then(|m| m.handle.read_with(cx, |app, _| app.listed_conversations(open)).ok()).unwrap_or_default()
+                });
+                for id in ids {
+                    cx.update(|cx| {
+                        if let Some(main) = super::main_window(cx) {
+                            let _ = main.handle.update(cx, |app, window, cx| app.show_conversation(&id, window, cx));
+                        }
+                    });
+                    wait(cx, 700).await;
+                }
+                wait(cx, 1500).await;
+                println!("system: probe shown");
+                wait(cx, pause).await;
+                cx.update(|cx| {
+                    if let Some(main) = super::main_window(cx) {
+                        window::hide(&main, cx);
+                    }
+                });
+                wait(cx, 3000).await;
+                println!("system: probe hidden");
+                wait(cx, pause).await;
+                cx.update(|cx| {
+                    let Some(main) = super::main_window(cx) else { return };
+                    if let Some(system) = super::system_mut(cx) {
+                        system.released = true;
+                        system.main = None;
+                    }
+                    let _ = main.handle.update(cx, |_, w, _| w.remove_window());
+                });
+                wait(cx, 3000).await;
+                println!("system: probe released windows {}", cx.update(|cx| cx.windows().len()));
+                wait(cx, pause).await;
+                cx.update(|cx| cx.quit());
             })
             .detach();
         }
@@ -280,6 +553,22 @@ fn log_reset(path: &Option<std::path::PathBuf>) -> std::io::Result<()> {
 }
 
 /// A sign-in letter as the notch shows it, in `language`.
+/// A left click at `at` in the main window, as the system delivers one: the pointer moves
+/// there, the button goes down and comes up.
+fn click(cx: &mut App, at: gpui::Point<gpui::Pixels>) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let Some(main) = super::main_window(cx) else { return };
+    let modifiers = Modifiers::default();
+    let _ = main.handle.update(cx, |_, window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1 }), cx);
+    });
+}
+
 pub fn sample_notch(link: bool, language: &str) -> waftmail_core::system::SignInNotch {
     let (code, url) = if link { (None, Some("https://github.com/login/device/confirm")) } else { (Some("482915"), None) };
     waftmail_core::system::SignInNotch::for_letter("GitHub", code, url, language).expect("a notch for a code or a link")

@@ -13,5 +13,5 @@ pub mod skip_ink_text;
 
 pub use skip_ink_text::{skip_ink_text, SkipInkText};
 
-pub use mail_body::{last_painted_display, note_display_scale, LinkEvent, LinkHandler, MailBody, MailBodyState, PaintCaches, TextEvent, TextHandler};
+pub use mail_body::{add_body_time, last_painted_display, note_display_scale, take_body_time, LinkEvent, LinkHandler, MailBody, MailBodyState, PaintCaches, ReadyBody, TextEvent, TextHandler};
 pub use scene_painter::{FontMap, ImageMap, Painter, PreparedScene};

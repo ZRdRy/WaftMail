@@ -1,7 +1,9 @@
 use crate::{BaseDocument, Document, DocumentConfig, DocumentMutator, PlainDocument};
 use blitz_traits::node_id::NodeId;
 
-pub trait HtmlParserProvider {
+// WAFTMAIL: `Send + Sync`, so a document can be built on one thread and used on another
+// (every parser provider is a unit struct).
+pub trait HtmlParserProvider: Send + Sync {
     fn parse_inner_html<'m, 'doc>(
         &self,
         mutr: &'m mut DocumentMutator<'doc>,

@@ -462,10 +462,12 @@ fn the_automatic_sync_picks_up_a_change_by_itself() {
 fn a_mail_password_backup_opens_on_the_other_computer_with_its_recovery_key() {
     let server = servers().block_on(MockWebDav::start(DAV_USER, DAV_PASSWORD));
     let a = device("vault-a", true, false);
-    // The seeded work mailbox's password, as signing in stores it: in this process's memory.
+    // The seeded work mailbox's password, stored as 更新密码 stores it once the servers accept
+    // it, where the app keeps it on this system: the credential store (this process's memory)
+    // on macOS and Linux, the desktop's DPAPI files (in this process's temporary directory) on
+    // Windows.
     assert_eq!(keyring::current(), CredentialStore::Memory);
-    let secret = serde_json::json!({ "password": MAIL_PASSWORD }).to_string();
-    keyring::Entry::new(keyring::DESKTOP_SERVICE, "acct-work").unwrap().set_password(&secret).unwrap();
+    a.core.store_account_password_for_test("acct-work", MAIL_PASSWORD).unwrap();
 
     // The backup needs the account sync connection.
     let status = a.core.webdav_credentials_status().unwrap();

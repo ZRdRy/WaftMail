@@ -1,0 +1,90 @@
+//! The startup card (src/startup.rs, the app's `StartupGate`) for mail data that can't be
+//! opened: a damaged database in a temporary data directory, and a data directory that can't
+//! be created. The client opens the card's window, prints its texts once drawn
+//! (`--demo startup-check`) and quits; the damaged file is left as it was, as the app leaves it
+//! for the user to restore from a backup.
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn temp_root(name: &str) -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// Runs the client on `data_dir` in `lang` and returns what it printed, once it quit by itself.
+fn run(data_dir: &std::path::Path, lang: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+        .arg("--data-dir")
+        .arg(data_dir)
+        .args(["--lang", lang, "--demo", "startup-check"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the app");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("the startup card did not show and quit within a minute");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    println!("{out}{err}");
+    assert!(status.success(), "the client failed: {status}");
+    out
+}
+
+#[test]
+fn a_damaged_database_shows_the_startup_card_and_is_left_alone() {
+    let root = temp_root("startup-damaged");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let db = data.join("waftmail.sqlite");
+    // Not an SQLite file: a header and pages of something else.
+    let damaged: Vec<u8> = b"This was a mail database once.\n".iter().copied().cycle().take(8192).collect();
+    std::fs::write(&db, &damaged).unwrap();
+    let path = data.canonicalize().unwrap().join("waftmail.sqlite");
+
+    let out = run(&data, "zh-CN");
+    let expected = format!(
+        "[startup] card: 本地邮件数据无法打开 | 打开邮件数据库失败。file is not a database | {} | 请完全退出 Waft，检查数据目录权限。如需从备份恢复，请先保留当前数据文件，再重新打开 Waft。",
+        path.display()
+    );
+    assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
+    let out = run(&data, "en");
+    let expected = format!(
+        "[startup] card: Could not open local mail data | Open the mail database failed. file is not a database | {} | Quit Waft and check permissions for the data directory. Before restoring a backup, keep a copy of the current data files, then reopen Waft.",
+        path.display()
+    );
+    assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
+
+    // The damaged file is as it was, and nothing was made next to it to replace it.
+    assert_eq!(std::fs::read(&db).unwrap(), damaged);
+    let mut left: Vec<String> = std::fs::read_dir(&data).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    println!("left in the data directory: {left:?}");
+    assert!(left.iter().all(|name| name.starts_with("waftmail.sqlite")), "{left:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_data_directory_that_cannot_be_made_shows_where_it_failed() {
+    let root = temp_root("startup-locate");
+    // The data directory would be inside a file.
+    let file = root.join("not-a-directory");
+    std::fs::write(&file, b"").unwrap();
+    let out = run(&file.join("data"), "zh-CN");
+    let expected = "[startup] card: 本地邮件数据无法打开 | 查找本地邮件数据失败。Not a directory (os error 20) | - | 请完全退出 Waft，检查数据目录权限。如需从备份恢复，请先保留当前数据文件，再重新打开 Waft。";
+    assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -58,6 +58,28 @@ impl From<&str> for Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Why the mail data could not be opened at startup: the desktop's `StartupIssue`
+/// (`src-tauri/src/lib.rs`), which its startup screen shows (`StartupGate` in `src/main.tsx`).
+/// `stage` is one of the app's stage names (打开邮件数据库, 升级邮件安全规则, 恢复发件箱,
+/// 查找本地邮件数据), `detail` the error as the database code wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupIssue {
+    pub stage: &'static str,
+    pub detail: String,
+    pub database_path: Option<String>,
+}
+
+impl fmt::Display for StartupIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.database_path {
+            Some(path) => write!(f, "{}（{path}）: {}", self.stage, self.detail),
+            None => write!(f, "{}: {}", self.stage, self.detail),
+        }
+    }
+}
+
+impl std::error::Error for StartupIssue {}
+
 /// One open mail database.
 #[derive(Clone)]
 pub struct Core {
@@ -91,9 +113,19 @@ impl Core {
     /// using at the same moment: like the app, this assumes no send is in flight when it
     /// starts.
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open_at_startup(data_dir).map_err(|issue| Error(issue.to_string()))
+    }
+
+    /// [`Core::open`], with what failed kept apart for the startup screen, as the app's
+    /// `open_startup_database` reports it.
+    pub fn open_at_startup(data_dir: impl AsRef<Path>) -> Result<Self, StartupIssue> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let path = data_dir.join(DATABASE_FILE);
-        let failure = |stage: &str, detail: String| Error(format!("{stage}（{}）: {detail}", path.display()));
+        let failure = |stage: &'static str, detail: String| StartupIssue {
+            stage,
+            detail,
+            database_path: Some(path.to_string_lossy().into_owned()),
+        };
         let db = Database::open(&path).map_err(|e| failure("打开邮件数据库", e))?;
         db.migrate_security_rules_v2_once()
             .and_then(|_| db.ensure_security_ruleset(crate::security::SECURITY_RULESET_VERSION))
@@ -464,6 +496,18 @@ impl Core {
     pub fn insert_account_for_test(&self, account: &Account) -> Result<()> {
         self.db.insert_account(account)?;
         self.db.ensure_default_folders(&account.id)?;
+        Ok(())
+    }
+
+    /// Test builds only (feature `test-support`): stores the password of a password account as
+    /// 更新密码 does once the servers have accepted it (`commands::store_account_password` with
+    /// the app's `save_secret`), without asking any server. It lands where the app keeps it on
+    /// this system: the credential store on macOS and Linux, the desktop's DPAPI files on
+    /// Windows (under crates/waftmail-dirs' directory). For tests of what reads it back, such
+    /// as the WebDAV mail credential backup.
+    #[cfg(feature = "test-support")]
+    pub fn store_account_password_for_test(&self, account_id: &str, password: &str) -> Result<()> {
+        crate::commands::store_account_password(&self.db, account_id, password.to_owned(), crate::credentials::save_secret)?;
         Ok(())
     }
 

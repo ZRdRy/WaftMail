@@ -628,8 +628,62 @@ impl NetHandler for ResourceHandler<ImageHandler> {
     }
 }
 
+/// WAFTMAIL: the pixels of every picture decoded from the same bytes while one of them is
+/// still shown, so documents showing the same picture (the cards of a conversation from one
+/// sender, each a document) share one decoded copy. A document asks once per address anyway
+/// (`pending_images`). It keeps nothing alive: an entry goes once no document holds its
+/// pixels.
+pub mod shared_decodes {
+    use super::Bytes;
+    use std::collections::HashMap;
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+    /// Two 64-bit hashes with keys made for this run, so no picture can be made to look like
+    /// another, and the length.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct Key(u64, u64, usize);
+
+    static HASHERS: LazyLock<(RandomState, RandomState)> =
+        LazyLock::new(|| (RandomState::new(), RandomState::new()));
+    type Live = HashMap<Key, (u32, u32, Weak<Vec<u8>>)>;
+    static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    impl Key {
+        pub fn of(bytes: &Bytes) -> Key {
+            let (a, b) = &*HASHERS;
+            Key(a.hash_one(&bytes[..]), b.hash_one(&bytes[..]), bytes.len())
+        }
+    }
+
+    /// The pixels already decoded from these bytes, while some document still shows them.
+    pub fn find(key: &Key) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+        let live = LIVE.lock().ok()?;
+        let (width, height, pixels) = live.get(key)?;
+        Some((*width, *height, pixels.upgrade()?))
+    }
+
+    /// Remembers pixels just decoded, and forgets those no document shows any more.
+    pub fn keep(key: Key, width: u32, height: u32, pixels: &Arc<Vec<u8>>) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.retain(|_, (_, _, p)| p.strong_count() > 0);
+            live.insert(key, (width, height, Arc::downgrade(pixels)));
+        }
+    }
+
+    /// How many decoded pictures are shown now (for tests).
+    pub fn live() -> usize {
+        LIVE.lock().map_or(0, |live| live.values().filter(|(_, _, p)| p.strong_count() > 0).count())
+    }
+}
+
 impl ImageHandler {
     fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
+        // WAFTMAIL: decoded once while shown (`shared_decodes`).
+        let key = shared_decodes::Key::of(&bytes);
+        if let Some((width, height, pixels)) = shared_decodes::find(&key) {
+            return Ok(Resource::Image(self.kind, width, height, pixels));
+        }
         let image_err = match image::ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
             .expect("IO errors impossible with Cursor")
@@ -638,13 +692,9 @@ impl ImageHandler {
             Ok(image) => {
                 let width = image.width();
                 let height = image.height();
-                let raw_rgba8_data = image.into_rgba8().into_raw();
-                return Ok(Resource::Image(
-                    self.kind,
-                    width,
-                    height,
-                    Arc::new(raw_rgba8_data),
-                ));
+                let raw_rgba8_data = Arc::new(image.into_rgba8().into_raw());
+                shared_decodes::keep(key, width, height, &raw_rgba8_data);
+                return Ok(Resource::Image(self.kind, width, height, raw_rgba8_data));
             }
             Err(e) => e.to_string(),
         };
@@ -940,6 +990,38 @@ mod tests {
         ] {
             assert_eq!(font_format_from_string(string), format, "{string}");
         }
+    }
+
+    /// WAFTMAIL: the same picture shown twice is decoded once while shown, and its pixels go
+    /// with the last document holding them (`shared_decodes`).
+    #[test]
+    fn equal_pictures_share_their_pixels_while_shown() {
+        let png = |shade: u8| {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, 3, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[shade; 3 * 2 * 4]).unwrap();
+            writer.finish().unwrap();
+            Bytes::from(out)
+        };
+        let handler = ImageHandler::new(ImageType::Image, Arc::new(Mutex::new(FontContext::new())));
+        let pixels = |bytes: &Bytes| match handler.parse(bytes.clone()) {
+            Ok(Resource::Image(_, 3, 2, pixels)) => pixels,
+            _ => panic!("a 3×2 picture"),
+        };
+        let (a, b) = (png(7), png(9));
+        let first = pixels(&a);
+        let again = pixels(&Bytes::from(a.to_vec()));
+        assert!(Arc::ptr_eq(&first, &again), "decoded once");
+        let other = pixels(&b);
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert_eq!(other[0], 9);
+        let weak = Arc::downgrade(&first);
+        drop((first, again));
+        assert!(weak.upgrade().is_none(), "nothing keeps the pixels once no document shows them");
+        assert_eq!(pixels(&a)[0], 7, "decoded again when shown again");
     }
 
     #[test]

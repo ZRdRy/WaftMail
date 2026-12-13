@@ -163,6 +163,20 @@ pub(crate) fn field_style(t: &Theme, size: f32, line_height: f32) -> InputStyle 
 
 /// A panel that opens and closes with motion's height reveal: its height eases between 0 and
 /// the content's (measured as it is drawn) and its opacity with it, over `duration`.
+/// `WAFT_MOTION_TRACE` set: each frame of a reveal prints `[motion] <id> <ms> <height> <opacity>`,
+/// ms on `motion_clock` (the "strip-motion" demos time them against the app's, ui-reference's
+/// "motion-" demos).
+pub(crate) fn motion_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WAFT_MOTION_TRACE").is_some())
+}
+
+/// Milliseconds since the first call, for the motion traces.
+pub(crate) fn motion_clock() -> f64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.
+}
+
 pub(crate) struct Reveal {
     pub shown: bool,
     since: Option<Instant>,
@@ -208,6 +222,7 @@ impl Reveal {
             return Some(div().relative().child(content).child(measure).into_any_element());
         }
         let (measured, shown) = (self.measured.clone(), self.shown);
+        let trace = motion_trace().then(|| id.to_owned());
         Some(
             div()
                 .relative()
@@ -218,6 +233,10 @@ impl Reveal {
                     Animation::new(duration).with_easing(ease_apple),
                     move |d, delta| {
                         let factor = if shown { delta } else { 1. - delta };
+                        if let Some(id) = &trace {
+                            // The height and opacity drawn in this frame.
+                            println!("[motion] {id} {:.1} {:.2} {factor:.3}", motion_clock(), measured.get() * factor);
+                        }
                         d.h(px(measured.get() * factor)).opacity(factor)
                     },
                 )

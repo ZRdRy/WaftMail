@@ -8,8 +8,13 @@
 //! into the window in front, so a text field or the mail body handles them as it handles the
 //! keys themselves (the keys reach the window first; the menu only acts when nothing there
 //! did).
+//!
+//! The Edit items are enabled as WebKit enables them in the shipping app ([`edit_enabled`],
+//! through the vendored GPUI's `set_menu_validator`): Cut with text selected in a field, Copy
+//! with text selected anywhere, Paste with a field focused, Undo and Redo with something to
+//! undo or redo, Select All always; nothing without a Waft window in front.
 
-use gpui::{actions, App, Keystroke, Menu, MenuItem, OsAction, SystemMenuType};
+use gpui::{actions, Action, App, Keystroke, Menu, MenuItem, OsAction, SystemMenuType};
 
 actions!(
     waft_menu,
@@ -77,6 +82,77 @@ fn type_into_front_window(key: &'static str, cx: &mut App) {
     });
 }
 
+/// What the Edit menu's items depend on, in the window in front.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditState {
+    /// The focus is in a text field (it takes text input).
+    pub field: bool,
+    /// Text is selected in that field.
+    pub field_selection: bool,
+    /// Text is selected outside the fields (a mail body, the translation panel's answer).
+    pub plain_selection: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+impl EditState {
+    /// What the window in front holds now; `None` without a Waft window in front.
+    pub fn read(cx: &mut App) -> Option<EditState> {
+        // The window in front, or the one a test names (it holds whoever has the focus).
+        let window = cx.try_global::<super::System>().and_then(|s| s.front_window).or_else(|| cx.active_window())?;
+        window
+            .update(cx, |root, window, cx| {
+                let selection = window.focused_text_selection(cx);
+                let mut state = EditState {
+                    field: selection.is_some(),
+                    field_selection: selection.is_some_and(|s| !s.range.is_empty()),
+                    ..EditState::default()
+                };
+                if let Ok(main) = root.clone().downcast::<crate::app::WaftApp>() {
+                    state.plain_selection = main.read(cx).has_plain_selection(window, cx);
+                }
+                // Undo history is kept by the compose window's body (the plain fields keep none).
+                if window.context_stack().iter().any(|c| c.contains("RichTextEditor")) {
+                    if let Ok(compose) = root.downcast::<crate::compose::ComposeWindow>() {
+                        (state.can_undo, state.can_redo) = compose.read(cx).body_history(cx);
+                    }
+                }
+                state
+            })
+            .ok()
+    }
+
+    /// Whether `item` (one of [`EDIT_KEYS`]' titles) is enabled, as WebKit's editor commands
+    /// enable them (`enabledCut`, `enabledCopy`, `enabledPaste`, `enabledUndo`, `enabledRedo`;
+    /// Select All always).
+    pub fn allows(&self, item: &str) -> bool {
+        match item {
+            "Undo" => self.can_undo,
+            "Redo" => self.can_redo,
+            "Cut" => self.field && self.field_selection,
+            "Copy" => (self.field && self.field_selection) || self.plain_selection,
+            "Paste" => self.field,
+            _ => true,
+        }
+    }
+}
+
+/// The Edit item `action` stands for, by its title in [`EDIT_KEYS`].
+fn edit_item(action: &dyn Action) -> Option<&'static str> {
+    let any = action.as_any();
+    let titles = EDIT_KEYS.map(|(title, _)| title);
+    [any.is::<Undo>(), any.is::<Redo>(), any.is::<Cut>(), any.is::<Copy>(), any.is::<Paste>(), any.is::<SelectAll>()]
+        .iter()
+        .position(|is| *is)
+        .map(|i| titles[i])
+}
+
+/// The menu validator: the Edit items by [`EditState`], every other item left to GPUI.
+pub fn edit_enabled(action: &dyn Action, cx: &mut App) -> Option<bool> {
+    let item = edit_item(action)?;
+    Some(EditState::read(cx).is_some_and(|state| state.allows(item)))
+}
+
 /// Puts the menu up (macOS only: the desktop shows no menu bar elsewhere).
 pub fn install(cx: &mut App) {
     // Undo … Select All.
@@ -111,6 +187,7 @@ pub fn install(cx: &mut App) {
             let _ = window.update(cx, |_, window, _| window.zoom_window());
         }
     });
+    cx.set_menu_validator(edit_enabled);
     #[cfg(target_os = "macos")]
     {
         cx.set_menus(menus());
@@ -121,6 +198,24 @@ pub fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_edit_items_are_enabled_as_webkit_enables_them() {
+        let enabled = |state: EditState| -> Vec<&str> { EDIT_KEYS.iter().map(|(t, _)| *t).filter(|t| state.allows(t)).collect() };
+        // Nothing focused, nothing selected: only Select All.
+        assert_eq!(enabled(EditState::default()), ["Select All"]);
+        // A mail body's selection: Copy.
+        assert_eq!(enabled(EditState { plain_selection: true, ..Default::default() }), ["Copy", "Select All"]);
+        // A field with the caret: Paste.
+        assert_eq!(enabled(EditState { field: true, ..Default::default() }), ["Paste", "Select All"]);
+        // A field with text selected: Cut, Copy, Paste.
+        assert_eq!(enabled(EditState { field: true, field_selection: true, ..Default::default() }), ["Cut", "Copy", "Paste", "Select All"]);
+        // The compose body after typing: Undo; after undoing: Redo.
+        assert_eq!(enabled(EditState { field: true, can_undo: true, ..Default::default() }), ["Undo", "Paste", "Select All"]);
+        assert_eq!(enabled(EditState { field: true, can_redo: true, ..Default::default() }), ["Redo", "Paste", "Select All"]);
+        assert_eq!(edit_item(&Cut), Some("Cut"));
+        assert_eq!(edit_item(&Zoom), None);
+    }
 
     fn titles(menu: &Menu) -> Vec<String> {
         menu.items

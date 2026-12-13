@@ -19,7 +19,16 @@ mod links;
 mod animated_number;
 mod list;
 mod list_view;
+// Multiple selection and row focus (MessageList.tsx, threadSelection.ts), the batch bar, and
+// the narrow layout (App.tsx).
+mod selection;
+mod multiselect;
+mod batch_bar;
+mod layout;
+mod multiselect_e2e;
 mod detail;
+// 逐封处理, the Inbox one conversation at a time (FlowView.tsx).
+pub(crate) mod flow;
 mod mark_read_e2e;
 mod list_e2e;
 mod list_perf;
@@ -28,15 +37,22 @@ mod menu;
 mod move_picker;
 pub(crate) mod reader;
 pub(crate) mod settings;
+mod ai_reply;
 pub(crate) mod ai_ui;
 pub(crate) mod selectable;
 mod sidebar;
 // What src/system asks of the main window (notification clicks, the menu bar item).
 mod system_hooks;
 mod thread_reader;
+// The reader's mail security: SecurityCard, its dialog, the list's risk shield (app/security.rs).
+mod security;
 mod toast;
+// The decision model's filters, badges and tags (app/triage.rs) and 待办事项 (app/todos.rs).
+mod triage;
+mod todos;
 
 pub use list_perf::started as list_perf_started;
+pub use multiselect::bind_keys as multiselect_keys;
 
 use crate::i18n::Lang;
 use crate::model::{list_time, Mailbox, Thread, ThreadAction};
@@ -45,7 +61,7 @@ use confirm::ConfirmState;
 use menu::{Entry, Hint, Item, MenuState};
 use crate::scrollbar::{gutter_px, scrollbar, Source};
 use crate::theme::{shadows, Theme, DARK, LIGHT};
-use crate::widgets::{tabular_nums, avatar, icon, icon_pill, liquid_pill, seg, seg_divider, Hairline};
+use crate::widgets::{tabular_nums, icon, icon_pill, liquid_pill, seg, seg_divider, Hairline};
 
 actions!(
     waft,
@@ -95,6 +111,14 @@ pub(crate) enum MenuAction {
     OpenSettings(&'static str),
     /// 全部已读's 撤销 (`app/list_view.rs`).
     List(list_view::ListAction),
+    /// 逐封处理: entering and leaving it (`app/flow.rs`).
+    Flow(flow::FlowAction),
+    /// The security card's confirmed moves, AI review and 撤销 (`app/security.rs`).
+    Security(security::SecurityAction),
+    /// The decision model's filters and filing (`app/triage.rs`).
+    Triage(triage::TriageAction),
+    /// 提取待办 and the to-do settings' 撤销 (`app/todos.rs`).
+    Todos(todos::TodoAction),
 }
 
 pub const SIDEBAR_WIDTH: f32 = 220.;
@@ -181,6 +205,19 @@ pub struct WaftApp {
     mail: mail::MailState,
     /// The open conversation's messages, read in the background (`app/detail.rs`).
     detail: detail::DetailState,
+    /// 逐封处理: whether it shows, its card and its counts (`app/flow.rs`).
+    flow: flow::FlowState,
+    /// The security cards drawn, their dialog and the session's sender checks (`app/security.rs`).
+    security: security::SecurityState,
+    /// The ticked conversations, row focus and the batch bar (`app/multiselect.rs`).
+    multi: multiselect::MultiState,
+    /// The window's width and the narrow layout's single column (`app/layout.rs`).
+    layout: layout::LayoutState,
+    /// The decision model: its configuration, the inbox's 待回复 / 分类 filter, the badges and
+    /// the reader's tag (`app/triage.rs`).
+    triage: triage::TriageState,
+    /// 待办事项 (`app/todos.rs`).
+    todos: todos::TodosState,
 }
 
 const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
@@ -265,8 +302,22 @@ impl WaftApp {
             sidebar: sidebar::SidebarState::new(),
             mail: mail::MailState::new(cx),
             detail: detail::DetailState::new(cx),
+            flow: Default::default(),
+            security: Default::default(),
+            multi: Default::default(),
+            layout: layout::LayoutState::new(f32::from(window.viewport_size().width)),
+            triage: Default::default(),
+            todos: Default::default(),
         };
         app.load_sidebar();
+        // Reduce Motion read again, and the rows' focus ring shown or hidden, as the window
+        // comes to the front or leaves it (app/layout.rs, app/multiselect.rs).
+        crate::motion::refresh_reduced_motion();
+        cx.observe_window_activation(window, |_, _, cx| {
+            crate::motion::refresh_reduced_motion();
+            cx.notify();
+        })
+        .detach();
         // What the interface saved in the background (Core::save_ui_value) and is not written
         // yet is written before the app quits.
         if let Some(core) = app.mailbox.core.clone() {
@@ -281,6 +332,8 @@ impl WaftApp {
         app.rebuild_rows();
         app.start_mail(options.mail.clone(), window, cx);
         app.start_agent_bridge(window, cx);
+        // The decision model's configuration and events (app/triage.rs).
+        app.start_triage(window, cx);
         if let Some(id) = options.select {
             app.select_thread(&id);
         }
@@ -417,6 +470,17 @@ impl WaftApp {
                     })
                     .detach();
                 }
+                // `toast.loading`, its spinner held 0.3 s in, as ui-reference captures it.
+                "toast-loading" => {
+                    app.toaster.spinner_at = Some(0.3);
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |app, cx| {
+                            app.toast_keyed("demo-loading", toast::ToastKind::Loading, "正在准备转发的原附件…".into(), None, cx)
+                        });
+                    })
+                    .detach();
+                }
                 // The archive toast, and with "toasts" two before it, as ui-reference shows them.
                 demo @ ("toast" | "toasts") => {
                     let stacked = demo == "toasts";
@@ -470,6 +534,8 @@ impl WaftApp {
                 demo if demo.starts_with("images-e2e") => app.images_demo(demo, window, cx),
                 // Waft 设置 on a page (`settings-general`, …), and `settings-e2e` (app/settings).
                 demo if demo.starts_with("settings") => app.settings_demo(demo, window, cx),
+                // The security card's states, its dialog and the list's shields (app/security/demo.rs).
+                demo if demo.starts_with("security") => app.security_demo(demo, window, cx),
                 demo if demo.starts_with("agent-") => app.agent_demo(demo, window, cx),
                 // 列表密度 紧凑单行, as the setting leaves the list.
                 "list-compact" => app.change_setting(settings::values::Change::ListDensity("list".into()), cx),
@@ -477,6 +543,14 @@ impl WaftApp {
                 demo if demo.starts_with("mark-read-e2e") => app.mark_read_demo(demo, window, cx),
                 // The list's loading, empty and error states and its filters (app/list_view.rs).
                 demo if demo.starts_with("list-") => app.list_state_demo(demo, window, cx),
+                // 逐封处理: its card, the queue part done, finished, and against a data dir (app/flow.rs).
+                demo if demo.starts_with("flow") => app.flow_demo(demo, window, cx),
+                // The error card of a window that failed to draw (startup.rs).
+                "render-error" => crate::startup::fail_next_render(cx.entity_id(), crate::startup::RENDER_ERROR_DEMO.into()),
+                // Ticking, the batch bar, row focus and the window's widths (app/multiselect_e2e.rs).
+                "multiselect-e2e" => app.multiselect_demo(window, cx),
+                demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
+                "motion-list" => app.list_motion_demo(window, cx),
                 _ => {}
             });
         }
@@ -547,6 +621,10 @@ impl WaftApp {
     /// list, opens the one that takes its place (or the last one).
     fn mutate(&mut self, ids: Vec<String>, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         if ids.is_empty() {
+            return;
+        }
+        // In 逐封处理, archiving or snoozing its card is `stepFlow` (app/flow.rs).
+        if self.flow_step(&ids, action, cx) {
             return;
         }
         if action == ThreadAction::Spam {
@@ -656,6 +734,8 @@ impl WaftApp {
 
     /// The action without a toast of its own; false (with an error toast) when it failed.
     fn apply_quietly(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> bool {
+        // `mutateThreads` clears the ticked conversations as it applies (`resetRange`).
+        self.clear_selection();
         let before = self.visible_ids();
         let current = self.selected.clone();
         let removing = self.removes_from_list(action);
@@ -670,9 +750,10 @@ impl WaftApp {
         true
     }
 
-    /// The conversations an action from the keyboard or toolbar applies to.
+    /// The conversations an action from the keyboard or toolbar applies to (`targetIds`): the
+    /// ticked ones, else the open one (app/multiselect.rs).
     fn targets(&self) -> Vec<String> {
-        self.selected.iter().cloned().collect()
+        self.selection_or_open()
     }
 
     fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -737,6 +818,8 @@ impl WaftApp {
             action: MenuAction::Pending("snooze"),
             submenu: Some(self.snooze_entries(&ids)),
         }));
+        // 分类: 待回复 and the categories, while the inbox offers them (app/triage.rs).
+        entries.extend(self.triage_submenu(&ids));
         entries.push(Entry::item("folder-input", t.ink_2, lang.t("移到文件夹…"), Some(Hint::Key("V".into())), MenuAction::OpenMovePicker(ids.clone())));
         entries.push(Entry::Separator);
         entries.push(Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone())));
@@ -806,6 +889,10 @@ impl WaftApp {
             MenuAction::Mail(action) => self.run_mail_action(action, window, cx),
             MenuAction::OpenSettings(tab) => self.open_settings(Some(tab), window, cx),
             MenuAction::List(action) => self.run_list_action(action, cx),
+            MenuAction::Security(action) => self.run_security_action(action, window, cx),
+            MenuAction::Flow(action) => self.run_flow_action(action, window, cx),
+            MenuAction::Triage(action) => self.run_triage_action(action, cx),
+            MenuAction::Todos(action) => self.run_todo_action(action, window, cx),
             MenuAction::CopyInfo(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let done = self.lang.t("已复制邮件主题与发件人信息");
@@ -841,9 +928,10 @@ impl WaftApp {
             item("reply-all", "全部回复", None, MenuAction::Compose(composing::ComposeAction::Reply(id.clone(), crate::compose::ReplyMode::ReplyAll))),
             item("forward", "转发", Some(Hint::Key("F".into())), MenuAction::Compose(composing::ComposeAction::Reply(id.clone(), crate::compose::ReplyMode::Forward))),
         ];
-        // `todoMessage`: offered outside Junk and Trash (with AI off it opens the AI settings).
-        if !spam && !trash {
-            entries.push(item("list-todo", "提取待办", None, MenuAction::Pending("extract-todos")));
+        // `todoMessage`: offered outside Junk and Trash for a message from someone else (with AI
+        // off it opens the AI settings, app/todos.rs).
+        if let Some((account_id, message_id)) = self.todo_message() {
+            entries.push(item("list-todo", "提取待办", None, MenuAction::Todos(todos::TodoAction::Extract { account_id, message_id })));
         }
         entries.push(Entry::Separator);
         // `moveOptions`, the recently used first, then the folder search (app/move_picker.rs).
@@ -917,6 +1005,14 @@ impl WaftApp {
 
     /// L: the snooze choices below the reader's snooze button (`SnoozePopover`).
     fn open_snooze_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In 逐封处理, above its 稍后 button (app/flow.rs).
+        if self.flow_snooze_menu(window, cx) {
+            return;
+        }
+        // With conversations ticked, below the batch bar's clock (`scope: "selection"`).
+        if !self.multi.selection.is_empty() {
+            return self.open_batch_snooze(window, cx);
+        }
         let ids = self.targets();
         if ids.is_empty() {
             return;
@@ -932,8 +1028,8 @@ impl WaftApp {
 
     /// Where the reader column starts.
     fn reader_left(&self) -> f32 {
-        let sidebar = if self.sidebar_collapsed { COLLAPSED_SIDEBAR_WIDTH } else { SIDEBAR_WIDTH };
-        sidebar + self.list_width
+        // Narrow, the reader is the only column (app/layout.rs).
+        if self.narrow() { self.sidebar_width() } else { self.sidebar_width() + self.list_pane_width() }
     }
 
     fn now_ms(&self) -> i64 {
@@ -963,7 +1059,7 @@ impl WaftApp {
             SYSTEM_FOLDERS.iter().find(|(r, _, _)| *r == self.folder).map(|(_, l, _)| lang.t(l)).unwrap_or_else(|| lang.t("待办事项"))
         });
         let count = self.mailbox.threads.len();
-        let pad_x = if self.list_width >= 400. { 14. } else { 12. };
+        let pad_x = layout::list_header_padding(self.list_pane_width());
 
         let header = div()
             .h(px(52.))
@@ -1002,19 +1098,21 @@ impl WaftApp {
                     .items_center()
                     .justify_end()
                     .gap(px(6.))
-                    // 逐封处理 is a way of reading the Inbox: only there.
-                    .when(self.folder == "inbox", |d| {
+                    // 逐封处理 is a way of reading the Inbox: only there (not in a label).
+                    .when(self.folder == "inbox" && self.open_label().is_none(), |d| {
                         d.child(
                             liquid_pill(t, t.list_bg)
                                 .id("focus-mode")
-                                .px(px(12.))
-                                .gap(px(6.))
+                                // Its words from a 216px tool area, else a 32px circle (app/layout.rs).
+                                .map(|d| if self.flow_button_text() { d.px(px(12.)).gap(px(6.)) } else { d.w(px(32.)).justify_center() })
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .text_color(t.ink_2)
                                 .hover(|s| s.text_color(t.ink))
                                 .child(icon("list-todo", 14., t.ink_2))
-                                .child(lang.t("逐封处理")),
+                                .when(self.flow_button_text(), |d| d.child(lang.t("逐封处理")))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|app, _, _, cx| app.enter_flow(true, cx))),
                         )
                     })
                     .child(
@@ -1054,7 +1152,8 @@ impl WaftApp {
                 .when(active && !accent, |d| d.bg(t.wash_strong).text_color(t.ink))
                 .when(!active, |d| d.text_color(t.ink_3).hover(|s| s.bg(t.wash).text_color(t.ink_2)))
                 .child(label)
-                .on_click(cx.listener(move |app, _, _, cx| app.set_filters(next.0, next.1, cx)))
+                // 全部 is `clearFilters`, which lifts a decision-model filter too (app/triage.rs).
+                .on_click(cx.listener(move |app, _, _, cx| if id == "chip-all" { app.clear_filters(cx) } else { app.set_filters(next.0, next.1, cx) }))
         };
         let filters = div()
             .flex_none()
@@ -1067,12 +1166,16 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(chip("chip-all", lang.t("全部"), !unread && !attachment, false, (false, false), cx))
+                    .child(chip("chip-all", lang.t("全部"), !self.filters_active(), false, (false, false), cx))
                     .child(chip("chip-unread", lang.t("未读"), unread, true, (!unread, attachment), cx))
                     .child(chip("chip-attachments", lang.t("有附件"), attachment, true, (unread, !attachment), cx))
+                    // 待回复 and 分类▾ (TriageChips, app/triage.rs).
+                    .children(self.triage_chips(cx))
                     // 全部已读 (app/list_view.rs).
                     .children(self.mark_all_read_button(cx)),
-            );
+            )
+            // 已选 N and its actions (app/batch_bar.rs).
+            .children(self.batch_bar(cx));
 
         let otp = self
             .mailbox
@@ -1180,7 +1283,7 @@ impl WaftApp {
         div()
             // The strip under an empty list lies over its foot (`absolute inset-x-0 bottom-0`).
             .relative()
-            .w(px(self.list_width))
+            .w(px(self.list_pane_width()))
             .h_full()
             .flex_none()
             .flex()
@@ -1225,6 +1328,8 @@ impl WaftApp {
                 let next_is_thread = matches!(self.rows.get(ix + 1), Some(Row::Thread(_)));
                 let divider = !selected && !next_selected && next_is_thread;
                 let id = th.id.clone();
+                // 待回复 while the inbox offers it, springing in and out as it changes (app/triage.rs).
+                let mut reply_badge = self.reply_badge(&format!("row:{}", th.id), self.reply_badges() && th.needs_reply, cx);
                 let sender_color = if th.unread { t.ink } else { Theme::alpha(t.ink, 0.85) };
                 // Star, clip and time hide while the row's action pill shows (group-hover:opacity-0).
                 let mut right = div().flex().items_center().gap(px(4.)).flex_none().group_hover("row", |s| s.opacity(0.));
@@ -1292,6 +1397,7 @@ impl WaftApp {
                 let menu_id = th.id.clone();
                 let ctrl_menu_id = th.id.clone();
                 let press_id = th.id.clone();
+                let now = std::time::Instant::now();
                 let card = div()
                     .id(SharedString::from(format!("row-{}", th.id)))
                     .group("row")
@@ -1304,8 +1410,8 @@ impl WaftApp {
                     .pl(px(6.))
                     .pr(px(10.))
                     .py(px(8.))
-                    .when(selected, |d| d.bg(t.row_active_bg).shadow(shadows(&t.row_active_shadow)))
-                    .when(!selected, |d| d.hover(|s| s.bg(t.wash)))
+                    // Open, ticked or hovered, and the focus ring (app/multiselect.rs).
+                    .map(|d| self.row_surface(d, th, selected, now))
                     .child(
                         div()
                             .w(px(10.))
@@ -1315,7 +1421,8 @@ impl WaftApp {
                             .pt(px(9.))
                             .when(th.unread, |d| d.child(div().size(px(6.)).rounded(px(9999.)).bg(t.accent))),
                     )
-                    .child(div().mt(px(2.)).child(avatar(t, &th.sender_name, &th.sender_email, 28., 11.5)))
+                    // The avatar ticks the row (app/multiselect.rs).
+                    .child(self.row_avatar(th, now, cx))
                     .child(
                         div()
                             .flex_1()
@@ -1343,6 +1450,8 @@ impl WaftApp {
                                                     .text_color(sender_color)
                                                     .child(th.sender_name.clone()),
                                             )
+                                            // The conversation holds a message to verify or a dangerous one (app/security.rs).
+                                            .children(security::view::row_shield(t, th.security_risk.as_deref()))
                                             .when(th.message_count > 1, |d| {
                                                 d.child(
                                                     div()
@@ -1357,18 +1466,32 @@ impl WaftApp {
                                     )
                                     .child(right),
                             )
-                            // 列表密度 紧凑单行 (`listDensity: "list"`): subject — snippet on one line.
-                            .when(compact, |d| d.child(settings::compact_row_line(t, &th.subject, &th.snippet)))
+                            // 列表密度 紧凑单行 (`listDensity: "list"`): subject — snippet on one line,
+                            // after the 待回复 badge (`mr-1.5`) when there is one (app/triage.rs).
+                            .when(compact, |d| match reply_badge.take() {
+                                None => d.child(settings::compact_row_line(t, &th.subject, &th.snippet)),
+                                Some(badge) => d.child(
+                                    div()
+                                        .flex()
+                                        .min_w_0()
+                                        .items_center()
+                                        .child(div().flex_none().mt(px(2.)).mr(px(6.)).child(badge))
+                                        .child(div().flex_1().min_w_0().child(settings::compact_row_line(t, &th.subject, &th.snippet))),
+                                ),
+                            })
                             .when(!compact, |d| {
                                 d.child(
-                                    div()
-                                        .mt(px(2.))
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .line_height(px(18.75))
-                                        .font_weight(if th.unread { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                        .text_color(if th.unread { t.ink } else { t.ink_2 })
-                                        .child(if th.subject.is_empty() { lang.t("(无主题)") } else { th.subject.clone() }),
+                                    // `mt-0.5 flex min-w-0 items-center gap-1.5`: the badge, then the subject.
+                                    div().mt(px(2.)).flex().min_w_0().items_center().gap(px(6.)).children(reply_badge.take()).child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.75))
+                                            .font_weight(if th.unread { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                            .text_color(if th.unread { t.ink } else { t.ink_2 })
+                                            .child(if th.subject.is_empty() { lang.t("(无主题)") } else { th.subject.clone() }),
+                                    ),
                                 )
                                 .child(
                                     div()
@@ -1394,28 +1517,32 @@ impl WaftApp {
                     })
                     .child(pill)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
-                        let entries = app.thread_menu_entries(vec![menu_id.clone()]);
+                        // The whole selection when the row is ticked.
+                        let entries = app.thread_menu_entries(app.row_targets(&menu_id));
                         app.open_context_menu(e.position, entries, window, cx);
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |app, e: &gpui::MouseDownEvent, window, cx| {
-                        // Control-click is a right click on the Mac.
-                        if e.modifiers.control {
+                        // Control-click is a right click on the Mac (elsewhere Ctrl-click ticks).
+                        if e.modifiers.control && cfg!(target_os = "macos") {
                             cx.stop_propagation();
-                            let entries = app.thread_menu_entries(vec![ctrl_menu_id.clone()]);
+                            let entries = app.thread_menu_entries(app.row_targets(&ctrl_menu_id));
                             app.open_context_menu(e.position, entries, window, cx);
                         } else {
+                            // The row takes the keyboard focus (app/multiselect.rs).
+                            app.press_row(&press_id, window, cx);
                             // It may become a drag onto the sidebar (app/sidebar.rs).
                             app.press_thread(&press_id, e, cx);
                         }
                     }))
                     .on_click(cx.listener(move |app, e: &gpui::ClickEvent, _, cx| {
-                        if e.modifiers().control || app.drag_just_ended() {
+                        if (e.modifiers().control && cfg!(target_os = "macos")) || app.drag_just_ended() {
                             return;
                         }
-                        app.select_thread(&id);
-                        cx.notify();
+                        // Shift picks a range, ⌘ (Ctrl) ticks, else it opens (app/multiselect.rs).
+                        app.click_row(&id, e.modifiers(), cx);
                     }));
-                div().h(px(if compact { 54. } else { 84. })).py(px(1.5)).child(card).into_any_element()
+                // `py-[1.5px] overflow-hidden`: the focus ring shows above and below the card only.
+                div().h(px(if compact { 54. } else { 84. })).py(px(1.5)).overflow_hidden().child(card).into_any_element()
             }
         }
     }
@@ -1424,7 +1551,6 @@ impl WaftApp {
 
     fn render_reader(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let lang = self.lang;
         // The toolbar sits in the window's drag region: its buttons keep the press to themselves.
         let press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
         let in_trash = self.selected_thread().is_some_and(|t| t.folder == "trash");
@@ -1449,6 +1575,8 @@ impl WaftApp {
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
+                    // 返回列表 in the narrow layout (app/layout.rs).
+                    .children(self.back_button(t, _cx))
                     .child(icon_pill(t, t.paper, "compose", "square-pen").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(_cx.listener(|app, _, window, cx| app.run_compose_action(composing::ComposeAction::New, window, cx))))
                     .child(
                         liquid_pill(t, t.paper)
@@ -1475,19 +1603,8 @@ impl WaftApp {
                                     })),
                             ),
                     )
-                    .child(
-                        liquid_pill(t, t.paper)
-                            .id("search")
-                            .on_click(_cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
-                            .px(px(12.))
-                            .gap(px(6.))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(t.ink_2)
-                            .child(icon("search", 14., t.ink_2))
-                            .child(lang.t("搜索"))
-                            .child(div().text_size(px(10.5)).text_color(t.ink_3).font_family(MONO).child("⌘K")),
-                    ),
+                    // 搜索 and ⌘K as the reader's width allows (app/layout.rs).
+                    .child(self.search_pill(t, _cx)),
             )
             .child(
                 div()
@@ -1507,7 +1624,7 @@ impl WaftApp {
                                     .on_mouse_down(MouseButton::Left, press)
                                     .on_click(_cx.listener(|app, _, window, cx| app.toggle_star(window, cx))),
                             )
-                            .child(seg(t, "ai", icon("sparkles", 15., t.ink_2)).w(px(34.)).px(px(0.)))
+                            .child(self.ai_reply_button(&t, _cx))
                             .child(seg(t, "translate", self.translate_toggle_icon(t)).w(px(34.)).px(px(0.)).on_mouse_down(MouseButton::Left, press).on_click(_cx.listener(|app, _, window, cx| app.toggle_translate(window, cx)))),
                     )
                     .child(
@@ -1525,16 +1642,8 @@ impl WaftApp {
         }
         let content = match self.selected_thread() {
             _ if waits => self.reader_skeleton(),
-            None => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-                .child(div().size(px(44.)).rounded(px(16.)).bg(t.wash).flex().items_center().justify_center().child(icon("mail", 20., t.ink_3)))
-                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink_2).child(lang.t("选择一封邮件开始阅读")))
-                .into_any_element(),
+            // The mail icon, 选择一封邮件开始阅读 and the keys (app/detail.rs).
+            None => self.reader_empty_state(),
             Some(th) => self.render_thread(th, _cx),
         };
 
@@ -1556,11 +1665,35 @@ impl WaftApp {
 
 impl Render for WaftApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A window that fails to draw shows the app's error card instead (startup.rs,
+        // `AppErrorBoundary`).
+        let (lang, t) = (self.lang, self.theme());
+        crate::startup::guard_render(self, lang, t, window, cx, |app, window, cx| app.render_window(window, cx).into_any_element())
+    }
+}
+
+impl WaftApp {
+    fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.detail.painted = true;
+        // 逐封处理's card is the reader's conversation while it shows (app/flow.rs).
+        self.sync_flow(window, cx);
+        // The window's width (`setViewportWidth`) and the rows' focus ring (app/layout.rs,
+        // app/multiselect.rs).
+        self.note_viewport(window);
+        self.note_row_focus(window);
+        // Whether 全部已读 has room for its words (app/list_view.rs).
+        self.note_filter_widths(window);
+        if self.multi.moving(std::time::Instant::now()) {
+            window.request_animation_frame();
+        }
         self.prepare_reader(cx);
+        self.prepare_security(cx);
+        // 待办事项's fields and list as the view comes and goes (app/todos.rs).
+        self.prepare_todos(window, cx);
         let t = self.theme();
         let menu = self.render_menu(window, cx);
         let text_menu = self.render_text_menu(window, cx);
+        let ai_reply = self.render_ai_reply(window, cx);
         let confirm = self.render_confirm(window, cx);
         let custom_snooze = self.render_custom_snooze(window, cx);
         let settings = self.render_settings(window, cx);
@@ -1575,7 +1708,7 @@ impl Render for WaftApp {
             .font_family(".SystemUIFont")
             .text_color(t.ink)
             .when(self.backdrop, |d| d.bg(t.backdrop))
-            .key_context("MailWindow")
+            .key_context(if self.flow.active { "MailWindow Flow" } else { "MailWindow" })
             .track_focus(&self.focus)
             // Escape ends a drag before anything else sees it.
             .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
@@ -1593,7 +1726,9 @@ impl Render for WaftApp {
             }))
             .on_action(cx.listener(|app, _: &Archive, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx)))
             .on_action(cx.listener(|app, _: &Trash, window, cx| {
-                let restore = app.selected_thread().is_some_and(|t| t.folder == "trash");
+                // In the Trash it restores; with conversations ticked, when all are there.
+                let ids = app.targets();
+                let restore = !ids.is_empty() && ids.iter().all(|id| app.mailbox.thread(id).is_some_and(|t| t.folder == "trash"));
                 app.mutate(app.targets(), if restore { ThreadAction::Restore } else { ThreadAction::Trash }, window, cx)
             }))
             .on_action(cx.listener(|app, _: &ToggleRead, window, cx| app.toggle_read(window, cx)))
@@ -1602,14 +1737,20 @@ impl Render for WaftApp {
             .on_action(cx.listener(|app, _: &TogglePalette, window, cx| app.toggle_palette(window, cx)))
             .on_action(cx.listener(|app, _: &MoveTo, window, cx| app.open_move_picker(app.targets(), window, cx)))
             .map(|d| Self::with_compose_actions(d, cx))
+            .map(|d| Self::with_ai_reply_actions(d, cx))
             .map(|d| Self::with_settings_actions(d, cx))
+            .map(|d| Self::with_flow_actions(d, cx))
+            .map(|d| Self::with_multiselect_actions(d, cx))
             .child(self.render_sidebar(window, cx))
-            .child(self.render_list(cx))
-            .child(self.render_reader(cx))
+            // The list and the reader, or 逐封处理 in their place (app/flow.rs).
+            .child(self.render_panes(window, cx))
+            // After the panes, which draw the security cards it belongs to (app/security.rs).
+            .children(self.render_security_modal(window, cx))
             .children(self.render_link_preview(window))
             .children(self.render_toasts(window, cx))
             .children(menu)
             .children(text_menu)
+            .children(ai_reply)
             .children(confirm)
             .children(custom_snooze)
             .children(settings)

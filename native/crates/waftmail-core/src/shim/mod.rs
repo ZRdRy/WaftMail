@@ -30,6 +30,8 @@ pub(crate) mod commands {
     use crate::security;
     use chrono::Utc;
     use tauri::{AppHandle, Emitter, Manager, State};
+    // `app.opener().open_path(…)` in `open_attachment`.
+    use tauri_plugin_opener::OpenerExt;
     use uuid::Uuid;
     shared!("commands.rs");
 

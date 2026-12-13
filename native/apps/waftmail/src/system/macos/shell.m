@@ -151,6 +151,45 @@ const char *waft_native_describe_main_menu(void) {
     return strdup(out.UTF8String);
 }
 
+// The Edit menu's items and whether each is enabled now, as AppKit validates them when the
+// menu opens (`update`): "Undo=0 Redo=0 Cut=0 Copy=1 Paste=0 Select All=1". Called outside
+// any GPUI update, as AppKit itself calls it.
+const char *waft_native_edit_menu_state(void) {
+    NSMenu *edit = nil;
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        if ([top.submenu.title isEqualToString:@"Edit"]) edit = top.submenu;
+    }
+    if (!edit) return strdup("");
+    [edit update];
+    NSMutableArray<NSString *> *states = [NSMutableArray array];
+    for (NSMenuItem *item in edit.itemArray) {
+        if (item.isSeparatorItem || item.isHidden || item.submenu) continue;
+        // AppKit adds AutoFill, Dictation and Emoji & Symbols; only the app's own are read.
+        if (![@[@"Undo", @"Redo", @"Cut", @"Copy", @"Paste", @"Select All"] containsObject:item.title]) continue;
+        [states addObject:[NSString stringWithFormat:@"%@=%d", item.title, item.isEnabled ? 1 : 0]];
+    }
+    return strdup([states componentsJoinedByString:@" "].UTF8String);
+}
+
+// Chooses the item titled `title` in `menu` (an NSMenu, as muda hands it out) as a click
+// would: its action goes to its target. False when there is no such enabled item.
+bool waft_native_menu_choose(void *menu, const char *title) {
+    NSMenu *m = (__bridge NSMenu *)menu;
+    NSString *wanted = [NSString stringWithUTF8String:title ?: ""];
+    [m update];
+    NSInteger index = [m indexOfItemWithTitle:wanted];
+    if (index < 0 || ![m itemAtIndex:index].isEnabled) return false;
+    [m performActionForItemAtIndex:index];
+    return true;
+}
+
+// The app in front, "Name (bundle id)", for a test to say who kept the focus.
+const char *waft_native_frontmost_app(void) {
+    NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+    NSString *text = [NSString stringWithFormat:@"%@ (%@)", app.localizedName ?: @"?", app.bundleIdentifier ?: @"?"];
+    return strdup(text.UTF8String);
+}
+
 // ---- Notifications ---------------------------------------------------------------------
 
 typedef void (*WaftClicked)(const char *thread);

@@ -83,10 +83,10 @@ impl Selection {
         if list.is_empty() {
             return;
         }
-        let valid = |id: Option<&str>| id.filter(|id| list.iter().any(|x| x == id));
+        let valid = |id: Option<&str>| id.filter(|id| list.iter().any(|x| x == id)).map(str::to_owned);
         let cursor = match valid(self.cursor.as_deref()) {
-            Some(c) if !self.ids.is_empty() => Some(c.to_owned()),
-            _ => valid(open).map(str::to_owned),
+            Some(c) if !self.ids.is_empty() => Some(c),
+            _ => valid(open),
         };
         let Some(cursor) = cursor else {
             let first = list[0].clone();

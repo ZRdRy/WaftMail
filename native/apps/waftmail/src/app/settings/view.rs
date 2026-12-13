@@ -20,6 +20,7 @@ use crate::theme::{shadows, Shadow, Theme};
 use crate::widgets::{icon, tabular_nums};
 
 mod ai_page;
+mod decision_page;
 mod translation_page;
 
 const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {

@@ -20,7 +20,17 @@ pub struct TestTls {
 }
 
 impl TestTls {
+    /// The run's authority, which the mail code trusts (`SSL_CERT_FILE`; on a hosted Windows
+    /// runner, the machine's root store).
     pub fn new() -> Self {
+        let tls = Self::untrusted();
+        #[cfg(windows)]
+        trust_on_a_hosted_windows_runner(&tls.ca_pem);
+        tls
+    }
+
+    /// Another authority, which nothing trusts unless the test hands it over.
+    pub fn untrusted() -> Self {
         use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -30,10 +40,7 @@ impl TestTls {
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let issuer = Issuer::new(ca, ca_key);
         let acceptor = acceptor_for(&issuer, &["127.0.0.1"]);
-        let ca_pem = ca_cert.pem();
-        #[cfg(windows)]
-        trust_on_a_hosted_windows_runner(&ca_pem);
-        Self { ca_pem, acceptor, issuer }
+        Self { ca_pem: ca_cert.pem(), acceptor, issuer }
     }
 
     /// A TLS acceptor whose certificate, from this run's authority, names `names` (for a
@@ -163,6 +170,10 @@ pub struct ImapState {
     pub log: Vec<String>,
     /// The next APPEND is stored but the connection drops before its confirmation.
     pub lose_next_append_reply: bool,
+    /// The next UID MOVE is carried out but the connection drops before its confirmation.
+    pub lose_next_move_reply: bool,
+    /// UID STORE is refused (`NO`) while set, changing nothing.
+    pub refuse_store: bool,
     /// The password LOGIN takes from now on, in place of the one the server started with (a
     /// password changed at the provider). Sessions already signed in stay so.
     pub password: Option<String>,
@@ -442,6 +453,9 @@ async fn imap_session(
                     .collect();
                 out.extend(format!("* SEARCH{}{}\r\n", if found.is_empty() { "" } else { " " }, found.join(" ")).bytes());
             }
+            "UID STORE" if state.lock().unwrap().refuse_store => {
+                done = format!("{tag} NO [CANNOT] flags cannot be changed now\r\n");
+            }
             "UID STORE" => {
                 let mut st = state.lock().unwrap();
                 let folder = st.folder_mut(selected.as_deref().unwrap_or_default()).unwrap();
@@ -478,6 +492,9 @@ async fn imap_session(
                     }
                     if verb == "UID MOVE" {
                         st.folder_mut(&source).unwrap().messages = staying;
+                        if std::mem::take(&mut st.lose_next_move_reply) {
+                            return Ok(());
+                        }
                     }
                 }
             }

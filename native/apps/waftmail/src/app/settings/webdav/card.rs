@@ -286,6 +286,9 @@ impl WaftApp {
                 off,
             )
             .ml_auto()
+            // React: aria-expanded, aria-label {expanded ? "收起" : "连接 WebDAV"}.
+            .aria_expanded(state.expanded)
+            .aria_label(lang.t(if state.expanded { "收起" } else { "连接 WebDAV" }))
             .child(chevron)
             .when(!off, |d| d.on_click(cx.listener(|app, _, window, cx| app.webdav_toggle(window, cx))))
             .into_any_element()

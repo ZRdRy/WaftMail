@@ -144,7 +144,7 @@ impl WaftApp {
         state._key_events = Some(events);
     }
 
-    fn cancel_credential_pending(&mut self) {
+    pub(super) fn cancel_credential_pending(&mut self) {
         if let (Some(core), Some(token)) = (&self.mailbox.core, self.settings.webdav.credentials.pending.take()) {
             core.cancel_webdav_credential_preview(&token);
         }

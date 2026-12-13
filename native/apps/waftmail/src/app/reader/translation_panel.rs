@@ -87,6 +87,13 @@ pub(crate) struct Panel {
     _subscriptions: Vec<Subscription>,
 }
 
+impl Panel {
+    /// What the panel is, the text it was opened for and its answer so far (keys_e2e.rs).
+    pub(super) fn shown(&self) -> (PanelKind, &str, &str) {
+        (self.kind, &self.text, &self.result)
+    }
+}
+
 impl WaftApp {
     /// The text selected in the panel's answer while the panel has focus (⌘C copies it).
     pub(crate) fn selected_window_text(&self, window: &Window, cx: &gpui::App) -> Option<String> {

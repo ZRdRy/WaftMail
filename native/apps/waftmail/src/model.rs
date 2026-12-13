@@ -95,6 +95,13 @@ pub struct Thread {
     /// `isArchived`. Kept apart from `folder`: a conversation archived and then snoozed, sent
     /// or moved to a folder is still archived.
     pub archived: bool,
+    /// The decision model's conclusions (`needsReply`, `triageCategory`): the 待回复 badge and
+    /// the category the 分类 filters and the reader's tag show (`app/triage.rs`).
+    pub needs_reply: bool,
+    pub triage_category: Option<String>,
+    /// The riskiest local verdict among its messages (`securityRisk`): "danger" or "caution"
+    /// put a shield on the row (app/security.rs).
+    pub security_risk: Option<String>,
 }
 
 /// Where a conversation's body is read from.
@@ -115,6 +122,11 @@ pub enum BodyRead {
     /// Kept only on the mail server: being downloaded. Resolves to the body, or to what to
     /// show in its place.
     Downloading(futures::future::BoxFuture<'static, Result<String, String>>),
+    /// This version of the body is neither stored here nor on the mail server: the message
+    /// changed since it was read (a draft saved again since the copy of the conversation
+    /// painted from memory was read). `getBody` says 邮件内容已更新，请刷新后重试; the fresh
+    /// copy of the conversation brings the new version.
+    Changed,
 }
 
 /// What can be done to conversations (`mutateThreads` actions in the app).
@@ -245,8 +257,12 @@ impl ListScope {
             && self.account_id.as_ref().is_none_or(|a| &t.account_id == a)
             && (!self.only_unread || t.unread)
             && (!self.has_attachment || t.attachments)
-            // The sample mailbox has nothing the decision model concluded.
-            && self.triage.is_none()
+            // What the decision model concluded (set on sample conversations by the triage demos).
+            && match self.triage.as_deref() {
+                None => true,
+                Some("reply") => t.needs_reply,
+                Some(category) => t.triage_category.as_deref() == Some(category),
+            }
     }
 }
 
@@ -410,6 +426,9 @@ impl Mailbox {
                 // As ui-reference/main-window.tsx files them.
                 folder_id: format!("{}:inbox", t.account),
                 archived: false,
+                needs_reply: false,
+                triage_category: None,
+                security_risk: None,
                 account_id: t.account,
             })
             .collect();
@@ -483,6 +502,19 @@ impl Mailbox {
     /// A conversation the window knows: in the list, or the open one outside it.
     pub fn thread(&self, id: &str) -> Option<&Thread> {
         self.threads.iter().chain(self.detached.iter()).find(|t| t.id == id)
+    }
+
+    /// `fileThreads`' patch: the decision model's filing of `ids` corrected in every copy the
+    /// window keeps (a category, or 待回复 on or off).
+    pub fn file_triage(&mut self, ids: &[String], category: Option<&str>, needs_reply: Option<bool>) {
+        for t in self.copies_mut(ids) {
+            if let Some(category) = category {
+                t.triage_category = Some(category.to_owned());
+            }
+            if let Some(on) = needs_reply {
+                t.needs_reply = on;
+            }
+        }
     }
 
     /// Every copy of the conversations `ids` the window keeps: the sample mailbox's own
@@ -630,6 +662,9 @@ impl Mailbox {
         match core.get_message_body(&message.id, version) {
             Ok(Some(body)) => BodyRead::Ready(shown(body)),
             Err(e) => BodyRead::Failed(e.message().to_owned()),
+            // `read_body`: only a body storage cleanup removed, whose message is on the mail
+            // server (a server UID: never a draft written here), is fetched from the server.
+            Ok(None) if !core.is_body_evicted(&message.id, version).unwrap_or(true) => BodyRead::Changed,
             Ok(None) => {
                 let download = core.load_message_body(&message.id, version);
                 BodyRead::Downloading(Box::pin(async move {
@@ -837,6 +872,9 @@ impl Thread {
             is_draft: t.is_draft,
             folder_id: t.folder_id,
             archived: t.is_archived,
+            needs_reply: t.needs_reply,
+            triage_category: t.triage_category,
+            security_risk: t.security_risk,
         }
     }
 }
@@ -951,5 +989,74 @@ mod discard_tests {
         for role in ["inbox", "label", "sent", "trash", "archive", "starred"] {
             assert!(!discards_drafts(role, &[true]), "{role}");
         }
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::{BodyRead, Mailbox};
+    use waftmail_core::models::ComposeRequest;
+    use waftmail_core::{sample, Core, MessageDetail, ThreadQuery};
+
+    /// The draft `id` as the reader reads it (its conversation in Drafts).
+    fn draft_detail(core: &Core, id: &str) -> MessageDetail {
+        core.list_threads(&ThreadQuery::role("drafts"))
+            .unwrap()
+            .iter()
+            .filter_map(|t| core.get_thread_detail(&t.id, false).unwrap())
+            .flat_map(|d| d.messages)
+            .find(|m| m.id == id)
+            .expect("the draft in Drafts")
+    }
+
+    /// A draft written on this computer (an agent's reply draft in the seeded mailbox) has no
+    /// copy on the mail server: its body is read from the database only, as the app's
+    /// `read_body` reads it. A version that is gone (the draft saved again since the
+    /// conversation was read) is 邮件内容已更新, with no download started, here without the
+    /// mail code running.
+    #[test]
+    fn a_draft_written_here_is_read_from_this_computer_only() {
+        let dir = std::env::temp_dir().join(format!("waft-native-draft-body-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::open(&dir).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (fixture, mail) = sample::fixture_paths(&root);
+        sample::seed_ui_fixture(&core, &fixture, &mail).unwrap();
+        let account = core.list_accounts().unwrap().remove(0);
+        let mut draft = ComposeRequest {
+            account_id: account.id.clone(),
+            to: vec!["someone@example.test".into()],
+            cc: vec![],
+            bcc: vec![],
+            subject: "Agent reply".into(),
+            html_body: "<p>First words</p>".into(),
+            text_body: "First words".into(),
+            in_reply_to: None,
+            references: None,
+            thread_id: None,
+            draft_id: None,
+            attachments: vec![],
+        };
+        let id = core.save_draft(draft.clone()).unwrap();
+        let stale = draft_detail(&core, &id);
+        let first = stale.body_version.expect("a stored body version");
+        draft.draft_id = Some(id.clone());
+        draft.html_body = "<p>Second words</p>".into();
+        draft.text_body = "Second words".into();
+        core.save_draft(draft).unwrap();
+        let fresh = draft_detail(&core, &id);
+        assert_ne!(fresh.body_version, Some(first), "saving again makes a new body version");
+
+        let mailbox = Mailbox::open(core).unwrap();
+        let thread = mailbox.threads.first().cloned().expect("a listed conversation");
+        match mailbox.read_message_body(&thread, &fresh) {
+            BodyRead::Ready(html) => assert!(html.contains("Second words"), "{html}"),
+            _ => panic!("the draft's body is read from the database"),
+        }
+        assert!(
+            matches!(mailbox.read_message_body(&thread, &stale), BodyRead::Changed),
+            "a version that is gone is not downloaded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

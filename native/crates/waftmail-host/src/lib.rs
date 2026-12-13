@@ -6,10 +6,10 @@
 //! | --- | --- |
 //! | `AppHandle` | one per open mail database; holds the data directory, managed state, event listeners and the URL opener |
 //! | `Emitter::emit(event, payload)` | serializes the payload to JSON and calls every listener added with [`AppHandle::listen_any`] |
-//! | `Manager::{manage, state, try_state, path}` | a type map of managed state; `path().app_data_dir()` is the directory given to [`AppHandle::new`] |
+//! | `Manager::{manage, state, try_state, path}` | a type map of managed state; `path().app_data_dir()` is the directory given to [`AppHandle::new`]; `path().download_dir()` the user's Downloads folder, or the one set with [`PathResolver::set_download_dir`] |
 //! | `State<'_, T>` | a shared reference to managed state |
 //! | `async_runtime::{spawn, spawn_blocking, block_on, JoinHandle}` | one process-wide multi-thread tokio runtime, created on first use, as Tauri's default runtime is |
-//! | `tauri_plugin_opener::OpenerExt` | [`OpenerExt::opener`]: opens `http(s)`/`mailto` URLs in the default browser (`open`, `xdg-open`, `rundll32 url.dll`), or hands them to a function set with [`Opener::set_handler`] |
+//! | `tauri_plugin_opener::OpenerExt` | [`OpenerExt::opener`]: opens `http(s)`/`mailto` URLs in the default browser (`open`, `xdg-open`, `rundll32 url.dll`), or hands them to a function set with [`Opener::set_handler`]; opens files with their default app the same way (`open_path`), or hands them to [`Opener::set_path_handler`] |
 //! | `ipc::Channel<T>` | [`ipc::Channel`]: `send` calls a function of the native client's (the AI commands stream their answers through it) |
 //!
 //! The listeners run on the thread that emits (usually a mail runtime worker): keep them
@@ -79,7 +79,7 @@ impl AppHandle {
     pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
         Self {
             inner: Arc::new(Inner {
-                paths: PathResolver { app_data_dir: app_data_dir.into() },
+                paths: PathResolver { app_data_dir: app_data_dir.into(), download_dir: RwLock::new(None) },
                 states: RwLock::new(HashMap::new()),
                 listeners: RwLock::new(Vec::new()),
                 next_listener: AtomicU64::new(1),
@@ -182,15 +182,33 @@ impl<T: Send + Sync + 'static> Clone for State<'_, T> {
     }
 }
 
-/// `tauri::path::PathResolver`, with the one directory the mail code asks for.
-#[derive(Debug, Clone)]
+/// `tauri::path::PathResolver`, with the directories the desktop's commands ask for.
+#[derive(Debug)]
 pub struct PathResolver {
     app_data_dir: PathBuf,
+    /// Where [`PathResolver::download_dir`] points instead of the user's Downloads folder.
+    download_dir: RwLock<Option<PathBuf>>,
 }
 
 impl PathResolver {
     pub fn app_data_dir(&self) -> Result<PathBuf> {
         Ok(self.app_data_dir.clone())
+    }
+
+    /// The user's Downloads folder, as Tauri finds it (`dirs::download_dir()`: `~/Downloads`
+    /// on macOS, `XDG_DOWNLOAD_DIR` on Linux, the Downloads known folder on Windows), or the
+    /// directory set with [`PathResolver::set_download_dir`].
+    pub fn download_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.download_dir.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Ok(dir);
+        }
+        dirs::download_dir().ok_or_else(|| Error::new("unknown path"))
+    }
+
+    /// Saves (attachments, exported mail) go to `dir` instead of the user's Downloads folder,
+    /// e.g. a scratch directory in tests; `None` goes back to the Downloads folder.
+    pub fn set_download_dir(&self, dir: Option<PathBuf>) {
+        *self.download_dir.write().unwrap_or_else(|e| e.into_inner()) = dir;
     }
 }
 
@@ -265,11 +283,13 @@ pub mod async_runtime {
 }
 
 type UrlHandler = Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
+type PathHandler = Arc<dyn Fn(&std::path::Path) -> std::io::Result<()> + Send + Sync>;
 
-/// `tauri_plugin_opener::Opener`: opens links outside the app.
+/// `tauri_plugin_opener::Opener`: opens links and files outside the app.
 #[derive(Default)]
 pub struct Opener {
     handler: RwLock<Option<UrlHandler>>,
+    path_handler: RwLock<Option<PathHandler>>,
 }
 
 impl Opener {
@@ -297,11 +317,39 @@ impl Opener {
     pub fn set_handler(&self, handler: Option<Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>>) {
         *self.handler.write().unwrap_or_else(|e| e.into_inner()) = handler;
     }
+
+    /// Opens a file with the app the system has for it (`with`, a specific program, is not
+    /// supported and must be `None`), as the plugin's `open_path` does: `open` on macOS,
+    /// `xdg-open` on Linux, the shell's file handler on Windows.
+    pub fn open_path(&self, path: impl Into<String>, with: Option<impl Into<String>>) -> Result<()> {
+        if with.is_some() {
+            return Err(Error::new("opening a file with a chosen program is not supported"));
+        }
+        let path = std::path::PathBuf::from(path.into());
+        let handler = self.path_handler.read().unwrap_or_else(|e| e.into_inner()).clone();
+        match handler {
+            Some(handler) => handler(&path),
+            None => open_with_system(path.as_os_str()),
+        }
+        .map_err(|e| Error(e.to_string()))
+    }
+
+    /// Hands every file [`Opener::open_path`] is asked to open to `handler` instead of the
+    /// system (tests record what would have been opened). `None` goes back to the system.
+    pub fn set_path_handler(&self, handler: Option<PathHandler>) {
+        *self.path_handler.write().unwrap_or_else(|e| e.into_inner()) = handler;
+    }
 }
 
 /// Starts the platform's "open this URL" command without a shell, so the URL is passed as a
 /// single argument and nothing in it is interpreted.
 fn open_in_default_browser(url: &str) -> std::io::Result<()> {
+    open_with_system(std::ffi::OsStr::new(url))
+}
+
+/// Hands a URL or a file path to the platform's "open" command (the default browser, or the
+/// file's default app), as one argument, without a shell.
+fn open_with_system(target: &std::ffi::OsStr) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("/usr/bin/open");
     #[cfg(target_os = "windows")]
@@ -313,13 +361,13 @@ fn open_in_default_browser(url: &str) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let mut command = std::process::Command::new("xdg-open");
     let mut child = command
-        .arg(url)
+        .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?;
     // Reap the launcher so it does not linger as a zombie; it exits as soon as the browser
-    // has the URL.
+    // (or app) has the URL (or file).
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -417,5 +465,24 @@ mod tests {
         assert!(app.opener().open_url("file:///etc/passwd", None::<&str>).is_err());
         assert!(app.opener().open_url("https://example.invalid", Some("firefox")).is_err());
         assert_eq!(*opened.read().unwrap(), vec!["https://login.example.invalid/authorize?a=1&b=2".to_owned()]);
+    }
+
+    #[test]
+    fn files_go_to_the_path_handler_and_downloads_where_set() {
+        let app = AppHandle::new("/data");
+        let opened = Arc::new(RwLock::new(Vec::new()));
+        let sink = opened.clone();
+        app.opener().set_path_handler(Some(Arc::new(move |path: &std::path::Path| {
+            sink.write().unwrap().push(path.to_path_buf());
+            Ok(())
+        })));
+        app.opener().open_path("/data/attachments/report.pdf", None::<&str>).unwrap();
+        assert!(app.opener().open_path("/data/x.txt", Some("TextEdit")).is_err());
+        assert_eq!(*opened.read().unwrap(), vec![PathBuf::from("/data/attachments/report.pdf")]);
+
+        app.path().set_download_dir(Some(PathBuf::from("/scratch/downloads")));
+        assert_eq!(app.path().download_dir().unwrap(), PathBuf::from("/scratch/downloads"));
+        app.path().set_download_dir(None);
+        assert_eq!(app.path().download_dir().ok(), dirs::download_dir());
     }
 }

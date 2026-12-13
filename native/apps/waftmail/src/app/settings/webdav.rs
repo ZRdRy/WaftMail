@@ -524,6 +524,8 @@ impl WaftApp {
             work,
             |app, result, _, cx| {
                 if result.is_ok() {
+                    // Connected: the credential backup's section mounts and reads its status.
+                    app.load_credential_status(cx);
                     app.settings.webdav.expanded = false;
                     if let Some(form) = app.settings.webdav.form.as_mut() {
                         form.kept = Default::default();
@@ -585,6 +587,12 @@ impl WaftApp {
             |app, result, _, cx| {
                 if result.is_ok() {
                     app.settings.webdav.disconnecting = false;
+                    // The credential backup's section goes with the connection, and what it
+                    // held (an open step, a token) with it.
+                    app.cancel_credential_pending();
+                    let status = app.settings.webdav.credentials.status.take();
+                    app.settings.webdav.credentials = credentials::CredentialState::default();
+                    app.settings.webdav.credentials.status = status;
                     app.load_webdav_status(cx);
                 }
             },

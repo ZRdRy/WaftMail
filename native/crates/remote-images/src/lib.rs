@@ -22,24 +22,33 @@
 //! | time | WebKit's 60 s request timeout | 10 s to connect, 30 s for the whole picture ([`Limits`]) |
 //! | size | none | 16 MiB of (decompressed) data per picture, and 16 megapixels once decoded (`MAX_REMOTE_IMAGE_PIXELS` in waftmail-mail-html), checked before decoding |
 //! | at once | 6 connections per host | 6 pictures at a time over all mails; the rest wait their turn |
-//! | cache | WebKit's memory and disk caches | none: nothing is written to disk, and a body's pictures go when the body goes |
+//! | cache | WebKit's memory cache, shared by every mail's frame, and its disk cache | a memory cache shared by every mail, of at most [`Limits::cache_bytes`] (32 MiB) of pictures as they came, following the responses' `Cache-Control`/`Expires` and revalidating with `If-None-Match`/`If-Modified-Since`; `no-store` responses are never kept; nothing is written to disk ([`cache`]) |
+//! | same picture in several mails at once | one request while it loads, shared by every frame | one request while it loads, shared by every body; decoded once while shown (vendor/blitz-dom `shared_decodes`) |
 //! | trust | the system's trust settings | the Mozilla root store, as the app's own HTTP clients (`src-tauri/src/http.rs`) |
 //! | proxy | the system's proxy settings | `HTTPS_PROXY`/`ALL_PROXY` from the environment only, as the app's own HTTP clients |
+//!
+//! A body's decoded pictures go when the body goes; the cache keeps only the bytes it was sent.
 //!
 //! Requests run on the mail runtime (the desktop code's process-wide tokio runtime), never on the
 //! UI thread; a picture is decoded on a blocking-pool thread once its bytes are in. When the body
 //! that asked is dropped, requests still waiting are never made, and a running one is stopped
 //! within 50 ms.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
+use reqwest::StatusCode;
 use tokio::sync::Semaphore;
 use waftmail_mail_html::{remote_image_allowed, RemoteFetcher, RemoteRequest};
+
+pub mod cache;
+pub use cache::PictureCache;
+use cache::Lookup;
 
 /// WKWebView's User-Agent on macOS, which the app's frames send with every picture. Every
 /// WKWebView app on every recent Mac sends exactly this (Apple froze it), so it says nothing
@@ -63,6 +72,8 @@ pub struct Limits {
     pub timeout: Duration,
     /// Pictures downloaded (and decoded) at the same time, over all mails.
     pub max_concurrent: usize,
+    /// Bytes of pictures the memory cache shared by every mail holds, at most.
+    pub cache_bytes: usize,
 }
 
 impl Default for Limits {
@@ -73,6 +84,7 @@ impl Default for Limits {
             connect_timeout: Duration::from_secs(10),
             timeout: Duration::from_secs(30),
             max_concurrent: 6,
+            cache_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -89,6 +101,10 @@ pub struct RemoteImages {
     client: reqwest::Client,
     limits: Limits,
     permits: Arc<Semaphore>,
+    cache: PictureCache,
+    /// The requests waiting for each picture being fetched, by cache key: the first started
+    /// the download, the others came while it ran and share it.
+    waiting: Mutex<HashMap<String, Vec<RemoteRequest>>>,
 }
 
 impl RemoteImages {
@@ -138,7 +154,13 @@ impl RemoteImages {
             }
         }
         let client = builder.build().map_err(|e| e.to_string())?;
-        Ok(RemoteImages { client, limits, permits: Arc::new(Semaphore::new(limits.max_concurrent.max(1))) })
+        Ok(RemoteImages {
+            client,
+            limits,
+            permits: Arc::new(Semaphore::new(limits.max_concurrent.max(1))),
+            cache: PictureCache::new(limits.cache_bytes),
+            waiting: Mutex::new(HashMap::new()),
+        })
     }
 
     /// The process-wide client with the default limits, made on first use.
@@ -152,16 +174,40 @@ impl RemoteImages {
         self.limits
     }
 
-    /// Downloads one picture's bytes, within the limits. Stops early, with an error, once
-    /// `cancelled` turns true.
+    /// The memory cache shared by every mail.
+    pub fn cache(&self) -> &PictureCache {
+        &self.cache
+    }
+
+    /// One picture's bytes, within the limits: from the cache while fresh, else downloaded
+    /// (asking only whether it changed when the cache has a stale copy the server can
+    /// confirm). Stops early, with an error, once `cancelled` turns true.
     pub async fn fetch(&self, url: url::Url, cancelled: &AtomicBool) -> Result<Bytes, String> {
+        self.fetch_with(url, &|| cancelled.load(Ordering::Acquire)).await
+    }
+
+    async fn fetch_with(&self, url: url::Url, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Bytes, String> {
         remote_image_allowed(&url).map_err(|r| r.to_string())?;
+        let key = cache::key(&url);
+        let (stale, conditional) = match self.cache.lookup(&key) {
+            Lookup::Fresh(body) => return Ok(body),
+            Lookup::Stale { body, conditional } => (Some(body), conditional),
+            Lookup::Miss => (None, HeaderMap::new()),
+        };
         let download = async {
-            let mut response = self.client.get(url).send().await.map_err(describe)?;
+            let mut response = self.client.get(url.clone()).headers(conditional).send().await.map_err(describe)?;
+            let received = (SystemTime::now(), Instant::now());
             let status = response.status();
+            if let (StatusCode::NOT_MODIFIED, Some(body)) = (status, &stale) {
+                self.cache.revalidated(&key, body.clone(), response.headers(), received);
+                return Ok(body.clone());
+            }
             if !status.is_success() {
+                self.cache.forget(&key);
                 return Err(format!("HTTP {status}"));
             }
+            // Kept only when it is the address's own answer (no redirect on the way).
+            let keep = (status == StatusCode::OK && response.url() == &url).then(|| response.headers().clone());
             let max = self.limits.max_bytes;
             if response.content_length().is_some_and(|len| len > max as u64) {
                 return Err(format!("picture larger than {max} bytes"));
@@ -173,10 +219,15 @@ impl RemoteImages {
                 }
                 body.extend_from_slice(&chunk);
             }
-            Ok(body.freeze())
+            let body = body.freeze();
+            match keep {
+                Some(headers) => self.cache.store(&key, body.clone(), &headers, received),
+                None => self.cache.forget(&key),
+            }
+            Ok(body)
         };
         let watch = async {
-            while !cancelled.load(Ordering::Acquire) {
+            while !cancelled() {
                 tokio::time::sleep(CANCEL_POLL).await;
             }
         };
@@ -190,24 +241,42 @@ impl RemoteImages {
 
     /// The fetcher for `waftmail-mail-html`: each picture is downloaded on the mail runtime,
     /// at most [`Limits::max_concurrent`] at a time, then decoded on a blocking-pool thread.
+    /// Requests for a picture already being fetched wait for that download (as WebKit's
+    /// memory cache shares a loading resource); it stops only once every body that asked for
+    /// it is gone.
     pub fn fetcher(self: &Arc<Self>) -> RemoteFetcher {
         let me = self.clone();
         Arc::new(move |request: RemoteRequest| {
+            let key = cache::key(&request.url);
+            let url = request.url.clone();
+            {
+                let Ok(mut waiting) = me.waiting.lock() else { return };
+                if let Some(list) = waiting.get_mut(&key) {
+                    list.push(request);
+                    return;
+                }
+                waiting.insert(key.clone(), vec![request]);
+            }
             let me = me.clone();
             waftmail_host::async_runtime::spawn(async move {
-                let Ok(permit) = me.permits.clone().acquire_owned().await else { return };
-                if request.is_cancelled() {
-                    return;
-                }
-                let cancelled = request.cancel_flag();
-                let result = me.fetch(request.url.clone(), &cancelled).await;
-                if request.is_cancelled() {
-                    return;
-                }
+                let all_gone = || {
+                    me.waiting
+                        .lock()
+                        .map_or(true, |w| w.get(&key).is_none_or(|list| list.iter().all(RemoteRequest::is_cancelled)))
+                };
+                // A fresh picture from the cache needs no turn.
+                let fresh = matches!(me.cache.lookup(&key), Lookup::Fresh(_));
+                let permit = if fresh { None } else { me.permits.clone().acquire_owned().await.ok() };
+                let result = if all_gone() { Err("cancelled".to_owned()) } else { me.fetch_with(url, &all_gone).await };
+                let requests = me.waiting.lock().ok().and_then(|mut w| w.remove(&key)).unwrap_or_default();
                 // The permit is held while the picture is decoded too, so no more than
-                // `max_concurrent` pictures are in memory undecoded at once.
+                // `max_concurrent` pictures are in memory undecoded at once. Requests sharing
+                // the download are answered one after the other, so the first decode is
+                // shared by the rest.
                 let _ = tokio::task::spawn_blocking(move || {
-                    request.finish(result);
+                    for request in requests.into_iter().filter(|r| !r.is_cancelled()) {
+                        request.finish(result.clone());
+                    }
                     drop(permit);
                 })
                 .await;

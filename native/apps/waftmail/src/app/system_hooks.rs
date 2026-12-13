@@ -34,4 +34,22 @@ impl WaftApp {
     pub(crate) fn open_general_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Some("general"), window, cx);
     }
+
+    /// The first `n` conversations of the list (demos open them in turn).
+    pub(crate) fn listed_conversations(&self, n: usize) -> Vec<String> {
+        self.mailbox.threads.iter().take(n).map(|t| t.id.clone()).collect()
+    }
+
+    /// Whether text is selected outside the fields: in a mail body or the translation panel's
+    /// answer (the Edit menu enables Copy by it, as WebKit does for a page's selection).
+    pub(crate) fn has_plain_selection(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.selected_window_text(window, cx).is_some() || self.selected_body_text(window).is_some()
+    }
+
+    /// Selects all of the open mail's first body, as ⌘A in it does (the Edit menu's test).
+    pub(crate) fn select_all_in_first_body(&mut self, cx: &mut Context<Self>) -> bool {
+        let selected = self.reader_bodies().next().is_some_and(|body| body.borrow_mut().doc.select_all());
+        cx.notify();
+        selected
+    }
 }

@@ -63,6 +63,8 @@ pub struct MailBodyState {
     created: Instant,
     /// The frame's height, moving to the body's.
     height: Option<HeightMotion>,
+    /// When it was first painted.
+    first_painted: Option<Instant>,
 }
 
 /// SandboxedEmailFrame's height: set at once until the frame has settled (350 ms after it was
@@ -81,6 +83,18 @@ const SETTLED_AFTER: Duration = Duration::from_millis(350);
 
 thread_local! {
     static LAST_DISPLAY: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+    static BODY_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Counts `spent` as time this thread spent making, laying out or preparing bodies.
+pub fn add_body_time(spent: Duration) {
+    BODY_TIME.set(BODY_TIME.get() + spent);
+}
+
+/// The time this thread spent making, laying out and preparing bodies since the last call:
+/// on the UI thread, time no frame could be drawn in (for measuring how a mail opens).
+pub fn take_body_time() -> Duration {
+    BODY_TIME.replace(Duration::ZERO)
 }
 
 /// The reading column's width (CSS px) and the display's scale factor where a body was last
@@ -182,7 +196,46 @@ enum Hover {
     Link,
 }
 
+/// A body made ready away from the UI thread: laid out for the width it is expected to be
+/// shown at, its scene recorded and prepared for painting, so showing it costs the UI thread
+/// nothing when the width is right (and a layout when it isn't).
+pub struct ReadyBody {
+    doc: MailDocument,
+    prepared: Option<(Arc<Scene>, PreparedScene)>,
+}
+
+impl ReadyBody {
+    /// Lays `doc` out for `width` (none: left to the first frame) and prepares its scene.
+    /// Takes as long as the body needs; call it on a background thread.
+    pub fn new(mut doc: MailDocument, width: Option<f32>) -> Self {
+        let prepared = width.filter(|w| *w > 0.0).map(|width| {
+            doc.layout(width);
+            let scene = doc.scene();
+            (scene.clone(), PreparedScene::new(scene))
+        });
+        ReadyBody { doc, prepared }
+    }
+
+    pub fn doc(&self) -> &MailDocument {
+        &self.doc
+    }
+
+    pub fn doc_mut(&mut self) -> &mut MailDocument {
+        &mut self.doc
+    }
+}
+
 impl MailBodyState {
+    /// The state of a body made ready elsewhere ([`ReadyBody`]).
+    pub fn from_ready(ready: ReadyBody) -> Self {
+        let mut state = Self::new(ready.doc);
+        if let Some((scene, prepared)) = ready.prepared {
+            state.prepared = Some(prepared);
+            state.prepared_for = Some(scene);
+        }
+        state
+    }
+
     pub fn new(doc: MailDocument) -> Self {
         Self {
             doc,
@@ -200,6 +253,7 @@ impl MailBodyState {
             show_slider: true,
             created: Instant::now(),
             height: None,
+            first_painted: None,
         }
     }
 
@@ -209,6 +263,11 @@ impl MailBodyState {
         let motion = HeightMotion::towards(self.height, target, settled, now);
         self.height = Some(motion);
         motion.at(now)
+    }
+
+    /// When the body was first painted, if it was.
+    pub fn first_painted(&self) -> Option<Instant> {
+        self.first_painted
     }
 
     /// How far the wide body is scrolled sideways.
@@ -269,7 +328,9 @@ impl Element for MailBody {
                     _ => None,
                 })
                 .unwrap_or_else(|| st.doc.reader_layout().column_width.max(320.0));
+            let started = Instant::now();
             let layout = st.doc.layout(width);
+            add_body_time(started.elapsed());
             st.scroll_x = st.scroll_x.clamp(0.0, layout.max_scroll_x);
             let slider = if st.show_slider && layout.overflows() { SLIDER_ROW } else { 0.0 };
             let (height, _) = st.frame_height(layout.frame_height, Instant::now());
@@ -307,11 +368,14 @@ impl Element for MailBody {
             // The highlight's edges snap to device pixels, as WebKit's do.
             st.doc.set_device_scale(window.scale_factor());
             LAST_DISPLAY.set(Some((st.doc.reader_layout().column_width, window.scale_factor())));
+            let started = Instant::now();
             let scene = st.doc.scene();
             if st.prepared_for.as_ref().is_none_or(|p| !Arc::ptr_eq(p, &scene)) {
                 st.prepared = Some(PreparedScene::new(scene.clone()));
                 st.prepared_for = Some(scene);
             }
+            add_body_time(started.elapsed());
+            st.first_painted.get_or_insert_with(Instant::now);
             let layout = st.doc.reader_layout();
             slider_row = if st.show_slider && layout.overflows() { SLIDER_ROW } else { 0.0 };
             let frame_origin = point(bounds.origin.x, bounds.origin.y + px(slider_row));
@@ -572,6 +636,13 @@ fn open_link(href: &str, cx: &mut App) {
     } else {
         eprintln!("[reader] ignored link with unsupported scheme: {href}");
     }
+}
+
+/// A body is made on a background thread and shown on the UI thread.
+#[allow(dead_code)]
+fn ready_bodies_move_between_threads() {
+    fn send<T: Send>() {}
+    send::<ReadyBody>();
 }
 
 #[cfg(test)]

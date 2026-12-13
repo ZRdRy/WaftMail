@@ -13,6 +13,8 @@ publish.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 tokio = { version = "1", features = ["full"] }
 bytes = "1"
+# HTTP dates in `Date`, `Expires` and `Last-Modified` (already built for hyper).
+httpdate = "1"
 url = "2"
 # The mail runtime the desktop's mail code runs on (one process-wide tokio runtime).
 waftmail-host = { path = "../waftmail-host" }

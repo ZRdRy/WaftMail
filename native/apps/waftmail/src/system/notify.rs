@@ -104,7 +104,7 @@ pub fn notice_for(news: &NewMail, newest_unread: Option<String>) -> Notice {
 /// code only knows about the main window; a compose window in front counts too, as on the
 /// desktop (`is_any_window_in_use`).
 pub fn announce(news: NewMail, cx: &mut App) {
-    if cx.active_window().is_some() {
+    if waft_in_front(cx) {
         return;
     }
     let Some(system) = cx.try_global::<super::System>() else { return };
@@ -127,6 +127,16 @@ pub fn announce(news: NewMail, cx: &mut App) {
         );
     })
     .detach();
+}
+
+/// Whether a Waft window is in front, for [`announce`]: the system's answer, unless a test
+/// has said (`System::front`) so that the rule can be checked without winning the focus from
+/// other apps (macOS may keep another app in front of one started from a terminal).
+pub fn waft_in_front(cx: &App) -> bool {
+    match cx.try_global::<super::System>().and_then(|s| s.front) {
+        Some(front) => front,
+        None => cx.active_window().is_some(),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -196,7 +206,8 @@ pub fn follow_activation(window: &mut Window, view: &Entity<WaftApp>, cx: &mut A
 /// The notifier for this run.
 pub fn system_notifier() -> Arc<dyn Notifier> {
     if let Some(path) = std::env::var_os("WAFT_NOTIFY_LOG") {
-        return Arc::new(Recorder { path: PathBuf::from(path) });
+        let state = std::env::var("WAFT_NOTIFY_PERMISSION").ok().and_then(|s| Permission::parse(&s)).unwrap_or(Permission::Allowed);
+        return Arc::new(Recorder::new(PathBuf::from(path), state));
     }
     #[cfg(target_os = "macos")]
     return Arc::new(MacNotifier);
@@ -204,30 +215,48 @@ pub fn system_notifier() -> Arc<dyn Notifier> {
     return Arc::new(Unsupported);
 }
 
-/// Writes each notification as a JSON line to a file, for tests; the permission reads as
-/// allowed.
+/// Writes each notification as a JSON line to a file, for tests, and asks nothing of the
+/// system. The permission starts as `WAFT_NOTIFY_PERMISSION` says (default allowed); asking
+/// for it (允许通知) is written down too and answered as a user allowing it, and 打开系统通知设置
+/// is written down instead of opening System Settings.
 pub struct Recorder {
     pub path: PathBuf,
+    state: std::sync::Mutex<Permission>,
 }
 
-impl Notifier for Recorder {
-    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        let line = serde_json::json!({ "title": notice.title, "body": notice.body, "thread": notice.thread });
-        let written = std::fs::OpenOptions::new()
+impl Recorder {
+    pub fn new(path: PathBuf, state: Permission) -> Self {
+        Recorder { path, state: std::sync::Mutex::new(state) }
+    }
+
+    fn write(&self, line: serde_json::Value) -> Result<(), String> {
+        std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
             .and_then(|mut f| writeln!(f, "{line}"))
-            .map_err(|e| e.to_string());
-        done(written);
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Notifier for Recorder {
+    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        done(self.write(serde_json::json!({ "title": notice.title, "body": notice.body, "thread": notice.thread })));
     }
 
-    fn permission(&self, _request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
-        done(Permission::Allowed);
+    fn permission(&self, request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if request {
+            let _ = self.write(serde_json::json!({ "asked": "permission" }));
+            if *state == Permission::NotDetermined {
+                *state = Permission::Allowed;
+            }
+        }
+        done(*state);
     }
 
     fn open_settings(&self) -> Result<(), String> {
-        Ok(())
+        self.write(serde_json::json!({ "asked": "open_settings" }))
     }
 }
 
@@ -341,7 +370,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("log.jsonl");
         let _ = std::fs::remove_file(&path);
-        let recorder = Recorder { path: path.clone() };
+        let recorder = Recorder::new(path.clone(), Permission::Allowed);
         let (tx, rx) = std::sync::mpsc::channel();
         recorder.deliver(&notice_for(&NewMail { count: 1, text: "你有新邮件。".into() }, None), Box::new(move |r| tx.send(r).unwrap()));
         assert_eq!(rx.recv().unwrap(), Ok(()));
@@ -350,6 +379,27 @@ mod tests {
         assert_eq!(line["title"], "Waft");
         assert_eq!(line["body"], "你有新邮件。");
         assert!(line["thread"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_recorder_answers_a_request_as_a_user_allowing_it() {
+        let dir = std::env::temp_dir().join(format!("waft-notify-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let recorder = Recorder::new(path.clone(), Permission::NotDetermined);
+        let read = |request: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            recorder.permission(request, Box::new(move |p| tx.send(p).unwrap()));
+            rx.recv().unwrap()
+        };
+        assert_eq!(read(false), Permission::NotDetermined);
+        assert_eq!(read(true), Permission::Allowed);
+        assert_eq!(read(false), Permission::Allowed);
+        assert_eq!(recorder.open_settings(), Ok(()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>(), [r#"{"asked":"permission"}"#, r#"{"asked":"open_settings"}"#]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

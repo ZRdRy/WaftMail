@@ -312,3 +312,122 @@ fn the_fetcher_answers_off_the_calling_thread() {
     assert_ne!(thread, caller);
     assert_eq!(result.unwrap(), png(7, 5).len());
 }
+
+/// How many requests the server saw for paths starting with `prefix`.
+fn requests(server: &ImageServer, prefix: &str) -> Vec<server::Seen> {
+    server.seen().into_iter().filter(|r| r.path.starts_with(prefix)).collect()
+}
+
+#[test]
+fn pictures_are_kept_for_other_mails_as_their_headers_allow() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let twice = |path: &str| {
+        let first = fetch(&rt, &client, server.url(path)).unwrap();
+        let second = fetch(&rt, &client, server.url(path)).unwrap();
+        assert_eq!(first, second, "{path}");
+        assert_eq!(dimensions(&second), (20, 10));
+    };
+    // Fresh for ten minutes: asked for once.
+    twice("/png/20x10/fresh?cache=max-age%3D600");
+    assert_eq!(requests(&server, "/png/20x10/fresh").len(), 1);
+    // no-store: never kept, whatever else it says.
+    twice("/png/20x10/no-store?cache=no-store%2C%20max-age%3D600");
+    assert_eq!(requests(&server, "/png/20x10/no-store").len(), 2);
+    // No freshness, no validator: asked for in full every time.
+    twice("/png/20x10/plain");
+    let plain = requests(&server, "/png/20x10/plain");
+    assert_eq!(plain.len(), 2);
+    assert!(plain.iter().all(|r| r.header("if-none-match").is_none() && r.header("if-modified-since").is_none()));
+    // Must be confirmed each time: the second request asks whether it changed, and the 304
+    // shows the kept picture.
+    twice("/png/20x10/etag?etag=v1&cache=no-cache");
+    let etag = requests(&server, "/png/20x10/etag");
+    assert_eq!(etag.len(), 2);
+    assert_eq!(etag[0].header("if-none-match"), None);
+    assert_eq!(etag[1].header("if-none-match"), Some("\"v1\""));
+    // Through a redirect: not kept, so the redirect is followed again.
+    let target = server.url("/png/20x10/target?cache=max-age%3D600");
+    twice(&format!("/redirect?to={}", encode(target.as_str())));
+    assert_eq!(requests(&server, "/redirect").len(), 2);
+    assert_eq!(requests(&server, "/png/20x10/target").len(), 2);
+    // Errors are not kept.
+    assert!(fetch(&rt, &client, server.url("/status/404")).is_err());
+    assert!(fetch(&rt, &client, server.url("/status/404")).is_err());
+    assert_eq!(requests(&server, "/status/404").len(), 2);
+    assert_eq!(client.cache().len(), 2, "the fresh picture and the confirmed one");
+    // The cache stays within its bytes: room for about ten of these pictures.
+    let capacity = 10 * (png(60, 60).len() + 512);
+    let small = self::client(&server, Limits { cache_bytes: capacity, ..Limits::default() });
+    for i in 0..40 {
+        fetch(&rt, &small, server.url(&format!("/png/60x60/{i}?cache=max-age%3D600"))).unwrap();
+        assert!(small.cache().bytes() <= capacity, "{}", small.cache().bytes());
+    }
+    assert!((5..=12).contains(&small.cache().len()), "{}", small.cache().len());
+}
+
+#[test]
+fn a_picture_shown_again_after_switching_mail_needs_no_request() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    let html = format!(r#"<img src="{}"><img src="{}">"#, server.url("/png/64x32/logo?cache=max-age%3D600"), server.url("/png/16x16/pixel?cache=no-store"));
+    let mut first = Body::new(&client, &html, true);
+    first.doc.layout(600.0);
+    first.wait_for(2);
+    first.doc.layout(600.0);
+    assert_eq!(first.image_sizes(), vec![(64.0, 32.0), (16.0, 16.0)]);
+    drop(first);
+    let mut again = Body::new(&client, &html, true);
+    again.doc.layout(600.0);
+    again.wait_for(2);
+    again.doc.layout(600.0);
+    assert_eq!(again.image_sizes(), vec![(64.0, 32.0), (16.0, 16.0)]);
+    assert_eq!(requests(&server, "/png/64x32/logo").len(), 1, "the logo came from the cache");
+    assert_eq!(requests(&server, "/png/16x16/pixel").len(), 2, "the no-store pixel was asked for again");
+}
+
+#[test]
+fn bodies_asking_for_the_same_picture_at_once_share_one_download() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = client(&server, Limits::default());
+    // No caching headers: only the download in progress is shared.
+    let html = format!(r#"<img src="{0}"><p>x</p><img src="{0}">"#, server.url("/png/50x40/shared?delay=400"));
+    let mut a = Body::new(&client, &html, true);
+    let mut b = Body::new(&client, &html, true);
+    let mut c = Body::new(&client, &html, true);
+    for body in [&mut a, &mut b, &mut c] {
+        body.doc.layout(600.0);
+    }
+    // The first body goes while the picture loads: the others still get it.
+    std::thread::sleep(Duration::from_millis(100));
+    drop(a);
+    for body in [&mut b, &mut c] {
+        // One answer per body: Blitz asks once per address and gives it to both pictures.
+        body.wait_for(1);
+        body.doc.layout(600.0);
+        assert_eq!(body.image_sizes(), vec![(50.0, 40.0), (50.0, 40.0)]);
+    }
+    assert_eq!(requests(&server, "/png/50x40/shared").len(), 1, "{:?}", server.seen());
+
+    // Once every body that asked is gone, the download stops.
+    let mut d = Body::new(&client, &format!(r#"<img src="{}">"#, server.url("/stall")), true);
+    d.doc.layout(600.0);
+    let mut e = Body::new(&client, &format!(r#"<img src="{}">"#, server.url("/stall")), true);
+    e.doc.layout(600.0);
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    drop((d, e));
+    let after = server.url("/png/2x2/after");
+    let flag = AtomicBool::new(false);
+    // Six permits: the stalled download gave its own back.
+    for i in 0..6 {
+        let mut url = after.clone();
+        url.set_query(Some(&format!("i={i}&delay=100")));
+        rt.block_on(client.fetch(url, &flag)).unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(requests(&server, "/stall").len(), 1);
+}

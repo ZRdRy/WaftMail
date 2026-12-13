@@ -642,6 +642,12 @@ impl TaffyLayoutEngine {
         self.absolute_outer_origins.get(&id).copied()
     }
 
+    /// WAFTMAIL: the unsnapped size of a node, in device pixels (see waftmail_css_text.rs).
+    pub fn unsnapped_size(&self, id: LayoutId) -> Size<f32> {
+        let size = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE).size;
+        Size { width: size.width, height: size.height }
+    }
+
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
         if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
             return layout;

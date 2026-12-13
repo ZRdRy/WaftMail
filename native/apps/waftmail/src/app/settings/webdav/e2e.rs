@@ -120,6 +120,26 @@ impl WaftApp {
                 !c.busy && (c.error.is_some() || c.step == Some(Step::Backup))
             })
             .await;
+            // The new backup's recovery key is on screen (never printed): whether it has the
+            // key's form.
+            let _ = this.update(cx, |app, _| {
+                let key = app.settings.webdav.credentials.backup.as_ref().and_then(|b| b.recovery_key.as_deref());
+                let well_formed = key.is_some_and(|k| {
+                    k.len() == 47 && k.starts_with("wv1-") && k[4..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                });
+                println!("{LINE} recovery key: shown={} well_formed={well_formed}", key.is_some());
+            });
+
+            // 我已保存恢复密钥, then 同步所选凭据: this is where the mailbox passwords are read.
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.settings.webdav.credentials.saved_key = true;
+                app.credential_confirm(window, cx);
+            });
+            settle(&this, cx, "同步所选凭据", |app| {
+                let c = &app.settings.webdav.credentials;
+                !c.busy && (c.error.is_some() || c.step != Some(Step::Backup))
+            })
+            .await;
 
             let _ = this.update_in(cx, |app, window, cx| {
                 app.credential_start(Some(Step::Unlock), window, cx);

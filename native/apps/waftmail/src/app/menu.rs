@@ -93,6 +93,13 @@ pub enum MenuStyle {
     /// `my-1.5 mx-2`. Its 移到 submenu (`min-w-[176px] rounded-[13px] p-1.5 text-[12.5px]`,
     /// items `gap-2 rounded-[8px]` with 14px icons at 70%) opens 6px beside its item.
     Reader,
+    /// The decision model's drop-downs (TriageChips.tsx, TriageTag.tsx): `waftmail-dropdown-menu
+    /// min-w-[176px] rounded-[14px] p-1.5 text-[13px]`, items `gap-2 rounded-[9px] px-2.5
+    /// py-1.5` with a 14px tick at the left (kept invisible when off), highlighted in the
+    /// accent colour with white text; the 分类 chip's shows each category's count at the right
+    /// (`tabular-nums text-[11.5px]`); lines `mx-1 my-1 h-px`. Below its trigger, its left
+    /// edge on the trigger's (`align="start" sideOffset={6}`).
+    Dropdown,
 }
 
 const SNOOZE_LABEL_H: f32 = 24.5; // 16.5 line + 2 × 4
@@ -111,6 +118,9 @@ const READER_SUB_MIN_W: f32 = 176.;
 const LINK_ITEM_H: f32 = 28.; // 20 line + 2 × 4
 const LINK_CHROME: f32 = 12.; // 2 × 6 padding
 
+const DROPDOWN_SEPARATOR_H: f32 = 9.; // 1 + 2 × 4
+const DROPDOWN_MIN_W: f32 = 176.;
+
 pub struct MenuState {
     pub style: MenuStyle,
     /// Where the menu was asked for (the pointer, or below a button).
@@ -125,6 +135,11 @@ pub struct MenuState {
     /// The snooze choice each numbered item of a snooze popover stands for, in order.
     pub snooze_ids: Vec<crate::snooze::SnoozeId>,
     pub focus: FocusHandle,
+    /// The top of the button a popover hangs from, when it may open above it instead (Radix's
+    /// `flip`: the 逐封处理 bar's 稍后 sits at the bottom of the window, app/flow.rs).
+    pub above: Option<f32>,
+    /// The button a drop-down belongs to (`data-state="open"` on it), as `app/triage.rs` names it.
+    pub trigger: Option<&'static str>,
 }
 
 fn height_of(entries: &[Entry]) -> f32 {
@@ -188,6 +203,8 @@ impl MenuState {
             sub: None,
             snooze_ids: Vec::new(),
             focus: cx.focus_handle(),
+            above: None,
+            trigger: None,
         }
     }
 
@@ -400,14 +417,32 @@ impl WaftApp {
             MenuStyle::Link => LINK_CHROME + menu.entries.len() as f32 * LINK_ITEM_H,
             MenuStyle::Snooze => snooze_height(&menu.entries),
             MenuStyle::Reader => reader_height(&menu.entries, false),
+            MenuStyle::Dropdown => dropdown_height(&menu.entries),
         };
         let (ox, oy) = (f32::from(menu.origin.x), f32::from(menu.origin.y));
-        let (x, y) = if matches!(menu.style, MenuStyle::Snooze | MenuStyle::Reader) {
+        // The 分类 chip's counts arrive after it opened and widen it (`max-content`).
+        let width = if menu.style == MenuStyle::Dropdown { menu.width.max(self.dropdown_counts_width(menu, window)) } else { menu.width };
+        let (x, y) = if menu.style == MenuStyle::Dropdown {
+            // Below the trigger (or above it when it doesn't fit, `flip`), its left edge on the
+            // trigger's, kept in the window, at whole device pixels.
+            let dpr = window.scale_factor();
+            let round = |v: f32| (v * dpr).round() / dpr;
+            let y = match menu.above {
+                Some(top) => flip(top, oy, 6., h, vh),
+                None => (oy + 6.).min(vh - h).max(0.),
+            };
+            (round(ox.min(vw - width).max(0.)), round(y))
+        } else if matches!(menu.style, MenuStyle::Snooze | MenuStyle::Reader) {
             // Popover: right edges aligned, 8px below the button, kept in the window, at whole
             // device pixels (floating-ui's `roundByDPR`: 468.72 is drawn at 469).
             let dpr = window.scale_factor();
             let round = |v: f32| (v * dpr).round() / dpr;
-            (round((ox - menu.width).min(vw - menu.width).max(0.)), round((oy + 8.).min(vh - h).max(0.)))
+            let y = match menu.above {
+                // Below the button, or above it when it doesn't fit there (`flip`, no padding).
+                Some(top) => flip(top, oy, 8., h, vh),
+                None => (oy + 8.).min(vh - h).max(0.),
+            };
+            (round((ox - menu.width).min(vw - menu.width).max(0.)), round(y))
         } else if menu.at_pointer {
             // ContextMenu: to the right of the pointer, 2px away, top at the pointer; no
             // collision padding.
@@ -425,7 +460,7 @@ impl WaftApp {
         } else {
             menu.highlighted
         };
-        let main = self.menu_panel(t, menu.style, &menu.entries, menu.width, main_highlight, menu.sub.map(|s| s.0), false, y, dpr, cx);
+        let main = self.menu_panel(t, menu.style, &menu.entries, width, main_highlight, menu.sub.map(|s| s.0), false, y, dpr, cx);
         let sub = menu.sub.and_then(|(ix, highlighted)| {
             let Entry::Item(Item { submenu: Some(entries), .. }) = &menu.entries[ix] else { return None };
             if menu.style == MenuStyle::Reader {
@@ -443,9 +478,11 @@ impl WaftApp {
                         .child(self.menu_panel(t, MenuStyle::Reader, entries, sub_w, highlighted, None, true, sy, window.scale_factor(), cx)),
                 );
             }
-            // `min-w-48`: at least 192px, wider when a label and its time need it; that width
-            // decides which side it opens on.
-            let sub_w = MENU_W.max(measured_width(entries, window));
+            // `min-w-48` for the snooze choices, `min-w-44` for 分类: at least that, wider when a
+            // label and its time need it; that width decides which side it opens on.
+            let timed = entries.iter().any(|e| matches!(e, Entry::Item(Item { hint: Some(Hint::Detail(_)), .. })));
+            let sub_min = if timed { MENU_W } else { 176. };
+            let sub_w = sub_min.max(measured_width(entries, window));
             // SubContent: beside its item (inside the 1px border and 4px padding), 4px away,
             // top aligned with the item's top.
             let top = y + top_of(&menu.entries, ix);
@@ -457,7 +494,7 @@ impl WaftApp {
                     .absolute()
                     .left(px(sx))
                     .top(px(sy))
-                    .child(self.menu_panel(t, MenuStyle::Standard, entries, MENU_W, highlighted, None, true, sy, window.scale_factor(), cx)),
+                    .child(self.menu_panel(t, MenuStyle::Standard, entries, sub_min, highlighted, None, true, sy, window.scale_factor(), cx)),
             )
         });
 
@@ -536,6 +573,15 @@ impl WaftApp {
                     .when(in_sub, |d| d.w(px(width)))
                     .text_size(px(if in_sub { 12.5 } else { 13. }))
                     .line_height(px(if in_sub { 18.75 } else { 19.5 })),
+                MenuStyle::Dropdown => d
+                    .p(px(6.))
+                    .rounded(px(14.))
+                    .bg(t.menu_bg)
+                    .backdrop_blur(px(28.))
+                    .backdrop_saturate(1.85)
+                    .shadow(shadows(&t.menu_shadow))
+                    .text_size(px(13.))
+                    .line_height(px(19.5)),
             })
             .text_color(t.ink)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -551,6 +597,39 @@ impl WaftApp {
                     .text_color(t.ink_3)
                     .child(text.clone())
                     .into_any_element(),
+                Entry::Separator if style == MenuStyle::Dropdown => {
+                    div().mx(px(4.)).my(px(4.)).h(px(1.)).bg(t.border_subtle).into_any_element()
+                }
+                Entry::Item(item) if style == MenuStyle::Dropdown => {
+                    let lit = highlighted == Some(ix);
+                    let fg: Rgba = if lit { gpui::white().into() } else { t.ink };
+                    // The tick takes the text's colour, or stays invisible (`opacity-0`).
+                    let tick = item.icon.map(|(name, tint)| icon(name, 14., if tint.a == 0. { tint } else { fg }));
+                    let count = self.dropdown_count(ix).map(|n| {
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(17.25))
+                            .font_features(tabular_nums())
+                            .text_color(if lit { Theme::alpha(gpui::white().into(), 0.8) } else { t.ink_3 })
+                            .child(n)
+                    });
+                    div()
+                        .id(SharedString::from(format!("menu-main-{ix}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .text_color(fg)
+                        .when(lit, |d| d.bg(t.accent))
+                        .children(tick)
+                        .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
+                        .children(count)
+                        .on_mouse_move(cx.listener(move |app, _, _, cx| app.point_at_menu_entry(ix, in_sub, cx)))
+                        .on_click(cx.listener(move |app, _, window, cx| app.activate_menu_entry(ix, in_sub, window, cx)))
+                        .into_any_element()
+                }
                 Entry::Separator if style == MenuStyle::Reader => {
                     // `my-1.5 h-[0.5px]` (`my-1` in the submenu): WebKit snaps the 0.5px line to
                     // device pixels, so at 1x it is one pixel where its top is a whole pixel and
@@ -748,6 +827,65 @@ impl WaftApp {
             menu.sub = if has_sub { Some((ix, None)) } else { None };
             cx.notify();
         }
+    }
+}
+
+/// A drop-down's height: its padding, 31.5px items and 9px lines.
+fn dropdown_height(entries: &[Entry]) -> f32 {
+    READER_CHROME
+        + entries
+            .iter()
+            .map(|e| match e {
+                Entry::Separator => DROPDOWN_SEPARATOR_H,
+                _ => READER_ITEM_H,
+            })
+            .sum::<f32>()
+}
+
+/// A drop-down's width without counts: at least 176px, or its widest item (the 10px padding,
+/// the tick and the 8px gap, the label) and the panel's padding.
+pub(super) fn dropdown_width(entries: &[Entry], window: &Window) -> f32 {
+    let widest = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(item) => Some(20. + 14. + 8. + text_width(window, &item.label, 13., ".SystemUIFont", FontWeight::NORMAL, false)),
+            _ => None,
+        })
+        .fold(0., f32::max);
+    DROPDOWN_MIN_W.max(widest + READER_CHROME)
+}
+
+impl WaftApp {
+    /// The count at the right of the 分类 chip's item `ix` (TriageChips: the counts read as
+    /// it opened; empty until they come).
+    fn dropdown_count(&self, ix: usize) -> Option<String> {
+        let menu = self.menu.as_ref()?;
+        if menu.trigger != Some(super::triage::CHIP_MENU) {
+            return None;
+        }
+        let (id, _) = super::triage::CATEGORIES.get(ix)?;
+        Some(self.triage.counts.as_ref().and_then(|c| c.categories.get(*id)).map(|n| n.to_string()).unwrap_or_default())
+    }
+
+    /// The 分类 chip's drop-down is as wide as its widest item with its count.
+    fn dropdown_counts_width(&self, menu: &MenuState, window: &Window) -> f32 {
+        if menu.trigger != Some(super::triage::CHIP_MENU) {
+            return 0.;
+        }
+        let widest = menu
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| match e {
+                Entry::Item(item) => {
+                    let count = self.dropdown_count(ix).unwrap_or_default();
+                    let count_w = if count.is_empty() { 0. } else { 8. + text_width(window, &count, 11.5, ".SystemUIFont", FontWeight::NORMAL, true) };
+                    Some(20. + 14. + 8. + text_width(window, &item.label, 13., ".SystemUIFont", FontWeight::NORMAL, false) + count_w)
+                }
+                _ => None,
+            })
+            .fold(0., f32::max);
+        widest + READER_CHROME
     }
 }
 

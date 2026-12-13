@@ -68,7 +68,7 @@ case "${1:-}" in
     while read -r os package target test; do
       dir="$(package_dir "$package")" || dir=""
       case "$target" in
-        lib) files=("$dir"/src) ;;
+        lib | bin) files=("$dir"/src) ;;
         *) files=("$dir/tests/$target.rs") ;;
       esac
       if [[ "$os" != macOS && "$os" != Windows && "$os" != Linux ]] || [[ -z "$dir" ]] \
@@ -124,6 +124,7 @@ case "${1:-}" in
       found=1
       case "$target" in
         lib) selector=(--lib) ;;
+        bin) selector=(--bins) ;;
         *) selector=(--test "$target") ;;
       esac
       echo "::group::$package $target $test"

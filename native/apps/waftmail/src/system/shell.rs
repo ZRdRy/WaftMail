@@ -31,6 +31,9 @@ const COUNT_SETTLE: Duration = Duration::from_millis(400);
 /// The menu bar item's entries (menu_bar.rs's `Entries`).
 struct Item {
     icon: TrayIcon,
+    /// The menu itself, for a test to choose an entry as a click does.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    menu: Menu,
     unread: MenuItem,
     open: MenuItem,
     compose: MenuItem,
@@ -197,11 +200,25 @@ fn build_item(language: &str) -> Result<Item, String> {
         .with_icon(glyph)
         .with_icon_as_template(true)
         .with_tooltip("Waft")
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_menu_on_left_click(true)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Item { icon, unread, open, compose, quit })
+    Ok(Item { icon, menu, unread, open, compose, quit })
+}
+
+/// Chooses `entry` ("open" or "compose") in the menu bar item's menu, as a click on it does
+/// (tests); false without the item.
+#[cfg(target_os = "macos")]
+pub fn choose_in_item_menu(cx: &App, entry: &str) -> bool {
+    use tray_icon::menu::ContextMenu as _;
+    let Some(item) = cx.try_global::<Shell>().and_then(|s| s.item.as_ref()) else { return false };
+    let title = match entry {
+        "open" => item.open.text(),
+        "compose" => item.compose.text(),
+        _ => return false,
+    };
+    super::macos::menu_choose(item.menu.ns_menu(), &title)
 }
 
 fn relabel(s: &Shell) {

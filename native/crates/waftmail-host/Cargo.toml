@@ -11,3 +11,5 @@ serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "io-util", "macros"] }
 tracing = "0.1"
+# `PathResolver::download_dir`, as Tauri finds the Downloads folder (src-tauri uses dirs 7 too).
+dirs = "7"

@@ -987,6 +987,9 @@ pub struct App {
     pub(crate) keyboard_mapper: Rc<dyn PlatformKeyboardMapper>,
     pub(crate) global_action_listeners:
         TypeIdHashMap<Vec<Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Self)>>>,
+    /// WAFTMAIL: the application's own say on whether a menu command is enabled
+    /// ([`App::set_menu_validator`]).
+    pub(crate) menu_validator: Option<Box<dyn FnMut(&dyn Action, &mut App) -> Option<bool>>>,
     pending_effects: VecDeque<Effect>,
 
     pub(crate) observers: SubscriberSet<EntityId, Handler>,
@@ -1139,6 +1142,7 @@ impl App {
                 keyboard_layout,
                 keyboard_mapper,
                 global_action_listeners: Default::default(),
+                menu_validator: None,
                 pending_effects: VecDeque::new(),
                 pending_notifications: FxHashSet::default(),
                 pending_global_notifications: Default::default(),
@@ -3158,6 +3162,14 @@ impl App {
 
         self.global_action_listeners
             .contains_key(&action.as_any().type_id())
+    }
+
+    /// WAFTMAIL: decides whether an application menu command is enabled before GPUI's own
+    /// rule (an action handler reachable from the focus). `validate` returns `None` to leave a
+    /// command to that rule. An application uses it for commands whose state lives in the
+    /// focused element (Cut needs selected text, Undo something to undo).
+    pub fn set_menu_validator(&mut self, validate: impl FnMut(&dyn Action, &mut App) -> Option<bool> + 'static) {
+        self.menu_validator = Some(Box::new(validate));
     }
 
     /// Sets the menu bar for this application. This will replace any existing menu bar.

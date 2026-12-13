@@ -287,7 +287,10 @@ the item is added to `build.rs` / the shim / a stand-in or the dependency here. 
   with `UID SEARCH BEFORE`) and `load_message_body` downloading such a body again, account
   removal. The mock IMAP server's `UID SEARCH` understands `ALL`, `HEADER`, `UID` and `BEFORE`
   (by the message's Date header). A test can change the password the IMAP and SMTP servers
-  accept while they run (`ImapState::password`, `SmtpState::password`). `TestTls::acceptor_for`
+  accept while they run (`ImapState::password`, `SmtpState::password`), have the IMAP server
+  carry out the next `UID MOVE` and drop the connection before confirming it
+  (`ImapState::lose_next_move_reply`, as `lose_next_append_reply` does for APPEND) or refuse
+  `UID STORE` (`ImapState::refuse_store`). `TestTls::acceptor_for`
 makes a server certificate for any other names (signed by the same authority), for stand-ins
 of fixed hosts.
 - The native app's `tests/mail_app_e2e.rs` uses the same servers with the window
@@ -295,6 +298,12 @@ of fixed hosts.
   添加邮箱账号 (a refused test, then the right password), the password changed on the server
   and the new one entered in 更新密码, a reply and a forward with the original's attachment
   (bytes checked at the SMTP server), the account removed.
+- The native app's `tests/accounts_app_e2e.rs` (`--demo mail-accounts-e2e`,
+  `mail-review-retry-e2e`, `apps/waftmail/src/app/mail/accounts_e2e.rs`), pressed with real
+  clicks and keys through the window's own event dispatch (`app/mail/probe.rs`): every way in to
+  添加邮箱账号, 本地存储's cleanups and their three outcomes, an archive whose confirmation was
+  lost settled with 采用服务器状态, and a star refused five times sent again with 重新提交. The test
+  answers the run's requests for changes on the servers with files in `WAFT_E2E_ACK_DIR`.
 - The native app's `tests/oauth_app_e2e.rs` (`--demo mail-oauth-e2e`,
   `apps/waftmail/src/app/mail/oauth_e2e.rs`): an Outlook mailbox that needs reauthorizing
   (`insert_account_for_test`), declined and then accepted through 重新授权 in the strip under

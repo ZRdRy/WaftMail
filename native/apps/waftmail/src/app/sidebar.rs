@@ -770,7 +770,8 @@ impl WaftApp {
         if m.shift || m.platform || m.control || m.alt {
             return;
         }
-        self.sidebar.drag = Some(Drag { ids: vec![id.to_owned()], from: event.position, at: event.position, active: false });
+        // The whole selection when the row is ticked (app/multiselect.rs).
+        self.sidebar.drag = Some(Drag { ids: self.row_targets(id), from: event.position, at: event.position, active: false });
         self.sidebar.over = None;
         cx.notify();
     }
@@ -936,6 +937,7 @@ impl WaftApp {
                         .child(icon("chevron-down", 14., t.ink_3)),
                 )
             })
+            .children(super::mail::probe::probe("account-button"))
             .on_click(cx.listener(|app, e: &ClickEvent, window, cx| app.toggle_account_menu(e, window, cx)));
 
         let header = div()
@@ -1055,6 +1057,7 @@ impl WaftApp {
                         .hover(|s| s.bg(t.wash).text_color(t.ink))
                         .child(icon("plus", 14., t.ink_3))
                         .child(lang.t("添加邮箱"))
+                        .children(super::mail::probe::probe("add-account"))
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.run_menu_action(MenuAction::Mail(super::mail::MailAction::OpenAddAccount), window, cx)
                         })),
@@ -1652,6 +1655,7 @@ impl WaftApp {
                 .hover(|s| s.bg(t.accent_soft))
                 .child(icon("plus", 16., t.accent_text))
                 .child(lang.t("添加邮箱账号…"))
+                .children(super::mail::probe::probe("account-add"))
                 .on_click(cx.listener(|app, _, window, cx| {
                     if app.sidebar.account_menu.take().is_some() {
                         window.focus(&app.focus, cx);

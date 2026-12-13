@@ -45,6 +45,13 @@ pub fn aliyun_endpoint(entered: &str) -> Option<String> {
     crate::decision::aliyun_endpoint(entered)
 }
 
+/// `decision_config_from`: what a save would store for this request (the address a known
+/// service uses, the model it falls back to, the interface), or the error a save gives — with
+/// no key looked up (`has_api_key` false). For a window without a mail database.
+pub fn decision_config_preview(req: &SaveDecisionConfigRequest) -> std::result::Result<DecisionConfig, String> {
+    commands::decision_config_from(req)
+}
+
 /// `explain_failure`: why a pass stopped, in words the user can act on.
 pub fn explain_decision_failure(error: &str) -> String {
     crate::decision::explain_failure(error)

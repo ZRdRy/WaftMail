@@ -8843,6 +8843,7 @@ dependencies = [
  "unicode-security",
  "url",
  "uuid",
+ "waftmail-core",
  "waftmail-dirs",
  "waftmail-host",
  "waftmail-keychain",
@@ -8873,6 +8874,7 @@ dependencies = [
 name = "waftmail-host"
 version = "0.1.0"
 dependencies = [
+ "dirs 7.0.0",
  "serde",
  "serde_json",
  "tokio",
@@ -8920,6 +8922,20 @@ dependencies = [
  "stylo",
  "unicode-segmentation",
  "url",
+]
+
+[[package]]
+name = "waftmail-mail-print"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "cc",
+ "core-foundation 0.10.1",
+ "core-graphics",
+ "core-text",
+ "foreign-types 0.5.0",
+ "png",
+ "waftmail-mail-html",
 ]
 
 [[package]]
@@ -9008,6 +9024,7 @@ name = "waftmail-remote-images"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "httpdate",
  "image",
  "rcgen",
  "reqwest",

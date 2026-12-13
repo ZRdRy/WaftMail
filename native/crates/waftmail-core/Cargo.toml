@@ -103,6 +103,9 @@ independent_argon2 = { package = "rust-argon2", version = "3", default-features 
 orion = { version = "0.17", default-features = false }
 # Every log record of the WebDAV end-to-end test's process, checked for credentials.
 log = { version = "0.4", features = ["std"] }
+# This crate's own tests with `test-support` on (dev-dependency features are not part of
+# `cargo build`): tests/webdav_e2e.rs stores a mail password as 更新密码 does.
+waftmail-core = { path = ".", features = ["test-support"] }
 
 # The desktop's `Waft agent …` command line and the native one, run as child processes against
 # the native client's Agent bridge (tests/agent_cli.rs). The test binary is the command line

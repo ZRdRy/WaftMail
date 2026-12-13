@@ -66,7 +66,7 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let assistant_on = self.settings.ai.page.as_ref().is_some_and(|p| p.enabled);
-        let decision_on = false;
+        let decision_on = self.triage.config.as_ref().is_some_and(|c| c.enabled);
         let current = self.settings.ai.page.as_ref().map_or(AiPane::Assistant, |p| p.pane);
         let tabs = [(AiPane::Assistant, lang.t("AI 模型"), assistant_on), (AiPane::Decision, lang.t("决策模型"), decision_on)];
         // `px-3`, the label, `gap-1.5` and the 6px dot.
@@ -149,11 +149,11 @@ impl WaftApp {
         let Some(page) = self.settings.ai.page.as_ref() else { return Vec::new() };
         let (detail, pane, arrived) = (page.detail, page.pane, page.arrived);
         let blocks = match detail {
-            Some(detail) => self.ai_detail_page(detail, cx),
+            Some(detail) => self.ai_detail_page(detail, measuring, window, cx),
             None => {
                 let mut blocks = vec![self.ai_tabs(window, cx)];
                 match pane {
-                    AiPane::Decision => blocks.push(self.ai_not_ported_card()),
+                    AiPane::Decision => blocks.extend(self.decision_pane(measuring, window, cx)),
                     AiPane::Assistant => blocks.extend(self.ai_assistant_pane(measuring, window, cx)),
                 }
                 blocks
@@ -189,7 +189,7 @@ impl WaftApp {
     }
 
     /// A feature page: the way back, its title and line, and (not ported yet) its settings.
-    fn ai_detail_page(&self, detail: AiDetail, cx: &mut Context<Self>) -> Vec<Div> {
+    fn ai_detail_page(&self, detail: AiDetail, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
@@ -232,7 +232,11 @@ impl WaftApp {
                     )
                     .child(div().mt(px(2.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(lang.t(line))),
             );
-        vec![head, self.ai_not_ported_card()]
+        match detail {
+            AiDetail::Reply => vec![head, self.ai_not_ported_card()],
+            // AiTodoSettings (decision_page.rs).
+            AiDetail::Todos => std::iter::once(head).chain(self.todo_settings_blocks(measuring, window, cx)).collect(),
+        }
     }
 
     fn ai_assistant_pane(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {

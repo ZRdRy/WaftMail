@@ -8,6 +8,8 @@
 //! The newest message is expanded when the conversation opens, or the one a search result named
 //! (`searchMessageId`, `focusedSourceId`), which is then scrolled to 8px below the reader's top.
 
+mod open_timing;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -17,7 +19,7 @@ use gpui::{
     anchored, deferred, div, point, prelude::*, px, radians, Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div,
     FocusHandle, FontWeight, MouseButton, SharedString, Stateful, Transformation, Window,
 };
-use waftmail_core::models::{AttachmentInfo, MessageDetail, Participant, SecurityAnalysis};
+use waftmail_core::models::{AttachmentInfo, MessageDetail, Participant};
 use waftmail_mail_html::{
     mail_frame_document, sanitize_email_html, FrameTheme, MailDocument, MailDocumentOptions, RemoteFetcher, ResourcePolicy,
     SanitizeOptions,
@@ -181,7 +183,8 @@ impl CodeSwap {
     fn ok_springs(&self) -> (Spring, Spring) {
         let entered = self.entered();
         let mut scale = Spring::at_rest(SPRING_TACTILE, 0.6);
-        let mut opacity = Spring::at_rest(SPRING_TACTILE, 0.);
+        // Reduce motion jumps the scale but still fades (motion.rs, `Spring::fading`).
+        let mut opacity = Spring::at_rest(SPRING_TACTILE, 0.).fading();
         scale.retarget(1., entered);
         opacity.retarget(1., entered);
         if let Some(cleared) = self.cleared {
@@ -351,39 +354,6 @@ fn sender_label(msg: &MessageDetail) -> &str {
     if msg.from.name.is_empty() { &msg.from.email } else { &msg.from.name }
 }
 
-/// `summarizeReasons`: up to three kinds of finding, else the analysis' own summary.
-fn summarize_reasons(lang: Lang, analysis: &SecurityAnalysis) -> String {
-    let mut tags: Vec<&str> = Vec::new();
-    for f in &analysis.findings {
-        if f.severity == "info" {
-            continue;
-        }
-        let tag = if f.category == "homoglyph" {
-            Some("同形字伪装")
-        } else if f.id.starts_with("brand-") {
-            Some(if f.severity == "danger" { "仿冒品牌" } else { "品牌存疑" })
-        } else {
-            match f.category.as_str() {
-                "link" => Some("异常链接"),
-                "domain" => Some("域名异常"),
-                "content" => Some("社工话术"),
-                _ => None,
-            }
-        };
-        if let Some(tag) = tag.filter(|t| !tags.contains(t)) {
-            tags.push(tag);
-        }
-        if tags.len() >= 3 {
-            break;
-        }
-    }
-    if tags.is_empty() {
-        lang.diagnostic(&analysis.summary)
-    } else {
-        tags.iter().map(|t| lang.t(t)).collect::<Vec<_>>().join(" · ")
-    }
-}
-
 /// The column every part of the conversation sits in (`max-w-[780px] mx-auto px-8`).
 fn column() -> Div {
     div().max_w(px(780.)).mx_auto().px(px(32.))
@@ -434,6 +404,8 @@ impl WaftApp {
     /// conversation it already shows, at the same message, keeps its cards as they are (the
     /// column stays mounted in the app).
     pub(super) fn load_thread(&mut self) {
+        // The 逐封处理 card giving way to the next keeps its messages while it leaves (app/flow.rs).
+        self.flow_card_leaves();
         self.link_preview = None;
         self.reader.link_source = None;
         self.reader.recipients = None;
@@ -519,6 +491,11 @@ impl WaftApp {
             }
             // Kept only on the server (storage cleanup removed it here): 正在加载邮件正文…
             // until it is downloaded again (app/mail.rs), which calls `set_card_body`.
+            // Not an error worth a log line: the fresh copy of the conversation is on its way.
+            BodyRead::Changed => {
+                card.drop_body();
+                card.error = Some(self.lang.diagnostic("邮件内容已更新，请刷新后重试"));
+            }
             BodyRead::Downloading(download) => {
                 card.drop_body();
                 self.download_body(&thread.id, &card.msg, download);
@@ -533,9 +510,11 @@ impl WaftApp {
         card.error = None;
     }
 
-    /// Whether a card's body loads remote pictures now.
+    /// Whether a card's body loads remote pictures now: also when its message was checked only
+    /// now, without a stored verdict (`onLocalAnalysis`, app/security.rs).
     fn allows_remote_images(&self, card: &Card) -> bool {
-        card_allows_remote_images(&card.msg, card.images_allowed_for, self.settings.values.block_remote_images)
+        let block = self.settings.values.block_remote_images;
+        card_allows_remote_images(&card.msg, card.images_allowed_for, block) || self.checked_allows_remote_images(&card.msg, block)
     }
 
     /// Lays a card's body out again from the body it read, as the frame reloads in the app
@@ -546,7 +525,9 @@ impl WaftApp {
         if std::env::var_os("WAFT_READER_LOG").is_some() {
             eprintln!("[reader] body of {} made, remote pictures {}", card.msg.id, if allow { "allowed" } else { "blocked" });
         }
+        let started = Instant::now();
         let made = self.make_body(html, &card.msg.id, allow);
+        waftmail_mail_view::add_body_time(started.elapsed());
         card.body = Some(made.state);
         card.caches = Some(paint_caches());
         card.trackers = made.trackers;
@@ -801,7 +782,7 @@ impl WaftApp {
         scroll
             // `pt-4` of the column, the subject's `pt-1`, and the 16px between it and the cards
             // less the 8px each card keeps above itself.
-            .child(column().pt(px(16.)).pb(px(8.)).child(self.thread_subject(th)))
+            .child(column().pt(px(16.)).pb(px(8.)).child(self.thread_subject(th, cx)))
             .children(cards.iter().enumerate().map(|(ix, card)| {
                 // `space-y-3` between the cards and the column's `pb-10` below the last.
                 column().pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
@@ -811,7 +792,7 @@ impl WaftApp {
 
     /// The multi-message header: the subject (`text-[19px] font-semibold
     /// tracking-[-0.022em] leading-[1.35]`) and the conversation's labels.
-    fn thread_subject(&self, th: &Thread) -> Div {
+    fn thread_subject(&self, th: &Thread, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         // `displaySubject`: the translation while the conversation is shown translated.
         let subject = self.display_subject(th);
@@ -827,8 +808,13 @@ impl WaftApp {
                     .text_color(t.ink)
                     .child(subject),
             )
-            .when(!th.labels.is_empty(), |d| {
-                d.child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(6.)).children(th.labels.iter().map(|l| {
+            // The labels and the decision model's tag (`empty:hidden`, app/triage.rs).
+            .map(|d| {
+                let tag = self.triage_tag(&th.id, cx);
+                if th.labels.is_empty() && tag.is_none() {
+                    return d;
+                }
+                let labels = th.labels.iter().map(|l| {
                     div()
                         .flex_none()
                         .rounded(px(9999.))
@@ -840,7 +826,8 @@ impl WaftApp {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink_2)
                         .child(l.clone())
-                })))
+                });
+                d.child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(6.)).children(labels).children(tag))
             })
     }
 
@@ -899,7 +886,9 @@ impl WaftApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.ink_2)
                                     .child(l.clone())
-                            })),
+                            }))
+                            // How the decision model filed it (TriageTag, app/triage.rs).
+                            .children(self.triage_tag(&th.id, cx)),
                     )
                     .children(self.recipients(card, 0, cx)),
             );
@@ -1144,7 +1133,7 @@ impl WaftApp {
     }
 
     /// MessageRecipients: "收件人 Priya Raman · 抄送 2 ⌄", and the details below it when open.
-    fn recipients(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn recipients(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme();
         let lang = self.lang;
         let groups = recipient_groups(lang, &card.msg);
@@ -1235,157 +1224,11 @@ impl WaftApp {
         Some(div().mt(px(2.)).relative().flex().child(button).children(details))
     }
 
-    /// SecurityCard: a quiet line or pill on ordinary mail, an alert bar when the check found
-    /// something.
-    fn security_line(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme();
-        let lang = self.lang;
-        let (blocked, vendors) = &card.trackers;
-        let blocked_label = (*blocked > 0).then(|| {
-            let kind = lang.t(if vendors.iter().any(|v| v == "微型远程图片") { "疑似追踪资源" } else { "追踪像素" });
-            lang.tf("已拦截 {0} 个{1}", &[&blocked.to_string(), &kind])
-        });
-        let pill = || {
-            div()
-                .flex()
-                .max_w_full()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(9999.))
-                .border_1()
-                .border_color(t.border_subtle)
-                .bg(t.wash)
-                .px(px(10.))
-                .py(px(4.))
-                .text_size(px(11.))
-                .line_height(px(16.5))
-        };
-        match card.msg.security_analysis.as_ref() {
-            None => match blocked_label {
-                // A 12px span in a 16px/24px block, on that block's baseline (1.51px below where
-                // its own box would put it).
-                None => div()
-                    .h(px(24.))
-                    .pt(px(1.512))
-                    .child(div().text_size(px(12.)).line_height(px(24.)).text_color(t.ink_3).child(lang.t("本封邮件的风险检查暂不可用")))
-                    .into_any_element(),
-                Some(label) => div()
-                    .flex()
-                    .child(
-                        pill()
-                            .text_color(t.ink_3)
-                            .child(icon("shield-check", 14., t.green))
-                            .child(div().truncate().child(lang.tf("本封邮件的风险检查暂不可用 · {0}", &[&label]))),
-                    )
-                    .into_any_element(),
-            },
-            Some(analysis) if analysis.risk_level == "safe" => {
-                let strong = t.wash_strong;
-                div()
-                    .flex()
-                    .child(
-                        pill()
-                            .id("security")
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.ink_2)
-                            .hover(move |s| s.bg(strong))
-                            .child(icon("shield-check", 14., t.green))
-                            .child(div().flex_none().child(lang.t("未发现明显风险")))
-                            .child(div().min_w_0().truncate().text_color(t.ink_3).child(format!("· {}", lang.t("发件身份未验证"))))
-                            .when_some(blocked_label, |d, label| {
-                                d.child(div().flex_none().text_color(Theme::alpha(t.ink_3, 0.5)).child("·"))
-                                    .child(div().min_w_0().truncate().font_weight(FontWeight::NORMAL).text_color(t.ink_3).child(label))
-                            })
-                            .child(icon("chevron-right", 12., t.ink_3))
-                            .on_mouse_down(MouseButton::Left, keep_press)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.run_menu_action(MenuAction::Pending("security details (SecurityCard dialog)"), window, cx)
-                            })),
-                    )
-                    .into_any_element()
-            }
-            Some(analysis) => {
-                let danger = analysis.risk_level == "danger";
-                let (tone, line) = if danger { (t.red, (220., 38., 38.)) } else { (t.amber, (217., 119., 6.)) };
-                let rgba = |a: f32| gpui::Rgba { r: line.0 / 255., g: line.1 / 255., b: line.2 / 255., a };
-                let (strong, soft, red) = (t.wash_strong, t.accent_soft, rgba(0.12));
-                let action = |id: &'static str, label: String, color: gpui::Rgba, hover: gpui::Rgba, what: &'static str| {
-                    div()
-                        .id(id)
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_size(px(11.5))
-                        .line_height(px(17.25))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color)
-                        .hover(move |s| s.bg(hover))
-                        .child(label)
-                        .on_mouse_down(MouseButton::Left, keep_press)
-                        .on_click(cx.listener(move |app, _, window, cx| app.run_menu_action(MenuAction::Pending(what), window, cx)))
-                };
-                let red_text = t.red;
-                div()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(rgba(0.22))
-                    .bg(rgba(0.06))
-                    .px(px(14.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w_0()
-                            .child(icon(if danger { "shield-alert" } else { "alert-triangle" }, 16., tone))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(12.5))
-                                    .line_height(px(18.75))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(tone)
-                                    .child(lang.t(if danger { "高危钓鱼风险" } else { "需谨慎核实" })),
-                            )
-                            .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child({
-                                let mut reasons = summarize_reasons(lang, analysis);
-                                if let Some(label) = &blocked_label {
-                                    reasons.push_str(&format!(" · {label}"));
-                                }
-                                reasons
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(action("security-details", lang.t("查看详情"), t.ink, strong, "security details (SecurityCard dialog)"))
-                            .when(analysis.ai_review.is_none(), |d| {
-                                d.child(
-                                    action("security-ai", lang.t("AI 复核"), t.accent_text, soft, "AI security review (SecurityCard AI 复核)")
-                                        .child(icon("sparkles", 12., t.accent_text)),
-                                )
-                            })
-                            .when(!card.msg.is_spam && !card.msg.is_draft, |d| {
-                                d.child(action("security-spam", lang.t("这封移入垃圾"), red_text, red, "move one message to spam (SecurityCard)"))
-                            }),
-                    )
-                    .into_any_element()
-            }
-        }
+    /// SecurityCard (app/security.rs) for a message of the conversation: open in the flat
+    /// layout, in 逐封处理 and on an expanded card (`expanded={isFlat || expanded}`).
+    pub(super) fn security_line(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+        let flat = self.reader.thread.as_ref().is_some_and(|v| v.flat());
+        self.security_card(&card.msg, self.flow.active || flat || card.expanded, &card.trackers, cx)
     }
 
     /// The parts of an expanded message (`space-y-3`): its one-time code, its attachments, then
@@ -1686,6 +1529,7 @@ impl WaftApp {
         let count = self.reader.thread.as_ref().map_or(0, |v| v.cards.len());
         match name {
             "thread-expand" => self.toggle_card(arg.unwrap_or(3), window, cx),
+            "thread-open-timing" => self.open_timing(arg, window, cx),
             "thread-collapse" => self.toggle_card(count.saturating_sub(1), window, cx),
             "thread-focus" => {
                 let id = self.reader.thread.as_ref().and_then(|v| v.cards.get(arg.unwrap_or(2))).map(|c| c.msg.id.clone());
@@ -1780,9 +1624,14 @@ impl WaftApp {
             // again `n` times from a new mail, each with six pictures from the picture server
             // at WAFT_PROBE_IMAGES (crates/remote-images/examples/fixture_server.rs), shown with
             // 显示这封邮件的图片; or with the web font in the file WAFT_PROBE_FONT. The card is
-            // folded at the end, which drops its body.
+            // folded at the end, which drops its body. With WAFT_PROBE_MAILS=<m> the pictures
+            // are those of mail `i % m`, so switching comes back to mails already seen; the
+            // text in WAFT_PROBE_QUERY is added to every picture's address (the picture
+            // server's caching headers, e.g. `cache=max-age%3D3600`).
             "thread-images-memory" | "thread-font-memory" => {
                 let times = arg.unwrap_or(50);
+                let mails = std::env::var("WAFT_PROBE_MAILS").ok().and_then(|m| m.parse::<usize>().ok()).filter(|&m| m > 0);
+                let query = std::env::var("WAFT_PROBE_QUERY").map(|q| format!("?{q}")).unwrap_or_default();
                 let last = count.saturating_sub(1);
                 let images = name == "thread-images-memory";
                 let source = std::env::var(if images { "WAFT_PROBE_IMAGES" } else { "WAFT_PROBE_FONT" }).unwrap_or_default();
@@ -1793,11 +1642,12 @@ impl WaftApp {
                 };
                 let mail = move |i: usize| match &font {
                     None => {
+                        let i = mails.map_or(i, |m| i % m);
                         let sizes = [(600, 400), (480, 320), (320, 240), (800, 200), (200, 200), (640, 480)];
                         let pictures: String = sizes
                             .iter()
                             .enumerate()
-                            .map(|(k, (w, h))| format!(r#"<p><img src="{source}/png/{w}x{h}/m{i}-{k}" alt=""></p>"#))
+                            .map(|(k, (w, h))| format!(r#"<p><img src="{source}/png/{w}x{h}/m{i}-{k}{query}" alt=""></p>"#))
                             .collect();
                         format!("<div><p>Picture mail {i}</p>{pictures}</div>")
                     }
@@ -1853,6 +1703,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use waftmail_core::models::SecurityAnalysis;
 
     fn message(to: &[(&str, &str)], cc: &[(&str, &str)]) -> MessageDetail {
         let people = |list: &[(&str, &str)]| list.iter().map(|(n, e)| Participant { name: n.to_string(), email: e.to_string() }).collect();

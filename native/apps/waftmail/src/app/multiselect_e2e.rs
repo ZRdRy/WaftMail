@@ -1,0 +1,472 @@
+//! `--demo multiselect-e2e` (with `--data-dir … --seed-large N --size 1280x820`): ticking
+//! conversations with the mouse and the keyboard as a person does (clicks and keys sent
+//! through the window), the batch bar's 标为已读 / 归档 / 移至废纸篓 each undone from its toast,
+//! with the database read after every step (read only: `get_thread_detail`), then the window
+//! resized from 1280 through 963 and 740 to 600 with the layout checked at each width. Each
+//! step is printed; it ends with `[multiselect-e2e] PASS` and quits, or prints
+//! `[multiselect-e2e] FAIL: …` and exits with 1. tests/multiselect_e2e.rs runs it.
+
+use std::time::{Duration, Instant};
+
+use gpui::{px, size, AsyncWindowContext, Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point, Pixels, WeakEntity, Window};
+use waftmail_core::Core;
+
+use super::layout::{search_pill, Pane, SearchPill};
+use super::list::list_settles;
+use super::{Row, WaftApp};
+
+type Step<T> = Result<T, String>;
+
+macro_rules! say {
+    ($($arg:tt)*) => { println!("[multiselect-e2e] {}", format!($($arg)*)) };
+}
+
+impl WaftApp {
+    pub(super) fn multiselect_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = self.mailbox.core.clone() else {
+            println!("[multiselect-e2e] FAIL: needs --data-dir with --seed-large");
+            std::process::exit(1);
+        };
+        cx.spawn_in(window, async move |this, cx| match run(&this, core, cx).await {
+            Ok(()) => {
+                println!("[multiselect-e2e] PASS");
+                cx.update(|_, cx| cx.quit()).ok();
+            }
+            Err(e) => {
+                println!("[multiselect-e2e] FAIL: {e}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    }
+}
+
+fn gone(_: anyhow::Error) -> String {
+    "the window closed".to_owned()
+}
+
+async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
+    cx.background_executor().timer(Duration::from_millis(ms)).await;
+}
+
+/// Polls `check` every 10 ms (asking for frames meanwhile) for up to ten seconds.
+async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str, check: impl Fn(&WaftApp) -> bool) -> Step<()> {
+    let started = Instant::now();
+    loop {
+        let done = this
+            .update(cx, |app, cx| {
+                cx.notify();
+                check(app)
+            })
+            .map_err(gone)?;
+        if done {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("timed out: {what}"));
+        }
+        pause(cx, 10).await;
+    }
+}
+
+fn expect<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Step<()> {
+    if got == want { Ok(()) } else { Err(format!("{what}: {got:?}, expected {want:?}")) }
+}
+
+fn modifiers(shift: bool, platform: bool) -> Modifiers {
+    Modifiers { shift, platform, ..Default::default() }
+}
+
+/// A click as the system sends it: the pointer moved there, pressed and released.
+async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Point<Pixels>, m: Modifiers) -> Step<()> {
+    this.update_in(cx, |_, window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: m }), cx);
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: m, click_count: 1, first_mouse: false }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: m, click_count: 1 }), cx);
+    })
+    .map_err(gone)?;
+    pause(cx, 40).await;
+    Ok(())
+}
+
+/// Keys pressed through the window's key bindings.
+async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
+    for key in keys {
+        let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
+        this.update_in(cx, |_, window, cx| {
+            window.dispatch_keystroke(stroke, cx);
+        })
+        .map_err(gone)?;
+        pause(cx, 40).await;
+    }
+    Ok(())
+}
+
+/// Where a row is drawn: its bounds in the window.
+fn row_bounds(app: &WaftApp, id: &str) -> Option<gpui::Bounds<Pixels>> {
+    let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)))?;
+    app.list_state.bounds_for_item(ix)
+}
+
+/// A point in the row's text, clear of its avatar and its hover actions.
+async fn row_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
+    let b = this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))?;
+    Ok(gpui::point(b.left() + px(120.), b.top() + b.size.height / 2.))
+}
+
+/// The middle of the row's avatar: `pl-1.5`, the 10px dot gutter and the 8px gap, then the
+/// 28px circle 2px below the card's `py-2` (inside the wrapper's 1.5px).
+async fn avatar_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
+    let b = this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))?;
+    Ok(gpui::point(b.left() + px(6. + 10. + 8. + 14.), b.top() + px(1.5 + 8. + 2. + 14.)))
+}
+
+async fn bar_button(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &'static str) -> Step<Point<Pixels>> {
+    wait_until(this, cx, "the batch bar to finish coming in", |app| !app.multi.bar.moving(Instant::now())).await?;
+    let b = this.update(cx, |app, _| app.multi.bar.buttons.borrow().get(id).copied()).map_err(gone)?.ok_or_else(|| format!("{id} isn't drawn"))?;
+    Ok(b.center())
+}
+
+fn ticked(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Vec<String>> {
+    this.update(cx, |app, _| app.multi.selection.ids().to_vec()).map_err(gone)
+}
+
+/// The stored flags of each conversation: (unread, in the Inbox, archived, in the Trash).
+async fn stored(core: &Core, cx: &mut AsyncWindowContext, ids: &[String]) -> Step<Vec<(bool, bool, bool, bool)>> {
+    let (core, ids) = (core.clone(), ids.to_vec());
+    cx.background_executor()
+        .spawn(async move {
+            ids.iter()
+                .map(|id| match core.get_thread_detail(id, false) {
+                    Ok(Some(d)) => Ok((d.summary.is_unread, d.summary.in_inbox, d.summary.is_archived, d.summary.is_trash)),
+                    Ok(None) => Err(format!("{id} isn't stored")),
+                    Err(e) => Err(format!("{id}: {e}")),
+                })
+                .collect()
+        })
+        .await
+}
+
+/// The newest toast's 撤销, pressed.
+async fn undo(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
+    let label = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
+    expect("the toast's action", label.as_deref(), Some("撤销"))?;
+    pause(cx, 100).await;
+    Ok(())
+}
+
+async fn settle(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str) -> Step<()> {
+    if list_settles(this, cx, Duration::from_secs(20)).await {
+        pause(cx, 60).await;
+        Ok(())
+    } else {
+        Err(format!("the list did not settle: {what}"))
+    }
+}
+
+/// What the layout is at a window width.
+#[derive(Debug, PartialEq)]
+struct Layout {
+    width: f32,
+    narrow: bool,
+    sidebar_folded: bool,
+    list: f32,
+    pane: Option<Pane>,
+    search: SearchPill,
+    flow_text: bool,
+}
+
+fn layout(app: &WaftApp) -> Layout {
+    let narrow = app.narrow();
+    Layout {
+        width: app.layout.viewport.width,
+        narrow,
+        sidebar_folded: app.sidebar_collapsed,
+        list: app.list_pane_width(),
+        pane: narrow.then(|| app.layout.pane.wanted()),
+        search: search_pill(app.reader_width()),
+        flow_text: app.flow_button_text(),
+    }
+}
+
+async fn resize(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, width: f32) -> Step<Layout> {
+    this.update_in(cx, |_, window, _| window.resize(size(px(width), px(820.)))).map_err(gone)?;
+    // AppKit resizes on the next turn of the run loop; the layout follows as it draws.
+    let started = Instant::now();
+    loop {
+        pause(cx, 50).await;
+        let (drawn, shown) = this.update_in(cx, |app, window, cx| {
+            cx.notify();
+            (app.layout.viewport.width, f32::from(window.viewport_size().width))
+        })
+        .map_err(gone)?;
+        if drawn == shown && started.elapsed() > Duration::from_millis(300) {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            return Err(format!("the window did not resize to {width}"));
+        }
+    }
+    let shown = this.update(cx, |app, _| layout(app)).map_err(gone)?;
+    say!("at {width}px: {shown:?}");
+    Ok(shown)
+}
+
+async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    settle(this, cx, "the Inbox").await?;
+    let ids: Vec<String> = this.update(cx, |app, _| app.visible_ids().into_iter().take(12).collect()).map_err(gone)?;
+    if ids.len() < 12 {
+        return Err(format!("only {} conversations in the Inbox", ids.len()));
+    }
+    let before_all = stored(&core, cx, &ids).await?;
+    say!("start: {} conversations listed, first 12 stored as {before_all:?}", ids.len());
+
+    // ---------------------------------------------------------------- ticking with the mouse
+    let at = row_point(this, cx, &ids[0]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    expect("a plain click opens", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[0].clone()))?;
+    expect("a plain click ticks nothing", ticked(this, cx)?, vec![])?;
+
+    let at = row_point(this, cx, &ids[2]).await?;
+    click(this, cx, at, modifiers(false, true)).await?;
+    expect("⌘-click ticks", ticked(this, cx)?, vec![ids[2].clone()])?;
+    expect("⌘-click leaves the open one", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[0].clone()))?;
+
+    let at = row_point(this, cx, &ids[5]).await?;
+    click(this, cx, at, modifiers(true, false)).await?;
+    expect("Shift-click picks the range from the last ticked", ticked(this, cx)?, ids[2..=5].to_vec())?;
+
+    let at = row_point(this, cx, &ids[3]).await?;
+    click(this, cx, at, modifiers(false, true)).await?;
+    expect("⌘-click unticks", ticked(this, cx)?, vec![ids[2].clone(), ids[4].clone(), ids[5].clone()])?;
+
+    // Shift on the avatar: from the last one ticked or unticked (3) to 7, on top of the rest.
+    let at = avatar_point(this, cx, &ids[7]).await?;
+    click(this, cx, at, modifiers(true, false)).await?;
+    expect("Shift-click on the avatar", ticked(this, cx)?, ids[2..=7].to_vec())?;
+    let at = avatar_point(this, cx, &ids[9]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let mut want = ids[2..=7].to_vec();
+    want.push(ids[9].clone());
+    expect("a click on the avatar ticks", ticked(this, cx)?, want.clone())?;
+    let (shows, count) = this.update(cx, |app, _| (app.multi.bar.visible(Instant::now()), app.multi.bar_count())).map_err(gone)?;
+    expect("the batch bar and its count", (shows, count), (true, 7))?;
+    expect("nothing stored changed by ticking", stored(&core, cx, &ids).await?, before_all.clone())?;
+    say!("ticked with the mouse: {} conversations", want.len());
+
+    // ---------------------------------------------------------------- 标为已读 / 未读, undone
+    let any_unread = want.iter().any(|id| before_all[ids.iter().position(|x| x == id).unwrap_or(0)].0);
+    let at = bar_button(this, cx, "batch-read").await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let after = stored(&core, cx, &want).await?;
+    if after.iter().any(|f| f.0 == any_unread) {
+        return Err(format!("标为{}: stored {after:?}", if any_unread { "已读" } else { "未读" }));
+    }
+    expect("an action clears the ticks", ticked(this, cx)?, vec![])?;
+    say!("batch {}: stored {:?}", if any_unread { "read" } else { "unread" }, after.iter().map(|f| f.0).collect::<Vec<_>>());
+    undo(this, cx).await?;
+    expect("撤销 puts them back", stored(&core, cx, &ids).await?, before_all.clone())?;
+    say!("undone: stored as before");
+
+    // ---------------------------------------------------------------- keyboard range, 归档, undone
+    settle(this, cx, "after the undo").await?;
+    let at = row_point(this, cx, &ids[0]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    keys(this, cx, &["shift-down", "shift-down", "shift-down"]).await?;
+    expect("Shift+↓ ×3 from the open one", ticked(this, cx)?, ids[0..=3].to_vec())?;
+    keys(this, cx, &["shift-up"]).await?;
+    expect("Shift+↑ shrinks it", ticked(this, cx)?, ids[0..=2].to_vec())?;
+    let archived = ids[0..=2].to_vec();
+    let at = bar_button(this, cx, "batch-archive").await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let after = stored(&core, cx, &archived).await?;
+    if after.iter().any(|f| f.1 || !f.2) {
+        return Err(format!("归档: stored {after:?}"));
+    }
+    let listed = this.update(cx, |app, _| archived.iter().any(|id| app.mailbox.threads.iter().any(|t| &t.id == id))).map_err(gone)?;
+    expect("archived conversations leave the Inbox list", listed, false)?;
+    say!("batch archive: stored (in inbox, archived) {:?}", after.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>());
+    undo(this, cx).await?;
+    expect("撤销 brings them back", stored(&core, cx, &ids).await?, before_all.clone())?;
+    settle(this, cx, "after the archive's undo").await?;
+    let listed = this.update(cx, |app, _| archived.iter().all(|id| app.mailbox.threads.iter().any(|t| &t.id == id))).map_err(gone)?;
+    expect("listed again", listed, true)?;
+    say!("undone: back in the Inbox");
+
+    // ---------------------------------------------------------------- 移至废纸篓, undone
+    for i in [8usize, 10] {
+        let at = row_point(this, cx, &ids[i]).await?;
+        click(this, cx, at, modifiers(false, true)).await?;
+    }
+    let trashed = vec![ids[8].clone(), ids[10].clone()];
+    expect("two ticked", ticked(this, cx)?, trashed.clone())?;
+    let at = bar_button(this, cx, "batch-trash").await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    // 删除前确认 (off unless set): its dialog accepted.
+    let confirming = this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)?;
+    if confirming {
+        keys(this, cx, &["enter"]).await?;
+    }
+    let after = stored(&core, cx, &trashed).await?;
+    if after.iter().any(|f| !f.3) {
+        return Err(format!("移至废纸篓: stored {after:?}"));
+    }
+    say!("batch trash: stored (trash) {:?}", after.iter().map(|f| f.3).collect::<Vec<_>>());
+    undo(this, cx).await?;
+    expect("撤销 restores them", stored(&core, cx, &ids).await?, before_all.clone())?;
+    settle(this, cx, "after the trash's undo").await?;
+    say!("undone: restored");
+
+    // ---------------------------------------------------------------- keys: X, ⌘A, Escape
+    let at = row_point(this, cx, &ids[1]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    keys(this, cx, &["x"]).await?;
+    expect("X ticks the open one", ticked(this, cx)?, vec![ids[1].clone()])?;
+    keys(this, cx, &["cmd-a"]).await?;
+    let all = this.update(cx, |app, _| (app.multi.selection.len(), app.mailbox.threads.len())).map_err(gone)?;
+    expect("⌘A ticks every conversation listed", all.0, all.1)?;
+    keys(this, cx, &["escape"]).await?;
+    expect("Escape clears", ticked(this, cx)?, vec![])?;
+    wait_until(this, cx, "the batch bar to leave", |app| !app.multi.bar.visible(Instant::now())).await?;
+    say!("X, ⌘A ({} ticked) and Escape", all.0);
+
+    // ---------------------------------------------------------------- row focus
+    let at = row_point(this, cx, &ids[4]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let focus = this.update(cx, |app, _| app.multi.focus.clone()).map_err(gone)?;
+    expect("a click focuses the row without its ring", focus.map(|f| (f.id, f.visible)), Some((ids[4].clone(), false)))?;
+    keys(this, cx, &["tab"]).await?;
+    let focus = this.update(cx, |app, _| app.multi.focus.clone()).map_err(gone)?;
+    expect("Tab: the next row, with the ring", focus.map(|f| (f.id, f.visible)), Some((ids[5].clone(), true)))?;
+    keys(this, cx, &["shift-tab", "shift-tab"]).await?;
+    let focus = this.update(cx, |app, _| app.multi.focus.clone()).map_err(gone)?;
+    expect("Shift+Tab twice", focus.map(|f| f.id), Some(ids[3].clone()))?;
+    keys(this, cx, &["enter"]).await?;
+    expect("Enter opens the focused row", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[3].clone()))?;
+    keys(this, cx, &["tab", "space"]).await?;
+    expect("Space opens it too", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[4].clone()))?;
+    say!("row focus: click, Tab, Shift+Tab, Enter, Space");
+
+    // ---------------------------------------------------------------- widths
+    let wide = resize(this, cx, 1280.).await?;
+    expect("1280: side by side", (wide.narrow, wide.sidebar_folded, wide.list), (false, false, 368.))?;
+    expect("1280: 搜索 ⌘K and 逐封处理 in words", (wide.search, wide.flow_text), (SearchPill::TextAndKey, true))?;
+
+    let at963 = resize(this, cx, 963.).await?;
+    expect("963: one column, the open conversation", (at963.narrow, at963.sidebar_folded, at963.pane), (true, false, Some(Pane::Reader)))?;
+    expect("963: the list hidden", this.update(cx, |app, _| app.list_shown()).map_err(gone)?, false)?;
+    // 返回列表: the 32px pill at the reader's left, 16px in, in the 52px toolbar.
+    let back = back_point(this, cx)?;
+    click(this, cx, back, Modifiers::default()).await?;
+    wait_until(this, cx, "the list to come back", |app| app.layout.pane.sample(Instant::now(), &super::layout::pane_look, false).0 == Pane::List && !app.layout.pane.sample(Instant::now(), &super::layout::pane_look, false).2).await?;
+    expect("back deselects", this.update(cx, |app, _| (app.selected.clone(), app.list_shown())).map_err(gone)?, (None, true))?;
+    say!("963: back to the list");
+
+    let at740 = resize(this, cx, 740.).await?;
+    expect("740: the sidebar folds", (at740.narrow, at740.sidebar_folded, at740.pane), (true, true, Some(Pane::List)))?;
+    expect("740: the list fills the window right of the folded sidebar", at740.list, 740. - super::COLLAPSED_SIDEBAR_WIDTH)?;
+    let at = row_point(this, cx, &ids[2]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    wait_until(this, cx, "the reader to come in", |app| app.layout.pane.wanted() == Pane::Reader).await?;
+    let pill = this.update(cx, |app, _| search_pill(app.reader_width())).map_err(gone)?;
+    expect("740: the reader's 搜索 (648px wide)", pill, SearchPill::TextAndKey)?;
+    let back = back_point(this, cx)?;
+    click(this, cx, back, Modifiers::default()).await?;
+    wait_until(this, cx, "the list again", |app| app.selected.is_none()).await?;
+
+    let at600 = resize(this, cx, 600.).await?;
+    if at600.width >= 740. {
+        say!("600: the window stays {}px wide (its minimum size)", at600.width);
+        expect("600 → 740: unchanged", (at600.narrow, at600.sidebar_folded), (true, true))?;
+    } else {
+        expect("600: one column, folded", (at600.narrow, at600.sidebar_folded, at600.pane), (true, true, Some(Pane::List)))?;
+        expect("600: list width", at600.list, at600.width - super::COLLAPSED_SIDEBAR_WIDTH)?;
+    }
+
+    let back_wide = resize(this, cx, 1280.).await?;
+    expect("1280 again: side by side, the sidebar still folded", (back_wide.narrow, back_wide.sidebar_folded, back_wide.list), (false, true, 368.))?;
+    expect("nothing stored changed by the layout", stored(&core, cx, &ids).await?, before_all)?;
+    Ok(())
+}
+
+fn back_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Point<Pixels>> {
+    this.update(cx, |app, _| gpui::point(px(app.sidebar_width() + 16. + 16.), px(26.))).map_err(gone)
+}
+
+impl WaftApp {
+    /// Screenshots: `multiselect` ticks the second to fourth conversations, `multiselect-all`
+    /// every one, `row-focus` puts the keyboard focus with its ring on the first row (as Tab
+    /// does), `resized` lays the window out as after a resize to its width; all settled at once.
+    pub(super) fn multiselect_shot_demo(&mut self, demo: &str, cx: &mut Context<Self>) {
+        let ids = self.visible_ids();
+        match demo {
+            "multiselect" => self.change_selection(|s, list, open| {
+                for id in list.iter().skip(1).take(3) {
+                    s.toggle(id);
+                }
+                let _ = open;
+            }),
+            "multiselect-all" => self.change_selection(|s, list, _| s.select_all(list)),
+            "row-focus" => {
+                self.multi.focus = ids.first().map(|id| super::selection::RowFocus { id: id.clone(), visible: true });
+            }
+            // As a person resizing the window to this width from 1280px: 740px or less folds
+            // the sidebar (a window that opens that narrow doesn't, as in the app).
+            "resized" => {
+                let width = self.layout.viewport.width;
+                self.layout.viewport.resized(1280.);
+                if self.layout.viewport.resized(width) {
+                    self.sidebar_collapsed = true;
+                }
+            }
+            _ => {}
+        }
+        self.multi.settle_motion();
+        cx.notify();
+    }
+}
+
+impl WaftApp {
+    /// `--demo motion-list`, run with `WAFT_MOTION_TRACE`: the steps of ui-reference's
+    /// "motion-list" demo (`LIST_MOTION`), 1.5 s in and a second or so apart, each printed as
+    /// `[motion] step <name> <ms>` with the frames after it (`trace_frame`). Side by side
+    /// (1280px): the third row ⌘-clicked and Escape (the batch bar), then the third row
+    /// ⌘-clicked twice (its avatar); one column (narrower than 964px, nothing open): the second
+    /// conversation opened and 返回列表. The app quits a second after the last step.
+    pub(super) fn list_motion_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let steps: &'static [&'static str] =
+            if self.narrow() { &["narrow-open", "narrow-back", "quit"] } else { &["bar-in", "bar-out", "tick", "untick", "quit"] };
+        cx.spawn_in(window, async move |this, cx| {
+            pause(cx, 1500).await;
+            for step in steps {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    println!("[motion] step {step} {:.1}", super::mail::controls::motion_clock());
+                    let ids = app.visible_ids();
+                    match *step {
+                        "bar-in" | "tick" | "untick" => {
+                            if let Some(id) = ids.get(2) {
+                                app.click_row(id, modifiers(false, true), cx);
+                            }
+                        }
+                        "bar-out" => {
+                            window.dispatch_keystroke(Keystroke::parse("escape").expect("a key"), cx);
+                        }
+                        "narrow-open" => {
+                            if let Some(id) = ids.get(1) {
+                                app.click_row(id, Modifiers::default(), cx);
+                            }
+                        }
+                        "narrow-back" => app.close_overlay(cx),
+                        _ => cx.quit(),
+                    }
+                    cx.notify();
+                });
+                pause(cx, if *step == "tick" || *step == "untick" { 1200 } else { 1000 }).await;
+            }
+        })
+        .detach();
+    }
+}

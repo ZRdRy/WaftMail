@@ -343,7 +343,19 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
         move |action| {
             cx.app
                 .upgrade()
-                .map(|app| app.borrow_mut().update(|cx| cx.is_action_available(action)))
+                .map(|app| {
+                    app.borrow_mut().update(|cx| {
+                        // WAFTMAIL: the application's validator first (`App::set_menu_validator`).
+                        if let Some(mut validate) = cx.menu_validator.take() {
+                            let verdict = validate(action, cx);
+                            cx.menu_validator.get_or_insert(validate);
+                            if let Some(enabled) = verdict {
+                                return enabled;
+                            }
+                        }
+                        cx.is_action_available(action)
+                    })
+                })
                 .unwrap_or(false)
         }
     }));

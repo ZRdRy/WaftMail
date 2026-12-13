@@ -126,6 +126,8 @@ impl WaftApp {
         change: impl FnOnce(&mut Mailbox, &'static str) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // `mutateThreads` clears the ticked conversations (app/multiselect.rs).
+        self.clear_selection();
         let before = self.visible_ids();
         let current = self.selected.clone();
         if let Err(e) = change(&mut self.mailbox, self.folder) {

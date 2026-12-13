@@ -25,7 +25,7 @@ use super::list_view::pulse_opacity;
 use super::toast::ToastKind;
 use super::WaftApp;
 use crate::model::{Thread, ThreadAction};
-use crate::widgets::{icon, icon_pill, liquid_pill, Hairline};
+use crate::widgets::{icon_pill, Hairline};
 
 /// `DETAIL_CACHE_MAX` / `DETAIL_MESSAGE_BUDGET`.
 const CACHE_MAX: usize = 12;
@@ -384,27 +384,64 @@ impl WaftApp {
                 if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
             .child(
-                div().flex().items_center().gap(px(8.)).child(
+                // 返回列表 in the narrow layout (app/layout.rs).
+                div().flex().items_center().gap(px(8.)).children(self.back_button(t, cx)).child(
                     icon_pill(t, t.paper, "compose", "square-pen")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|app, _, window, cx| app.run_compose_action(super::composing::ComposeAction::New, window, cx))),
                 ),
             )
+            // 搜索 and ⌘K as the reader's width allows (app/layout.rs).
+            .child(self.search_pill(t, cx))
+    }
+
+    /// The reader with nothing open (ThreadReader.tsx): `flex-1 flex flex-col items-center
+    /// justify-center p-8 text-center`, the mail icon in a `w-11 h-11 rounded-2xl bg-wash mb-3`
+    /// box, 选择一封邮件开始阅读 (`text-[13.5px] font-medium ink-2`), and under it the keys
+    /// (`text-[11.5px] ink-3 mt-1`), each line 1.5 times its size as the page's are.
+    pub(super) fn reader_empty_state(&self) -> AnyElement {
+        let t = self.theme();
+        let lang = self.lang;
+        let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(32.))
+            .text_center()
             .child(
-                liquid_pill(t, t.paper)
-                    .id("search")
-                    .flex_none()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
-                    .px(px(12.))
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(t.ink_2)
-                    .child(icon("search", 14., t.ink_2))
-                    .child(self.lang.t("搜索"))
-                    .child(div().text_size(px(10.5)).text_color(t.ink_3).font_family(super::MONO).child("⌘K")),
+                div()
+                    .size(px(44.))
+                    .mb(px(12.))
+                    .rounded(px(16.))
+                    .bg(t.wash)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::widgets::icon("mail", 20., t.ink_3)),
             )
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(13.5 * 1.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink_2)
+                    // 待办事项 (`isTodoView`) asks for a to-do instead, without the keys.
+                    .child(lang.t(if self.folder == "todos" { "选择一项待办查看原邮件" } else { "选择一封邮件开始阅读" })),
+            )
+            .when(self.folder != "todos", |d| {
+                d.child(
+                    div()
+                        .mt(px(4.))
+                        .text_size(px(11.5))
+                        .line_height(px(11.5 * 1.5))
+                        .text_color(t.ink_3)
+                        .child(lang.tf("↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索", &[&format!("{modifier}K")])),
+                )
+            })
+            .into_any_element()
     }
 
     /// `ReaderSkeleton`: `max-w-[780px] mx-auto px-8 pt-6 space-y-3.5 animate-pulse`.

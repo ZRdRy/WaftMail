@@ -16,6 +16,8 @@ import providerPresets from "./provider-presets.json";
 import nativeCargo from "../apps/waftmail/Cargo.toml?raw";
 /** Settings › 账号's WebDAV 同步 card in each of its states (`settings-webdav…`). */
 import { openWebDavDemo, webdavAnswer } from "./webdav-demos";
+/** The reader's SecurityCard in each of its states and the list's shields (`security-…`). */
+import { openSecurityDemo, prepareSecurityDemo, securityAnswer, securityRiskFor } from "./security-demos";
 
 const bodies = import.meta.glob("../fixtures/mail/*.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const body = (name: string) => bodies[`../fixtures/mail/${name}.html`] ?? "";
@@ -79,6 +81,7 @@ function summary(t: (typeof data.threads)[number]): ThreadSummary {
     isStarred: !!t.starred, isImportant: false, inInbox: true, isArchived: false, isTrash: false,
     isSpam: false, isSent: false, isDraft: false, hasAttachments: !!t.attachments, trackerCount: 0,
     otpCode: t.otp ?? null, labels: t.labels ?? [], folderId: `${account.id}:inbox`,
+    securityRisk: securityRiskFor(t.id),
   };
 }
 
@@ -212,7 +215,24 @@ export interface MountOptions {
     | "list-loading" | "list-error" | "list-error-inline" | `list-empty-${string}`
     | "list-filter-unread" | "list-filter-attachment" | "list-filter-both"
     /** The conversation opened, its detail not read yet: ReaderSkeleton (app/detail.rs). */
-    | "list-reader-loading";
+    | "list-reader-loading"
+    /**
+     * 逐封处理 (the native client's app/flow.rs): entered with the list header's button; the
+     * first card, after E pressed once ("flow-mid", the one-time code card) or ten times
+     * ("flow-long", the newsletter), every card done ("flow-done"), and L after one ("flow-snooze").
+     */
+    | "flow" | "flow-mid" | "flow-long" | "flow-done" | "flow-snooze"
+    /**
+     * Ticking (the native client's app/multiselect_e2e.rs): the second to fourth rows ⌘-clicked
+     * ("multiselect"), ⌘A ("multiselect-all"); "row-focus" focuses the first row as Tab does;
+     * "resized" makes the window as wide as it is again from 1280px (`setViewportWidth`), as a
+     * person resizing it does, so a width of 740 or less folds the sidebar.
+     */
+    | "multiselect" | "multiselect-all" | "row-focus" | "resized"
+    /** The list's motion run, for timing it (`LIST_MOTION`, `window.__waftListMotion`). */
+    | "motion-list"
+    /** The reader's SecurityCard, its dialog, its confirmations and the list's shields (security-demos.ts). */
+    | `security-${string}`;
 }
 
 /** `list_threads` fails from now on (the "list-error" demos). */
@@ -225,6 +245,8 @@ const NOTHING_OPEN_DEMOS = ["list-loading", "list-error"];
  */
 const LIST_STATE_DEMO = /^list-(loading|error|error-inline|empty-.+|filter-.+|reader-loading)$/;
 const readThreads = new Set<string>();
+/** The flow demos: the conversations archived (or snoozed, deleted) leave the Inbox. */
+const flowGone = new Set<string>();
 
 /** The fresh database's `get_translation_config` (`TranslationConfig::default()`). */
 const FRESH_TRANSLATION_CONFIG = {
@@ -504,6 +526,78 @@ const MOTION = {
   },
 };
 
+/**
+ * The "motion-list" demo's steps (`window.__waftListMotion`), for timing the list's motion
+ * against the native client's (app/multiselect.rs, app/batch_bar.rs, app/layout.rs): `run(step)`
+ * acts as a person would and records, at every frame for 700 ms after it, JSON in
+ * `window.__waftTrace` (`[{ t, … }]`, t in ms from the change):
+ * - "bar-in" / "bar-out": the third row ⌘-clicked / Escape; the batch bar's height, marginTop
+ *   and opacity (`h`, `m`, `o`; h 0 once it is gone);
+ * - "tick" / "untick": the third row ⌘-clicked; its avatar's face (`face` "check" or "letter",
+ *   its `s` scale and `o` opacity);
+ * - "narrow-open" / "narrow-back" (in a window narrower than 964px): the second conversation
+ *   opened, then `selectThread(null)` as 返回列表 does; the one-column pane shown (`pane` "list"
+ *   or "reader", its `x` offset and `o` opacity).
+ */
+const LIST_MOTION = {
+  run(step: string) {
+    const store = useWaftmailStore.getState();
+    const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-id] > [role=button]")]
+      .sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top);
+    const third = rows()[2];
+    const id = third?.parentElement?.dataset.threadId;
+    const matrix = (el: Element) => {
+      const transform = getComputedStyle(el).transform;
+      return new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    };
+    const sample: () => Record<string, unknown> = step.startsWith("bar-")
+      ? () => {
+        const el = [...document.querySelectorAll<HTMLElement>("div.overflow-hidden")]
+          .find((d) => d.firstElementChild?.className.includes("rounded-[9px]")) ?? null;
+        if (!el) return { h: 0, m: 0, o: 0 };
+        return { h: Math.round(el.getBoundingClientRect().height * 100) / 100, m: parseFloat(getComputedStyle(el).marginTop), o: Number(getComputedStyle(el).opacity) };
+      }
+      : step === "tick" || step === "untick"
+        ? () => {
+          const face = document.querySelector(`[data-thread-id="${id}"] button[aria-pressed] > span`);
+          if (!face) return { face: null };
+          return { face: face.querySelector("svg") ? "check" : "letter", s: Math.round(matrix(face).a * 1000) / 1000, o: Number(getComputedStyle(face).opacity) };
+        }
+        : () => {
+          // The innermost of the nested flex-1 containers holds the one-column panes.
+          const host = [...document.querySelectorAll("div.flex-1.flex.min-w-0.min-h-0.relative.overflow-hidden")].at(-1);
+          return {
+            panes: [...(host?.children ?? [])].map((el) => ({
+              pane: el.querySelector("[data-thread-id]") ? "list" : "reader",
+              x: Math.round(matrix(el).e * 100) / 100,
+              o: Number(getComputedStyle(el).opacity),
+            })),
+          };
+        };
+    (window as { __waftTrace?: string }).__waftTrace = undefined;
+    const t0 = performance.now();
+    if (step === "bar-in" || step === "tick" || step === "untick") {
+      third?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    } else if (step === "bar-out") {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } else if (step === "narrow-open") {
+      const second = rows()[1]?.parentElement?.dataset.threadId;
+      if (second) void store.selectThread(second);
+    } else if (step === "narrow-back") {
+      void store.selectThread(null);
+    }
+    const out: Record<string, unknown>[] = [];
+    const tick = () => {
+      const t = performance.now() - t0;
+      out.push({ t: Math.round(t * 10) / 10, ...sample() });
+      if (t < 700) requestAnimationFrame(tick);
+      else (window as { __waftTrace?: string }).__waftTrace = JSON.stringify(out);
+    };
+    requestAnimationFrame(tick);
+    return "started";
+  },
+};
+
 /** Sets a React-controlled input's value as typing does. */
 function typeInto(input: HTMLInputElement | null | undefined, value: string) {
   if (!input) return;
@@ -625,6 +719,28 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     }
     return;
   }
+  if (demo === "multiselect" || demo === "multiselect-all" || demo === "row-focus" || demo === "resized" || demo === "motion-list") {
+    // The rows in list order (the virtualizer places them by translateY).
+    const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-id] > [role=button]")]
+      .sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top);
+    if (demo === "multiselect") {
+      for (const row of rows().slice(1, 4)) {
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+        await pause(50);
+      }
+    }
+    if (demo === "multiselect-all") {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true, cancelable: true }));
+    }
+    if (demo === "row-focus") rows()[0]?.focus();
+    if (demo === "resized") {
+      const store = useWaftmailStore.getState();
+      store.setViewportWidth(1280);
+      store.setViewportWidth(window.innerWidth);
+    }
+    await pause(500);
+    return;
+  }
   if (demo === "list-error-inline") {
     failList = true;
     await useWaftmailStore.getState().refreshThreads();
@@ -741,6 +857,24 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await pause(900);
     return;
   }
+  if (demo.startsWith("flow")) {
+    // The list header's 逐封处理, then E as many times as the demo says (each once the one
+    // before has been written), and for "flow-snooze" L.
+    document.querySelector<HTMLElement>('[data-tour="flow"]')?.click();
+    await pause(600);
+    const presses = demo === "flow-mid" || demo === "flow-snooze" ? 1 : demo === "flow-long" ? 10 : demo === "flow-done" ? data.threads.length : 0;
+    for (let i = 0; i < presses; i++) {
+      key(document.body, "e");
+      await pause(250);
+    }
+    if (demo === "flow-snooze") {
+      key(document.body, "l");
+      await pause(500);
+    }
+    // Let the card's frame load and settle its height.
+    await pause(1200);
+    return;
+  }
   if (demo === "toast-loading") {
     // openReply's toast while a forward's original attachments are read (useWaftmailStore.ts),
     // its spinner's bars stopped 0.3 s into their 1.2 s cycle (the native demo draws that time).
@@ -806,6 +940,10 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
   }
   if (demo.startsWith("reader-translate")) {
     await openTranslationDemo(demo);
+    return;
+  }
+  if (demo.startsWith("security-")) {
+    await openSecurityDemo(demo);
     return;
   }
   if (demo.startsWith("reader-ask-ai")) {
@@ -943,6 +1081,7 @@ export function mount(options: MountOptions) {
   // Captures show every motion animation at its end state; the "motion-" demos run them.
   MotionGlobalConfig.skipAnimations = !options.demo?.startsWith("motion-");
   if (options.demo?.startsWith("motion-")) (window as { __waftMotion?: unknown }).__waftMotion = MOTION;
+  if (options.demo === "motion-list") (window as { __waftListMotion?: unknown }).__waftListMotion = LIST_MOTION;
   try {
     localStorage.setItem("waftmail.firstRun.intro", "1");
     localStorage.setItem("waftmail.firstRun.tour", "1");
@@ -961,8 +1100,21 @@ export function mount(options: MountOptions) {
   // others keep the one-message conversations the earlier captures were made with.
   const threadDemo = options.demo === "thread" || (options.demo?.startsWith("thread-") ?? false);
   mockWindows("main");
+  // The security demos' verdicts, sender checks and hints (security-demos.ts).
+  const opened = data.threads.find((t) => t.id === options.select);
+  if (opened) {
+    prepareSecurityDemo(options.demo ?? "", {
+      id: opened.id + "-m1", accountId: opened.account, bodyVersion: 1, fromEmail: opened.from[1],
+      subject: opened.subject, rfcMessageId: opened.id + "@example.test",
+    });
+  }
   mockIPC(async (command, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
+    const security = securityAnswer(command, a, (id) => {
+      const t = data.threads.find((x) => x.id === id);
+      return t ? detail(t) : null;
+    });
+    if (security !== undefined) return security;
     if (settingsDemo) {
       const answer = settingsAnswer(command, options, a);
       if (answer !== undefined) return answer;
@@ -980,6 +1132,9 @@ export function mount(options: MountOptions) {
       case "mutate_threads": {
         const req = (a.req ?? {}) as { threadIds?: string[]; action?: string };
         if (LIST_STATE_DEMO.test(options.demo ?? "") && req.action === "read") for (const id of req.threadIds ?? []) readThreads.add(id);
+        if (options.demo?.startsWith("flow") && ["archive", "snooze", "trash", "spam"].includes(req.action ?? "")) {
+          for (const id of req.threadIds ?? []) flowGone.add(id);
+        }
         return null;
       }
       case "list_threads": {
@@ -998,7 +1153,8 @@ export function mount(options: MountOptions) {
         const folderId = a.folderId as string | undefined;
         return data.threads.filter((t) => !accountId || t.account === accountId).map(summary)
           .filter((s) => !folderId || s.folderId === folderId)
-          .filter((s) => !(a as { onlyUnread?: boolean }).onlyUnread || s.isUnread);
+          .filter((s) => !(a as { onlyUnread?: boolean }).onlyUnread || s.isUnread)
+          .filter((s) => !flowGone.has(s.id));
       }
       case "get_thread_detail": {
         if (options.demo === "list-reader-loading") return new Promise(() => {});

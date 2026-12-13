@@ -35,6 +35,8 @@ pub enum ToastKind {
     Error,
     Info,
     Warning,
+    /// `toast.loading(title)`: the normal colours with sonner's spinner in the icon's place.
+    Loading,
 }
 
 pub struct Toast {
@@ -58,6 +60,9 @@ pub struct Toaster {
     hovered_since: Option<Instant>,
     /// When `hovered` last changed, for the spread-out transition.
     hover_changed: Option<Instant>,
+    /// The spinner held at this many seconds into its animation (the "toast-loading" demo,
+    /// as the reference is captured), instead of running.
+    pub(super) spinner_at: Option<f32>,
 }
 
 /// CSS `hsl()`.
@@ -74,7 +79,7 @@ fn hsl(h: f32, s: f32, l: f32) -> Rgba {
 /// Background, border and text of a toast (`--{type}-bg/-border/-text`, light theme).
 fn colors(kind: ToastKind) -> (Rgba, Rgba, Rgba) {
     match kind {
-        ToastKind::Normal => (hsl(0., 0., 100.), hsl(0., 0., 93.), hsl(0., 0., 9.)),
+        ToastKind::Normal | ToastKind::Loading => (hsl(0., 0., 100.), hsl(0., 0., 93.), hsl(0., 0., 9.)),
         ToastKind::Success => (hsl(143., 85., 96.), hsl(145., 92., 87.), hsl(140., 100., 27.)),
         ToastKind::Info => (hsl(208., 100., 97.), hsl(221., 91., 93.), hsl(210., 92., 45.)),
         ToastKind::Warning => (hsl(49., 100., 97.), hsl(49., 91., 84.), hsl(31., 92., 45.)),
@@ -84,12 +89,63 @@ fn colors(kind: ToastKind) -> (Rgba, Rgba, Rgba) {
 
 fn icon_name(kind: ToastKind) -> Option<&'static str> {
     match kind {
-        ToastKind::Normal => None,
+        ToastKind::Normal | ToastKind::Loading => None,
         ToastKind::Success => Some("toast-success"),
         ToastKind::Error => Some("toast-error"),
         ToastKind::Info => Some("toast-info"),
         ToastKind::Warning => Some("toast-warning"),
     }
+}
+
+/// Sonner's loading spinner (`.sonner-loading-wrapper`, `.sonner-spinner`, `.sonner-loading-bar`)
+/// in the 16px icon box, `t` seconds into its animation: twelve bars 24% × 8% of 16px with
+/// round ends, the n-th turned 30°·(n − 1) and moved out 146% of its width from a centre 0.32px
+/// right of and 0.016px below the box's (the spinner sits at 50% 50%, each bar at −10% −3.9%);
+/// `--gray11`, fading from 1 to 0.15 over 1.2 s (`sonner-spin`), the n-th starting
+/// (1.3 − 0.1n) s in.
+fn spinner(t: f32) -> gpui::AnyElement {
+    spinner_canvas(t)
+}
+
+/// The n-th bar's opacity (1 to 12) `t` seconds into `sonner-spin`.
+fn spinner_opacity(n: usize, t: f32) -> f32 {
+    let phase = (t + 1.3 - 0.1 * n as f32).rem_euclid(1.2) / 1.2;
+    1. - 0.85 * phase
+}
+
+fn spinner_canvas(t: f32) -> gpui::AnyElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let gray = hsl(0., 0., 43.5);
+            let (len, thick) = (0.24 * 16., 0.08 * 16.);
+            let centre = bounds.origin + gpui::point(px(8. + 0.32), px(8. + 0.016));
+            for n in 1..=12 {
+                let opacity = spinner_opacity(n, t);
+                let angle = (30. * (n - 1) as f32).to_radians();
+                let (cos, sin) = (angle.cos(), angle.sin());
+                let along = 1.46 * len;
+                // The bar's outline: two half circles joined, along its own direction.
+                let r = thick / 2.;
+                let half = len / 2. - r;
+                let mut points = Vec::with_capacity(20);
+                for (end, from) in [(half, -90f32), (-half, 90.)] {
+                    for k in 0..=8 {
+                        let a = (from + 22.5 * k as f32).to_radians();
+                        let (x, y) = (along + end + r * a.cos(), r * a.sin());
+                        points.push(centre + gpui::point(px(x * cos - y * sin), px(x * sin + y * cos)));
+                    }
+                }
+                let mut path = gpui::PathBuilder::fill();
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, Rgba { a: opacity, ..gray });
+                }
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
 }
 
 /// CSS `ease`: cubic-bezier(0.25, 0.1, 0.25, 1).
@@ -150,6 +206,22 @@ impl WaftApp {
         // `Infinity`: far enough away never to come.
         let deadline = now + Duration::from_secs(60 * 60 * 24 * 365);
         self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline, closing: None, key: Some(key.to_owned()) });
+        cx.notify();
+    }
+
+    /// `toast.success(title, { id: key })` after `toast.loading(…, { id: key })`: the toast shown
+    /// under `key` takes the new kind and title in place and leaves after the usual time (a new
+    /// toast when none is shown).
+    pub(super) fn settle_toast(&mut self, key: &str, kind: ToastKind, title: String, cx: &mut Context<Self>) {
+        let Some(t) = self.toaster.toasts.iter_mut().find(|t| t.key.as_deref() == Some(key) && t.closing.is_none()) else {
+            return self.toast(kind, title, None, cx);
+        };
+        t.kind = kind;
+        t.title = title;
+        t.action = None;
+        t.key = None;
+        t.deadline = Instant::now() + LIFETIME;
+        self.schedule_toast_check(LIFETIME, cx);
         cx.notify();
     }
 
@@ -245,7 +317,7 @@ impl WaftApp {
     /// or its button, whichever is taller, plus padding and border.
     fn toast_height(&self, toast: &Toast, window: &Window) -> f32 {
         let mut room = WIDTH - 2. - 2. * PADDING;
-        if icon_name(toast.kind).is_some() {
+        if icon_name(toast.kind).is_some() || toast.kind == ToastKind::Loading {
             room -= 16. - 3. + 4. + 6.;
         }
         if let Some((label, _)) = &toast.action {
@@ -289,6 +361,8 @@ impl WaftApp {
             if self.toaster.hovered { p } else { 1. - p }
         };
         let mut animating = spread > 0. && spread < 1.;
+        // A loading toast's spinner turns while it is shown.
+        animating |= self.toaster.spinner_at.is_none() && self.toaster.toasts.iter().any(|t| t.kind == ToastKind::Loading);
 
         let count = self.toaster.toasts.len();
         let mut layers = Vec::new();
@@ -404,6 +478,11 @@ impl WaftApp {
                         div().absolute().left(px(-1.)).top(px(-2.)).child(icon(name, 20., text)),
                     )
                 }))
+                .when(toast.kind == ToastKind::Loading, |row| {
+                    // The spinner starts when the toast appears.
+                    let t = self.toaster.spinner_at.unwrap_or_else(|| Instant::now().duration_since(toast.born).as_secs_f32());
+                    row.child(div().w(px(16.)).h(px(16.)).ml(px(-3.)).mr(px(4.)).flex_none().child(spinner(t)))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -493,6 +572,21 @@ mod tests {
         assert_eq!((byte(text.r), byte(text.g), byte(text.b)), (0, 138, 46));
         let (bg, border, _) = colors(ToastKind::Normal);
         assert_eq!((byte(bg.r), byte(border.r)), (255, 237));
+    }
+
+    #[test]
+    fn spinner_fades_as_sonner_spin() {
+        // 0.3 s in (as ui-reference captures it): the fourth bar, pointing down, has just lit;
+        // the one before it has faded for a tenth of a second, the one after for 1.1 s.
+        assert!((spinner_opacity(4, 0.3) - 1.).abs() < 1e-4);
+        assert!((spinner_opacity(3, 0.3) - (1. - 0.85 / 12.)).abs() < 1e-4);
+        assert!((spinner_opacity(5, 0.3) - (1. - 0.85 * 11. / 12.)).abs() < 1e-4);
+        // At the start the first bar has been fading for 1.2 s, i.e. has just lit again.
+        assert!((spinner_opacity(1, 0.) - 1.).abs() < 1e-4);
+        // A full turn later it is the same.
+        for n in 1..=12 {
+            assert!((spinner_opacity(n, 0.7) - spinner_opacity(n, 1.9)).abs() < 1e-4);
+        }
     }
 
     #[test]

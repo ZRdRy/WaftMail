@@ -1540,7 +1540,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     /// WAFTMAIL: the last bounds `layout_bounds` returned and their unsnapped origin.
-    pub(crate) last_unsnapped_layout_origin: Option<(Bounds<Pixels>, Point<Pixels>)>,
+    pub(crate) last_unsnapped_layout_origin: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -4168,6 +4168,18 @@ impl Window {
         self.default_prevented
     }
 
+    /// WAFTMAIL: the selection (UTF-16) in the focused element that takes text input, or `None`
+    /// when the focus is not in one. For an application's menu validation: Cut, Copy and
+    /// Paste are enabled the way WebKit enables them, by whether a field has the focus and
+    /// text selected in it.
+    pub fn focused_text_selection(&mut self, cx: &mut App) -> Option<crate::UTF16Selection> {
+        self.focused_text_input?;
+        let mut handler = self.platform_window.take_input_handler()?;
+        let selection = handler.selection_in_update(self, cx);
+        self.platform_window.set_input_handler(handler);
+        selection
+    }
+
     /// Determine whether the given action is available along the dispatch path to the currently
     /// focused element, or is handled by a global action listener.
     pub fn is_action_available(&self, action: &dyn Action, cx: &App) -> bool {
@@ -5834,6 +5846,7 @@ impl Window {
             glyph_origin.x.0,
             font_size.0 * scale_factor,
         );
+        if std::env::var_os("WAFT_TMP_DEBUG_GLYPHS_NOW").is_some() { eprintln!("TMPGLYPH {} {} {} {:?}", font_size.0, glyph_origin.x.0, glyph_origin.y.0, glyph_id); }
         let glyph_y = round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
             / SUBPIXEL_VARIANTS_Y as f32;
         let subpixel_variant = Point::new(
@@ -5984,14 +5997,19 @@ impl Window {
         color: Hsla,
         cx: &App,
     ) -> Result<()> {
-        self.paint_animated_svg(bounds, path, data, transformation, None, color, cx)
+        self.paint_animated_svg(bounds, None, path, data, transformation, None, color, cx)
     }
 
     /// Like [`Self::paint_svg`], with an `animation` the window applies before every
     /// present, so the view isn't re-rendered to advance it.
+    ///
+    /// WAFTMAIL: `exact` is the SVG's unsnapped bounds; with CSS text boxes on, the SVG is drawn
+    /// at its exact size from the snapped origin, as WebKit draws an `<svg>`, rather than
+    /// stretched over its snapped bounds.
     pub(crate) fn paint_animated_svg(
         &mut self,
         bounds: Bounds<Pixels>,
+        exact: Option<Bounds<Pixels>>,
         path: SharedString,
         data: Option<&[u8]>,
         transformation: TransformationMatrix,
@@ -6002,13 +6020,27 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
+        // WAFTMAIL: WebKit snaps an `<svg>`'s origin to a device pixel but scales its view box
+        // to the box's exact size: a 14.5px icon is 14.5 device pixels wide at 1x, not
+        // stretched to the 15 its snapped edges span (or the 8.75px half of the translate
+        // icon to 18 device pixels at 2x). The tile is rendered at twice that size, rounded
+        // to a whole tile pixel (a quarter device pixel off at most), and drawn at half its
+        // size from the snapped origin.
+        let exact_size = exact
+            .filter(|_| crate::text_system::css_text_boxes())
+            .map(|exact| exact.size.scale(self.scale_factor()));
         let bounds = self.snap_bounds(bounds);
 
         let params = RenderSvgParams {
             path,
-            size: bounds.size.map(|pixels| {
-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
-            }),
+            size: match exact_size {
+                Some(size) => size.map(|pixels| {
+                    DevicePixels::from(((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).round() as i32).max(1))
+                }),
+                None => bounds.size.map(|pixels| {
+                    DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
+                }),
+            },
         };
 
         let Some(tile) =
@@ -6035,9 +6067,15 @@ impl Window {
                 .size
                 .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
         };
-        let final_bounds = svg_bounds
-            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-            .map_size(|size| size.ceil());
+        let final_bounds = match exact_size {
+            Some(_) => Bounds {
+                origin: bounds.origin,
+                size: svg_bounds.size,
+            },
+            None => svg_bounds
+                .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
+                .map_size(|size| size.ceil()),
+        };
 
         let sprite = MonochromeSprite {
             order: 0,
@@ -6434,13 +6472,12 @@ impl Window {
         bounds.origin += snapped_offset;
         // WAFTMAIL: CSS text boxes paint text from the unsnapped origin (waftmail_css_text.rs).
         if crate::text_system::css_text_boxes() {
-            let unsnapped = self
-                .layout_engine
-                .as_ref()
-                .unwrap()
-                .unsnapped_origin(layout_id)
-                .map(|o| point(px(o.x / scale_factor), px(o.y / scale_factor)) + self.element_offset());
-            self.last_unsnapped_layout_origin = unsnapped.map(|o| (bounds, o));
+            let engine = self.layout_engine.as_ref().unwrap();
+            let unsnapped = engine.unsnapped_origin(layout_id).map(|o| Bounds {
+                origin: point(px(o.x / scale_factor), px(o.y / scale_factor)) + self.element_offset(),
+                size: engine.unsnapped_size(layout_id).map(|d| px(d / scale_factor)),
+            });
+            self.last_unsnapped_layout_origin = unsnapped.map(|u| (bounds, u));
         }
         bounds
     }
@@ -6448,9 +6485,15 @@ impl Window {
     /// WAFTMAIL: the unsnapped origin of `bounds` if they are the bounds `layout_bounds`
     /// returned last, as an element's `prepaint` receives them; otherwise their origin.
     pub(crate) fn unsnapped_origin_of(&self, bounds: Bounds<Pixels>) -> Point<Pixels> {
+        self.unsnapped_bounds_of(bounds).origin
+    }
+
+    /// WAFTMAIL: the unsnapped bounds of `bounds` if they are the bounds `layout_bounds`
+    /// returned last, as an element's `prepaint` receives them; otherwise `bounds`.
+    pub(crate) fn unsnapped_bounds_of(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         match self.last_unsnapped_layout_origin {
-            Some((last, origin)) if last == bounds => origin,
-            _ => bounds.origin,
+            Some((last, unsnapped)) if last == bounds => unsnapped,
+            _ => bounds,
         }
     }
 

@@ -44,7 +44,9 @@ use crate::device::Device;
 
 /// A trait used to query font metrics in clients of Stylo. This is used by Device to
 /// query font metrics in a way that is specific to the client using Stylo.
-pub trait FontMetricsProvider: Debug + Sync {
+// WAFTMAIL: `Send` too, so a document's styles can be computed on one thread and the document
+// used on another (Blitz's provider holds an `Arc<Mutex<FontContext>>`).
+pub trait FontMetricsProvider: Debug + Sync + Send {
     /// Query the font metrics for the given font and the given base font size.
     fn query_font_metrics(
         &self,

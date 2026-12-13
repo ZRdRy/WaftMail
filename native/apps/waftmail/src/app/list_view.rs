@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use gpui::{div, prelude::*, px, relative, Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Window};
 use waftmail_core::models::FolderReadResult;
 
+use super::layout::text_width;
 use super::list::Status;
 use super::toast::ToastKind;
 use super::{MenuAction, WaftApp};
@@ -63,6 +64,12 @@ pub(crate) fn pulse_opacity(base: f32, delay: Duration, elapsed: Duration) -> f3
     }
 }
 
+/// `useTooNarrow` for 全部已读: the chips, the 6px gap and the button with its words wider
+/// than the filter row (the list less its 1px right border and `px-3`) leave the icon alone.
+pub(crate) fn mark_read_icon_only(list_width: f32, chips: f32, full: f32) -> bool {
+    chips + 6. + full > list_width - 1. - 24.
+}
+
 /// What the list's toasts and menus ask of it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ListAction {
@@ -83,7 +90,8 @@ impl WaftApp {
             Status::Error if empty => ListView::Error,
             Status::Loading if empty => ListView::Skeleton,
             Status::Ready if empty => {
-                let filters = self.list.only_unread || self.list.has_attachment;
+                // `filtersActive`, with 待回复 / 分类 (app/triage.rs).
+                let filters = self.filters_active();
                 let text = if filters {
                     "没有符合筛选条件的邮件"
                 } else if self.open_label().is_some() {
@@ -119,7 +127,7 @@ impl WaftApp {
 
     /// `MailListError`: 邮件列表加载失败 and 重试, centered (`flex-1 flex-col`, `px-4`) or as a
     /// strip above the rows (`mx-3 my-2`, `rounded-lg`, wash, `px-3 py-1.5`).
-    fn list_error(&self, centered: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list_error(&self, centered: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
         let lang = self.lang;
         // PressButton variant="subtle", size sm.
@@ -256,7 +264,7 @@ impl WaftApp {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.accent_text)
                         .child(lang.t("清除筛选"))
-                        .on_click(cx.listener(|app, _, _, cx| app.set_filters(false, false, cx))),
+                        .on_click(cx.listener(|app, _, _, cx| app.clear_filters(cx))),
                 )
             })
             .into_any_element()
@@ -279,14 +287,36 @@ impl WaftApp {
     }
 
     /// `canMarkAllRead`: unread mail listed, or (without 有附件) unread mail in the folder.
+    /// Not while 待回复 or 分类 narrows the list: it would mark mail that is not shown.
     pub(super) fn can_mark_all_read(&self) -> bool {
         self.folder != "todos"
+            && self.effective_triage().is_none()
             && (self.mailbox.threads.iter().any(|t| t.unread) || (!self.list.has_attachment && self.folder_unread() > 0))
     }
 
-    /// The filter row's 全部已读, when there is something to mark.
+    /// The widths `useTooNarrow` compares for 全部已读, measured as the frame is drawn: the
+    /// chips (`px-2.5`) with their gaps, and the button (`px-2`, the icon, `gap-1`) with its
+    /// words, in the chips' 11px medium.
+    pub(super) fn note_filter_widths(&self, window: &Window) {
+        if !self.can_mark_all_read() {
+            return;
+        }
+        let lang = self.lang;
+        let words = |text: &str| text_width(window, text, 11., FontWeight::MEDIUM, 0., None);
+        let chips = ["全部", "未读", "有附件"].iter().map(|label| 20. + words(&lang.t(label))).sum::<f32>() + 2. * 6.
+            // 待回复 and 分类▾ when the inbox offers them (app/triage.rs).
+            + self.triage_chips_width(&words);
+        let full = 8. + 14. + 4. + words(&lang.t("全部已读")) + 8.;
+        self.list.filter_widths.set((chips, full));
+    }
+
+    /// The filter row's 全部已读, when there is something to mark: the icon alone when its
+    /// words would not fit beside the chips, and what it does on hover (`title`).
     pub(super) fn mark_all_read_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme();
+        let (chips, full) = self.list.filter_widths.get();
+        let icon_only = mark_read_icon_only(self.list_pane_width(), chips, full);
+        let hint = self.lang.t("把这个文件夹里的未读邮件全部标为已读，包括还没加载的");
         self.can_mark_all_read().then(|| {
             div()
                 .id("mark-all-read")
@@ -304,7 +334,9 @@ impl WaftApp {
                 .text_color(t.ink_3)
                 .hover(|s| s.bg(t.wash).text_color(t.ink_2))
                 .child(icon("check-check", 14., t.ink_3))
-                .child(self.lang.t("全部已读"))
+                .when(!icon_only, |d| d.child(self.lang.t("全部已读")))
+                .tooltip(crate::compose::tooltip::tip(hint, t, t.dark))
+                .tooltip_show_delay(crate::compose::tooltip::DELAY)
                 .on_click(cx.listener(|app, _, _, cx| app.mark_all_read(cx)))
                 .into_any_element()
         })
@@ -398,8 +430,20 @@ impl WaftApp {
 
     /// `--demo list-…`: one state of the list on the sample mailbox, as the reference shows it
     /// (ui-reference/main-window.tsx). The skeleton is drawn still there and here.
-    pub(super) fn list_state_demo(&mut self, demo: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn list_state_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         match demo {
+            // The pointer resting on 全部已读 (at the filter row's right end), its tooltip shown.
+            "list-mark-read-tip" => {
+                let at = gpui::point(px(self.sidebar_width() + self.list_pane_width() - 1. - 12. - 15.), px(64.));
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(600)).await;
+                    let _ = cx.update(|window, cx| {
+                        let modifiers = gpui::Modifiers::default();
+                        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
+                    });
+                })
+                .detach();
+            }
             // The first read of a scope that hasn't come back, nothing listed yet.
             "list-loading" => {
                 self.list.still = true;
@@ -467,7 +511,7 @@ mod tests {
 
     #[test]
     fn the_list_states_have_their_words_in_every_language() {
-        let words = ["邮件列表加载失败", "重试", "没有符合筛选条件的邮件", "这个文件夹还是空的", "这里还没有邮件", "清除筛选", "全部已读", "没有未读邮件", "撤销"];
+        let words = ["邮件列表加载失败", "重试", "没有符合筛选条件的邮件", "这个文件夹还是空的", "这里还没有邮件", "清除筛选", "全部已读", "没有未读邮件", "撤销", "把这个文件夹里的未读邮件全部标为已读，包括还没加载的"];
         // Traditional Chinese keeps some of them as they are (收件箱已清空).
         for lang in [Lang::En, Lang::Ja, Lang::Fr, Lang::Es] {
             for source in words.iter().chain(EMPTY_COPY.iter().map(|(_, text)| text)) {
@@ -479,5 +523,17 @@ mod tests {
             assert!(marked.contains('3') && !marked.contains("{0}"), "{marked}");
             assert_ne!(lang.t("邮件列表加载失败"), "邮件列表加载失败", "{lang:?}");
         }
+    }
+
+    #[test]
+    fn mark_all_read_keeps_only_its_icon_when_its_words_do_not_fit() {
+        // At the default 368px the row holds 343px: the chips and the button fit with room.
+        assert!(!mark_read_icon_only(368., 150., 78.));
+        // Exactly full (150 + 6 + 187 = 343) still fits; a pixel more does not.
+        assert!(!mark_read_icon_only(368., 150., 187.));
+        assert!(mark_read_icon_only(368., 150., 188.));
+        // At the narrowest list (304px, 279px inside) longer words drop to the icon.
+        assert!(mark_read_icon_only(304., 190., 120.));
+        assert!(!mark_read_icon_only(304., 150., 78.));
     }
 }

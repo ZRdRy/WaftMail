@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use chrono::TimeZone;
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, Entity, FontWeight, Rgba, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription, Window};
 use waftmail_core::models::SyncReviewItem;
 use waftmail_core::{LocalStorageInfo, MailboxProfile};
 
@@ -21,6 +21,7 @@ use super::view::card;
 use super::WaftApp;
 use crate::app::mail::controls::{icon_button, press_button, Reveal, Size, Variant};
 use crate::app::mail::password_form::FormPlace;
+use crate::app::mail::probe::probe;
 use crate::app::mail::{AccountDetails, MailAction};
 use crate::app::toast::ToastKind;
 use crate::app::MenuAction;
@@ -29,6 +30,11 @@ use crate::widgets::icon;
 
 /// How long a panel takes to open or close in the list (`duration: 0.15`).
 const REVEAL: Duration = Duration::from_millis(150);
+/// A suggestion's row in 邮箱分组's list (`dropdownRowHeightWithoutLabel`).
+const GROUP_ROW: f32 = 20.;
+/// Where the list starts under the field's padding box: the 32px field, less its 1px border,
+/// and WebKit's 3.75px gap.
+const GROUP_TOP: f32 = 34.75;
 
 /// 编辑邮箱's fields and what they held when opened (`editOriginal`).
 pub(crate) struct ProfileEditor {
@@ -39,7 +45,40 @@ pub(crate) struct ProfileEditor {
     pub name: Entity<Field>,
     pub signature: Entity<Field>,
     pub closing: bool,
+    /// 邮箱分组's suggestions while they show.
+    pub groups: Option<GroupList>,
     _events: Vec<Subscription>,
+}
+
+/// 邮箱分组's `<datalist>` (the groups the mailboxes are in, `mailboxGroups`), as WebKit shows
+/// one on macOS: a list under the field, opened by a click in the field or by typing, with the
+/// groups starting with what is typed first and then those containing it; ↑/↓ move the
+/// highlight (without wrapping, the field unchanged) and Return takes it. Escape is not the
+/// list's: it closes the dialog, as in the app.
+pub(crate) struct GroupList {
+    pub items: Vec<String>,
+    pub highlighted: Option<usize>,
+}
+
+/// WebKit's `TextFieldInputType::suggestions`: with nothing typed every option; otherwise
+/// those starting with the text (ASCII letters in either case), then those containing it.
+pub(crate) fn datalist_suggestions(options: &[String], value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return options.to_vec();
+    }
+    let fold = |s: &str| s.to_ascii_lowercase();
+    let typed = fold(value);
+    let (mut starting, mut containing) = (Vec::new(), Vec::new());
+    for option in options {
+        let folded = fold(option);
+        if folded.starts_with(&typed) {
+            starting.push(option.clone());
+        } else if folded.contains(&typed) {
+            containing.push(option.clone());
+        }
+    }
+    starting.extend(containing);
+    starting
 }
 
 /// 本地存储 (`AccountStoragePanel`).
@@ -139,7 +178,7 @@ impl WaftApp {
     }
 
     /// `localStorageInfo` for the chosen mailbox.
-    fn load_storage_info(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_storage_info(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.storage_account() else { return };
         let Some(core) = self.mailbox.core.clone() else {
             self.mail.accounts_page.storage.info = Some((id, LocalStorageInfo::default()));
@@ -294,15 +333,131 @@ impl WaftApp {
         let events = vec![
             limit(&alias, 60, cx),
             limit(&group, 40, cx),
+            // Typing shows the matching groups; leaving the field closes them.
+            cx.subscribe(&group, |app, _, event: &FieldEvent, cx| match event {
+                FieldEvent::Changed => app.show_group_suggestions(cx),
+                FieldEvent::Blurred => app.close_group_suggestions(cx),
+                _ => {}
+            }),
             cx.subscribe(&name, |_, _, _: &FieldEvent, cx| cx.notify()),
             cx.subscribe(&signature, |_, _, _: &FieldEvent, cx| cx.notify()),
         ];
         let page = &mut self.mail.accounts_page;
-        page.editor = Some(ProfileEditor { account: id, original, alias, group, name, signature, closing: false, _events: events });
+        page.editor = Some(ProfileEditor { account: id, original, alias, group, name, signature, closing: false, groups: None, _events: events });
         let mut reveal = Reveal::new(false);
         reveal.set(true);
         page.editor_reveal = Some(reveal);
         cx.notify();
+    }
+
+    /// The groups the mailboxes are in, as the datalist lists them (`mailboxGroups`, without
+    /// the ungrouped).
+    fn group_options(&self) -> Vec<String> {
+        crate::app::sidebar::mailbox_groups(&self.mailbox.accounts).into_iter().map(|(g, _)| g).filter(|g| !g.is_empty()).collect()
+    }
+
+    /// 邮箱分组's suggestions for what the field holds, none highlighted; closed if none match.
+    pub(crate) fn show_group_suggestions(&mut self, cx: &mut Context<Self>) {
+        let options = self.group_options();
+        let Some(editor) = self.mail.accounts_page.editor.as_mut().filter(|e| !e.closing) else { return };
+        let items = datalist_suggestions(&options, editor.group.read(cx).text());
+        editor.groups = (!items.is_empty()).then_some(GroupList { items, highlighted: None });
+        cx.notify();
+    }
+
+    fn close_group_suggestions(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.mail.accounts_page.editor.as_mut() {
+            if editor.groups.take().is_some() {
+                cx.notify();
+            }
+        }
+    }
+
+    /// ↑, ↓ and Return while the suggestions show; whether the key was theirs.
+    pub(crate) fn group_suggestions_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(list) = self.mail.accounts_page.editor.as_mut().and_then(|e| e.groups.as_mut()) else { return false };
+        let last = list.items.len().saturating_sub(1);
+        match key {
+            "down" => list.highlighted = Some(list.highlighted.map_or(0, |i| (i + 1).min(last))),
+            "up" => list.highlighted = Some(list.highlighted.map_or(last, |i| i.saturating_sub(1))),
+            "enter" => {
+                let Some(value) = list.highlighted.and_then(|i| list.items.get(i)).cloned() else { return false };
+                self.choose_group(value, window, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// A suggestion taken: the field holds it, the caret after it, and the list closes.
+    fn choose_group(&mut self, value: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.mail.accounts_page.editor.as_mut() else { return };
+        editor.groups = None;
+        editor.group.update(cx, |f, cx| {
+            f.set_text(&value, cx);
+            f.move_to_end(cx);
+        });
+        cx.notify();
+    }
+
+    /// The suggestions under 邮箱分组 (`WebDataListSuggestionsDropdownMac`): as wide as the
+    /// field, 3.75px under it (its window snapped to whole pixels there), 20px rows inside 4px
+    /// of padding, 13px system text 8px in, the highlighted row in the selection blue; the
+    /// menu material and the window's shadow, as measured in the app's WebKit capture.
+    fn group_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.mail.accounts_page.editor.as_ref().filter(|e| !e.closing)?.groups.as_ref()?;
+        let t = self.theme();
+        let dark = t.dark;
+        let rows = list.items.iter().enumerate().map(|(ix, item)| {
+            let lit = list.highlighted == Some(ix);
+            let value = item.clone();
+            div()
+                .id(("group-suggestion", ix))
+                .h(px(GROUP_ROW))
+                .flex()
+                .items_center()
+                .pl(px(8.))
+                .pr(px(8.))
+                .rounded(px(4.))
+                .text_size(px(13.))
+                .line_height(px(GROUP_ROW))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(if lit || dark { gpui::white() } else { gpui::black() })
+                .when(lit, |d| d.bg(if dark { gpui::rgb(0x0059d1) } else { gpui::rgb(0x0064e1) }))
+                .child(item.clone())
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.choose_group(value.clone(), window, cx);
+                }))
+        });
+        let bg = if dark { gpui::rgba(0x2a2a2cf2) } else { gpui::rgba(0xfafafaf2) };
+        let shadow = vec![
+            // The window's hairline edge and its soft shadow, below more than above.
+            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., if dark { 0.6 } else { 0.32 }), offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
+            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.18), offset: gpui::point(px(0.), px(6.)), blur_radius: px(16.), spread_radius: px(0.), inset: false },
+        ];
+        Some(
+            gpui::deferred(
+                div()
+                    .id("group-suggestions")
+                    .absolute()
+                    .top(px(GROUP_TOP))
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .bg(bg)
+                    .shadow(shadow)
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     fn close_profile_editor(&mut self, cx: &mut Context<Self>) {
@@ -459,6 +614,31 @@ impl WaftApp {
                 self.mail.accounts_page.storage.open = true;
                 self.load_storage_info(cx);
             }
+            // 编辑邮箱 with each mailbox in a group (the app's demo's DEMO_GROUPS): 邮箱分组
+            // clicked, emptied (both groups suggested), then "工" typed and ↓ (one, highlighted).
+            "accounts-groups" | "accounts-groups-typed" => {
+                for (id, group) in [("acct-personal", "个人"), ("acct-work", "工作")] {
+                    self.settings.values.account_organization.entry(id.to_owned()).or_default().group = group.to_owned();
+                    if let Some(account) = self.mailbox.accounts.iter_mut().find(|a| a.id == id) {
+                        account.group = group.to_owned();
+                    }
+                }
+                self.toggle_profile_editor(first, window, cx);
+                if let Some(reveal) = self.mail.accounts_page.editor_reveal.as_mut() {
+                    reveal.settle();
+                }
+                let Some(group) = self.mail.accounts_page.editor.as_ref().map(|e| e.group.clone()) else { return };
+                window.focus(&group.focus_handle(cx), cx);
+                let typed = if demo.ends_with("-typed") { "工" } else { "" };
+                group.update(cx, |f, cx| {
+                    f.set_text(typed, cx);
+                    f.move_to_end(cx);
+                });
+                self.show_group_suggestions(cx);
+                if !typed.is_empty() {
+                    self.group_suggestions_key("down", window, cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -489,6 +669,7 @@ impl WaftApp {
                     Some(14.),
                     false,
                 )
+                .children(probe("settings-add-account"))
                 .on_click(cx.listener(|app, _, window, cx| app.run_mail_action(MailAction::OpenAddAccount, window, cx))),
             ),
         );
@@ -665,11 +846,13 @@ impl WaftApp {
             let retry = op.retryable.then(|| {
                 let (op_id, account_id) = (op.id.clone(), op.account_id.clone());
                 press_button(t, SharedString::from(format!("review-retry-{op_id}")), lang.t("重新提交"), None, Variant::Ghost, Size::Sm, false, None, false)
+                    .children(probe(format!("review-retry-{op_id}")))
                     .on_click(cx.listener(move |app, _, window, cx| app.resolve_review(op_id.clone(), account_id.clone(), true, window, cx)))
             });
             let dismiss = {
                 let (op_id, account_id) = (op.id.clone(), op.account_id.clone());
                 press_button(t, SharedString::from(format!("review-dismiss-{op_id}")), lang.t("采用服务器状态"), None, Variant::Ghost, Size::Sm, false, None, false)
+                    .children(probe(format!("review-dismiss-{op_id}")))
                     .on_click(cx.listener(move |app, _, window, cx| app.resolve_review(op_id.clone(), account_id.clone(), false, window, cx)))
             };
             box_()
@@ -765,7 +948,19 @@ impl WaftApp {
                     .gap(px(10.))
                     // `space-y-1` in these labels moves nothing: the caption is an inline span.
                     .child(div().flex_1().min_w_0().flex().flex_col().child(label(lang.t("邮箱别名"))).child(boxed(&editor.alias, 32., false, cx)))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(label(lang.t("邮箱分组"))).child(boxed(&editor.group, 32., false, cx))),
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col().child(label(lang.t("邮箱分组"))).child(
+                            boxed(&editor.group, 32., false, cx)
+                                // The list's keys go to it before the field (↑/↓ would move the caret).
+                                .capture_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
+                                    if app.group_suggestions_key(&event.keystroke.key, window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|app, _, _, cx| app.show_group_suggestions(cx)))
+                                .when(!measuring, |d| d.children(self.group_suggestions(cx))),
+                        ),
+                    ),
             )
             // An inline `<label>` in a block: its line is the page's 16px / 1.5 line, its 11px
             // text on that line's baseline; the textarea, inline-block too, leaves the line's
@@ -813,6 +1008,7 @@ impl WaftApp {
                 .child(div().text_size(px(12.5)).line_height(px(18.75)).text_color(t.ink).child(lang.t("本地存储")))
                 .child(
                     press_button(t, "storage-toggle", lang.t(if storage.open { "收起" } else { "管理" }), None, Variant::Ghost, Size::Sm, false, None, busy)
+                        .children(probe("storage-toggle"))
                         .when(!busy, |d| {
                             d.on_click(cx.listener(|app, _, _, cx| {
                                 let storage = &mut app.mail.accounts_page.storage;
@@ -881,6 +1077,7 @@ impl WaftApp {
                             )
                             .child(
                                 press_button(t, "storage-confirm", lang.t(if busy { "清理中…" } else { "确认清理" }), None, Variant::Danger, Size::Sm, false, None, busy)
+                                    .children(probe("storage-confirm"))
                                     .when(!busy, |d| d.on_click(cx.listener(|app, _, window, cx| app.clear_storage(window, cx)))),
                             ),
                     )
@@ -902,6 +1099,7 @@ impl WaftApp {
                         .child(line(
                             format!("{} {attachments}", lang.t("附件缓存")),
                             press_button(t, "storage-attachments", lang.t("清理附件缓存"), None, Variant::Ghost, Size::Sm, false, None, !can_attachments)
+                                .children(probe("storage-attachments"))
                                 .when(can_attachments, |d| {
                                     d.on_click(cx.listener(|app, _, _, cx| {
                                         app.mail.accounts_page.storage.confirm = Some(false);
@@ -912,6 +1110,7 @@ impl WaftApp {
                         .child(line(
                             format!("{} {older}", lang.t("同步范围外的正文")),
                             press_button(t, "storage-bodies", lang.t("清理旧邮件正文"), None, Variant::Ghost, Size::Sm, false, None, !can_bodies)
+                                .children(probe("storage-bodies"))
                                 .when(can_bodies, |d| {
                                     d.on_click(cx.listener(|app, _, _, cx| {
                                         app.mail.accounts_page.storage.confirm = Some(true);
@@ -925,5 +1124,28 @@ impl WaftApp {
             rows.push(Some(details.into_any_element()));
         }
         Some(card(t, p, rows))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::datalist_suggestions;
+
+    fn options() -> Vec<String> {
+        ["个人", "工作", "Work 2", "Team work"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn suggestions_are_every_group_with_nothing_typed() {
+        assert_eq!(datalist_suggestions(&options(), ""), options());
+    }
+
+    #[test]
+    fn suggestions_start_with_the_text_first_then_contain_it() {
+        // WebKit: prefix matches (ASCII case ignored), then the others containing the text.
+        assert_eq!(datalist_suggestions(&options(), "work"), vec!["Work 2".to_string(), "Team work".to_string()]);
+        assert_eq!(datalist_suggestions(&options(), "人"), vec!["个人".to_string()]);
+        assert_eq!(datalist_suggestions(&options(), "工"), vec!["工作".to_string()]);
+        assert!(datalist_suggestions(&options(), "x").is_empty());
     }
 }

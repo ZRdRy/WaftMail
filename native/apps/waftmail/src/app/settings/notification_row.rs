@@ -6,7 +6,7 @@
 //! state (`--demo system-settings-notify-<state>`, as `settings-notify-<state>` in the reference).
 
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, Global, Window};
+use gpui::{canvas, div, px, AnyElement, App, Bounds, Context, Global, Pixels, Window};
 
 use super::view::Press;
 use super::WaftApp;
@@ -18,6 +18,8 @@ use crate::system::notify::{self, Permission};
 struct RowState {
     pending: bool,
     failed: bool,
+    /// Where each button was drawn last, by id (tests click there).
+    drawn: Vec<(&'static str, Bounds<Pixels>)>,
 }
 
 impl Global for RowState {}
@@ -33,13 +35,14 @@ impl WaftApp {
             return None;
         }
         let (pending, failed) = cx.try_global::<RowState>().map_or((false, false), |s| (s.pending, s.failed));
+        cx.default_global::<RowState>().drawn.clear();
         let t = self.theme();
         let lang = self.lang;
         let request = state == Permission::NotDetermined;
         let status = if failed { lang.t("无法打开系统通知设置，请在系统设置中查看 Waft 的通知。") } else { lang.t(state.label()) };
         let mut buttons = div().flex().flex_wrap().gap(px(4.));
         if request {
-            buttons = buttons.child(self.press_button_as("allow-notifications", lang.t("允许通知"), Press::Subtle, pending, window).when(!pending, |b| {
+            buttons = buttons.child(self.press_button_as("allow-notifications", lang.t("允许通知"), Press::Subtle, pending, window).child(drawn_at("allow-notifications")).when(!pending, |b| {
                 b.on_click(cx.listener(|_, _, _, cx| {
                     let row = cx.default_global::<RowState>();
                     row.pending = true;
@@ -50,7 +53,7 @@ impl WaftApp {
             }));
         }
         let variant = if request { Press::Ghost } else { Press::Subtle };
-        buttons = buttons.child(self.press_button_as("open-notification-settings", lang.t("打开系统通知设置"), variant, false, window).on_click(
+        buttons = buttons.child(self.press_button_as("open-notification-settings", lang.t("打开系统通知设置"), variant, false, window).child(drawn_at("open-notification-settings")).on_click(
             cx.listener(|_, _, _, cx| {
                 let failed = notify::open_settings(cx).is_err();
                 cx.default_global::<RowState>().failed = failed;
@@ -71,6 +74,26 @@ impl WaftApp {
                 .into_any_element(),
         )
     }
+}
+
+/// Notes where button `id` is drawn, for [`button_bounds`]: an empty layer over the button.
+fn drawn_at(id: &'static str) -> impl IntoElement {
+    canvas(move |bounds, _, cx: &mut App| cx.default_global::<RowState>().drawn.push((id, bounds)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+}
+
+/// Where button `id` (`allow-notifications`, `open-notification-settings`) was drawn in the
+/// last frame, if it was.
+pub fn button_bounds(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
+    cx.try_global::<RowState>()?.drawn.iter().find(|(drawn, _)| *drawn == id).map(|(_, bounds)| *bounds)
+}
+
+/// Whether a request is in flight, and whether opening the system settings failed.
+pub fn row_state(cx: &App) -> (bool, bool) {
+    cx.try_global::<RowState>().map_or((false, false), |s| (s.pending, s.failed))
 }
 
 /// The permission was read again: a request has been answered.

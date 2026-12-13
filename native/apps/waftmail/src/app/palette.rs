@@ -486,7 +486,8 @@ impl WaftApp {
                 lang.t("进入逐封处理"),
                 &["进入逐封处理", "逐封处理", "zfcl", "待处理", "flow", "focus", "triage", "dcl", "jrdclst"],
                 "list-todo",
-                Run::Menu(MenuAction::Pending("flow")),
+                // `setViewMode("flow")` (app/flow.rs).
+                Run::Menu(MenuAction::Flow(super::flow::FlowAction::Enter)),
             )
             .tint(Tint::Accent),
         );
@@ -694,6 +695,11 @@ impl WaftApp {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The highlighted row (`cmd:<id>` for a command), for the end-to-end runs.
+    pub(crate) fn palette_active(&self) -> Option<&str> {
+        self.palette.as_ref()?.active.as_deref()
     }
 
     /// Keeps a highlighted row that is still there; otherwise the first (`selectFirstItem`).
@@ -1404,6 +1410,9 @@ impl WaftApp {
                 app.palette_event(&InputEvent::Enter, window, cx);
                 eprintln!("[palette-e2e] after Enter: palette open: {}; selected: {:?}", app.palette.is_some(), app.selected);
             });
+            // A hit opens once it has been read in the background (app/detail.rs).
+            cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            let _ = this.update(cx, |app, _| eprintln!("[palette-e2e] once read: selected: {:?}", app.selected));
         })
         .detach();
     }
@@ -1503,6 +1512,9 @@ mod tests {
             is_draft: false,
             folder_id: "a:inbox".into(),
             archived: false,
+            needs_reply: false,
+            triage_category: None,
+            security_risk: None,
         };
         let req = SearchRequest { query: "lumen".into(), account_id: None, only_unread: false, has_attachment: false, limit: Some(20) };
         let found = sample_search(std::slice::from_ref(&thread), &[], &req);

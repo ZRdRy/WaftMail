@@ -1,0 +1,107 @@
+{
+  "safe": {
+    "messageId": "t09-m1",
+    "riskLevel": "safe",
+    "score": 0,
+    "summary": "本封邮件的本地规则检查未发现明显风险。",
+    "senderVerdict": "发件人 security@meridian.example 格式与字符集正常。",
+    "domainVerdict": "meridian.example：已发布 MX · 已发布 SPF。",
+    "recommendation": "涉及登录、付款或敏感资料时，请另行核实对方身份。",
+    "findings": [
+      {
+        "id": "all-clear",
+        "category": "sender",
+        "severity": "info",
+        "title": "未发现伪装或异常链接",
+        "detail": "发件域名 meridian.example 字符集纯正，正文链接一致。"
+      }
+    ],
+    "domainHealth": {
+      "domain": "meridian.example",
+      "punycode": null,
+      "hasMx": true,
+      "hasSpf": true,
+      "dmarcPolicy": "reject",
+      "dmarcFound": true,
+      "checkedLive": true
+    },
+    "analyzedAt": 0
+  },
+  "caution": {
+    "messageId": "t09-m1",
+    "riskLevel": "caution",
+    "score": 44,
+    "summary": "存在需要核实的特征：正文含公网 IP 链接、正文提及时限和敏感事项。",
+    "senderVerdict": "发件人 security@meridian.example 格式与字符集正常。",
+    "domainVerdict": "meridian.example：已发布 MX · 未发布 SPF。",
+    "recommendation": "建议通过官方网站独立核对，避免在邮件链接内操作。",
+    "findings": [
+      {
+        "id": "link-ip-visible",
+        "category": "link",
+        "severity": "warn",
+        "title": "正文含公网 IP 链接",
+        "detail": "正文直接给出了公网 IP 地址 45.83.12.7（http://45.83.12.7/verify），常见于运维 / 设备通知，若要求登录请先核实。"
+      },
+      {
+        "id": "social-lure",
+        "category": "content",
+        "severity": "warn",
+        "title": "正文提及时限和敏感事项",
+        "detail": "邮件同时包含紧迫措辞和密码或付款相关词语，请结合实际请求核实。"
+      }
+    ],
+    "domainHealth": {
+      "domain": "meridian.example",
+      "punycode": null,
+      "hasMx": true,
+      "hasSpf": false,
+      "dmarcPolicy": null,
+      "dmarcFound": false,
+      "checkedLive": true
+    },
+    "analyzedAt": 0
+  },
+  "danger": {
+    "messageId": "t09-m1",
+    "riskLevel": "danger",
+    "score": 100,
+    "summary": "检测到高风险特征：包含裸 IP 跳转链接、正文提及时限和敏感事项。",
+    "senderVerdict": "发件人 security@meridian.example 格式与字符集正常。",
+    "domainVerdict": "meridian.example：未发布 MX · SPF 未知。",
+    "recommendation": "切勿点击链接或输入密码与付款信息，建议直接移入垃圾邮件。",
+    "findings": [
+      {
+        "id": "link-ip-host",
+        "category": "link",
+        "severity": "danger",
+        "title": "包含裸 IP 跳转链接",
+        "detail": "链接文字“Review sign-in activity”背后真实指向裸 IP 45.83.12.7（http://45.83.12.7/login），正规机构不会通过 IP 链接要求登录验证。"
+      },
+      {
+        "id": "social-lure",
+        "category": "content",
+        "severity": "warn",
+        "title": "正文提及时限和敏感事项",
+        "detail": "邮件同时包含紧迫措辞和密码或付款相关词语，请结合实际请求核实。"
+      },
+      {
+        "id": "credential-fields",
+        "category": "content",
+        "severity": "warn",
+        "title": "邮件要求填写密码或验证码",
+        "detail": "正文在账户处置通知中要求提供资料，并列出了密码或验证码填写项。"
+      }
+    ],
+    "domainHealth": {
+      "domain": "meridian.example",
+      "punycode": null,
+      "hasMx": false,
+      "hasSpf": null,
+      "dmarcPolicy": null,
+      "dmarcFound": null,
+      "checkedLive": true
+    },
+    "analyzedAt": 0
+  }
+}

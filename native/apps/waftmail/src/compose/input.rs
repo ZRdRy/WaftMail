@@ -64,6 +64,9 @@ pub struct TextInput {
     /// A password field (`type="password"`): each character is drawn as a bullet, and the
     /// text can't be copied or cut.
     pub secret: bool,
+    /// The placeholder's own weight, where it is lighter than the text (the to-do fields'
+    /// placeholder is normal, their text medium).
+    pub placeholder_weight: Option<FontWeight>,
     caret_on: bool,
     blink: Option<Task<()>>,
 }
@@ -107,6 +110,7 @@ impl TextInput {
             style,
             recipients: false,
             secret: false,
+            placeholder_weight: None,
             caret_on: true,
             blink: None,
         }
@@ -518,6 +522,8 @@ struct Prepaint {
     scroll_x: Pixels,
     caret: Option<gpui::PaintQuad>,
     selection: Option<gpui::PaintQuad>,
+    /// A password's dots (see `BULLET`).
+    dots: Vec<gpui::PaintQuad>,
 }
 
 fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
@@ -534,17 +540,26 @@ fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
     }
 }
 
-/// What a password field draws for each character: WebKit's on macOS, Z notation spot
-/// (U+2981, 8px apart at 13px), not the bullet (U+2022, 6px apart).
+/// What a password field lays out for each character: Z notation spot (U+2981), as far apart
+/// as WebKit's dots on macOS (8.11px at 13px; the bullet, U+2022, is 6px). The glyph itself is
+/// drawn clear and a dot of WebKit's size painted on it (`DOT`), since this font's spot is
+/// smaller than WebKit's.
 const BULLET: &str = "\u{2981}";
+/// WebKit's password dot at 13px, measured in the app's capture (add-account-result): its
+/// diameter and how far its centre is above the line's middle, scaled with the text size.
+const DOT: f32 = 5.6 / 13.;
+const DOT_RISE: f32 = 0.6 / 13.;
 
 /// What the field shows (its text or placeholder) and how.
 fn shown(input: &TextInput) -> (String, Vec<TextRun>) {
-    let style = input.style;
+    let mut style = input.style;
     let (text, color) = if input.content.is_empty() {
+        if let Some(weight) = input.placeholder_weight {
+            style.weight = weight;
+        }
         (input.placeholder.to_string(), style.placeholder)
     } else if input.secret {
-        (BULLET.repeat(input.content.chars().count()), style.color)
+        (BULLET.repeat(input.content.chars().count()), Rgba { a: 0., ..style.color })
     } else {
         (input.content.clone(), style.color)
     };
@@ -645,8 +660,20 @@ impl Element for TextElement {
             );
             (Some(sel), None)
         };
+        let dots = if input.secret && !input.content.is_empty() {
+            let size = px(DOT * style.size);
+            let middle = bounds.top() + bounds.size.height / 2. - px(DOT_RISE * style.size);
+            (0..input.content.chars().count())
+                .map(|i| {
+                    let centre = left + (line.x_for_index(i * BULLET.len()) + line.x_for_index((i + 1) * BULLET.len())) / 2.;
+                    fill(Bounds::new(point(centre - size / 2., middle - size / 2.), gpui::size(size, size)), gpui::Hsla::from(style.color)).corner_radii(size / 2.)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         window.with_element_offset(point(-scroll_x, px(0.)), |window| layout.text.prepaint(window, cx));
-        Prepaint { line, scroll_x, caret, selection }
+        Prepaint { line, scroll_x, caret, selection, dots }
     }
 
     fn paint(
@@ -666,6 +693,9 @@ impl Element for TextElement {
                 window.paint_quad(sel);
             }
             layout.text.paint(window, cx);
+            for dot in prepaint.dots.drain(..) {
+                window.paint_quad(dot);
+            }
             if let Some(caret) = prepaint.caret.take() {
                 window.paint_quad(caret);
             }

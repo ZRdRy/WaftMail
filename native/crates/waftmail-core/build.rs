@@ -93,12 +93,20 @@ const EXTRACTS: &[Extract] = &[
             "fn stage_message_files",
             "fn prepare_forward_attachments",
             "fn open_warning",
+            // The reader's attachment and export actions (open with the system app after the
+            // risk check, save to Downloads, the .eml export and its preview), run by
+            // src/reader_files.rs.
+            "fn open_attachment",
+            "struct SavedFile",
+            "fn save_attachment_to_downloads",
             "enum UnsubscribeOutcome",
             "fn unsubscribe_plan",
             "fn unsubscribe_message",
             "fn sanitize_header_value",
             "fn format_participant_header",
             "fn build_rfc822_eml",
+            "fn get_message_raw_source",
+            "fn export_message_eml",
             // The optional decision model's commands (`decision.rs` is taken whole below), run
             // by src/decision_model.rs as the window invokes them.
             "fn get_decision_config",

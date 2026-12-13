@@ -127,7 +127,7 @@ impl WaftApp {
     }
 
     /// The message a reply answers and the address it was received at (`openReply`).
-    fn reply_source(&self, thread: &Thread) -> Result<(MessageDetail, String), String> {
+    pub(super) fn reply_source(&self, thread: &Thread) -> Result<(MessageDetail, String), String> {
         let lang = self.lang;
         let own_of = |account_id: &str| self.mailbox.account(account_id).map(|a| a.email.clone());
         let Some(core) = &self.mailbox.core else {
@@ -226,7 +226,7 @@ impl WaftApp {
         let lang = self.lang;
         let loading = (!msg.attachments.is_empty()).then(|| {
             let key = format!("forward-attachments:{}", msg.id);
-            self.toast_keyed(&key, ToastKind::Normal, lang.t("正在准备转发的原附件…"), None, cx);
+            self.toast_keyed(&key, ToastKind::Loading, lang.t("正在准备转发的原附件…"), None, cx);
             key
         });
         let selected = self.selected.clone();
@@ -411,6 +411,8 @@ impl WaftApp {
     /// conversations go and the mail they answer stays; the open one gives way to the next,
     /// then 已舍弃草稿 with 撤销.
     pub(super) fn discard_threads(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        // `mutateThreads` clears the ticked conversations (app/multiselect.rs).
+        self.clear_selection();
         let before = self.visible_ids();
         let current = self.selected.clone();
         let env = self.compose_env(cx);

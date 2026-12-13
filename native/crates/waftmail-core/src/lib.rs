@@ -92,6 +92,8 @@ mod service;
 mod settings;
 // Mail translation and the AI assistant (translate.rs, ai.rs).
 pub mod assistant;
+// The reader's security card: sender checks, phishing hints, single-message Junk moves.
+pub mod mail_security;
 mod translation;
 pub use translation::provider_display_name;
 // WebDAV account sync and the mail credential backup (webdav.rs).
@@ -115,6 +117,7 @@ pub use api::{
     link_preview, link_warning_for_sender, Core, DiscardedDrafts, Error, PageCursor, Result, ThreadChange, ThreadFlag, ThreadQuery,
     DATABASE_FILE,
 };
+pub use api::StartupIssue;
 pub use events::{DataChange, Events, MailEvent, NewMail, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
 pub use service::{
     CredentialStore, LocalStorageInfo, MailOptions, QueuedDelivery, StorageCleanup, DESKTOP_SERVICE, NATIVE_DEV_SERVICE,

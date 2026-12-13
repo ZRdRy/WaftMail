@@ -786,6 +786,9 @@ mod tests {
             is_draft: false,
             folder_id: "m:inbox".into(),
             archived,
+            needs_reply: false,
+            triage_category: None,
+            security_risk: None,
         };
         let t = Target::from(&thread("inbox", false));
         assert!(t.in_inbox && !t.is_archived && !t.is_trash && !t.is_spam);

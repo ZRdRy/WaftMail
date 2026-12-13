@@ -157,19 +157,28 @@ final class Driver: NSObject, WKNavigationDelegate {
                 .sorted { $0.level.rawValue < $1.level.rawValue || ($0.level == $1.level && $0.orderedIndex > $1.orderedIndex) }
             for (n, w) in shown.enumerated() {
                 let file = out + ".window\(n).png"
-                capture(["-x", "-o", "-l", String(w.windowNumber), file])
+                // The page's window without its shadow (it has none); WebKit's windows with
+                // theirs, as on screen.
+                capture(w === window ? ["-x", "-o", "-l", String(w.windowNumber), file] : ["-x", "-l", String(w.windowNumber), file])
                 defer { if ProcessInfo.processInfo.environment["WAFT_KEEP_WINDOWS"] == nil { try? FileManager.default.removeItem(atPath: file) } }
                 guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: file) as CFURL, nil),
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
                 // CoreGraphics' origin is at the bottom left, as the window frames'.
                 let r = w.frame
-                let place = CGRect(x: (r.minX - f.minX) * scale, y: (r.minY - f.minY) * scale, width: r.width * scale, height: r.height * scale)
+                var place = CGRect(x: (r.minX - f.minX) * scale, y: (r.minY - f.minY) * scale, width: r.width * scale, height: r.height * scale)
                 // A child window (WebKit's suggestions) comes back at its parent's size, drawn
-                // over it where it is: only its own part is taken.
+                // with its shadow over the page as it was a moment before. Its part is taken with
+                // the shadow at its sides and below it (32px), from its top edge down, so the
+                // page above it stays as the page's own capture has it (the field's focus ring).
                 var part = image
-                if w !== window, image.width == Int(size.width), image.height == Int(size.height),
-                   let cut = image.cropping(to: CGRect(x: place.minX, y: size.height - place.maxY, width: place.width, height: place.height)) {
-                    part = cut
+                if w !== window, image.width == Int(size.width), image.height == Int(size.height) {
+                    let margin = 32 * scale
+                    let wide = CGRect(x: place.minX - margin, y: place.minY - margin, width: place.width + 2 * margin, height: place.height + margin)
+                        .intersection(CGRect(origin: .zero, size: size))
+                    if let cut = image.cropping(to: CGRect(x: wide.minX, y: size.height - wide.maxY, width: wide.width, height: wide.height)) {
+                        part = cut
+                        place = wide
+                    }
                 }
                 context.draw(part, in: place)
                 if w !== window { print("[region] \(type(of: w)) #\(w.windowNumber) (page #\(window.windowNumber)) \(Int(r.minX - f.minX)),\(Int(f.maxY - r.maxY)) \(Int(r.width))x\(Int(r.height)) image \(image.width)x\(image.height)"); fflush(stdout) }

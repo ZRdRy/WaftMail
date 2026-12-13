@@ -84,8 +84,16 @@ pub struct System {
     pub permission: Option<notify::Permission>,
     /// A state shown whatever the system says (`--demo system-settings-notify-…`).
     pub permission_pinned: bool,
+    /// Whether a Waft window is in front, as a test says it is (notify.rs `waft_in_front`);
+    /// `None` asks the system.
+    pub front: Option<bool>,
+    /// The window the Edit menu reads, as a test says (menu.rs); `None`: the one in front.
+    pub front_window: Option<gpui::AnyWindowHandle>,
     pub notifier: std::sync::Arc<dyn notify::Notifier>,
     pub autostart: autostart::Backend,
+    /// The main window was let go while Waft waits in the background (release.rs); the app
+    /// runs on without a window until it is asked for.
+    pub released: bool,
     _subscription: Option<waftmail_core::Subscription>,
 }
 
@@ -118,8 +126,11 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         menu_bar_room: None,
         permission: None,
         permission_pinned: false,
+        front: None,
+        front_window: None,
         notifier: notify::system_notifier(),
         autostart: autostart::Backend::for_run(data_dir.as_deref()),
+        released: false,
         _subscription: subscription,
     });
     menu::install(cx);
@@ -142,7 +153,8 @@ pub fn start(cx: &mut App, core: Option<Core>) {
     .detach();
     // Like Tauri's: the app ends when its last window has closed (a hidden one still counts).
     cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        let released = cx.try_global::<System>().is_some_and(|s| s.released);
+        if cx.windows().is_empty() && !released {
             cx.quit();
         }
     })
@@ -164,7 +176,7 @@ fn handle(event: SystemEvent, cx: &mut App) {
                 let _ = main.handle.update(cx, |app, window, cx| app.compose_from_system(window, cx));
             }
         }
-        SystemEvent::Quit => cx.quit(),
+        SystemEvent::Quit => quit(cx),
         SystemEvent::NewMail(news) => notify::announce(news, cx),
         SystemEvent::SignInNotch(notch) => {
             #[cfg(target_os = "macos")]
@@ -210,6 +222,20 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
     window.on_window_should_close(cx, |window, cx| window::should_close_main(window, cx));
     window::keep_frame(window, view, cx);
     notify::follow_activation(window, view, cx);
+}
+
+/// 退出 Waft (the menu bar item's and the tray's menus, ⌘Q, the app menu): each compose
+/// window closes as its close button closes it, saving its draft, and then the app quits.
+/// The desktop's quit relies on the compose window's autosave (350 ms after typing stops);
+/// here what was typed since is kept too. Quits after six seconds at most even if a window
+/// stays (a file still being read), as the desktop would quit.
+pub fn quit(cx: &mut App) {
+    let closing = crate::compose::close_all_windows(cx);
+    cx.spawn(async move |cx| {
+        let _ = closing.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// `tray::show_main`: the Dock icon comes back first, then the window is shown, restored

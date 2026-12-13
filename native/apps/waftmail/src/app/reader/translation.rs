@@ -607,11 +607,17 @@ impl WaftApp {
     /// glyphs that trade places when the mail is shown translated, blue then, pulsing while a
     /// request runs.
     pub(crate) fn translate_toggle_icon(&self, t: &Theme) -> AnyElement {
+        self.translate_toggle_icon_at(t, 15., t.ink_2, true)
+    }
+
+    /// The same icon `side` px square, `rest` while the mail isn't translated; `toolbar` keeps
+    /// the reader toolbar button's bounds (逐封处理's bar draws it at 16px, app/flow.rs).
+    pub(crate) fn translate_toggle_icon_at(&self, t: &Theme, side: f32, rest: gpui::Rgba, toolbar: bool) -> AnyElement {
         let tr = &self.reader.translation;
         let translated = tr.icon_translated;
-        let color = if self.translation_target().is_some() { t.accent } else { t.ink_2 };
-        // 15px for the 24-unit view box.
-        let unit = 15. / 24.;
+        let color = if self.translation_target().is_some() { t.accent } else { rest };
+        // `side` px for the 24-unit view box.
+        let unit = side / 24.;
         // The glyphs' boxes (stroke included) around the centres motion scales them about.
         let glyph = |name: &'static str, left: f32, side: f32| {
             svg().path(format!("icons/{name}.svg")).absolute().left(px(left * unit)).top(px(left * unit)).size(px(side * unit)).text_color(color)
@@ -651,7 +657,7 @@ impl WaftApp {
         )
         .absolute()
         .size_full();
-        let icon = div().relative().flex_none().size(px(15.)).child(han).child(latin).child(bounds);
+        let icon = div().relative().flex_none().size(px(side)).child(han).child(latin).when(toolbar, |d| d.child(bounds));
         if self.translation_summary().is_some_and(|s| s.status == Status::Working) {
             // `animate-pulse`: opacity 1 → 0.5 → 1 every 2s.
             icon.with_animation("translate-pulse", Animation::new(Duration::from_secs(2)).repeat(), |d, t| {

@@ -123,7 +123,7 @@ fn mail_end_to_end_against_loopback_servers() {
     assert!(checked.ok, "{}", checked.message);
     // Certificates are checked: servers whose certificate comes from another authority are
     // refused before anything is sent to them.
-    let stranger_tls = TestTls::new();
+    let stranger_tls = TestTls::untrusted();
     let stranger_imap = servers.block_on(MockImap::start(&stranger_tls, USER, PASSWORD, vec![ImapFolder::new("INBOX", "", 1)]));
     let stranger_smtp = servers.block_on(MockSmtp::start(&stranger_tls, USER, PASSWORD));
     let untrusted_imap = ServerConfig { imap_port: stranger_imap.addr.port(), ..config.clone() };

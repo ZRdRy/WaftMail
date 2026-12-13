@@ -1,7 +1,8 @@
 //! What the reader's security card (SecurityCard.tsx) asks of the mail core besides
-//! [`Core::analyze_email_security`] (assistant.rs): the sender-domain check of one message, the
-//! decision model's phishing hints, and moving a single message to or out of Junk with the
-//! undo window. Each runs the desktop's command or `Database` method of the same name.
+//! [`Core::analyze_email_security`] (assistant.rs) and the decision model's verdict on a
+//! message ([`Core::message_triage`], decision_model.rs): the sender-domain check of one
+//! message and moving a single message to or out of Junk with the undo window. Each runs the
+//! desktop's command or `Database` method of the same name.
 
 use std::future::Future;
 
@@ -9,15 +10,19 @@ use tauri::Manager;
 
 use crate::api::{Core, Error, Result};
 use crate::commands::AppState;
-use crate::models::SenderDomainAuth;
+use crate::models::{DomainHealth, MessageDetail, SecurityAnalysis, SenderDomainAuth};
 
-/// The decision model's settings (`get_decision_config`), as the desktop stores them.
-pub use crate::decision::DecisionConfig;
-/// What the decision model concluded about one message (`get_message_triage`).
-pub use crate::db::triage::{MessageTriage, PhishingSignals};
+use crate::decision_model::{DecisionConfig, PhishingSignals};
 /// How long a single message moved to Junk can still be put back (`SPAM_UNDO_MS`): its move
 /// on the mail server waits this long.
 pub use crate::db::SPAM_UNDO_MS;
+
+/// The local rules' verdict on a message as it is given, with the sender domain's records
+/// given (`security::analyze_deterministic`): no database, no network. The reader's screenshot
+/// fixtures are made with it, so they say what the rules say.
+pub fn local_rules_verdict(msg: &MessageDetail, domain_health: DomainHealth) -> SecurityAnalysis {
+    crate::security::analyze_deterministic(msg, domain_health)
+}
 
 impl Core {
     /// `verify_sender_domain`: reads the original of the message from Gmail or Outlook (OAuth
@@ -32,17 +37,6 @@ impl Core {
             crate::commands::verify_sender_domain(app.state::<AppState>(), message_id).await.map_err(Error::from)
         });
         async move { task.await.map_err(|e| Error::from(e.to_string()))? }
-    }
-
-    /// `get_decision_config`: the decision model's settings (off until saved).
-    pub fn decision_config(&self) -> Result<DecisionConfig> {
-        Ok(self.database().get_decision_config()?)
-    }
-
-    /// `get_message_triage`: what the decision model concluded about a message, for the
-    /// current version of its body; `None` when it has not looked at it.
-    pub fn message_triage(&self, message_id: &str) -> Result<Option<MessageTriage>> {
-        Ok(self.database().message_triage(message_id)?)
     }
 
     /// `set_message_spam`: moves one message to Junk (`spam`) or back to the Inbox. A move to
@@ -67,17 +61,31 @@ impl Core {
         Ok(crate::commands::undo_message_spam(app.clone(), app.state::<AppState>(), message_id.to_owned())?)
     }
 
-    /// Test builds only (feature `test-support`): saves the decision model's settings as the
-    /// settings page would (`save_decision_config`), without a key.
-    #[cfg(feature = "test-support")]
+    /// End-to-end runs only: stores the decision model's settings without a key and without
+    /// starting a pass over the mail (as [`Core::save_decision_config`] would), so a test
+    /// decides what the model concluded. Refused unless built for tests (feature
+    /// `test-support`, which only `cargo test` turns on).
     pub fn save_decision_config_for_test(&self, cfg: &DecisionConfig) -> Result<()> {
+        if !cfg!(feature = "test-support") {
+            return Err(Error::from("test builds only"));
+        }
         Ok(self.database().save_decision_config(cfg)?)
     }
 
-    /// Test builds only (feature `test-support`): stores what the decision model would have
-    /// concluded about a message's phishing traits, for the current version of its body.
-    #[cfg(feature = "test-support")]
+    /// End-to-end runs only (see above): whether the message is in Junk, as stored.
+    pub fn message_in_junk_for_test(&self, message_id: &str) -> Result<Option<bool>> {
+        if !cfg!(feature = "test-support") {
+            return Err(Error::from("test builds only"));
+        }
+        Ok(self.database().get_message_for_security(message_id)?.map(|m| m.is_spam))
+    }
+
+    /// End-to-end runs only (see above): stores what the decision model would have concluded
+    /// about a message's phishing traits, for the current version of its body.
     pub fn store_phishing_signals_for_test(&self, message_id: &str, signals: PhishingSignals) -> Result<bool> {
+        if !cfg!(feature = "test-support") {
+            return Err(Error::from("test builds only"));
+        }
         let detail = self.database().get_message_for_security(message_id)?.ok_or("找不到原邮件")?;
         let source = crate::db::triage::TriageSource {
             message_id: detail.id.clone(),
@@ -110,6 +118,7 @@ mod tests {
     }
 
     fn account(id: &str, provider: ProviderKind, auth: AuthMethod) -> Account {
+        let capabilities = crate::providers::presets::capabilities_for(&provider);
         Account {
             id: id.into(),
             email: format!("{id}@example.test"),
@@ -119,7 +128,7 @@ mod tests {
             color: "#0090FF".into(),
             signature: String::new(),
             server_config: ServerConfig::default(),
-            capabilities: Default::default(),
+            capabilities,
             needs_reauth: false,
             last_synced_at: None,
             unread_count: 0,
@@ -191,6 +200,7 @@ mod tests {
         let core = Core::open(&dir).unwrap();
         let cfg = core.decision_config().unwrap();
         assert!(!cfg.enabled && cfg.phishing);
+        let _: Option<&DecisionConfig> = Some(&cfg);
         assert_eq!(core.message_triage("no-such-message").unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

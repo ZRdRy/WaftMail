@@ -174,6 +174,9 @@ pub(crate) struct ListData {
     /// Where the last of those frames left the list: scrolled from there by anything else
     /// (the user, a page loaded at the end), it stops, as `scrollToIndex` runs only once.
     reveal_at: std::cell::Cell<Option<ListOffset>>,
+    /// The filter chips' width with their gaps and 全部已读's with its words, measured each
+    /// frame (`note_filter_widths`) for `useTooNarrow`.
+    pub filter_widths: std::cell::Cell<(f32, f32)>,
 }
 
 impl ListData {
@@ -206,6 +209,7 @@ impl ListData {
             reveal: std::cell::Cell::new(0),
             reveal_last: std::cell::Cell::new(None),
             reveal_at: std::cell::Cell::new(None),
+            filter_widths: std::cell::Cell::new((0., 0.)),
         }
     }
 
@@ -520,8 +524,8 @@ impl WaftApp {
             folder_id: self.open_label().map(str::to_owned),
             only_unread: self.list.only_unread,
             has_attachment: self.list.has_attachment,
-            // The decision model's tabs aren't shown yet: `effectiveTriageFilter` is null.
-            triage: None,
+            // `effectiveTriageFilter`: 待回复 or a category while the inbox offers it (app/triage.rs).
+            triage: self.effective_triage(),
         })
     }
 
@@ -853,7 +857,8 @@ impl WaftApp {
         });
         let id = if keep {
             selected.clone()
-        } else if in_todos {
+        } else if in_todos || self.narrow() {
+            // Narrow, the list shows until a conversation is picked (app/layout.rs).
             None
         } else {
             self.mailbox.threads.first().map(|t| t.id.clone())
@@ -908,15 +913,18 @@ impl WaftApp {
     /// list is read, then its first conversation opens, without being marked read.
     pub(super) fn show_new_scope(&mut self, cx: &mut Context<Self>) {
         self.list.new_scope(true);
+        // `selectedIds: [], selectionCursor: null` (app/multiselect.rs).
+        self.drop_selection();
         self.selected = None;
         self.mailbox.detached = None;
         self.load_thread();
         self.refresh_threads(None, cx);
     }
 
-    /// The sidebar's 待办事项 (not built yet): the list shows no conversations.
+    /// The sidebar's 待办事项: the to-dos take the list's place (app/todos.rs).
     pub(super) fn show_todos(&mut self, cx: &mut Context<Self>) {
         self.folder = "todos";
+        self.drop_selection();
         self.list.new_scope(true);
         self.refresh_threads(None, cx);
     }
@@ -974,6 +982,8 @@ impl WaftApp {
                 return self.toast(ToastKind::Error, text, None, cx);
             }
         };
+        // A search hit clears the ticked conversations (app/multiselect.rs).
+        self.drop_selection();
         let account_changed = self.sidebar.active_account.as_ref().is_some_and(|a| a != &item.account_id);
         let scope_changed = account_changed || spam != (self.folder == "spam");
         if scope_changed {
@@ -1195,6 +1205,9 @@ mod tests {
             is_draft: false,
             folder_id: "a:inbox".into(),
             archived: false,
+            needs_reply: false,
+            triage_category: None,
+            security_risk: None,
         }
     }
 

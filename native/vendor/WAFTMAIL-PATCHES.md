@@ -309,6 +309,14 @@ three named unit tests that check the changed behaviour directly. Any other fail
   style sheet. The mail reader's provider (`crates/mail-html/src/net.rs`) uses it as a
   Content Security Policy's `img-src` does: remote pictures may load, remote fonts and
   style sheets never. Test: `net::tests::image_requests_advertise_images`.
+- Pictures decoded from the same bytes share their pixels while any document still shows
+  them (`net::shared_decodes`). The mail reader shows each message of a conversation in its own
+  document, and a sender's logo or banner often repeats in every card; upstream decodes it
+  again for each document and keeps one copy per document. The table holds only weak
+  references, keyed by the length and two 64-bit hashes made with keys drawn for the run, so a
+  mail can't make one picture pass for another. It keeps nothing alive: an entry goes once no
+  document holds the pixels. Within one document Blitz already asks once per address
+  (`pending_images`). Test: `net::tests::equal_pictures_share_their_pixels_while_shown`.
 
 ### `srcset`, `sizes` and `<picture>` (`srcset.rs`, `mutator.rs`, `layout/mod.rs`, `config.rs`, `document.rs`, `node/element.rs`, `iframe.rs`)
 Upstream loads an `<img>`'s `src` only and ignores `srcset`, `sizes` and `<picture>`, so a
@@ -360,6 +368,12 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   - **Tests.** Measured with range rects on macOS 27: the `ruby` WebKit boxes page passes at
     0.1px, and the multilingual sample went from 2.71% to 0.57%.
 
+### Documents that move between threads (`html.rs`)
+- `HtmlParserProvider: Send + Sync`, so a `BaseDocument` (which holds an
+  `Arc<dyn HtmlParserProvider>`) can be built on one thread and used on another; with stylo's
+  `FontMetricsProvider: Send` (see stylo) the mail reader's documents are `Send`. Every parser
+  provider is a unit struct.
+
 ### Selection highlight (`selection_paint.rs`, `document.rs`, `lib.rs`)
 - **A highlight computed by the embedder.** WaftMail selects text with its own engine
   (`crates/mail-html/src/selection.rs`), which follows WebKit's selection rules and paints
@@ -402,6 +416,12 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   computed. An `<h3>` (`1.17em`) in 14.5px text was 16.9667px instead of 16.965px, so its
   `10.4em` width came out 176.453125px where WebKit's is 176.421875px. Sizes of 1024px and
   more, and under 0.1px, are still quantized as before.
+- **`FontMetricsProvider: Send`** (`device/servo.rs`). Upstream asks only `Debug + Sync`, so a
+  `Device`, and every Blitz document holding one, can't move to another thread. The mail
+  reader builds a body (parse, styles, first layout) on a background thread and hands it to
+  the UI thread. Blitz's provider holds an `Arc<Mutex<FontContext>>`, so the bound costs
+  nothing. Together with `HtmlParserProvider: Send + Sync` (blitz-dom) this makes
+  `waftmail_mail_html::MailDocument` `Send`.
 
 ## blitz-paint
 - Collapsed table borders are painted after the cells, centred on each edge, weaker
@@ -866,6 +886,23 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     loopback server) keeps a live heap of 36.8 MB while it cycles, against 38.5–40.1 MB
     before. Tests: `waftmail_shared_pixels::tests` (run standalone by `scripts/test-vendor.sh`,
     since GPUI's own suite needs Zed's repository).
+
+- **Menu commands enabled as the application says** (`app.rs` `set_menu_validator`,
+  `platform/app_menu.rs`; `window.rs` `focused_text_selection`, `platform.rs`
+  `selection_in_update`).
+  - **Why.** The shipping app's Edit menu is validated by WebKit: Cut needs text selected in a
+    field, Copy text selected anywhere, Paste a field with the focus, Undo and Redo something
+    to undo or redo. Upstream GPUI enables a menu item whenever a handler for its action is
+    reachable from the focus, which says nothing about a selection; and the focused field's
+    selection could only be read through the platform input handler, which takes the app a
+    second time and so cannot be called while menu validation holds it.
+  - **What.** `App::set_menu_validator(|action, cx| -> Option<bool>)` is asked first when the
+    platform validates a menu item; `None` leaves the item to upstream's rule.
+    `Window::focused_text_selection(cx)` reads the selection of the focused element that takes
+    text input (the handler it registered with `handle_input`) inside an update, `None` when
+    the focus is not in such an element.
+  - **Result.** The native Edit menu enables its items as WebKit does (the app's
+    `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`).
 
 ## gpui_platform_apple
 - **Backdrop filters in the Metal renderer** (`metal_renderer.rs`, `shaders.metal`,

@@ -83,11 +83,16 @@ jobs:
             xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 \
             fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
 
-      # What the window tests and the screenshots draw with on Linux: Mesa's lavapipe.
-      - name: Graphics devices
+      # What the window tests and the screenshots draw with on Linux: Mesa's lavapipe, and the
+      # fonts fontconfig gives for the families the app asks for.
+      - name: Graphics devices and fonts
         if: runner.os == 'Linux'
         continue-on-error: true
-        run: xvfb-run -a vulkaninfo --summary 2>&1 | sed -n '/^Devices:/,$p'
+        run: |
+          xvfb-run -a vulkaninfo --summary 2>&1 | sed -n '/^Devices:/,$p'
+          for family in sans-serif sans-serif:weight=600 sans-serif:lang=zh-cn monospace; do
+            echo "$family: $(fc-match "$family")"
+          done
 
       - name: Limit parallel compilers
         if: matrix.jobs
@@ -101,6 +106,12 @@ jobs:
           workspaces: native -> target
           key: native-${{ matrix.target }}
           cache-on-failure: true
+
+      # The cache keeps target/'s other directories but empties them. An empty target/frames
+      # reads as an export without frames (reader_frames_match_the_exported_frames failed on
+      # that in run 49138425577), so the exports of an earlier run go before the tests.
+      - name: Remove exports the cache brought back
+        run: rm -rf target/frames target/sanitize target/dark target/compare
 
       - name: Check the test lists
         run: scripts/ci/test-lists.sh check
