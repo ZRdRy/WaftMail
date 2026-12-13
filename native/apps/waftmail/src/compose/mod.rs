@@ -318,9 +318,10 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // The system's own title bar on Windows and Linux, as for the main window (main.rs).
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
-            appears_transparent: true,
+            appears_transparent: cfg!(target_os = "macos"),
             traffic_light_position: Some(point(px(16.), px(20.))),
         }),
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

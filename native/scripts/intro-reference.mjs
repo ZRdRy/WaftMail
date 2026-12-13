@@ -29,6 +29,18 @@ for (const dark of [false, true]) {
     add("pointer", 3.4, Infinity, 0.6, -0.4);
   }
 }
+// Beyond the matrix: kana and traditional Chinese taglines, other window sizes and pixel
+// ratios, and a sky that has drifted on.
+const message = (lang) =>
+  JSON.parse(readFileSync(path.join(here, `../../src/i18n/messages/${lang}.json`), "utf8"))["让邮件轻一点"];
+frames.push(
+  ["extra-ja-t3.4", 1280, 820, 2, 3.4, Infinity, 0, 0, 0, 0, message("ja")],
+  ["extra-zhHant-dark-t3.4", 1280, 820, 2, 3.4, Infinity, 0, 0, 0, 1, message("zh-Hant")],
+  ["extra-small-t3.4", 800, 500, 2, 3.4, Infinity, 0, 0, 0, 0, taglines.zh],
+  ["extra-dpr1-t2.4", 1280, 820, 1, 2.4, Infinity, 0, 0, 0, 1, taglines.en],
+  ["extra-large-exit0.3", 1720, 1100, 2, 3.7, 3.4, 0, 0, 0, 0, taglines.en],
+  ["extra-drift-t3.4", 1280, 820, 2, 3.4, Infinity, 7.25, -0.5, 0.3, 1, taglines.zh]
+);
 writeFileSync(
   path.join(out, "frames.tsv"),
   frames.map((f) => f.map((v) => (v === Infinity ? "inf" : String(v))).join("\t")).join("\n") + "\n"

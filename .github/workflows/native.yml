@@ -25,7 +25,7 @@ jobs:
   native:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: ${{ matrix.timeout || 150 }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,9 +36,13 @@ jobs:
             runner: macos-26
             target: aarch64-apple-darwin
             compare: true
+          # The Intel runner lost its connection to GitHub while building with as many
+          # compilers as cores (run 49114078088): two at a time, with more time to do it.
           - name: macOS (Intel)
             runner: macos-26-intel
             target: x86_64-apple-darwin
+            jobs: 2
+            timeout: 300
           - name: Windows (x64)
             runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -73,6 +77,16 @@ jobs:
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools \
             xvfb xauth xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
 
+      # What the window tests and the screenshots draw with on Linux: Mesa's lavapipe.
+      - name: Graphics devices
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: xvfb-run -a vulkaninfo --summary 2>&1 | sed -n '/^Devices:/,$p'
+
+      - name: Limit parallel compilers
+        if: matrix.jobs
+        run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"
+
       - name: Install the pinned Rust toolchain
         run: rustc --version && cargo --version
 
@@ -82,8 +96,8 @@ jobs:
           key: native-${{ matrix.target }}
           cache-on-failure: true
 
-      - name: Check the list of window tests
-        run: scripts/ci/window-tests.sh check
+      - name: Check the test lists
+        run: scripts/ci/test-lists.sh check
 
       - name: Build the release binary
         id: build
@@ -96,36 +110,30 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # Every test of these packages except the window tests, which run in the next step.
-      # scripts/ci/window-tests.txt lists them; the step prints what it leaves out.
+      # Every test of these packages except the window tests (next step) and the tests listed in
+      # scripts/ci/known-failures.txt for this system (the step after). The step prints what it
+      # leaves out; the three steps together run every test.
       - name: Test the mail core, reader, editor and app
         run: |
-          skip="$(scripts/ci/window-tests.sh skip)"
-          echo "Left to the window tests step: $skip"
+          skip="$(scripts/ci/test-lists.sh skip "$RUNNER_OS")"
+          echo "Left to the next two steps: $skip"
           cargo test --release --locked --no-fail-fast \
             -p waftmail-core -p waftmail-mail-html -p waftmail-mail-view \
             -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
+            -p waftmail-keychain -p waftmail-dirs \
             -- --exact $skip
 
-      # The app is started against loopback servers and drives its own window. Exploratory for
-      # now: whether a hosted runner can show it (Metal on the macOS VMs, Direct3D 11 on WARP,
-      # Vulkan on lavapipe under Xvfb) is what these runs find out.
+      # The app started against loopback servers, driving its own window: Metal on the macOS
+      # VMs, Direct3D 11 on Windows, Vulkan (Mesa's lavapipe) under Xvfb on Linux.
       - name: Window tests
         if: (success() || failure()) && steps.build.outcome == 'success'
-        continue-on-error: true
-        run: |
-          targets="$(scripts/ci/window-tests.sh targets)"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
-              cargo test --release --locked --no-fail-fast -p waftmail-native $targets
-          else
-            cargo test --release --locked --no-fail-fast -p waftmail-native $targets
-          fi
+        run: scripts/ci/test-lists.sh window "$RUNNER_OS"
 
-      - name: Graphics devices
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        run: xvfb-run -a vulkaninfo --summary 2>&1 | head -n 40
+      # Each test that fails on this system today (scripts/ci/known-failures.txt, with the
+      # reasons), run on its own. Never fails the job; the summary says which pass now.
+      - name: Known failures
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: scripts/ci/test-lists.sh known "$RUNNER_OS"
 
       - name: Start the app and take screenshots
         if: (success() || failure()) && steps.build.outcome == 'success'
@@ -151,16 +159,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # crates/mail-html's WebKit boxes were recorded on another Mac (its fonts, its macOS); see
+      # known-failures.txt. Here they are recorded again with this runner's WebKit, in this
+      # checkout only, and the native layout is compared against those.
+      - name: WebKit boxes recorded on this runner
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          scripts/record-webkit-boxes.sh > /dev/null
+          git diff --stat -- crates/mail-html/tests/webkit-boxes | tail -n 1
+          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes
+
       # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
       # sanitizer and dark-mode code in Playwright's WebKit), drawn by the system WebKit and by
       # the native reader, then diffed (scripts/compare.sh). Needs Metal, like the window tests.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.compare
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: matrix.compare
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
       - name: Export the reader samples
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         continue-on-error: true

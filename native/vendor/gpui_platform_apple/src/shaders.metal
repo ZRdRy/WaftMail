@@ -713,6 +713,9 @@ fragment float4 monochrome_sprite_fragment(
 struct PolychromeSpriteFragmentInput {
   float4 position [[position]];
   float2 tile_position;
+  // WAFTMAIL: the centres of the tile's first and last texels (min.xy, max.zw), in atlas
+  // coordinates. See polychrome_sprite_fragment.
+  float4 tile_texel_centers [[flat]];
   uint sprite_id [[flat]];
   float opacity [[flat]];
 };
@@ -730,25 +733,73 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask.bounds);
   float4 device_position =
       to_device_position_impl(clipped.position, viewport_size);
-  float2 tile_position =
-      to_tile_position(clipped.unit_vertex, sprite.tile, atlas_size);
   bool simple =
       !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+  float2 atlas = float2((float)atlas_size->width, (float)atlas_size->height);
+  float2 tile_origin = float2(sprite.tile.bounds.origin.x, sprite.tile.bounds.origin.y);
+  float2 tile_size = float2(sprite.tile.bounds.size.width, sprite.tile.bounds.size.height);
+  // WAFTMAIL: where the part of the image shown starts and ends inside the tile, in image
+  // pixels (left, right, top, bottom; `exact_sub_tile` in gpui's window.rs). 0 when the
+  // whole tile is shown.
+  float4 inset = float4(float(sprite.pad & 0xffffu), float(sprite.pad >> 16),
+                        float(sprite.tile.padding & 0xffffu),
+                        float(sprite.tile.padding >> 16)) / 16384.0;
+  float2 shown_origin = tile_origin + inset.xz;
+  float2 shown_size = tile_size - inset.xz - inset.yw;
+  float2 tile_position = (shown_origin + clipped.unit_vertex * shown_size) / atlas;
+  float4 tile_texel_centers =
+      float4((tile_origin + 0.5) / atlas, (tile_origin + tile_size - 0.5) / atlas);
   return PolychromeSpriteFragmentInput{
       device_position,
       tile_position,
+      tile_texel_centers,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
       sprite.opacity};
+}
+
+// WAFTMAIL: the straight-alpha atlas pixel at `tile_position` (atlas coordinates), filtered
+// bilinearly on premultiplied colours, the position clamped to the centres of the tile's edge
+// texels (`tile_texel_centers`: first.xy, last.zw, in atlas coordinates).
+float4 sample_atlas_premultiplied(texture2d<float> atlas_texture,
+                                  float2 tile_position,
+                                  float4 tile_texel_centers) {
+  float2 atlas = float2(atlas_texture.get_width(), atlas_texture.get_height());
+  float2 first = tile_texel_centers.xy * atlas - 0.5;
+  float2 last = tile_texel_centers.zw * atlas - 0.5;
+  float2 texel = clamp(tile_position * atlas - 0.5, first, last);
+  float2 base = floor(texel);
+  float2 weight = texel - base;
+  uint2 p0 = uint2(base);
+  uint2 p1 = uint2(min(base + 1.0, last));
+  float4 c00 = atlas_texture.read(uint2(p0.x, p0.y));
+  float4 c10 = atlas_texture.read(uint2(p1.x, p0.y));
+  float4 c01 = atlas_texture.read(uint2(p0.x, p1.y));
+  float4 c11 = atlas_texture.read(uint2(p1.x, p1.y));
+  c00.rgb *= c00.a;
+  c10.rgb *= c10.a;
+  c01.rgb *= c01.a;
+  c11.rgb *= c11.a;
+  float4 color = mix(mix(c00, c10, weight.x), mix(c01, c11, weight.x), weight.y);
+  if (color.a > 0.0) {
+    color.rgb /= color.a;
+  }
+  return color;
 }
 
 fragment float4 polychrome_sprite_fragment(
     PolychromeSpriteFragmentInput input [[stage_in]],
     constant PolychromeSprite *sprites [[buffer(SpriteInputIndex_Sprites)]],
     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
-  constexpr sampler atlas_texture_sampler(mag_filter::linear,
-                                          min_filter::linear);
-  float4 color =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  // WAFTMAIL: images are filtered as Core Graphics filters them in WebKit, bilinearly on
+  // premultiplied colours and within the image's own pixels (its edge pixels extended). The
+  // atlas holds straight alpha, which the sampler's own filter mixed unpremultiplied: between
+  // a half-transparent green pixel and a transparent black one it gave a dark, half-transparent
+  // green, so a picture with transparency drawn at another size had dark fringes. It also mixed
+  // in the atlas pixels around the tile: a 1x1 background image tiled at 2x came out as its
+  // colour blended with its neighbours'. Drawn at its own size (every sample at a pixel's
+  // centre), an image is unchanged.
+  float4 color = sample_atlas_premultiplied(atlas_texture, input.tile_position,
+                                            input.tile_texel_centers);
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return float4(color.rgb, color.a * input.opacity);
   }

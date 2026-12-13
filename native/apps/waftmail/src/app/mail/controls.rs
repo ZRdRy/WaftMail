@@ -230,5 +230,5 @@ impl Reveal {
 /// underlined on hover.
 pub(crate) fn text_link(t: &Theme, id: impl Into<ElementId>, label: String) -> Stateful<Div> {
     let accent = t.accent_text;
-    div().id(id).flex_none().font_weight(FontWeight::MEDIUM).text_color(accent).hover(|s| s.underline()).child(label)
+    div().id(id).flex_none().font_weight(FontWeight::MEDIUM).text_color(accent).hover(|s| s.underline()).child(waftmail_mail_view::skip_ink_text(label))
 }

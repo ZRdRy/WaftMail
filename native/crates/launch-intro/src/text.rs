@@ -26,6 +26,7 @@ use core_text::font_descriptor::{
 };
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 #[link(name = "CoreText", kind = "framework")]
@@ -224,5 +225,52 @@ impl Line {
         for (font, glyphs, positions) in &self.runs {
             canvas.draw_glyphs(font.as_concrete_TypeRef() as Ref, glyphs, positions, x, y, color);
         }
+    }
+}
+
+/// The fonts and laid-out text of the wordmark and the tagline, kept from frame to frame: they
+/// change only with the window's size or the tagline.
+#[derive(Default)]
+pub(crate) struct TextCache {
+    word: Option<(u64, CTFont)>,
+    system: Option<(u64, SystemFont)>,
+    /// (tagline?, font size bits, text) → line.
+    lines: HashMap<(bool, u64, String), Line>,
+}
+
+impl TextCache {
+    /// `text` set in `600 <size>px ui-rounded`.
+    pub fn wordmark(&mut self, size: f64, text: &str) -> &Line {
+        let bits = size.to_bits();
+        if self.word.as_ref().map(|w| w.0) != Some(bits) {
+            self.word = Some((bits, rounded_font(size)));
+            self.lines.retain(|key, _| key.0);
+        }
+        let font = &self.word.as_ref().unwrap().1;
+        Self::cached(&mut self.lines, (false, bits, text), || line(text, Fonts::One(font)))
+    }
+
+    /// `text` set in `500 <size>px -apple-system` and the fonts it falls back to.
+    pub fn tagline(&mut self, size: f64, text: &str) -> &Line {
+        let bits = size.to_bits();
+        if self.system.as_ref().map(|s| s.0) != Some(bits) {
+            self.system = Some((bits, SystemFont::new(size, 500.0)));
+            self.lines.retain(|key, _| !key.0);
+        }
+        let system = &mut self.system.as_mut().unwrap().1;
+        Self::cached(&mut self.lines, (true, bits, text), || line(text, Fonts::Cascade(system)))
+    }
+
+    fn cached<'a>(lines: &'a mut HashMap<(bool, u64, String), Line>, key: (bool, u64, &str), make: impl FnOnce() -> Line) -> &'a Line {
+        let key = (key.0, key.1, key.2.to_owned());
+        if !lines.contains_key(&key) {
+            // Taglines come and go with the interface language; don't keep them all.
+            if lines.len() >= 256 {
+                lines.clear();
+            }
+            let made = make();
+            lines.insert(key.clone(), made);
+        }
+        &lines[&key]
     }
 }

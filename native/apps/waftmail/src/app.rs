@@ -28,6 +28,7 @@ mod menu;
 mod move_picker;
 pub(crate) mod reader;
 pub(crate) mod settings;
+pub(crate) mod ai_ui;
 pub(crate) mod selectable;
 mod sidebar;
 // What src/system asks of the main window (notification clicks, the menu bar item).
@@ -456,6 +457,7 @@ impl WaftApp {
                 "list-e2e" => app.list_demo(window, cx),
                 // A plain-text mail translated against loopback servers (app/reader/plain_translation_e2e.rs).
                 demo if demo.starts_with("translate-plain-e2e") => app.plain_translation_e2e(demo, window, cx),
+                demo if demo.starts_with("reader-ai-e2e") => app.reader_ai_e2e(demo, window, cx),
                 demo if demo.starts_with("reader-") => app.reader_demo(demo, window, cx),
                 // A conversation's cards: `thread-expand:3`, `thread-focus:2`, … (app/thread_reader.rs).
                 demo if demo.starts_with("thread-") => app.thread_demo(demo, window, cx),

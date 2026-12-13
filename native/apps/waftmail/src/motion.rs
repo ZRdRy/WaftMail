@@ -203,6 +203,20 @@ impl Transition {
         self.start = now;
     }
 
+    /// Sets off towards `to` at `now` from where it is, for the tween's whole duration, as
+    /// motion's `animate` runs a tween (an exit that starts halfway through an entry takes the
+    /// full duration back, unlike a CSS transition).
+    pub fn animate(&mut self, to: f32, now: Instant) {
+        if to == self.to {
+            return;
+        }
+        let (value, _) = self.sample(now);
+        self.duration = self.tween.duration;
+        self.from = value;
+        self.to = to;
+        self.start = now;
+    }
+
     /// How long it keeps moving after `now`.
     pub fn remaining(&self, now: Instant) -> Duration {
         (self.start + self.duration).saturating_duration_since(now)
@@ -297,5 +311,27 @@ mod tests {
         // The frames it asks for run as long as that, not the full 200 ms.
         assert!(fade.remaining(mid).abs_diff(back) < Duration::from_millis(1), "{:?}", fade.remaining(mid));
         assert_eq!(fade.remaining(mid + back), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_animation_turned_back_takes_the_whole_duration_as_motion_does() {
+        // A card body's fade (TRANSITION_BASE): opened, then folded 50 ms in.
+        let start = Instant::now();
+        let mut fade = Transition::at_rest(TRANSITION_BASE, 0.);
+        fade.animate(1., start);
+        let mid = start + Duration::from_millis(50);
+        let (value, done) = fade.sample(mid);
+        assert!(!done && (value - EASE_APPLE.at(0.25)).abs() < 1e-4, "{value}");
+        fade.animate(0., mid);
+        // From where it was, back over the full 200 ms on the same curve.
+        assert_eq!(fade.sample(mid).0, value);
+        let at = |ms| fade.sample(mid + Duration::from_millis(ms));
+        assert!((at(100).0 - value * (1. - EASE_APPLE.at(0.5))).abs() < 1e-4);
+        assert!(!at(199).1);
+        assert_eq!(at(200), (0., true));
+        assert_eq!(fade.remaining(mid), Duration::from_millis(200));
+        // Asked again for where it is going: nothing changes.
+        fade.animate(0., mid + Duration::from_millis(100));
+        assert_eq!(fade.remaining(mid), Duration::from_millis(200));
     }
 }

@@ -177,20 +177,6 @@ impl DraftStore {
         }
     }
 
-    /// Resolves once every write handed over before it has run.
-    pub fn flush(&self) -> LocalBoxFuture<'static, ()> {
-        match self {
-            DraftStore::Core(_) => {
-                let rx = WRITES.run(|| ());
-                async move {
-                    let _ = rx.await;
-                }
-                .boxed_local()
-            }
-            DraftStore::Memory(_) => ready(()),
-        }
-    }
-
     /// `queue_delivery` with the 撤销发送延迟 setting (`sendDelaySeconds`), after the saves
     /// before it.
     pub fn queue(&self, req: ComposeRequest) -> LocalBoxFuture<'static, Result<Outboxed, String>> {
@@ -284,17 +270,18 @@ impl DraftStore {
         }
     }
 
-    /// `stage_attachment`: the file kept once, referred to by token from then on. On failure
-    /// the bytes come back, to travel inline instead.
-    pub fn stage(&self, bytes: Vec<u8>) -> LocalBoxFuture<'static, Result<(String, i64), Vec<u8>>> {
+    /// `stage_attachment`: the file kept once, referred to by token from then on. If staging
+    /// fails the bytes come back, to travel inline instead; `Err(None)` if they were lost
+    /// (the staging thread stopped), which the window reports as a failed read.
+    pub fn stage(&self, bytes: Vec<u8>) -> LocalBoxFuture<'static, Result<(String, i64), Option<Vec<u8>>>> {
         match self {
             DraftStore::Core(core) => {
                 let core = core.clone();
                 let rx = FILES.run(move || match core.stage_attachment(&bytes) {
                     Ok(staged) => Ok((staged.staged_id, staged.size)),
-                    Err(_) => Err(bytes),
+                    Err(_) => Err(Some(bytes)),
                 });
-                async move { rx.await.unwrap_or_else(|_| Err(Vec::new())) }.boxed_local()
+                async move { rx.await.unwrap_or(Err(None)) }.boxed_local()
             }
             DraftStore::Memory(memory) => {
                 let id = uuid::Uuid::new_v4().as_hyphenated().to_string();

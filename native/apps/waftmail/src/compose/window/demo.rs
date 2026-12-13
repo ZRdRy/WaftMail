@@ -172,6 +172,11 @@ impl ComposeWindow {
         self.save_and_close(window, cx);
     }
 
+    /// 舍弃 pressed.
+    pub(crate) fn press_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard(window, cx);
+    }
+
     /// The confirmation's title, while one is open.
     pub(crate) fn confirm_title(&self) -> Option<String> {
         self.confirm.as_ref().map(|c| c.title.clone())

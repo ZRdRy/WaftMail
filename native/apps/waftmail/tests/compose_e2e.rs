@@ -14,7 +14,8 @@
 //! - `archived`: the reply went out with In-Reply-To and its conversation moved to Archive;
 //! - `reject-next`, then `retried`: this test refuses the next message; sent again from the
 //!   draft (发送 pressed twice), it is delivered exactly once;
-//! - `windows`: closing two windows at once sent nothing and put nothing on the server.
+//! - `windows`: closing two windows at once sent nothing and put nothing on the server;
+//! - `saved-and-discarded`: 存草稿 and 舍弃 (and its 撤销) sent nothing either.
 //!
 //! Nothing leaves the machine: the servers listen on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`); the password stays
@@ -157,9 +158,9 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
                 wrong.push("the refused send never reached the server".into());
             }
         }
-        "windows" => {
-            if !titled(&sent, "Kept on close").is_empty() {
-                wrong.push("closing a window sent its message".into());
+        "windows" | "saved-and-discarded" => {
+            if !titled(&sent, "Kept on close").is_empty() || !titled(&sent, "Saved by the button").is_empty() || !titled(&sent, "Thrown away").is_empty() {
+                wrong.push("saving or closing a window sent its message".into());
             }
             if sent.len() != 6 {
                 wrong.push(format!("{} messages reached the server, expected 6", sent.len()));
@@ -262,7 +263,7 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     assert!(status.success(), "{status}: {log:#?}");
     assert_eq!(
         checked,
-        ["draft-saved", "draft-sent", "attachments", "lose-reply", "uncertain", "archived", "reject-next", "retried", "windows"]
+        ["draft-saved", "draft-sent", "attachments", "lose-reply", "uncertain", "archived", "reject-next", "retried", "windows", "saved-and-discarded"]
     );
     // Everything the run sent, and nothing more: one per message, plus the unconfirmed one.
     let sent = smtp.state.lock().unwrap().messages.clone();

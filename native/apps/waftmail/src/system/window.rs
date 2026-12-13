@@ -197,7 +197,7 @@ pub fn restored_bounds(core: Option<&waftmail_core::Core>, cx: &App) -> Option<W
     Some(if frame.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
-fn current_frame(window: &Window) -> Option<Frame> {
+pub fn current_frame(window: &Window) -> Option<Frame> {
     let (maximized, b) = match window.window_bounds() {
         WindowBounds::Windowed(b) => (false, b),
         WindowBounds::Maximized(b) => (true, b),

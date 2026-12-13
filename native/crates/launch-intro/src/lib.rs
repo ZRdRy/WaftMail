@@ -11,6 +11,9 @@
 //!
 //! On other platforms `render` returns a transparent bitmap of the right size.
 
+// The scene's geometry is only drawn on macOS.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
@@ -61,9 +64,12 @@ impl Rgba {
     pub fn to_f32(self) -> [f32; 4] {
         [self.r as f32 / 255.0, self.g as f32 / 255.0, self.b as f32 / 255.0, self.a]
     }
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn rgb(self) -> [u8; 3] {
         [self.r, self.g, self.b]
+    }
+    /// The alpha as the decimal written in scene.ts (`0.38`, not `0.3799999952`).
+    fn alpha(self) -> f64 {
+        self.a.to_string().parse().unwrap_or(0.0)
     }
 }
 
@@ -212,36 +218,72 @@ fn js_round(v: f64) -> f64 {
 }
 
 /// `drawIntro` into a bitmap of `round(width * dpr)` by `round(height * dpr)` pixels, the size
-/// the app gives its canvas.
+/// the app gives its canvas. Each call sets up a drawing surface and fonts afresh; an animation
+/// should keep a [`Renderer`] instead.
 pub fn render(frame: &Frame) -> Bitmap {
-    let mut bitmap = Bitmap::default();
-    render_into(frame, &mut bitmap);
-    bitmap
+    Renderer::new().render(frame)
 }
 
-/// `render` into an existing bitmap, reusing its buffer when the size is unchanged.
-pub fn render_into(frame: &Frame, bitmap: &mut Bitmap) {
-    let dpr = frame.dpr as f64;
-    let size = |v: f32| {
-        let v = js_round(v as f64 * dpr);
-        if v.is_finite() && v > 0.0 {
-            v.min(16384.0) as u32
-        } else {
-            0
-        }
-    };
-    let (width, height) = (size(frame.width), size(frame.height));
-    let len = width as usize * height as usize * 4;
-    bitmap.width = width;
-    bitmap.height = height;
-    bitmap.bgra.clear();
-    bitmap.bgra.resize(len, 0);
-    if len == 0 {
-        return;
-    }
+/// Draws frame after frame, keeping what doesn't change between them: the surface drawn into
+/// (while the size holds), the fonts and the laid-out text. Frames come out exactly as `render`
+/// draws them.
+#[derive(Default)]
+pub struct Renderer {
     #[cfg(target_os = "macos")]
-    if let Some(canvas) = canvas::Canvas::new(&mut bitmap.bgra, width as usize, height as usize) {
-        draw(&canvas, frame);
+    canvas: Option<canvas::Canvas>,
+    #[cfg(target_os = "macos")]
+    text: text::TextCache,
+}
+
+// SAFETY: the Core Graphics and Core Text objects a renderer holds are its own and are only
+// used through `&mut self`, so from one thread at a time.
+unsafe impl Send for Renderer {}
+
+impl Renderer {
+    pub fn new() -> Renderer {
+        Renderer::default()
+    }
+
+    pub fn render(&mut self, frame: &Frame) -> Bitmap {
+        let mut bitmap = Bitmap::default();
+        self.render_into(frame, &mut bitmap);
+        bitmap
+    }
+
+    /// Draws `frame` into `bitmap`, reusing its buffer when the size is unchanged.
+    pub fn render_into(&mut self, frame: &Frame, bitmap: &mut Bitmap) {
+        let dpr = frame.dpr as f64;
+        let size = |v: f32| {
+            let v = js_round(v as f64 * dpr);
+            if v.is_finite() && v > 0.0 {
+                v.min(16384.0) as u32
+            } else {
+                0
+            }
+        };
+        let (width, height) = (size(frame.width), size(frame.height));
+        let len = width as usize * height as usize * 4;
+        bitmap.width = width;
+        bitmap.height = height;
+        bitmap.bgra.resize(len, 0);
+        if len == 0 {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (w, h) = (width as usize, height as usize);
+            if self.canvas.as_ref().map(|c| c.size()) != Some((w, h)) {
+                self.canvas = None;
+                self.canvas = canvas::Canvas::new(w, h);
+            }
+            if let Some(cv) = &self.canvas {
+                cv.begin();
+                draw(cv, frame, &mut self.text);
+                cv.finish(&mut bitmap.bgra);
+                return;
+            }
+        }
+        bitmap.bgra.fill(0);
     }
 }
 
@@ -259,15 +301,12 @@ fn clamp01(v: f64) -> f64 {
 fn lerp(a: f64, b: f64, p: f64) -> f64 {
     a + (b - a) * p
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn ease_out_cubic(p: f64) -> f64 {
     1.0 - (1.0 - p).powi(3)
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn ease_in_cubic(p: f64) -> f64 {
     p * p * p
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn ease_in_out_quad(p: f64) -> f64 {
     if p < 0.5 {
         2.0 * p * p
@@ -275,12 +314,10 @@ fn ease_in_out_quad(p: f64) -> f64 {
         1.0 - (-2.0 * p + 2.0).powi(2) / 2.0
     }
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn smoothstep(from: f64, to: f64, v: f64) -> f64 {
     let p = clamp01((v - from) / (to - from));
     p * p * (3.0 - 2.0 * p)
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wrap(v: f64) -> f64 {
     v - v.floor()
 }
@@ -367,7 +404,6 @@ fn sky() -> &'static Sky {
     SKY.get_or_init(make_sky)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Current {
     path: [f64; 8],
     width: f64,
@@ -378,16 +414,13 @@ struct Current {
 
 /// Broad, faint currents behind everything, in window fractions. Each crosses the sky, leaves,
 /// and comes round again.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const CURRENTS: [Current; 3] = [
     Current { path: [-0.25, 0.25, 0.22, 0.08, 0.62, 0.36, 1.25, 0.13], width: 54.0, alpha: 0.085, speed: 0.5, delay: -0.75 },
     Current { path: [-0.25, 0.76, 0.3, 0.95, 0.6, 0.6, 1.25, 0.82], width: 72.0, alpha: 0.07, speed: 0.46, delay: -0.2 },
     Current { path: [-0.25, 0.47, 0.24, 0.6, 0.7, 0.38, 1.25, 0.55], width: 38.0, alpha: 0.075, speed: 0.56, delay: 0.5 },
 ];
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const CURRENT_CYCLE: f64 = 2.7;
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct FarLetter {
     y: f64,
     size: f64,
@@ -400,7 +433,6 @@ struct FarLetter {
 }
 
 /// Other letters, far off, riding the same wind. Kept clear of the words in the middle.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const FAR_LETTERS: [FarLetter; 4] = [
     FarLetter { y: 0.135, size: 0.15, speed: 0.05, offset: 0.16, alpha: 0.3, tilt: -0.3, sway: 1.1, depth: 0.5 },
     FarLetter { y: 0.35, size: 0.1, speed: 0.034, offset: 0.77, alpha: 0.2, tilt: -0.16, sway: 0.8, depth: 0.25 },
@@ -409,13 +441,11 @@ const FAR_LETTERS: [FarLetter; 4] = [
 ];
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Point {
     x: f64,
     y: f64,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn cubic(a: Point, b: Point, c: Point, d: Point, s: f64) -> Point {
     let m = 1.0 - s;
     let k0 = m * m * m;
@@ -429,7 +459,6 @@ fn cubic(a: Point, b: Point, c: Point, d: Point, s: f64) -> Point {
 }
 
 // The mark under the letter in the icon: a short brush stroke, fullest a third of the way in.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SWOOSH: [Point; 4] = [
     Point { x: -176.0, y: 124.0 },
     Point { x: -142.0, y: 152.0 },
@@ -523,7 +552,7 @@ fn draw_letter(cv: &Canvas, palette: &Palette, shadow_scale: f64) {
             offset_x: 0.0,
             offset_y: 16.0 * shadow_scale,
             blur: 34.0 * shadow_scale,
-            color: color(palette.shadow.rgb(), palette.shadow.a as f64),
+            color: color(palette.shadow.rgb(), palette.shadow.alpha()),
         };
         cv.fill_path_gradient(&body, &paper, &stops, Some(&shadow));
     } else {
@@ -553,7 +582,7 @@ fn draw_letter(cv: &Canvas, palette: &Palette, shadow_scale: f64) {
 }
 
 #[cfg(target_os = "macos")]
-fn draw(cv: &Canvas, frame: &Frame) {
+fn draw(cv: &Canvas, frame: &Frame, text: &mut text::TextCache) {
     let w = frame.width as f64;
     let h = frame.height as f64;
     let dpr = frame.dpr as f64;
@@ -824,11 +853,9 @@ fn draw(cv: &Canvas, frame: &Frame) {
 
     // --- Wordmark ------------------------------------------------------------------------------
     let size = 46.0 * u;
-    let word_font = text::rounded_font(size);
-    let measure = |s: &str| text::line(s, text::Fonts::One(&word_font));
     let tracking = size * 0.035;
     let letters: Vec<char> = WORDMARK.chars().collect();
-    let total = measure(WORDMARK).width + tracking * (letters.len() - 1) as f64;
+    let total = text.wordmark(size, WORDMARK).width + tracking * (letters.len() - 1) as f64;
     cv.save();
     cv.translate(cx - total / 2.0 + px * 4.0 * u, word_baseline + py * 3.0 * u);
     cv.transform(1.0, 0.0, LEAN, 1.0, 0.0, 0.0);
@@ -844,9 +871,11 @@ fn draw(cv: &Canvas, frame: &Frame) {
         if alpha < 0.01 {
             continue;
         }
+        // Each letter sits where `measureText` of the letters before it ends.
         let prefix: String = letters[..i].iter().collect();
-        let x = measure(&prefix).width + tracking * n - (1.0 - rise) * 22.0 * u + gone * 130.0 * u;
-        measure(&letter.to_string()).draw(cv, x, -gone * 10.0 * u, color(ink, alpha));
+        let x = text.wordmark(size, &prefix).width + tracking * n - (1.0 - rise) * 22.0 * u + gone * 130.0 * u;
+        let mut buf = [0u8; 4];
+        text.wordmark(size, letter.encode_utf8(&mut buf)).draw(cv, x, -gone * 10.0 * u, color(ink, alpha));
     }
     cv.restore();
 
@@ -856,27 +885,26 @@ fn draw(cv: &Canvas, frame: &Frame) {
     let tagline_alpha = 0.86 * said * (1.0 - unsaid);
     if tagline_alpha > 0.01 {
         let small = 15.5 * u;
-        let mut font = text::SystemFont::new(small, 500.0);
         let y = tagline_baseline + (1.0 - said) * 8.0 * u + py * 2.0 * u;
         let shift = px * 3.0 * u + unsaid * 70.0 * u;
         let fill = color(ink, tagline_alpha);
         let tagline = frame.tagline;
+        let mut buf = [0u8; 4];
         if tagline.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}')) {
             // Chinese and Japanese are set with air between the characters.
             let gap = small * 0.34;
-            let lines: Vec<text::Line> = tagline
-                .chars()
-                .map(|c| text::line(&c.to_string(), text::Fonts::Cascade(&mut font)))
-                .collect();
-            let span = lines.iter().fold(0.0, |sum, l| sum + l.width) + gap * (lines.len() - 1) as f64;
+            let chars: Vec<char> = tagline.chars().collect();
+            let span = chars.iter().fold(0.0, |sum, c| sum + text.tagline(small, c.encode_utf8(&mut buf)).width)
+                + gap * (chars.len() - 1) as f64;
             let mut x = cx - span / 2.0 + shift;
-            for l in &lines {
+            for c in &chars {
+                let l = text.tagline(small, c.encode_utf8(&mut buf));
                 l.draw(cv, x, y, fill);
                 x += l.width + gap;
             }
         } else {
             // Latin text keeps its own letter fit.
-            let l = text::line(tagline, text::Fonts::Cascade(&mut font));
+            let l = text.tagline(small, tagline);
             l.draw(cv, (cx + shift) as f32 as f64 - (l.width as f32 / 2.0) as f64, y, fill);
         }
     }
@@ -1033,6 +1061,27 @@ mod tests {
         assert!(gone.bgra.iter().all(|&v| v == 0));
     }
 
+    /// Alphas written into `rgba()` strings and the 8-bit alpha WebKit drew them with (read back
+    /// from white over black with `intro-webkit --probe`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn colour_alphas_round_as_in_webkit() {
+        let measured = [
+            (0.001, 0), (0.002, 1), (0.1, 26), (0.3, 77), (0.333, 85), (0.00196078431372549, 0),
+            (0.0058823529411764705, 1), (0.22941176470588234, 58), (0.2294118320240694, 58),
+            (0.6725490196078432, 172), (0.5666676666666667, 145), (0.7431362549019608, 189),
+            (0.8261552518152211, 211), (0.0019609803921568627, 0), (0.0019611764705882353, 1),
+            (0.005882549019607844, 1), (0.6725490199999999, 172), (0.9980588235294118, 255),
+            (5e-7, 0), (0.0000123, 0), (1.0, 255), (0.999, 255), (0.9999999, 255), (0.05, 13),
+            (0.25, 64), (0.0734117862477022, 19), (0.34, 87),
+        ];
+        for (alpha, expected) in measured {
+            assert_eq!(canvas::css_alpha(alpha), expected, "alpha {alpha}");
+        }
+        assert_eq!(canvas::css_alpha(-0.2), 0);
+        assert_eq!(DAY.shadow.alpha(), 0.38);
+    }
+
     /// The Rust side of `intro-webkit --probe`.
     #[cfg(target_os = "macos")]
     #[test]
@@ -1044,16 +1093,67 @@ mod tests {
                 for layers in [1, 5] {
                     data.iter_mut().for_each(|v| *v = 0);
                     {
-                        let cv = canvas::Canvas::new(&mut data, 64, 4).unwrap();
+                        let cv = canvas::Canvas::new(64, 4).unwrap();
+                        cv.begin();
                         cv.fill_rect(0.0, 0.0, 64.0, 4.0, color(bg, 1.0));
                         for _ in 0..layers {
                             cv.fill_rect(0.0, 0.0, 64.0, 4.0, color([232, 240, 255], a8 as f64 / 255.0));
                         }
+                        cv.finish(&mut data);
                     }
                     let i = (2 * 64 + 8) * 4;
                     println!("rgb({}, {}, {}) a={a8} x{layers}: {} {} {}", bg[0], bg[1], bg[2], data[i + 2], data[i + 1], data[i]);
                 }
             }
+        }
+        for alpha in [0.2294118320240694, 0.3, 0.34, 0.0734117862477022, 0.5 / 255.0, 1.5 / 255.0, 58.5 / 255.0, 76.5 / 255.0] {
+            for kind in ["fill", "gradient"] {
+                {
+                    let cv = canvas::Canvas::new(64, 4).unwrap();
+                    cv.begin();
+                    cv.fill_rect(0.0, 0.0, 64.0, 4.0, color([0, 0, 0], 1.0));
+                    let c = color([255, 255, 255], alpha);
+                    if kind == "fill" {
+                        cv.fill_rect(0.0, 0.0, 64.0, 4.0, c);
+                    } else {
+                        let g = canvas::Gradient::Linear { x0: 0.0, y0: 0.0, x1: 64.0, y1: 0.0 };
+                        cv.fill_rect_gradient(0.0, 0.0, 64.0, 4.0, &g, &[(0.0, c), (1.0, c)]);
+                    }
+                    cv.finish(&mut data);
+                }
+                let row: Vec<u32> = (0..64).map(|x| data[(2 * 64 + x) * 4 + 2] as u32).collect();
+                let (lo, hi) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+                println!("{kind} {alpha}: {lo}..{hi} mean {:.2}", row.iter().sum::<u32>() as f64 / 64.0);
+            }
+        }
+    }
+
+    /// A renderer drawing frame after frame (changing time, palette, tagline and size) gives
+    /// exactly what a fresh `render` gives.
+    #[test]
+    fn a_renderer_draws_as_render_does() {
+        // The first frame a process draws comes out a level off in a few pixels from every later
+        // one, renderer or not (4 bytes of 1280x820, in the far letter's shadow); draw one first.
+        let _ = render(&frame(3.4, f32::INFINITY));
+        let mut renderer = Renderer::new();
+        let mut bitmap = Bitmap::default();
+        let steps: [(f32, f32, bool, &str, f32); 6] = [
+            (3.4, f32::INFINITY, false, "让邮件轻一点", 640.0),
+            (2.4, f32::INFINITY, true, "让邮件轻一点", 640.0),
+            (3.6, 3.4, true, "Email, made lighter", 640.0),
+            (3.4, f32::INFINITY, false, "メールを、もっと軽やかに", 500.0),
+            (1.0, f32::INFINITY, false, "Email, made lighter", 500.0),
+            (3.4, f32::INFINITY, false, "让邮件轻一点", 640.0),
+        ];
+        for (time, exit_at, dark, tagline, width) in steps {
+            let mut f = frame(time, exit_at);
+            f.dark = dark;
+            f.tagline = tagline;
+            f.width = width;
+            renderer.render_into(&f, &mut bitmap);
+            let fresh = render(&f);
+            assert_eq!((bitmap.width, bitmap.height), (fresh.width, fresh.height));
+            assert!(bitmap.bgra == fresh.bgra, "t={time} dark={dark} {tagline} {width}");
         }
     }
 

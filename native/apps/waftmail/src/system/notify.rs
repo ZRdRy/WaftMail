@@ -34,6 +34,21 @@ pub enum Permission {
 }
 
 impl Permission {
+    /// `NotificationPermissionState` as the app names it.
+    pub fn parse(name: &str) -> Option<Permission> {
+        Some(match name {
+            "notDetermined" => Permission::NotDetermined,
+            "denied" => Permission::Denied,
+            "allowed" => Permission::Allowed,
+            "quiet" => Permission::Quiet,
+            "noBanners" => Permission::NoBanners,
+            "noSound" => Permission::NoSound,
+            "unknown" => Permission::Unknown,
+            "unsupported" => Permission::Unsupported,
+            _ => return None,
+        })
+    }
+
     /// permission.m's `WaftPermission` value.
     pub fn from_code(code: i32) -> Permission {
         match code {
@@ -141,6 +156,9 @@ pub fn refresh_permission(cx: &mut App) {
 pub fn set_permission(state: Permission, cx: &mut App) {
     crate::app::settings::notification_row::permission_read(cx);
     if let Some(system) = super::system_mut(cx) {
+        if system.permission_pinned {
+            return;
+        }
         system.permission = Some(state);
     }
     if let Some(main) = super::main_window(cx) {

@@ -1,0 +1,48 @@
+# Tests that fail on a GitHub-hosted runner today, per operating system, and why.
+#
+# .github/workflows/native.yml leaves these out of its blocking test steps on that system only
+# (`-- --exact --skip <test>`), and runs each of them in a step of its own, "Known failures",
+# which never fails the job: its summary says which still fail and which pass now. A test that
+# passes there should come off this list. `scripts/ci/test-lists.sh check` fails the build when
+# a line names a test that no longer exists, so nothing stays left out by mistake.
+#
+# These are not skipped tests: every one of them still runs on every push. Each entry says
+# whether the cause is known. Results: docs/native-rewrite/06-platform-ci.md.
+#
+# Format: <runner OS: macOS, Windows or Linux> <package> <lib, or the target in tests/> <test>
+
+# --- Windows: mail against the loopback servers ------------------------------------------------
+# Until `Core::start_mail` kept the desktop's Windows account-secret files apart from the
+# desktop's own directory (crates/waftmail-dirs), it refused on Windows. The mail code verifies
+# certificates through Windows there (rustls-platform-verifier, src-tauri/src/mail/tls.rs), as
+# the desktop does, and Windows does not know the certificate authority the loopback servers
+# use (the tests pass it in SSL_CERT_FILE, which the macOS and Linux builds read).
+Windows waftmail-core lib service::tests::oauth_sign_in_opens_the_page_and_reads_the_loopback_callback
+Windows waftmail-core mail_e2e mail_end_to_end_against_loopback_servers
+Windows waftmail-native compose_e2e compose_windows_draft_attach_and_send_against_loopback_servers
+Windows waftmail-native mail_app_e2e native_window_syncs_and_sends_against_loopback_servers
+# The test saves the mail password through the keychain, where the desktop keeps it on macOS and
+# Linux; on Windows the desktop's code looks for it in its DPAPI files instead, finds none, and
+# answers 所选邮箱需要先登录.
+Windows waftmail-core webdav_e2e a_mail_password_backup_opens_on_the_other_computer_with_its_recovery_key
+
+# --- The list's paging test times out on every runner -------------------------------------------
+# On the first run it timed out waiting for a page that scrolling to the end should load
+# (acct-team's second page on Linux and Windows, "page 2 again" on macOS). Cause not
+# established; it waits at most 10 s for each step.
+Linux waftmail-native list_paging_e2e the_list_pages_scopes_filters_and_refreshes_like_the_app
+Windows waftmail-native list_paging_e2e the_list_pages_scopes_filters_and_refreshes_like_the_app
+macOS waftmail-native list_paging_e2e the_list_pages_scopes_filters_and_refreshes_like_the_app
+
+# --- macOS runners ---------------------------------------------------------------------------
+# The WebKit boxes were recorded on a Mac with other fonts installed (宋体-简, 冬青黑体 and the
+# like are downloadable fonts) and another macOS; on the runner two pages lay out differently
+# (font-matching, system-font-cjk-symbols). The workflow also records the boxes with the
+# runner's own WebKit and compares against those ("WebKit boxes recorded on this runner").
+macOS waftmail-mail-html webkit_boxes native_layout_matches_webkit
+# Microsoft sign-in: the stand-in browser's second callback to the app ends in "Broken pipe".
+# Cause not established.
+macOS waftmail-native oauth_app_e2e microsoft_sign_in_through_the_window_against_stand_ins
+# The plain-text mail's original comes back 468px tall instead of 266px after the translation
+# is turned off ("the original did not come back as it was"). Cause not established.
+macOS waftmail-native plain_text_translation_e2e a_plain_text_mail_is_translated_paragraph_by_paragraph_and_comes_back

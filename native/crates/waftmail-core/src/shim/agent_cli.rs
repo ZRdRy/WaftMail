@@ -101,7 +101,7 @@ pub(crate) fn native_command_prefix(data_dir: &std::path::Path) -> Result<String
 
 /// One request to the native client's socket for `data_dir`, as the command sends it.
 #[cfg(test)]
-pub(crate) fn request_at(data_dir: &std::path::Path, request: Request) -> Result<Value, Failure> {
+pub(super) fn request_at(data_dir: &std::path::Path, request: Request) -> Result<Value, Failure> {
     call(&native_identifier(Some(data_dir.as_os_str()))?, request)
 }
 

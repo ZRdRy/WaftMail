@@ -1,7 +1,7 @@
 //! 账号 (`SettingsModal.tsx`'s accounts tab): the mailboxes, each with what can be done to it
 //! (重新授权, 更新密码, 立即同步, 编辑邮箱, 移除账号), the changes the server refused
-//! (待核对的操作), 添加邮箱账号, the sync range, 本地存储 (`AccountStoragePanel`) and, still to
-//! come in the native client, WebDAV account sync.
+//! (待核对的操作), 添加邮箱账号, the sync range, 本地存储 (`AccountStoragePanel`) and WebDAV
+//! account sync (`webdav.rs`).
 //!
 //! Removing asks first, with what this computer would lose (`account_removal_counts`); the
 //! server keeps the mail. Editing saves the alias and group with the settings and the sender
@@ -117,6 +117,7 @@ impl WaftApp {
         if self.mail.accounts_page.storage.open {
             self.load_storage_info(cx);
         }
+        self.mount_webdav(cx);
     }
 
     /// Leaving the page or closing the dialog: its open forms go.
@@ -128,6 +129,7 @@ impl WaftApp {
         page.storage.confirm = None;
         self.mail.settings_password = None;
         self.mail.settings_password_reveal = Reveal::new(false);
+        self.unmount_webdav();
     }
 
     fn storage_account(&self) -> Option<String> {
@@ -519,7 +521,8 @@ impl WaftApp {
         if let Some(storage) = self.storage_panel(window, cx) {
             cards.push(storage);
         }
-        cards.push(self.webdav_placeholder());
+        // WebDAV 同步 (`WebDavSettings`, webdav.rs).
+        cards.push(self.webdav_card(measuring, window, cx));
         cards
     }
 
@@ -922,27 +925,5 @@ impl WaftApp {
             rows.push(Some(details.into_any_element()));
         }
         Some(card(t, p, rows))
-    }
-
-    /// WebDAV 账号同步 (`WebDavSettings`): not in the native client yet.
-    fn webdav_placeholder(&self) -> Div {
-        let t = self.theme();
-        let p = self.settings_palette();
-        let lang = self.lang;
-        card(
-            t,
-            p,
-            vec![Some(
-                div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).line_height(px(17.875)).text_color(t.ink).child(lang.t("WebDAV 同步")))
-                    .child(div().text_size(px(12.)).line_height(px(19.5)).text_color(t.ink_2).child(super::view::not_ported(lang)))
-                    .into_any_element(),
-            )],
-        )
     }
 }

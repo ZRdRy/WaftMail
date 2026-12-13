@@ -117,6 +117,20 @@ pub fn setup(cx: &mut App, settings: &AppSettings) {
     shell(cx).badge = std::env::var("WAFT_DOCK_BADGE").as_deref() == Ok("1");
     #[cfg(not(target_os = "macos"))]
     create_tray(cx, &settings.language);
+    // The indicator's menu runs on GTK, which Tauri's event loop drives on the desktop; here
+    // its events are handled on GPUI's thread ten times a second.
+    #[cfg(target_os = "linux")]
+    if shell(cx).tray.is_some() {
+        cx.spawn(async |cx| loop {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            cx.update(|_| {
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+            });
+        })
+        .detach();
+    }
     apply(cx, settings);
     data_changed(cx);
 }
@@ -374,6 +388,15 @@ fn set_dock(cx: &mut App, hidden: bool) {
     cx.set_activation_policy(policy);
 }
 
+/// Whether a Waft window is on screen or in the Dock: the main window shown or minimized, or
+/// any other window (a compose window). The menu bar item's own window does not count.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn any_window_on_screen(cx: &App) -> bool {
+    let main = super::main_window(cx);
+    let main_id = main.as_ref().map(|m| m.handle.window_id());
+    main.as_ref().is_some_and(super::window::on_screen) || cx.windows().iter().any(|w| Some(w.window_id()) != main_id)
+}
+
 /// A Waft window is about to be shown: the Dock icon comes back first.
 pub fn window_shown(cx: &mut App) {
     let s = shell(cx);
@@ -412,7 +435,7 @@ pub fn settle_dock(cx: &mut App, delay: Duration) {
             #[cfg(target_os = "macos")]
             {
                 // A minimized window lives in the Dock and needs its icon there.
-                if super::macos::any_window_on_screen() {
+                if any_window_on_screen(cx) {
                     return;
                 }
                 if icon_in_view(cx) != Some(true) {

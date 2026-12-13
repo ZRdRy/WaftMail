@@ -4,8 +4,8 @@
 //! - The backing store is an 8-bit premultiplied BGRA bitmap in sRGB, flipped so y grows down.
 //! - Path coordinates and gradient points pass through `float`, as WebKit's canvas keeps them;
 //!   transforms stay `double`.
-//! - Colours given as CSS `rgba()` strings are 8-bit, alpha included (WebKit parses them into
-//!   `SRGBA<uint8_t>`), so `color` rounds alpha to 1/255.
+//! - Colours given as CSS `rgba()` strings are 8-bit, alpha included, read the way WebKit's
+//!   CSS fast path reads them (`css_alpha`).
 //! - A gradient fill clips to the path and paints a `CGGradient` (unpremultiplied sRGB stops,
 //!   extended past both ends); a gradient stroke clips to the stroked outline first.
 //! - A gradient fill with a shadow is drawn into a `CGLayer` the size of the path's bounds in
@@ -36,13 +36,12 @@ unsafe extern "C" {
     fn CGContextSetAlpha(c: Ref, alpha: f64);
     fn CGContextSetBlendMode(c: Ref, mode: i32);
     fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> Ref;
-    fn CGColorCreate(space: Ref, components: *const f64) -> Ref;
-    fn CGColorCreateGenericRGB(r: f64, g: f64, b: f64, a: f64) -> Ref;
     fn CGColorRelease(color: Ref);
     fn CGContextSetFillColorWithColor(c: Ref, color: Ref);
     fn CGContextSetStrokeColorWithColor(c: Ref, color: Ref);
     fn CGContextFillRect(c: Ref, rect: CGRect);
     fn CGContextClipToRect(c: Ref, rect: CGRect);
+    fn CGContextClearRect(c: Ref, rect: CGRect);
     fn CGContextBeginPath(c: Ref);
     fn CGContextAddPath(c: Ref, path: Ref);
     fn CGContextFillPath(c: Ref);
@@ -72,17 +71,6 @@ unsafe extern "C" {
     fn CGContextSetTextMatrix(c: Ref, t: CGAffineTransform);
     fn CGContextSetTextPosition(c: Ref, x: f64, y: f64);
     fn CGContextSetShouldSubpixelQuantizeFonts(c: Ref, v: bool);
-    fn CGContextBeginTransparencyLayer(c: Ref, aux: Ref);
-    fn CGContextEndTransparencyLayer(c: Ref);
-    fn CGContextSetInterpolationQuality(c: Ref, q: i32);
-    fn CGContextSetShouldSmoothFonts(c: Ref, v: bool);
-    fn CGContextSetAllowsFontSmoothing(c: Ref, v: bool);
-    fn CGContextSetShouldSubpixelPositionFonts(c: Ref, v: bool);
-}
-
-/// Temporary experiment switches (WAFT_INTRO_EXP="a,b").
-pub(crate) fn exp(name: &str) -> bool {
-    std::env::var("WAFT_INTRO_EXP").map(|v| v.split(',').any(|p| p == name)).unwrap_or(false)
 }
 
 #[link(name = "CoreText", kind = "framework")]
@@ -103,7 +91,7 @@ fn fl(v: f64) -> f64 {
     v as f32 as f64
 }
 
-/// A colour as WebKit parses a canvas colour string: 8-bit sRGB, alpha in 1/255 steps.
+/// A colour as WebKit keeps a canvas colour string: 8-bit sRGB channels and an 8-bit alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Color {
     pub r: u8,
@@ -112,30 +100,61 @@ pub(crate) struct Color {
     pub a: u8,
 }
 
-/// `rgba(r, g, b, alpha)` as WebKit's colour parser stores it.
+/// The colour of the string `rgba(r, g, b, ${alpha})`, which is how the scene writes them.
 pub(crate) fn color(rgb: [u8; 3], alpha: f64) -> Color {
-    let a = if alpha.is_nan() { 0.0 } else { (alpha.clamp(0.0, 1.0) as f32 * 255.0).round() };
-    Color { r: rgb[0], g: rgb[1], b: rgb[2], a: a as u8 }
+    Color { r: rgb[0], g: rgb[1], b: rgb[2], a: css_alpha(alpha) }
+}
+
+/// The 8-bit alpha WebKit's CSS fast path (`CSSParserFastPaths::parseAlphaValue`) gives the
+/// alpha in `rgba(…, ${alpha})`: JavaScript writes the number in its shortest form; one
+/// decimal ("0.3") is looked up in a table of rounded tenths; anything else is read with at most
+/// six decimals (the rest is cut, not rounded) and rounded as `lround(float(alpha) * 255.0f)`.
+/// So `0.2294118` is 58 where rounding the number itself would give 59; checked against WebKit
+/// for 2,193 alphas (`intro-webkit --probe`).
+pub(crate) fn css_alpha(alpha: f64) -> u8 {
+    const TENTHS: [u8; 10] = [0, 26, 51, 77, 102, 128, 153, 179, 204, 230];
+    if alpha.is_nan() || alpha <= 0.0 {
+        // "-0.5" is clamped to 0; NaN makes the string invalid, which the scene never writes.
+        return 0;
+    }
+    if alpha >= 1.0 {
+        return 255;
+    }
+    if alpha < 1e-6 {
+        // JavaScript writes these with an exponent, which the full parser reads exactly.
+        return 0;
+    }
+    // Rust's `Display` writes the same shortest round-trip digits as JavaScript, without an
+    // exponent in this range.
+    let mut buf = [0u8; 40];
+    let len = {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(&mut buf[..]);
+        let _ = write!(cursor, "{alpha}");
+        cursor.position() as usize
+    };
+    let text = &buf[..len];
+    let Some(digits) = text.strip_prefix(b"0.") else { return 0 };
+    if let [d] = digits {
+        return TENTHS[(d - b'0') as usize];
+    }
+    let (mut fraction, mut scale) = (0.0f64, 1.0f64);
+    for &d in digits.iter().take(6) {
+        fraction = fraction * 10.0 + (d - b'0') as f64;
+        scale *= 10.0;
+    }
+    let value = (fraction / scale) as f32;
+    (value * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 impl Color {
+    /// The channels as 0–1, converted in `float` as WebKit converts them.
     fn components(self) -> [f64; 4] {
-        [self.r as f64 / 255.0, self.g as f64 / 255.0, self.b as f64 / 255.0, self.a as f64 / 255.0]
+        [self.r, self.g, self.b, self.a].map(|v| (v as f32 / 255.0) as f64)
     }
 
     fn cg(self) -> Owned {
         let [r, g, b, a] = self.components();
-        if exp("cgcolorcreate") {
-            unsafe {
-                let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                let c = CGColorCreate(space, [r, g, b, a].as_ptr());
-                CGColorSpaceRelease(space);
-                return Owned(c, CGColorRelease);
-            }
-        }
-        if exp("generic") {
-            return Owned(unsafe { CGColorCreateGenericRGB(r, g, b, a) }, CGColorRelease);
-        }
         Owned(unsafe { CGColorCreateSRGB(r, g, b, a) }, CGColorRelease)
     }
 }
@@ -197,29 +216,108 @@ pub(crate) struct Shadow {
     pub color: Color,
 }
 
+/// A drawing surface the size of the canvas, kept from frame to frame.
 pub(crate) struct Canvas {
     ctx: Ref,
     space: Ref,
-    pub width: usize,
-    pub height: usize,
+    /// The IOSurface drawn into; null when drawing into `pixels` instead.
+    surface: Ref,
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    static kIOSurfaceWidth: Ref;
+    static kIOSurfaceHeight: Ref;
+    static kIOSurfaceBytesPerElement: Ref;
+    static kIOSurfaceBytesPerRow: Ref;
+    static kIOSurfacePixelFormat: Ref;
+    fn IOSurfaceCreate(properties: Ref) -> Ref;
+    fn IOSurfaceLock(surface: Ref, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceUnlock(surface: Ref, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceGetBaseAddress(surface: Ref) -> *mut c_void;
+    fn IOSurfaceGetBytesPerRow(surface: Ref) -> usize;
+    fn IOSurfaceAlignProperty(property: Ref, value: usize) -> usize;
+}
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn CFRelease(object: Ref);
+    fn CGContextFlush(c: Ref);
+}
+
+type IOSurfaceContextCreate = unsafe extern "C" fn(Ref, usize, usize, usize, usize, Ref, u32) -> Ref;
+
+/// `CGIOSurfaceContextCreate`, the Core Graphics call WebKit draws an accelerated canvas with
+/// (`ImageBufferIOSurfaceBackend`), if this system has it.
+fn iosurface_context_create() -> Option<IOSurfaceContextCreate> {
+    static CREATE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let f = *CREATE.get_or_init(|| unsafe { dlsym(-2isize as *mut c_void, c"CGIOSurfaceContextCreate".as_ptr()) as usize });
+    (f != 0).then(|| unsafe { std::mem::transmute::<usize, IOSurfaceContextCreate>(f) })
+}
+
+/// A BGRA IOSurface of `width` by `height`. Rows are padded as IOSurface wants them (Core
+/// Graphics' Metal path aborts on a row that isn't 16-byte aligned, e.g. 201 pixels wide).
+unsafe fn create_surface(width: usize, height: usize) -> Ref {
+    use core_foundation::base::TCFType;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    let key = |k: Ref| unsafe { CFString::wrap_under_get_rule(k as _) };
+    let props = unsafe {
+        CFDictionary::from_CFType_pairs(&[
+            (key(kIOSurfaceWidth), CFNumber::from(width as i64)),
+            (key(kIOSurfaceHeight), CFNumber::from(height as i64)),
+            (key(kIOSurfaceBytesPerElement), CFNumber::from(4i64)),
+            (key(kIOSurfaceBytesPerRow), CFNumber::from(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4) as i64)),
+            (key(kIOSurfacePixelFormat), CFNumber::from(0x4247_5241i64)), // 'BGRA'
+        ])
+    };
+    unsafe { IOSurfaceCreate(props.as_concrete_TypeRef() as Ref) }
 }
 
 impl Canvas {
-    /// A canvas drawing into `data` (premultiplied BGRA, `width * 4` per row, top row first),
-    /// which must outlive it.
-    pub fn new(data: &mut [u8], width: usize, height: usize) -> Option<Canvas> {
-        assert!(data.len() >= width * height * 4);
+    /// A transparent canvas of `width` by `height` pixels, y growing down.
+    ///
+    /// It draws into an IOSurface, as WebKit's accelerated canvas does: Core Graphics blends
+    /// into an IOSurface context with more precision than into a plain bitmap context (a fill
+    /// of `rgba(232, 240, 255, 10/255)` over `rgb(8, 20, 59)` gives 29 green there, 28 in a
+    /// bitmap), and only the IOSurface context matches WebKit. Where that context can't be made
+    /// it draws into a bitmap context, a level or two off in faint, layered fills.
+    pub fn new(width: usize, height: usize) -> Option<Canvas> {
+        if width == 0 || height == 0 {
+            return None;
+        }
         unsafe {
             let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            let ctx = CGBitmapContextCreate(
-                data.as_mut_ptr().cast(),
-                width,
-                height,
-                8,
-                width * 4,
-                space,
-                PREMULTIPLIED_FIRST_32_LITTLE,
-            );
+            let mut surface: Ref = std::ptr::null_mut();
+            let mut ctx: Ref = std::ptr::null_mut();
+            let mut pixels = Vec::new();
+            if let Some(create) = iosurface_context_create() {
+                surface = create_surface(width, height);
+                if !surface.is_null() {
+                    // (surface, width, height, bits per component, bits per pixel, space, info)
+                    ctx = create(surface, width, height, 8, 32, space, PREMULTIPLIED_FIRST_32_LITTLE);
+                    if ctx.is_null() {
+                        CFRelease(surface);
+                        surface = std::ptr::null_mut();
+                    }
+                }
+            }
+            if ctx.is_null() {
+                pixels = vec![0u8; width * height * 4];
+                ctx = CGBitmapContextCreate(
+                    pixels.as_mut_ptr().cast(),
+                    width,
+                    height,
+                    8,
+                    width * 4,
+                    space,
+                    PREMULTIPLIED_FIRST_32_LITTLE,
+                );
+            }
             if ctx.is_null() {
                 CGColorSpaceRelease(space);
                 return None;
@@ -227,12 +325,46 @@ impl Canvas {
             // The canvas's base transform: y grows down from the top edge.
             CGContextTranslateCTM(ctx, 0.0, height as f64);
             CGContextScaleCTM(ctx, 1.0, -1.0);
-            Some(Canvas { ctx, space, width, height })
+            Some(Canvas { ctx, space, surface, pixels, width, height })
         }
     }
 
-    pub fn raw(&self) -> Ref {
-        self.ctx
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Starts a frame: everything transparent, the drawing state as new.
+    pub fn begin(&self) {
+        unsafe {
+            CGContextSaveGState(self.ctx);
+            CGContextClearRect(self.ctx, CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(self.width as f64, self.height as f64)));
+        }
+    }
+
+    /// Ends the frame begun with `begin` and copies its pixels (premultiplied BGRA, `width * 4`
+    /// per row, top row first) into `out`.
+    pub fn finish(&self, out: &mut [u8]) {
+        let row = self.width * 4;
+        assert!(out.len() >= row * self.height);
+        unsafe {
+            CGContextRestoreGState(self.ctx);
+            CGContextFlush(self.ctx);
+            if self.surface.is_null() {
+                out[..row * self.height].copy_from_slice(&self.pixels[..row * self.height]);
+                return;
+            }
+            IOSurfaceLock(self.surface, 1, std::ptr::null_mut());
+            let base = IOSurfaceGetBaseAddress(self.surface) as *const u8;
+            let stride = IOSurfaceGetBytesPerRow(self.surface);
+            if stride == row {
+                std::ptr::copy_nonoverlapping(base, out.as_mut_ptr(), row * self.height);
+            } else {
+                for y in 0..self.height {
+                    std::ptr::copy_nonoverlapping(base.add(y * stride), out.as_mut_ptr().add(y * row), row);
+                }
+            }
+            IOSurfaceUnlock(self.surface, 1, std::ptr::null_mut());
+        }
     }
 
     pub fn save(&self) {
@@ -319,19 +451,6 @@ impl Canvas {
             };
             CGContextSaveGState(self.ctx);
             self.apply_shadow(shadow);
-            if exp("tlayer") {
-                CGContextBeginTransparencyLayer(self.ctx, std::ptr::null_mut());
-                CGContextBeginPath(self.ctx);
-                CGContextAddPath(self.ctx, path.0 .0);
-                CGContextClip(self.ctx);
-                self.paint(self.ctx, gradient, stops);
-                CGContextEndTransparencyLayer(self.ctx);
-                CGContextRestoreGState(self.ctx);
-                return;
-            }
-            for (name, q) in [("interp-none", 1), ("interp-low", 2), ("interp-high", 3), ("interp-medium", 4)] {
-                if exp(name) { CGContextSetInterpolationQuality(self.ctx, q); }
-            }
             // The gradient is drawn into a layer as large as the path's bounds are in device
             // pixels, and the layer is drawn over those bounds, casting the shadow.
             let rect = path.bounds();
@@ -343,7 +462,9 @@ impl Canvas {
             let layer = Owned(CGLayerCreateWithContext(self.ctx, layer_size, std::ptr::null_mut()), CGLayerRelease);
             if !layer.0.is_null() {
                 let lc = CGLayerGetContext(layer.0);
-                CGContextScaleCTM(lc, layer_size.width / rect.size.width, layer_size.height / rect.size.height);
+                // `layerSize.width() / rect.width()`, in `float`.
+                let ratio = |a: f64, b: f64| (a as f32 / b as f32) as f64;
+                CGContextScaleCTM(lc, ratio(layer_size.width, rect.size.width), ratio(layer_size.height, rect.size.height));
                 CGContextTranslateCTM(lc, -rect.origin.x, -rect.origin.y);
                 CGContextAddPath(lc, path.0 .0);
                 CGContextClip(lc);
@@ -408,9 +529,6 @@ impl Canvas {
             // drawn at its exact positions.
             let m = CGContextGetCTM(self.ctx);
             CGContextSetShouldSubpixelQuantizeFonts(self.ctx, m.b == 0.0 && m.c == 0.0);
-            if exp("smooth") { CGContextSetAllowsFontSmoothing(self.ctx, true); CGContextSetShouldSmoothFonts(self.ctx, true); }
-            if exp("nosmooth") { CGContextSetShouldSmoothFonts(self.ctx, false); }
-            if exp("nosubpos") { CGContextSetShouldSubpixelPositionFonts(self.ctx, false); }
             CGContextSetTextMatrix(self.ctx, CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
             CGContextSetTextPosition(self.ctx, fl(x), fl(y));
             CTFontDrawGlyphs(font, glyphs.as_ptr(), positions.as_ptr(), glyphs.len(), self.ctx);
@@ -430,7 +548,7 @@ impl Canvas {
         let mut components = Vec::with_capacity(stops.len() * 4);
         let mut locations = Vec::with_capacity(stops.len());
         for &(offset, color) in stops {
-            components.extend_from_slice(&color.components().map(|v| v as f32 as f64));
+            components.extend_from_slice(&color.components());
             locations.push(offset as f32 as f64);
         }
         let g = Owned(
@@ -461,6 +579,9 @@ impl Drop for Canvas {
         unsafe {
             CGContextRelease(self.ctx);
             CGColorSpaceRelease(self.space);
+            if !self.surface.is_null() {
+                CFRelease(self.surface);
+            }
         }
     }
 }

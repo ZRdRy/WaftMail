@@ -1,0 +1,350 @@
+//! `--demo reader-ai-e2e:<imap>:<smtp>:<model>`: the reader's AI end to end, driven by
+//! tests/reader_ai_e2e.rs against loopback servers only. On a new data directory the window
+//! saves the AI settings through the core (a custom service at the test's stand-in model, with a
+//! key), adds an account on the test's IMAP/SMTP servers, opens "Quarterly plan", selects its
+//! text and, in the 问 AI panel:
+//!
+//! 1. 解释这段: the answer appears piece by piece as the model writes it;
+//! 2. a typed question with 附上邮件正文 (the test checks the mail went with it);
+//! 3. a question the model fails on (500): the notice with 重试, which asks again;
+//! 4. a question the model refuses the key for (401): 更新密钥 sets AI up in the panel with a new
+//!    key, which is tested and saved, and the question is asked again by itself;
+//! 5. 停止 while the model is writing: what was written stays, no failure, the request ends;
+//! 6. the panel closed while the model is writing: the request ends;
+//! 7. with AI turned off, the panel sets AI up first.
+//!
+//! Each step prints `[ai-e2e] mark <step>` once done and what the panel shows as
+//! `[ai-e2e] panel …` lines.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, SaveAiConfigRequest, ServerConfig};
+
+use super::PanelKind;
+use crate::app::settings::field::FieldEvent;
+use crate::app::WaftApp;
+
+const USER: &str = "reader@example.test";
+const PASSWORD: &str = "loopback-app-password";
+pub(super) const SUBJECT: &str = "Quarterly plan";
+
+fn thread_by_subject(app: &WaftApp, subject: &str) -> Option<String> {
+    app.mailbox.threads.iter().find(|t| t.subject == subject).map(|t| t.id.clone())
+}
+
+/// What the panel shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PanelShown {
+    pub kind: Option<PanelKind>,
+    pub busy: bool,
+    pub result: String,
+    pub failure: Option<(String, String)>,
+    pub setting_up: bool,
+    pub setup_intro: Option<String>,
+    pub stop_button: bool,
+}
+
+impl WaftApp {
+    pub(super) fn panel_shown(&self) -> PanelShown {
+        let p = self.reader.translation.panel.as_ref();
+        PanelShown {
+            kind: p.map(|p| p.kind),
+            busy: p.is_some_and(|p| p.busy),
+            result: p.map(|p| p.result.clone()).unwrap_or_default(),
+            failure: p.and_then(|p| p.ai_failure.as_ref()).map(|f| (format!("{:?}", f.kind), f.message.clone())),
+            setting_up: p.is_some_and(|p| p.setup.is_some()),
+            setup_intro: p.and_then(|p| p.setup.as_ref()).and_then(|s| s.intro.clone()),
+            stop_button: p.is_some_and(|p| p.kind == PanelKind::Ai && p.busy),
+        }
+    }
+
+    pub(crate) fn reader_ai_e2e(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
+        let (Some(Some(imap)), Some(Some(smtp)), Some(Some(model))) = (ports.next(), ports.next(), ports.next()) else {
+            println!("[ai-e2e] FAIL: usage --demo reader-ai-e2e:<imap port>:<smtp port>:<model port>");
+            std::process::exit(1);
+        };
+        let Some(core) = self.mailbox.core.clone().filter(|core| core.mail_started()) else {
+            println!("[ai-e2e] FAIL: the mail code is not running (needs a new --data-dir)");
+            std::process::exit(1);
+        };
+        cx.spawn_in(window, async move |this, cx| match run(&this, core, imap, smtp, model, cx).await {
+            Ok(()) => {
+                println!("[ai-e2e] PASS");
+                cx.update(|_, cx| cx.quit()).ok();
+            }
+            Err(e) => {
+                println!("[ai-e2e] FAIL: {e}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    }
+}
+
+/// Polls `check` every 20 ms for up to `seconds`, the window drawn in between.
+pub(super) async fn wait_for<T>(
+    this: &WeakEntity<WaftApp>,
+    cx: &mut AsyncWindowContext,
+    what: &str,
+    seconds: u64,
+    mut check: impl FnMut(&mut WaftApp) -> Option<T>,
+) -> Result<T, String> {
+    let started = Instant::now();
+    loop {
+        let found = this
+            .update_in(cx, |app, _, cx| {
+                cx.notify();
+                check(app)
+            })
+            .map_err(|_| "the window closed".to_owned())?;
+        if let Some(found) = found {
+            println!("[ai-e2e] {what}");
+            return Ok(found);
+        }
+        if started.elapsed() > Duration::from_secs(seconds) {
+            return Err(format!("timed out waiting for: {what}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
+pub(super) fn ai_settings(url: &str, key: Option<&str>, enabled: bool) -> SaveAiConfigRequest {
+    SaveAiConfigRequest {
+        enabled,
+        provider_preset: "custom".into(),
+        base_url: url.into(),
+        model: "mock-chat".into(),
+        auto_analyze_phishing: false,
+        api_key: key.map(str::to_owned),
+    }
+}
+
+/// Adds the test's account and waits for `subject` to be listed and shown.
+pub(super) async fn open_mail(
+    this: &WeakEntity<WaftApp>,
+    core: &waftmail_core::Core,
+    imap: u16,
+    smtp: u16,
+    subject: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), String> {
+    core.add_password_account(AddPasswordAccountRequest {
+        provider: ProviderKind::CustomImap,
+        email: USER.into(),
+        display_name: Some("Reader".into()),
+        password: PASSWORD.into(),
+        color: None,
+        server_config: ServerConfig {
+            imap_host: "127.0.0.1".into(),
+            imap_port: imap,
+            imap_tls: true,
+            pop3: None,
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: smtp,
+            smtp_tls: "tls".into(),
+            needs_imap_id: false,
+            oauth_client_id: None,
+        },
+    })
+    .await
+    .map_err(|e| e.message().to_owned())?;
+    let id = wait_for(this, cx, "the mail is listed", 60, |app| thread_by_subject(app, subject)).await?;
+    this.update(cx, |app, cx| {
+        app.select_thread(&id);
+        cx.notify();
+    })
+    .map_err(|_| "the window closed".to_owned())?;
+    wait_for(this, cx, "the mail is shown", 30, |app| {
+        let card = app.reader.thread.as_ref()?.cards.first().filter(|c| c.msg.subject == subject)?;
+        let body = card.body.as_ref()?.borrow();
+        (!body.doc.body_text_content().trim().is_empty()).then_some(())
+    })
+    .await
+}
+
+/// Waits until the window's size, the reader's scroll position and the body's height have
+/// stayed the same for half a second: the panel closes itself when the first two change (as
+/// React's does on a scroll or resize), which a window still settling would do mid-step.
+pub(super) async fn settle(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let started = Instant::now();
+    let (mut last, mut since) = (String::new(), Instant::now());
+    loop {
+        let now = this
+            .update_in(cx, |app, window, cx| {
+                cx.notify();
+                let height = app.primary_card().and_then(|c| c.body.as_ref()).map(|b| b.borrow().doc.reader_layout().frame_height);
+                format!("{:?} {:?} {:?}", window.viewport_size(), app.reader_scroll.offset(), height)
+            })
+            .map_err(|_| "the window closed".to_owned())?;
+        if now != last {
+            (last, since) = (now, Instant::now());
+        } else if since.elapsed() > Duration::from_millis(500) {
+            println!("[ai-e2e] the window settled: {last}");
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err(format!("the window kept changing: {last}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
+async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, smtp: u16, model: u16, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{model}/v1");
+    let save = |req: SaveAiConfigRequest| {
+        let core = core.clone();
+        async move { core.save_ai_config(req).map_err(|e| e.to_string()) }
+    };
+    let saved = cx.background_executor().spawn(save(ai_settings(&url, Some("sk-e2e-reader"), true))).await?;
+    this.update(cx, |app, _| app.settings.ai.config = Some(saved)).map_err(|_| "the window closed".to_owned())?;
+    open_mail(this, &core, imap, smtp, SUBJECT, cx).await?;
+    settle(this, cx).await?;
+
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(|_| "the window closed".to_owned())
+    };
+    let open_panel = |cx: &mut AsyncWindowContext| {
+        update(cx, &mut |app, window, cx| {
+            let Some(body) = app.reader.thread.as_ref().and_then(|v| v.cards.first()).and_then(|c| c.body.clone()) else { return };
+            let text = {
+                let mut b = body.borrow_mut();
+                b.doc.select_all();
+                b.doc.selected_text().unwrap_or_default()
+            };
+            let anchor = (app.reader_left() + 60., 220., 240.);
+            app.open_text_panel(PanelKind::Ai, text, anchor, &Rc::downgrade(&body), window, cx);
+        })
+    };
+    // Done (or the panel gone, which the step then reports).
+    let idle = |app: &mut WaftApp| {
+        let shown = app.panel_shown();
+        (!shown.busy || shown.kind.is_none()).then_some(shown)
+    };
+    open_panel(cx)?;
+    // Drawn a few times: the panel closes itself when the reader scrolls or the window resizes.
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let opened = wait_for(this, cx, "the panel opened", 5, |app| Some(app.panel_shown())).await?;
+    if opened.kind != Some(PanelKind::Ai) || opened.setting_up || opened.busy {
+        return Err(format!("the panel isn't ready for a question: {opened:?}"));
+    }
+
+    // 1. 解释这段: the answer grows as it is written.
+    update(cx, &mut |app, _, cx| {
+        let question = app.lang.t("解释这段");
+        app.submit_panel_question(question, cx);
+    })?;
+    let mut seen = Vec::new();
+    let done = wait_for(this, cx, "the explanation finished", 30, |app| {
+        let shown = app.panel_shown();
+        if seen.last() != Some(&shown.result) {
+            seen.push(shown.result.clone());
+        }
+        (!shown.busy).then_some(shown)
+    })
+    .await?;
+    let growing = seen.iter().filter(|r| !r.is_empty()).count();
+    println!("[ai-e2e] explained: {} steps {:?} then {:?}", growing, seen, done);
+    if growing < 3 || done.failure.is_some() || done.kind.is_none() {
+        return Err(format!("the answer didn't arrive piece by piece: {seen:?} {done:?}"));
+    }
+    println!("[ai-e2e] mark explained");
+
+    // 2. A typed question, with the mail.
+    update(cx, &mut |app, _, cx| {
+        let Some(panel) = app.reader.translation.panel.as_mut() else { return };
+        panel.include_context = true;
+        if let Some(field) = panel.question.clone() {
+            field.update(cx, |f, cx| {
+                f.set_text("When does search ship?", cx);
+                cx.emit(FieldEvent::Submitted);
+            });
+        }
+    })?;
+    let asked = wait_for(this, cx, "the typed question was answered", 30, |app| idle(app).filter(|s| !s.result.is_empty())).await?;
+    println!("[ai-e2e] asked with the mail: {:?}", asked.result);
+    println!("[ai-e2e] mark context");
+
+    // 3. The model fails (500): 重试 asks again.
+    update(cx, &mut |app, _, cx| {
+        if let Some(panel) = app.reader.translation.panel.as_mut() {
+            panel.include_context = false;
+        }
+        app.ask_panel("fail-500 once".into(), None, cx);
+    })?;
+    let failed = wait_for(this, cx, "the request failed", 30, |app| idle(app).filter(|s| s.failure.is_some())).await?;
+    println!("[ai-e2e] failed: {failed:?}");
+    if failed.failure.as_ref().map(|f| f.0.as_str()) != Some("Server") || !failed.result.is_empty() {
+        return Err(format!("not a server failure: {failed:?}"));
+    }
+    update(cx, &mut |app, _, cx| app.ask_panel_again(cx))?;
+    let retried = wait_for(this, cx, "the retry was answered", 30, |app| idle(app).filter(|s| !s.result.is_empty())).await?;
+    println!("[ai-e2e] retried: {retried:?}");
+    if retried.failure.is_some() {
+        return Err(format!("the retry failed: {retried:?}"));
+    }
+    println!("[ai-e2e] mark retried");
+
+    // 4. The key is refused (401): 更新密钥 sets AI up in the panel, then the question again.
+    update(cx, &mut |app, _, cx| app.ask_panel("fail-401".into(), None, cx))?;
+    let refused = wait_for(this, cx, "the key was refused", 30, |app| idle(app).filter(|s| s.failure.is_some())).await?;
+    println!("[ai-e2e] refused: {refused:?}");
+    if refused.failure.as_ref().map(|f| f.0.as_str()) != Some("Key") {
+        return Err(format!("not a key failure: {refused:?}"));
+    }
+    update(cx, &mut |app, _, cx| {
+        if let Some(panel) = app.reader.translation.panel.as_mut() {
+            panel.fixing = true;
+            panel.setup = None;
+        }
+        cx.notify();
+    })?;
+    let fixing = wait_for(this, cx, "the panel sets AI up", 10, |app| Some(app.panel_shown()).filter(|s| s.setting_up)).await?;
+    println!("[ai-e2e] setting up: {fixing:?}");
+    update(cx, &mut |app, _, cx| {
+        let Some(key) = app.reader.translation.panel.as_ref().and_then(|p| p.setup.as_ref()).map(|s| s.key.clone()) else { return };
+        key.update(cx, |f, cx| {
+            f.set_text("sk-e2e-new", cx);
+            cx.emit(FieldEvent::Pasted);
+        });
+    })?;
+    let fixed = wait_for(this, cx, "set up again and answered", 30, |app| {
+        idle(app).filter(|s| !s.setting_up && !s.result.is_empty() && s.failure.is_none())
+    })
+    .await?;
+    let has_key = this.update(cx, |app, _| app.ai_config().has_api_key).map_err(|_| "gone")?;
+    println!("[ai-e2e] fixed: {fixed:?} key saved {has_key}");
+    println!("[ai-e2e] mark fixed");
+
+    // 5. 停止 while the model writes: what was written stays.
+    update(cx, &mut |app, _, cx| app.ask_panel("hang".into(), None, cx))?;
+    wait_for(this, cx, "the answer started", 30, |app| Some(app.panel_shown()).filter(|s| s.busy && s.stop_button && s.result.starts_with("Partial"))).await?;
+    update(cx, &mut |app, _, cx| app.stop_panel_answer(cx))?;
+    let stopped = wait_for(this, cx, "stopped", 5, |app| idle(app)).await?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let after = this.update(cx, |app, _| app.panel_shown()).map_err(|_| "gone")?;
+    println!("[ai-e2e] stopped: {stopped:?} then {after:?}");
+    if after.failure.is_some() || !after.result.starts_with("Partial") || after != stopped {
+        return Err(format!("the stop didn't keep what was written: {after:?}"));
+    }
+    println!("[ai-e2e] mark stopped");
+
+    // 6. The panel closed while the model writes.
+    update(cx, &mut |app, _, cx| app.ask_panel("hang".into(), None, cx))?;
+    wait_for(this, cx, "the answer started again", 30, |app| Some(app.panel_shown()).filter(|s| s.busy && s.result.starts_with("Partial"))).await?;
+    update(cx, &mut |app, window, cx| app.close_translation_panel(true, window, cx))?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    println!("[ai-e2e] mark closed");
+
+    // 7. AI off: the panel sets it up first.
+    let saved = cx.background_executor().spawn(save(ai_settings(&url, None, false))).await?;
+    this.update(cx, |app, _| app.settings.ai.config = Some(saved)).map_err(|_| "the window closed".to_owned())?;
+    open_panel(cx)?;
+    let setup = wait_for(this, cx, "the panel sets AI up first", 10, |app| Some(app.panel_shown()).filter(|s| s.setting_up)).await?;
+    println!("[ai-e2e] off: {setup:?}");
+    println!("[ai-e2e] mark off");
+    cx.background_executor().timer(Duration::from_millis(1500)).await;
+    Ok(())
+}

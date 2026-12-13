@@ -16,8 +16,8 @@
 //! accounts the desktop app saved (an upgrade path). Nothing does that today.
 //!
 //! The account secrets of the desktop app on **Windows** do not go through `keyring` but
-//! through `credentials/windows_store.rs` (DPAPI files under the desktop's directory), which
-//! this crate cannot redirect; see `waftmail-core`'s README.
+//! through `credentials/windows_store.rs` (DPAPI files under `dirs::data_local_dir()`); in the
+//! native client crates/waftmail-dirs answers that call from the store chosen here (see there).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -83,6 +83,17 @@ pub fn configure(store: CredentialStore) -> Result<(), String> {
 /// The store in use.
 pub fn current() -> CredentialStore {
     CONFIG.read().unwrap_or_else(|e| e.into_inner()).store.clone()
+}
+
+/// The store in use, which can no longer change if it is [`CredentialStore::Memory`], as when
+/// something is saved there. For credentials this process keeps outside this crate on behalf
+/// of the memory store: the desktop's Windows account-secret files (crates/waftmail-dirs).
+pub fn current_for_use() -> CredentialStore {
+    let mut config = CONFIG.write().unwrap_or_else(|e| e.into_inner());
+    if config.store == CredentialStore::Memory {
+        config.memory_written = true;
+    }
+    config.store.clone()
 }
 
 /// `keyring::Error`, with the variants `credentials.rs` tells apart.

@@ -7,6 +7,12 @@
 //!
 //! Escape and ✕ close it and give the focus back to the reader; a press elsewhere (but on the
 //! toolbar's translate button), scrolling the reader or resizing the window closes it.
+//!
+//! The same panel answers 问 AI from the text menu (`SelectionPanel` for `ai`): 解释这段, 提炼要点
+//! or a question typed, about the selected text (and the mail's text with 附上邮件正文), the
+//! answer shown as the model writes it with 停止 to end it; a failure says what to do next (重试,
+//! or 更新密钥 / 修改 AI 设置, which sets AI up in place and asks again). Without AI set up the
+//! panel sets it up first (`AiQuickSetup`). Closing the panel stops the answer.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -14,11 +20,15 @@ use std::time::Duration;
 
 use gpui::{
     canvas, deferred, div, percentage, prelude::*, px, Animation, AnimationExt, AnyElement, Bounds,
-    ClipboardItem, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Size, Transformation, Window,
+    ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Size, Subscription, Transformation, Window,
 };
+use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::TranslateSegmentsRequest;
 use waftmail_mail_view::MailBodyState;
+
+use crate::app::ai_ui::{self, QuickSetup};
+use crate::app::settings::field::{Field, FieldEvent};
 
 use super::translation::{js_trim, language_label, LANGUAGES};
 use super::{place, text_width};
@@ -26,10 +36,21 @@ use crate::app::WaftApp;
 use crate::theme::{shadows, Theme};
 use crate::widgets::icon;
 
+#[path = "ai_e2e.rs"]
+mod ai_e2e;
+
 /// `w-[332px]`.
 const WIDTH: f32 = 332.;
 
+/// What the panel does (`kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelKind {
+    Translate,
+    Ai,
+}
+
 pub(crate) struct Panel {
+    kind: PanelKind,
     text: String,
     message_id: String,
     target: String,
@@ -53,6 +74,17 @@ pub(crate) struct Panel {
     /// The language select's box, and its menu when open (the highlighted row).
     select_bounds: Rc<Cell<Bounds<Pixels>>>,
     select_open: Option<usize>,
+    /// 问 AI: the question field, 附上邮件正文, the last question asked (`aiRequest`: the
+    /// question and the mail sent with it), the answer being written (its request id), why the
+    /// last one failed, and AI being set up in place (`fixing`, or because it isn't set up).
+    question: Option<Entity<Field>>,
+    include_context: bool,
+    ai_request: Option<(String, Option<String>)>,
+    running: Option<String>,
+    ai_failure: Option<AiFailure>,
+    fixing: bool,
+    setup: Option<QuickSetup>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl WaftApp {
@@ -65,7 +97,8 @@ impl WaftApp {
         panel.result_text.borrow().selected()
     }
 
-    /// Opens the panel for `text`, selected in `source` with its anchor in the window.
+    /// Opens the translation panel for `text`, selected in `source` with its anchor in the
+    /// window.
     pub(super) fn open_translation_panel(
         &mut self,
         text: String,
@@ -74,6 +107,22 @@ impl WaftApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_text_panel(PanelKind::Translate, text, anchor, source, window, cx);
+    }
+
+    /// Opens the panel of `kind` for `text`.
+    pub(super) fn open_text_panel(
+        &mut self,
+        kind: PanelKind,
+        text: String,
+        anchor: (f32, f32, f32),
+        source: &Weak<RefCell<MailBodyState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.reader.translation.panel.take().and_then(|p| p.running) {
+            ai_ui::stop(&id);
+        }
         let source = source.upgrade();
         let message_id = self
             .reader
@@ -86,7 +135,25 @@ impl WaftApp {
         let target = self.default_translation_target();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let (question, subscriptions) = match kind {
+            PanelKind::Translate => (None, Vec::new()),
+            PanelKind::Ai => {
+                let t = self.theme();
+                let style = ai_ui::field_style(&t, 12., 16., Theme::alpha(t.ink, 0.5));
+                let placeholder = self.lang.t("输入问题");
+                let field = cx.new(|cx| Field::new(placeholder, false, style, window, cx));
+                let sub = cx.subscribe(&field, |app, f, event: &FieldEvent, cx| {
+                    if *event == FieldEvent::Submitted {
+                        let question = f.read(cx).text().to_owned();
+                        app.submit_panel_question(question, cx);
+                    }
+                    cx.notify();
+                });
+                (Some(field), vec![sub])
+            }
+        };
         self.reader.translation.panel = Some(Panel {
+            kind,
             text,
             message_id,
             target,
@@ -103,8 +170,104 @@ impl WaftApp {
             viewport: window.viewport_size(),
             select_bounds: Rc::new(Cell::new(Bounds::default())),
             select_open: None,
+            question,
+            include_context: false,
+            ai_request: None,
+            running: None,
+            ai_failure: None,
+            fixing: false,
+            setup: None,
+            _subscriptions: subscriptions,
         });
-        self.request_panel_translation(cx);
+        match kind {
+            PanelKind::Translate => self.request_panel_translation(cx),
+            PanelKind::Ai => {
+                if let Some(panel) = self.reader.translation.panel.as_mut() {
+                    panel.busy = false;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// `resetResult`: a new answer starts.
+    fn reset_panel_result(panel: &mut Panel) {
+        panel.generation += 1;
+        panel.result.clear();
+        panel.error.clear();
+        panel.ai_failure = None;
+        panel.busy = true;
+        panel.copied = None;
+    }
+
+    /// `submit`: the question (trimmed), with the mail when 附上邮件正文 is ticked.
+    fn submit_panel_question(&mut self, question: String, cx: &mut Context<Self>) {
+        let Some(panel) = self.reader.translation.panel.as_ref() else { return };
+        let context = panel.include_context.then(|| panel.message_id.clone());
+        self.ask_panel(question.trim().to_owned(), context, cx);
+    }
+
+    /// `ask`: the answer to `question`, written into the panel as it comes.
+    fn ask_panel(&mut self, question: String, context: Option<String>, cx: &mut Context<Self>) {
+        let core = self.mailbox.core.clone();
+        let Some(panel) = self.reader.translation.panel.as_mut() else { return };
+        if question.is_empty() || panel.busy {
+            return;
+        }
+        panel.ai_request = Some((question.clone(), context.clone()));
+        Self::reset_panel_result(panel);
+        let attempt = panel.generation;
+        let id = ai_ui::request_id();
+        panel.running = Some(id.clone());
+        let text = panel.text.clone();
+        let executor = cx.background_executor().clone();
+        let sample = format!("{}\n\n{}", self.lang.t("（示例邮箱没有连接 AI 服务，这是演示回答。）"), text.trim());
+        ai_ui::stream(
+            cx,
+            move |on_text| -> futures::future::BoxFuture<'static, Result<String, AiFailure>> {
+                use futures::FutureExt;
+                match core {
+                    Some(core) => core.ai_ask_mail_selection(text, question, context, id, move |s| on_text(s)).boxed(),
+                    None => ai_ui::sample_answer(executor, id, sample, move |s| on_text(s)).boxed(),
+                }
+            },
+            move |app, piece, cx| {
+                if let Some(panel) = app.reader.translation.panel.as_mut().filter(|p| p.generation == attempt) {
+                    panel.result.push_str(piece);
+                    cx.notify();
+                }
+            },
+            move |app, result, cx| {
+                let Some(panel) = app.reader.translation.panel.as_mut().filter(|p| p.generation == attempt) else { return };
+                match result {
+                    Ok(answer) => panel.result = answer,
+                    Err(failure) if failure.kind != AiFailureKind::Cancelled => panel.ai_failure = Some(failure),
+                    Err(_) => {}
+                }
+                panel.running = None;
+                panel.busy = false;
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// 停止: what was written so far stays; the request ends.
+    fn stop_panel_answer(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.reader.translation.panel.as_mut() else { return };
+        panel.generation += 1;
+        if let Some(id) = panel.running.take() {
+            ai_ui::stop(&id);
+        }
+        panel.busy = false;
+        cx.notify();
+    }
+
+    /// Asks the last question again (重试, or once AI is set up after a failure).
+    fn ask_panel_again(&mut self, cx: &mut Context<Self>) {
+        if let Some((question, context)) = self.reader.translation.panel.as_ref().and_then(|p| p.ai_request.clone()) {
+            self.ask_panel(question, context, cx);
+        }
     }
 
     /// `resetResult` and the request for the panel's text and target.
@@ -150,6 +313,9 @@ impl WaftApp {
 
     pub(super) fn close_translation_panel(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.reader.translation.panel.take() {
+            if let Some(id) = &panel.running {
+                ai_ui::stop(id);
+            }
             if refocus || panel.focus.is_focused(window) {
                 window.focus(&self.focus, cx);
             }
@@ -221,6 +387,10 @@ impl WaftApp {
             self.close_translation_panel(false, window, cx);
             return None;
         }
+        let ai_section = self.panel_ai_section(window, cx);
+        let setup_menu = self.render_quick_setup_menu(panel_setup, window, cx);
+        let panel = self.reader.translation.panel.as_ref()?;
+        let translating = panel.kind == PanelKind::Translate;
         let t = self.theme();
         let lang = self.lang;
         let viewport = window.viewport_size();
@@ -300,7 +470,7 @@ impl WaftApp {
                     .size(px(24.))
                     .rounded(px(6.))
                     .bg(t.accent_soft)
-                    .child(icon("languages", 14., t.accent_text)),
+                    .child(icon(if translating { "languages" } else { "sparkles" }, 14., t.accent_text)),
             )
             .child(
                 div()
@@ -309,9 +479,9 @@ impl WaftApp {
                     .text_size(px(13.))
                     .line_height(px(19.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(lang.t("翻译")),
+                    .child(lang.t(if translating { "翻译" } else { "问 AI" })),
             )
-            .child(select)
+            .when(translating, |d| d.child(select))
             .children(copy)
             .child(
                 icon_button("translation-panel-close")
@@ -327,7 +497,8 @@ impl WaftApp {
             .min_h_0()
             .overflow_y_scroll()
             .px(px(14.))
-            .py(px(12.));
+            .py(px(12.))
+            .children(ai_section.questions);
         if panel.busy {
             body = body.child(
                 div()
@@ -342,9 +513,29 @@ impl WaftApp {
                         Animation::new(Duration::from_secs(1)).repeat(),
                         |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
                     ))
-                    .child(lang.t("正在翻译…")),
+                    .child(div().flex_1().child(lang.t(if translating { "正在翻译…" } else { "生成中…" })))
+                    .when(!translating, |d| {
+                        d.child(
+                            div()
+                                .id("ai-panel-stop")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .bg(t.wash)
+                                .hover(|s| s.bg(t.wash_strong))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink)
+                                .child(icon("square-fill", 12., t.ink))
+                                .child(lang.t("停止"))
+                                .on_click(cx.listener(|app, _, _, cx| app.stop_panel_answer(cx))),
+                        )
+                    }),
             );
         }
+        body = body.children(ai_section.failure);
         if !panel.error.is_empty() {
             body = body.child(
                 div()
@@ -376,7 +567,12 @@ impl WaftApp {
         }
         if !panel.result.is_empty() {
             body = body.child(
-                div().text_size(px(14.)).line_height(px(22.75)).text_color(t.ink).child(crate::app::selectable::selectable_text(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(22.75))
+                    .text_color(t.ink)
+                    .when(!translating, |d| d.border_t_1().border_color(t.border).pt(px(10.)))
+                    .child(crate::app::selectable::selectable_text(
                     "translation-panel-result",
                     &panel.result_text,
                     panel.result.clone(),
@@ -432,7 +628,149 @@ impl WaftApp {
                 .size_full(),
             );
         let menu = panel.select_open.map(|highlighted| self.render_panel_select(highlighted, window, cx));
-        Some(deferred(div().absolute().size_full().child(content).children(menu)).with_priority(3).into_any_element())
+        Some(deferred(div().absolute().size_full().child(content).children(menu).children(setup_menu)).with_priority(3).into_any_element())
+    }
+
+    /// 问 AI's own part of the panel: the questions (or setting AI up), and a failure.
+    fn panel_ai_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AiSection {
+        let mut section = AiSection::default();
+        let ready = ai_ui::ready(&self.ai_config());
+        let lang = self.lang;
+        let Some(panel) = self.reader.translation.panel.as_mut().filter(|p| p.kind == PanelKind::Ai) else { return section };
+        let setting_up = !ready || panel.fixing;
+        if !setting_up {
+            panel.setup = None;
+        } else if panel.setup.is_none() {
+            let intro = panel.ai_failure.as_ref().filter(|_| panel.fixing).map(|f| lang.diagnostic(&f.message));
+            let setup = self.new_quick_setup("ai-panel", intro, panel_setup, panel_setup_ready, window, cx);
+            if let Some(panel) = self.reader.translation.panel.as_mut() {
+                panel.setup = Some(setup);
+            }
+        }
+        if setting_up {
+            section.questions.extend(self.render_quick_setup(panel_setup, window, cx));
+        }
+        let t = self.theme();
+        let Some(panel) = self.reader.translation.panel.as_ref() else { return section };
+        if !setting_up {
+            let busy = panel.busy;
+            let action = |id: &'static str, label: String| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .bg(t.wash)
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .when(busy, |d| d.opacity(0.5))
+                    .when(!busy, |d| d.hover(|s| s.bg(t.wash_strong)))
+                    .child(label)
+            };
+            let quick = |id: &'static str, source: &'static str, cx: &mut Context<Self>| {
+                let question = lang.t(source);
+                action(id, question.clone()).when(!busy, |d| {
+                    d.on_click(cx.listener(move |app, _, _, cx| app.submit_panel_question(question.clone(), cx)))
+                })
+            };
+            section.questions.push(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(quick("ai-panel-explain", "解释这段", cx))
+                    .child(quick("ai-panel-points", "提炼要点", cx))
+                    .into_any_element(),
+            );
+            if let Some(field) = panel.question.clone() {
+                let typed = !field.read(cx).text().trim().is_empty();
+                let focused = field.read(cx).is_focused(window);
+                let can_send = typed && !busy;
+                section.questions.push(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(32.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.surface)
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .when(focused, |d| {
+                                    d.child(div().absolute().top(px(-3.)).left(px(-3.)).right(px(-3.)).bottom(px(-3.)).rounded(px(8.)).border_2().border_color(t.accent))
+                                })
+                                .child(field.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("ai-panel-send")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .min_h(px(32.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .bg(t.accent_soft)
+                                .when(!can_send, |d| d.opacity(0.5))
+                                .when(can_send, |d| d.hover(|s| s.bg(t.wash_strong)))
+                                .child(icon("send", 14., t.accent_text))
+                                .when(can_send, |d| {
+                                    d.on_click(cx.listener(move |app, _, _, cx| {
+                                        let question = field.read(cx).text().to_owned();
+                                        app.submit_panel_question(question, cx);
+                                    }))
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let include = panel.include_context;
+            section.questions.push(
+                div()
+                    .id("ai-panel-context")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(t.ink_2)
+                    .child(ai_ui::check_box(&t, include).when(busy, |d| d.opacity(0.5)))
+                    .child(lang.t("附上邮件正文"))
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(panel) = app.reader.translation.panel.as_mut() {
+                                panel.include_context = !panel.include_context;
+                                cx.notify();
+                            }
+                        }))
+                    })
+                    .into_any_element(),
+            );
+        }
+        if let Some(failure) = panel.ai_failure.as_ref().filter(|_| !panel.busy && !panel.fixing) {
+            let retry: Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)> = Box::new(|app, _, cx| app.ask_panel_again(cx));
+            let setup: Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)> = Box::new(|app, _, cx| {
+                if let Some(panel) = app.reader.translation.panel.as_mut() {
+                    panel.fixing = true;
+                    panel.setup = None;
+                    cx.notify();
+                }
+            });
+            section.failure = ai_ui::failure_notice(&t, lang, "ai-panel-failure", failure, Some(retry), Some(setup), cx);
+        }
+        section
     }
 
     /// The select's menu, as WebKit opens a `<select>` (an NSMenu over the box, the chosen row
@@ -542,7 +880,35 @@ impl WaftApp {
         drop(text);
         window.focus(&panel.focus.clone(), cx);
         println!("reader-translate-result-select: selected {:?}", panel.result_text.borrow().selected());
+        // What ⌘C copies now (`copy`'s first source), without writing the clipboard.
+        cx.on_next_frame(window, |app, window, cx| {
+            println!("reader-translate-result-select: copy takes {:?}", app.selected_window_text(window, cx));
+        });
         cx.notify();
+    }
+}
+
+/// 问 AI's part of the panel, drawn before the rest borrows it.
+#[derive(Default)]
+struct AiSection {
+    questions: Vec<AnyElement>,
+    failure: Option<AnyElement>,
+}
+
+/// Where the panel's quick setup lives.
+fn panel_setup(app: &mut WaftApp) -> Option<&mut QuickSetup> {
+    app.reader.translation.panel.as_mut()?.setup.as_mut()
+}
+
+/// AI set up from the panel: the questions back, and the question that needed it asked again.
+fn panel_setup_ready(app: &mut WaftApp, _: &mut Window, cx: &mut Context<WaftApp>) {
+    let Some(panel) = app.reader.translation.panel.as_mut() else { return };
+    panel.fixing = false;
+    panel.setup = None;
+    let again = panel.ai_failure.is_some();
+    cx.notify();
+    if again {
+        app.ask_panel_again(cx);
     }
 }
 

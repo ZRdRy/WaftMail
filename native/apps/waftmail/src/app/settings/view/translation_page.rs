@@ -96,7 +96,7 @@ impl WaftApp {
                             .line_height(px(16.5))
                             .text_color(t.red)
                             .hover(|s| s.underline())
-                            .child(lang.t("清除密钥"))
+                            .child(waftmail_mail_view::skip_ink_text(lang.t("清除密钥")))
                             .on_click(cx.listener(|app, _, _, cx| app.clear_translation_key(cx))),
                     )
                 })
@@ -155,7 +155,7 @@ impl WaftApp {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.accent_text)
                                 .hover(|s| s.underline())
-                                .child(lang.t("仍然保存"))
+                                .child(waftmail_mail_view::skip_ink_text(lang.t("仍然保存")))
                                 .on_click(cx.listener(move |app, _, _, cx| app.keep_unverified_key(key.clone(), cx))),
                         )
                     }),

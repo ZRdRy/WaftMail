@@ -6,9 +6,12 @@
 //!   cargo run --release -p waftmail-launch-intro --example frames -- --bench <frames.tsv> [rounds] [filter]
 //!
 //! frames.tsv: name width height dpr time exitAt|inf drift pointerX pointerY dark(0|1) tagline
+//!
+//! The PNGs are drawn by one `Renderer` in turn, as an animation draws them, and each is checked
+//! against a fresh `render` of the same frame.
 
 use std::time::Instant;
-use waftmail_launch_intro::{render, render_into, Bitmap, Frame};
+use waftmail_launch_intro::{render, Bitmap, Frame, Renderer};
 
 struct Spec {
     name: String,
@@ -129,14 +132,18 @@ fn main() {
         let frames = read_frames(&args[1], args.get(3).map(String::as_str));
         let rounds: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
         let mut bitmap = Bitmap::default();
-        println!("{:<26} {:>8} {:>8} {:>8} {:>8}   (ms, {rounds} rounds, render_into / render)", "frame", "median", "min", "max", "alloc");
+        let mut renderer = Renderer::new();
+        println!(
+            "{:<26} {:>8} {:>8} {:>8} {:>8}   (ms, {rounds} rounds; Renderer::render_into, then render)",
+            "frame", "median", "min", "max", "fresh"
+        );
         for spec in &frames {
             let frame = spec.frame();
-            render_into(&frame, &mut bitmap); // warm up: fonts, sky
+            renderer.render_into(&frame, &mut bitmap); // warm up: surface, fonts, sky
             let mut times: Vec<f64> = (0..rounds)
                 .map(|_| {
                     let start = Instant::now();
-                    render_into(&frame, &mut bitmap);
+                    renderer.render_into(&frame, &mut bitmap);
                     start.elapsed().as_secs_f64() * 1000.0
                 })
                 .collect();
@@ -168,10 +175,20 @@ fn main() {
     };
     let out = std::path::Path::new(out);
     std::fs::create_dir_all(out).expect("out dir");
-    for spec in read_frames(tsv, args.get(2).map(String::as_str)) {
+    let frames = read_frames(tsv, args.get(2).map(String::as_str));
+    // The first frame a process draws can come out a level off in a few pixels; draw one first.
+    if let Some(first) = frames.first() {
+        let _ = render(&first.frame());
+    }
+    let mut renderer = Renderer::new();
+    for spec in frames {
         let start = Instant::now();
-        let mut bitmap = render(&spec.frame());
+        let mut bitmap = renderer.render(&spec.frame());
         let ms = start.elapsed().as_secs_f64() * 1000.0;
+        if render(&spec.frame()).bgra != bitmap.bgra {
+            eprintln!("{}: the renderer's frame differs from a fresh render", spec.name);
+            std::process::exit(1);
+        }
         #[cfg(target_os = "macos")]
         if !png::write(&mut bitmap, &out.join(format!("{}.png", spec.name))) {
             eprintln!("{}: could not write", spec.name);

@@ -82,6 +82,8 @@ pub struct System {
     pub menu_bar_room: Option<bool>,
     /// The notification permission as last read, for Settings.
     pub permission: Option<notify::Permission>,
+    /// A state shown whatever the system says (`--demo system-settings-notify-…`).
+    pub permission_pinned: bool,
     pub notifier: std::sync::Arc<dyn notify::Notifier>,
     pub autostart: autostart::Backend,
     _subscription: Option<waftmail_core::Subscription>,
@@ -115,6 +117,7 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         main: None,
         menu_bar_room: None,
         permission: None,
+        permission_pinned: false,
         notifier: notify::system_notifier(),
         autostart: autostart::Backend::for_run(data_dir.as_deref()),
         _subscription: subscription,

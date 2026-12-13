@@ -1531,7 +1531,13 @@ impl ComposeWindow {
         let bounds = field.input.read(cx).bounds()?;
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 32.).min(320.);
-        let origin: Point<Pixels> = point(bounds.left(), bounds.bottom() + px(2. + 4.));
+        // 4px under the combo box (its bottom is the input's 2px padding below the text line).
+        // Measured against WebKit, the list's border is at y=126 in a new message, a pixel
+        // above the text line's bottom + 6 here; so 5, down to the whole pixel.
+        let origin: Point<Pixels> = point(bounds.left(), (bounds.bottom() + px(5.)).floor());
+        // react-aria keeps the list under the field and makes it no taller than the space
+        // down to 12px above the window's edge (`containerPadding`); the rest scrolls.
+        let max_height = (f32::from(viewport.height) - f32::from(origin.y) - 12.).max(48.);
         let items = suggestions.into_iter().enumerate().map(|(i, s)| {
             let email = s.email.clone();
             div()
@@ -1566,6 +1572,8 @@ impl ComposeWindow {
                         .id("suggestions")
                         .occlude()
                         .w(px(width))
+                        .max_h(px(max_height))
+                        .overflow_y_scroll()
                         .rounded(px(12.))
                         .border_1()
                         .border_color(t.border_strong)

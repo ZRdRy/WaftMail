@@ -6,7 +6,8 @@
 // Build: swiftc -O native/scripts/intro-webkit.swift -o native/target/intro-webkit
 // Usage: intro-webkit <reference.html> <frames.tsv> <out-dir> [name-filter]
 //        intro-webkit <reference.html> --measure        (prints the scene's text widths)
-//        intro-webkit <reference.html> --probe          (prints how faint fills blend)
+//        intro-webkit <reference.html> --probe [a,b,…]  (prints how faint fills blend, or how
+//                                                         colour alphas are rounded)
 import Cocoa
 import WebKit
 
@@ -18,6 +19,7 @@ guard args.count >= 3 else {
 let page = URL(fileURLWithPath: args[1])
 let measureOnly = args[2] == "--measure" || args[2] == "--probe"
 let probeOnly = args[2] == "--probe"
+let alphaProbe = args.count > 3 && args[2] == "--probe" ? args[3] : nil
 let framesPath = measureOnly ? "" : args[2]
 let outDir = measureOnly ? URL(fileURLWithPath: "/") : URL(fileURLWithPath: args[3])
 let filter = args.count > 4 ? args[4] : nil
@@ -71,7 +73,8 @@ final class Runner: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if probeOnly {
-            web.evaluateJavaScript("introRef.probe()") { value, error in
+            let js = alphaProbe.map { "introRef.probeAlphas([\($0)])" } ?? "introRef.probe()"
+            web.evaluateJavaScript(js) { value, error in
                 print(value as? String ?? "error: \(String(describing: error))")
                 exit(0)
             }

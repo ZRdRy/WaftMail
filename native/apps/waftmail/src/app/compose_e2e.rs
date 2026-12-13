@@ -9,7 +9,8 @@
 //! 1. `draft-saved`: a new message typed, edited and saved again by the autosave: one draft,
 //!    in the database only (the app never puts drafts on the server).
 //! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
-//!    text, edited and sent: delivered once, the draft gone.
+//!    text (asked for again, its window comes forward), edited and sent: delivered once, the
+//!    draft gone.
 //! 3. `attachments`: a file from the picker's path, one over 20 MB (refused), one removed
 //!    after closing was refused while it was read, and a pasted picture; sent: the bytes
 //!    arrive exactly.
@@ -19,8 +20,10 @@
 //! 5. `archived`: a reply with 回复后归档 on: delivered, the conversation archived.
 //! 6. `reject-next` / `retried`: the server refuses a message: the send failed; 发送 pressed
 //!    twice on the reopened draft: delivered exactly once.
-//! 7. `windows`: two windows at once, the same draft opened twice brings its window forward,
-//!    and closing them all (as before an update) keeps the one with text as a draft.
+//! 7. `windows`: two windows at once, and closing them all (as before an update) keeps the
+//!    one with text as a draft and leaves none for the empty one.
+//! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 right after typing
+//!    leaves nothing behind (the autosave lands first), and 撤销 brings it back.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -518,5 +521,57 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         return Err("closing the empty window saved a draft".into());
     }
     checkpoint(cx, "windows").await?;
+
+    // 8. 存草稿 stores it and says so; 舍弃 throws it away after the saves on their way, with
+    // 撤销 in the main window bringing it back.
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a window for 存草稿").await?;
+    let saved_id = with(cx, w, |view, window, cx| {
+        view.type_message(&["ivan@example.test"], "Saved by the button", "<p>Kept.</p>", window, cx);
+        view.press_save(window, cx);
+        view.draft_id().to_owned()
+    })?;
+    wait_until(cx, "存草稿 closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
+    wait_until(cx, "已保存至草稿箱 is shown", 10, |cx| {
+        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已保存至草稿箱")).map_err(gone)
+    })
+    .await?;
+    if stored(&core, cx, &saved_id).await?.is_none_or(|r| r.subject != "Saved by the button") {
+        return Err("存草稿 did not store the draft".into());
+    }
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
+    let w = new_window(cx, &before, "a window for 舍弃").await?;
+    // Typed and thrown away at once: the autosave timer is still running (and a save may be
+    // on its way); the discard comes after it, so nothing is left behind.
+    let discarded_id = with(cx, w, |view, window, cx| {
+        view.type_message(&["judy@example.test"], "Thrown away", "<p>Gone.</p>", window, cx);
+        view.draft_id().to_owned()
+    })?;
+    pause(cx, 360).await;
+    with(cx, w, |view, window, cx| view.press_discard(window, cx))?;
+    wait_until(cx, "舍弃 closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
+    wait_until(cx, "已舍弃草稿 with 撤销 is shown", 10, |cx| {
+        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已舍弃草稿")).map_err(gone)
+    })
+    .await?;
+    pause(cx, 500).await;
+    if stored(&core, cx, &discarded_id).await?.is_some() || !drafts_titled(&core, cx, "Thrown away").await?.is_empty() {
+        return Err("舍弃 left the draft behind".into());
+    }
+    let pressed = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
+    if pressed.as_deref() != Some("撤销") {
+        return Err(format!("the toast's button was {pressed:?}, not 撤销"));
+    }
+    let started = Instant::now();
+    while stored(&core, cx, &discarded_id).await?.is_none_or(|r| r.subject != "Thrown away") {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("撤销 did not bring the draft back".into());
+        }
+        pause(cx, 50).await;
+    }
+    println!("[compose-e2e] 撤销 brought the discarded draft back");
+    checkpoint(cx, "saved-and-discarded").await?;
     Ok(())
 }

@@ -534,7 +534,7 @@ impl WaftApp {
                                 .text_size(px(12.))
                                 .text_color(t.red)
                                 .hover(|s| s.underline())
-                                .child(lang.t("移除"))
+                                .child(waftmail_mail_view::skip_ink_text(lang.t("移除")))
                                 .on_click(cx.listener(move |app, _, _, cx| app.revoke_image_sender(email.clone(), cx))),
                         )
                         .into_any_element(),

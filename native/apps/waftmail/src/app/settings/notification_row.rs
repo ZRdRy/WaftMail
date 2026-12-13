@@ -2,7 +2,8 @@
 //! that asks for it the first time, and one that opens the system's notification settings.
 //! The state is read when the window comes to the front (src/system/notify.rs). Nothing is
 //! drawn while it is unknown to the app (`null`) or unsupported, as in the app, or for the
-//! sample mailbox (the reference fixture has no notification API either).
+//! sample mailbox (the reference fixture has no notification API either) unless a demo pins a
+//! state (`--demo system-settings-notify-<state>`, as `settings-notify-<state>` in the reference).
 
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, Context, Global, Window};
@@ -23,8 +24,11 @@ impl Global for RowState {}
 
 impl WaftApp {
     pub(super) fn notification_permission_row(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.mailbox.core.as_ref()?;
-        let state = cx.try_global::<crate::system::System>()?.permission?;
+        let system = cx.try_global::<crate::system::System>()?;
+        if self.mailbox.core.is_none() && !system.permission_pinned {
+            return None;
+        }
+        let state = system.permission?;
         if state == Permission::Unsupported {
             return None;
         }

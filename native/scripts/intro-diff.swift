@@ -1,6 +1,6 @@
 // Finer comparison of two renders of the welcome scene than ui-compare's single threshold:
 // per region, the share of pixels whose largest channel difference (premultiplied RGBA, 0-255)
-// exceeds 40 (ui-compare's measure), 8 and 2, the largest difference and the mean.
+// exceeds 40 (ui-compare's measure), 8, 2 and 0, the largest difference and the mean.
 //
 // Build: swiftc -O native/scripts/intro-diff.swift -o native/target/intro-diff
 // Usage: intro-diff <reference.png> <other.png> [name:x,y,w,h ...]
@@ -31,7 +31,7 @@ for spec in args.dropFirst(3) {
     if n.count == 4 { regions.append((String(parts[0]), n[0], n[1], n[2], n[3])) }
 }
 for (name, rx, ry, rw, rh) in regions {
-    var over40 = 0, over8 = 0, over2 = 0, total = 0, largest = 0, sum = 0
+    var over40 = 0, over8 = 0, over2 = 0, over0 = 0, total = 0, largest = 0, sum = 0
     for y in max(0, ry)..<min(h, ry + rh) {
         for x in max(0, rx)..<min(w, rx + rw) {
             let i = (y * w + x) * 4
@@ -41,9 +41,10 @@ for (name, rx, ry, rw, rh) in regions {
             if m > 40 { over40 += 1 }
             if m > 8 { over8 += 1 }
             if m > 2 { over2 += 1 }
+            if m > 0 { over0 += 1 }
         }
     }
     let share = { (n: Int) in total > 0 ? Double(n) * 100 / Double(total) : 0 }
-    print(String(format: "%-8@ >40 %6.3f%%  >8 %6.3f%%  >2 %6.3f%%  max %3d  mean %.3f",
-                 name as NSString, share(over40), share(over8), share(over2), largest, total > 0 ? Double(sum) / Double(total) : 0))
+    print(String(format: "%-8@ >40 %6.3f%%  >8 %6.3f%%  >2 %6.3f%%  >0 %6.3f%%  max %3d  mean %.4f",
+                 name as NSString, share(over40), share(over8), share(over2), share(over0), largest, total > 0 ? Double(sum) / Double(total) : 0))
 }

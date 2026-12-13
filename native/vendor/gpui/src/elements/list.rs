@@ -71,6 +71,9 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    // WAFTMAIL: set by `reset_with_size_hints`: a change of width keeps each item's height as
+    // its hint until it is measured again (see `prepaint`).
+    keeps_hints: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -321,6 +324,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            keeps_hints: false,
         })))
     }
 
@@ -384,6 +388,7 @@ impl ListState {
         state.set_scroll_anchor(None);
         state.scrollbar_drag_start_height = None;
         state.items = Self::unmeasured_items(count, size_hint);
+        state.keeps_hints = false; // WAFTMAIL: see `reset_with_size_hints`.
     }
 
     // WAFTMAIL: a height hint for each item, as a web virtualizer's `estimateSize`: an item not
@@ -396,6 +401,7 @@ impl ListState {
         state.measuring_behavior.reset();
         state.set_scroll_anchor(None);
         state.scrollbar_drag_start_height = None;
+        state.keeps_hints = true;
         state.items = SumTree::from_iter(
             hints.into_iter().map(|height| ListItem::Unmeasured {
                 size_hint: Some(size(px(0.), height)),
@@ -875,7 +881,11 @@ impl StateInner {
         let height = self
             .scrollbar_drag_start_height
             .unwrap_or_else(|| self.items.summary().height);
-        (height - bounds.size.height).max(px(0.))
+        // WAFTMAIL: the list's padding counts, as it does in how far the list scrolls
+        // (`scroll`) and in a scrollbar drag (`set_offset_from_scrollbar`); upstream left it
+        // out here only, so the scrollbar saw a shorter list than the one it scrolls.
+        let padding = self.last_padding.unwrap_or_default();
+        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
     }
 
     fn visible_range(
@@ -1585,9 +1595,13 @@ impl Element for List {
         if last_item_width
             .is_none_or(|width| width != bounds.size.width - padding.along(Axis::Horizontal))
         {
+            // WAFTMAIL: a list reset with height hints keeps them, and an item's last height
+            // as its hint, as a web virtualizer keeps its measurements until the next ones
+            // (upstream drops them, and the first layout dropped the hints given).
+            let keeps_hints = state.keeps_hints;
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: if keeps_hints { item.size_hint() } else { None },
                     focus_handle: item.focus_handle(),
                 }),
                 (),

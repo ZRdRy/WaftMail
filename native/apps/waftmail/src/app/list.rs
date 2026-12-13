@@ -33,7 +33,6 @@ const REVEAL_FRAMES: u8 = 30;
 /// The list's top padding (`py(px(6.))` in `render_list`, the scroller's `py-1.5`).
 const LIST_PAD_TOP: f32 = 6.;
 /// What a read made to fail says (`ListData::fail`).
-
 const FAILED_READ: &str = "list_threads failed (a test made it fail)";
 
 /// `listStatus`.
@@ -533,7 +532,7 @@ impl WaftApp {
     /// MessageList's `estimateSize`: what a row not drawn yet counts for in the list's height
     /// (and its scrollbar) until it is drawn; 加载更早的邮件 is always laid out there, at its
     /// own height (`py-3` around a `py-1.5` button of 18px lines).
-    fn row_hints(&self, rows: &[Row]) -> Vec<Pixels> {
+    pub(super) fn row_hints(&self, rows: &[Row]) -> Vec<Pixels> {
         let compact = self.settings.values.list_density == "list";
         rows.iter()
             .map(|row| match row {

@@ -1609,7 +1609,7 @@ impl WaftApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.accent_text)
                                     .hover(|s| s.underline())
-                                    .child(lang.t(if id == "zoho" { "查看 Zoho 官方服务器配置" } else { "查看官方授权码获取入口" }))
+                                    .child(waftmail_mail_view::skip_ink_text(lang.t(if id == "zoho" { "查看 Zoho 官方服务器配置" } else { "查看官方授权码获取入口" })))
                                     .child(icon("external-link", 12., t.accent_text))
                                     .on_click(move |_, _, cx| cx.open_url(url)),
                             ),
@@ -1766,7 +1766,7 @@ impl WaftApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.accent)
                             .hover(|s| s.underline())
-                            .child(lang.t("使用 POP3 继续"))
+                            .child(waftmail_mail_view::skip_ink_text(lang.t("使用 POP3 继续")))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 if let Some(state) = app.mail.add_account.as_mut() {
                                     state.pop3 = true;
@@ -1814,7 +1814,7 @@ impl WaftApp {
                                 .text_color(t.accent_text)
                                 .hover(|s| s.underline())
                                 .child(provider_icon(&other_id, 13., t))
-                                .child(lang.tf("改用 {0} 登录", &[&lang.t(&other.name)]))
+                                .child(waftmail_mail_view::skip_ink_text(lang.tf("改用 {0} 登录", &[&lang.t(&other.name)])))
                                 .on_click(cx.listener(move |app, _, window, cx| app.choose_preset(&choose, window, cx))),
                         )
                 });
@@ -2105,7 +2105,7 @@ impl WaftApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.accent_text)
                             .hover(|s| s.underline())
-                            .child(lang.t(title))
+                            .child(waftmail_mail_view::skip_ink_text(lang.t(title)))
                             .child(icon("external-link", 12., t.accent_text))
                             .on_click(move |_, _, cx| cx.open_url(url)),
                     )

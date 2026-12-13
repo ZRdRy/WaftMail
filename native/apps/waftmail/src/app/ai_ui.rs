@@ -1,0 +1,666 @@
+//! What the AI features of the reader share (src/lib/aiStream.ts, AiFailureNotice.tsx,
+//! AiQuickSetup.tsx, KeyPageLink.tsx): answers that arrive as they are written and the Stop
+//! that ends them, a failure said in plain words with the one thing to do next, and setting
+//! AI up where it was asked for.
+//!
+//! Answers come from the mail core (`assistant.rs`, the desktop's `ai.rs`); the sample mailbox
+//! has no core and no network, so there a stand-in writes a short answer piece by piece (and
+//! stops when told), and setup is kept in memory (settings/ai.rs).
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use futures::{FutureExt, StreamExt};
+use gpui::{
+    canvas, div, percentage, prelude::*, px, Animation, AnimationExt, AnyElement, BackgroundExecutor, Bounds, Context, Div, Entity,
+    Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Subscription, Transformation, Window,
+};
+use waftmail_core::assistant::{AiFailure, AiFailureKind};
+use waftmail_core::models::{AiConfig, AiTestResult, SaveAiConfigRequest};
+
+use crate::app::settings::ai::{key_page, on_this_computer, AI_PRESETS};
+use crate::app::settings::field::{Field, FieldEvent, FieldStyle};
+use crate::app::WaftApp;
+use crate::i18n::Lang;
+use crate::theme::{shadows, Theme};
+use crate::widgets::icon;
+
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+    Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a }
+}
+
+/// `bg-[rgba(220,38,38,0.1)]` of failures.
+pub const FAILURE_BG: Rgba = rgba(220, 38, 38, 0.1);
+
+/// `needsSetup`: fixed by changing the service, key or model, so offered as setup.
+pub fn needs_setup(kind: AiFailureKind) -> bool {
+    matches!(kind, AiFailureKind::Setup | AiFailureKind::Key | AiFailureKind::Quota | AiFailureKind::Model | AiFailureKind::Region)
+}
+
+/// `worthRetrying`: might work if tried again as it is.
+pub fn worth_retrying(kind: AiFailureKind) -> bool {
+    matches!(
+        kind,
+        AiFailureKind::RateLimited
+            | AiFailureKind::Timeout
+            | AiFailureKind::Network
+            | AiFailureKind::Server
+            | AiFailureKind::Rejected
+            | AiFailureKind::Output
+            | AiFailureKind::App
+    )
+}
+
+/// A fresh id for one request (`requestId`), which Stop names.
+pub fn request_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Requests the sample mailbox's stand-in was told to stop.
+static SAMPLE_STOPPED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// `stop`: ends the answer `request_id` is writing (the core's, or the stand-in's).
+pub fn stop(request_id: &str) {
+    if !waftmail_core::Core::ai_cancel(request_id) {
+        SAMPLE_STOPPED.lock().unwrap().get_or_insert_with(HashSet::new).insert(request_id.to_owned());
+    }
+}
+
+/// The sample mailbox's stand-in for a model: `answer` written four characters at a time,
+/// 30ms apart, until done or stopped.
+pub fn sample_answer(
+    executor: BackgroundExecutor,
+    request_id: String,
+    answer: String,
+    on_text: impl Fn(&str) + Send + Sync + 'static,
+) -> impl Future<Output = Result<String, AiFailure>> + Send + 'static {
+    async move {
+        let chars: Vec<char> = answer.chars().collect();
+        for piece in chars.chunks(4) {
+            executor.timer(Duration::from_millis(30)).await;
+            if SAMPLE_STOPPED.lock().unwrap().as_mut().is_some_and(|s| s.remove(&request_id)) {
+                return Err(AiFailure { kind: AiFailureKind::Cancelled, message: "已停止".into(), detail: String::new() });
+            }
+            on_text(&piece.iter().collect::<String>());
+        }
+        Ok(answer)
+    }
+}
+
+/// Runs a request that streams its answer (`streamAi`): `on_piece` with each piece as it is
+/// written, then `on_done` with the result. Both run on the window's thread; pieces still on
+/// their way once the result is in are dropped (the result is what to keep).
+pub fn stream<T: Send + 'static, F, S>(
+    cx: &mut Context<WaftApp>,
+    start: S,
+    on_piece: impl Fn(&mut WaftApp, &str, &mut Context<WaftApp>) + 'static,
+    on_done: impl FnOnce(&mut WaftApp, Result<T, AiFailure>, &mut Context<WaftApp>) + 'static,
+) where
+    F: Future<Output = Result<T, AiFailure>> + Send + 'static,
+    S: FnOnce(Box<dyn Fn(&str) + Send + Sync>) -> F,
+{
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+    let request = start(Box::new(move |piece: &str| {
+        let _ = tx.unbounded_send(piece.to_owned());
+    }));
+    cx.spawn(async move |this, cx| {
+        let mut request = Box::pin(request.fuse());
+        let mut open = true;
+        let result = loop {
+            if !open {
+                break request.await;
+            }
+            futures::select_biased! {
+                result = request => break result,
+                piece = rx.next() => match piece {
+                    Some(piece) => {
+                        if this.update(cx, |app, cx| on_piece(app, &piece, cx)).is_err() {
+                            return;
+                        }
+                    }
+                    None => open = false,
+                },
+            }
+        };
+        let _ = this.update(cx, |app, cx| on_done(app, result, cx));
+    })
+    .detach();
+}
+
+/// `AiFailureNotice`: the message in plain words, with 更新密钥 / 修改 AI 设置 (`on_setup`) when
+/// setup fixes it, else 重试 (`on_retry`) when trying again might. Nothing for a stop.
+pub fn failure_notice(
+    t: &Theme,
+    lang: Lang,
+    id: &'static str,
+    failure: &AiFailure,
+    on_retry: Option<Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>>,
+    on_setup: Option<Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>>,
+    cx: &mut Context<WaftApp>,
+) -> Option<AnyElement> {
+    if failure.kind == AiFailureKind::Cancelled {
+        return None;
+    }
+    let setup = on_setup.filter(|_| needs_setup(failure.kind));
+    let retry = on_retry.filter(|_| setup.is_none() && worth_retrying(failure.kind));
+    let action = |id: &'static str, label: String, run: Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>, cx: &mut Context<WaftApp>| {
+        div()
+            .id(id)
+            .flex_none()
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|s| s.underline())
+            .child(label)
+            .on_click(cx.listener(move |app, _, window, cx| run(app, window, cx)))
+    };
+    let setup_label = lang.t(if failure.kind == AiFailureKind::Key { "更新密钥" } else { "修改 AI 设置" });
+    Some(
+        div()
+            .id(id)
+            .flex()
+            .items_start()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(FAILURE_BG)
+            .px(px(10.))
+            .py(px(6.))
+            .text_size(px(11.5))
+            .line_height(px(15.8125))
+            .text_color(t.red)
+            .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
+            .child(div().min_w_0().flex_1().child(lang.diagnostic(&failure.message)))
+            .when_some(setup, |d, run| d.child(action("ai-failure-setup", setup_label, run, cx)))
+            .when_some(retry, |d, run| d.child(action("ai-failure-retry", lang.t("重试"), run, cx)))
+            .into_any_element(),
+    )
+}
+
+/// The spinner of a request in progress (`LoaderCircle animate-spin`).
+pub fn spinner(id: &'static str, size: f32, color: Rgba) -> AnyElement {
+    icon("loader-circle", size, color)
+        .with_animation(id, Animation::new(Duration::from_secs(1)).repeat(), |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))))
+        .into_any_element()
+}
+
+/// `KeyPageLink`: where the chosen service's keys are made, opened in the browser.
+pub fn key_page_link(t: &Theme, lang: Lang, id: &'static str, service: &str) -> Option<Div> {
+    let (name, url) = key_page(service)?;
+    // A Chinese name sits in the sentence without spaces around it.
+    let han = name.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let text = if han { lang.tf("前往{0}获取密钥", &[&lang.t(name)]) } else { lang.tf("前往 {0} 获取密钥", &[name]) };
+    Some(
+        div().flex().child(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.accent_text)
+                .hover(|s| s.underline())
+                .child(text)
+                .child(icon("external-link", 12., t.accent_text))
+                .on_click(move |_, _, cx| cx.open_url(url)),
+        ),
+    )
+}
+
+/// A checkbox as WebKit draws one on macOS: a rounded square, the accent with a white tick
+/// when checked.
+pub fn check_box(t: &Theme, checked: bool) -> Div {
+    div()
+        .flex_none()
+        .size(px(14.))
+        .rounded(px(3.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| d.bg(t.accent).child(icon("check", 10., gpui::white().into())))
+        .when(!checked, |d| {
+            d.border_1()
+                .border_color(Theme::alpha(t.ink, 0.28))
+                .bg(if t.dark { Theme::alpha(gpui::white().into(), 0.06) } else { gpui::white().into() })
+        })
+}
+
+/// A field's text style at `size`px (`text-xs`, `text-[12px]`): the placeholder in `placeholder`.
+pub fn field_style(t: &Theme, size: f32, line_height: f32, placeholder: Rgba) -> FieldStyle {
+    let (selection, selection_inactive) = if t.dark {
+        (gpui::rgb(0x3f638b).into(), gpui::rgb(0x464646).into())
+    } else {
+        (gpui::rgb(0xb3d7ff).into(), gpui::rgb(0xdcdcdc).into())
+    };
+    FieldStyle { size, line_height, color: t.ink, placeholder, selection, selection_inactive }
+}
+
+/// Where a quick setup lives, so its fields and buttons can find it again.
+pub type SetupSlot = fn(&mut WaftApp) -> Option<&mut QuickSetup>;
+/// What to do once AI works (`onReady`).
+pub type SetupReady = fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>);
+
+/// `AiQuickSetup`'s state.
+pub struct QuickSetup {
+    pub id: &'static str,
+    pub intro: Option<String>,
+    pub preset: String,
+    pub base_url: Entity<Field>,
+    pub model: Entity<Field>,
+    pub key: Entity<Field>,
+    pub more: bool,
+    pub busy: bool,
+    pub result: Option<AiTestResult>,
+    last_tried: String,
+    /// The service select's box, and its menu while open (the highlighted row).
+    select_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub select_open: Option<usize>,
+    ready: SetupReady,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WaftApp {
+    /// A quick setup for `slot`, starting from the saved service; the key field takes the
+    /// focus.
+    pub(crate) fn new_quick_setup(
+        &mut self,
+        id: &'static str,
+        intro: Option<String>,
+        slot: SetupSlot,
+        ready: SetupReady,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> QuickSetup {
+        let cfg = self.ai_config();
+        let t = self.theme();
+        let style = field_style(&t, 12., 18., t.ink_3);
+        let preset = if cfg.provider_preset.is_empty() { "deepseek".to_owned() } else { cfg.provider_preset.clone() };
+        let base = if cfg.base_url.is_empty() { AI_PRESETS[0].2.to_owned() } else { cfg.base_url.clone() };
+        let model_name = if cfg.model.is_empty() { AI_PRESETS[0].3.to_owned() } else { cfg.model.clone() };
+        let mut field = |text: &str, placeholder: &str, secure: bool| {
+            cx.new(|cx| {
+                let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
+                f.secure = secure;
+                f.set_text(text, cx);
+                f
+            })
+        };
+        let base_url = field(&base, "https://api.example.com/v1", false);
+        let model = field(&model_name, "model-name", false);
+        let key = field("", "", true);
+        let edited = move |app: &mut WaftApp, event: &FieldEvent, cx: &mut Context<WaftApp>| {
+            if *event == FieldEvent::Changed {
+                if let Some(setup) = slot(app) {
+                    setup.result = None;
+                }
+                cx.notify();
+            }
+        };
+        let subscriptions = vec![
+            cx.subscribe(&base_url, move |app, _, event: &FieldEvent, cx| edited(app, event, cx)),
+            cx.subscribe(&model, move |app, _, event: &FieldEvent, cx| edited(app, event, cx)),
+            cx.subscribe_in(&key, window, move |app, f, event: &FieldEvent, window, cx| {
+                let typed = f.read(cx).text().trim().to_owned();
+                let Some(setup) = slot(app) else { return };
+                let filled = !setup.base_url.read(cx).text().trim().is_empty() && !setup.model.read(cx).text().trim().is_empty();
+                let fresh = typed != setup.last_tried;
+                match event {
+                    FieldEvent::Pasted if !typed.is_empty() && filled => app.connect_quick_setup(slot, Some(typed), window, cx),
+                    FieldEvent::Blurred if !typed.is_empty() && fresh && app.quick_setup_can_connect(slot, cx) => {
+                        app.connect_quick_setup(slot, Some(typed), window, cx)
+                    }
+                    FieldEvent::Submitted if app.quick_setup_can_connect(slot, cx) => app.connect_quick_setup(slot, None, window, cx),
+                    _ => {}
+                }
+                cx.notify();
+            }),
+        ];
+        let focus = key.read(cx).focus_handle(cx);
+        window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        QuickSetup {
+            id,
+            intro,
+            more: preset == "custom",
+            preset,
+            base_url,
+            model,
+            key,
+            busy: false,
+            result: None,
+            last_tried: String::new(),
+            select_bounds: Rc::new(Cell::new(Bounds::default())),
+            select_open: None,
+            ready,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// `savedKey`: the key saved for this service and address can be used again.
+    fn quick_setup_saved_key(&mut self, slot: SetupSlot, cx: &Context<Self>) -> bool {
+        let cfg = self.ai_config();
+        let Some(setup) = slot(self) else { return false };
+        cfg.has_api_key && cfg.provider_preset == setup.preset && cfg.base_url == setup.base_url.read(cx).text().trim()
+    }
+
+    /// `canConnect`.
+    fn quick_setup_can_connect(&mut self, slot: SetupSlot, cx: &Context<Self>) -> bool {
+        let saved = self.quick_setup_saved_key(slot, cx);
+        let Some(setup) = slot(self) else { return false };
+        let base = setup.base_url.read(cx).text().trim().to_owned();
+        let needs_key = !saved && setup.preset != "ollama" && !on_this_computer(&base);
+        !setup.busy && !base.is_empty() && !setup.model.read(cx).text().trim().is_empty() && (!needs_key || !setup.key.read(cx).text().trim().is_empty())
+    }
+
+    /// `choose`: a service from the select (its address and model, but for 自定义).
+    fn choose_quick_setup_preset(&mut self, slot: SetupSlot, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setup) = slot(self) else { return };
+        setup.select_open = None;
+        if let Some(preset) = AI_PRESETS.iter().find(|p| p.0 == id && p.0 != "custom") {
+            let (base, model) = (setup.base_url.clone(), setup.model.clone());
+            base.update(cx, |f, cx| f.set_text(preset.2, cx));
+            model.update(cx, |f, cx| f.set_text(preset.3, cx));
+        }
+        let Some(setup) = slot(self) else { return };
+        if id == "custom" {
+            setup.more = true;
+        }
+        setup.preset = id;
+        setup.result = None;
+        let focus = setup.key.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// `connect`: tested with the typed key (else the saved one), then saved with AI on, and
+    /// `onReady`.
+    fn connect_quick_setup(&mut self, slot: SetupSlot, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let auto = self.ai_config().auto_analyze_phishing;
+        let Some(setup) = slot(self) else { return };
+        if setup.busy {
+            return;
+        }
+        let typed = typed.unwrap_or_else(|| setup.key.read(cx).text().trim().to_owned());
+        setup.last_tried = typed.clone();
+        let request = SaveAiConfigRequest {
+            enabled: true,
+            provider_preset: setup.preset.clone(),
+            base_url: setup.base_url.read(cx).text().trim().to_owned(),
+            model: setup.model.read(cx).text().trim().to_owned(),
+            auto_analyze_phishing: auto,
+            // Empty would delete a saved key; none keeps it.
+            api_key: (!typed.is_empty()).then_some(typed),
+        };
+        setup.busy = true;
+        setup.result = None;
+        let ready = setup.ready;
+        let test = self.ai_test_request(request.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let tested = test.await.unwrap_or_else(|e| AiTestResult { ok: false, message: e, detail: String::new(), latency_ms: 0 });
+            if !tested.ok {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(setup) = slot(app) {
+                        setup.busy = false;
+                        setup.result = Some(tested);
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+            let Ok(save) = this.update(cx, |app, cx| app.ai_save_request(request, cx)) else { return };
+            let saved = save.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match saved {
+                    Ok(cfg) => {
+                        app.settings.ai.config = Some(cfg);
+                        if let Some(setup) = slot(app) {
+                            setup.busy = false;
+                            let key = setup.key.clone();
+                            key.update(cx, |f, cx| f.set_text("", cx));
+                        }
+                        ready(app, window, cx);
+                    }
+                    Err(e) => {
+                        if let Some(setup) = slot(app) {
+                            setup.busy = false;
+                            setup.result = Some(AiTestResult { ok: false, message: e, detail: String::new(), latency_ms: 0 });
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `AiQuickSetup`: the line, the service, the key and 连接, a failed test, the key page
+    /// and 地址与模型 (the address and model).
+    pub(crate) fn render_quick_setup(&mut self, slot: SetupSlot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme();
+        let lang = self.lang;
+        let saved = self.quick_setup_saved_key(slot, cx);
+        let can_connect = self.quick_setup_can_connect(slot, cx);
+        let setup = slot(self)?;
+        let id = setup.id;
+        let placeholder = if saved {
+            lang.t("••••••••（已保存）")
+        } else if setup.preset == "ollama" {
+            lang.t("本地 Ollama 可留空")
+        } else {
+            lang.t("粘贴 API 密钥")
+        };
+        if setup.key.read(cx).placeholder() != placeholder.as_str() {
+            setup.key.update(cx, |f, cx| f.set_placeholder(placeholder, cx));
+        }
+        let control = if t.dark { rgba(255, 255, 255, 0.085) } else { rgba(15, 18, 28, 0.055) };
+        let control_hover = if t.dark { rgba(255, 255, 255, 0.13) } else { rgba(15, 18, 28, 0.09) };
+        let field = |f: &Entity<Field>, cx: &mut Context<Self>| {
+            let focused = f.read(cx).is_focused(window);
+            div()
+                .h(px(28.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if focused { t.accent } else { t.border })
+                .bg(t.paper)
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .child(f.clone())
+        };
+        let label = AI_PRESETS.iter().find(|p| p.0 == setup.preset).map(|p| lang.t(p.1)).unwrap_or_else(|| setup.preset.clone());
+        let bounds = setup.select_bounds.clone();
+        let select = div()
+            .id(("ai-setup-select", id.len()))
+            .relative()
+            .h(px(28.))
+            .w_full()
+            .rounded(px(7.))
+            .bg(control)
+            .hover(|s| s.bg(control_hover))
+            .flex()
+            .items_center()
+            .pl(px(10.))
+            .pr(px(28.))
+            .text_size(px(12.))
+            .text_color(t.ink)
+            .child(div().line_height(px(18.)).whitespace_nowrap().child(label))
+            .child(div().absolute().right(px(8.)).top(px(7.)).child(icon("chevrons-up-down", 14., t.ink_3)))
+            .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(setup) = slot(app) {
+                    setup.select_open = Some(AI_PRESETS.iter().position(|p| p.0 == setup.preset).unwrap_or(0));
+                    cx.notify();
+                }
+            }));
+        let busy = setup.busy;
+        let connect_label = lang.t(if busy { "连接中…" } else { "连接" });
+        let connect = div()
+            .id(("ai-setup-connect", id.len()))
+            .flex_none()
+            .h(px(28.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(7.))
+            .bg(t.accent)
+            .shadow(shadows(&t.shadow_sm))
+            .text_color(gpui::white())
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!can_connect, |d| d.opacity(0.45))
+            .when(busy, |d| d.child(spinner("ai-setup-spin", 14., gpui::white().into())))
+            .child(connect_label)
+            .when(can_connect, |d| d.on_click(cx.listener(move |app, _, window, cx| app.connect_quick_setup(slot, None, window, cx))));
+        let failed = setup.result.as_ref().filter(|r| !r.ok).map(|r| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .rounded(px(8.))
+                .bg(FAILURE_BG)
+                .px(px(10.))
+                .py(px(6.))
+                .text_size(px(11.5))
+                .line_height(px(15.8125))
+                .text_color(t.red)
+                .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
+                .child(div().min_w_0().child(lang.diagnostic(&r.message)))
+        });
+        let more = setup.more;
+        let toggle = div()
+            .id(("ai-setup-more", id.len()))
+            .ml_auto()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .text_size(px(11.))
+            .line_height(px(16.5))
+            .text_color(t.ink_3)
+            .hover(|s| s.text_color(t.ink))
+            .child(lang.t("地址与模型"))
+            .child(icon("chevron-down", 12., t.ink_3).with_transformation(Transformation::rotate(percentage(if more { 0.5 } else { 0. }))))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(setup) = slot(app) {
+                    setup.more = !setup.more;
+                    cx.notify();
+                }
+            }));
+        let links = div().flex().items_center().justify_between().gap(px(8.)).children(key_page_link(&t, lang, "ai-setup-key-page", &setup.preset)).child(toggle);
+        let address = more.then(|| div().flex().flex_col().gap(px(6.)).child(field(&setup.base_url, cx)).child(field(&setup.model, cx)));
+        let intro = setup.intro.clone().unwrap_or_else(|| lang.t("选一个 AI 服务，粘贴它的密钥就能用。密钥只保存在这台电脑上。"));
+        let key = setup.key.clone();
+        Some(
+            div()
+                .relative()
+                .rounded(px(12.))
+                .bg(t.wash)
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .text_size(px(12.))
+                .text_color(t.ink_2)
+                .child(div().line_height(px(19.5)).child(intro))
+                .child(select)
+                .child(div().flex().items_center().gap(px(6.)).child(field(&key, cx).flex_1().min_w_0()).child(connect))
+                .children(failed)
+                .child(links)
+                .children(address)
+                .into_any_element(),
+        )
+    }
+
+    /// The service select's menu while it is open, as WebKit opens a `<select>` (an NSMenu
+    /// over the box, the chosen row over it), in window coordinates: the owner puts it in a
+    /// layer over the whole window.
+    pub(crate) fn render_quick_setup_menu(&mut self, slot: SetupSlot, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme();
+        let lang = self.lang;
+        const ITEM: f32 = 22.;
+        const PAD: f32 = 5.;
+        let viewport = window.viewport_size();
+        let setup = slot(self)?;
+        let highlighted = setup.select_open?;
+        let (anchor, current) = (setup.select_bounds.get(), setup.preset.clone());
+        let labels: Vec<String> = AI_PRESETS.iter().map(|p| lang.t(p.1)).collect();
+        let widest = labels.iter().map(|l| crate::compose::exact::text_width(window, l, 13., FontWeight::NORMAL)).fold(0., f32::max);
+        let width = (widest + 22. + 20. + 2. * PAD).max(f32::from(anchor.size.width) + 10.).ceil();
+        let height = AI_PRESETS.len() as f32 * ITEM + 2. * PAD;
+        let chosen = AI_PRESETS.iter().position(|p| p.0 == current).unwrap_or(0);
+        let mut top = f32::from(anchor.top()) + (f32::from(anchor.size.height) - ITEM) / 2. - PAD - chosen as f32 * ITEM;
+        top = top.min(f32::from(viewport.height) - height - 6.).max(6.);
+        let left = (f32::from(anchor.left()) - 22. + 7. - PAD).max(6.).min(f32::from(viewport.width) - width - 6.);
+        let items = AI_PRESETS.iter().zip(labels).enumerate().map(|(ix, (preset, label))| {
+            let lit = ix == highlighted;
+            let id = preset.0.to_owned();
+            div()
+                .id(("ai-setup-choice", ix))
+                .relative()
+                .h(px(ITEM))
+                .flex()
+                .items_center()
+                .pl(px(22.))
+                .pr(px(20.))
+                .rounded(px(5.))
+                .text_size(px(13.))
+                .line_height(px(16.))
+                .whitespace_nowrap()
+                .text_color(if lit { gpui::white().into() } else { t.ink })
+                .when(lit, |d| d.bg(t.accent))
+                .when(ix == chosen, |d| {
+                    d.child(div().absolute().left(px(6.)).top(px(5.)).child(icon("check", 12., if lit { gpui::white().into() } else { t.ink })))
+                })
+                .child(label)
+                .on_mouse_move(cx.listener(move |app, _, _, cx| {
+                    if let Some(s) = slot(app) {
+                        if s.select_open != Some(ix) {
+                            s.select_open = Some(ix);
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_click(cx.listener(move |app, _, window, cx| app.choose_quick_setup_preset(slot, id.clone(), window, cx)))
+        });
+        Some(
+            div()
+                .id("ai-setup-select-layer")
+                .absolute()
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(s) = slot(app) {
+                            s.select_open = None;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(top))
+                        .left(px(left))
+                        .w(px(width))
+                        .p(px(PAD))
+                        .rounded(px(10.))
+                        .bg(Theme::over(t.menu_bg, if t.dark { gpui::rgb(0x22242b) } else { gpui::rgb(0xffffff) }))
+                        .shadow(shadows(&t.menu_shadow))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(items),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// What a quick setup or answer needs of a config (`aiReady`).
+pub fn ready(cfg: &AiConfig) -> bool {
+    crate::app::settings::ai::ai_ready(cfg)
+}

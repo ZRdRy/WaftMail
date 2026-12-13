@@ -30,7 +30,8 @@ function Save-Shot([string]$Name, [string[]]$Arguments) {
     $data = Join-Path ([IO.Path]::GetTempPath()) ("waft-smoke-$Name-" + [Guid]::NewGuid().ToString('N'))
     $log = Join-Path $OutputDirectory "$Name.log"
     $errorLog = Join-Path $OutputDirectory "$Name.stderr.log"
-    $allArguments = @('--data-dir', $data, '--seed', '--size', '1280x820') + $Arguments
+    # The hosted runner's screen is 1024x768; Windows keeps a window inside it.
+    $allArguments = @('--data-dir', $data, '--seed', '--size', '1000x700') + $Arguments
     $process = Start-Process -FilePath $Binary -ArgumentList $allArguments -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
     $hwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 90; $i++) {

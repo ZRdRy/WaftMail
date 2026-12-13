@@ -45,15 +45,6 @@ void waft_native_window_leave_fullscreen(void *view) {
     if (window.styleMask & NSWindowStyleMaskFullScreen) [window toggleFullScreen:nil];
 }
 
-// Whether any of this app's windows other than panels is on screen or in the Dock.
-bool waft_native_any_window_on_screen(void) {
-    for (NSWindow *window in NSApp.windows) {
-        if ([window isKindOfClass:NSPanel.class]) continue;
-        if (window.isVisible || window.miniaturized) return true;
-    }
-    return false;
-}
-
 // ---- The Dock --------------------------------------------------------------------------
 
 // Shows `label` on the Dock icon, or nothing for NULL.

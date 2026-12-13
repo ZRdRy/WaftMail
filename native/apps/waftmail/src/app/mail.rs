@@ -294,6 +294,8 @@ impl WaftApp {
                 }
             }
         }));
+        // WebDAV account sync starts with the mail code (settings/webdav.rs).
+        self.watch_account_sync(&core, window, cx);
         if let Err(e) = core.start_mail(MailOptions { credentials, ..MailOptions::default() }) {
             eprintln!("[waftmail-native] the mail code did not start: {e}");
             self.mail._events = None;

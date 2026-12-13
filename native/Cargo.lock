@@ -8806,7 +8806,6 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "csv",
- "dirs 7.0.0",
  "dom_query",
  "flate2",
  "futures",
@@ -8844,11 +8843,20 @@ dependencies = [
  "unicode-security",
  "url",
  "uuid",
+ "waftmail-dirs",
  "waftmail-host",
  "waftmail-keychain",
  "waftmail-tls-roots",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "waftmail-dirs"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "waftmail-keychain",
 ]
 
 [[package]]
@@ -8918,6 +8926,8 @@ dependencies = [
 name = "waftmail-mail-view"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "core-graphics",
  "core-text",
  "gpui",
  "image",

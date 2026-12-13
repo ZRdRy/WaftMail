@@ -27,7 +27,7 @@ use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches
 use super::{toast::ToastKind, MenuAction, WaftApp, MONO};
 use crate::compose::ReplyMode;
 use crate::i18n::Lang;
-use crate::motion::{Spring, SPRING_SNAPPY, SPRING_TACTILE, TRANSITION_FAST};
+use crate::motion::{Spring, Transition, SPRING_SNAPPY, SPRING_TACTILE, TRANSITION_BASE, TRANSITION_FAST};
 use crate::model::{reader_date, BodyRead, Thread};
 use crate::scrollbar::{gutter_px, Source};
 use crate::theme::{shadows, Shadow, Theme};
@@ -74,6 +74,12 @@ pub(crate) struct Card {
     chevron: Spring,
     /// How many times the chevron set off, which names its animation.
     chevron_turns: u32,
+    /// The body's opacity, faded in and out over `TRANSITION_BASE` as the card opens and folds
+    /// (`AnimatePresence initial={false}`: a card open when the conversation opens doesn't fade).
+    /// A folded card keeps its body on screen until it has faded out.
+    fade: Transition,
+    /// How many times the fade set off, which names its animation and its exit.
+    fades: u32,
     /// Why the body couldn't be read.
     pub error: Option<String>,
     /// The body's focus (the frame's in the app). Made at the first render after the card.
@@ -94,6 +100,8 @@ impl Card {
             blocked_images: 0,
             chevron: Spring::at_rest(SPRING_SNAPPY, if expanded { 0. } else { -90. }),
             chevron_turns: 0,
+            fade: Transition::at_rest(TRANSITION_BASE, if expanded { 1. } else { 0. }),
+            fades: 0,
             error: None,
             focus: None,
         }
@@ -672,10 +680,16 @@ impl WaftApp {
         if !view.flat() {
             if let Some(card) = view.cards.get_mut(ix) {
                 card.expanded = !card.expanded;
-                card.chevron.retarget(if card.expanded { 0. } else { -90. }, Instant::now());
+                let now = Instant::now();
+                card.chevron.retarget(if card.expanded { 0. } else { -90. }, now);
                 card.chevron_turns += 1;
+                card.fade.animate(if card.expanded { 1. } else { 0. }, now);
+                card.fades += 1;
                 if card.expanded {
-                    self.fill_card(&thread, card);
+                    // Opened again while it fades out: the body still shown comes back.
+                    if card.body.is_none() {
+                        self.fill_card(&thread, card);
+                    }
                 } else {
                     if card.focus.as_ref().is_some_and(|f| f.is_focused(window)) {
                         window.focus(&self.focus, cx);
@@ -683,7 +697,19 @@ impl WaftApp {
                     if self.reader.recipients.as_ref().is_some_and(|(id, _)| *id == card.msg.id) {
                         self.reader.recipients = None;
                     }
-                    card.drop_body();
+                    // The body goes, with everything it loaded, once it has faded out.
+                    let (id, fades) = (card.msg.id.clone(), card.fades);
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(TRANSITION_BASE.duration + FRAME).await;
+                        let _ = this.update(cx, |app, cx| {
+                            let card = app.reader.thread.as_mut().and_then(|v| v.cards.iter_mut().find(|c| c.msg.id == id));
+                            if let Some(card) = card.filter(|c| !c.expanded && c.fades == fades) {
+                                card.drop_body();
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                 }
             }
         }
@@ -943,7 +969,30 @@ impl WaftApp {
             .when(!expanded, |d| d.hover(move |s| s.bg(hover)))
             .child(header)
             .child(div().px(px(16.)).mb(px(8.)).child(self.security_line(card, cx)))
-            .when(expanded, |d| d.child(div().pl(px(56.)).pr(px(16.)).pb(px(16.)).children(self.body_blocks(card, ix, cx))))
+            .children(self.card_body(card, ix, cx))
+    }
+
+    /// An open card's body (`motion.div key="card-body"`), fading in as it opens and out as it
+    /// folds (opacity over `TRANSITION_BASE`), shown until it has faded out.
+    fn card_body(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = Instant::now();
+        let (opacity, done) = card.fade.sample(now);
+        if !card.expanded && done {
+            return None;
+        }
+        let body = div().pl(px(56.)).pr(px(16.)).pb(px(16.)).children(self.body_blocks(card, ix, cx));
+        if done {
+            return Some(body.opacity(opacity).into_any_element());
+        }
+        let fade = card.fade;
+        Some(
+            body.with_animation(
+                SharedString::from(format!("card-body-{ix}-{}", card.fades)),
+                Animation::new(fade.remaining(now) + FRAME),
+                move |d, _| d.opacity(fade.sample(Instant::now()).0),
+            )
+            .into_any_element(),
+        )
     }
 
     /// Line 1 of a message's header: the sender, their address, the unsubscribe and draft chips,
@@ -1395,7 +1444,8 @@ impl WaftApp {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.accent_text)
                     .underline()
-                    .child(lang.t("显示这封邮件的图片"))
+                    // Underlined around the descenders, as WebKit draws the app's link.
+                    .child(waftmail_mail_view::skip_ink_text(lang.t("显示这封邮件的图片")))
                     .on_mouse_down(MouseButton::Left, keep_press)
                     .on_click(cx.listener(move |app, _, _, cx| app.show_card_images(ix, cx))),
             )
@@ -1627,7 +1677,7 @@ impl WaftApp {
     /// `--demo thread…` for screenshots and checks, on the conversation given with `--select`:
     /// `thread-expand:<i>` (a click on card i's header, as "thread-middle" does with the 4th),
     /// `thread-collapse` (the newest folded), `thread-focus:<i>` (opened from a search result at
-    /// message i), `thread-memory:<n>` (the newest folded and expanded n times, 150ms apart,
+    /// message i), `thread-memory:<n>` (the newest folded and expanded n times, 300ms apart,
     /// printing "thread-memory start" and "thread-memory done" to stderr for a footprint), and
     /// `thread-reply:<i>` (回复 on card i), `thread-recipients:<i>` (card i's recipients open).
     pub(super) fn thread_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1691,6 +1741,22 @@ impl WaftApp {
                 })
                 .detach();
             }
+            // Card i folded, opened, folded and opened again 300ms apart, 8s after start ("thread-fold
+            // start" on stderr 4s before): frames of the body's fade.
+            "thread-fold" => {
+                let ix = arg.unwrap_or(1);
+                cx.spawn_in(window, async move |this, cx| {
+                    let executor = cx.background_executor().clone();
+                    executor.timer(Duration::from_millis(4000)).await;
+                    eprintln!("thread-fold start");
+                    executor.timer(Duration::from_millis(4000)).await;
+                    for _ in 0..4 {
+                        let _ = this.update_in(cx, |app, window, cx| app.toggle_card(ix, window, cx));
+                        executor.timer(Duration::from_millis(300)).await;
+                    }
+                })
+                .detach();
+            }
             "thread-memory" => {
                 let times = arg.unwrap_or(50);
                 let last = count.saturating_sub(1);
@@ -1702,7 +1768,8 @@ impl WaftApp {
                     pause(4000).await;
                     for _ in 0..times * 2 {
                         let _ = this.update_in(cx, |app, window, cx| app.toggle_card(last, window, cx));
-                        pause(150).await;
+                        // Past the body's 200 ms fade-out, so each fold drops it.
+                        pause(300).await;
                     }
                     pause(2000).await;
                     eprintln!("thread-memory done");

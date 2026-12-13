@@ -72,7 +72,7 @@ pub struct Theme {
     pub backdrop: Rgba,
 }
 
-pub const LIGHT: Theme = Theme {
+pub const LIGHT: Theme = for_platform(Theme {
     dark: false,
     sidebar: rgba(241, 243, 246, 0.72),
     list_bg: hex(0xf6f7f9),
@@ -126,9 +126,9 @@ pub const LIGHT: Theme = Theme {
     liquid_hover: rgba(15, 18, 28, 0.06),
     keycap_bg: hex(0xe9ecf2),
     backdrop: hex(0xe4e6ea),
-};
+});
 
-pub const DARK: Theme = Theme {
+pub const DARK: Theme = for_platform(Theme {
     dark: true,
     sidebar: rgba(20, 21, 26, 0.62),
     list_bg: hex(0x121316),
@@ -182,7 +182,31 @@ pub const DARK: Theme = Theme {
     liquid_hover: rgba(255, 255, 255, 0.11),
     keycap_bg: hex(0x393d49),
     backdrop: hex(0x1e1f24),
-};
+});
+
+/// The tokens the desktop app changes on Windows and Linux, where its window is opaque (lib.rs
+/// sets `transparent = false` there) and no vibrancy shows through the sidebar
+/// (index.css, `:root[data-window-platform]`). `backdrop`, the window's own colour behind
+/// everything, is `--waftmail-bg` there: the app paints it on Windows and Linux (main.rs). On
+/// macOS the tokens are used as they are.
+const fn for_platform(theme: Theme) -> Theme {
+    #[cfg(target_os = "windows")]
+    {
+        // windowsPalette.json: one surface for the window, the sidebar, the list and the paper,
+        // and the active row's own colour on it.
+        let surface = if theme.dark { rgba(23, 24, 28, 1.0) } else { rgba(248, 249, 251, 1.0) };
+        let row_active_bg = if theme.dark { hex(0x22242c) } else { hex(0xeaf0fc) };
+        Theme { sidebar: surface, list_bg: surface, paper: surface, row_active_bg, backdrop: surface, ..theme }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        // "An opaque canvas keeps the sidebar readable on Linux desktops without a compositor."
+        let sidebar = if theme.dark { hex(0x1d1f24) } else { hex(0xeff1f5) };
+        Theme { sidebar, backdrop: theme.list_bg, ..theme }
+    }
+    #[cfg(target_os = "macos")]
+    theme
+}
 
 impl Theme {
     /// `top` composited over `under` (source-over), opaque if `under` is.

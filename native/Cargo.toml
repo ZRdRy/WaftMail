@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mail-html", "crates/mail-view", "crates/waftmail-core", "crates/waftmail-host", "crates/waftmail-keychain", "crates/waftmail-tls-roots", "crates/remote-images", "apps/reader-prototype", "apps/reader-snapshot", "apps/waftmail", "crates/rich-text", "apps/editor-demo", "crates/launch-intro"]
+members = ["crates/mail-html", "crates/mail-view", "crates/waftmail-core", "crates/waftmail-host", "crates/waftmail-keychain", "crates/waftmail-dirs", "crates/waftmail-tls-roots", "crates/remote-images", "apps/reader-prototype", "apps/reader-snapshot", "apps/waftmail", "crates/rich-text", "apps/editor-demo", "crates/launch-intro"]
 
 [workspace.package]
 edition = "2021"

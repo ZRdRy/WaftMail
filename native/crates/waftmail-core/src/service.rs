@@ -132,15 +132,10 @@ impl Core {
     /// code for one data directory only; starting it for another is an error. The credential
     /// store can be chosen once per process.
     ///
-    /// Not supported on Windows yet: there the desktop keeps account secrets in its own
-    /// encrypted files (`src-tauri/src/credentials/windows_store.rs`), which cannot be
-    /// separated from the desktop app's yet.
+    /// On Windows the desktop keeps account secrets in encrypted files of its own
+    /// (`src-tauri/src/credentials/windows_store.rs`); here they go where the credential store
+    /// says, never into the desktop app's directory (crates/waftmail-dirs).
     pub fn start_mail(&self, options: MailOptions) -> Result<()> {
-        if cfg!(windows) {
-            return Err(Error::from(
-                "Windows 上的原生客户端暂不支持邮件同步：桌面端的账号凭据存储还不能与原生客户端分开。",
-            ));
-        }
         let mut running = RUNNING_FOR.lock().unwrap_or_else(|e| e.into_inner());
         match running.as_ref() {
             Some(dir) if dir == self.data_dir() && self.mail_started() => return Ok(()),

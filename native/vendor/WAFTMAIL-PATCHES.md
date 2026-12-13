@@ -19,6 +19,8 @@ source so it can be rebased or sent upstream.
 | harfrust | 0.16.2 | https://github.com/harfbuzz/harfrust | MIT |
 | gpui | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
 | gpui_platform_apple | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
+| gpui_platform_windows | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
+| gpui_renderer_wgpu | 0.3.0 | https://github.com/zed-industries/zed | Apache-2.0 |
 
 The reference for every behaviour is WebKit, the engine the current WaftMail reader uses,
 then the HTML and CSS specifications. Each change was checked by rendering the same
@@ -835,8 +837,18 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   below landed short. React's list is a virtualizer whose rows not drawn count at
   `estimateSize` (26 for a date heading, 84 or 54 for a conversation); these two calls give
   each item such a hint (the existing `Unmeasured { size_hint }`, which upstream only sets
-  to one height for all), replaced by the real height once the item is drawn. Additive:
-  nothing upstream calls them.
+  to one height for all), replaced by the real height once the item is drawn. The first
+  layout, and any change of the list's width (as when the scrollbar's gutter appears),
+  marks every item unmeasured; upstream drops the heights there, which dropped the hints
+  before anything was drawn. A list reset with hints (`StateInner::keeps_hints`) keeps
+  them there instead, and each measured item's last height as its hint, as the web
+  virtualizer keeps its measurements until it has new ones. Other lists are unchanged.
+- **The scrollbar counts the list's padding** (`elements/list.rs` `max_scroll_offset`, behind
+  `ListState::max_offset_for_scrollbar`). How far a list scrolls (`scroll`) and a scrollbar
+  drag (`set_offset_from_scrollbar`) count its top and bottom padding; the offset reported
+  to a scrollbar didn't, so the thumb was drawn for a list shorter by its padding (the mail
+  list's thumb 2px longer than WebKit's for the scroller's `py-1.5`) and reached the end of
+  its track before the list did.
 
 - **Images drawing pixels they share** (`waftmail_shared_pixels.rs`, `assets.rs`
   `RenderImage::from_shared`, `atlas_bytes`; `window.rs` `paint_image`; `gpui.rs`).
@@ -996,6 +1008,17 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     forward 1.78 → 1.22; English unchanged (the new-message address row differs only by the
     Gmail icon, an SVG that loads asynchronously and is missing from about a third of
     captures with either build). Test: `apps/waftmail/tests/system_font_cjk_punctuation.rs`.
+
+## gpui_platform_windows and gpui_renderer_wgpu
+Vendored only so the Windows backend and the Linux renderer and text system build against the
+patched gpui above; nothing they draw is changed.
+- **`FontRun::letter_spacing`** (`gpui_platform_windows/src/direct_write.rs`,
+  `gpui_renderer_wgpu/src/cosmic_text_system.rs` `clip_font_runs`). The crates.io sources
+  build `FontRun` without the field gpui's `letter-spacing` patch added, which fails to
+  compile; they now pass the run's spacing on, which gpui's line layout applies after shaping
+  on every platform. Checked by building both on GitHub's Windows and Linux runners
+  (`.github/workflows/native.yml`); the `FontRun`s built in gpui_renderer_wgpu's own tests are
+  not patched, as those tests are not built here.
 
 ## Known gaps
 - **Backdrop filters.**

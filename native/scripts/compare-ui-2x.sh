@@ -21,9 +21,13 @@
 #   adds no differences of its own. The on-screen window has rounded corners and traffic lights
 #   that a drawing of the window's content doesn't.
 #
-# WAFT_NO_BUILD=1 uses the binaries as they are.
+# WAFT_NO_BUILD=1 uses the binaries as they are. The whole run holds scripts/locked.sh's build
+# lock, so no other build replaces target/release/waftmail-native while it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]; then
+  exec scripts/locked.sh scripts/compare-ui-2x.sh "$@"
+fi
 out=${1:?usage: scripts/compare-ui-2x.sh <out-dir> [thread-id] [--scale S] [--onscreen]}
 shift
 select=t01
@@ -45,7 +49,8 @@ if [ "${WAFT_NO_BUILD:-0}" != 1 ]; then
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("executable"):
-        print(message["executable"])')
+        print(message["executable"])' || true)
+  [ -n "$exe" ] || { echo "cargo build --features ui-snapshot failed:" >&2; cargo build --release -p waftmail-native --features ui-snapshot 2>&1 | grep -E '^error' -A5 >&2; exit 1; }
   cp "$exe" "$snapshot.new"
   grep -q "$marker" "$snapshot.new" || { echo "the build at $exe has no --snapshot (another build replaced it); run again" >&2; exit 1; }
   mv "$snapshot.new" "$snapshot"

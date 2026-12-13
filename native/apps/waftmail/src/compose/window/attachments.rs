@@ -116,23 +116,24 @@ impl ComposeWindow {
                 Source::Path(path) => cx.background_spawn(async move { std::fs::read(path) }).await,
             };
             let attachment = match bytes {
-                Ok(bytes) => Some(match store.stage(bytes).await {
-                    Ok((staged_id, size)) => ComposeAttachment {
+                Ok(bytes) => match store.stage(bytes).await {
+                    Ok((staged_id, size)) => Some(ComposeAttachment {
                         filename,
                         mime_type,
                         data_base64: String::new(),
                         staged_id: Some(staged_id),
                         size: Some(size),
-                    },
+                    }),
                     // Staging is an optimisation; the attachment still travels inline without it.
-                    Err(bytes) => ComposeAttachment {
+                    Err(Some(bytes)) => Some(ComposeAttachment {
                         filename,
                         mime_type,
                         data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
                         staged_id: None,
                         size: None,
-                    },
-                }),
+                    }),
+                    Err(None) => None,
+                },
                 Err(_) => None,
             };
             let _ = this.update(cx, |view, cx| {

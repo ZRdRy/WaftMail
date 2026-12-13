@@ -3,7 +3,7 @@
 //! gear, ⌘, (which also closes it) and `open_settings` from elsewhere (`setSettingsOpen(true,
 //! tab)`); Escape, the close button and a click beside the dialog close it.
 //!
-//! 通用, 账号 (`accounts.rs`; its WebDAV 同步 card says it isn't ported), 联系人, 阅读, 撰写与签名,
+//! 通用, 账号 (`accounts.rs`, with its WebDAV 同步 card in `webdav.rs`), 联系人, 阅读, 撰写与签名,
 //! 翻译 (`translation.rs`), 快捷键, Agent 访问 and 关于 are drawn and work; AI 与安全 is listed and
 //! says the native client doesn't have it yet.
 //!
@@ -24,6 +24,8 @@ pub(crate) mod notification_row;
 pub mod translation;
 pub mod values;
 mod view;
+/// WebDAV 同步 on 账号 (`WebDavSettings`, `WebDavCredentialSettings`).
+pub mod webdav;
 
 pub(crate) use view::compact_row_line;
 
@@ -116,6 +118,8 @@ pub struct SettingsState {
     pub translation: translation::TranslationSettings,
     /// AI 与安全 (`ai.rs`), and the AI settings as last read or saved.
     pub ai: ai::AiSettings,
+    /// WebDAV 同步 on 账号 (`webdav.rs`).
+    pub webdav: webdav::WebDavState,
 }
 
 /// The language and theme the window opens in: with a mail database, the ones saved in
@@ -157,6 +161,7 @@ impl SettingsState {
             agent: Default::default(),
             translation: Default::default(),
             ai: Default::default(),
+            webdav: Default::default(),
         }
     }
 }
@@ -577,6 +582,8 @@ impl WaftApp {
             }
             // 账号 with a row's form open: `accounts-edit`, `-remove`, `-password`, `-storage`.
             Some(rest) if rest.starts_with("accounts-") => self.accounts_demo(rest, window, cx),
+            // 账号's WebDAV 同步 card in one of its states, or used against a loopback server.
+            Some(rest) if rest.starts_with("webdav") => self.webdav_demo(rest, window, cx),
             // AI 与安全, then 测试连接, or 自定义 chosen in 服务商预设.
             Some("ai-test") => {
                 self.open_settings(Some("ai"), window, cx);

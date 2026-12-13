@@ -145,7 +145,10 @@ fn main() {
     let mut theme = ThemeChoice::System;
     let mut window_size = (1280.0f32, 820.0f32);
     let mut select: Option<String> = None;
-    let mut backdrop = false;
+    // `--backdrop`: an opaque window with its own colour painted behind the translucent sidebar.
+    // On Windows and Linux the desktop app's window is always opaque (lib.rs sets
+    // `transparent = false` there), so that is how this window is drawn there too.
+    let mut backdrop = !cfg!(target_os = "macos");
     let mut demo: Option<String> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut seed = false;
@@ -307,9 +310,12 @@ fn main() {
             window_bounds: Some(restored.unwrap_or(WindowBounds::Windowed(bounds))),
             show: !hidden,
             focus: !hidden,
+            // On macOS the content runs under a transparent title bar, the window buttons over
+            // the sidebar. Windows and Linux keep the system's own title bar above it, as the
+            // desktop app does there ("The other desktops have a separate title bar", index.css).
             titlebar: Some(TitlebarOptions {
                 title: Some("Waft".into()),
-                appears_transparent: true,
+                appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: Some(point(px(16.), px(19.))),
             }),
             window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },

@@ -14,6 +14,8 @@ import data from "../fixtures/ui/main-window.json";
 /** `list_provider_presets` as the native build answers it (no OAuth client id in this build). */
 import providerPresets from "./provider-presets.json";
 import nativeCargo from "../apps/waftmail/Cargo.toml?raw";
+/** Settings › 账号's WebDAV 同步 card in each of its states (`settings-webdav…`). */
+import { openWebDavDemo, webdavAnswer } from "./webdav-demos";
 
 const bodies = import.meta.glob("../fixtures/mail/*.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const body = (name: string) => bodies[`../fixtures/mail/${name}.html`] ?? "";
@@ -583,12 +585,18 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await openAccountDemo(demo);
     return;
   }
+  if (demo.startsWith("settings-notify-")) {
+    useWaftmailStore.getState().setSettingsOpen(true, "general");
+    await pause(900);
+    return;
+  }
   if (demo.startsWith("settings-agent")) {
     // Agent 访问 has no tab of its own (normalizeTab opens 通用): its item is clicked.
     useWaftmailStore.getState().setSettingsOpen(true, "general");
     await pause(900);
     const item = [...document.querySelectorAll<HTMLButtonElement>("aside button")]
-      .find((b) => /Agent/.test(b.textContent ?? ""));
+      // In every language: Agent Access, Accès de l’agent, Acceso del agente, エージェントアクセス.
+      .find((b) => /agent|エージェント/i.test(b.textContent ?? ""));
     item?.click();
     await pause(600);
     return;
@@ -639,6 +647,10 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
       engine.dispatchEvent(new Event("change", { bubbles: true }));
     }
     await pause(600);
+    return;
+  }
+  if (demo.startsWith("settings-webdav")) {
+    await openWebDavDemo(demo);
     return;
   }
   if (demo.startsWith("settings-")) {
@@ -766,6 +778,8 @@ const CONTACTS_CSV = "Name,E-mail Address\n林晓,lin.xiao@example.test\nMara Or
 
 /** The backend's answers the Settings dialog needs, as a fresh database gives them. */
 function settingsAnswer(command: string, options: MountOptions, args: Record<string, unknown> = {}): unknown {
+  const webdav = webdavAnswer(command, options.demo ?? "");
+  if (webdav !== undefined) return webdav;
   switch (command) {
     case "get_settings": return freshSettings(options.language, options.theme);
     case "plugin:app|version": return NATIVE_VERSION;
@@ -797,7 +811,8 @@ function settingsAnswer(command: string, options: MountOptions, args: Record<str
       return { ok: true, message: `连接成功（模型：${String(req.model ?? "").trim()}）`, detail: "", latencyMs: 0 };
     }
     // The native client doesn't read the system's notification permission: no row.
-    case "notification_permission": return "unsupported";
+    // `settings-notify-<state>`: 通用 with NotificationPermissionRow in that state.
+    case "notification_permission": return options.demo?.startsWith("settings-notify-") ? options.demo.slice("settings-notify-".length) : "unsupported";
     case "menu_bar_icon_in_view": return true;
     // Agent 访问: off in a fresh database; `-on` and `-ready` with the first mailbox and
     // drafts allowed, the listener not running (as in the native client) or running.

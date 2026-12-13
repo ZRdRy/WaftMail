@@ -102,6 +102,9 @@ pub(crate) struct DetailState {
     /// The conversation just opened by the user, to mark read once it is read
     /// (`markReadOnOpen`; not one opened by a refresh or in place of one moved away).
     pub mark_on_open: Option<String>,
+    /// For `--demo list-reader-loading`: no read ever comes back (the fixture's
+    /// `get_thread_detail` that never resolves), whatever asks again.
+    hold: bool,
 }
 
 impl DetailState {
@@ -139,6 +142,7 @@ impl DetailState {
             stats: Cell::new((0, Duration::ZERO)),
             delay: None,
             mark_on_open: None,
+            hold: false,
         }
     }
 }
@@ -155,6 +159,11 @@ impl WaftApp {
             self.reader.thread = None;
             return None;
         };
+        if self.detail.hold {
+            self.detail.waiting = Some(id);
+            self.reader.thread = None;
+            return None;
+        }
         let known = self.selected_thread().cloned();
         let spam = known.as_ref().map_or(self.folder == "spam", |t| t.folder == "spam");
         let Some(core) = self.mailbox.core.clone() else {
@@ -455,6 +464,7 @@ impl WaftApp {
             eprintln!("[waftmail-native] {e}");
         }
         self.list.touch();
+        self.detail.hold = true;
         self.detail.waiting = Some(id);
         self.reader.thread = None;
     }

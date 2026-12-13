@@ -2,8 +2,7 @@
 //!
 //! - the text menu (MailTextActions.tsx): 复制 / 翻译 / 问 AI for the selected text, opened by a
 //!   right click (or Control-click) on the selection, the ContextMenu key or Shift+F10 in the
-//!   body. 复制 copies, 翻译 opens the selection's translation panel (`reader/translation_panel.rs`);
-//!   the AI panel isn't in the native client yet and goes to a pending action;
+//!   body. 复制 copies, 翻译 and 问 AI open the selection's panel (`reader/translation_panel.rs`);
 //! - the keys of the focused body (the frame's `keydown` listener in SandboxedEmailFrame.tsx):
 //!   `t` translates the selection, ⌘A selects the whole body; the window's single-key shortcuts
 //!   don't reach a focused body, as they don't reach the frame;
@@ -21,7 +20,7 @@ use gpui::{
 };
 use waftmail_mail_view::{LinkEvent, MailBodyState, TextEvent};
 
-use super::{toast, MenuAction, WaftApp};
+use super::{toast, WaftApp};
 
 pub(crate) mod translation;
 mod translation_panel;
@@ -321,7 +320,7 @@ impl WaftApp {
                 self.toast_for(toast::ToastKind::Success, title, None, std::time::Duration::from_millis(1000), cx);
             }
             1 => self.open_translation_panel(text, anchor, &source, window, cx),
-            _ => self.run_menu_action(MenuAction::Pending("selection AI panel (MailTextActions 问 AI)"), window, cx),
+            _ => self.open_text_panel(translation_panel::PanelKind::Ai, text, anchor, &source, window, cx),
         }
     }
 

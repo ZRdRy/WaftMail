@@ -50,8 +50,7 @@ verdicts, and starts the outbox loop and background sync (first round after 3 s,
 `pending_ops` go out with each round). Before it runs, the methods below that need a server or
 a credential return an error, and the local methods only change the database, as before. One
 process runs the mail code for one data directory (the desktop's mail code keeps process-wide
-state: the send budget, per-account locks, credential caches). Not supported on Windows yet
-(see "Credentials").
+state: the send budget, per-account locks, credential caches).
 
 Every method runs the desktop command of the same name from `src-tauri/src/commands.rs`. The
 async ones run on this crate's tokio runtime and return a `Send + 'static` future that can be
@@ -140,8 +139,10 @@ desktop code passes:
 
 The store is chosen once per process, before any credential is written. On Windows the
 desktop keeps account secrets in DPAPI files of its own (`credentials/windows_store.rs`, under
-`%LOCALAPPDATA%\app.waftmail.desktop`), which the stand-in cannot redirect, so `start_mail`
-refuses on Windows until that store can be separated too.
+`dirs::data_local_dir()\app.waftmail.desktop`). Here `dirs` is `crates/waftmail-dirs`, which
+answers from the same store: a temporary directory of the process's own for `Memory`,
+`%LOCALAPPDATA%\<service>` for `Keychain { service }` (`%LOCALAPPDATA%` itself only for the
+desktop's service name), so they never reach the desktop app's directory.
 
 The native app (`apps/waftmail`, `src/main.rs`) starts the mail code for a `--data-dir` with
 `CredentialStore::Memory`, or `native_dev_keychain()` with `--keychain native-dev`; any other
@@ -154,6 +155,7 @@ whose made-up accounts have no servers.
 | --- | --- | --- |
 | `waftmail-host` | `tauri` | `AppHandle` (data dir, managed state, event listeners), `Emitter::emit`, `Manager::{manage,state,try_state,path}`, `State`, `async_runtime::{spawn,spawn_blocking,JoinHandle}` on one multi-thread tokio runtime, `OpenerExt::opener().open_url` (default browser), `ipc::Channel` (a callback: the AI commands stream text through it); core also names it `tauri_plugin_opener` |
 | `waftmail-keychain` | `keyring` | `Entry` with the calls `credentials.rs` makes, routed as above; the real `keyring` 3.6.3 with the desktop's features behind it |
+| `waftmail-dirs` (Windows) | `dirs` | `data_local_dir()` for `credentials/windows_store.rs`, from the store chosen in `waftmail-keychain` (see "Credentials") |
 | `waftmail-tls-roots` | `webpki-roots` | `TLS_SERVER_ROOTS` (webpki-roots 1.0.12). Its `test-roots` feature, enabled only in core's dev-dependencies, takes the roots from `SSL_CERT_FILE` when set, so tests can run TLS servers on loopback |
 
 None of them is Tauri, and none links a webview.
@@ -233,8 +235,13 @@ workspace's versions, a patch or two newer than the app's.
 Test builds differ from shipped builds in one way: core's dev-dependencies turn on
 `waftmail-tls-roots/test-roots` and lettre's `rustls-native-certs`, so mail TLS trusts the
 certificates in `SSL_CERT_FILE` when it is set (rustls-native-certs reads only that file when
-the variable is set). The same two features are core's `test-tls-roots` feature, which the
-native app turns on in its own `[dev-dependencies]` for `apps/waftmail/tests/mail_app_e2e.rs`.
+the variable is set). Those two features, plus reqwest's `rustls-tls-native-roots` (so the
+OAuth token and Graph requests trust the same file), are core's `test-tls-roots` feature,
+which the native app turns on in its own `[dev-dependencies]` for its window tests
+(`apps/waftmail/tests/mail_app_e2e.rs`, `oauth_app_e2e.rs`). Core's `test-support` feature
+adds `Core::insert_account_for_test` (writes an `Account` row and its default folders, so a
+test can start from a mailbox in a state the dialogs can't make, such as an OAuth account that
+needs reauthorizing); the app turns it on only in `[dev-dependencies]` too.
 `cargo build` and the shipped app never get them
 (`cargo tree -p waftmail-native -e normal -f "{p} {f}" | grep -E "lettre|tls-roots"` shows
 neither; the release binary contains no `SSL_CERT_FILE`).
@@ -279,12 +286,26 @@ the item is added to `build.rs` / the shim / a stand-in or the dependency here. 
   with `UID SEARCH BEFORE`) and `load_message_body` downloading such a body again, account
   removal. The mock IMAP server's `UID SEARCH` understands `ALL`, `HEADER`, `UID` and `BEFORE`
   (by the message's Date header). A test can change the password the IMAP and SMTP servers
-  accept while they run (`ImapState::password`, `SmtpState::password`).
+  accept while they run (`ImapState::password`, `SmtpState::password`). `TestTls::acceptor_for`
+makes a server certificate for any other names (signed by the same authority), for stand-ins
+of fixed hosts.
 - The native app's `tests/mail_app_e2e.rs` uses the same servers with the window
   (`--demo mail-e2e`, see `apps/waftmail/src/app/mail.rs`): the account added through
   添加邮箱账号 (a refused test, then the right password), the password changed on the server
   and the new one entered in 更新密码, a reply and a forward with the original's attachment
   (bytes checked at the SMTP server), the account removed.
+- The native app's `tests/oauth_app_e2e.rs` (`--demo mail-oauth-e2e`,
+  `apps/waftmail/src/app/mail/oauth_e2e.rs`): an Outlook mailbox that needs reauthorizing
+  (`insert_account_for_test`), declined and then accepted through 重新授权 in the strip under
+  the list. The app is given a URL opener that prints the authorization page instead of opening
+  a browser; the test plays the browser (checks the PKCE request: client id, S256 challenge,
+  scopes, `login_hint`, loopback `redirect_uri`, state) and calls the loopback callback. The
+  token and Graph requests go to `login.microsoftonline.com` and `graph.microsoft.com`
+  (fixed in `oauth.rs`) through `HTTPS_PROXY`, a loopback CONNECT proxy in the test that admits
+  only those two names and answers them itself with a certificate from the run's authority
+  (the code verifier is checked against the challenge). With an Outlook client id built in
+  (`WAFT_OUTLOOK_CLIENT_ID`) it also adds a new Outlook mailbox through 添加邮箱账号; without
+  one that button is off, as in the app.
 - `src/service.rs`: OAuth sign-in through the URL opener and the loopback callback (declined,
   wrong state), without network.
 
@@ -344,4 +365,4 @@ against the fixture.
 - **WebDAV account and credential sync**: `account_sync/` (uses `AppHandle`, `State`, credentials, argon2/chacha20poly1305). Only its stored state types are compiled here.
 - **Decision model, automatic to-dos**: `decision.rs`, `todos.rs`. Their settings and caches in the database are readable; sync's calls into them are no-ops here. (Translation and the AI client are compiled, see above; the native app has no AI screens yet.)
 - **Sign-in notch, OS notifications, tray, menu bar, updater, autostart, agent bridge**: app-shell features. New mail is reported as `MailEvent::NewMail` for the native app to show (the window only logs it so far).
-- **Windows**: mail is refused there until the account-secret store can be separated from the desktop's (see "Credentials"). The Windows build of this crate has not been checked.
+- **Windows**: this crate builds and its tests run on GitHub's Windows runners (`.github/workflows/native.yml`; results in `docs/native-rewrite/06-platform-ci.md`). The mail code there verifies certificates through Windows, as the desktop does (`mail/tls.rs`), which the loopback tests' own authority is not part of.

@@ -218,7 +218,11 @@ impl RemoteImages {
 
 /// A short reason for the log, without the URL (which reqwest puts in its messages).
 fn describe(error: reqwest::Error) -> String {
-    let kind = if error.is_timeout() {
+    let kind = if error.is_connect() && error.is_timeout() {
+        // Windows tries a refused connection again for about two seconds, so the connect
+        // timeout ends it there: still a connection that could not be made.
+        "could not connect in time"
+    } else if error.is_timeout() {
         "timed out"
     } else if error.is_redirect() {
         "redirect refused"

@@ -59,9 +59,11 @@ chacha20poly1305 = "0.10"
 getrandom = "0.4"
 
 # As src-tauri/Cargo.toml: the Windows credential store (credentials/windows_store.rs) and the
-# platform certificate verifier for mail TLS.
+# platform certificate verifier for mail TLS. `dirs` is a stand-in whose data_local_dir() is
+# where the native client's credential store keeps those files, never the desktop's directory
+# (crates/waftmail-dirs).
 [target.'cfg(windows)'.dependencies]
-dirs = "7"
+dirs = { package = "waftmail-dirs", path = "../waftmail-dirs" }
 tempfile = "3"
 rustls-platform-verifier = "0.7.1"
 lettre = { version = "0.11", default-features = false, features = ["rustls-platform-verifier"] }

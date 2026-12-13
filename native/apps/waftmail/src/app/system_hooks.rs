@@ -24,4 +24,14 @@ impl WaftApp {
     pub(crate) fn compose_from_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_compose_action(ComposeAction::New, window, cx);
     }
+
+    /// The open conversation (the notification demo checks it).
+    pub(crate) fn selected_conversation(&self) -> Option<String> {
+        self.selected.clone()
+    }
+
+    /// Settings at 通用 (the permission row's demo).
+    pub(crate) fn open_general_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Some("general"), window, cx);
+    }
 }

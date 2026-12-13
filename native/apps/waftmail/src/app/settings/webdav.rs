@@ -17,21 +17,24 @@
 pub mod card;
 pub mod credentials;
 pub mod dates;
+pub mod demo;
+mod e2e;
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
 use futures::StreamExt;
-use gpui::{prelude::*, Context, Entity, Subscription, Task, Window};
+use gpui::{Focusable, prelude::*, Context, Entity, Subscription, Task, Window};
 use waftmail_core::webdav::{
     WebDavCertificate, WebDavChoice, WebDavPreview, WebDavSetup, WebDavStatus, ACCOUNT_SYNC_CHANGED, LOCAL_NETWORK_WAITING,
     MAIL_CREDENTIAL_SYNC_CHANGED,
 };
 use waftmail_core::{Core, CredentialStore, MailEvent};
 
-use super::field::{Field, FieldEvent, FieldStyle};
 use super::WaftApp;
+use crate::app::mail::controls::field_style;
 use crate::app::MenuAction;
+use crate::compose::input::{InputEvent, InputStyle, TextInput};
 
 /// Answers the card meets with its own controls instead of plain text.
 pub const UNTRUSTED_CERTIFICATE: &str = "这台设备使用自己签发的证书，需要确认后才能连接";
@@ -62,17 +65,17 @@ pub const SERVICES: [(&str, &str, &str, bool); 4] = [
 
 /// The setup form's four fields (`WebDavSetup`), kept while the page is open.
 pub struct SetupForm {
-    pub url: Entity<Field>,
-    pub username: Entity<Field>,
-    pub password: Entity<Field>,
-    pub passphrase: Entity<Field>,
+    pub url: Entity<TextInput>,
+    pub username: Entity<TextInput>,
+    pub password: Entity<TextInput>,
+    pub passphrase: Entity<TextInput>,
     /// What each field held while the card wasn't busy (`readOnly={busy}` puts it back).
     kept: [String; 4],
     _events: Vec<Subscription>,
 }
 
 impl SetupForm {
-    pub fn fields(&self) -> [&Entity<Field>; 4] {
+    pub fn fields(&self) -> [&Entity<TextInput>; 4] {
         [&self.url, &self.username, &self.password, &self.passphrase]
     }
 
@@ -217,7 +220,8 @@ impl WaftApp {
     /// The page shows the card: its status and the credential backup's, read afresh.
     pub(crate) fn mount_webdav(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.webdav;
-        if state.frozen {
+        // Shown already (the page chosen again), or drawn for a screenshot.
+        if state.frozen || state.mounted {
             return;
         }
         state.mounted = true;
@@ -275,57 +279,68 @@ impl WaftApp {
         if self.settings.webdav.form.is_some() {
             return;
         }
-        let t = self.theme();
-        let style = FieldStyle { size: 12., line_height: 18., ..super::view::field_style(t) };
-        let make = |placeholder: &str, secure: bool, window: &mut Window, cx: &mut Context<Self>| {
+        // The inputs take the label's `text-[11.5px] font-medium` weight (Tailwind's preflight
+        // has them inherit the font), at `text-[12px]`.
+        let style = InputStyle { weight: gpui::FontWeight::MEDIUM, ..field_style(self.theme(), 12., 18.) };
+        let make = |placeholder: &str, secret: bool, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
-                let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
-                f.secure = secure;
-                f
+                let mut input = TextInput::new(placeholder.to_owned(), style, window, cx);
+                input.secret = secret;
+                input
             })
         };
         let url = make("https://", false, window, cx);
         let username = make("", false, window, cx);
         let password = make("", true, window, cx);
         let passphrase = make("", true, window, cx);
-        // `maxLength`, `readOnly={busy}`, and a new address forgets the certificate shown.
-        let watch = |field: &Entity<Field>, slot: usize, max: usize, cx: &mut Context<Self>| {
-            cx.subscribe(field, move |app, field, event: &FieldEvent, cx| {
-                if *event != FieldEvent::Changed && *event != FieldEvent::Pasted {
-                    return cx.notify();
+        // `maxLength`, `readOnly={busy}`, a new address forgets the certificate shown, Tab
+        // goes through the form and Return submits it.
+        let watch = |field: &Entity<TextInput>, slot: usize, max: usize, window: &mut Window, cx: &mut Context<Self>| {
+            cx.subscribe_in(field, window, move |app, field, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed => app.webdav_field_changed(field, slot, max, cx),
+                InputEvent::Tab(back) => {
+                    let Some(form) = &app.settings.webdav.form else { return };
+                    let next = if *back { (slot + 3) % 4 } else { (slot + 1) % 4 };
+                    let target = form.fields()[next].focus_handle(cx);
+                    window.focus(&target, cx);
                 }
-                let state = &mut app.settings.webdav;
-                let Some(form) = state.form.as_mut() else { return };
-                let text = field.read(cx).text().to_owned();
-                if state.busy {
-                    let kept = form.kept[slot].clone();
-                    if text != kept {
-                        field.update(cx, |f, cx| f.set_text(&kept, cx));
-                    }
-                    return;
-                }
-                let text = if text.chars().count() > max {
-                    let cut: String = text.chars().take(max).collect();
-                    field.update(cx, |f, cx| f.set_text(&cut, cx));
-                    cut
-                } else {
-                    text
-                };
-                if slot == 0 && form.kept[0] != text {
-                    state.certificate = None;
-                }
-                form.kept[slot] = text;
-                cx.notify();
+                InputEvent::Enter => app.webdav_connect(false, window, cx),
+                _ => cx.notify(),
             })
         };
         let events = vec![
-            watch(&url, 0, 2048, cx),
-            watch(&username, 1, 256, cx),
-            watch(&password, 2, 1024, cx),
-            watch(&passphrase, 3, 1024, cx),
+            watch(&url, 0, 2048, window, cx),
+            watch(&username, 1, 256, window, cx),
+            watch(&password, 2, 1024, window, cx),
+            watch(&passphrase, 3, 1024, window, cx),
         ];
         self.settings.webdav.form =
             Some(SetupForm { url, username, password, passphrase, kept: Default::default(), _events: events });
+    }
+
+    fn webdav_field_changed(&mut self, field: &Entity<TextInput>, slot: usize, max: usize, cx: &mut Context<Self>) {
+        let state = &mut self.settings.webdav;
+        let Some(form) = state.form.as_mut() else { return };
+        let text = field.read(cx).text().to_owned();
+        if state.busy {
+            let kept = form.kept[slot].clone();
+            if text != kept {
+                field.update(cx, |f, cx| f.set_text(&kept, cx));
+            }
+            return;
+        }
+        let text = if text.chars().count() > max {
+            let cut: String = text.chars().take(max).collect();
+            field.update(cx, |f, cx| f.set_text(&cut, cx));
+            cut
+        } else {
+            text
+        };
+        if slot == 0 && form.kept[0] != text {
+            state.certificate = None;
+        }
+        form.kept[slot] = text;
+        cx.notify();
     }
 
     /// 连接 / 收起.
@@ -338,10 +353,10 @@ impl WaftApp {
         state.error = None;
         state.certificate = None;
         self.webdav_form(window, cx);
+        // The form's buttons scrolled into view (`scrollIntoView({ block: "nearest" })`): the
+        // card is the page's last.
         if self.settings.webdav.expanded {
-            if let Some(form) = &self.settings.webdav.form {
-                window.focus(&form.url.focus_handle(cx), cx);
-            }
+            self.settings.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -529,10 +544,10 @@ impl WaftApp {
         self.webdav_perform(
             work,
             |app, result, _, cx| {
-                if let Ok(Some(preview)) = result {
-                    app.webdav_open_preview(preview, cx);
-                }
-                if result.is_ok() {
+                if let Ok(found) = result {
+                    if let Some(preview) = found {
+                        app.webdav_open_preview(preview, cx);
+                    }
                     app.load_webdav_status(cx);
                 }
             },

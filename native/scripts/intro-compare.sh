@@ -25,12 +25,12 @@ target/release/examples/frames "$out/frames.tsv" "$out/rust" $filter >/dev/null
 # wordmark and the tagline at rest.
 regions=(letter:920,280,720,560 word:1040,870,480,130 tagline:900,1000,760,70)
 {
-  printf "%-22s %8s %8s %8s %8s | %8s %8s %5s %6s\n" frame all letter word tagline ">8" ">2" max mean
+  printf "%-22s %8s %8s %8s %8s | %8s %8s %8s %4s %7s\n" frame all letter word tagline ">8" ">2" ">0" max mean
   cut -f1 "$out/frames.tsv" | grep -- "$filter" | while read -r name; do
     shares=$(target/ui-compare "$out/webkit/$name.png" "$out/rust/$name.png" "$out/cmp/$name.png" "${regions[@]}" \
       | awk '{print $2}' | tr '\n' ' ')
-    fine=$(target/intro-diff "$out/webkit/$name.png" "$out/rust/$name.png" | awk '/^all/ {print $5, $7, $9, $11}')
+    fine=$(target/intro-diff "$out/webkit/$name.png" "$out/rust/$name.png" | awk '/^all/ {print $5, $7, $9, $11, $13}')
     # shellcheck disable=SC2086
-    printf "%-22s %8s %8s %8s %8s | %8s %8s %5s %6s\n" "$name" $shares $fine
+    printf "%-22s %8s %8s %8s %8s | %8s %8s %8s %4s %7s\n" "$name" $shares $fine
   done
 } | tee "$out/compare.txt"

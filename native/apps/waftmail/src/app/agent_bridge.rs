@@ -39,12 +39,17 @@ impl WaftApp {
         })
         .detach();
         // The seeded sample mailbox runs no mail code, so nothing else listens for the event a
-        // saved draft sends.
+        // saved draft sends. Only while the socket is open: with access off the sample mailbox
+        // behaves as it did before (its own commands' events stay unheard).
         if !core.mail_started() {
             let mut events = core.events();
+            let listening = core.clone();
             cx.spawn_in(window, async move |this, cx| {
                 while let Some(event) = events.next().await {
                     if let waftmail_core::MailEvent::DataChanged(_) = &event {
+                        if !listening.agent_listening() {
+                            continue;
+                        }
                         if this.update_in(cx, |app, window, cx| app.on_mail_event(event, window, cx)).is_err() {
                             break;
                         }

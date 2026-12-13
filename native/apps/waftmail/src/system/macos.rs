@@ -16,14 +16,12 @@ unsafe extern "C" {
         opens_link: bool,
     );
     // macos/notch.m
-    fn waft_native_notch_render(
-        path: *const c_char,
+    fn waft_native_notch_measure(
         screen_w: f64,
         screen_h: f64,
         notch_w: f64,
         notch_h: f64,
         menu_bar: f64,
-        scale: f64,
         sender: *const c_char,
         caption: *const c_char,
         value: *const c_char,
@@ -32,7 +30,19 @@ unsafe extern "C" {
         done: *const c_char,
         opens_link: bool,
         geometry: *mut f64,
-    ) -> bool;
+    );
+    fn waft_native_notch_pin(
+        notch_w: f64,
+        notch_h: f64,
+        sender: *const c_char,
+        caption: *const c_char,
+        value: *const c_char,
+        payload: *const c_char,
+        action: *const c_char,
+        done: *const c_char,
+        opens_link: bool,
+    ) -> std::ffi::c_long;
+    fn waft_native_notch_unpin();
     fn waft_native_notch_showing() -> bool;
 
     // src-tauri/src/menu_bar/item.m
@@ -48,7 +58,6 @@ unsafe extern "C" {
     fn waft_native_window_minimized(view: *mut c_void) -> bool;
     fn waft_native_window_fullscreen(view: *mut c_void) -> bool;
     fn waft_native_window_leave_fullscreen(view: *mut c_void);
-    fn waft_native_any_window_on_screen() -> bool;
     fn waft_native_dock_badge(label: *const c_char);
     fn waft_native_dock_badge_label() -> *mut c_char;
     fn waft_native_use_icon(png: *const u8, length: usize);
@@ -105,7 +114,7 @@ pub fn notch_showing() -> bool {
     unsafe { waft_native_notch_showing() }
 }
 
-/// Where the notch's pieces fall, from [`notch_render`].
+/// Where the notch's pieces fall, from [`notch_measure`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NotchGeometry {
     /// The panel in screen points: x, y (bottom-left origin), width, height.
@@ -116,29 +125,19 @@ pub struct NotchGeometry {
     pub shape: [f64; 2],
 }
 
-/// The desktop's panel for a screen of `screen` points with a camera housing of `notch`
-/// (`(0, 0)`: none) and a menu bar `menu_bar` high, drawn into `path` at `scale`.
-pub fn notch_render(
-    path: &std::path::Path,
-    screen: (f64, f64),
-    notch: (f64, f64),
-    menu_bar: f64,
-    scale: f64,
-    n: &waftmail_core::system::SignInNotch,
-) -> Option<NotchGeometry> {
-    let file = c(&path.to_string_lossy());
+/// The desktop's panel as built for a screen of `screen` points with a camera housing of
+/// `notch` (`(0, 0)`: none) and a menu bar `menu_bar` high; nothing is shown.
+pub fn notch_measure(screen: (f64, f64), notch: (f64, f64), menu_bar: f64, n: &waftmail_core::system::SignInNotch) -> NotchGeometry {
     let [sender, caption, value, payload, action, done] =
         [&n.sender, &n.caption, &n.value, &n.payload, &n.action, &n.done].map(|s| c(s));
     let mut g = [0f64; 10];
-    let ok = unsafe {
-        waft_native_notch_render(
-            file.as_ptr(),
+    unsafe {
+        waft_native_notch_measure(
             screen.0,
             screen.1,
             notch.0,
             notch.1,
             menu_bar,
-            scale,
             sender.as_ptr(),
             caption.as_ptr(),
             value.as_ptr(),
@@ -149,7 +148,31 @@ pub fn notch_render(
             g.as_mut_ptr(),
         )
     };
-    ok.then(|| NotchGeometry { panel: [g[0], g[1], g[2], g[3]], button: [g[4], g[5], g[6], g[7]], shape: [g[8], g[9]] })
+    NotchGeometry { panel: [g[0], g[1], g[2], g[3]], button: [g[4], g[5], g[6], g[7]], shape: [g[8], g[9]] }
+}
+
+/// The open panel on this screen as it would be under a camera housing of `notch`, settled,
+/// for a screenshot; returns its window number.
+pub fn notch_pin(notch: (f64, f64), n: &waftmail_core::system::SignInNotch) -> i64 {
+    let [sender, caption, value, payload, action, done] =
+        [&n.sender, &n.caption, &n.value, &n.payload, &n.action, &n.done].map(|s| c(s));
+    unsafe {
+        waft_native_notch_pin(
+            notch.0,
+            notch.1,
+            sender.as_ptr(),
+            caption.as_ptr(),
+            value.as_ptr(),
+            payload.as_ptr(),
+            action.as_ptr(),
+            done.as_ptr(),
+            n.opens_link,
+        ) as i64
+    }
+}
+
+pub fn notch_unpin() {
+    unsafe { waft_native_notch_unpin() }
 }
 
 // ---- The menu bar item ----------------------------------------------------------------
@@ -203,10 +226,6 @@ pub fn window_fullscreen(view: *mut c_void) -> bool {
 
 pub fn window_leave_fullscreen(view: *mut c_void) {
     unsafe { waft_native_window_leave_fullscreen(view) }
-}
-
-pub fn any_window_on_screen() -> bool {
-    unsafe { waft_native_any_window_on_screen() }
 }
 
 pub fn dock_badge(label: Option<&str>) {

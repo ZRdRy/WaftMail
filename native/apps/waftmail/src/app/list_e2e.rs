@@ -138,6 +138,23 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     if !first.has_more {
         return Err("the synthetic mailbox needs more than one page in the Inbox".into());
     }
+    // The scrollbar counts the rows not drawn yet at their estimate (React's `estimateSize`),
+    // and the open conversation, already in view, didn't scroll the list.
+    let (content, estimate, top, selected) = this
+        .update(cx, |app, _| {
+            let view = f32::from(app.list_state.viewport_bounds().size.height);
+            let content = view + f32::from(app.list_state.max_offset_for_scrollbar().y);
+            let estimate: f32 = app.row_hints(&app.rows).into_iter().map(f32::from).sum();
+            (content, estimate, app.list_state.logical_scroll_top(), app.selected.clone())
+        })
+        .map_err(gone)?;
+    if (content - estimate).abs() > estimate * 0.05 {
+        return Err(format!("the list's content counts {content:.0}px, its rows' estimates {estimate:.0}px"));
+    }
+    if selected.is_some() && (top.item_ix, f32::from(top.offset_in_item)) != (0, 0.) {
+        return Err(format!("opening the first conversation scrolled the list to {top:?}"));
+    }
+    println!("[list-e2e] content {content:.0}px for {estimate:.0}px of estimates, list at the top");
 
     // The end of the list scrolled into view reads the next page.
     scroll_to_end(this, cx, "the second page", 2 * PAGE_SIZE).await?;

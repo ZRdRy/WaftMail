@@ -247,8 +247,10 @@ fn browse(page: &str, next: &str, expected_client: &str, ms: &Shared, pages: &mu
     };
     let mut browser = std::net::TcpStream::connect(("127.0.0.1", callback.port().unwrap_or(80))).map_err(|e| format!("the callback: {e}"))?;
     browser.set_read_timeout(Some(Duration::from_secs(20))).ok();
-    write!(browser, "GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", callback.host_str().unwrap_or_default())
-        .map_err(|e| e.to_string())?;
+    // In one write, as a browser sends it: the app reads the callback with a single `read`
+    // (`oauth.rs`), and `write!` on a socket would send the request in pieces.
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", callback.host_str().unwrap_or_default());
+    browser.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut answer = String::new();
     let _ = browser.read_to_string(&mut answer);
     Ok(answer.lines().next().unwrap_or_default().to_owned())
@@ -368,7 +370,11 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     reader.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     if let Err(e) = outcome {
-        panic!("{e}\n{log:#?}");
+        let ms = ms.lock().unwrap();
+        panic!(
+            "{e}\n{log:#?}\nthe browser's callbacks: {callbacks:#?}\nproxy: {:#?}\nrequests: {:#?}\nproblems: {:#?}",
+            ms.connects, ms.requests, ms.problems
+        );
     }
     assert!(status.success(), "{status}: {log:#?}");
 

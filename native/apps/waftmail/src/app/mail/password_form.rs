@@ -338,7 +338,7 @@ impl WaftApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.accent_text)
                             .hover(|s| s.underline())
-                            .child(lang.t("查看官方授权码获取入口"))
+                            .child(waftmail_mail_view::skip_ink_text(lang.t("查看官方授权码获取入口")))
                             .child(icon("external-link", 12., t.accent_text))
                             .on_click(move |_, _, cx| cx.open_url(url)),
                     )

@@ -396,7 +396,7 @@ impl WaftApp {
     }
 
     /// `saveAiConfig` (in memory without a core).
-    fn ai_save_request(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>> {
+    pub(crate) fn ai_save_request(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>> {
         match self.mailbox.core.clone() {
             Some(core) => cx.background_spawn(async move { core.save_ai_config(req).map_err(|e| e.to_string()) }),
             None => {
@@ -428,7 +428,7 @@ impl WaftApp {
 
     /// `testAiConnection` (without a core: the answer a service gives when it works, asking
     /// nothing).
-    fn ai_test_request(&self, req: SaveAiConfigRequest) -> futures::future::BoxFuture<'static, Result<AiTestResult, String>> {
+    pub(crate) fn ai_test_request(&self, req: SaveAiConfigRequest) -> futures::future::BoxFuture<'static, Result<AiTestResult, String>> {
         use futures::FutureExt;
         match &self.mailbox.core {
             Some(core) => core.test_ai_connection(req).map(|r| r.map_err(|e| e.to_string())).boxed(),

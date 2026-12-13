@@ -1662,6 +1662,61 @@ impl FramePacer {
     }
 }
 
+/// WAFTMAIL: the part of an image tile that `visible` shows of the image drawn at `image`,
+/// for the Metal renderer. Upstream rounds it to whole pixels of the image, which moves a
+/// magnified image by up to half of one of its pixels (15 CSS pixels for a 6×6 picture shown
+/// at 180×180 with `object-fit: cover`, whose top row then went missing). Here the tile covers
+/// every image pixel the visible part samples, its bilinear neighbours included, and how far
+/// the visible part's edges lie inside it, in image pixels, is passed to the shader in units of
+/// 1/16384: left and right in the sprite's `pad`, top and bottom in the tile's `padding` (low
+/// and high 16 bits), which the Metal atlas leaves at 0 and the shader reads as these insets.
+fn exact_sub_tile(
+    tile: AtlasTile,
+    visible: Bounds<Pixels>,
+    image: Bounds<Pixels>,
+) -> (AtlasTile, u32) {
+    let axis = |origin: i32, length: i32, start: f32, visible_length: f32| {
+        let length_f = length as f32;
+        let start = start.clamp(0.0, length_f);
+        let end = (start + visible_length).clamp(start, length_f);
+        let first = ((start - 0.5).floor().max(0.0) as i32).min(length);
+        let last = ((end + 0.5).ceil().min(length_f) as i32).max(first);
+        let inset = |v: f32| ((v.clamp(0.0, 3.999) * 16384.0).round() as u32).min(0xffff);
+        (
+            origin + first,
+            last - first,
+            inset(start - first as f32) | (inset(last as f32 - end) << 16),
+        )
+    };
+    let width = tile.bounds.size.width.0;
+    let height = tile.bounds.size.height.0;
+    let scale_x = width as f32 / image.size.width.0;
+    let scale_y = height as f32 / image.size.height.0;
+    let (x, w, horizontal) = axis(
+        tile.bounds.origin.x.0,
+        width,
+        (visible.origin.x - image.origin.x).0 * scale_x,
+        visible.size.width.0 * scale_x,
+    );
+    let (y, h, vertical) = axis(
+        tile.bounds.origin.y.0,
+        height,
+        (visible.origin.y - image.origin.y).0 * scale_y,
+        visible.size.height.0 * scale_y,
+    );
+    (
+        AtlasTile {
+            bounds: Bounds {
+                origin: point(DevicePixels(x), DevicePixels(y)),
+                size: size(DevicePixels(w), DevicePixels(h)),
+            },
+            padding: vertical,
+            ..tile
+        },
+        horizontal,
+    )
+}
+
 fn minimum_frame_interval(
     should_throttle: bool,
     inactive_without_high_rate_input: bool,
@@ -5792,7 +5847,7 @@ impl Window {
         let dilation = if crate::text_system::font_smoothing() {
             self.text_system().glyph_dilation_for_color(color)
         } else {
-            0
+            crate::text_system::NO_FONT_SMOOTHING
         };
         let params = RenderGlyphParams {
             font_id,
@@ -6066,8 +6121,15 @@ impl Window {
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 
+        // WAFTMAIL: on macOS the part of the image shown is mapped onto its pixels exactly
+        // (`exact_sub_tile`); upstream rounds it to whole pixels of the image.
+        let mut sprite_pad = 0;
         let sub_tile = if visible_bounds == image_bounds {
             tile
+        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+            let (sub_tile, pad) = exact_sub_tile(tile, visible_bounds, image_bounds);
+            sprite_pad = pad;
+            sub_tile
         } else {
             let x_offset_ratio =
                 (visible_bounds.origin.x - image_bounds.origin.x) / image_bounds.size.width;
@@ -6114,7 +6176,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            pad: sprite_pad,
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,

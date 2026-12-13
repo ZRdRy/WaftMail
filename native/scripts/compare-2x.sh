@@ -8,8 +8,12 @@
 # Usage: scripts/compare-2x.sh <theme> [filter] [--scale S]
 # WAFT_COMPARE_OUT=dir writes there instead of target/compare-2x.
 # --scale 1 gives compare.sh's numbers (the off-screen drawing adds no difference of its own).
+# Uses target/release/waftmail-reader-snapshot as built; the run holds scripts/locked.sh's lock.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]]; then
+  exec scripts/locked.sh scripts/compare-2x.sh "$@"
+fi
 theme=light; filter=""; scale=2; positional=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
