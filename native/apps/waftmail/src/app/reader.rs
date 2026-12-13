@@ -585,6 +585,7 @@ impl WaftApp {
                         }
                         "reader-translate-selection" => app.translate_selection_demo(point(px(at.map_or(700., |a| a.0)), px(at.map_or(300., |a| a.1))), window, cx),
                         "reader-translate-result-select" => app.select_panel_result_demo(window, cx),
+                        ask if ask.starts_with("reader-ask-ai") => app.ask_ai_demo(ask, at, window, cx),
                         "reader-bottom" => {
                             let max = app.reader_scroll.max_offset();
                             app.reader_scroll.set_offset(point(px(0.), -max.y));

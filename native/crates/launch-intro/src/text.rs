@@ -5,8 +5,8 @@
 //!   nearest named instance, 590.8 for Semibold).
 //! - The tagline is `500 15.5u px -apple-system`: San Francisco with `wght` 500 and `opsz` at
 //!   the font size. Characters it lacks take the first font of the system font's default
-//!   cascade list that has them, at the same weight, as WebKit's font cascade does (PingFang's
-//!   interface face for Chinese, Hiragino's for kana). CoreText's own fallback from that
+//!   cascade list that has them, in its face of the same weight, as WebKit's font cascade does
+//!   (PingFang's interface face for Chinese, Hiragino's Medium interface face for kana). CoreText's own fallback from that
 //!   instance would give kana to the CJK Symbols Fallback face, which WebKit doesn't use.
 //!
 //! WebKit keeps font sizes and measured widths as `float`, and so does this module.
@@ -22,7 +22,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::geometry::CGPoint;
 use core_text::font::{CTFont, CTFontRef};
 use core_text::font_descriptor::{
-    kCTFontTraitsAttribute, kCTFontVariationAttribute, CTFontDescriptor, CTFontDescriptorRef,
+    kCTFontFamilyNameAttribute, kCTFontTraitsAttribute, kCTFontVariationAttribute, kCTFontWeightTrait, CTFontDescriptor,
+    CTFontDescriptorRef,
 };
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
@@ -37,6 +38,7 @@ unsafe extern "C" {
     fn CTFontDescriptorCreateWithAttributes(attributes: CFDictionaryRef) -> CTFontDescriptorRef;
     fn CTFontCopyDefaultCascadeListForLanguages(font: CTFontRef, languages: CFArrayRef) -> CFArrayRef;
     fn CTFontGetGlyphsForCharacters(font: CTFontRef, characters: *const u16, glyphs: *mut u16, count: isize) -> bool;
+    static kCTLanguageAttributeName: CFStringRef;
 }
 use std::ffi::c_void;
 
@@ -125,22 +127,50 @@ impl SystemFont {
         }
         let list = cascade_list();
         for i in 0..list.len() {
-            let font = self.fallbacks[i].get_or_insert_with(|| {
-                let plain = unsafe {
-                    CTFont::wrap_under_create_rule(CTFontCreateWithFontDescriptor(
-                        list[i].as_concrete_TypeRef(),
-                        self.size,
-                        std::ptr::null(),
-                    ))
-                };
-                variation(&plain, self.size, &[(WGHT, self.weight)])
-            });
+            let font = self.fallbacks[i].get_or_insert_with(|| fallback_font(&list[i], self.size, self.weight));
             if has_glyphs(font, ch) {
                 return font.clone();
             }
         }
         self.primary.clone()
     }
+}
+
+/// The face of a cascade-list font at the CSS `weight`: the family's face of that weight
+/// (Hiragino's interface family has a Medium face for 500, with the same advances as its
+/// Regular but heavier, wider-set strokes), with a variable font's weight axis set to it too
+/// (PingFang's interface face is variable).
+fn fallback_font(descriptor: &CTFontDescriptor, size: f64, weight: f64) -> CTFont {
+    let plain = unsafe {
+        CTFont::wrap_under_create_rule(CTFontCreateWithFontDescriptor(descriptor.as_concrete_TypeRef(), size, std::ptr::null()))
+    };
+    // AppKit's weights for the CSS ones (NSFontWeightRegular, Medium, …).
+    let trait_weight = match weight as u32 {
+        0..=149 => -0.8,
+        150..=249 => -0.6,
+        250..=349 => -0.4,
+        350..=449 => 0.0,
+        450..=549 => 0.23,
+        550..=649 => 0.3,
+        650..=749 => 0.4,
+        750..=849 => 0.56,
+        _ => 0.62,
+    };
+    let traits = CFDictionary::from_CFType_pairs(&[(
+        unsafe { CFString::wrap_under_get_rule(kCTFontWeightTrait) },
+        CFNumber::from(trait_weight).as_CFType(),
+    )]);
+    let attributes = CFDictionary::from_CFType_pairs(&[
+        (unsafe { CFString::wrap_under_get_rule(kCTFontFamilyNameAttribute) }, CFString::new(&plain.family_name()).as_CFType()),
+        (unsafe { CFString::wrap_under_get_rule(kCTFontTraitsAttribute) }, traits.as_CFType()),
+    ]);
+    let weighted = unsafe {
+        let d = CTFontDescriptor::wrap_under_create_rule(CTFontDescriptorCreateWithAttributes(attributes.as_concrete_TypeRef()));
+        CTFont::wrap_under_create_rule(CTFontCreateWithFontDescriptor(d.as_concrete_TypeRef(), size, std::ptr::null()))
+    };
+    // Matching by family can land elsewhere for a family it doesn't know; keep the plain face then.
+    let base = if weighted.family_name() == plain.family_name() { weighted } else { plain };
+    variation(&base, size, &[(WGHT, weight)])
 }
 
 fn has_glyphs(font: &CTFont, ch: char) -> bool {
@@ -173,10 +203,15 @@ pub(crate) fn line(text: &str, fonts: Fonts) -> Line {
     let mut string = CFMutableAttributedString::new();
     string.replace_str(&CFString::new(text), CFRange::init(0, 0));
     let from_context = CFBoolean::true_value();
+    // An explicit, undetermined language: without one Core Text takes the language from a
+    // Chinese or Japanese font and squeezes CJK punctuation at the ends of the line ("、" set
+    // alone is 8.44 px wide instead of its 16.58 px advance), which WebKit's canvas doesn't do.
+    let language = CFString::from_static_string("und");
     let set = |string: &mut CFMutableAttributedString, start: isize, end: isize, font: &CTFont| {
         let range = CFRange::init(start, end - start);
         string.set_attribute(range, unsafe { kCTFontAttributeName }, font);
         string.set_attribute(range, unsafe { kCTForegroundColorFromContextAttributeName }, &from_context);
+        string.set_attribute(range, unsafe { kCTLanguageAttributeName }, &language);
     };
     match fonts {
         Fonts::One(font) => {
@@ -220,6 +255,7 @@ pub(crate) fn line(text: &str, fonts: Fonts) -> Line {
 }
 
 impl Line {
+
     /// `fillText` at (x, y) on the alphabetic baseline, left-aligned.
     pub fn draw(&self, canvas: &Canvas, x: f64, y: f64, color: Color) {
         for (font, glyphs, positions) in &self.runs {

@@ -6,8 +6,9 @@
 //! `[compose-e2e] check <step>` and waits for the test, which looks at what the servers hold,
 //! to answer `ok` on stdin:
 //!
-//! 1. `draft-saved`: a new message typed, edited and saved again by the autosave: one draft,
-//!    in the database only (the app never puts drafts on the server).
+//! 1. `draft-saved`: a new message (its window 新邮件, then named after the subject) typed,
+//!    edited and saved again by the autosave: one draft, in the database only (the app never
+//!    puts drafts on the server).
 //! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
 //!    text (asked for again, its window comes forward), edited and sent: delivered once, the
 //!    draft gone.
@@ -22,8 +23,8 @@
 //!    twice on the reopened draft: delivered exactly once.
 //! 7. `windows`: two windows at once, and closing them all (as before an update) keeps the
 //!    one with text as a draft and leaves none for the empty one.
-//! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 right after typing
-//!    leaves nothing behind (the autosave lands first), and 撤销 brings it back.
+//! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 takes a saved draft
+//!    out of Drafts (its conversation to the Trash) with 已舍弃草稿, and 撤销 brings it back.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -258,10 +259,21 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let w = new_window(cx, &before, "a compose window opened").await?;
+    // gpui reads a window's title back on macOS only.
+    let titles = cfg!(target_os = "macos");
+    let title = with(cx, w, |_, window, _| window.window_title())?;
+    if titles && title != "新邮件" {
+        return Err(format!("a new message's window is called {title:?}"));
+    }
     let draft_id = with(cx, w, |view, window, cx| {
         view.type_message(&["dana@example.test"], "Draft lifecycle", "<p>First version.</p>", window, cx);
         view.draft_id().to_owned()
     })?;
+    // The window is named after the subject once typing pauses (250 ms).
+    wait_until(cx, "the window took the subject as its title", 5, |cx| {
+        with(cx, w, |_, window, _| !titles || window.window_title() == "Draft lifecycle")
+    })
+    .await?;
     let mut saved = None;
     let started = Instant::now();
     while saved.as_ref().is_none_or(|r: &ComposeRequest| !r.html_body.contains("First version.")) {
@@ -522,8 +534,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     }
     checkpoint(cx, "windows").await?;
 
-    // 8. 存草稿 stores it and says so; 舍弃 throws it away after the saves on their way, with
-    // 撤销 in the main window bringing it back.
+    // 8. 存草稿 stores it and says so; 舍弃 throws a saved draft away, with 撤销 in the main
+    // window bringing it back.
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let w = new_window(cx, &before, "a window for 存草稿").await?;
@@ -543,31 +555,39 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let w = new_window(cx, &before, "a window for 舍弃").await?;
-    // Typed and thrown away at once: the autosave timer is still running (and a save may be
-    // on its way); the discard comes after it, so nothing is left behind.
     let discarded_id = with(cx, w, |view, window, cx| {
         view.type_message(&["judy@example.test"], "Thrown away", "<p>Gone.</p>", window, cx);
         view.draft_id().to_owned()
     })?;
-    pause(cx, 360).await;
+    let started = Instant::now();
+    while stored(&core, cx, &discarded_id).await?.is_none_or(|r| r.subject != "Thrown away") {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("the autosave did not store the draft to discard".into());
+        }
+        pause(cx, 50).await;
+    }
     with(cx, w, |view, window, cx| view.press_discard(window, cx))?;
     wait_until(cx, "舍弃 closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
     wait_until(cx, "已舍弃草稿 with 撤销 is shown", 10, |cx| {
         this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已舍弃草稿")).map_err(gone)
     })
     .await?;
-    pause(cx, 500).await;
-    if stored(&core, cx, &discarded_id).await?.is_some() || !drafts_titled(&core, cx, "Thrown away").await?.is_empty() {
-        return Err("舍弃 left the draft behind".into());
+    // A conversation that is only this draft goes to the Trash whole (`discard_drafts`), so
+    // 撤销 can restore it; it is no longer in Drafts.
+    if !drafts_titled(&core, cx, "Thrown away").await?.is_empty() {
+        return Err("舍弃 left the draft in Drafts".into());
+    }
+    if !subjects_in(&core, cx, "trash").await?.iter().any(|s| s == "Thrown away") {
+        return Err("the discarded conversation is not in the Trash".into());
     }
     let pressed = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
     if pressed.as_deref() != Some("撤销") {
         return Err(format!("the toast's button was {pressed:?}, not 撤销"));
     }
     let started = Instant::now();
-    while stored(&core, cx, &discarded_id).await?.is_none_or(|r| r.subject != "Thrown away") {
+    while drafts_titled(&core, cx, "Thrown away").await?.len() != 1 {
         if started.elapsed() > Duration::from_secs(10) {
-            return Err("撤销 did not bring the draft back".into());
+            return Err("撤销 did not bring the draft back to Drafts".into());
         }
         pause(cx, 50).await;
     }

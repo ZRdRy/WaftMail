@@ -189,8 +189,8 @@ export function mount(options: MountOptions) {
     flushSync(() => root.render(<ComposeWindowRoot />));
     void ready();
   });
-  // The send button's label in the interface language, without its shortcut.
-  const uiSend = () => document.documentElement.lang.startsWith("zh") ? "发送" : "Send";
+  // The send button: the one with lucide's Send icon, whatever the interface language.
+  const sendButton = () => document.querySelector<SVGElement>("button svg.lucide-send")?.closest("button");
   const ready = async () => {
     for (let i = 0; i < 100 && !document.querySelector(".ProseMirror"); i++) await new Promise((r) => setTimeout(r, 30));
     await new Promise((r) => setTimeout(r, 400));
@@ -211,9 +211,7 @@ export function mount(options: MountOptions) {
         inputs.find((i) => i !== to && i.getAttribute("autocomplete") !== "off" && i.type !== "file")?.focus();
       }
     } else if (options.demo === "send") {
-      for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("button"))) {
-        if (button.textContent?.startsWith(uiSend())) button.click();
-      }
+      sendButton()?.click();
     }
     await new Promise((r) => setTimeout(r, 500));
     (window as { __waftReady?: boolean }).__waftReady = true;

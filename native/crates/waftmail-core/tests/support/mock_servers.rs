@@ -30,7 +30,10 @@ impl TestTls {
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let issuer = Issuer::new(ca, ca_key);
         let acceptor = acceptor_for(&issuer, &["127.0.0.1"]);
-        Self { ca_pem: ca_cert.pem(), acceptor, issuer }
+        let ca_pem = ca_cert.pem();
+        #[cfg(windows)]
+        trust_on_a_hosted_windows_runner(&ca_pem);
+        Self { ca_pem, acceptor, issuer }
     }
 
     /// A TLS acceptor whose certificate, from this run's authority, names `names` (for a
@@ -38,6 +41,33 @@ impl TestTls {
     pub fn acceptor_for(&self, names: &[&str]) -> TlsAcceptor {
         acceptor_for(&self.issuer, names)
     }
+}
+
+/// On Windows the mail code verifies certificates through Windows, as the desktop does
+/// (`mail/tls.rs`, rustls-platform-verifier), which reads no `SSL_CERT_FILE`. On a GitHub-hosted
+/// Windows runner, and only when the workflow asks for it (`WAFT_TRUST_TEST_CA=machine-root`,
+/// .github/workflows/native.yml), this run's authority is added to the virtual machine's root
+/// store, as the desktop's CI does for its own TLS test (.github/scripts/test-windows-mail-tls.ps1).
+/// Nowhere else: a developer's computer is never changed.
+#[cfg(windows)]
+fn trust_on_a_hosted_windows_runner(ca_pem: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    if var("WAFT_TRUST_TEST_CA") != "machine-root" || var("GITHUB_ACTIONS") != "true" || var("RUNNER_ENVIRONMENT") != "github-hosted" {
+        return;
+    }
+    static RUN: AtomicUsize = AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!("waft-test-ca-{}-{}.pem", std::process::id(), RUN.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&file, ca_pem).unwrap();
+    // The machine's store: the current user's can ask for consent in a dialog.
+    let status = std::process::Command::new("certutil")
+        .args(["-addstore", "-f", "Root"])
+        .arg(&file)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("certutil");
+    let _ = std::fs::remove_file(&file);
+    assert!(status.success(), "certutil -addstore Root failed: {status}");
 }
 
 fn acceptor_for(issuer: &rcgen::Issuer<'static, rcgen::KeyPair>, names: &[&str]) -> TlsAcceptor {

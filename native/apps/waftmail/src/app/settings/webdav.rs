@@ -356,9 +356,17 @@ impl WaftApp {
         // The form's buttons scrolled into view (`scrollIntoView({ block: "nearest" })`): the
         // card is the page's last.
         if self.settings.webdav.expanded {
-            self.settings.scroll.scroll_to_bottom();
+            self.scroll_settings_to_bottom(window, cx);
         }
         cx.notify();
+    }
+
+    /// The page scrolled to its end; drawn again once that is applied (in the next frame's
+    /// layout), so the scrollbar shows where the page is.
+    pub(crate) fn scroll_settings_to_bottom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.scroll.scroll_to_bottom();
+        // The frame after the one that scrolls.
+        cx.on_next_frame(window, |_, window, cx| cx.on_next_frame(window, |_, _, cx| cx.notify()));
     }
 
     pub(crate) fn webdav_toggle_services(&mut self, cx: &mut Context<Self>) {
@@ -588,5 +596,42 @@ impl WaftApp {
     /// 打开隐私与安全性: Privacy & Security, where the Local Network list is (macOS).
     pub(crate) fn webdav_open_privacy(&mut self, cx: &mut Context<Self>) {
         cx.open_url(waftmail_core::webdav::LOCAL_NETWORK_SETTINGS_URL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every text the app's two components show is drawn by the native card too (as a literal
+    /// it translates), and each is in all five catalogs besides Simplified Chinese.
+    #[test]
+    fn every_text_of_the_card_is_the_apps_in_six_languages() {
+        let react = [
+            include_str!("../../../../../../src/components/WebDavSettings.tsx"),
+            include_str!("../../../../../../src/components/WebDavCredentialSettings.tsx"),
+        ];
+        let native = [include_str!("webdav.rs"), include_str!("webdav/card.rs"), include_str!("webdav/credentials.rs")].concat();
+        let catalogs: Vec<(&str, serde_json::Map<String, serde_json::Value>)> = [
+            ("zh-Hant", include_str!("../../../../../../src/i18n/messages/zh-Hant.json")),
+            ("en", include_str!("../../../../../../src/i18n/messages/en.json")),
+            ("ja", include_str!("../../../../../../src/i18n/messages/ja.json")),
+            ("fr", include_str!("../../../../../../src/i18n/messages/fr.json")),
+            ("es", include_str!("../../../../../../src/i18n/messages/es.json")),
+        ]
+        .into_iter()
+        .map(|(tag, json)| (tag, serde_json::from_str(json).unwrap()))
+        .collect();
+        let texts = regex::Regex::new(r#"uiText\("([^"]+)""#).unwrap();
+        let mut seen = 0;
+        for source in react {
+            for found in texts.captures_iter(source) {
+                let text = &found[1];
+                seen += 1;
+                assert!(native.contains(&format!("\"{text}\"")), "the native card doesn't show {text:?}");
+                for (tag, catalog) in &catalogs {
+                    assert!(catalog.get(text).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()), "{text:?} not in {tag}");
+                }
+            }
+        }
+        assert!(seen > 60, "{seen} texts");
     }
 }

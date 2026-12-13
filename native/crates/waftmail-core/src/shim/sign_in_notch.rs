@@ -6,7 +6,8 @@
 //! Written here: the last step. Where the desktop calls `waft_notch_show`
 //! (`sign_in_notch/notch.m`) on its main thread, the notch is handed to the native app as
 //! `waftmail://sign-in-notch` ([`crate::system::SIGN_IN_NOTCH`]); the app shows it with the
-//! same `notch.m`, compiled in place (`apps/waftmail/src/system/notch.rs`).
+//! same `notch.m`, compiled in place (`apps/waftmail/src/system/macos/notch.m`, called from
+//! `apps/waftmail/src/system/macos.rs`).
 
 use crate::db::Database;
 use crate::sign_in::SignInMail;

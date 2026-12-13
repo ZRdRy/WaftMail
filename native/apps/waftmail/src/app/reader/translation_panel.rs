@@ -869,6 +869,50 @@ impl WaftApp {
 }
 
 impl WaftApp {
+    /// `--demo reader-ask-ai…` steps for screenshots (ui-reference's `openAskAiDemo`):
+    /// `reader-ask-ai-ready` (AI set up, as the sample mailbox can't save it),
+    /// `reader-ask-ai[@x,y]` (the word there selected, the selection menu opened there and
+    /// 问 AI chosen), `reader-ask-ai-answer` (解释这段, the sample answer) and
+    /// `reader-ask-ai-failure` (解释这段 answered with the key refused; e2e covers the real one).
+    pub(super) fn ask_ai_demo(&mut self, step: &str, at: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) {
+        let explain = self.lang.t("解释这段");
+        match step {
+            "reader-ask-ai-ready" => {
+                self.settings.ai.config = Some(waftmail_core::models::AiConfig {
+                    enabled: true,
+                    provider_preset: "deepseek".into(),
+                    base_url: "https://api.deepseek.com/v1".into(),
+                    model: "deepseek-flash".into(),
+                    auto_analyze_phishing: false,
+                    has_api_key: true,
+                });
+            }
+            "reader-ask-ai-answer" => self.submit_panel_question(explain, cx),
+            "reader-ask-ai-failure" => {
+                let Some(panel) = self.reader.translation.panel.as_mut() else { return };
+                panel.ai_request = Some((explain, None));
+                let mut failure = AiFailure::new(AiFailureKind::Key, "AI 服务不认这个密钥，可能填错了或已失效");
+                failure.detail = "Incorrect API key provided".into();
+                panel.ai_failure = Some(failure);
+            }
+            _ => {
+                let Some((body, focus)) = self.primary_card().and_then(|c| Some((c.body.clone()?, c.focus.clone()?))) else { return };
+                let (x, y) = at.unwrap_or((700., 300.));
+                let p = gpui::point(gpui::px(x), gpui::px(y));
+                window.focus(&focus, cx);
+                {
+                    let mut body = body.borrow_mut();
+                    let Some((dx, dy)) = body.from_window(p) else { return };
+                    body.doc.select_at(dx, dy, waftmail_mail_html::Granularity::Word);
+                }
+                if self.open_text_menu(Some(p), false, window, cx) {
+                    self.run_text_action(2, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// `--demo …+reader-translate-result-select`: the panel's whole answer selected, as a
     /// triple click on it does.
     pub(super) fn select_panel_result_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {

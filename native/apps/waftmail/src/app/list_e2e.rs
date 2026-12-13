@@ -125,7 +125,22 @@ async fn scroll_to_end(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, 
         cx.notify();
     })
     .map_err(gone)?;
-    wait_until(this, cx, what, |app| app.mailbox.threads.len() >= want && app.list.settled()).await
+    let waited = wait_until(this, cx, what, |app| app.mailbox.threads.len() >= want && app.list.settled()).await;
+    waited.map_err(|e| {
+        let state = this.update(cx, |app, _| {
+            format!(
+                "{} listed, {}; rows {} at {:?}, view {:?} of {:?}, reveal {}",
+                app.mailbox.threads.len(),
+                app.list.paging_state(),
+                app.rows.len(),
+                app.list_state.logical_scroll_top(),
+                app.list_state.viewport_bounds().size.height,
+                app.list_state.max_offset_for_scrollbar().y,
+                app.list.reveal.get()
+            )
+        });
+        format!("{e} ({})", state.unwrap_or_default())
+    })
 }
 
 async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext) -> Step<()> {
@@ -463,7 +478,98 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     if selected.as_deref() != Some(deep.as_str()) {
         return Err(format!("the search hit was closed by a refresh: {selected:?}"));
     }
-    reader_reads(this, &core, cx, &hit).await
+    reader_reads(this, &core, cx, &hit).await?;
+    refresh_mid_page(this, &core, cx).await
+}
+
+/// A refresh arriving while a page is being read (the mail code's change after a conversation
+/// opened marked itself read), and the other way round: the page lands after the refresh,
+/// nothing stalls and nothing is dropped. Then a scroll right after a conversation opened
+/// stays where it was scrolled.
+async fn refresh_mid_page(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(gone)
+    };
+    let slow = Duration::from_millis(300);
+    update(cx, &mut |app, window, cx| {
+        app.list.delay = None;
+        app.select_account(Some("acct-team".into()), window, cx);
+        app.select_folder("inbox", None, cx);
+    })?;
+    let first = check(this, core, cx, "acct-team Inbox, before a refresh mid-page", PAGE_SIZE).await?;
+    if !first.has_more {
+        return Err("acct-team's Inbox needs more than two pages".into());
+    }
+    let unread = this
+        .update(cx, |app, _| app.mailbox.threads.iter().find(|t| t.unread).map(|t| (t.id.clone(), t.account_id.clone())))
+        .map_err(gone)?
+        .ok_or("no unread conversation in acct-team's Inbox")?;
+
+    // 1. The page asked for, then an unread conversation opened: marked read once it is read,
+    // and the mail code's change for that arrives while the page is still being read.
+    update(cx, &mut |app, _, cx| {
+        app.list.delay = Some(slow);
+        app.load_more(cx);
+        app.select_thread(&unread.0);
+    })?;
+    wait_until(this, cx, "the conversation opened marked read", |app| app.mailbox.thread(&unread.0).is_some_and(|t| !t.unread)).await?;
+    let change = DataChange { account_id: unread.1.clone(), account_changed: false, folders_changed: false, thread_ids: Some(vec![unread.0.clone()]) };
+    let paging = this.update(cx, |app, _| app.list.loading_more()).map_err(gone)?;
+    if !paging {
+        return Err("the page was read before the change arrived: nothing was tested".into());
+    }
+    update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
+    wait_until(this, cx, "the refresh started while the page is read", |app| app.list.refreshing() && app.list.loading_more()).await?;
+    let waited = wait_until(this, cx, "the page after a refresh mid-page", |app| app.mailbox.threads.len() >= 2 * PAGE_SIZE && app.list.settled()).await;
+    waited.map_err(|e| format!("{e} ({})", this.update(cx, |app, _| app.list.paging_state()).unwrap_or_default()))?;
+    check(this, core, cx, "a page read across a refresh", 2 * PAGE_SIZE).await?;
+    let open = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if open.as_deref() != Some(unread.0.as_str()) {
+        return Err(format!("the refresh mid-page opened {open:?}, expected {}", unread.0));
+    }
+
+    // 2. A refresh under way when the page is asked for: the page waits for it, then is read.
+    let (target, account) = this
+        .update(cx, |app, _| (app.mailbox.threads[10].id.clone(), app.mailbox.threads[10].account_id.clone()))
+        .map_err(gone)?;
+    let (writer, id) = (core.clone(), target.clone());
+    cx.background_spawn(async move { writer.mutate_threads(&[id], ThreadChange::Unread, false) })
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let change = DataChange { account_id: account, account_changed: false, folders_changed: false, thread_ids: Some(vec![target.clone()]) };
+    update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
+    wait_until(this, cx, "the refresh under way", |app| app.list.refreshing()).await?;
+    update(cx, &mut |app, _, cx| app.load_more(cx))?;
+    let waiting = this.update(cx, |app, _| app.list.loading_more() && app.list.refreshing()).map_err(gone)?;
+    if !waiting {
+        return Err("the page didn't wait for the refresh under way".into());
+    }
+    let waited = wait_until(this, cx, "the page after a refresh it waited for", |app| !app.list.has_more && app.list.settled()).await;
+    waited.map_err(|e| format!("{e} ({})", this.update(cx, |app, _| app.list.paging_state()).unwrap_or_default()))?;
+    let got = check(this, core, cx, "a page asked for during a refresh", 3 * PAGE_SIZE).await?;
+    let unread_now = this.update(cx, |app, _| app.mailbox.thread(&target).map(|t| t.unread)).map_err(gone)?;
+    if unread_now != Some(true) {
+        return Err(format!("the refresh's change isn't shown ({unread_now:?})"));
+    }
+    update(cx, &mut |app, _, _| app.list.delay = None)?;
+
+    // 3. Scrolled to the end in the same moment another conversation opened: the scroll stays
+    // (the open row is brought into view once, as scrollToIndex does, never against a scroll).
+    let last = got.ids.len();
+    let first_id = got.ids[0].clone();
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&first_id);
+        let end = app.rows.len().saturating_sub(1);
+        app.list_state.scroll_to(ListOffset { item_ix: end, offset_in_item: px(0.) });
+        cx.notify();
+    })?;
+    pause(cx, 300).await;
+    let top = this.update(cx, |app, _| app.list_state.logical_scroll_top()).map_err(gone)?;
+    if top.item_ix < last / 2 {
+        return Err(format!("the list was pulled back to {top:?} after it was scrolled to the end"));
+    }
+    println!("[list-e2e] a refresh mid-page and a page during a refresh both land ({last} listed); a scroll right after opening stays");
+    Ok(())
 }
 
 /// The id the reader shows cards for, if any.

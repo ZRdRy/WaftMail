@@ -70,6 +70,8 @@ const EXTRACTS: &[Extract] = &[
             "fn load_inline_images",
             "fn set_message_spam",
             "fn undo_message_spam",
+            // The reader's 核验这封邮件的发件域 (src/mail_security.rs).
+            "fn verify_sender_domain",
             "fn mutate_threads",
             "fn discard_drafts",
             "fn restore_messages",
@@ -97,6 +99,21 @@ const EXTRACTS: &[Extract] = &[
             "fn sanitize_header_value",
             "fn format_participant_header",
             "fn build_rfc822_eml",
+            // The optional decision model's commands (`decision.rs` is taken whole below), run
+            // by src/decision_model.rs as the window invokes them.
+            "fn get_decision_config",
+            "fn decision_config_from",
+            "fn save_decision_config",
+            "fn decision_backfill",
+            "fn test_decision_connection",
+            "fn decision_check_draft",
+            "fn get_decision_status",
+            "fn decision_retry",
+            "struct ThreadTriageChange",
+            "fn set_thread_triage",
+            "fn get_message_triage",
+            "struct TriageCounts",
+            "fn get_triage_counts",
             "mod tests",
         ],
         ..NONE
@@ -152,19 +169,12 @@ const EXTRACTS: &[Extract] = &[
         ],
         ..NONE
     },
-    Extract {
-        out: "decision.rs",
-        source: "decision.rs",
-        items: &[
-            "struct DecisionConfig",
-            "fn yes",
-            "struct Provider",
-            "const PROVIDERS",
-            "impl Default for DecisionConfig",
-            "impl DecisionConfig",
-        ],
-        ..NONE
-    },
+    // The optional decision model (`decision.rs`), whole: its settings, the requests to the
+    // service, the background pass over new inbox mail and its status. With its `use` lines.
+    Extract { out: "decision.rs", source: "decision.rs", items: &["*"], except: &[] },
+    // To-dos (`todos.rs`), whole: the commands the window calls, the AI extraction (manual and
+    // the automatic background scan) and their tests. With its `use` lines.
+    Extract { out: "todos.rs", source: "todos.rs", items: &["*"], except: &[] },
     // The local Agent bridge (`agent/mod.rs`): the protocol, the socket server, `serve`,
     // `dispatch` and the two settings commands, i.e. every item but its `use` lines and its
     // child modules, which src/shim/agent.rs compiles in place (`cli.rs`, `mail.rs`,
@@ -265,17 +275,8 @@ const EXTRACTS: &[Extract] = &[
         ..NONE
     },
     // The app's regression suite for mail storage, sync and sending (only compiled for
-    // tests), without the two to-do extraction tests: they need the AI client (`todos.rs`,
-    // `ai.rs`), which is not compiled here.
-    Extract {
-        out: "reliability_tests.rs",
-        source: "reliability_tests.rs",
-        items: &["*"],
-        except: &[
-            "fn mail_todos_use_the_configured_model_and_can_retry_a_failed_request",
-            "fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_mail",
-        ],
-    },
+    // tests), whole, its to-do extraction tests included (`todos.rs` is taken above).
+    Extract { out: "reliability_tests.rs", source: "reliability_tests.rs", items: &["*"], except: &[] },
 ];
 
 fn main() {

@@ -9,7 +9,8 @@
 #
 # Usage: scripts/compare-compose-states.sh <out-dir> [state…]
 # Needs target/ui-snapshot and target/ui-compare and a release build of the client (WAFT_BIN
-# picks another one). REFDIR picks where the reference pages are (exported when missing).
+# picks another one). REFDIR picks where the reference pages are (exported when missing). Run
+# it under scripts/locked.sh, as it launches the shared client binary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?usage: scripts/compare-compose-states.sh <out-dir> [state…]}
@@ -39,9 +40,14 @@ compare() { # state theme lang width height
   ./target/ui-compare "$out/ref-$name.png" "$out/gpui-$name.png" "$out/cmp-$name.png" \
     "all:0,0,$w,$h" "title:84,0,$((w - 84)),52" "toolbar:0,$bottom,$w,49"
 }
+# COMPOSE_LANGS="zh-Hant ja fr es" also compares each state in those languages (light, 720×640),
+# the copy check.
 for state in "${states[@]}"; do
   compare "$state" light zh-CN 720 640
   compare "$state" dark zh-CN 720 640
   compare "$state" light en 720 640
   compare "$state" light zh-CN 520 420
+  for lang in ${COMPOSE_LANGS:-}; do
+    compare "$state" light "$lang" 720 640
+  done
 done

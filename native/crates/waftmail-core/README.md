@@ -202,9 +202,11 @@ what they are there); and one `async` block is lifted into a function (below).
 | `crate::DELIVERY_SLOTS`, `crate::DELIVERY_CHANGED`, the outbox loop | `lib.rs` | the two statics; the `async` block that `run()` spawns as the delivery loop, as `deliver_queued(delivery_app, delivery_db)`; `backfill_security`; `open_startup_database` (tests) |
 | `crate::main_window` | `main_window.rs` | `DELIVERY` |
 | `crate::mail_notifications` | `mail_notifications.rs` | `message` (the notification's words) |
-| `crate::decision`, `crate::agent` (macOS), `crate::account_sync` | as before | settings shapes kept in `kv_settings` |
+| `crate::decision` | `decision.rs` (every item) | the decision model whole: settings, requests to the service, the background pass (`schedule`, `backfill`, `retry`) and its status; the decision commands (`get_decision_config` … `get_triage_counts`) are taken into `crate::commands` with the others, and `decision_tests.rs` is compiled whole |
+| `crate::todos` | `todos.rs` (every item) | the to-do commands, AI extraction, the automatic scan (`background_scan`, `wake_auto_scan`) and their tests |
+| `crate::agent` (macOS), `crate::account_sync` | as before | see shim/agent.rs, shim/account_sync.rs |
 | `crate::http` | `http.rs` (whole) | `following()` wrapped: in this crate's unit tests it may return a client that resolves the translation services' fixed host names to a loopback stand-in (`translation_tests.rs`); everywhere else it is the app's own client |
-| `crate::perf_tests`, `crate::reliability_tests` (tests) | `perf_tests.rs`, `reliability_tests.rs` | test helpers; the whole regression suite except two AI to-do tests |
+| `crate::perf_tests`, `crate::reliability_tests` (tests) | `perf_tests.rs`, `reliability_tests.rs` | test helpers; the whole regression suite |
 
 Written here instead of taken (the native ends of app-shell features):
 
@@ -215,8 +217,7 @@ Written here instead of taken (the native ends of app-shell features):
   notification; `in_use` reads `Core::set_window_in_use`.
 - `sign_in_notch::present` does what the desktop does with the notch off: sign-in mail with a
   code is announced as new mail.
-- `desktop_update::begin_activity` always succeeds (no updater); `todos::wake_auto_scan` and
-  `decision::schedule` do nothing (the AI to-do scan and the decision model are not compiled).
+- `desktop_update::begin_activity` always succeeds (no updater).
 
 The shared modules carry `#[allow(dead_code, unused_imports, deprecated, clippy::all)]`: much of
 the app's code is used only by the app, and its files are linted where they live (`deprecated`:
@@ -256,8 +257,8 @@ the item is added to `build.rs` / the shim / a stand-in or the dependency here. 
 `cargo test --release -p waftmail-core` runs, with no network beyond 127.0.0.1 and no keychain
 (credentials stay in memory):
 
-- the app's own tests of every file compiled here: `reliability_tests.rs` (100 of 102; the two
-  AI to-do tests need `todos.rs`), the mail tests (IMAP, POP3, SMTP, Gmail, Graph, MIME,
+- the app's own tests of every file compiled here: `reliability_tests.rs` (all of them),
+  `decision_tests.rs`, `todos.rs`'s, the mail tests (IMAP, POP3, SMTP, Gmail, Graph, MIME,
   OAuth, sync, IDLE watch, TLS, authentication, unsubscribe, files), `commands.rs` (5),
   discovery, presets, security, sign-in, privacy, http, db, `translate.rs`, `ai.rs` (with its
   loopback `live_tests`). Tests the app marks `#[ignore]` (real servers, CI-made certificates)
@@ -325,7 +326,9 @@ runs the same `Database` method as the command, without events.
 | `update_folder_meta`, `set_folder_hidden` | same | local only, as in the app |
 | `suggest_contacts`, `search_messages`, `link_warning`, `settings`, `save_settings`, `ui_value` | same | |
 | `count_pending_ops(account)` | (the app's status) | |
-| `update_settings`, `edit_account_profile`, `edit_mailbox_profile` (`src/settings.rs`) | `save_settings`, `edit_account_profile` | keep fields this build doesn't know; a profile edit made elsewhere meanwhile is not overwritten |
+| `update_settings`, `edit_account_profile`, `edit_mailbox_profile` (`src/settings.rs`) | `save_settings`, `edit_account_profile` | keep fields this build doesn't know; a profile edit made elsewhere meanwhile is not overwritten; a change to 自动提取待办 or its range wakes the to-do scan, as the app's command does |
+| `decision_config`, `save_decision_config`, `test_decision_connection`, `decision_backfill`, `decision_status`, `decision_retry`, `set_thread_triage`, `triage_counts`, `message_triage`, `decision_check_draft` (`src/decision_model.rs`) | `get_decision_config`, … `decision_check_draft` | the commands themselves; events `waftmail://decision-status`, `decision-backfill`, `data-changed` as in the app. With `start_mail` (background sync on), a pass 8 s after the start and after each sync |
+| `list_mail_todos`, `add_mail_todo`, `update_mail_todo`, `rename_mail_todo`, `extract_mail_todos` (`src/todo_list.rs`) | same | the commands themselves; `waftmail://todos-changed` as in the app. With `start_mail` (background sync on), the automatic scan (every 60 s, after sync, when its settings change) |
 
 `ThreadSummary.labels` holds remote names (for Gmail, label ids such as `Label_2`); show the
 `Folder` with that `remote_name` and `role == "label"`.
@@ -363,6 +366,5 @@ against the fixture.
 
 - **Attachment-cache maintenance**: the desktop's startup sweeps (`cache::migrate_all_previews_and_compact`, `sweep_all_orphan_attachments`, `files::sweep_staged`) are compiled but not scheduled; the staged-file sweep needs to know whether a compose window is open.
 - **WebDAV account and credential sync**: `account_sync/` (uses `AppHandle`, `State`, credentials, argon2/chacha20poly1305). Only its stored state types are compiled here.
-- **Decision model, automatic to-dos**: `decision.rs`, `todos.rs`. Their settings and caches in the database are readable; sync's calls into them are no-ops here. (Translation and the AI client are compiled, see above; the native app has no AI screens yet.)
 - **Sign-in notch, OS notifications, tray, menu bar, updater, autostart, agent bridge**: app-shell features. New mail is reported as `MailEvent::NewMail` for the native app to show (the window only logs it so far).
 - **Windows**: this crate builds and its tests run on GitHub's Windows runners (`.github/workflows/native.yml`; results in `docs/native-rewrite/06-platform-ci.md`). The mail code there verifies certificates through Windows, as the desktop does (`mail/tls.rs`), which the loopback tests' own authority is not part of.

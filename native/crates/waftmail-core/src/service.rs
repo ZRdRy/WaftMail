@@ -47,7 +47,8 @@ pub struct MailOptions {
     pub credentials: CredentialStore,
     /// Sync every account in the background as the desktop does: a first sync 3 s after the
     /// start, then every 60 s (longer after failures), at once when IDLE reports new inbox
-    /// mail, and the server-side changes waiting in `pending_ops` with each round.
+    /// mail, and the server-side changes waiting in `pending_ops` with each round. With it run
+    /// the automatic to-do scan and the decision model's passes over new inbox mail.
     pub background_sync: bool,
     /// Send what [`Core::queue_delivery`] queued when it is due (the desktop's outbox loop).
     pub deliver_outbox: bool,
@@ -168,6 +169,9 @@ impl Core {
         // automatic sync runs with the background sync.
         crate::webdav::start(&app, &db, options.background_sync);
         if options.background_sync {
+            // The automatic to-do scan and, 8 s after the start, the decision model's first
+            // pass, which `run()` starts next to the sync (decision_model.rs).
+            crate::decision_model::start_background(&app, &db);
             tauri::async_runtime::spawn(crate::mail::sync::background_sync(app, db));
         }
         Ok(())

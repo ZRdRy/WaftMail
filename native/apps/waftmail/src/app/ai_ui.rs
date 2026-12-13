@@ -213,18 +213,26 @@ pub fn key_page_link(t: &Theme, lang: Lang, id: &'static str, service: &str) -> 
 /// A checkbox as WebKit draws one on macOS: a rounded square, the accent with a white tick
 /// when checked.
 pub fn check_box(t: &Theme, checked: bool) -> Div {
+    // WebKit's macOS checkbox: 12px, a grey ring and a shaded line under its top edge.
+    let (ring, shade, fill) = if t.dark {
+        (gpui::rgb(0x9a9b9e), gpui::rgb(0x5c5c5c), gpui::rgb(0x1e1e1e))
+    } else {
+        (gpui::rgb(0x808080), gpui::rgb(0xbfbfbf), gpui::rgb(0xffffff))
+    };
     div()
         .flex_none()
-        .size(px(14.))
+        .relative()
+        .size(px(12.))
         .rounded(px(3.5))
         .flex()
         .items_center()
         .justify_center()
-        .when(checked, |d| d.bg(t.accent).child(icon("check", 10., gpui::white().into())))
+        .when(checked, |d| d.bg(t.accent).child(icon("check", 9., gpui::white().into())))
         .when(!checked, |d| {
             d.border_1()
-                .border_color(Theme::alpha(t.ink, 0.28))
-                .bg(if t.dark { Theme::alpha(gpui::white().into(), 0.06) } else { gpui::white().into() })
+                .border_color(ring)
+                .bg(fill)
+                .child(div().absolute().top_0().left(px(2.)).right(px(2.)).h(px(1.)).bg(shade))
         })
 }
 

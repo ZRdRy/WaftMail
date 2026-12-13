@@ -121,13 +121,16 @@ pub fn setup(cx: &mut App, settings: &AppSettings) {
     // its events are handled on GPUI's thread ten times a second.
     #[cfg(target_os = "linux")]
     if shell(cx).tray.is_some() {
-        cx.spawn(async |cx| loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            cx.update(|_| {
+        cx.spawn(async |cx| {
+            let pump = |_: &mut App| {
                 while gtk::events_pending() {
                     gtk::main_iteration_do(false);
                 }
-            });
+                true
+            };
+            while cx.update(pump) {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
         })
         .detach();
     }

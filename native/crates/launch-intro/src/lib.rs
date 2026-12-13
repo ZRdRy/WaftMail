@@ -225,8 +225,9 @@ pub fn render(frame: &Frame) -> Bitmap {
 }
 
 /// Draws frame after frame, keeping what doesn't change between them: the surface drawn into
-/// (while the size holds), the fonts and the laid-out text. Frames come out exactly as `render`
-/// draws them.
+/// (while the size holds), the fonts and the laid-out text. Frames come out byte for byte as
+/// `render` draws them, except that the very first frame a process draws, by either, can be a
+/// level off in a few pixels.
 #[derive(Default)]
 pub struct Renderer {
     #[cfg(target_os = "macos")]

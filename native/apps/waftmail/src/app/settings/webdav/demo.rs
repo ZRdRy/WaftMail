@@ -239,7 +239,7 @@ impl WaftApp {
             _ => {}
         }
         // The page scrolled down to the card, as the reference does.
-        self.settings.scroll.scroll_to_bottom();
+        self.scroll_settings_to_bottom(window, cx);
         cx.notify();
     }
 }

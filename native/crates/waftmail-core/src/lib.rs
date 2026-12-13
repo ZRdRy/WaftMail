@@ -71,6 +71,12 @@ use shim::reliability_tests;
 // `crate::tray`, which the menu bar's tests use (shim/shell.rs).
 #[cfg(test)]
 use shim::shell::tray;
+// The decision model's own tests (`src-tauri/src/decision_tests.rs`), against a stand-in
+// service on localhost, as the desktop runs them.
+#[cfg(test)]
+#[allow(dead_code, unused_imports, clippy::all)]
+#[path = "../../../../src-tauri/src/decision_tests.rs"]
+mod decision_tests;
 use app::{credentials, db, mail, privacy, providers, security, sign_in};
 use app::{ai, translate};
 // `http.rs` as it is, with a test-only route for the translation services (see shim/mod.rs).
@@ -92,6 +98,10 @@ pub use translation::provider_display_name;
 pub mod webdav;
 // The tray, menu bar, notch and autostart words and rules, for the native app's (system.rs).
 pub mod system;
+// The decision model (待回复, categories, 发送前检查附件) and to-dos (decision_model.rs,
+// todo_list.rs).
+pub mod decision_model;
+pub mod todo_list;
 
 pub use settings::{AccountProfile, MailboxProfile};
 pub use api::{AgentAccess, ContactImport};

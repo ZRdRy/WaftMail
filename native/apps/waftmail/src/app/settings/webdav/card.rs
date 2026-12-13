@@ -335,13 +335,16 @@ impl WaftApp {
             .into_any_element()
     }
 
+    /// `OpenLocalNetworkSettings`: an inline button in a block, so on a line of the page's
+    /// 16px text (24px tall): its 11px text's baseline sits on the line's, which puts the
+    /// button 1.77px down a 25.77px line (SF's ascent 0.952em, descent 0.241em).
     fn webdav_privacy_button(&self, id: &'static str, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
-        div().flex().child(
+        div().flex().flex_col().child(exact_box(0., 1.77)).child(div().flex().child(
             small_button(t, id, self.lang.t("打开隐私与安全性"), Variant::Ghost, Some("external-link"), false)
                 .ml(px(-8.))
                 .on_click(cx.listener(|app, _, _, cx| app.webdav_open_privacy(cx))),
-        )
+        ))
     }
 
     /// The problem in amber (`role="alert"`), with 打开隐私与安全性 when macOS refused.

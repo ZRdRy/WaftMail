@@ -83,6 +83,13 @@ impl Core {
             let after = serde_json::to_value(&next).map_err(|e| e.to_string())?;
             write_json(&tx, APP_SETTINGS_KEY, &merge_known_fields(stored, &before, &after)).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
+            // As the desktop's `save_settings`: a change to automatic to-do extraction or its
+            // range wakes the scan (todo_list.rs).
+            if before.get("autoExtractTodos") != after.get("autoExtractTodos")
+                || before.get("todoScanHours") != after.get("todoScanHours")
+            {
+                crate::todos::wake_auto_scan();
+            }
             Ok(next)
         })?)
     }

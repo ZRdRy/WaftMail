@@ -6,8 +6,7 @@
 //! of the original files and they are `include!`d here, so a change there applies here too.
 //! What is written here instead is listed in README.md ("Written here, not taken from the
 //! app"): the native ends of app-shell features (notifications, the sign-in notch, the
-//! remembered sync status, the updater's activity guard) and two no-ops for features not
-//! compiled here (the decision model and automatic to-do scans).
+//! remembered sync status, the updater's activity guard).
 
 macro_rules! shared {
     ($file:literal) => {
@@ -18,13 +17,13 @@ macro_rules! shared {
 /// `src-tauri/src/commands.rs`: the account, folder, sync, send, draft and attachment
 /// commands, as the window calls them, and their tests.
 pub(crate) mod commands {
-    use crate::credentials::{delete_secret, load_secret, save_secret, AccountSecret};
+    use crate::credentials::{ai_endpoint, delete_secret, load_secret, save_secret, AccountSecret};
     use crate::db::{Database, UpsertMessageInput};
     use crate::mail::{gmail, graph, imap, oauth, pop3, smtp, sync};
     use crate::models::{
-        Account, AddPasswordAccountRequest, AttachmentInfo, AuthMethod, AutoconfigResult, ComposeRequest,
-        Folder, FolderReadResult, MessageBody, MessageDetail, Participant, ProviderKind, ProviderPreset,
-        SendResponse, ServerConfig, TestConnectionResult, ThreadMutationRequest,
+        Account, AddPasswordAccountRequest, AiTestResult, AttachmentInfo, AuthMethod, AutoconfigResult,
+        ComposeRequest, Folder, FolderReadResult, MessageBody, MessageDetail, Participant, ProviderKind,
+        ProviderPreset, SendResponse, ServerConfig, TestConnectionResult, ThreadMutationRequest,
     };
     use crate::providers::discovery::discover_autoconfig;
     use crate::providers::presets::{all_presets, capabilities_for};
@@ -147,10 +146,10 @@ pub(crate) mod desktop_update {
     }
 }
 
-/// `src-tauri/src/todos.rs`: sync wakes the automatic to-do scan. It is not compiled here (it
-/// needs the AI client), so there is nothing to wake.
+/// `src-tauri/src/todos.rs`, whole: the to-do commands, the AI extraction and the automatic
+/// scan that sync and the settings wake (`wake_auto_scan`), run by src/todo_list.rs.
 pub(crate) mod todos {
-    pub(crate) fn wake_auto_scan() {}
+    shared!("todos.rs");
 }
 
 /// `src-tauri/src/http.rs` (compiled whole as `crate::app::http`), with one test hook: in this
@@ -212,14 +211,12 @@ pub(crate) mod ai_commands {
     shared!("ai_commands.rs");
 }
 
-/// `src-tauri/src/decision.rs`: the decision-model settings stored in `kv_settings`. The
-/// decision model itself is not run here, so sync's request to look at new mail
-/// (`schedule`) does nothing.
+/// `src-tauri/src/decision.rs`, whole: the decision model's settings, the requests to the
+/// service, and the background pass sync starts over new inbox mail (`schedule`), which
+/// announces `waftmail://decision-status`, `decision-backfill` and `data-changed`. Run by
+/// src/decision_model.rs.
 pub(crate) mod decision {
-    use serde::{Deserialize, Serialize};
     shared!("decision.rs");
-
-    pub fn schedule(_app: &tauri::AppHandle, _db: &crate::db::Database) {}
 }
 
 /// `src-tauri/src/agent/`: the local Agent bridge (the socket server, its requests, the

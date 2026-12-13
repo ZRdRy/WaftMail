@@ -43,9 +43,12 @@ jobs:
             target: x86_64-apple-darwin
             jobs: 2
             timeout: 300
+          # The mail code verifies certificates through Windows there, as the desktop does: the
+          # loopback servers' authority is added to the VM's root store (mock_servers.rs).
           - name: Windows (x64)
             runner: windows-2025
             target: x86_64-pc-windows-msvc
+            trust_test_ca: machine-root
           - name: Linux (x64)
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -57,6 +60,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
+      WAFT_TRUST_TEST_CA: ${{ matrix.trust_test_ca }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +68,9 @@ jobs:
 
       # GPUI's Linux backend (X11 and Wayland, wgpu), the notification-area icon (GTK 3,
       # AppIndicator, libxdo), the system credential store (D-Bus), mail TLS through OpenSSL as
-      # the desktop app has it, fontconfig; then Xvfb, Mesa's software Vulkan and OpenGL drivers
-      # and fonts for the window tests and the screenshots.
+      # the desktop app has it, fontconfig; then Xvfb, a window manager (Openbox), Mesa's
+      # software Vulkan and OpenGL drivers and fonts for the window tests and the screenshots
+      # (scripts/ci/x11-session.sh).
       - name: Install Linux build and display dependencies
         if: runner.os == 'Linux'
         working-directory: .
@@ -75,7 +80,8 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools \
-            xvfb xauth xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 \
+            fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
 
       # What the window tests and the screenshots draw with on Linux: Mesa's lavapipe.
       - name: Graphics devices
@@ -143,8 +149,7 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Linux)
-              xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- \
-                scripts/ci/smoke-linux.sh target/release/waftmail-native "$OUT" ;;
+              scripts/ci/x11-session.sh scripts/ci/smoke-linux.sh target/release/waftmail-native "$OUT" ;;
             Windows)
               pwsh -NoProfile -File scripts/ci/smoke-windows.ps1 -Binary target/release/waftmail-native.exe -OutputDirectory "$OUT" ;;
             macOS)
@@ -188,33 +193,51 @@ jobs:
           pnpm install --frozen-lockfile
           npx -y playwright@1.65.1 install webkit
           node native/scripts/export-frames.mjs
+      # One sample at a time, so that a sample the tool cannot draw (run 49126223163: a frame
+      # taller than the paravirtual GPU's 16384px textures at the runner's 1x scale) is
+      # reported as such and the others are still compared. Every sample is in the summary.
       - name: Compare the reader samples with WebKit
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         continue-on-error: true
         run: |
           cargo build --release --locked -p waftmail-reader-snapshot
-          mkdir -p target/compare
+          mkdir -p target/compare/each
           for theme in light dark; do
-            scripts/compare.sh "$theme" | tee "target/compare/table.$theme.txt"
+            summary="target/compare/summary.$theme.jsonl"
+            : > "$summary"
+            for frame in target/frames/*."$theme".html; do
+              slug="$(basename "$frame" ".$theme.html")"
+              out="target/compare/each/$slug"
+              if WAFT_COMPARE_OUT="$out" scripts/compare.sh "$theme" "$slug" > "$out.$theme.txt" 2>&1; then
+                grep -F "\"slug\":\"$slug\"," "$out/summary.$theme.jsonl" >> "$summary"
+              else
+                reason="$(tail -n 3 "$out.$theme.txt" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)"
+                echo "{\"slug\":\"$slug\",\"error\":\"$reason\"}" >> "$summary"
+              fi
+            done
           done
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json
-          print("| theme | samples | under 1% | max % | mean % |")
-          print("| --- | --- | --- | --- | --- |")
+          print("### Reader samples against WebKit on this runner")
+          print()
+          print("| theme | samples | compared | under 1% | max % | mean % | not compared |")
+          print("| --- | --- | --- | --- | --- | --- | --- |")
+          failed = []
           for theme in ("light", "dark"):
               rows = [json.loads(line) for line in open(f"target/compare/summary.{theme}.jsonl")]
               diffs = [r["differingPct"] for r in rows if "differingPct" in r]
-              if diffs:
-                  print(f"| {theme} | {len(rows)} | {sum(d < 1 for d in diffs)} | {max(diffs):.3f} | {sum(diffs) / len(diffs):.3f} |")
-              else:
-                  print(f"| {theme} | {len(rows)} | - | - | - |")
+              errors = [r for r in rows if "differingPct" not in r]
+              failed += [(theme, r["slug"], r.get("error", "")) for r in errors]
+              stats = f"{sum(d < 1 for d in diffs)} | {max(diffs):.3f} | {sum(diffs) / len(diffs):.3f}" if diffs else "- | - | -"
+              print(f"| {theme} | {len(rows)} | {len(diffs)} | {stats} | {len(errors)} |")
+          print()
+          for theme, slug, error in failed:
+              print(f"- {theme} `{slug}`: {error}")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.compare && (success() || failure())
         with:
           name: reader-compare-${{ matrix.target }}
-          path: |
-            native/target/compare/summary.*.jsonl
-            native/target/compare/table.*.txt
+          path: native/target/compare/summary.*.jsonl
           if-no-files-found: ignore
           retention-days: 7

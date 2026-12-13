@@ -210,9 +210,17 @@ impl Core {
     }
 
     /// `save_settings`: replaces the app's settings, as the app's `updateSettings` does once
-    /// it has applied a change to what it read.
+    /// it has applied a change to what it read. A change to automatic to-do extraction or its
+    /// range wakes the scan, as the app's command does.
     pub fn save_settings(&self, settings: &crate::models::AppSettings) -> Result<()> {
-        Ok(self.db.save_settings(settings)?)
+        let previous = self.db.get_settings().ok();
+        self.db.save_settings(settings)?;
+        if previous.is_none_or(|saved| {
+            saved.auto_extract_todos != settings.auto_extract_todos || saved.todo_scan_hours != settings.todo_scan_hours
+        }) {
+            crate::todos::wake_auto_scan();
+        }
+        Ok(())
     }
 
     /// `list_accounts`: every account, oldest first, with its unread inbox count.

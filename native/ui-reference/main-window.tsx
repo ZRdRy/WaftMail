@@ -171,7 +171,7 @@ export interface MountOptions {
   language: string;
   select?: string;
   /** Opens a menu or dialog once the window is ready: "menu", "snooze", "snooze-popover", "spam", or the reader's 更多操作 menu ("reader-menu", with "reader-menu-move" its 移到 submenu). */
-  demo?: "menu" | "snooze" | "snooze-popover" | "spam" | "toast" | "toasts" | "reader-menu" | "reader-menu-move" | "reader-menu-move-recent"
+  demo?: "menu" | "snooze" | "snooze-popover" | "spam" | "toast" | "toasts" | "toast-loading" | "reader-menu" | "reader-menu-move" | "reader-menu-move-recent"
     | "custom-snooze" | "custom-snooze-error"
     /** Settings opened on a tab (`setSettingsOpen(true, tab)`), as the macOS desktop app shows it. */
     | `settings-${string}`
@@ -189,12 +189,21 @@ export interface MountOptions {
     | "add-account" | `add-account-${string}`
     /** The strip under the list (`openAccountDemo`): Lumen's password refused, 更新密码 open, a sync under way. */
     | `strip-${string}`
+    /** The height reveals run, for timing them (`MOTION`): the strip, and its 更新密码 form. */
+    | "motion-strip" | "motion-strip-password"
     /**
      * Translation (`openTranslationDemo`, with `pseudoTranslate` answering): the toolbar's
      * translate button pressed; a word in the body selected, then the button pressed with the
      * body focused ("reader-translate-selection@x,y", the window point of the word).
      */
     | "reader-translate" | `reader-translate-selection${string}`
+    /**
+     * 问 AI (`openAskAiDemo`): the word at "reader-ask-ai@x,y" selected, the selection menu
+     * opened there and 问 AI chosen. AI is off as in a fresh database (AiQuickSetup) unless
+     * "+ready" (set up); "+answer" then asks 解释这段 (the native sample mailbox's answer),
+     * "+failure" gets the key refused (AiFailureNotice).
+     */
+    | `reader-ask-ai${string}`
     /**
      * The list's states (the native client's app/list_view.rs): the first read still under way,
      * the first read failing, a refresh failing over the rows, a system folder with nothing in
@@ -292,6 +301,39 @@ async function openTranslationDemo(demo: string) {
     window.focus();
     document.getSelection()?.selectAllChildren(result);
     await pause(100);
+  }
+}
+
+/** The native sample mailbox's 问 AI answer (app/reader/translation_panel.rs). */
+function sampleAiAnswer(text: string) {
+  return `（示例邮箱没有连接 AI 服务，这是演示回答。）\n\n${text.trim()}`;
+}
+
+async function openAskAiDemo(demo: string) {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const [x, y] = (demo.split("+")[0].split("@")[1] ?? "700,300").split(",").map(Number);
+  const frame = document.querySelector<HTMLIFrameElement>('[data-tour="reader"] iframe');
+  const doc = frame?.contentDocument;
+  if (!frame || !doc) return;
+  const box = frame.getBoundingClientRect();
+  const caret = doc.caretRangeFromPoint(x - box.left, y - box.top);
+  const selection = doc.getSelection();
+  if (!caret || !selection) return;
+  selection.removeAllRanges();
+  selection.addRange(caret);
+  selection.modify("move", "backward", "word");
+  selection.modify("extend", "forward", "word");
+  frame.focus();
+  // The frame's own right-click listener (SandboxedEmailFrame) asks for the menu at the point.
+  frame.dispatchEvent(new CustomEvent("waftmail:mail-text-action", {
+    bubbles: true, cancelable: true, detail: { action: "menu", point: { x: x - box.left, y: y - box.top } },
+  }));
+  await pause(400);
+  document.querySelectorAll<HTMLElement>('[data-mail-text-actions="menu"] [role=menuitem], [data-mail-text-actions="menu"] button')[2]?.click();
+  await pause(600);
+  if (demo.includes("+answer") || demo.includes("+failure")) {
+    document.querySelector<HTMLElement>('[data-mail-text-actions="ai"] .flex-wrap button')?.click();
+    await pause(900);
   }
 }
 
@@ -426,6 +468,42 @@ async function openSidebarDemo(demo: string) {
   await pause(300);
 }
 
+/**
+ * The "motion-" demos' steps (`window.__waftMotion`), for timing the height reveals against the
+ * native client's (`WAFT_MOTION_TRACE`): `run(step)` changes the state as the app would and
+ * records the panel's height and opacity at every frame for 600 ms after it, as JSON in
+ * `window.__waftTrace` (`[{ t, h, o }]`, t in ms from the change, h 0 once it is gone).
+ * - "strip-in" / "strip-out": Alex Chen's sync starts (the strip under the list appears) / ends;
+ * - "form-open" / "form-close": the strip's 更新密码 / 取消 (the password form's reveal).
+ */
+const MOTION = {
+  run(step: string) {
+    const store = useWaftmailStore.getState();
+    const strip = () => [...document.querySelectorAll<HTMLElement>("div.overflow-hidden.shrink-0")].find((el) => el.className.includes("border-t")) ?? null;
+    const form = () => document.querySelector<HTMLInputElement>("input[type=password]")?.closest<HTMLElement>("div.overflow-hidden") ?? null;
+    const find = step.startsWith("strip-") ? strip : form;
+    (window as { __waftTrace?: string }).__waftTrace = undefined;
+    const t0 = performance.now();
+    if (step === "strip-in" || step === "strip-out") {
+      store.setSyncStatus(step === "strip-in"
+        ? { accountId: "acct-personal", state: "syncing", detail: "", pendingOpsCount: 0, progress: { folder: "收件箱", completed: 1240, total: 3480 } }
+        : { accountId: "acct-personal", state: "idle", detail: "", pendingOpsCount: 0 });
+    } else {
+      buttonWith(step === "form-open" ? "更新密码" : "取消", strip() ?? document)?.click();
+    }
+    const out: { t: number; h: number; o: number }[] = [];
+    const tick = () => {
+      const t = performance.now() - t0;
+      const el = find();
+      out.push({ t: Math.round(t * 10) / 10, h: el ? Math.round(el.getBoundingClientRect().height * 100) / 100 : 0, o: el ? Number(getComputedStyle(el).opacity) : 0 });
+      if (t < 600) requestAnimationFrame(tick);
+      else (window as { __waftTrace?: string }).__waftTrace = JSON.stringify(out);
+    };
+    requestAnimationFrame(tick);
+    return "started";
+  },
+};
+
 /** Sets a React-controlled input's value as typing does. */
 function typeInto(input: HTMLInputElement | null | undefined, value: string) {
   if (!input) return;
@@ -502,13 +580,16 @@ async function openAccountDemo(demo: string) {
     await pause(900);
     const rows = [...document.querySelectorAll<HTMLElement>("[role=dialog] .space-y-2\\.5")];
     const row = (email: string) => rows.find((r) => r.textContent?.includes(email)) ?? document;
-    if (demo === "settings-accounts-edit") buttonWith("编辑邮箱", row("alex.chen@example.test"))?.click();
+    if (demo === "settings-accounts-edit" || demo.startsWith("settings-accounts-groups")) buttonWith("编辑邮箱", row("alex.chen@example.test"))?.click();
     if (demo === "settings-accounts-remove") buttonWith("移除账号", row("alex.chen@example.test"))?.click();
     if (demo === "settings-accounts-password") buttonWith("更新密码", row("alex@lumen.example"))?.click();
     if (demo === "settings-accounts-storage") buttonWith("管理")?.click();
     await pause(900);
   }
 }
+
+/** The mailboxes' groups in the "settings-accounts-groups" demos. */
+const DEMO_GROUPS = { "acct-personal": { alias: "", group: "个人" }, "acct-work": { alias: "", group: "工作" } };
 
 /** `SHORT_LABELS`' titles (AddAccountModal.tsx): what the gallery's cards say. */
 const SHORT_TITLES: Record<string, string> = {
@@ -660,6 +741,17 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await pause(900);
     return;
   }
+  if (demo === "toast-loading") {
+    // openReply's toast while a forward's original attachments are read (useWaftmailStore.ts),
+    // its spinner's bars stopped 0.3 s into their 1.2 s cycle (the native demo draws that time).
+    toast.loading("正在准备转发的原附件…");
+    await pause(1200);
+    for (const a of document.getAnimations()) {
+      if ((a as CSSAnimation).animationName === "sonner-spin") { a.pause(); a.currentTime = 300; }
+    }
+    await pause(100);
+    return;
+  }
   if (demo === "toast" || demo === "toasts") {
     // mutateThreads' toast after archiving (useWaftmailStore.ts), and two before it.
     if (demo === "toasts") {
@@ -714,6 +806,10 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
   }
   if (demo.startsWith("reader-translate")) {
     await openTranslationDemo(demo);
+    return;
+  }
+  if (demo.startsWith("reader-ask-ai")) {
+    await openAskAiDemo(demo);
     return;
   }
   if (demo === "snooze-popover") {
@@ -781,7 +877,11 @@ function settingsAnswer(command: string, options: MountOptions, args: Record<str
   const webdav = webdavAnswer(command, options.demo ?? "");
   if (webdav !== undefined) return webdav;
   switch (command) {
-    case "get_settings": return freshSettings(options.language, options.theme);
+    case "get_settings": return {
+      ...freshSettings(options.language, options.theme),
+      // The "settings-accounts-groups" demos: each mailbox in a group (编辑邮箱's suggestions).
+      ...(options.demo?.startsWith("settings-accounts-groups") ? { accountOrganization: DEMO_GROUPS } : {}),
+    };
     case "plugin:app|version": return NATIVE_VERSION;
     // Supported, so 检查更新 shows; nothing here checks or downloads anything.
     case "desktop_update_target": return "darwin-aarch64";
@@ -839,9 +939,10 @@ export function mount(options: MountOptions) {
   fixClock();
   if (options.demo?.startsWith("sidebar-tree")) folders = [...data.folders, ...TREE_FOLDERS].map(toFolder);
   // The strip demos: Lumen's server stopped taking its password.
-  if (options.demo === "strip-reauth" || options.demo === "strip-password") accounts[1].needsReauth = true;
-  // Captures show every motion animation at its end state.
-  MotionGlobalConfig.skipAnimations = true;
+  if (options.demo === "strip-reauth" || options.demo === "strip-password" || options.demo === "motion-strip-password") accounts[1].needsReauth = true;
+  // Captures show every motion animation at its end state; the "motion-" demos run them.
+  MotionGlobalConfig.skipAnimations = !options.demo?.startsWith("motion-");
+  if (options.demo?.startsWith("motion-")) (window as { __waftMotion?: unknown }).__waftMotion = MOTION;
   try {
     localStorage.setItem("waftmail.firstRun.intro", "1");
     localStorage.setItem("waftmail.firstRun.tour", "1");
@@ -923,6 +1024,23 @@ export function mount(options: MountOptions) {
         };
       }
       case "list_mail_todos": return [];
+      // 问 AI ("reader-ask-ai" demos): set up with "+ready", the native sample mailbox's
+      // answer written in pieces, or the key refused with "+failure".
+      case "get_ai_config": {
+        const ready = options.demo?.startsWith("reader-ask-ai") && options.demo.includes("+ready");
+        return ready
+          ? { enabled: true, providerPreset: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", autoAnalyzePhishing: false, hasApiKey: true }
+          : null;
+      }
+      case "ai_ask_mail_selection": {
+        if (options.demo?.includes("+failure")) {
+          throw { kind: "key", message: "AI 服务不认这个密钥，可能填错了或已失效", detail: "Incorrect API key provided" };
+        }
+        const answer = sampleAiAnswer(String(a.text ?? ""));
+        const channel = a.onEvent as { onmessage?: (event: { delta: string }) => void } | undefined;
+        for (let i = 0; i < answer.length; i += 4) channel?.onmessage?.({ delta: answer.slice(i, i + 4) });
+        return answer;
+      }
       case "search_messages": {
         // A plain substring match over subject and snippet, the first match in the snippet
         // marked as FTS5 marks it (the native client's sample mode searches the same way).

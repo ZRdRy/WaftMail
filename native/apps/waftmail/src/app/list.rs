@@ -20,7 +20,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, AnyElement, AsyncWindowContext, Context, FontWeight, Pixels, WeakEntity, Window};
+use gpui::{div, prelude::*, px, AnyElement, AsyncWindowContext, Context, FontWeight, ListOffset, Pixels, WeakEntity, Window};
 use waftmail_core::models::SearchResultItem;
 use waftmail_core::{DataChange, PageCursor};
 
@@ -171,6 +171,9 @@ pub(crate) struct ListData {
     pub reveal: std::cell::Cell<u8>,
     /// The scroll the last of those frames asked for (a list at its end asks the same again).
     reveal_last: std::cell::Cell<Option<f32>>,
+    /// Where the last of those frames left the list: scrolled from there by anything else
+    /// (the user, a page loaded at the end), it stops, as `scrollToIndex` runs only once.
+    reveal_at: std::cell::Cell<Option<ListOffset>>,
 }
 
 impl ListData {
@@ -202,6 +205,7 @@ impl ListData {
             skeleton_since: std::cell::Cell::new(None),
             reveal: std::cell::Cell::new(0),
             reveal_last: std::cell::Cell::new(None),
+            reveal_at: std::cell::Cell::new(None),
         }
     }
 
@@ -234,6 +238,28 @@ impl ListData {
     /// The list shows what was last asked of it: no read under way.
     pub fn settled(&self) -> bool {
         self.status != Status::Loading && self.reading.is_none() && !self.loading_more() && !self.more_scheduled
+    }
+
+    /// A refresh is under way (`listRead`).
+    pub fn refreshing(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// The paging state, for an end-to-end check that timed out.
+    pub fn paging_state(&self) -> String {
+        format!(
+            "scope {} loaded {:?} version {} reading {:?} more {:?} waiting {} scheduled {} has_more {} status {:?} limit {}",
+            self.scope_version,
+            self.loaded_scope,
+            self.version,
+            self.reading,
+            self.more,
+            self.more_waiting,
+            self.more_scheduled,
+            self.has_more,
+            self.status,
+            self.limit
+        )
     }
 
     /// Whether the end of the list coming into view may load more.
@@ -603,6 +629,7 @@ impl WaftApp {
             Some(row) => {
                 self.list.reveal_last.set(None);
                 self.reveal_step(row);
+                self.list.reveal_at.set(Some(self.list_state.logical_scroll_top()));
                 self.list.reveal.set(REVEAL_FRAMES);
             }
             None => self.list.reveal.set(0),
@@ -670,9 +697,14 @@ impl WaftApp {
             return;
         }
         let Some(row) = self.selected_row() else { return self.list.reveal.set(0) };
+        // Scrolled meanwhile by something else: that scroll wins.
+        if self.list.reveal_at.get().is_some_and(|at| at != self.list_state.logical_scroll_top()) {
+            return self.list.reveal.set(0);
+        }
         if self.reveal_step(row) {
             return self.list.reveal.set(0);
         }
+        self.list.reveal_at.set(Some(self.list_state.logical_scroll_top()));
         self.list.reveal.set(left - 1);
         cx.notify();
     }
@@ -1284,6 +1316,59 @@ mod tests {
         assert!(list.take_more_waiting());
         let more = read(list.next_more(Some(ListScope::inbox())));
         assert!(matches!(list.finish(&more, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads), Done::Appended(ref o) if o.len() == PAGE_SIZE));
+    }
+
+    #[test]
+    fn a_refresh_arriving_mid_page_never_stalls_or_drops_the_page() {
+        // The refresh (a change from the mail code) starts while the page is being read and
+        // comes back first: the page, read against the old list, is read again after it.
+        let (mut list, threads) = opened();
+        let more = read(list.begin_more(Some(ListScope::inbox())));
+        let refresh = list.begin_refresh(ListScope::inbox(), None, &threads);
+        assert!(!list.wants_more() && list.loading_more());
+        let (threads, _) = replaced(list.finish(&refresh, Ok(page(0, PAGE_SIZE + 1)), &threads));
+        assert!(!list.take_more_waiting(), "the page didn't wait: it is under way");
+        assert!(list.loading_more() && !list.settled(), "the page is still under way");
+        assert!(matches!(list.finish(&more, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads), Done::MoreAgain));
+        let again = read(list.next_more(Some(ListScope::inbox())));
+        assert_eq!(again.before().map(|c| c.id.as_str()), Some("t00149"));
+        let Done::Appended(older) = list.finish(&again, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads) else { panic!() };
+        assert_eq!(older.len(), PAGE_SIZE);
+        assert_eq!(list.limit, 2 * PAGE_SIZE);
+        assert!(list.settled() && list.has_more);
+
+        // A precise change on a deep page (only its rows read) arriving mid-page, the page
+        // back first: the page waits for the rows, then is read.
+        let (mut list, threads) = deep();
+        let more = read(list.begin_more(Some(ListScope::inbox())));
+        let changes = [change(Some(&["t00200"]))];
+        let refresh = list.begin_refresh(ListScope::inbox(), Some(&changes), &threads);
+        assert!(matches!(refresh.kind, Kind::Rows { .. }), "{:?}", refresh.kind);
+        assert!(matches!(list.finish(&more, Ok(page(3 * PAGE_SIZE, PAGE_SIZE + 1)), &threads), Done::MoreAgain));
+        assert!(matches!(list.next_more(Some(ListScope::inbox())), MoreStep::Wait));
+        let (threads, _) = replaced(list.finish(&refresh, Ok(vec![thread("t00200", 1_000_000 - 200)]), &threads));
+        assert_eq!(threads.len(), 3 * PAGE_SIZE);
+        assert!(list.take_more_waiting());
+        let again = read(list.next_more(Some(ListScope::inbox())));
+        let Done::Appended(older) = list.finish(&again, Ok(page(3 * PAGE_SIZE, PAGE_SIZE + 1)), &threads) else { panic!() };
+        assert_eq!(older.len(), PAGE_SIZE);
+        assert_eq!(list.limit, 4 * PAGE_SIZE);
+        assert!(list.settled());
+
+        // Two refreshes overlapping the page, the older one back last: still one page, read
+        // once the newest refresh is back.
+        let (mut list, threads) = opened();
+        let more = read(list.begin_more(Some(ListScope::inbox())));
+        let older_refresh = list.begin_refresh(ListScope::inbox(), None, &threads);
+        let newer_refresh = list.begin_refresh(ListScope::inbox(), None, &threads);
+        assert!(matches!(list.finish(&more, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads), Done::MoreAgain));
+        assert!(matches!(list.next_more(Some(ListScope::inbox())), MoreStep::Wait));
+        let (threads, _) = replaced(list.finish(&newer_refresh, Ok(page(0, PAGE_SIZE + 1)), &threads));
+        assert!(list.take_more_waiting());
+        let again = read(list.next_more(Some(ListScope::inbox())));
+        assert!(matches!(list.finish(&older_refresh, Ok(page(0, PAGE_SIZE + 1)), &threads), Done::Dropped));
+        assert!(matches!(list.finish(&again, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads), Done::Appended(ref o) if o.len() == PAGE_SIZE));
+        assert!(list.settled());
     }
 
     #[test]

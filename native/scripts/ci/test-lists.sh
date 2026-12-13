@@ -34,10 +34,10 @@ package_dir() {
   return 1
 }
 
-# Runs a command where it can open a window: under Xvfb with a D-Bus session on Linux.
+# Runs a command where it can open a window: in a session of its own on Linux (x11-session.sh).
 in_session() {
   if [[ "$(uname -s)" == Linux ]]; then
-    xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- "$@"
+    scripts/ci/x11-session.sh "$@"
   else
     "$@"
   fi
