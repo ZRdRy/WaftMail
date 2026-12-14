@@ -278,6 +278,26 @@
 | `get_agent_access` | 池 | — → `AccessStatus{enabled, accountId, allowDrafts, listening, command}` | 读 `kv_settings['agent_access']`、socket 是否在监听，以及 CLI 命令前缀 | `AgentAccessSettings.tsx` |
 | `save_agent_access` | 池 | `access: Access` → `AccessStatus` | 启停 `<app_data>/agent/sock` 的监听 | 同上 |
 
+#### 原生版的 Agent 桥（2026-12-13 实现）
+
+**编译方式。** `agent/mod.rs` 的全部条目（协议、`Server`、`bind_socket`、`serve`、`dispatch`、`Bridge`、两个设置命令）由 `build.rs` 整体抽取（`items: ["*"]`，只去掉 `use` 和子模块声明），`agent/mail.rs`、`agent/cli.rs`、`agent/tests.rs` 用 `include!` 原样编译（`native/crates/waftmail-core/src/shim/agent.rs`）。只替换了 Tauri 的两处：
+- `WebviewWindow`：原生版没有 IPC，设置页在主窗口里，是这两个命令唯一的调用方，所以“必须从 main 窗口调用”的检查固定看到 `main`。
+- `compose_window`：`ComposeWindows::is_editing` 改由原生写信窗口登记（`Core::editing_draft` 返回一个守卫，从请求打开窗口一直持有到窗口实体释放）；锁中毒时同桌面端一样当作“正在编辑”。`open_compose_window` 把草稿（存储的 `ComposeRequest` 加 `mode: "reply"`）交给主窗口打开，10 秒内没有回应或没有主窗口时返回错误，即桌面端的 `window_error`。
+
+**socket 与命令行。** socket 是 `<数据目录>/agent/sock`，数据目录就是原生版的 `--data-dir`（main.rs 拒绝任何以 `app.waftmail` 开头的路径成分），所以不会碰到正式版的 socket。命令是 `waftmail-native --data-dir DIR agent …`，`agent` 之后的参数、帮助文本、JSON 和退出码都与 `Waft agent …` 相同：原生入口跑的就是桌面端 `cli.rs` 的 `parse`、`validate`、`call` 和 `HELP`，只是把数据目录（绝对路径）当作 `identifier` 传给 `call`（`Path::join` 遇到绝对路径会替换前缀）。不带 `--data-dir`，或数据目录经符号链接指向 `app.waftmail*`，都回答 `unavailable`。设置页“复制接入说明”里的命令前缀带上了当前数据目录。
+
+**权限与安全。** 全部沿用桌面端，没有放宽：同一 uid 的对端才处理（`peer_cred`）；socket 目录必须是 0700 且不是符号链接；`lock` 文件 `flock` 防止两个进程同时监听；请求最大 256 KiB、响应最大 2 MiB、读写超时 4 秒；只读授权邮箱的收件箱和本地索引；读信不改已读状态；草稿必须另外打开“允许保存回复草稿”；`draft update` 要求 revision 一致，且没有写信窗口正在编辑；不能发送、不能指定其他账号。桌面端没有 Agent 请求的审计日志，原生版也不记录请求内容。
+
+**窗口一侧（native/apps/waftmail/src/app/agent_bridge.rs）。** 启动时在后台按存储的授权 `Bridge::restore`，退出时 `stop`（删除 socket 文件；被 SIGKILL 时文件留下，下次启动由 `bind_socket` 回收，与桌面端相同）。Agent 存草稿后发出的 `waftmail://data-changed` 走原生的 `MailEvent::DataChanged`；种子示例邮箱不跑邮件代码，没有别的监听者，所以这里只在 socket 监听期间转给 `on_mail_event`，访问关闭时示例邮箱的行为不变。
+
+**验证（2026-12-13 在本机运行）。** `cargo test -p waftmail-core --lib agent`：桌面端 agent/tests.rs 5 个加原生 4 个，全过。`--test agent_cli`：桌面端 `run_if_requested` 原样的客户端和原生命令行对同一个原生 socket 跑 19 组命令，标准输出和退出码逐字相同。`native/scripts/agent-e2e.py`：种子数据目录上的真实窗口，44 项全过（读、搜索、分页、草稿的存/改/冲突/打开、所有拒绝路径、撤销、退出后无 socket）。
+
+**已知限制。** macOS 的 Unix socket 路径不能超过 104 字节（含结尾 NUL）。数据目录太深时开启会失败，设置页提示“暂时无法保存 Agent 设置。”（桌面端同样如此，它的路径在 `~/Library/Application Support/app.waftmail.desktop` 下，不会超长）。原生命令行用传入的绝对路径连接，不解析符号链接，避免 `/var` → `/private/var` 把路径变长。
+
+**平台。** 桌面端的 Agent 只在 macOS 编译（`#[cfg(target_os = "macos")]`：模块、两个命令、CLI 入口；设置页只在 `USES_DOCK && isTauri()` 时出现），原生版保持一致。
+- Linux：协议和服务端可以原样工作（Unix socket、`peer_cred`、`flock` 都有）。缺的是 `cli.rs` 的 `call` 写死了 `~/Library/Application Support`，需要换成 `$XDG_DATA_HOME/<identifier>`（与 Tauri 的 `app_data_dir` 一致），并且设置页要在 Linux 上显示。
+- Windows：没有可用的 Unix socket 权限模型，需要改成命名管道 `\\.\pipe\<identifier>-agent-<用户 SID>`。要点：用只授予当前用户 SID 的 DACL 创建管道，并带 `FILE_FLAG_FIRST_PIPE_INSTANCE`，防止别的进程抢先创建同名管道；收到连接后用 `GetNamedPipeClientProcessId` 加 `OpenProcessToken` 核对对端用户 SID（对应 `peer_cred` 的 uid 检查）；客户端连接时用 `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`，防止服务端冒充；单实例锁可以用管道本身代替 `flock`。另外 `Waft.exe` 是 GUI 子系统程序，命令行模式下 stdout 默认不连到控制台，需要 `AttachConsole(ATTACH_PARENT_PROCESS)`，或者单独提供 `waft-agent.exe` 控制台程序。
+
 ### 2.19 原生版的处理建议
 
 - 123 个命令在原生版里**都不再是 IPC**。业务部分改成 `waftmail-core` 的同名服务函数，签名是 `fn xxx(ctx: &CoreContext, …) -> Result<…>`，GPUI 层直接调用。窗口类命令（2.1 节）、更新命令（2.3 节）和 `menu_bar_icon_in_view` 在壳层重写。

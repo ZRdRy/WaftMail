@@ -34,6 +34,8 @@ mod app {
     pub mod providers {
         pub mod discovery;
         pub mod presets;
+        // Website icons for accounts on their own domain (`get_domain_icon`).
+        pub mod domain_icon;
     }
 }
 

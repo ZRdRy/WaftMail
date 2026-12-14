@@ -35,7 +35,7 @@ if [ -z "${WAFT_SECURITY_REFDIR:-}" ]; then
 fi
 regions_of() {
   case "$1" in
-    *-modal) echo "dialog:400,88,480,644" ;;
+    *-modal) echo "dialog:400,24,480,772" ;;
     *-spam|*-consent) echo "confirm:390,250,500,330 card:600,160,660,70" ;;
     security-list) echo "list:220,0,368,820" ;;
     *) echo "card:600,160,660,70 reader-head:588,52,692,160" ;;

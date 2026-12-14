@@ -70,12 +70,6 @@ pub struct WrapOptions {
 /// WebKit's `LayoutUnit::epsilon()`, which its line builder adds to the room a line has.
 const FIT_TOLERANCE: f32 = 1.0 / 64.0;
 
-// TEMPORARY-AB: before/after measurement switch, removed after measuring.
-pub(crate) fn ab_upstream_text() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("WAFT_AB_UPSTREAM_TEXT").is_some())
-}
-
 static LANGUAGE: RwLock<Option<String>> = RwLock::new(None);
 
 /// Sets the content language soft wrap opportunities are found for (see
@@ -91,6 +85,7 @@ pub(crate) fn set_text_language(language: Option<&str>) {
 /// The byte positions of `text`'s soft wrap opportunities, as WebKit finds them, neither 0 nor
 /// `text.len()`. An opportunity after spaces is after them.
 pub(crate) fn soft_wrap_opportunities(text: &str, word_break: WordBreak, out: &mut Vec<usize>) {
+    let break_all = word_break == WordBreak::BreakAll;
     let word_break = match word_break {
         WordBreak::Normal => parley_engine::WordBreak::Normal,
         WordBreak::BreakAll => parley_engine::WordBreak::BreakAll,
@@ -98,6 +93,24 @@ pub(crate) fn soft_wrap_opportunities(text: &str, word_break: WordBreak, out: &m
     };
     let language = LANGUAGE.read();
     parley_engine::webkit_soft_wrap_opportunities(text, language.as_deref(), word_break, out);
+    drop(language);
+    // `word-break: break-all`: WebKit splits a run of text that overflows its line at any
+    // grapheme cluster (`InlineContentBreaker`'s `WordBreakRule::AtArbitraryPosition`), between
+    // two letters, two digits, before "-" or after ".", where `BreakablePositions` (above) has
+    // no opportunity; only spaces stay where they are. Every cluster boundary inside a word is
+    // an opportunity, so a line is filled up to where it overflows.
+    if break_all {
+        let mut after_space = true;
+        for (index, grapheme) in text.grapheme_indices(true) {
+            let space = grapheme.starts_with(is_breakable_space);
+            if !after_space && !space {
+                out.push(index);
+            }
+            after_space = grapheme.ends_with(is_breakable_space);
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
 }
 
 /// `BreakablePositions::isBreakableSpace`: the spaces that hang at the end of a line.

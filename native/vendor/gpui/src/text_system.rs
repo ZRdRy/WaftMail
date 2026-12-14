@@ -9,8 +9,6 @@ mod waftmail_autospace;
 mod waftmail_css_text;
 // WAFTMAIL: where interface text wraps, as WebKit wraps it
 mod waftmail_line_break;
-// TEMPORARY-AB: before/after measurement switch, removed after measuring.
-pub(crate) use waftmail_line_break::ab_upstream_text;
 
 pub use font_fallbacks::*;
 pub use font_features::*;
@@ -67,7 +65,6 @@ pub use waftmail_css_text::{
     NO_FONT_SMOOTHING, set_css_text_boxes, set_font_smoothing, with_font_smoothing,
 };
 pub(crate) use waftmail_css_text::{ceil_to_layout_unit, css_text_boxes, font_smoothing, layout_length};
-pub use waftmail_css_text::tmp_old; // TMP-AB
 pub(crate) use waftmail_autospace::{autospace_boundaries, autospace_shift, text_autospace_enabled};
 pub(crate) use waftmail_glyph_position::quantize_glyph_x;
 pub use waftmail_line_break::{OverflowWrap, WordBreak, WrapOptions};
@@ -342,10 +339,6 @@ impl TextSystem {
     /// falls back to Hiragino's interface face as in WebKit, not to the fonts of the user's
     /// language. Cached font resolution and line layouts are invalidated when it changes.
     pub fn set_language(&self, language: Option<&str>) {
-        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
-        if ab_upstream_text() {
-            return;
-        }
         waftmail_line_break::set_text_language(language);
         {
             let mut current = self.language.write();

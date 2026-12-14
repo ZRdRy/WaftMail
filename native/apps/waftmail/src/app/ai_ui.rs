@@ -14,16 +14,18 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use gpui::{
-    canvas, div, percentage, prelude::*, px, Animation, AnimationExt, AnyElement, BackgroundExecutor, Bounds, Context, Div, Entity,
-    Focusable, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Subscription, Transformation, Window,
+    canvas, div, percentage, prelude::*, px, Animation, AnimationExt, AnyElement, App, BackgroundExecutor, Bounds, Context, Div, Entity,
+    Focusable, FontWeight, Global, MouseButton, MouseDownEvent, Pixels, Rgba, Subscription, Task, Transformation, WeakEntity, Window,
 };
 use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::{AiConfig, AiTestResult, SaveAiConfigRequest};
 
 use crate::app::settings::ai::{key_page, on_this_computer, AI_PRESETS};
 use crate::app::settings::field::{Field, FieldEvent, FieldStyle};
+pub(crate) use crate::app::mail::controls::{press_button, Size, Variant};
 use crate::app::WaftApp;
 use crate::i18n::Lang;
 use crate::theme::{shadows, Theme};
@@ -94,60 +96,99 @@ pub fn sample_answer(
 /// Runs a request that streams its answer (`streamAi`): `on_piece` with each piece as it is
 /// written, then `on_done` with the result. Both run on the window's thread; pieces still on
 /// their way once the result is in are dropped (the result is what to keep).
-pub fn stream<T: Send + 'static, F, S>(
-    cx: &mut Context<WaftApp>,
+pub fn stream<E: 'static, T: Send + 'static, F, S>(
+    cx: &mut Context<E>,
     start: S,
-    on_piece: impl Fn(&mut WaftApp, &str, &mut Context<WaftApp>) + 'static,
-    on_done: impl FnOnce(&mut WaftApp, Result<T, AiFailure>, &mut Context<WaftApp>) + 'static,
+    on_piece: impl Fn(&mut E, &str, &mut Context<E>) + 'static,
+    on_done: impl FnOnce(&mut E, Result<T, AiFailure>, &mut Context<E>) + 'static,
 ) where
     F: Future<Output = Result<T, AiFailure>> + Send + 'static,
     S: FnOnce(Box<dyn Fn(&str) + Send + Sync>) -> F,
 {
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
-    let request = start(Box::new(move |piece: &str| {
-        let _ = tx.unbounded_send(piece.to_owned());
-    }));
+    let (request, rx) = start_stream(start);
     cx.spawn(async move |this, cx| {
-        let mut request = Box::pin(request.fuse());
-        let mut open = true;
-        let result = loop {
-            if !open {
-                break request.await;
-            }
-            futures::select_biased! {
-                result = request => break result,
-                piece = rx.next() => match piece {
-                    Some(piece) => {
-                        if this.update(cx, |app, cx| on_piece(app, &piece, cx)).is_err() {
-                            return;
-                        }
-                    }
-                    None => open = false,
-                },
-            }
-        };
-        let _ = this.update(cx, |app, cx| on_done(app, result, cx));
+        let Some(result) = pump(request, rx, |piece| this.update(cx, |view, cx| on_piece(view, piece, cx)).is_ok()).await else { return };
+        let _ = this.update(cx, |view, cx| on_done(view, result, cx));
     })
     .detach();
 }
 
+/// [`stream`] for an owner that needs the window when the result is in (to put it in an
+/// editor).
+pub fn stream_in<E: 'static, T: Send + 'static, F, S>(
+    window: &Window,
+    cx: &mut Context<E>,
+    start: S,
+    on_piece: impl Fn(&mut E, &str, &mut Context<E>) + 'static,
+    on_done: impl FnOnce(&mut E, Result<T, AiFailure>, &mut Window, &mut Context<E>) + 'static,
+) where
+    F: Future<Output = Result<T, AiFailure>> + Send + 'static,
+    S: FnOnce(Box<dyn Fn(&str) + Send + Sync>) -> F,
+{
+    let (request, rx) = start_stream(start);
+    cx.spawn_in(window, async move |this, cx| {
+        let Some(result) = pump(request, rx, |piece| this.update(cx, |view, cx| on_piece(view, piece, cx)).is_ok()).await else { return };
+        let _ = this.update_in(cx, |view, window, cx| on_done(view, result, window, cx));
+    })
+    .detach();
+}
+
+fn start_stream<T, F, S>(start: S) -> (F, futures::channel::mpsc::UnboundedReceiver<String>)
+where
+    F: Future<Output = Result<T, AiFailure>> + Send + 'static,
+    S: FnOnce(Box<dyn Fn(&str) + Send + Sync>) -> F,
+{
+    let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
+    let request = start(Box::new(move |piece: &str| {
+        let _ = tx.unbounded_send(piece.to_owned());
+    }));
+    (request, rx)
+}
+
+/// The pieces handed to `piece` while the request runs (none once it returns false: the
+/// owner is gone), then the result.
+async fn pump<T, F: Future<Output = Result<T, AiFailure>>>(
+    request: F,
+    mut rx: futures::channel::mpsc::UnboundedReceiver<String>,
+    mut piece: impl FnMut(&str) -> bool,
+) -> Option<Result<T, AiFailure>> {
+    let mut request = Box::pin(request.fuse());
+    let mut open = true;
+    loop {
+        if !open {
+            return Some(request.await);
+        }
+        futures::select_biased! {
+            result = request => return Some(result),
+            next = rx.next() => match next {
+                Some(next) => {
+                    if !piece(&next) {
+                        return None;
+                    }
+                }
+                None => open = false,
+            },
+        }
+    }
+}
+
 /// `AiFailureNotice`: the message in plain words, with 更新密钥 / 修改 AI 设置 (`on_setup`) when
 /// setup fixes it, else 重试 (`on_retry`) when trying again might. Nothing for a stop.
-pub fn failure_notice(
+pub fn failure_notice<E: 'static>(
     t: &Theme,
     lang: Lang,
     id: &'static str,
     failure: &AiFailure,
-    on_retry: Option<Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>>,
-    on_setup: Option<Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>>,
-    cx: &mut Context<WaftApp>,
+    on_retry: Option<Box<dyn Fn(&mut E, &mut Window, &mut Context<E>)>>,
+    on_setup: Option<Box<dyn Fn(&mut E, &mut Window, &mut Context<E>)>>,
+    cx: &mut Context<E>,
 ) -> Option<AnyElement> {
     if failure.kind == AiFailureKind::Cancelled {
         return None;
     }
     let setup = on_setup.filter(|_| needs_setup(failure.kind));
     let retry = on_retry.filter(|_| setup.is_none() && worth_retrying(failure.kind));
-    let action = |id: &'static str, label: String, run: Box<dyn Fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>)>, cx: &mut Context<WaftApp>| {
+    let action = |id: &'static str, label: String, run: Box<dyn Fn(&mut E, &mut Window, &mut Context<E>)>, cx: &mut Context<E>| {
         div()
             .id(id)
             .flex_none()
@@ -246,13 +287,77 @@ pub fn field_style(t: &Theme, size: f32, line_height: f32, placeholder: Rgba) ->
     FieldStyle { size, line_height, color: t.ink, placeholder, selection, selection_inactive }
 }
 
+/// Where AI is set up from: the main window, or a compose window, which goes through the
+/// main one (so both see the same service).
+pub trait AiHost: Sized + 'static {
+    fn ai_theme(&self) -> &'static Theme;
+    fn ai_lang(&self) -> Lang;
+    /// `aiConfig` as last read or saved.
+    fn host_ai_config(&mut self, cx: &mut Context<Self>) -> AiConfig;
+    /// `testAiConnection`.
+    fn host_ai_test(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> BoxFuture<'static, Result<AiTestResult, String>>;
+    /// `saveAiConfig`.
+    fn host_ai_save(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>>;
+    /// The settings as saved, kept as the ones in use.
+    fn host_ai_saved(&mut self, cfg: AiConfig, cx: &mut Context<Self>);
+}
+
+impl AiHost for WaftApp {
+    fn ai_theme(&self) -> &'static Theme {
+        self.theme()
+    }
+
+    fn ai_lang(&self) -> Lang {
+        self.lang
+    }
+
+    fn host_ai_config(&mut self, _: &mut Context<Self>) -> AiConfig {
+        self.ai_config()
+    }
+
+    fn host_ai_test(&mut self, req: SaveAiConfigRequest, _: &mut Context<Self>) -> BoxFuture<'static, Result<AiTestResult, String>> {
+        self.ai_test_request(req)
+    }
+
+    fn host_ai_save(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>> {
+        self.ai_save_request(req, cx)
+    }
+
+    fn host_ai_saved(&mut self, cfg: AiConfig, cx: &mut Context<Self>) {
+        self.settings.ai.config = Some(cfg);
+        cx.notify();
+    }
+}
+
+/// The main window's app, for the compose windows' AI (set when a compose window opens).
+pub(crate) struct MainAi(pub WeakEntity<WaftApp>);
+
+impl Global for MainAi {}
+
+/// The main window's app, while it is open.
+pub(crate) fn main_app(cx: &App) -> Option<Entity<WaftApp>> {
+    cx.try_global::<MainAi>().and_then(|main| main.0.upgrade())
+}
+
+/// `requestSettings("ai")` from another window: 设置 › AI 与安全 in the main window, brought
+/// forward.
+pub(crate) fn open_ai_settings(cx: &mut App) {
+    let Some(main) = main_app(cx) else { return };
+    main.update(cx, |app, cx| {
+        app.with_main_window(cx, |app, window, cx| {
+            window.activate_window();
+            app.open_settings(Some("ai"), window, cx);
+        })
+    });
+}
+
 /// Where a quick setup lives, so its fields and buttons can find it again.
-pub type SetupSlot = fn(&mut WaftApp) -> Option<&mut QuickSetup>;
+pub type SetupSlot<H = WaftApp> = fn(&mut H) -> Option<&mut QuickSetup<H>>;
 /// What to do once AI works (`onReady`).
-pub type SetupReady = fn(&mut WaftApp, &mut Window, &mut Context<WaftApp>);
+pub type SetupReady<H = WaftApp> = fn(&mut H, &mut Window, &mut Context<H>);
 
 /// `AiQuickSetup`'s state.
-pub struct QuickSetup {
+pub struct QuickSetup<H: 'static = WaftApp> {
     pub id: &'static str,
     pub intro: Option<String>,
     pub preset: String,
@@ -266,24 +371,25 @@ pub struct QuickSetup {
     /// The service select's box, and its menu while open (the highlighted row).
     select_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub select_open: Option<usize>,
-    ready: SetupReady,
+    ready: SetupReady<H>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl WaftApp {
+/// AiQuickSetup, for any [`AiHost`].
+pub trait QuickSetupHost: AiHost {
     /// A quick setup for `slot`, starting from the saved service; the key field takes the
     /// focus.
-    pub(crate) fn new_quick_setup(
+    fn new_quick_setup(
         &mut self,
         id: &'static str,
         intro: Option<String>,
-        slot: SetupSlot,
-        ready: SetupReady,
+        slot: SetupSlot<Self>,
+        ready: SetupReady<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> QuickSetup {
-        let cfg = self.ai_config();
-        let t = self.theme();
+    ) -> QuickSetup<Self> {
+        let cfg = self.host_ai_config(cx);
+        let t = self.ai_theme();
         let style = field_style(&t, 12., 18., t.ink_3);
         let preset = if cfg.provider_preset.is_empty() { "deepseek".to_owned() } else { cfg.provider_preset.clone() };
         let base = if cfg.base_url.is_empty() { AI_PRESETS[0].2.to_owned() } else { cfg.base_url.clone() };
@@ -299,7 +405,7 @@ impl WaftApp {
         let base_url = field(&base, "https://api.example.com/v1", false);
         let model = field(&model_name, "model-name", false);
         let key = field("", "", true);
-        let edited = move |app: &mut WaftApp, event: &FieldEvent, cx: &mut Context<WaftApp>| {
+        let edited = move |app: &mut Self, event: &FieldEvent, cx: &mut Context<Self>| {
             if *event == FieldEvent::Changed {
                 if let Some(setup) = slot(app) {
                     setup.result = None;
@@ -347,14 +453,14 @@ impl WaftApp {
     }
 
     /// `savedKey`: the key saved for this service and address can be used again.
-    fn quick_setup_saved_key(&mut self, slot: SetupSlot, cx: &Context<Self>) -> bool {
-        let cfg = self.ai_config();
+    fn quick_setup_saved_key(&mut self, slot: SetupSlot<Self>, cx: &mut Context<Self>) -> bool {
+        let cfg = self.host_ai_config(cx);
         let Some(setup) = slot(self) else { return false };
         cfg.has_api_key && cfg.provider_preset == setup.preset && cfg.base_url == setup.base_url.read(cx).text().trim()
     }
 
     /// `canConnect`.
-    fn quick_setup_can_connect(&mut self, slot: SetupSlot, cx: &Context<Self>) -> bool {
+    fn quick_setup_can_connect(&mut self, slot: SetupSlot<Self>, cx: &mut Context<Self>) -> bool {
         let saved = self.quick_setup_saved_key(slot, cx);
         let Some(setup) = slot(self) else { return false };
         let base = setup.base_url.read(cx).text().trim().to_owned();
@@ -363,7 +469,7 @@ impl WaftApp {
     }
 
     /// `choose`: a service from the select (its address and model, but for 自定义).
-    fn choose_quick_setup_preset(&mut self, slot: SetupSlot, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_quick_setup_preset(&mut self, slot: SetupSlot<Self>, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(setup) = slot(self) else { return };
         setup.select_open = None;
         if let Some(preset) = AI_PRESETS.iter().find(|p| p.0 == id && p.0 != "custom") {
@@ -384,8 +490,8 @@ impl WaftApp {
 
     /// `connect`: tested with the typed key (else the saved one), then saved with AI on, and
     /// `onReady`.
-    fn connect_quick_setup(&mut self, slot: SetupSlot, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let auto = self.ai_config().auto_analyze_phishing;
+    fn connect_quick_setup(&mut self, slot: SetupSlot<Self>, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let auto = self.host_ai_config(cx).auto_analyze_phishing;
         let Some(setup) = slot(self) else { return };
         if setup.busy {
             return;
@@ -404,7 +510,7 @@ impl WaftApp {
         setup.busy = true;
         setup.result = None;
         let ready = setup.ready;
-        let test = self.ai_test_request(request.clone());
+        let test = self.host_ai_test(request.clone(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let tested = test.await.unwrap_or_else(|e| AiTestResult { ok: false, message: e, detail: String::new(), latency_ms: 0 });
             if !tested.ok {
@@ -417,12 +523,12 @@ impl WaftApp {
                 });
                 return;
             }
-            let Ok(save) = this.update(cx, |app, cx| app.ai_save_request(request, cx)) else { return };
+            let Ok(save) = this.update(cx, |app, cx| app.host_ai_save(request, cx)) else { return };
             let saved = save.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 match saved {
                     Ok(cfg) => {
-                        app.settings.ai.config = Some(cfg);
+                        app.host_ai_saved(cfg, cx);
                         if let Some(setup) = slot(app) {
                             setup.busy = false;
                             let key = setup.key.clone();
@@ -446,9 +552,9 @@ impl WaftApp {
 
     /// `AiQuickSetup`: the line, the service, the key and 连接, a failed test, the key page
     /// and 地址与模型 (the address and model).
-    pub(crate) fn render_quick_setup(&mut self, slot: SetupSlot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme();
-        let lang = self.lang;
+    fn render_quick_setup(&mut self, slot: SetupSlot<Self>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.ai_theme();
+        let lang = self.ai_lang();
         let saved = self.quick_setup_saved_key(slot, cx);
         let can_connect = self.quick_setup_can_connect(slot, cx);
         let setup = slot(self)?;
@@ -586,9 +692,9 @@ impl WaftApp {
     /// The service select's menu while it is open, as WebKit opens a `<select>` (an NSMenu
     /// over the box, the chosen row over it), in window coordinates: the owner puts it in a
     /// layer over the whole window.
-    pub(crate) fn render_quick_setup_menu(&mut self, slot: SetupSlot, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme();
-        let lang = self.lang;
+    fn render_quick_setup_menu(&mut self, slot: SetupSlot<Self>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.ai_theme();
+        let lang = self.ai_lang();
         const ITEM: f32 = 22.;
         const PAD: f32 = 5.;
         let viewport = window.viewport_size();
@@ -668,7 +774,26 @@ impl WaftApp {
     }
 }
 
+impl<H: AiHost> QuickSetupHost for H {}
+
 /// What a quick setup or answer needs of a config (`aiReady`).
 pub fn ready(cfg: &AiConfig) -> bool {
     crate::app::settings::ai::ai_ready(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AiFailureNotice: 更新密钥 / 修改 AI 设置 for setup, key, quota, model and region; 重试
+    /// for the passing troubles; neither for too long and refused (cancelled shows nothing).
+    #[test]
+    fn failures_offer_what_the_notice_offers() {
+        use AiFailureKind::*;
+        let all = [Setup, Key, Quota, RateLimited, Model, Region, TooLong, Refused, Timeout, Network, Server, Rejected, Output, Cancelled, App];
+        let setup: Vec<_> = all.into_iter().filter(|k| needs_setup(*k)).collect();
+        let retry: Vec<_> = all.into_iter().filter(|k| worth_retrying(*k)).collect();
+        assert_eq!(setup, [Setup, Key, Quota, Model, Region]);
+        assert_eq!(retry, [RateLimited, Timeout, Network, Server, Rejected, Output, App]);
+    }
 }

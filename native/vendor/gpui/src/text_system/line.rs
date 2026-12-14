@@ -981,10 +981,6 @@ fn without_hanging_spaces(
     line_start_x: Pixels,
     text_system: &crate::TextSystem,
 ) -> Pixels {
-    // TEMPORARY-AB: before/after measurement switch, removed after measuring.
-    if crate::text_system::ab_upstream_text() {
-        return end_of_line;
-    }
     let (end_run, end_glyph) = match boundary {
         Some(WrapBoundary { run_ix, glyph_ix }) => (*run_ix, *glyph_ix),
         None => (layout.runs.len(), 0),

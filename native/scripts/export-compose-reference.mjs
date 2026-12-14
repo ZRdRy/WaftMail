@@ -43,6 +43,12 @@ for (const [name, options] of [
   ["check-subject", { scenario: "new", fill: "check-subject", demo: "send" }],
   ["check-attachment", { scenario: "new", fill: "check-attachment", demo: "send" }],
   ["check-reply", { scenario: "reply", thread: "t03", demo: "send" }],
+  // The AI states (compose/window/ai.rs `run_ai_demo`).
+  ["ai-setup", { scenario: "new", fill: "filled", ai: "setup" }],
+  ["ai-drawer", { scenario: "new", fill: "filled", ai: "drawer" }],
+  ["ai-preview", { scenario: "new", fill: "filled", ai: "preview" }],
+  ["ai-bar", { scenario: "reply", thread: "t03", ai: "bar" }],
+  ["ai-bar-versions", { scenario: "reply", thread: "t03", ai: "bar-versions" }],
 ]) {
   for (const theme of ["light", "dark"]) {
     for (const language of ["zh-CN", "zh-Hant", "en", "ja", "fr", "es"]) {

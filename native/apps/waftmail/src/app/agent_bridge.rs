@@ -58,13 +58,18 @@ impl WaftApp {
             })
             .detach();
         }
-        let restoring = core.clone();
-        cx.background_spawn(async move {
-            if let Err(e) = restoring.restore_agent_bridge() {
-                eprintln!("[waftmail-native] could not restore Agent access: {e}");
-            }
-        })
-        .detach();
+        // Once per run, as the desktop's setup restores it: a main window built again after
+        // it was let go in the background (src/system/release.rs) keeps the socket as it is.
+        static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !RESTORED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let restoring = core.clone();
+            cx.background_spawn(async move {
+                if let Err(e) = restoring.restore_agent_bridge() {
+                    eprintln!("[waftmail-native] could not restore Agent access: {e}");
+                }
+            })
+            .detach();
+        }
         cx.on_app_quit(move |_, _| {
             core.set_agent_compose_opener(None);
             core.stop_agent_bridge();
@@ -79,7 +84,7 @@ impl WaftApp {
     /// `open_compose_window` with the agent's draft: `openCompose` of the stored request, as a
     /// reply (`mode` from the payload), without adding the signature again.
     #[cfg(target_os = "macos")]
-    fn open_agent_draft(&mut self, request: waftmail_core::AgentDraftOpen, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_agent_draft(&mut self, request: waftmail_core::AgentDraftOpen, window: &mut Window, cx: &mut Context<Self>) {
         use crate::compose::{ComposeMode, ComposePartial};
         let draft = match request.request() {
             Ok(draft) => draft,

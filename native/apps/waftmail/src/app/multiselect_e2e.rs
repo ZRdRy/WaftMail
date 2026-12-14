@@ -428,8 +428,16 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
 
     // ---------------------------------------------------------------- widths
     let wide = resize(this, cx, 1280.).await?;
+    // A screen narrower than 1280px (1024×768 on some CI machines) keeps the window narrower;
+    // the checks are then those of the width it got, which must still be side by side.
+    if wide.width < 1280. {
+        say!("the screen allows {}px, not 1280", wide.width);
+    }
     expect("1280: side by side", (wide.narrow, wide.sidebar_folded, wide.list), (false, false, 368.))?;
-    expect("1280: 搜索 ⌘K and 逐封处理 in words", (wide.search, wide.flow_text), (SearchPill::TextAndKey, true))?;
+    // The reader's container queries (ThreadReader): 搜索 from 560px, ⌘K from 600px.
+    let reader = wide.width - 220. - 368.;
+    let pill = if reader >= 600. { SearchPill::TextAndKey } else if reader >= 560. { SearchPill::Text } else { SearchPill::Icon };
+    expect("1280: 搜索 ⌘K and 逐封处理 in words", (wide.search, wide.flow_text), (pill, true))?;
 
     let at963 = resize(this, cx, 963.).await?;
     expect("963: one column, the open conversation", (at963.narrow, at963.sidebar_folded, at963.pane), (true, false, Some(Pane::Reader)))?;

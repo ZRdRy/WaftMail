@@ -228,6 +228,21 @@ impl Core {
         on_mail_runtime(async move { Ok(commands::discover_email_autoconfig(email).await) })
     }
 
+    /// `get_domain_icon`: the website icon of a custom mail domain, as the app shows it for an
+    /// account on its own domain: read from the domain's own site (no icon service), fitted
+    /// into a 64px PNG and kept in `domain-icons/v1/` under the data directory (an icon for 30
+    /// days, a site without one for 3). Reaches the network unless the cache answers; `None`
+    /// when there is no icon (the app then draws the domain's initial). Returns the PNG.
+    pub fn domain_icon(&self, domain: &str) -> impl Future<Output = Option<Vec<u8>>> + Send + 'static {
+        let domain = domain.to_owned();
+        let task = on_mail_runtime(async move { Ok(commands::get_domain_icon(domain).await) });
+        async move {
+            let url = task.await.ok().flatten()?;
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,")?).ok()
+        }
+    }
+
     /// `test_imap_connection`: signs in to the incoming server (IMAP, or POP3 when
     /// `server_config.pop3` is set) and the SMTP server with these settings, as the
     /// account dialog's test button does. Nothing is stored.

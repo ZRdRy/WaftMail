@@ -8,6 +8,7 @@
 //! 发送 and its checks in `sending`, and the startup states for screenshots and the
 //! end-to-end runs in `demo`.
 
+mod ai;
 mod attachments;
 mod demo;
 mod saving;
@@ -124,6 +125,8 @@ pub struct ComposeWindow {
     quote_expanded: bool,
     attachments: Vec<ComposeAttachment>,
     ai_open: bool,
+    /// The drawer's and AI 草稿's state (`ai`).
+    ai: ai::ComposeAi,
     saving: bool,
     submitting: bool,
     /// The decision model is being asked about the draft before sending; Send waits.
@@ -234,6 +237,12 @@ impl ComposeWindow {
     }
 
     /// Puts the focus in the body (the Edit menu's test types there).
+    /// The body's editor (the text menu's e2e demo, app/text_menu_e2e.rs).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn body_editor(&self) -> Entity<RichTextEditor> {
+        self.editor.clone()
+    }
+
     pub(crate) fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }
@@ -331,6 +340,7 @@ impl ComposeWindow {
             quote_nodes,
             quote_expanded: false,
             ai_open: false,
+            ai: Default::default(),
             saving: false,
             submitting: false,
             checking: false,
@@ -662,8 +672,40 @@ impl ComposeWindow {
             }
             RichTextEvent::Send => self.send(window, cx),
             RichTextEvent::PastedImages(images) => self.attach_pasted(images.clone(), cx),
+            RichTextEvent::SecondaryClick(click) => self.editor_menu(click.clone(), window, cx),
             _ => cx.notify(),
         }
+    }
+
+    /// The body's menu (WebKit's for a contenteditable, src/text_menu.rs): its own commands
+    /// go back to the editor.
+    fn editor_menu(&mut self, click: waftmail_rich_text::SecondaryClick, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::text_menu::Command;
+        let request = crate::text_menu::Request {
+            at: click.position,
+            text: click.text,
+            selected: click.selected,
+            kind: crate::text_menu::FieldKind::Rich,
+            selection_bounds: click.selection_bounds,
+            font_size: waftmail_rich_text::view::FONT_SIZE,
+            marks: click.marks,
+        };
+        crate::text_menu::open(request, window, cx, |view: &mut Self, command, window, cx| {
+            view.editor.update(cx, |editor, cx| match command {
+                Command::Cut => editor.cut_selection(window, cx),
+                Command::Copy => editor.copy_selection(cx),
+                Command::Paste => editor.paste_clipboard(window, cx),
+                Command::UpperCase | Command::LowerCase | Command::Capitalize => editor.transform_selection(
+                    |text| crate::text_menu::transform(command, text).unwrap_or_else(|| text.to_owned()),
+                    window,
+                    cx,
+                ),
+                Command::Bold => _ = editor.toggle(Format::Bold, window, cx),
+                Command::Italic => _ = editor.toggle(Format::Italic, window, cx),
+                Command::Underline => _ = editor.toggle(Format::Underline, window, cx),
+                _ => {}
+            })
+        });
     }
 
     fn toggle_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
@@ -777,7 +819,7 @@ fn provider_image(provider: &str) -> Option<(Arc<Image>, f32)> {
 }
 
 /// `AccountIcon`: the provider's logo, or for an account on its own domain the domain's
-/// initial on the account colour (the website icon the app fetches is not fetched here).
+/// website icon, or its initial on the account colour (`DomainIcon`, src/domain_icon.rs).
 fn account_icon(account: &ComposeAccount, size: f32, t: &Theme) -> AnyElement {
     mailbox_icon(&account.provider, &account.email, &account.color, size, t)
 }
@@ -798,10 +840,17 @@ pub(crate) fn mailbox_icon(provider: &str, email: &str, color: &str, size: f32, 
         }
         return icon("mail-w1_75", size, t.ink_2).into_any_element();
     }
-    let domain = email.rsplit_once('@').map(|(_, d)| d.to_lowercase()).filter(|d| !d.is_empty());
-    let source = domain.clone().unwrap_or_else(|| email.to_owned());
-    let stripped = source.strip_prefix("www.").or_else(|| source.strip_prefix("mail.")).unwrap_or(&source);
-    let initial = stripped.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "@".into());
+    domain_icon(email, color, size, t)
+}
+
+/// `DomainIcon`: the website icon of the address's domain, drawn over the whole box (it comes
+/// fitted to the logos' visible box), or while it loads and when there is none, the domain's
+/// initial on `color` (src/domain_icon.rs).
+pub(crate) fn domain_icon(email: &str, color: &str, size: f32, t: &Theme) -> AnyElement {
+    if let Some(image) = crate::domain_icon::icon(email) {
+        return div().size(px(size)).flex_none().child(img(image).size(px(size))).into_any_element();
+    }
+    let initial = crate::domain_icon::initial(email);
     // `Math.round(size * 20 / 24)`.
     let tile = (size * 20. / 24. + 0.5).floor();
     let color = parse_hex(color).unwrap_or(parse_hex("#64748B").unwrap_or(t.ink_3));
@@ -1243,6 +1292,12 @@ impl ComposeWindow {
 
     fn render_body(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let gutter = gutter_px(&Source::Div(&self.body_scroll));
+        // Hidden while AI writes the reply again over it.
+        let editor = if self.ai_draft_writing() {
+            div().opacity(0.).child(self.editor.clone()).into_any_element()
+        } else {
+            self.editor.clone().into_any_element()
+        };
         div()
             .relative()
             .flex_1()
@@ -1257,70 +1312,15 @@ impl ComposeWindow {
                     .track_scroll(&self.body_scroll)
                     .pl(px(16.))
                     .pr(px(16.) + gutter)
-                    .py(px(12.))
+                    .pt(px(12.))
+                    // `pb-14` while AI 草稿 floats over the bottom.
+                    .pb(px(if self.ai_draft_bar_shown() { 56. } else { 12. }))
                     .bg(t.paper)
-                    .child(div().relative().child(self.editor.clone()))
+                    .child(div().relative().child(editor).children(self.render_ai_draft_writing(self.theme())))
                     .children(self.render_quote(t, window, cx)),
             )
             .children(scrollbar(t, Source::Div(&self.body_scroll), 0.))
-    }
-
-    /// The AI drawer as the app shows it without an AI service set up. This build has no AI
-    /// service, so it stays at that state.
-    fn render_ai_drawer(&self, t: &Theme) -> Option<impl IntoElement> {
-        if !self.ai_open {
-            return None;
-        }
-        let lang = self.lang();
-        Some(
-            div().border_t_1().border_color(t.border_subtle).bg(t.list_bg).child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.25))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.ink)
-                                    .child(icon("sparkles", 14., t.accent))
-                                    .child(lang.t("AI 协同整理与润色")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.ink_3)
-                                    .child(lang.t("未配置")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(17.25))
-                            .text_color(t.ink_2)
-                            .child(lang.t("选一个 AI 服务，粘贴它的密钥，就能一起整理和润色这封信。")),
-                    )
-                    .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(native_text(
-                        lang,
-                        "此版本的原生客户端暂不支持 AI 服务。",
-                        "AI services aren't available in this build of the native client.",
-                    ))),
-            ),
-        )
+            .children(self.render_ai_draft_bar(self.theme(), cx))
     }
 
     fn render_toolbar(&self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1693,12 +1693,23 @@ impl ComposeWindow {
 
 impl Render for ComposeWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `AppErrorBoundary` wraps the compose window's root too (src/main.tsx): a window that
+        // fails to draw shows the error card with 重新加载 (startup.rs).
+        let (lang, t) = (self.lang(), self.theme());
+        crate::system::windows_appearance::apply(window, t.dark);
+        crate::startup::guard_render(self, lang, t, window, cx, |view, window, cx| view.render_compose(window, cx).into_any_element())
+    }
+}
+
+impl ComposeWindow {
+    fn render_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
         let notice = self.compose.reply_notice.clone().filter(|n| !n.is_empty());
         let from_popover = self.render_from_popover(t, cx);
         let suggestions = self.render_suggestions(t, window, cx);
         let confirm = self.render_confirm(t, window, cx);
         let toasts = self.render_toasts(window, cx);
+        let (ai_drawer, ai_menu) = self.render_ai(t, window, cx);
         div()
             .id("compose-window")
             .relative()
@@ -1720,11 +1731,12 @@ impl Render for ComposeWindow {
             .child(self.render_address(t, window, cx))
             .child(self.render_body(t, window, cx))
             .children(self.render_attachments(t, cx))
-            .children(self.render_ai_drawer(t))
+            .children(ai_drawer)
             .child(self.render_toolbar(t, window, cx))
             .children(from_popover)
             .children(suggestions)
             .children(toasts)
             .children(confirm)
+            .children(ai_menu)
     }
 }

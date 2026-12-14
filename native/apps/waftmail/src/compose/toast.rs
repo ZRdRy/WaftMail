@@ -22,6 +22,7 @@ const LIFETIME: Duration = Duration::from_millis(4000);
 pub enum ToastKind {
     Error,
     Info,
+    Success,
 }
 
 pub struct Toast {
@@ -60,6 +61,7 @@ fn colors(kind: ToastKind) -> (Rgba, Rgba, Rgba) {
     match kind {
         ToastKind::Info => (hsl(208., 100., 97.), hsl(221., 91., 93.), hsl(210., 92., 45.)),
         ToastKind::Error => (hsl(359., 100., 97.), hsl(359., 100., 94.), hsl(360., 100., 45.)),
+        ToastKind::Success => (hsl(143., 85., 96.), hsl(145., 92., 87.), hsl(140., 100., 27.)),
     }
 }
 
@@ -67,6 +69,7 @@ fn icon_name(kind: ToastKind) -> &'static str {
     match kind {
         ToastKind::Error => "toast-error",
         ToastKind::Info => "toast-info",
+        ToastKind::Success => "toast-success",
     }
 }
 

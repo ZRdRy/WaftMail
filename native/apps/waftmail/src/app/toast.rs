@@ -281,6 +281,12 @@ impl WaftApp {
         self.toaster.toasts.iter().any(|t| t.key.as_deref() == Some(key) && t.closing.is_none())
     }
 
+    /// Whether a toast shows a task in progress (`toast.loading`), which keeps the hidden
+    /// main window from being let go (releasedView.ts `pageIsWorking`).
+    pub(super) fn toast_working(&self) -> bool {
+        self.toaster.toasts.iter().any(|t| t.kind == ToastKind::Loading && t.closing.is_none())
+    }
+
     /// The titles of the toasts shown, oldest first (for the end-to-end runs).
     pub(super) fn toast_titles(&self) -> Vec<String> {
         self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.title.clone()).collect()

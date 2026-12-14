@@ -33,6 +33,9 @@ pub(crate) mod flow;
 pub(crate) mod intro;
 pub(crate) mod tour;
 mod mark_read_e2e;
+/// A text field's menu, opened and chosen in (`--demo text-menu-e2e`, macOS).
+#[cfg(target_os = "macos")]
+mod text_menu_e2e;
 mod list_e2e;
 mod list_perf;
 // `--demo bench:<scenario>`: the benchmark driver (scripts/bench/PROTOCOL.md).
@@ -48,6 +51,10 @@ pub(crate) mod selectable;
 mod sidebar;
 // What src/system asks of the main window (notification clicks, the menu bar item).
 mod system_hooks;
+// What holds the hidden main window, what it shows and how a rebuilt one restores it
+// (src/system/release.rs).
+mod released;
+pub(crate) use released::ReleasedView;
 mod thread_reader;
 // The reader's mail security: SecurityCard, its dialog, the list's risk shield (app/security.rs).
 mod security;
@@ -128,6 +135,9 @@ pub(crate) enum MenuAction {
     Triage(triage::TriageAction),
     /// 提取待办 and the to-do settings' 撤销 (`app/todos.rs`).
     Todos(todos::TodoAction),
+    /// AI 回复's 撤销: the quick replies and tones before (none: the defaults), and whether it
+    /// undoes 恢复默认 (`app/settings/ai_reply_page.rs`).
+    AiReplyPrefs(Option<waftmail_core::models::AiReplySettings>, bool),
     /// The reader's export, print and unsubscribe actions and attachments (app/reader/export.rs).
     ReaderFile(reader::export::FileAction),
 }
@@ -353,6 +363,8 @@ impl WaftApp {
         }
         app.rebuild_rows();
         app.start_mail(options.mail.clone(), window, cx);
+        // Website icons for the mailboxes on their own domain, up front (src/domain_icon.rs).
+        app.load_domain_icons(cx);
         app.start_agent_bridge(window, cx);
         // The decision model's configuration and events (app/triage.rs).
         app.start_triage(window, cx);
@@ -419,6 +431,10 @@ impl WaftApp {
                 "snooze-popover" => app.open_snooze_menu(window, cx),
                 // L, then 自定义提醒时间: the dialog with an hour from now.
                 "custom-snooze" => app.open_custom_snooze(ids.clone(), window, cx),
+                // Then a click on the field: WebKit's calendar under it (datetime_popover.rs).
+                "custom-snooze-calendar" => app.custom_snooze_calendar_demo(ids.clone(), window, cx),
+                #[cfg(target_os = "macos")]
+                "custom-snooze-calendar-e2e" => app.custom_snooze_calendar_e2e(ids.clone(), window, cx),
                 // 设置提醒 with an hour ago: the message under the field.
                 "custom-snooze-error" => {
                     app.open_custom_snooze(ids.clone(), window, cx);
@@ -530,6 +546,18 @@ impl WaftApp {
                     })
                     .detach();
                 }
+                // forgetAccounts' toast once a real mailbox replaces the samples (app/list.rs
+                // `accounts_read`), as ui-reference's "toast-samples-removed" shows it.
+                "toast-samples-removed" => {
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |app, cx| {
+                            let title = app.lang.t("示例邮件已移除");
+                            app.toast(toast::ToastKind::Success, title, None, cx)
+                        });
+                    })
+                    .detach();
+                }
                 "link-menu" => app.on_link_event(
                     waftmail_mail_view::LinkEvent::Menu(
                         waftmail_mail_html::LinkHit { href: "https://www.lumen-cloud.example/billing".into(), label: "Billing".into() },
@@ -585,6 +613,17 @@ impl WaftApp {
                 demo if demo.starts_with("tour") || demo.starts_with("first-run") => app.first_run_demo(demo, window, cx),
                 // The error card of a window that failed to draw (startup.rs).
                 "render-error" => crate::startup::fail_next_render(cx.entity_id(), crate::startup::RENDER_ERROR_DEMO.into()),
+                // The same, then 重新加载 clicked, for tests/startup_e2e.rs.
+                "render-error-check" => crate::startup::check_render_error(window, cx),
+                // The website icons of mailboxes on their own domain (src/domain_icon.rs), for
+                // tests/domain_icon_e2e.rs.
+                "domain-icon-e2e" => {
+                    let emails = app.mailbox.accounts.iter().filter(|a| a.provider == "customImap").map(|a| a.email.clone()).collect();
+                    crate::domain_icon::report_when_resolved(emails, window, cx)
+                }
+                // A text field's menu (src/text_menu.rs), for tests/text_menu_e2e.rs.
+                #[cfg(target_os = "macos")]
+                "text-menu-e2e" => app.text_menu_demo(window, cx),
                 // Ticking, the batch bar, row focus and the window's widths (app/multiselect_e2e.rs).
                 "multiselect-e2e" => app.multiselect_demo(window, cx),
                 demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
@@ -595,6 +634,13 @@ impl WaftApp {
             });
         }
         app
+    }
+
+    /// `loadDomainIcon` for each mailbox on its own domain, as the sidebar does whenever the
+    /// mailboxes change, so the account menu opens with their icons in place.
+    fn load_domain_icons(&self, cx: &mut Context<Self>) {
+        let accounts = self.mailbox.accounts.iter().map(|a| (a.provider.as_str(), a.email.as_str()));
+        crate::domain_icon::load_for_accounts(accounts, self.mailbox.core.as_ref(), cx);
     }
 
     /// `rememberSnoozeChoice`: highlighted first the next time the snooze choices open, in
@@ -934,6 +980,7 @@ impl WaftApp {
             MenuAction::Tour(action) => self.run_tour_action(action, window, cx),
             MenuAction::Triage(action) => self.run_triage_action(action, cx),
             MenuAction::Todos(action) => self.run_todo_action(action, window, cx),
+            MenuAction::AiReplyPrefs(before, restored) => self.undo_ai_reply_prefs(before, restored, cx),
             MenuAction::ReaderFile(action) => self.run_file_action(action, window, cx),
             MenuAction::CopyInfo(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1379,8 +1426,10 @@ impl WaftApp {
                 // 待回复 while the inbox offers it, springing in and out as it changes (app/triage.rs).
                 let mut reply_badge = self.reply_badge(&format!("row:{}", th.id), self.reply_badges() && th.needs_reply, cx);
                 let sender_color = if th.unread { t.ink } else { Theme::alpha(t.ink, 0.85) };
-                // Star, clip and time hide while the row's action pill shows (group-hover:opacity-0).
-                let mut right = div().flex().items_center().gap(px(4.)).flex_none().group_hover("row", |s| s.opacity(0.));
+                // The pointer over the row, eased (app/list/row_hover.rs): star, clip and time fade
+                // out as the action pill fades in (group-hover:opacity-0).
+                let hover = self.row_hover(&th.id, std::time::Instant::now());
+                let mut right = div().flex().items_center().gap(px(4.)).flex_none().opacity(1. - hover.meta);
                 if th.starred {
                     right = right.child(icon("star-fill", 12., t.amber));
                 }
@@ -1414,10 +1463,9 @@ impl WaftApp {
                 // (or restore in the Trash), shown while the pointer is over the row.
                 let pill = div()
                     .absolute()
-                    .right(px(4.))
+                    .right(px(4. + 4. * hover.pill))
                     .top(px(6.))
-                    .opacity(0.)
-                    .group_hover("row", |s| s.opacity(1.).right(px(8.)))
+                    .opacity(hover.pill)
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -1445,10 +1493,15 @@ impl WaftApp {
                 let menu_id = th.id.clone();
                 let ctrl_menu_id = th.id.clone();
                 let press_id = th.id.clone();
+                let hover_id = th.id.clone();
                 let now = std::time::Instant::now();
                 let card = div()
                     .id(SharedString::from(format!("row-{}", th.id)))
                     .group("row")
+                    // The pointer alone, as CSS `:hover`; unlike gpui's own hover, a key press does
+                    // not end it (app/list/row_hover.rs).
+                    .on_hover(cx.listener(move |app, hovered: &bool, _, cx| app.note_row_hover(&hover_id, *hovered, cx)))
+                    .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                     .relative()
                     .h_full()
                     .flex()
@@ -1560,7 +1613,8 @@ impl WaftApp {
                                 .left(px(48.))
                                 .right(px(12.))
                                 .h(px(0.5))
-                                .bg(t.border_subtle),
+                                .bg(t.border_subtle)
+                                .opacity(1. - hover.divider),
                         )
                     })
                     .child(pill)
@@ -1718,6 +1772,8 @@ impl Render for WaftApp {
         // A window that fails to draw shows the app's error card instead (startup.rs,
         // `AppErrorBoundary`).
         let (lang, t) = (self.lang, self.theme());
+        // The title bar and frame in the theme's colours on Windows.
+        crate::system::windows_appearance::apply(window, t.dark);
         crate::startup::guard_render(self, lang, t, window, cx, |app, window, cx| app.render_window(window, cx).into_any_element())
     }
 }
@@ -1735,7 +1791,8 @@ impl WaftApp {
         self.note_row_focus(window);
         // Whether 全部已读 has room for its words (app/list_view.rs).
         self.note_filter_widths(window);
-        if self.multi.moving(std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        if self.multi.moving(now) || self.list.row_hover.moving(now) {
             window.request_animation_frame();
         }
         self.prepare_reader(cx);
@@ -1755,6 +1812,15 @@ impl WaftApp {
         let sidebar_layers = self.render_sidebar_layers(window, cx);
         let first_run = self.render_first_run(window, cx);
         let update_notes = self.render_update_notes(window, cx);
+        let security_modal = self.render_security_modal(window, cx);
+        let reader_files = self.render_reader_files(window, cx);
+        // A menu, dialog or layer over the window holds it when hidden (app/released.rs).
+        released::note_layers(
+            menu.is_some() || text_menu.is_some() || ai_reply.is_some() || confirm.is_some() || custom_snooze.is_some()
+                || settings.is_some() || add_account.is_some() || palette.is_some() || move_picker.is_some()
+                || !sidebar_layers.is_empty() || first_run.is_some() || update_notes.is_some() || security_modal.is_some()
+                || !reader_files.is_empty(),
+        );
         div()
             .relative()
             .size_full()
@@ -1811,9 +1877,9 @@ impl WaftApp {
             // The list and the reader, or 逐封处理 in their place (app/flow.rs).
             .child(self.render_panes(window, cx))
             // After the panes, which draw the security cards it belongs to (app/security.rs).
-            .children(self.render_security_modal(window, cx))
+            .children(security_modal)
             // 查看导出正文 and the attachment preview, under the toasts (app/reader/export.rs).
-            .children(self.render_reader_files(window, cx))
+            .children(reader_files)
             .children(self.render_link_preview(window))
             .children(self.render_toasts(window, cx))
             .children(menu)

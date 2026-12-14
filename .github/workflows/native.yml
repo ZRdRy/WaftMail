@@ -9,8 +9,9 @@ on:
     branches: [codex/gpui-native-rewrite]
     paths:
       - "native/**"
-      # waftmail-core compiles the desktop app's own sources in place.
-      - "src-tauri/src/**"
+      # waftmail-core compiles the desktop app's own sources in place, and the desktop job
+      # runs the desktop app's Rust tests.
+      - "src-tauri/**"
       - ".github/workflows/native.yml"
   workflow_dispatch:
 
@@ -99,6 +100,14 @@ jobs:
       - name: Install the sqlite3 command-line tool
         if: runner.os == 'Windows'
         run: choco install sqlite --no-progress -y && sqlite3 --version
+
+      # The Windows runner's desktop is 1024x768, too small for the 1280-point-wide window some
+      # window tests lay out (run 49206621589). Only this throwaway VM's display changes. If
+      # the display refuses, the tests still run and the log says which resolution they had.
+      - name: Enlarge the screen
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
 
       - name: Limit parallel compilers
         if: matrix.jobs
@@ -258,3 +267,83 @@ jobs:
           path: native/target/compare/summary.*.jsonl
           if-no-files-found: ignore
           retention-days: 7
+
+  # The desktop app's own Rust tests (src-tauri), which waftmail-core compiles in place. They
+  # save and delete throwaway secrets in the system credential store under the desktop app's
+  # service name, so they run here, on disposable runners, and not on development machines.
+  # The setup is ci.yml's: the frontend build for dist/ (tauri::generate_context! embeds it),
+  # and the same isolated credential stores for the tests that need one.
+  desktop:
+    name: Desktop Rust tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple silicon)
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - name: Windows (x64)
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: Linux (x64)
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev pkg-config gnome-keyring xdg-utils
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: desktop-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Build the frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Run the desktop Rust tests
+        run: cargo test --locked --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml
+      - name: Test the macOS WebDAV credential in an isolated keychain
+        if: runner.os == 'macOS' && (success() || failure())
+        shell: bash
+        env:
+          MAC_TARGET: ${{ matrix.target }}
+        run: |
+          original="$(security default-keychain -d user | tr -d '" ' )"
+          keychain="$RUNNER_TEMP/waft-webdav.keychain-db"
+          security create-keychain -p waftmail-ci-keychain "$keychain"
+          trap 'security default-keychain -d user -s "$original"; security delete-keychain "$keychain"' EXIT
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p waftmail-ci-keychain "$keychain"
+          cargo test --locked --target "$MAC_TARGET" --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
+      - name: Test the Windows WebDAV credential store
+        if: runner.os == 'Windows' && (success() || failure())
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
+      - name: Test the Linux system credential store
+        if: runner.os == 'Linux' && (success() || failure())
+        shell: bash
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/waftmail-keyring.XXXXXX")"
+          dbus-run-session -- bash -e -o pipefail -c '
+            printf "%s\n" waftmail-ci-keyring | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml linux_account_store_round_trips_credentials -- --ignored
+            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
+          '

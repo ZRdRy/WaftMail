@@ -3,7 +3,6 @@
 // centre code is the desktop's (src-tauri/src/mail_notifications/permission.m), compiled in
 // place; this adds a notification that remembers its conversation and the click on it.
 #import <AppKit/AppKit.h>
-#import <QuartzCore/CAMetalLayer.h>
 #import <UserNotifications/UserNotifications.h>
 #include "mail_notifications/permission.m"
 
@@ -46,49 +45,9 @@ void waft_native_window_leave_fullscreen(void *view) {
     if (window.styleMask & NSWindowStyleMaskFullScreen) [window toggleFullScreen:nil];
 }
 
-// The main window's Metal layer, which gpui made the view's backing layer. Named by class so
-// this file needs no QuartzCore link of its own (gpui has it).
-static CAMetalLayer *metal_layer_of(void *view) {
-    CALayer *layer = view ? ((__bridge NSView *)view).layer : nil;
-    return [layer isKindOfClass:NSClassFromString(@"CAMetalLayer")] ? (CAMetalLayer *)layer : nil;
-}
-
-// A hidden main window lets go of its window-sized drawables, the GPU memory a frame is drawn
-// into (main_window.rs lets go of the whole page instead). The view and everything in it stay.
-// False when it is on screen or has no Metal layer.
-bool waft_native_window_slim(void *view) {
-    NSWindow *window = window_of(view);
-    CAMetalLayer *layer = metal_layer_of(view);
-    if (!window || !layer || window.isVisible) return false;
-    layer.drawableSize = CGSizeMake(1, 1);
-    return true;
-}
-
-// Gives a slimmed window's layer its size back, the size gpui gives it (the content view's
-// size in device pixels, rounded), before the next frame is drawn. True if it was slimmed.
-bool waft_native_window_unslim(void *view) {
-    NSWindow *window = window_of(view);
-    CAMetalLayer *layer = metal_layer_of(view);
-    if (!window || !layer) return false;
-    CGSize now = layer.drawableSize;
-    if (now.width != 1 || now.height != 1) return false;
-    NSSize content = window.contentView.frame.size;
-    CGFloat scale = window.backingScaleFactor;
-    layer.drawableSize = CGSizeMake(round(content.width * scale), round(content.height * scale));
-    return true;
-}
-
 // The window server's number for the window (screencapture -l), for the tests.
 long waft_native_window_number(void *view) {
     return (long)window_of(view).windowNumber;
-}
-
-// The layer's drawable size, "WxH", for the tests.
-const char *waft_native_window_drawable_size(void *view) {
-    CAMetalLayer *layer = metal_layer_of(view);
-    if (!layer) return strdup("none");
-    CGSize size = layer.drawableSize;
-    return strdup([NSString stringWithFormat:@"%.0fx%.0f", size.width, size.height].UTF8String);
 }
 
 // ---- The Dock --------------------------------------------------------------------------

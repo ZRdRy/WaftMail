@@ -4,7 +4,7 @@
 //! (first with AI off), works the to-dos view (add, Escape, rename, tick, open again, remove),
 //! turns on 自动提取待办 with a rule of its own, and opens a mail from its to-do.
 //!
-//! After each step the app waits while the test reads the database (read-only, with sqlite3);
+//! After each step the app waits while the test reads the database (read-only, support/db.rs);
 //! the test checks what the model was sent and what the database holds after each step.
 
 #[path = "../../../crates/waftmail-core/tests/support/mock_servers.rs"]
@@ -12,6 +12,8 @@
 mod mock_servers;
 #[path = "support/ai_model.rs"]
 mod ai_model;
+#[path = "support/db.rs"]
+mod db;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -20,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ai_model::{AiModel, Asked, Reply};
+use db::query;
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
 
 const USER: &str = "todos@example.test";
@@ -62,12 +65,6 @@ fn answer(sources: &[serde_json::Value]) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({ "sources": found })
-}
-
-fn query(db: &Path, sql: &str) -> Vec<String> {
-    let out = Command::new("sqlite3").arg("-readonly").arg(db).arg(sql).output().expect("sqlite3");
-    assert!(out.status.success(), "{sql}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect()
 }
 
 /// Every to-do: `title|the mail's subject|due|done|mailbox`.
@@ -193,18 +190,16 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
 
     // Again: the mail read again, nothing new.
     let (_, report, todo_rows, _, n) = step("again");
-    // (新增 2 项待办 may still be on its way out.)
-    assert!(["[\"没有发现新的待办\"]", "[\"新增 2 项待办\", \"没有发现新的待办\"]"].contains(&report.as_str()), "{report}");
+    // Read again once 新增 2 项待办 had left on its own: one toast, its own.
+    assert_eq!(report, "first left true | [\"没有发现新的待办\"]");
     assert_eq!((n, subjects(&asked[1])), (2, vec![PLANNING.to_owned()]));
     assert_eq!(todo_rows.len(), 2);
 
     // 待办事项: the dated one first.
     let (_, report, ..) = step("view");
-    assert!(
-        report.starts_with(&format!(
-            "folder todos completed-tab false items [\"Send Bob the slides|{PLANNING}|2030-01-04|false\", \"Book the meeting room|{PLANNING}|-|false\"] editing false finishing false | "
-        )),
-        "{report}"
+    assert_eq!(
+        report,
+        format!("folder todos completed-tab false items [\"Send Bob the slides|{PLANNING}|2030-01-04|false\", \"Book the meeting room|{PLANNING}|-|false\"] editing false finishing false | toasts []")
     );
 
     // Escape dropped what was typed; Return added it (with single spaces), the line emptied.

@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def machine_state() -> dict:
             except ValueError:
                 pass
     rows.sort(reverse=True)
-    builders = sum(1 for _, _, n in rows if n in ("cargo", "rustc", "ld", "ld64", "clang", "cc", "swift-frontend"))
+    builders = sum(1 for _, _, n in rows if n in BUILDERS)
     vm = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
     free = re.search(r"Pages free:\s+(\d+)", vm)
     return {
@@ -79,6 +80,41 @@ def machine_state() -> dict:
         "build_processes": builders,
         "waft_processes": sorted({n for _, _, n in rows if "waft" in n.lower()}),
     }
+
+
+BUILDERS = ("cargo", "rustc", "ld", "ld64", "clang", "cc", "swift-frontend", "cargo-clippy", "clippy-driver", "rust-analyzer")
+
+
+class LoadWatch(threading.Thread):
+    """Every 2 s during the run: the load average and the compilers and linkers running (the
+    repository's type checks run outside the build lock, so a locked run can still meet them)."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.stop = threading.Event()
+        self.samples = []
+
+    def run(self):
+        while not self.stop.wait(2.0):
+            ps = subprocess.run(["ps", "-Ao", "pcpu=,comm="], capture_output=True, text=True).stdout.splitlines()
+            count, cpu = 0, 0.0
+            for line in ps:
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and parts[1].rsplit("/", 1)[-1] in BUILDERS:
+                    count += 1
+                    try:
+                        cpu += float(parts[0])
+                    except ValueError:
+                        pass
+            self.samples.append((round(time.time() * 1000), os.getloadavg()[0], count, cpu))
+
+    def summary(self) -> dict:
+        s = self.samples
+        if not s:
+            return {}
+        return {"samples": len(s), "load_max": max(x[1] for x in s), "load_mean": round(sum(x[1] for x in s) / len(s), 2),
+                "builders_max": max(x[2] for x in s), "builders_seen": sum(1 for x in s if x[2] > 0),
+                "builders_cpu_max": round(max(x[3] for x in s), 1)}
 
 
 def footprint(pid: int, out: Path) -> None:
@@ -101,6 +137,7 @@ def main() -> None:
     ap.add_argument("--idle", type=float, default=300)
     ap.add_argument("--interval", type=int, default=500)
     ap.add_argument("--limit", type=float, default=840, help="give up on the scenario after this many seconds")
+    ap.add_argument("--size", default="1280x820", help="native window size (the desktop app's default window is 1280x820)")
     ap.add_argument("--leaks", action="store_true", help="run `leaks` on the main process after the cool-down")
     args = ap.parse_args()
 
@@ -133,7 +170,7 @@ def main() -> None:
         env["WAFT_BENCH_MOCK_LLM"] = f"http://127.0.0.1:{port}/v1"
 
     if args.app == "native":
-        cmd = [str(tools / "disclaim"), args.native_bin, "--data-dir", str(data), "--size", "1280x820", "--demo", f"bench:{args.scenario}"]
+        cmd = [str(tools / "disclaim"), args.native_bin, "--data-dir", str(data), "--size", args.size, "--demo", f"bench:{args.scenario}"]
     else:
         env.update(WAFT_BENCH_DATA_DIR=str(data), WAFT_BENCH=args.scenario)
         cmd = [str(tools / "disclaim"), args.desktop_bin]
@@ -142,6 +179,8 @@ def main() -> None:
             "before": machine_state(), "data_bytes_before": dir_size(data)}
     stderr = open(out / "stderr.log", "w")
     stdout = open(out / "stdout.log", "w")
+    watch = LoadWatch()
+    watch.start()
     meta["t_spawn"] = now_ms()
     proc = subprocess.Popen(cmd, env=env, stdout=stdout, stderr=stderr, cwd=str(work))
     sampler = subprocess.Popen([str(tools / "sampler"), str(proc.pid), str(args.interval), str(out / "samples.csv")])
@@ -193,6 +232,8 @@ def main() -> None:
             # Unreachable malloc blocks in the main process (no stack logging, so no backtraces).
             lk = subprocess.run(["leaks", str(proc.pid)], capture_output=True, text=True, timeout=600)
             (out / "leaks-main.txt").write_text("\n".join((lk.stdout + lk.stderr).splitlines()[:600]) + "\n")
+    watch.stop.set()
+    meta["during"] = watch.summary()
     meta["after"] = machine_state()
     meta["exit_code_before_kill"] = proc.poll()
     if proc.poll() is None:

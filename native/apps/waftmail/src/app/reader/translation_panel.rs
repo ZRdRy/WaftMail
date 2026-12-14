@@ -27,7 +27,7 @@ use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::TranslateSegmentsRequest;
 use waftmail_mail_view::MailBodyState;
 
-use crate::app::ai_ui::{self, QuickSetup};
+use crate::app::ai_ui::{self, QuickSetup, QuickSetupHost};
 use crate::app::settings::field::{Field, FieldEvent};
 
 use super::translation::{js_trim, language_label, LANGUAGES};

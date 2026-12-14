@@ -20,6 +20,7 @@
 | 3 | `4fbd8cc` | https://github.com/peng2132/WaftMail/actions/runs/49138425577 | Windows 回环邮件测试通过；四个平台都因 WebDAV 半成品失败（第 3 节） |
 | 4 | `b59361f` | https://github.com/peng2132/WaftMail/actions/runs/49167095008 | 平台相关的修复全部生效；四个平台都因其他模块新加的、在 macOS 托管机上同样失败的测试而失败（第 3 节） |
 | 5 | `5b36d4b` | https://github.com/peng2132/WaftMail/actions/runs/49191048566 | 四个平台的非窗口测试全部通过；窗口测试的失败几乎都是在 Mac 托管机上同样失败的半成品（第 3 节） |
+| 6 | `865d09b` | https://github.com/peng2132/WaftMail/actions/runs/49206621589 | Windows 装上 `sqlite3` 后待办、分拣测试通过；四个平台都因同一批新加的单元测试失败（多选动画、引导文案），与平台无关（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
@@ -39,6 +40,7 @@
 - **步骤**（工作目录 `native`）：
   1. Linux：安装 GPUI 的 X11/Wayland/wgpu 依赖（libxkbcommon、wayland、x11-xcb、vulkan、fontconfig 等）、托盘需要的 GTK 3/AppIndicator/libxdo、Secret Service 用的 D-Bus、OpenSSL，以及 Xvfb、Openbox、Mesa 的软件 Vulkan/OpenGL 驱动和 Noto 字体；打印 Vulkan 设备和 fontconfig 为 `sans-serif`、600 字重、中文、`monospace` 选中的字体。
   1a. Windows：用 `choco install sqlite` 安装 `sqlite3` 命令行工具（有几个窗口测试用它改应用的数据库；macOS 和 Ubuntu 托管机自带）。
+  1b. Windows：用 `scripts/ci/windows-display.ps1`（`ChangeDisplaySettings`）把托管机的屏幕从 1024x768 调到 1920x1080，打印显示器提供的分辨率和调整后的结果（不阻塞；只改这台用完即弃的虚拟机）。
   2. 删掉缓存带回的导出目录（`target/frames`、`target/sanitize`、`target/dark`、`target/compare`）。rust-cache 会保留 `target/` 下的其他目录，但会清空里面的文件，空的 `target/frames` 会被测试当成“导出了，但没有帧”。
   3. `scripts/ci/test-lists.sh check`：窗口测试清单和已知失败清单必须与源码一致（见下）。
   4. `cargo build --release --locked -p waftmail-native`，上传可执行文件（保留 3 天）。
@@ -48,12 +50,42 @@
   8. **截图**（不阻塞）：用 `--data-dir <临时目录> --seed` 启动应用三次（主窗口、`--demo palette-command`、`--theme dark --lang en`），截窗口和整个屏幕，上传（保留 7 天）。
   9. macOS：用本机 WebKit 重新记录 `crates/mail-html/tests/webkit-boxes` 的元素盒子（只改运行目录里的副本），再跑 `webkit_boxes`（不阻塞）。
   10. Apple 芯片：Playwright WebKit 导出 81 个阅读器样本，用系统 WebKit 和原生阅读器分别绘制后逐个比较（不阻塞），结果表写进运行摘要并上传 `summary.*.jsonl`。
+- **桌面端 Rust 测试**（另一个任务 `desktop`，从第 7 次运行起）：`waftmail-core` 直接编译 `src-tauri/src`，所以这个分支也改了桌面端的后端代码。桌面端自己的 `cargo test --locked`（`src-tauri`）会以桌面端的服务名 `app.waftmail.desktop` 在系统凭据库里存取临时密钥，因此只在用完即弃的托管机上运行，不在开发机上运行。设置照抄 `ci.yml`：先 `pnpm build` 生成 `dist/`（`tauri::generate_context!` 要嵌入它），再运行全部测试，然后在隔离的钥匙串（macOS）、Windows 凭据库、`dbus-run-session` 里的 gnome-keyring（Linux）中运行带 `--ignored` 的凭据测试。平台：Apple 芯片 `macos-26`、`windows-2025`、`ubuntu-22.04`（与 `ci.yml` 相同）。触发路径因此从 `src-tauri/src/**` 扩大到 `src-tauri/**`。
 - **测试清单的规则**：
   - 不静默跳过任何测试。`--skip` 只来自两个有说明的清单；`check` 子命令在清单漏掉一个窗口测试、或清单里的测试已不存在时让构建失败。
   - `window-tests.txt`：会打开窗口的测试，单独成一步运行。
   - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
 
 ## 3. 各平台结果
+
+### 第 6 次运行（`865d09b`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49206621589
+
+| 平台 | 任务 | 用时 | 构建 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49206621589/job/151376389151) | 18 分钟 | 通过（4 分 37 秒） | 731 通过，4 失败，11 忽略 | 25 通过，1 失败 | 2 个仍失败，1 个通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49206621589/job/151376389291) | 27 分钟 | 通过（8 分 44 秒） | 731 通过，4 失败，10 忽略 | 23 通过，3 失败 | 3 个仍失败 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49206621589/job/151376389368) | 48 分钟 | 通过（7 分 10 秒） | 759 通过，5 失败，10 忽略 | 29 通过，4 失败 | 4 个仍失败 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49206621589/job/151376388831) | 51 分钟 | 通过（17 分 50 秒） | 759 通过，5 失败，10 忽略 | 30 通过，3 失败 | 2 个仍失败，2 个通过 |
+
+- **Windows 的 `sqlite3` 生效**：`choco install sqlite` 装上 3.55.0；`todos_e2e`、`triage_e2e` 在 Windows 上通过，日志里不再有 “program not found”。
+- 四个平台都失败、与平台无关的（其他模块的半成品，已转给负责人）：
+  - 单元测试 `app::multiselect::tests` 的两项（等待 “600ms”）；
+  - 单元测试 `app::tour::tests` 的两项（繁体 “下一步” 与简体相同；“按 ” 后的空格被拆成单独一段）；
+  - `reader_find_e2e`（“translated: 4 matches left”）。
+- 只在 Mac 上失败的，也转给了负责人：
+  - `system_font_language`（两台 Mac，“60 widths differ from WebKit's”，例如日文界面下 11px 的 “·”）；
+  - `the_hidden_window_lets_its_surfaces_go_and_comes_back_whole`（两台 Mac；源码里这个测试已经改名）；
+  - `list_paging_e2e`（两台 Mac，“stale page: dropped 10 → 10”；第 4、5 次运行在 Mac 上通过，第 2、3 次运行也有类似失败）；
+  - `triage_e2e`（只有 Apple 芯片，“timed out waiting for: the new mail sorted”）。
+- 平台相关的两项：
+  - **Windows 上 `multiselect_e2e` 的 1280 宽布局**：测试把窗口设成 1280 点宽，Windows 托管机的屏幕只有 1024x768，窗口实际只有 1028 宽（“at 1280px: Layout { width: 1028.0, … }”），所以 “搜索 ⌘K” 显示成图标。Linux（1440x960）和两台 Mac 上通过。没有列为已知失败，而是从下一次运行起先把 Windows 托管机的屏幕调到 1920x1080（第 2 节第 1b 步）；多选那边也让测试按窗口实际得到的宽度检查。
+  - **Windows 上 `reader_export_e2e` 的 “复制源码”**：剪贴板里是 CRLF 换行的导出正文（Windows 应用都这样期待），而 gpui 的 Windows 后端读剪贴板时把 CRLF 换成 LF（`gpui_platform_windows/src/clipboard.rs`）。测试在 Windows 上改为与换成 LF 的导出正文比较，macOS 和 Linux 的比较不变。
+- 已知失败清单：
+  - Linux 的 `mark_read_e2e` 这次通过了。但同步代码的修复还没有推送（第 6 次运行用的是修复之前的代码），说明这个竞争并不是每次都出现，所以这一条暂时保留，等修复推送、运行通过后再去掉。
+  - `plain_text_translation_e2e` 和 `reader_ai_e2e` 在 Intel 上通过、在 Apple 芯片上仍失败。清单按操作系统而不是芯片区分，所以这两条保留。
+- 阅读器样本比较与第 3 到 5 次运行的数字完全相同（浅色、深色都是 81 个样本中比较了 80 个，4 个差异低于 1%，平均 7.803% / 6.816%，最大 35.190% / 22.113%）。
 
 ### 第 5 次运行（`5b36d4b`）【VM】
 
@@ -224,7 +256,9 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
   第 3 次运行里这个测试在 Linux 上通过。
 - **测试里“不受信任”的颁发机构**【VM】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。第 4 次运行里 `mail_e2e` 在 Windows 上通过。
 - **所有平台都按 LF 检出**【VM】：Windows 默认按 CRLF 检出，逐字节比较夹具的测试因此失败（第 4 次运行的 `security::demo` 一项）。`native/.gitattributes` 设为 `* text=auto eol=lf`，`vendor/**` 设为 `-text`，保持上游原样（harfrust 有几个 CRLF 文件）。
-- **Windows 托管机装上 `sqlite3`**【VM 待第 6 次运行】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它。
+- **Windows 托管机装上 `sqlite3`**【VM】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它；第 6 次运行里 `todos_e2e`、`triage_e2e` 在 Windows 上通过。
+- **Windows 托管机的屏幕调到 1920x1080**【VM 待第 7 次运行】：托管机桌面是 1024x768，放不下几个窗口测试要的 1280 点宽窗口。工作流在 Windows 上先用 `ChangeDisplaySettings` 调大（`scripts/ci/windows-display.ps1`）。
+- **Windows 剪贴板的换行**【交叉；VM 待第 7 次运行】：gpui 在 Windows 上写剪贴板时把 LF 换成 CRLF，读回时再换回 LF。`reader_export_e2e` 在 Windows 上与换成 LF 的导出正文比较（`apps/waftmail/src/app/reader/export_demo.rs`）。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
 
 ## 5. 截图

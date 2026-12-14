@@ -13,6 +13,8 @@
 //   --key NAME        press down, up, enter, escape, tab or backspace (⌘ keys need a menu this
 //                     tool hasn't; select text with --js "….select()")
 //   --click X,Y       click at page coordinates (CSS px from the top left)
+//   --click-top X,Y   click there in whichever of the tool's windows is on top at that point
+//                     (WebKit's own, such as a date field's calendar, or else the page's)
 //   --shot OUT.png    capture the page's window (`screencapture -l`)
 //   --region OUT.png  capture the page's window with WebKit's own windows over it (each
 //                     captured alone and drawn where it is; prints those other windows' frames)
@@ -31,7 +33,7 @@ let input = URL(fileURLWithPath: args[1])
 let dark = args.contains("--dark")
 
 enum Step {
-    case wait(Double), js(String), type(String), key(String), click(Double, Double), shot(String), region(String)
+    case wait(Double), js(String), type(String), key(String), click(Double, Double), clickTop(Double, Double), shot(String), region(String)
 }
 var steps: [Step] = []
 var i = 4
@@ -48,6 +50,10 @@ while i < args.count {
         let xy = value.split(separator: ",").compactMap { Double($0) }
         guard xy.count == 2 else { FileHandle.standardError.write("--click X,Y\n".data(using: .utf8)!); exit(2) }
         steps.append(.click(xy[0], xy[1]))
+    case "--click-top":
+        let xy = value.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { FileHandle.standardError.write("--click-top X,Y\n".data(using: .utf8)!); exit(2) }
+        steps.append(.clickTop(xy[0], xy[1]))
     case "--shot": steps.append(.shot(value))
     case "--region": steps.append(.region(value))
     default: FileHandle.standardError.write("unknown step \(name)\n".data(using: .utf8)!); exit(2)
@@ -124,6 +130,8 @@ final class Driver: NSObject, WKNavigationDelegate {
             let keys: [String: (String, UInt16, NSEvent.ModifierFlags)] = [
                 "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125, [.numericPad, .function]),
                 "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126, [.numericPad, .function]),
+                "left": (String(UnicodeScalar(NSLeftArrowFunctionKey)!), 123, [.numericPad, .function]),
+                "right": (String(UnicodeScalar(NSRightArrowFunctionKey)!), 124, [.numericPad, .function]),
                 "enter": ("\r", 36, []),
                 "escape": ("\u{1b}", 53, []),
                 "tab": ("\t", 48, []),
@@ -139,6 +147,22 @@ final class Driver: NSObject, WKNavigationDelegate {
                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
                 window.sendEvent(event)
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.run(index + 1) }
+        case .clickTop(let x, let y):
+            // The point on screen, then the frontmost of this tool's windows that holds it.
+            let f = window.frame
+            let screenPoint = NSPoint(x: f.minX + x, y: f.maxY - y)
+            // WebKit's windows are the page window's children (or, failing that, any other of the
+            // app's visible windows there).
+            let others = (window.childWindows ?? []) + app.windows.filter { $0 !== window }
+            let target = others.first { $0.isVisible && $0.frame.contains(screenPoint) } ?? window
+            let point = NSPoint(x: screenPoint.x - target.frame.minX, y: screenPoint.y - target.frame.minY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: target.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                target.sendEvent(event)
+            }
+            print("[click] \(type(of: target)) at \(Int(point.x)),\(Int(target.frame.height - point.y))"); fflush(stdout)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.run(index + 1) }
         case .shot(let out):
             capture(["-x", "-o", "-l", String(window.windowNumber), out])

@@ -3,12 +3,22 @@
 //! to an hour from now, 取消 and 设置提醒. The field has the focus when it opens (`autoFocus`),
 //! on its first number. A time that isn't complete, doesn't exist or isn't in the future
 //! shows 请选择将来的本地日期和时间。 under the field until the value changes; Escape cancels.
+//! A click on the field opens WebKit's calendar under it (crate::datetime_popover).
 //! Opened from the snooze popover's last choice and from the row menu's 稍后提醒 submenu.
 
-use chrono::{Local, LocalResult, NaiveDateTime, TimeZone};
-use gpui::{div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Window};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use chrono::{Local, LocalResult, NaiveDateTime, TimeZone, Timelike};
+use gpui::{
+    canvas, div, prelude::*, px, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Window,
+};
 
 use super::{MenuAction, WaftApp};
+
+// `--demo custom-snooze-calendar-e2e`, driven by tests/calendar_e2e.rs (macOS: AppKit's calendar).
+#[cfg(target_os = "macos")]
+mod calendar_e2e;
 use crate::datetime_field::{an_hour_from, DateTimeField, Format};
 use crate::model::ThreadAction;
 use crate::theme::Shadow;
@@ -23,6 +33,10 @@ pub struct CustomSnoozeState {
     /// The buttons' focus ring shows once the keyboard moved the focus (`:focus-visible`).
     pub keyboard: bool,
     pub focus: FocusHandle,
+    /// The calendar under the field while it is open (crate::datetime_popover).
+    pub calendar: Rc<RefCell<Option<crate::datetime_popover::Calendar>>>,
+    /// The field's border box as last drawn, which the calendar hangs from.
+    pub field_box: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// Tailwind `shadow-xl`.
@@ -41,6 +55,11 @@ const PLACEHOLDER_ALPHA: f32 = 0.34;
 /// The local time of `ms`, to the minute.
 fn local(ms: i64) -> NaiveDateTime {
     Local.timestamp_millis_opt(ms).single().map(|t| t.naive_local()).unwrap_or_default()
+}
+
+/// `min={localMinute(new Date())}`: now, to the minute.
+fn minute(value: NaiveDateTime) -> NaiveDateTime {
+    value.with_second(0).and_then(|v| v.with_nanosecond(0)).unwrap_or(value)
 }
 
 /// When a local date and time happens: the earlier of two in the hour the clocks go back
@@ -121,9 +140,55 @@ impl WaftApp {
             focused: 0,
             keyboard: false,
             focus: cx.focus_handle(),
+            calendar: Rc::default(),
+            field_box: Rc::default(),
         };
         window.focus(&state.focus, cx);
         self.custom_snooze = Some(state);
+        cx.notify();
+    }
+
+    /// A click on the field: WebKit's calendar opens under it, if it isn't open.
+    fn open_snooze_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        let min = minute(local(self.snooze_clock_ms()));
+        let dark = self.theme().dark;
+        let Some(state) = self.custom_snooze.as_ref() else { return };
+        if state.calendar.borrow().is_some() {
+            return;
+        }
+        let Some(field) = state.field_box.get() else { return };
+        let Some((calendar, mut chosen)) = crate::datetime_popover::Calendar::open(window, field, state.field.value(), min, dark) else {
+            return;
+        };
+        *state.calendar.borrow_mut() = Some(calendar);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(value) = chosen.next().await {
+                if this.update(cx, |app, cx| app.snooze_calendar_chose(value, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// `--demo custom-snooze-calendar`: the dialog, then a click on its field once it is laid out.
+    pub(super) fn custom_snooze_calendar_demo(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_custom_snooze(ids, window, cx);
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |app, window, cx| app.open_snooze_calendar(window, cx));
+            cx.notify();
+        });
+    }
+
+    /// A day clicked in the calendar: the field takes the date with its time (`didChooseDate`).
+    fn snooze_calendar_chose(&mut self, value: NaiveDateTime, cx: &mut Context<Self>) {
+        let Some(state) = self.custom_snooze.as_mut() else { return };
+        let before = state.field.value();
+        state.field.set_value(value);
+        if state.field.value() != before {
+            state.error = false;
+        }
         cx.notify();
     }
 
@@ -288,6 +353,7 @@ impl WaftApp {
                                     window.focus(&state.focus, cx);
                                     cx.notify();
                                 }
+                                app.open_snooze_calendar(window, cx);
                             }),
                         )
                         .into_any_element()
@@ -399,8 +465,32 @@ impl WaftApp {
                                                 window.focus(&state.focus, cx);
                                                 cx.notify();
                                             }
+                                            app.open_snooze_calendar(window, cx);
                                         }),
                                     )
+                                    // Where the calendar hangs from, and the calendar kept up with
+                                    // the value (closed once the field has lost the focus).
+                                    .child({
+                                        let (calendar, field_box) = (state.calendar.clone(), state.field_box.clone());
+                                        let (value, min, dark) = (state.field.value(), minute(now), t.dark);
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                field_box.set(Some(bounds));
+                                                let mut open = calendar.borrow_mut();
+                                                if !field_focused {
+                                                    open.take();
+                                                } else if let Some(open) = open.as_mut() {
+                                                    open.update(bounds, value, min, dark);
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top(px(-1.))
+                                        .left(px(-1.))
+                                        .right(px(-1.))
+                                        .bottom(px(-1.))
+                                    })
                                     .child(
                                         div()
                                             .flex()

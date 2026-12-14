@@ -67,6 +67,11 @@ impl DetailCache {
         self.0.retain(|d| !(d.summary.id == id && d.summary.is_spam == spam));
     }
 
+    /// `forgetAccounts`: the details of removed mailboxes go.
+    pub fn forget_accounts(&mut self, ids: &[String]) {
+        self.0.retain(|d| !ids.contains(&d.summary.account_id));
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()

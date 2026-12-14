@@ -64,7 +64,7 @@ pub(crate) fn font_smoothing() -> bool {
 /// (upstream rounds every length to a whole device pixel first, half toward zero, so 1.5px
 /// padding was 1px at 1x and every list row's text sat half a pixel higher than WebKit's).
 pub(crate) fn layout_length(logical: f32, scale_factor: f32) -> f32 {
-    if css_text_boxes() && !tmp_old() {
+    if css_text_boxes() {
         (logical * scale_factor * 64.0).round() / 64.0
     } else {
         crate::util::round_to_device_pixel(logical, scale_factor)
@@ -89,10 +89,4 @@ mod waftmail_css_text_tests {
         assert_eq!(ceil_to_layout_unit(37.20817), 37.21875);
         assert_eq!(ceil_to_layout_unit(0.0), 0.0);
     }
-}
-
-/// TMP-AB: temporary switch for before/after runs; removed after measuring.
-pub fn tmp_old() -> bool {
-    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OLD.get_or_init(|| std::env::var_os("WAFT_TMP_OLD_RENDER").is_some())
 }

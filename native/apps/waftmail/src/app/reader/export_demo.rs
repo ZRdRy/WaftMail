@@ -224,11 +224,13 @@ fn newest_toast(app: &WaftApp, starts: &str) -> Option<String> {
     app.toast_titles().into_iter().rev().find(|t| t.starts_with(starts))
 }
 
-/// The newest message of the open conversation, once both are shown and its body painted with
-/// its remote picture answered (laid out without a frame while the window is covered).
-fn painted(app: &WaftApp, window: &Window) -> Option<waftmail_core::MessageDetail> {
+/// The newest message of the open conversation, once both are shown, it has its security
+/// verdict, and its body is laid out with the remote pictures it asked for answered (laid out
+/// without a frame while the window is covered). With how many it asked for.
+fn painted(app: &WaftApp, window: &Window) -> Option<(waftmail_core::MessageDetail, usize)> {
     let view = app.reader.thread.as_ref()?;
     let card = view.cards.last().filter(|c| view.cards.len() == 2 && c.msg.subject == SUBJECT)?;
+    card.msg.security_analysis.as_ref()?;
     let body = card.body.clone()?;
     let mut body = body.borrow_mut();
     if body.doc.needs_layout() && !window.is_visible() {
@@ -237,8 +239,13 @@ fn painted(app: &WaftApp, window: &Window) -> Option<waftmail_core::MessageDetai
             body.doc.layout(column);
         }
     }
+    if body.doc.needs_layout() {
+        return None;
+    }
     let (asked, answered) = (body.doc.remote_image_requests(), body.doc.remote_image_answers());
-    (card.remote_images && asked > 0 && answered == asked).then(|| card.msg.clone())
+    // Shown: wait for the picture. Blocked (a mail checked as dangerous): nothing is asked for.
+    let done = if card.remote_images { asked > 0 && answered == asked } else { asked == 0 };
+    done.then(|| (card.msg.clone(), asked))
 }
 
 fn attachment(message: &waftmail_core::MessageDetail, name: &str) -> Step<AttachmentInfo> {
@@ -278,9 +285,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
         cx.notify();
     })
     .map_err(gone)?;
-    let last = wait_for(this, cx, "both messages are shown, the newest painted with its remote picture", 60, |app, window, _| painted(app, window)).await?;
+    let (last, asked) = wait_for(this, cx, "both messages are shown, the newest laid out", 60, |app, window, _| painted(app, window)).await?;
     let names: Vec<_> = last.attachments.iter().map(|a| (a.filename.as_str(), a.is_inline)).collect();
-    println!("[reader-export-e2e] newest message {}: attachments {names:?}", last.id);
+    let verdict = last.security_analysis.as_ref().map(|a| a.risk_level.clone()).unwrap_or_default();
+    println!("[reader-export-e2e] newest message {} ({verdict}): attachments {names:?}", last.id);
+    // The test compares this with what its picture server saw: the print asks for nothing more.
+    println!("[reader-export-e2e] the reader asked for {asked} remote picture(s)");
     let (photo, program, statement) = (attachment(&last, "coast-photo.png")?, attachment(&last, "LumenSetup.exe")?, attachment(&last, "statement.pdf")?);
     if !last.attachments.iter().any(|a| a.is_inline && a.content_id.is_some()) {
         return Err("the cid: picture is not among the attachments".into());
@@ -317,10 +327,42 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
         }
     })
     .map_err(gone)?;
-    if copied.as_deref() != Some(raw.as_str()) {
+    // On Windows the clipboard holds the export with CRLF line ends, as Windows apps expect, and
+    // gpui reads it back with LF ones (gpui_platform_windows clipboard.rs, CI run 49206621589).
+    let expected = if cfg!(windows) { raw.replace("\r\n", "\n") } else { raw.clone() };
+    if copied.as_deref() != Some(expected.as_str()) {
         return Err("复制源码 did not copy the export".into());
     }
     wait_for(this, cx, "已复制导出正文", 5, |app, _, _| newest_toast(app, "已复制导出正文")).await?;
+    // The text selected and copied with ⌘C: as shown (each CRLF one line break, as WebKit copies
+    // a <pre>), without the zero-width spaces its lines are broken with.
+    wait_for(this, cx, "the source is selectable", 5, |app, _, _| {
+        let source = app.reader.files.source.as_ref()?;
+        let mut selection = source.selection.borrow_mut();
+        selection.select(0..usize::MAX);
+        selection.selected().map(drop)
+    })
+    .await?;
+    let clipboard = this.update(cx, |_, cx| cx.read_from_clipboard()).map_err(gone)?;
+    this.update_in(cx, |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        window.dispatch_action(Box::new(super::super::Copy), cx);
+    })
+    .map_err(gone)?;
+    let selected = wait_for(this, cx, "the selection is copied", 5, |_, _, cx| {
+        cx.read_from_clipboard().and_then(|c| c.text()).filter(|text| !text.is_empty())
+    })
+    .await;
+    this.update(cx, |_, cx| cx.write_to_clipboard(clipboard.unwrap_or_else(|| ClipboardItem::new_string(String::new()))))
+        .map_err(gone)?;
+    let selected = selected?;
+    if selected.contains('\u{200B}') {
+        return Err("⌘C put the zero-width spaces the source is drawn with on the clipboard".into());
+    }
+    if selected != raw.replace("\r\n", "\n") {
+        return Err(format!("⌘C copied {} bytes, not the source as shown ({} bytes)", selected.len(), raw.replace("\r\n", "\n").len()));
+    }
+    println!("[reader-export-e2e] ⌘C on the selection: {} bytes, no zero-width spaces", selected.len());
     act(this, cx, FileAction::CloseSource)?;
     println!("[reader-export-e2e] source: {} bytes, copied", raw.len());
 

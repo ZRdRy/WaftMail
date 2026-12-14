@@ -7,6 +7,7 @@ pub(crate) mod todos;
 pub mod seed;
 pub mod triage;
 pub(crate) mod storage;
+mod search_snippet;
 #[cfg(target_os = "macos")]
 mod agent;
 
@@ -1512,6 +1513,24 @@ impl Database {
             input.is_spam = true;
             input.in_inbox = false;
         }
+        // Read and star marks changed here but not yet sent stay as they are locally: what a
+        // sync read from the server predates them.
+        if let Some((id, _)) = previous.as_ref() {
+            let held = queued_message_flags(conn, id)?;
+            if held != QueuedFlags::default() {
+                let (unread, starred): (bool, bool) = conn.query_row(
+                    "SELECT is_unread,is_starred FROM messages WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ).map_err(|e| e.to_string())?;
+                if held.unread {
+                    input.is_unread = unread;
+                }
+                if held.starred {
+                    input.is_starred = starred;
+                }
+            }
+        }
         let gmail_thread = if let Some(key) = input.provider_msg_id.as_deref().filter(|key| key.starts_with(GMAIL_IMAP_PREFIX)) {
             conn.query_row(
                 "SELECT thread_id FROM messages WHERE account_id=?1 AND provider_msg_id=?2 ORDER BY rowid LIMIT 1",
@@ -2367,12 +2386,16 @@ impl Database {
             if let Some(t)=tx.query_row("DELETE FROM messages WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3 RETURNING thread_id",
                 params![folder,epoch,uid],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())? {threads.insert(t);}
         }
+        // Flags changed here but not yet sent keep their local value: the server's is older.
+        let queued = if flags.is_empty() { HashMap::new() } else { queued_imap_flags(&tx, folder, epoch)? };
         for (uid, (unread, starred, draft, answered)) in flags {
+            let held = queued.get(&i64::from(*uid)).copied().unwrap_or_default();
             if let Some(t) = tx
                 .query_row(
-                    "UPDATE messages SET is_unread=?4,is_starred=?5,is_draft=?6,is_answered=?7
+                    "UPDATE messages SET is_unread=CASE WHEN ?8 THEN is_unread ELSE ?4 END,
+                    is_starred=CASE WHEN ?9 THEN is_starred ELSE ?5 END,is_draft=?6,is_answered=?7
                 WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3 RETURNING thread_id",
-                    params![folder, epoch, uid, unread, starred, draft, answered],
+                    params![folder, epoch, uid, unread, starred, draft, answered, held.unread, held.starred],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()
@@ -3423,7 +3446,7 @@ impl Database {
         }
 
         let mut filters = vec!["message_search MATCH ?".to_string(), DISPLAY_GMAIL_COPY.to_owned()];
-        let mut binds: Vec<rusqlite::types::Value> = vec![fts_query.into()];
+        let mut binds: Vec<rusqlite::types::Value> = vec![fts_query.clone().into()];
 
         if let Some(ref acc) = req.account_id {
             filters.push("m.account_id = ?".to_string());
@@ -3437,12 +3460,13 @@ impl Database {
         }
         binds.push(limit.into());
 
+        // The hits and their order; their snippets come after (search_snippet.rs), for these
+        // rows only, cut from the original text rather than the indexed one.
         let sql = format!(
             r#"
             SELECT m.thread_id, m.id, m.account_id, a.color, m.subject,
-                   m.from_name, m.from_email,
-                   COALESCE(NULLIF(snippet(message_search, 7, char(1), char(2), '…', 18), ''), m.snippet),
-                   m.date, m.is_unread, t.has_attachments, m.is_spam
+                   m.from_name, m.from_email, message_search.rowid,
+                   m.date, m.is_unread, t.has_attachments, m.is_spam, m.snippet
             FROM message_search
             JOIN messages m ON m.id = message_search.message_id
             JOIN threads t ON t.id = m.thread_id
@@ -3460,26 +3484,35 @@ impl Database {
 
         let rows = stmt
             .query_map(param_refs.as_slice(), |r| {
-                Ok(SearchResultItem {
-                    thread_id: r.get(0)?,
-                    message_id: r.get(1)?,
-                    account_id: r.get(2)?,
-                    account_color: r.get(3)?,
-                    subject: r.get(4)?,
-                    from_name: r.get(5)?,
-                    from_email: r.get(6)?,
-                    highlighted_snippet: r.get(7)?,
-                    is_spam: r.get(11)?,
-                    date: r.get(8)?,
-                    is_unread: r.get::<_, i64>(9)? != 0,
-                    has_attachments: r.get::<_, i64>(10)? != 0,
-                })
+                Ok((
+                    SearchResultItem {
+                        thread_id: r.get(0)?,
+                        message_id: r.get(1)?,
+                        account_id: r.get(2)?,
+                        account_color: r.get(3)?,
+                        subject: r.get(4)?,
+                        from_name: r.get(5)?,
+                        from_email: r.get(6)?,
+                        highlighted_snippet: String::new(),
+                        is_spam: r.get(11)?,
+                        date: r.get(8)?,
+                        is_unread: r.get::<_, i64>(9)? != 0,
+                        has_attachments: r.get::<_, i64>(10)? != 0,
+                    },
+                    (r.get::<_, i64>(7)?, r.get::<_, String>(12)?),
+                ))
             })
             .map_err(|e| e.to_string())?;
 
         let mut results = Vec::new();
+        let mut rows_found = Vec::new();
         for item in rows {
-            results.push(item.map_err(|e| e.to_string())?);
+            let (result, row) = item.map_err(|e| e.to_string())?;
+            results.push(result);
+            rows_found.push(row);
+        }
+        for (result, snippet) in results.iter_mut().zip(search_snippet::snippets(&conn, &fts_query, rows_found)?) {
+            result.highlighted_snippet = snippet;
         }
         Ok(results)
     }
@@ -4673,6 +4706,99 @@ fn thread_scope_filter(
     }
 
     (conditions, bind_values)
+}
+
+/// Which of a message's flags have a change queued that has not reached the server yet. A sync
+/// must not write the server's value over those: it was read before the change was sent. The
+/// change counts while it waits (`pending`) or will be tried again (`failed`); once it is sent
+/// (and removed), held for review or dismissed, the server's flags apply again. (A reply sent
+/// here is kept in `answered_here`, which no sync writes, so `is_answered` follows the server.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct QueuedFlags {
+    unread: bool,
+    starred: bool,
+}
+
+impl QueuedFlags {
+    fn add(&mut self, action: &str) {
+        match action {
+            "read" | "unread" => self.unread = true,
+            "star" | "unstar" => self.starred = true,
+            _ => {}
+        }
+    }
+}
+
+/// The account's (`?1`) operations that change a flag and are still to be sent.
+const QUEUED_FLAG_OPS: &str = "p.account_id=?1 AND p.state IN ('pending','failed')
+      AND json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar')";
+
+/// [`QueuedFlags`] by UID for one IMAP folder (`folder`, its id) at UIDVALIDITY `epoch`. An
+/// operation names a message by the folder's name on the server and its UID, and records the
+/// UIDVALIDITY it was taken at.
+fn queued_imap_flags(conn: &Connection, folder: &str, epoch: i64) -> Result<HashMap<i64, QueuedFlags>, String> {
+    let Some((account, remote_name)) = conn
+        .query_row("SELECT account_id,COALESCE(remote_name,'INBOX') FROM folders WHERE id=?1", [folder], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(HashMap::new());
+    };
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT json_extract(r.value,'$[1]'),json_extract(p.payload_json,'$.action')
+             FROM pending_ops p JOIN json_each(p.payload_json,'$.remote_uids') r ON json_extract(r.value,'$[0]')=?2
+             WHERE {QUEUED_FLAG_OPS}
+               AND NOT EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v WHERE v.key=?2 AND v.value IS NOT ?3)"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![account, remote_name, epoch], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut held: HashMap<i64, QueuedFlags> = HashMap::new();
+    for row in rows {
+        let (uid, action) = row.map_err(|e| e.to_string())?;
+        if let Some(uid) = uid {
+            held.entry(uid).or_default().add(&action);
+        }
+    }
+    Ok(held)
+}
+
+/// [`QueuedFlags`] for one stored message. An operation names it by folder and UID (IMAP, at
+/// the UIDVALIDITY it recorded) or by its provider id (Gmail, Outlook).
+fn queued_message_flags(conn: &Connection, message_id: &str) -> Result<QueuedFlags, String> {
+    let Some(account) = conn
+        .query_row("SELECT account_id FROM messages WHERE id=?1", [message_id], |r| r.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(QueuedFlags::default());
+    };
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT DISTINCT json_extract(p.payload_json,'$.action') FROM pending_ops p
+             WHERE {QUEUED_FLAG_OPS}
+               AND EXISTS(SELECT 1 FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.id=?2 AND (
+                 (m.remote_uid IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.remote_uids') r
+                      WHERE json_extract(r.value,'$[0]')=COALESCE(f.remote_name,'INBOX') AND json_extract(r.value,'$[1]')=m.remote_uid)
+                  AND NOT EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v
+                      WHERE v.key=COALESCE(f.remote_name,'INBOX') AND v.value IS NOT m.uid_validity))
+                 OR (m.provider_msg_id IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.provider_msg_ids') i WHERE i.value=m.provider_msg_id))))"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![account, message_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut held = QueuedFlags::default();
+    for action in rows {
+        held.add(&action.map_err(|e| e.to_string())?);
+    }
+    Ok(held)
 }
 
 fn enqueue_mutation(

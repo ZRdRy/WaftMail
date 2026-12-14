@@ -34,7 +34,7 @@ mod tests;
 
 pub use reply::{QuotedReply, ReplyMode};
 pub use window::ComposeWindow;
-pub(crate) use window::{demo_partial, mailbox_icon};
+pub(crate) use window::{demo_partial, domain_icon, mailbox_icon};
 
 // The main window's shortcuts that open a compose window (useHotkeys.ts): ⌘N and C write a new
 // message; R, ⇧R and F reply, reply to all and forward the open conversation.
@@ -97,6 +97,8 @@ pub struct ComposeDraft {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: String,
+    /// The request an AI-written reply came from (`aiReply`), so it can be written again.
+    pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
 
 /// `Partial<ComposeDraft>`, as `openCompose` takes it.
@@ -116,6 +118,7 @@ pub struct ComposePartial {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: Option<String>,
+    pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
 
 impl ComposePartial {
@@ -137,6 +140,7 @@ impl ComposePartial {
             references: fields.references,
             thread_id: Some(fields.thread_id),
             draft_id: None,
+            ai_reply: None,
         }
     }
 
@@ -157,6 +161,7 @@ impl ComposePartial {
             references: req.references,
             thread_id: req.thread_id,
             draft_id: req.draft_id,
+            ai_reply: None,
         }
     }
 }
@@ -206,6 +211,7 @@ pub fn open_compose_draft(partial: ComposePartial, accounts: &[ComposeAccount], 
         references: partial.references,
         thread_id: partial.thread_id,
         draft_id: partial.draft_id.unwrap_or_else(|| format!("draft:{}", uuid::Uuid::new_v4())),
+        ai_reply: partial.ai_reply,
     }
 }
 

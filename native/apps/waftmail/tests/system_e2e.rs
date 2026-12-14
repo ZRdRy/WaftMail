@@ -1,9 +1,9 @@
 //! The app's system integration end to end (src/system): the release binary run with
 //! `--demo system-…` (src/system/demo.rs) on a new data directory, checked by what it prints.
 //! The main menu and its Edit items' state, the sign-in notch's layout and its buttons,
-//! closing to the background and coming back, one instance per data directory, the window's
-//! place between runs, new-mail notifications and the click on one, the permission row's
-//! buttons, the menu bar item, its menu and the Dock.
+//! closing to the background and coming back, the hidden window let go and built again, one
+//! instance per data directory, the window's place between runs, new-mail notifications and
+//! the click on one, the permission row's buttons, the menu bar item, its menu and the Dock.
 //!
 //! Nothing is registered on the machine: notifications go to a file (`WAFT_NOTIFY_LOG`), the
 //! login item to the data directory (src/system/autostart.rs), and the menu bar item and the
@@ -44,7 +44,10 @@ const SEEDED_T01: &str = "acct-personal:th:t01";
 
 fn run(args: &[&str], envs: &[(&str, &Path)], limit: Duration) -> Vec<String> {
     let mut command = app();
-    command.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    // The app's own log goes next to its data directory, for when a check fails.
+    let log = args.iter().position(|a| *a == "--data-dir").and_then(|i| args.get(i + 1)).map(|dir| format!("{dir}.stderr"));
+    let stderr = log.as_ref().and_then(|path| std::fs::File::create(path).ok()).map_or(Stdio::null(), Stdio::from);
+    command.args(args).stdout(Stdio::piped()).stderr(stderr);
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -70,7 +73,7 @@ fn run(args: &[&str], envs: &[(&str, &Path)], limit: Duration) -> Vec<String> {
     }
     std::thread::sleep(Duration::from_millis(100));
     let lines: Vec<String> = rx.try_iter().filter_map(|l| l.strip_prefix("system: ").map(str::to_owned)).collect();
-    eprintln!("{args:?}:\n  {}", lines.join("\n  "));
+    eprintln!("{args:?} (log {log:?}):\n  {}", lines.join("\n  "));
     lines
 }
 
@@ -142,42 +145,105 @@ fn quitting_keeps_what_was_just_typed_in_a_compose_window() {
 }
 
 /// main_window.rs lets the hidden window go 120 s after it was hidden (1 s here, by the same
-/// variable). Here its GPU surfaces go and the view stays, so it comes back as it was: by
-/// show_main and by GPUI's own activate, the drawable is window-sized again and the window
-/// looks as it did before it was hidden. Shown again within the wait, nothing is let go. 15 s
-/// after hiding, the database is trimmed (App.tsx's `trimMemory`).
+/// variable) and builds it again when it is asked for. The window is closed and its view
+/// dropped; the Dock, 打开 Waft in the menu bar item's menu and a click on a notification each
+/// build it again in its place, showing what it showed (the mailbox, the conversation, the
+/// list's and the letter's scroll, as releasedView.ts hands them over), looking as it did. An
+/// open dialog and a compose window hold it; 写新邮件 builds it out of sight; shown again
+/// within the wait, nothing is let go. 15 s after hiding the database is trimmed (App.tsx's
+/// `trimMemory`), waited for as it happens.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_hidden_window_lets_its_surfaces_go_and_comes_back_whole() {
+fn the_hidden_window_is_let_go_and_built_again_as_it_was() {
     let _serial = serial();
-    let dir = data_dir("slim");
+    let dir = data_dir("release");
     let shots = dir.with_extension("shots");
+    let log = dir.with_extension("notify.jsonl");
     let _ = std::fs::remove_dir_all(&shots);
+    let _ = std::fs::remove_file(&log);
     std::fs::create_dir_all(&shots).unwrap();
     let lines = run(
-        &["--data-dir", dir.to_str().unwrap(), "--seed", "--select", SEEDED_T01, "--demo", "system-slim"],
-        &[("WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS", Path::new("1")), ("WAFT_SLIM_SHOTS", &shots)],
-        Duration::from_secs(90),
+        &["--data-dir", dir.to_str().unwrap(), "--seed", "--lang", "zh-CN", "--demo", "system-release"],
+        &[("WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS", Path::new("1")), ("WAFT_RELEASE_SHOTS", &shots), ("WAFT_NOTIFY_LOG", &log)],
+        Duration::from_secs(240),
     );
-    let shown = line(&lines, "slim shown drawable ")["slim shown drawable ".len()..].to_owned();
-    assert!(shown != "1x1" && shown != "none", "the shown window draws into a window-sized drawable: {shown}");
-    let hidden: Vec<&String> = lines.iter().filter(|l| l.starts_with("slim hidden ")).collect();
-    assert_eq!(hidden.len(), 2, "{lines:#?}");
-    for line in hidden {
-        assert_eq!(line, "slim hidden slim true drawable 1x1", "after the wait the hidden window has let go");
-    }
-    for way in ["show", "activate"] {
-        let back = line(&lines, &format!("slim back by {way} "));
-        let start = format!("slim back by {way} slim false drawable {shown} differs ");
-        assert!(back.starts_with(&start), "back by {way}, sized as before: {back}");
-        let changed: f64 = back[start.len()..].trim_end_matches('%').parse().unwrap_or_else(|_| panic!("no window shot to compare: {back}"));
-        assert!(changed < 2.0, "back by {way}, the window looks as it did before it was hidden ({changed}% of pixels changed)");
-    }
-    assert_eq!(line(&lines, "slim shown in time "), format!("slim shown in time slim false drawable {shown}"));
-    // The earlier hidings were shown again within 15 s; this one wasn't.
-    assert_eq!(line(&lines, "slim trimmed after 15s "), "slim trimmed after 15s 1", "the database is trimmed once, 15 s after hiding");
+    let before = line(&lines, "release before ")["release before ".len()..].to_owned();
+    assert!(before.contains("account Some(") && before.contains("selected Some("), "the window was moved somewhere: {before}");
+    assert_eq!(line(&lines, "release let go "), "release let go true windows 0 view alive Some(false)", "the window and its view are gone");
+    assert_eq!(line(&lines, "release held view "), format!("release held view {before}"), "it handed over what it showed");
+    assert_eq!(line(&lines, "release trimmed "), "release trimmed true 1", "the database is trimmed once, 15 s after hiding");
+    assert_eq!(line(&lines, "release back by dock "), format!("release back by dock true shown true {before}"));
+    assert_eq!(
+        line(&lines, "release frame after ")["release frame after ".len()..],
+        line(&lines, "release frame before ")["release frame before ".len()..],
+        "built again where it was"
+    );
+    let changed = line(&lines, "release dock differs ")["release dock differs ".len()..].to_owned();
+    let changed: f64 = changed.trim_end_matches('%').parse().unwrap_or_else(|_| panic!("no window shot to compare: {changed}"));
+    assert!(changed < 2.0, "built again, the window looks as it did ({changed}% of pixels changed)");
+    assert_eq!(line(&lines, "release menu bar let go "), "release menu bar let go true chose open true");
+    assert_eq!(line(&lines, "release back by menu bar "), format!("release back by menu bar true shown true {before}"));
+    let notified = line(&lines, "release back by notification ");
+    let wanted = &notified[notified.find("wanted ").unwrap() + 7..notified.find(" selected ").unwrap()];
+    assert!(wanted.starts_with("Some("), "a notification named its conversation: {notified}");
+    assert_eq!(notified, format!("release back by notification true true wanted {wanted} selected {wanted} shown true"));
+    assert_eq!(line(&lines, "release held by "), "release held by [\"overlayOpen\"] window there true", "an open dialog holds it");
+    assert_eq!(line(&lines, "release after the dialog let go "), "release after the dialog let go true");
+    assert_eq!(line(&lines, "release chose compose "), "release chose compose true");
+    let compose = line(&lines, "release compose ");
+    assert!(compose.starts_with("release compose true built 4 ") && compose.ends_with(" main shown false"), "写新邮件 builds it out of sight: {compose}");
+    assert_eq!(line(&lines, "release with compose "), "release with compose window there true holds [\"composing\"]");
+    assert_eq!(line(&lines, "release after compose let go "), "release after compose let go true");
+    assert_eq!(line(&lines, "release shown in time "), "release shown in time let go 0 shown true");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&shots);
+    let _ = std::fs::remove_file(&log);
+}
+
+/// A message sent with 撤销发送's five seconds, the window let go before it went out: the
+/// send goes out on time from the core, the server gets it once, and its result is shown once,
+/// in the window built again, and not again after that.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_send_goes_out_while_the_window_is_away_and_is_told_once() {
+    use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
+    const PASSWORD: &str = "loopback-app-password";
+    let _serial = serial();
+    let root = data_dir("release-send");
+    std::fs::create_dir_all(&root).unwrap();
+    let tls = TestTls::new();
+    let ca = root.join("ca.pem");
+    std::fs::write(&ca, &tls.ca_pem).unwrap();
+    let servers = tokio::runtime::Runtime::new().unwrap();
+    let mut inbox = ImapFolder::new("INBOX", "", 61);
+    inbox.add(mail("first@example.test", "First", 30), &[]);
+    let folders = vec![
+        inbox,
+        ImapFolder::new("Sent", r"\Sent", 62),
+        ImapFolder::new("Drafts", r"\Drafts", 63),
+        ImapFolder::new("Trash", r"\Trash", 64),
+        ImapFolder::new("Junk", r"\Junk", 65),
+        ImapFolder::new("Archive", r"\Archive", 66),
+    ];
+    let imap = servers.block_on(MockImap::start(&tls, "idle@example.test", PASSWORD, folders));
+    let smtp = servers.block_on(MockSmtp::start(&tls, "idle@example.test", PASSWORD));
+    let demo = format!("system-release-send:{}:{}", imap.addr.port(), smtp.addr.port());
+    let data = root.join("data");
+    let lines = run(
+        &["--data-dir", data.to_str().unwrap(), "--lang", "zh-CN", "--demo", &demo],
+        &[("WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS", Path::new("1")), ("SSL_CERT_FILE", &ca)],
+        Duration::from_secs(150),
+    );
+    assert!(!lines.iter().any(|l| l.contains("failed")), "{lines:#?}");
+    assert_eq!(line(&lines, "send queued "), "send queued true countdown true", "sent with the countdown showing");
+    assert_eq!(line(&lines, "send let go "), "send let go true result kept true 1", "let go before it went out; the result kept");
+    let back = line(&lines, "send back ");
+    assert!(back.starts_with("send back kept 0 toasts ["), "{back}");
+    let toasts: Vec<&str> = back["send back kept 0 toasts [".len()..].trim_end_matches(']').split(", ").filter(|t| !t.is_empty()).collect();
+    assert_eq!(toasts.len(), 1, "the window built again tells how the send ended, once: {back}");
+    assert_eq!(line(&lines, "send again "), "send again true toasts []", "and not again after it is let go and built once more");
+    assert_eq!(smtp.state.lock().unwrap().messages.len(), 1, "the server got the message once");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The Edit menu as AppKit validates it, the way WebKit enables the shipping app's: Select
@@ -315,12 +381,15 @@ fn a_second_launch_on_the_same_data_directory_hands_over_to_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Stores a `ui.` value as the app saves one, between runs (the app is not running): through
+/// rusqlite, as tests/support/db.rs reads, so no sqlite3 program is needed (Windows has none).
 fn set_ui_value(dir: &Path, key: &str, value: &str) {
-    let sql = format!(
-        "INSERT INTO kv_settings (key, value_json) VALUES ('ui.{key}', '\"{value}\"') ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json;"
-    );
-    let done = Command::new("sqlite3").arg(dir.join("waftmail.sqlite")).arg(sql).output().expect("sqlite3");
-    assert!(done.status.success(), "{done:?}");
+    let db = rusqlite::Connection::open(dir.join("waftmail.sqlite")).expect("open the test database");
+    db.execute(
+        "INSERT INTO kv_settings (key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![format!("ui.{key}"), serde_json::Value::String(value.to_owned()).to_string()],
+    )
+    .expect("store the ui value");
 }
 
 #[test]

@@ -817,13 +817,21 @@ impl WaftApp {
         )]
     }
 
-    fn settings_nav(&self, cx: &mut Context<Self>) -> Div {
+    fn settings_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
         let current = self.settings.page;
+        // While the selection slides to another page it is drawn on its own, under the items
+        // (`settings-nav-pill`, nav_pill.rs); at rest the active item draws it.
+        let moving = self.settings.nav_pill.at(std::time::Instant::now());
+        let resting = moving.is_none();
+        if !resting {
+            window.request_animation_frame();
+        }
         let items = Page::ALL.iter().enumerate().map(|(ix, &page)| {
             let active = page == current;
+            let highlighted = active && resting;
             div()
                 .id(("settings-nav", ix))
                 // A label too long for one line (English "Compose & signatures") wraps and
@@ -837,7 +845,8 @@ impl WaftApp {
                 .rounded(px(9.))
                 .text_size(px(13.))
                 .line_height(px(16.25))
-                .when(active, |d| d.bg(p.nav_active).text_color(t.ink).font_weight(FontWeight::MEDIUM))
+                .when(highlighted, |d| d.bg(p.nav_active))
+                .when(active, |d| d.text_color(t.ink).font_weight(FontWeight::MEDIUM))
                 .when(!active, |d| d.text_color(t.ink_2).hover(|s| s.text_color(t.ink)))
                 .child(icon(page.icon(), 16., if active { t.ink } else { t.ink_2 }))
                 .child(div().flex_1().min_w_0().child(lang.t(page.label())))
@@ -858,7 +867,31 @@ impl WaftApp {
             .px(px(10.))
             .pt(px(16.))
             .pb(px(12.))
-            .child(div().flex().flex_col().gap(px(2.)).children(items))
+            .child(
+                div()
+                    .relative()
+                    .children(moving.map(|(at, _)| {
+                        div()
+                            .absolute()
+                            .left(at.origin.x)
+                            .top(at.origin.y)
+                            .w(at.size.width)
+                            .h(at.size.height)
+                            .rounded(px(9.))
+                            .bg(p.nav_active)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .on_children_prepainted({
+                                let boxes = self.settings.nav_pill.items();
+                                move |laid_out, _, _| super::nav_pill::NavPill::note_items(&boxes, &laid_out)
+                            })
+                            .children(items),
+                    ),
+            )
             .child(
                 div()
                     .px(px(10.))
@@ -994,6 +1027,7 @@ impl WaftApp {
     }
 
     pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.sync_ai_reply_page(window, cx);
         if !self.settings.open {
             return None;
         }
@@ -1101,7 +1135,7 @@ impl WaftApp {
                     window.focus(focus, cx);
                 }
             }))
-            .child(self.settings_nav(cx))
+            .child(self.settings_nav(window, cx))
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(body));
         let select = self.render_select_popup(window, cx);
         let focus = self.settings.focus.clone()?;

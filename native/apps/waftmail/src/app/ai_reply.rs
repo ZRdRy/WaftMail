@@ -17,7 +17,7 @@ use gpui::{
 use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::{AiReplyPreset, AiReplyRequest, AiReplyResponse, AiReplySettings, MessageDetail};
 
-use super::ai_ui::{self, QuickSetup};
+use super::ai_ui::{self, QuickSetup, QuickSetupHost};
 use super::settings::field::{Field, FieldEvent};
 use super::settings::values::Change;
 use super::toast::ToastKind;
@@ -275,7 +275,7 @@ impl WaftApp {
             p.tone_id = Some(id.clone());
         }
         if id != prefs.default_tone {
-            self.change_setting(Change::AiReply(AiReplySettings { default_tone: id, ..prefs }), cx);
+            self.change_setting(Change::AiReply(Some(AiReplySettings { default_tone: id, ..prefs })), cx);
         }
         cx.notify();
     }
@@ -346,7 +346,7 @@ impl WaftApp {
                         let mut partial = ComposePartial::from_reply(full, Vec::new());
                         partial.subject = Some(done.subject);
                         partial.html_body = Some(done.html_body);
-                        let _ = request;
+                        partial.ai_reply = Some(request);
                         app.with_main_window(cx, move |app, window, cx| app.open_compose(partial, None, window, cx));
                         let text = lang.t("AI 已生成回复草稿，可继续微调或润色");
                         app.toast(ToastKind::Success, text, None, cx);
@@ -704,10 +704,13 @@ impl WaftApp {
 
         let button = self.reader.ai_reply.button.get();
         let viewport = window.viewport_size();
-        let (vw, _) = (f32::from(viewport.width), f32::from(viewport.height));
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let center = f32::from(button.center().x);
         let left = (center - WIDTH / 2.).min(vw - WIDTH).max(0.);
         let top = f32::from(button.bottom()) + 8.;
+        // 逐封处理's AI 回复 button opens it above itself (FlowView: `side="top"`, 10px away).
+        let above = self.flow.active;
+        let bottom = vh - f32::from(button.top()) + 10.;
         let focus = p.focus.clone();
         let popover = div()
             .id("ai-reply-popover")
@@ -734,7 +737,7 @@ impl WaftApp {
             }))
             .absolute()
             .left(px(left))
-            .top(px(top))
+            .map(|d| if above { d.bottom(px(bottom)) } else { d.top(px(top)) })
             .w(px(WIDTH))
             .rounded(px(16.))
             .border_1()

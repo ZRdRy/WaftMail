@@ -28,6 +28,7 @@ use crate::editor::{Editor, Format, KeyEvent};
 use crate::flat::FlatText;
 use crate::state::Selection;
 
+pub use layout::FONT_SIZE;
 pub use theme::{parse_css_color, EditorTheme};
 
 use element::EditorElement;
@@ -57,6 +58,25 @@ pub enum RichTextEvent {
     Send,
     Focused,
     Blurred,
+    /// A secondary click, after it selected what WebKit selects before showing a
+    /// contenteditable's menu: the host shows the menu.
+    SecondaryClick(SecondaryClick),
+}
+
+/// What a secondary click left selected, for the host's menu.
+#[derive(Clone, Debug)]
+pub struct SecondaryClick {
+    /// The pointer, in the window.
+    pub position: Point<Pixels>,
+    /// The document as the platform's text input sees it (blocks on lines of their own), and
+    /// the selection in it (byte offsets).
+    pub text: String,
+    pub selected: Range<usize>,
+    /// Where the selection starts, drawn (window coordinates), one line high and as wide as
+    /// the selection on that line.
+    pub selection_bounds: Bounds<Pixels>,
+    /// Bold, italic and underline at the selection.
+    pub marks: [bool; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -700,6 +720,93 @@ impl RichTextEditor {
     }
 
     // -----------------------------------------------------------------------------------------
+    // The host's menu (a secondary click)
+
+    /// Where the editor was last drawn (window coordinates).
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
+    /// Copy, as Command-C copies.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(data) = self.editor.copy() {
+            write_clipboard(&data, cx);
+        }
+    }
+
+    /// Cut, as Command-X cuts.
+    pub fn cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(data) = self.editor.cut() {
+            write_clipboard(&data, cx);
+        }
+        self.sync(window, cx);
+    }
+
+    /// Paste, as Command-V pastes.
+    pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(false, window, cx);
+    }
+
+    /// Make Upper Case, Make Lower Case or Capitalize (`change`) over the selection
+    /// (`Editor::change_selected_text`).
+    pub fn transform_selection(&mut self, change: impl Fn(&str) -> String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.change_selected_text(change);
+        self.sync(window, cx);
+    }
+
+    /// A secondary click at `position` (window coordinates), as WebKit takes one in a
+    /// contenteditable before it shows the menu: the editor takes focus; a click inside the
+    /// selection keeps it; one on a character selects the word, run of spaces or punctuation
+    /// there (as a double click does); anywhere else the caret goes where a click puts it.
+    pub fn secondary_click(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<SecondaryClick> {
+        window.focus(&self.focus_handle, cx);
+        let (layout, bounds) = (self.current_layout(window)?, self.last_bounds?);
+        let local = position - bounds.origin;
+        let doc = self.editor.doc().clone();
+        let (from, to) = (self.editor.selection().from(&doc), self.editor.selection().to(&doc));
+        let at = layout.char_at(local);
+        if !(from < to && at.is_some_and(|at| at >= from && at < to)) {
+            self.drag = None;
+            self.goal_x = None;
+            match (at, layout.hit(local)) {
+                (Some(at), _) => {
+                    let (a, b) = word_range(&layout, at);
+                    let sel = self.text_selection(a, b);
+                    self.set_selection(sel, false);
+                }
+                (None, Some(Hit::Text { pos, upstream })) => {
+                    let sel = self.text_selection(pos, pos);
+                    self.set_selection(sel, upstream);
+                }
+                (None, Some(Hit::Rule { pos })) => self.set_selection(Selection::Node { pos }, false),
+                (None, None) => {}
+            }
+            self.sync(window, cx);
+        }
+        let doc = self.editor.doc().clone();
+        let (from, to) = (self.editor.selection().from(&doc), self.editor.selection().to(&doc));
+        let flat = self.flat();
+        let byte = |pos: usize| flat.byte_for_utf16(flat.utf16_for_pos(pos));
+        let start = layout.caret_bounds(from, false).unwrap_or_default();
+        let width = layout.caret_bounds(to, true).filter(|end| end.origin.y == start.origin.y).map_or(px(0.), |end| end.origin.x - start.origin.x);
+        let selection_bounds = Bounds::new(start.origin + bounds.origin, size(width, start.size.height));
+        Some(SecondaryClick {
+            position,
+            text: flat.text.clone(),
+            selected: byte(from)..byte(to),
+            selection_bounds,
+            marks: [self.is_active(Format::Bold), self.is_active(Format::Italic), self.is_active(Format::Underline)],
+        })
+    }
+
+    fn on_secondary_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if let Some(click) = self.secondary_click(ev.position, window, cx) {
+            cx.emit(RichTextEvent::SecondaryClick(click));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Mouse
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -959,6 +1066,7 @@ impl Render for RichTextEditor {
             .w_full()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_secondary_down))
             .child(EditorElement::new(cx.entity()))
     }
 }

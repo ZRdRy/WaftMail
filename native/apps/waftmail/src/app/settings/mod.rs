@@ -17,10 +17,14 @@
 pub mod accounts;
 pub mod agent;
 pub mod ai;
+/// AI 回复 of AI 与安全 (AiReplySettings.tsx).
+pub mod ai_reply_page;
 pub mod contacts;
 // 决策模型 and 待办提取 of AI 与安全 (DecisionSettings.tsx, AiTodoSettings.tsx).
 pub mod decision;
 pub mod field;
+/// The sidebar's selection sliding between pages (`settings-nav-pill`).
+pub(crate) mod nav_pill;
 /// `NotificationPermissionRow` (src/system/notify.rs reads the state).
 pub(crate) mod notification_row;
 pub mod translation;
@@ -124,6 +128,8 @@ pub struct SettingsState {
     pub webdav: webdav::WebDavState,
     /// 决策模型 and 待办提取 (`decision.rs`).
     pub decision: decision::DecisionSettings,
+    /// The sidebar's selection as it slides to another page (`nav_pill.rs`).
+    pub nav_pill: nav_pill::NavPill,
 }
 
 /// The language and theme the window opens in: with a mail database, the ones saved in
@@ -167,6 +173,7 @@ impl SettingsState {
             ai: Default::default(),
             webdav: Default::default(),
             decision: Default::default(),
+            nav_pill: Default::default(),
         }
     }
 }
@@ -178,6 +185,7 @@ impl WaftApp {
             self.settings.tab = tab.to_owned();
         }
         self.settings.page = Page::for_tab(&self.settings.tab);
+        self.settings.nav_pill.settle();
         self.settings.open = true;
         self.settings.select = None;
         self.settings.signature = None;
@@ -266,6 +274,9 @@ impl WaftApp {
     pub(crate) fn select_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.select = None;
         if self.settings.page != page {
+            // The highlight slides from the page it was on (`settings-nav-pill`).
+            let index = |p: Page| Page::ALL.iter().position(|x| *x == p).unwrap_or(0);
+            self.settings.nav_pill.moved(index(self.settings.page), index(page), std::time::Instant::now());
             self.settings.page = page;
             self.show_settings_page(window, cx);
         }
@@ -602,6 +613,17 @@ impl WaftApp {
             Some("ai-test") => {
                 self.open_settings(Some("ai"), window, cx);
                 self.test_ai(None, cx);
+            }
+            // AI 回复 used as a person would (tests/ai_reply_settings_e2e.rs).
+            Some("aiReply-e2e") => self.run_ai_reply_settings_e2e(window, cx),
+            // AI 回复 with the first quick reply open for editing.
+            Some("aiReply-edit") => {
+                self.open_settings(Some("aiReply"), window, cx);
+                cx.defer_in(window, |app, window, cx| {
+                    app.sync_ai_reply_page(window, cx);
+                    let item = Some((ai_reply_page::PresetList::QuickReplies, "confirm".to_owned()));
+                    app.edit_ai_reply_preset(item, window, cx);
+                });
             }
             Some("ai-custom") => {
                 self.open_settings(Some("ai"), window, cx);

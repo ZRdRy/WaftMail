@@ -45,6 +45,23 @@ const POPOVER_W: f32 = 256.;
 /// Where the account button ends: the 52px title bar, then `py-1.5` around a 16.25px name,
 /// `mt-0.5` and a 13.125px address.
 const TRIGGER_BOTTOM: f32 = 52. + 6. + 16.25 + 2. + 13.125 + 6.;
+/// Windows and Linux draw their own title bar above the window, so the header's first row
+/// holds the account button and the toggle side by side (index.css,
+/// `:root:is([data-window-platform="windows"], [data-window-platform="linux"])
+/// .waftmail-sidebar-header`: `"account toggle" 52px`, `column-gap: 4px`, no bottom padding;
+/// folded, `"toggle" 52px "account" auto` with 8px below).
+const TITLE_BAR_APART: bool = cfg!(not(target_os = "macos"));
+
+/// Where the account button ends, for its popover: on Windows and Linux centred in the 52px
+/// row, or below the toggle's row when folded (a 32px button).
+fn trigger_bottom(collapsed: bool) -> f32 {
+    const BUTTON: f32 = 6. + 16.25 + 2. + 13.125 + 6.;
+    match (TITLE_BAR_APART, collapsed) {
+        (false, _) => TRIGGER_BOTTOM,
+        (true, false) => (52. - BUTTON) / 2. + BUTTON,
+        (true, true) => 52. + 32.,
+    }
+}
 /// A label's menu (`w-48 p-1.5`, 1px border): 选择标签颜色 (`py-1` 11px), the colours
 /// (`py-1.5` around 16px), a line (`my-1`), and each item (`py-1.5` 12.5px).
 const LABEL_MENU_W: f32 = 192.;
@@ -940,27 +957,44 @@ impl WaftApp {
             .children(super::mail::probe::probe("account-button"))
             .on_click(cx.listener(|app, e: &ClickEvent, window, cx| app.toggle_account_menu(e, window, cx)));
 
-        let header = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .px(px(10.))
-            .pb(px(8.))
-            .child(
-                div()
-                    .h(px(52.))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .on_mouse_down(MouseButton::Left, |e, window, _| {
-                        if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
-                    })
-                    .child(icon_pill(t, t.sidebar_opaque(), "sidebar-toggle", "panel-left").on_click(cx.listener(|app, _, _, cx| {
-                        app.sidebar_collapsed = !app.sidebar_collapsed;
-                        cx.notify();
-                    }))),
-            )
-            .child(trigger);
+        let toggle = icon_pill(t, t.sidebar_opaque(), "sidebar-toggle", "panel-left").on_click(cx.listener(|app, _, _, cx| {
+            app.sidebar_collapsed = !app.sidebar_collapsed;
+            cx.notify();
+        }));
+        let drag = |e: &MouseDownEvent, window: &mut Window, _: &mut gpui::App| {
+            if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
+        };
+        let header = if !TITLE_BAR_APART {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px(px(10.))
+                .pb(px(8.))
+                .child(div().h(px(52.)).flex().items_center().justify_end().on_mouse_down(MouseButton::Left, drag).child(toggle))
+                .child(trigger)
+        } else if collapsed {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px(px(10.))
+                .pb(px(8.))
+                .child(div().h(px(52.)).flex().items_center().justify_center().on_mouse_down(MouseButton::Left, drag).child(toggle))
+                .child(trigger)
+        } else {
+            // The header itself is the drag region; its buttons keep their clicks.
+            div()
+                .flex()
+                .flex_none()
+                .h(px(52.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(4.))
+                .on_mouse_down(MouseButton::Left, drag)
+                .child(div().flex_1().min_w_0().child(trigger.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())))
+                .child(toggle.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+        };
 
         // `space-y-0.5`: 2px below every item but the last (each item's wrapper below). The
         // line's own `my-1.5` and the compose button's `mb-1` win over it, and the line's
@@ -1552,7 +1586,7 @@ impl WaftApp {
         let lang = self.lang;
         let dpr = window.scale_factor();
         let vh = f32::from(window.viewport_size().height);
-        let y = ((TRIGGER_BOTTOM + 6.) * dpr).round() / dpr;
+        let y = ((trigger_bottom(self.sidebar_collapsed) + 6.) * dpr).round() / dpr;
         let total: u32 = self.mailbox.accounts.iter().map(|a| a.unread).sum();
         let unified = self.sidebar.active_account.is_none();
         let separator = || div().my(px(4.)).h(px(1.)).flex_none().bg(t.border);
@@ -2103,6 +2137,18 @@ impl WaftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_popover_opens_below_the_button_where_each_platform_puts_it() {
+        if cfg!(target_os = "macos") {
+            // Below the traffic lights' 52px row.
+            assert_eq!(trigger_bottom(false), 95.375);
+        } else {
+            // Centred in the 52px row beside the toggle; folded, below the toggle's row.
+            assert_eq!(trigger_bottom(false), 47.6875);
+            assert_eq!(trigger_bottom(true), 84.);
+        }
+    }
 
     fn account(id: &str, gmail: bool) -> Account {
         Account {

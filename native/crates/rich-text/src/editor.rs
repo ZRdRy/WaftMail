@@ -1672,6 +1672,64 @@ impl Editor {
         Some(kind)
     }
 
+    /// Make Upper Case, Make Lower Case or Capitalize (`change`) over the selection, as
+    /// WebKit changes a contenteditable's: the selection's text changes as one string (blocks
+    /// on lines of their own), each text node keeps its marks, and what changed stays
+    /// selected. Where the change alters the number of characters (ß to SS), each node's text
+    /// changes on its own.
+    pub fn change_selected_text(&mut self, change: impl Fn(&str) -> String) {
+        let doc = self.state.doc.clone();
+        let (from, to) = (self.state.selection.from(&doc), self.state.selection.to(&doc));
+        if from >= to {
+            return;
+        }
+        // The text nodes' parts in the selection: (from, to, their text, the block's start).
+        let mut runs: Vec<(usize, usize, String, usize)> = Vec::new();
+        let mut block = 0;
+        doc.nodes_between(from, to, &mut |node, pos, _, _| {
+            if node.is_textblock() {
+                block = pos;
+            } else if node.is_text() {
+                let (a, b) = (pos.max(from), (pos + node.node_size()).min(to));
+                if a < b {
+                    runs.push((a, b, node.text_str()[a - pos..b - pos].to_owned(), block));
+                }
+            }
+            true
+        });
+        let mut joined = String::new();
+        for (i, run) in runs.iter().enumerate() {
+            if i > 0 && runs[i - 1].3 != run.3 {
+                joined.push('\n');
+            }
+            joined.push_str(&run.2);
+        }
+        let changed = change(&joined);
+        let mut news: Vec<String> = Vec::new();
+        if changed.chars().count() == joined.chars().count() {
+            let mut chars = changed.chars();
+            for (i, run) in runs.iter().enumerate() {
+                if i > 0 && runs[i - 1].3 != run.3 {
+                    chars.next();
+                }
+                news.push(chars.by_ref().take(run.2.chars().count()).collect());
+            }
+        } else {
+            news = runs.iter().map(|run| change(&run.2)).collect();
+        }
+        let mut tr = self.tr();
+        tr.set_stored_marks(None);
+        for (run, new) in runs.iter().zip(&news).rev() {
+            if *new != run.2 && !new.is_empty() {
+                tr.insert_text(new, Some((run.0, run.1)));
+            }
+        }
+        let end = tr.mapping.map(to, -1);
+        let sel = Selection::between(&tr.doc, from, end, None);
+        tr.set_selection(sel);
+        self.dispatch(tr);
+    }
+
     // -----------------------------------------------------------------------------------------
     // Clipboard
 

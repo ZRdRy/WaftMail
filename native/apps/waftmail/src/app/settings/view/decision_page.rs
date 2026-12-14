@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, Div, Entity, FontWeight, Rgba, SharedString,
-    Transformation, Window,
+    canvas, div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, Div, Entity, FontWeight, HighlightStyle, Rgba,
+    SharedString, StyledText, Transformation, Window,
 };
 
 use super::{card, row_text, shadows, Shadow, SWITCH_ON};
@@ -174,6 +174,8 @@ impl WaftApp {
         let switch_card = card(t, p, vec![Some(enabled), Some(backfill)]);
 
         // 服务: the four services.
+        let dpr = window.scale_factor();
+        let ring = (1.5 * dpr).round() / dpr;
         let tiles = SERVICES.iter().map(|(id, name, note, _, _)| {
             let chosen = page.provider == *id;
             let name = if *id == "jev" { (*name).to_owned() } else { lang.t(name) };
@@ -189,7 +191,9 @@ impl WaftApp {
                 .rounded(px(10.))
                 .px(px(10.))
                 .py(px(8.))
-                .when(chosen, |d| d.bg(p.bg).shadow(shadows(&[Shadow(0., 0., 0., 1.5, t.accent, true)])))
+                // `shadow-[inset_0_0_0_1.5px]`, its edge on whole device pixels as WebKit draws it
+                // (two pixels at 1x, three at 2x).
+                .when(chosen, |d| d.bg(p.bg).shadow(shadows(&[Shadow(0., 0., 0., ring, t.accent, true)])))
                 .when(!chosen, |d| d.bg(p.control).hover(|s| s.bg(p.control_hover)))
                 .child(
                     div()
@@ -454,13 +458,21 @@ impl WaftApp {
             .line_height(px(15.8125))
             .text_color(t.red)
             .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(lang.diagnostic(&text))
-                    .when_some(when, |d, when| d.child(div().ml(px(6.)).font_features(tabular_nums()).opacity(0.7).child(when))),
-            )
+            .child({
+                // The time runs on in the same line (`<span className="ml-1.5 opacity-70">`): an
+                // en space (5.75px at 11.5px) for the margin, the time faded to 70%.
+                let said = lang.diagnostic(&text);
+                let line = match when {
+                    Some(when) => {
+                        let start = said.len();
+                        let line = format!("{said}\u{2002}{when}");
+                        let faded = HighlightStyle { fade_out: Some(0.3), ..Default::default() };
+                        StyledText::new(line.clone()).with_highlights([(start..line.len(), faded)])
+                    }
+                    None => StyledText::new(said),
+                };
+                div().min_w_0().flex_1().child(line)
+            })
             .child({
                 let spin = retrying.then(|| {
                     icon("rotate-cw", 12., t.red).with_animation(
@@ -485,9 +497,13 @@ impl WaftApp {
                     .child(lang.t(if retrying { "重试中…" } else { "重试" }))
                     .when(!retrying, |d| d.on_click(cx.listener(|app, _, _, cx| app.retry_sorting(cx))))
             });
-        // The banner's own height, measured from an unseen copy each frame.
+        // The banner's own height (`grid-template-rows: 0fr → 1fr`), measured as it is drawn:
+        // it keeps its height inside the clipped row.
         let height = self.settings.decision.banner_height.clone();
         let measured = height.get();
+        let banner = banner.relative().child(
+            canvas(move |b, _, _| height.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+        );
         let shown = if on { EASE_APPLE.at(progress) } else { 1. - EASE_APPLE.at(progress) };
         let full = progress >= 1. && on;
         Some(
@@ -497,14 +513,6 @@ impl WaftApp {
                 .when(!full, |d| d.h(px(measured * shown)).overflow_hidden())
                 .opacity(shown)
                 .child(banner)
-                .child(
-                    canvas(move |b, _, _| height.set(f32::from(b.size.height)), |_, _, _, _| {})
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(0.)),
-                )
                 .into_any_element(),
         )
     }

@@ -152,6 +152,13 @@ pub(crate) struct Calls {
     pub spam_toasts: Vec<Instant>,
 }
 
+impl SecurityState {
+    /// `forgetAccounts`: the sender checks of removed mailboxes go.
+    pub(crate) fn forget_accounts(&mut self, ids: &[String]) {
+        self.checks.retain(|_, checks| !ids.contains(&checks.account_id));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SecurityState {
     cards: HashMap<String, CardState>,
@@ -378,6 +385,10 @@ impl WaftApp {
             self.security.calls.local_checks += 1;
         }
         if let Some(stub) = self.security.stub.clone() {
+            // A demo without a verdict: the check never answers (安全核验中…).
+            if check_local && stub.analysis.is_none() {
+                return;
+            }
             let local = if check_local { Some(stub.analyze(&id)) } else { None };
             self.local_checked(&id, generation, &image_key, local, cx);
             if auto_ai {

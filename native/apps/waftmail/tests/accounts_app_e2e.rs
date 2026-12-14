@@ -10,6 +10,11 @@
 //! - `review_retry_sends_a_refused_star`: a star the server refuses five times waits for
 //!   review; 重新提交 sends it once the server takes flags again (about three minutes, the
 //!   desktop's own retry intervals).
+//! - Both add the mailbox with Return in the password field, its last word composed in an
+//!   input method first (Return while composing adds nothing).
+//! - `group_suggestions_take_return_and_click`: on the sample mailboxes (`--seed`, no servers),
+//!   编辑邮箱's 邮箱分组 suggests the groups saved; Return takes the highlighted one, a click
+//!   another, and 保存资料 saves it.
 //!
 //! Nothing leaves the machine: the servers listen on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts; the password stays in memory.
@@ -90,18 +95,23 @@ fn servers(name: &str) -> Servers {
 /// Runs the app with `demo`, doing what it asks on the servers (`answer` gets each
 /// `[accounts-e2e] … now` line and returns the answer's file name), until it quits.
 fn run(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    command
         .arg("--data-dir")
         .arg(servers.root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &format!("{demo}:{}:{}", servers.imap.addr.port(), servers._smtp.addr.port())])
         .env("SSL_CERT_FILE", &servers.ca)
-        .env("WAFT_E2E_ACK_DIR", &servers.acks)
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("start the app");
+        .env("WAFT_E2E_ACK_DIR", &servers.acks);
+    run_app(command, &servers.acks, limit, answer)
+}
+
+/// Runs the app as `command` says until it quits, answering its requests (see `run`); it
+/// must print `[accounts-e2e] PASS` and exit successfully.
+fn run_app(mut command: Command, acks: &Path, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
+    let mut child = command.stdout(Stdio::piped()).spawn().expect("start the app");
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let reader = {
-        let (stdout, lines, acks) = (child.stdout.take().unwrap(), lines.clone(), servers.acks.clone());
+        let (stdout, lines, acks) = (child.stdout.take().unwrap(), lines.clone(), acks.to_path_buf());
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
@@ -197,4 +207,18 @@ fn review_retry_sends_a_refused_star() {
     assert!(plan.flags.contains(r"\Flagged"), "{:?}", plan.flags);
     drop(state);
     let _ = std::fs::remove_dir_all(&servers.root);
+}
+
+#[test]
+fn group_suggestions_take_return_and_click() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("groups-app-e2e-{}", uuid::Uuid::new_v4()));
+    let acks = root.join("acks");
+    std::fs::create_dir_all(&acks).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    command.arg("--data-dir").arg(root.join("data")).args(["--seed", "--lang", "zh-CN", "--demo", "mail-groups-e2e"]);
+    let lines = run_app(command, &acks, Duration::from_secs(120), |_| None);
+    for step in ["Return took home", "a click took work", "保存资料 put"] {
+        assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

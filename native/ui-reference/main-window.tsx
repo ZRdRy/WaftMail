@@ -182,7 +182,7 @@ export interface MountOptions {
   language: string;
   select?: string;
   /** Opens a menu or dialog once the window is ready: "menu", "snooze", "snooze-popover", "spam", or the reader's 更多操作 menu ("reader-menu", with "reader-menu-move" its 移到 submenu). */
-  demo?: "menu" | "snooze" | "snooze-popover" | "spam" | "toast" | "toasts" | "toast-loading" | "reader-menu" | "reader-menu-move" | "reader-menu-move-recent"
+  demo?: "menu" | "snooze" | "snooze-popover" | "spam" | "toast" | "toasts" | "toast-loading" | "toast-samples-removed" | "reader-menu" | "reader-menu-move" | "reader-menu-move-recent"
     | "custom-snooze" | "custom-snooze-error"
     /** Settings opened on a tab (`setSettingsOpen(true, tab)`), as the macOS desktop app shows it. */
     | `settings-${string}`
@@ -215,6 +215,11 @@ export interface MountOptions {
      * "+failure" gets the key refused (AiFailureNotice).
      */
     | `reader-ask-ai${string}`
+    /**
+     * AI 智能回复 (the I key): the popover under the reader toolbar's AI button, AI off as in a
+     * fresh database (AiQuickSetup) unless "+ready".
+     */
+    | `reader-ai-reply${string}`
     /**
      * The list's states (the native client's app/list_view.rs): the first read still under way,
      * the first read failing, a refresh failing over the rows, a system folder with nothing in
@@ -864,6 +869,14 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await pause(600);
     return;
   }
+  if (demo === "settings-aiReply-edit") {
+    // AI 回复 with the first quick reply open for editing (its name button).
+    useWaftmailStore.getState().setSettingsOpen(true, "aiReply");
+    await pause(900);
+    document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-expanded]')?.click();
+    await pause(600);
+    return;
+  }
   if (demo.startsWith("settings-translation-")) {
     // 翻译, then another engine chosen in its select (the page's third).
     useWaftmailStore.getState().setSettingsOpen(true, "translation");
@@ -914,6 +927,12 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
       if ((a as CSSAnimation).animationName === "sonner-spin") { a.pause(); a.currentTime = 300; }
     }
     await pause(100);
+    return;
+  }
+  if (demo === "toast-samples-removed") {
+    // forgetAccounts' toast once the first real mailbox replaces the samples (useWaftmailStore.ts).
+    toast.success("示例邮件已移除");
+    await pause(1200);
     return;
   }
   if (demo === "toast" || demo === "toasts") {
@@ -982,6 +1001,12 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
   }
   if (demo.startsWith("reader-ask-ai")) {
     await openAskAiDemo(demo);
+    return;
+  }
+  if (demo.startsWith("reader-ai-reply")) {
+    // I: AiReplyPopover under the toolbar's AI button.
+    key(document.body, "i");
+    await pause(800);
     return;
   }
   if (demo === "snooze-popover") {
@@ -1179,6 +1204,9 @@ export function mount(options: MountOptions) {
       case "get_settings":
         return { ...useWaftmailStore.getState().settings, language: options.language, theme: options.theme };
       case "list_accounts": return accounts;
+      // `tour-<n>`: what the native client reads when it runs outside an app bundle (the tour's
+      // screenshots are of the bare binary), "unknown", so both show the tour's permission row.
+      case "notification_permission": return /^tour-\d$/.test(options.demo ?? "") ? "unknown" : null;
       case "list_folders": return a.accountId ? folders.filter((f) => f.accountId === a.accountId) : folders;
       case "update_folder_meta": return null;
       case "set_folder_hidden": return null;
@@ -1239,7 +1267,7 @@ export function mount(options: MountOptions) {
       // 问 AI ("reader-ask-ai" demos): set up with "+ready", the native sample mailbox's
       // answer written in pieces, or the key refused with "+failure".
       case "get_ai_config": {
-        const ready = options.demo?.startsWith("reader-ask-ai") && options.demo.includes("+ready");
+        const ready = (options.demo?.startsWith("reader-ask-ai") || options.demo?.startsWith("reader-ai-reply")) && options.demo.includes("+ready");
         return ready
           ? { enabled: true, providerPreset: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", autoAnalyzePhishing: false, hasApiKey: true }
           : null;

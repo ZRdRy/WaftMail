@@ -81,8 +81,40 @@ impl Focusable for TextInput {
 
 const SEPARATORS: [&str; 4] = [",", ";", "，", "；"];
 
+thread_local! {
+    /// Every field made, with the window it was made in (src/system/release.rs asks whether
+    /// the main window holds typed text, as releasedView.ts's `pageHasTypedText` does).
+    static FIELDS: std::cell::RefCell<Vec<(gpui::WindowId, gpui::WeakEntity<TextInput>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether a field of `window` holds text somebody typed (`pageHasTypedText`).
+pub fn typed_in(window: gpui::WindowId, cx: &App) -> bool {
+    FIELDS.with(|fields| {
+        fields.borrow().iter().any(|(id, field)| *id == window && field.upgrade().is_some_and(|f| !f.read(cx).content.trim().is_empty()))
+    })
+}
+
+/// The field of `window` that has the focus (the e2e demos).
+#[allow(dead_code)]
+pub fn focused(window: &Window, cx: &App) -> Option<Entity<TextInput>> {
+    let id = window.window_handle().window_id();
+    FIELDS.with(|fields| {
+        fields
+            .borrow()
+            .iter()
+            .filter(|(w, _)| *w == id)
+            .filter_map(|(_, field)| field.upgrade())
+            .find(|field| field.read(cx).focus.is_focused(window))
+    })
+}
+
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, style: InputStyle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        FIELDS.with(|fields| {
+            let mut fields = fields.borrow_mut();
+            fields.retain(|(_, field)| field.upgrade().is_some());
+            fields.push((window.window_handle().window_id(), cx.weak_entity()));
+        });
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, _, cx| {
             this.restart_blink(cx);
@@ -119,6 +151,12 @@ impl TextInput {
     /// A new placeholder, as the command palette's move page shows.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
+    }
+
+    /// The selection (byte offsets), for the e2e demos.
+    #[allow(dead_code)]
+    pub fn selected_range(&self) -> Range<usize> {
+        self.selected.clone()
     }
 
     pub fn text(&self) -> &str {
@@ -169,8 +207,7 @@ impl TextInput {
         if !self.secret {
             return offset;
         }
-        let offset = offset.min(self.content.len());
-        self.content[..offset].chars().count() * BULLET.len()
+        password::shown_offset(&self.content, offset)
     }
 
     /// The text offset of a place in what is drawn.
@@ -178,8 +215,7 @@ impl TextInput {
         if !self.secret {
             return shown;
         }
-        let nth = shown / BULLET.len();
-        self.content.char_indices().nth(nth).map_or(self.content.len(), |(i, _)| i)
+        password::text_offset(&self.content, shown)
     }
 
     fn cursor(&self) -> usize {
@@ -328,39 +364,106 @@ impl TextInput {
                 self.reversed = false;
                 cx.notify();
             }
-            // A password can't be copied or cut, as in a Mac password field.
-            "c" | "x" if m.platform && self.secret => {}
-            "c" if m.platform => {
-                if !self.selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected.clone()].to_owned()));
-                }
-            }
-            "x" if m.platform => {
-                if !self.selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected.clone()].to_owned()));
-                    self.replace(self.selected.clone(), "", cx);
-                }
-            }
-            "v" if m.platform => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    // A pasted list of addresses (separators or white space inside) goes to the
-                    // window to become chips; anything else is typed in.
-                    let list = text.trim().chars().any(|c| matches!(c, ',' | ';' | '，' | '；') || c.is_whitespace());
-                    if self.recipients && list {
-                        cx.emit(InputEvent::Paste(text, self.selected.clone()));
-                    } else {
-                        // A text field keeps one line: line breaks are dropped, as WebKit does.
-                        let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-                        self.replace(self.selected.clone(), &line, cx);
-                    }
-                }
-            }
+            "c" if m.platform => self.copy_selection(cx),
+            "x" if m.platform => self.cut_selection(cx),
+            "v" if m.platform => self.paste_clipboard(cx),
             _ => handled = false,
         }
         if handled {
             cx.stop_propagation();
             window.prevent_default();
         }
+    }
+
+    /// ⌘C and Copy: the selection (never a password's, as in a Mac password field).
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() && !self.secret {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected.clone()].to_owned()));
+        }
+    }
+
+    /// ⌘X and Cut.
+    fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() && !self.secret {
+            self.copy_selection(cx);
+            self.replace(self.selected.clone(), "", cx);
+        }
+    }
+
+    /// ⌘V and Paste.
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            // A pasted list of addresses (separators or white space inside) goes to the
+            // window to become chips; anything else is typed in.
+            let list = text.trim().chars().any(|c| matches!(c, ',' | ';' | '，' | '；') || c.is_whitespace());
+            if self.recipients && list {
+                cx.emit(InputEvent::Paste(text, self.selected.clone()));
+            } else {
+                // A text field keeps one line: line breaks are dropped, as WebKit does.
+                let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+                self.replace(self.selected.clone(), &line, cx);
+            }
+        }
+    }
+
+    /// The character under `x` (window coordinates), None past the end of the text.
+    fn char_at_x(&self, x: Pixels) -> Option<usize> {
+        let (bounds, line) = (self.last_bounds.as_ref()?, self.last_layout.as_ref()?);
+        let shown = line.index_for_x((x - bounds.left() + self.scroll_x).max(px(0.)))?;
+        Some(self.text_offset(shown))
+    }
+
+    /// Where the selection is drawn (window coordinates).
+    fn selection_bounds(&self) -> Bounds<Pixels> {
+        let (Some(bounds), Some(line)) = (self.last_bounds, self.last_layout.as_ref()) else { return Bounds::default() };
+        let x = |offset: usize| bounds.left() - self.scroll_x + line.x_for_index(self.shown_offset(offset));
+        let (left, right) = (x(self.selected.start), x(self.selected.end));
+        Bounds { origin: gpui::point(left, bounds.top()), size: gpui::size(right - left, bounds.size.height) }
+    }
+
+    /// A secondary click: WebKit's editing menu (text_menu.rs), after selecting what WebKit
+    /// selects.
+    fn on_secondary_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::text_menu::{self, FieldKind};
+        window.focus(&self.focus, cx);
+        let kind = if self.secret { FieldKind::Password } else { FieldKind::Text };
+        let at = self.char_at_x(event.position.x);
+        if let Some(selected) = text_menu::contextual_selection(&self.content, &self.selected, at, kind) {
+            self.selected = selected;
+            self.reversed = false;
+        }
+        self.selecting = false;
+        cx.notify();
+        let request = text_menu::Request {
+            at: event.position,
+            text: self.content.clone(),
+            selected: self.selected.clone(),
+            kind,
+            selection_bounds: self.selection_bounds(),
+            font_size: self.style.size,
+            marks: [false; 3],
+        };
+        text_menu::open(request, window, cx, |input, command, _, cx| input.menu_command(command, cx));
+        cx.stop_propagation();
+    }
+
+    /// What the menu's Cut, Copy, Paste and transformations do here.
+    fn menu_command(&mut self, command: crate::text_menu::Command, cx: &mut Context<Self>) {
+        use crate::text_menu::Command;
+        match command {
+            Command::Cut => self.cut_selection(cx),
+            Command::Copy => self.copy_selection(cx),
+            Command::Paste => self.paste_clipboard(cx),
+            _ => {
+                let range = self.selected.clone();
+                if let Some(text) = crate::text_menu::transform(command, &self.content[range.clone()]) {
+                    // The changed text stays selected, as in WebKit.
+                    self.replace(range.clone(), &text, cx);
+                    self.selected = range.start..range.start + text.len();
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn index_for_x(&self, x: Pixels) -> usize {
@@ -522,7 +625,7 @@ struct Prepaint {
     scroll_x: Pixels,
     caret: Option<gpui::PaintQuad>,
     selection: Option<gpui::PaintQuad>,
-    /// A password's dots (see `BULLET`): centre and radius.
+    /// A password's dots (`password::dots`): centre and radius.
     dots: Vec<(gpui::Point<Pixels>, Pixels)>,
     dot_color: gpui::Hsla,
 }
@@ -541,17 +644,99 @@ fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
     }
 }
 
-/// What a password field lays out for each character: Z notation spot (U+2981), as far apart
-/// as WebKit's dots on macOS (8.11px at 13px; the bullet, U+2022, is 6px). The glyph itself is
-/// drawn clear and a dot of WebKit's size painted on it (`DOT`), since this font's spot is
-/// smaller than WebKit's.
-const BULLET: &str = "\u{2981}";
-/// WebKit's password dot at 13px, measured in the app's capture (add-account-result): its
-/// diameter (from its ink, 23.5 px² a dot) and how far its centre is below the line's middle,
-/// scaled with the text size. Drawn as an antialiased circle where it falls, as WebKit draws
-/// it (a rounded quad would be put on whole pixels).
-const DOT: f32 = 5.5 / 13.;
-const DOT_DROP: f32 = 0.4 / 13.;
+/// A password field's dots as WebKit draws them on macOS, for this field and the settings
+/// field (app/settings/field.rs): what is laid out for the characters, where the caret's
+/// offsets fall in it, and the dots painted over it.
+pub(crate) mod password {
+    use gpui::{point, px, Hsla, Pixels, Point, Window};
+
+    /// What is laid out for each character: Z notation spot (U+2981), as far apart as WebKit's
+    /// dots on macOS (8.11px at 13px; the bullet, U+2022, is 6px). The glyph itself is drawn
+    /// clear and a dot of WebKit's size painted on it (`DOT`), since this font's spot is
+    /// smaller than WebKit's.
+    pub const BULLET: &str = "\u{2981}";
+    /// WebKit's password dot at 13px, measured in the app's capture (add-account-result): its
+    /// diameter (from its ink, 23.5 px² a dot) and how far its centre is below the line's
+    /// middle, scaled with the text size. Drawn as an antialiased circle where it falls, as
+    /// WebKit draws it (a rounded quad would be put on whole pixels).
+    const DOT: f32 = 5.5 / 13.;
+    const DOT_DROP: f32 = 0.4 / 13.;
+
+    /// What is laid out for `text`: a spot per character.
+    pub fn masked(text: &str) -> String {
+        BULLET.repeat(text.chars().count())
+    }
+
+    /// Where `offset` (in `text`) falls in what is laid out.
+    pub fn shown_offset(text: &str, offset: usize) -> usize {
+        text[..offset.min(text.len())].chars().count() * BULLET.len()
+    }
+
+    /// The offset in `text` of a place in what is laid out.
+    pub fn text_offset(text: &str, shown: usize) -> usize {
+        text.char_indices().nth(shown / BULLET.len()).map_or(text.len(), |(i, _)| i)
+    }
+
+    /// The dots of `count` characters laid out on a line whose text starts at `left` and whose
+    /// middle is at `middle` (`x_for_index`: the x of an offset in what is laid out, from
+    /// `left`), for text `size` high: centre and radius.
+    pub fn dots(count: usize, x_for_index: impl Fn(usize) -> Pixels, left: Pixels, middle: Pixels, size: f32) -> Vec<(Point<Pixels>, Pixels)> {
+        let y = middle + px(DOT_DROP * size);
+        (0..count)
+            .map(|i| {
+                let centre = left + (x_for_index(i * BULLET.len()) + x_for_index((i + 1) * BULLET.len())) / 2.;
+                (point(centre, y), px(DOT * size / 2.))
+            })
+            .collect()
+    }
+
+    /// Paints the dots, antialiased circles.
+    pub fn paint(window: &mut Window, dots: &[(Point<Pixels>, Pixels)], color: Hsla) {
+        for &(centre, radius) in dots {
+            let points: Vec<_> = (0..32)
+                .map(|k| {
+                    let a = std::f32::consts::TAU * k as f32 / 32.;
+                    centre + point(radius * a.cos(), radius * a.sin())
+                })
+                .collect();
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn offsets_go_through_the_spots_and_back() {
+            // Characters of one, two and three bytes; each spot is three.
+            let text = "pß你d";
+            assert_eq!(BULLET.len(), 3);
+            assert_eq!(masked(text), BULLET.repeat(4));
+            let shown: Vec<usize> = [0, 1, 3, 6, 7].iter().map(|&o| shown_offset(text, o)).collect();
+            assert_eq!(shown, [0, 3, 6, 9, 12]);
+            for (offset, spot) in [(0, 0), (1, 3), (3, 6), (6, 9), (7, 12)] {
+                assert_eq!(text_offset(text, spot), offset);
+            }
+            // Inside a spot: the character it stands for; past the end: the end.
+            assert_eq!(text_offset(text, 7), 3);
+            assert_eq!(text_offset(text, 40), text.len());
+        }
+
+        #[test]
+        fn the_dots_sit_mid_spot_at_webkits_size() {
+            // Spots 8.11 px apart at 13 px, as WebKit's.
+            let dots = dots(3, |i| px(i as f32 / 3. * 8.11), px(10.), px(20.), 13.);
+            let xs: Vec<f32> = dots.iter().map(|(c, _)| f32::from(c.x)).collect();
+            assert!((xs[0] - (10. + 8.11 / 2.)).abs() < 1e-3 && (xs[2] - xs[1] - 8.11).abs() < 1e-3, "{xs:?}");
+            assert!(dots.iter().all(|(c, r)| (f32::from(c.y) - 20.4).abs() < 1e-3 && (f32::from(*r) - 2.75).abs() < 1e-3));
+        }
+    }
+}
 
 /// What the field shows (its text or placeholder) and how.
 fn shown(input: &TextInput) -> (String, Vec<TextRun>) {
@@ -562,7 +747,7 @@ fn shown(input: &TextInput) -> (String, Vec<TextRun>) {
         }
         (input.placeholder.to_string(), style.placeholder)
     } else if input.secret {
-        (BULLET.repeat(input.content.chars().count()), Rgba { a: 0., ..style.color })
+        (password::masked(&input.content), Rgba { a: 0., ..style.color })
     } else {
         (input.content.clone(), style.color)
     };
@@ -664,13 +849,8 @@ impl Element for TextElement {
             (Some(sel), None)
         };
         let dots = if input.secret && !input.content.is_empty() {
-            let middle = bounds.top() + bounds.size.height / 2. + px(DOT_DROP * style.size);
-            (0..input.content.chars().count())
-                .map(|i| {
-                    let centre = left + (line.x_for_index(i * BULLET.len()) + line.x_for_index((i + 1) * BULLET.len())) / 2.;
-                    (point(centre, middle), px(DOT * style.size / 2.))
-                })
-                .collect()
+            let middle = bounds.top() + bounds.size.height / 2.;
+            password::dots(input.content.chars().count(), |i| line.x_for_index(i), left, middle, style.size)
         } else {
             Vec::new()
         };
@@ -695,19 +875,7 @@ impl Element for TextElement {
                 window.paint_quad(sel);
             }
             layout.text.paint(window, cx);
-            for (centre, radius) in prepaint.dots.drain(..) {
-                let points: Vec<_> = (0..32)
-                    .map(|k| {
-                        let a = std::f32::consts::TAU * k as f32 / 32.;
-                        centre + point(radius * a.cos(), radius * a.sin())
-                    })
-                    .collect();
-                let mut path = gpui::PathBuilder::fill();
-                path.add_polygon(&points, true);
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, prepaint.dot_color);
-                }
-            }
+            password::paint(window, &prepaint.dots, prepaint.dot_color);
             if let Some(caret) = prepaint.caret.take() {
                 window.paint_quad(caret);
             }
@@ -731,6 +899,7 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_secondary_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

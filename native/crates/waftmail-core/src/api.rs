@@ -134,6 +134,8 @@ impl Core {
         // Where picked compose attachments are kept (the app's `staged-attachments`). Set once
         // per process, as the app does at startup.
         crate::mail::files::set_staging_dir(data_dir.join("staged-attachments"));
+        // Where website icons are kept (the app's `domain-icons`), also set once per process.
+        crate::providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
         let app = tauri::AppHandle::new(data_dir.clone());
         tauri::Manager::manage(&app, crate::commands::AppState { db: db.clone() });
         tauri::Manager::manage(&app, crate::main_window::SyncStatuses::default());
@@ -497,6 +499,14 @@ impl Core {
         self.db.insert_account(account)?;
         self.db.ensure_default_folders(&account.id)?;
         Ok(())
+    }
+
+    /// Test builds only (feature `test-support`): fills an empty database with the desktop's
+    /// sample mailbox (`seed_demo_if_empty`, the `demo` accounts and their mail a new install of
+    /// the desktop starts with), for tests of what happens once a real mailbox is added.
+    #[cfg(feature = "test-support")]
+    pub fn seed_desktop_samples_for_test(&self) -> Result<bool> {
+        Ok(self.db.seed_demo_if_empty()?)
     }
 
     /// Test builds only (feature `test-support`): stores the password of a password account as

@@ -300,9 +300,13 @@ of fixed hosts.
   (bytes checked at the SMTP server), the account removed.
 - The native app's `tests/accounts_app_e2e.rs` (`--demo mail-accounts-e2e`,
   `mail-review-retry-e2e`, `apps/waftmail/src/app/mail/accounts_e2e.rs`), pressed with real
-  clicks and keys through the window's own event dispatch (`app/mail/probe.rs`): every way in to
-  添加邮箱账号, 本地存储's cleanups and their three outcomes, an archive whose confirmation was
-  lost settled with 采用服务器状态, and a star refused five times sent again with 重新提交. The test
+  clicks and keys through the window's own event dispatch (`app/mail/probe.rs`): the mailbox
+  added with Return in the password field (its last word composed in an input method first,
+  and Return while composing adds nothing), every way in to 添加邮箱账号, 本地存储's cleanups
+  and their three outcomes, an archive whose confirmation was lost settled with 采用服务器状态,
+  and a star refused five times sent again with 重新提交. On `--seed`'s sample mailboxes
+  (`--demo mail-groups-e2e`, no servers), 编辑邮箱's 邮箱分组 suggests the groups saved
+  through core and takes one with Return and another with a click. The test
   answers the run's requests for changes on the servers with files in `WAFT_E2E_ACK_DIR`. A click
   waits for its target to stay put (a strip still opening would move away from it), and the
   cleanups start only once the desktop's background sync has picked the mailbox up and its

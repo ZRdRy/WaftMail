@@ -223,18 +223,25 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         })
         .await?;
     d.step("extracted", report, cx).await?;
+    // Read again once 新增 2 项待办 has left on its own (sonner's 4 s): a toast of its own, not
+    // the first one's (each `toast.loading` is a new one).
+    let first = d.wait("the first toast to leave", 15, cx, |app, _, _| app.toast_titles().is_empty().then_some(())).await;
     d.act(cx, |app, window, cx| app.run_menu_action(action.clone(), window, cx))?;
     let report = d
         .wait("read again", 30, cx, |app, _, _| {
             let toasts = app.toast_titles();
-            (!toasts.iter().any(|t| t == &app.lang.t("正在提取…"))).then(|| format!("{toasts:?}"))
+            (!toasts.iter().any(|t| t == &app.lang.t("正在提取…"))).then(|| format!("first left {} | {toasts:?}", first.is_ok()))
         })
         .await?;
     d.step("again", report, cx).await?;
 
-    // 待办事项.
+    // 待办事项 (once 没有发现新的待办 has left too).
     d.act(cx, |app, _, cx| app.show_todos(cx))?;
-    let report = d.wait("the to-dos read", 20, cx, |app, _, _| (app.todos.items.as_ref().is_some_and(|i| i.len() == 2) && app.selected.is_none()).then(|| app.todos_report())).await?;
+    let report = d
+        .wait("the to-dos read", 20, cx, |app, _, _| {
+            (app.todos.items.as_ref().is_some_and(|i| i.len() == 2) && app.selected.is_none() && app.toast_titles().is_empty()).then(|| app.todos_report())
+        })
+        .await?;
     d.step("view", report, cx).await?;
 
     let add = d.wait("the add line", 10, cx, |app, _, _| app.todos.add.clone()).await?;

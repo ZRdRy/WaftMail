@@ -50,6 +50,10 @@ export function prepareSecurityDemo(
   try {
     localStorage.removeItem("waftmail.aiReviewConsent");
   } catch {}
+  // A fresh database's 阻止远程图片 (off), as the native sample has it. The main window never
+  // asks get_settings outside Tauri, so the store would keep its own default (on) and block
+  // the pictures a safe or caution verdict shows.
+  if (current) useWaftmailStore.setState((s) => ({ settings: { ...s.settings, blockRemoteImages: false } }));
   if (current && parts(current).tone === "fail") {
     const key = JSON.stringify([message.id, message.bodyVersion, message.fromEmail, message.subject, message.rfcMessageId]);
     checksFor(message.id, message.accountId).auth = { key, result: "providerDmarcFail" };
@@ -110,7 +114,10 @@ export async function openSecurityDemo(demo: string) {
   const { step } = parts(demo);
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
   if (step === "modal") {
-    (buttonWith(uiText("查看详情")) ?? document.querySelector<HTMLButtonElement>('[data-tour="reader"] button[aria-haspopup="dialog"]'))?.click();
+    // The alert bar's 查看详情, or the pill (not the toolbar's 稍后提醒, also a dialog button).
+    const pill = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-tour="reader"] button[aria-haspopup="dialog"]'))
+      .find((b) => b.classList.contains("rounded-full") && b.classList.contains("text-[11px]"));
+    (buttonWith(uiText("查看详情")) ?? pill)?.click();
   } else if (step === "spam") {
     buttonWith(uiText("这封移入垃圾"))?.click();
   } else if (step === "consent") {

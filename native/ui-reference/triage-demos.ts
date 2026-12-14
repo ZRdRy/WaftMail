@@ -77,8 +77,14 @@ export function triageIpc(demo: string, inner: Handler): Handler {
   if (!isTriageDemo(demo)) return inner;
   const sorted = demo.startsWith("triage") && !demo.startsWith("triage-settings");
   let todos = demo === "todos" || demo.startsWith("todo-settings") ? [] : SAMPLE_TODOS.map((t) => ({ ...t }));
+  // What opening a conversation marked read, as the backend keeps it for the next list read.
+  const read = new Set<string>();
   return async (command, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
+    if (command === "mutate_threads") {
+      const req = (a.req ?? {}) as { threadIds?: string[]; action?: string };
+      if (req.action === "read") for (const id of req.threadIds ?? []) read.add(id);
+    }
     switch (command) {
       case "get_decision_config": return decisionConfig(demo);
       case "get_decision_status": return decisionStatus(demo);
@@ -120,7 +126,7 @@ export function triageIpc(demo: string, inner: Handler): Handler {
     const triage = (id: string) => ({ needsReply: SAMPLE_TRIAGE[id]?.[0] ?? false, triageCategory: SAMPLE_TRIAGE[id]?.[1] ?? null });
     if (command === "list_threads" && Array.isArray(answer)) {
       const filter = a.triage as string | null | undefined;
-      return answer.map((s: { id: string }) => ({ ...s, ...triage(s.id) }))
+      return answer.map((s: { id: string; isUnread?: boolean }) => ({ ...s, ...triage(s.id), ...(read.has(s.id) ? { isUnread: false } : {}) }))
         .filter((s) => !filter || (filter === "reply" ? s.needsReply : s.triageCategory === filter));
     }
     if (command === "get_thread_detail" && answer && typeof answer === "object") {

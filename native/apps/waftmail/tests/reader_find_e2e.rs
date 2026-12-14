@@ -42,6 +42,11 @@ fn find_in_the_mail_steps_through_every_card() {
             // Above the demo's own limits (10 s a step on a slow runner), so a failing step
             // reports what it saw rather than timing out here.
             Err(_) if started.elapsed() > Duration::from_secs(240) => break "timed out".to_owned(),
+            // Its first step waits at most 31.5 s: nothing by now means the demo never started
+            // (a binary without `--demo reader-find-e2e`).
+            Err(_) if lines.is_empty() && started.elapsed() > Duration::from_secs(90) => {
+                break "no step reported in 90 s: the binary did not run --demo reader-find-e2e".to_owned()
+            }
             Err(_) => {}
         }
     };

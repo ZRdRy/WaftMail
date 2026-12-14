@@ -12,8 +12,8 @@
 //!   read; the Inbox's own open conversation is kept aside and given back when the flow ends.
 //! - **完成 (E)** and **稍后 (L)** are `stepFlow`: archived without a toast, or snoozed with one,
 //!   then counted in 今日已处理. Delete (⌫), star (S), read (U), move (V), reply (R) and translate
-//!   (T) act on the card as `mutateThreads` and the reader's actions do. AI 回复 (I) waits for the
-//!   native AI reply.
+//!   (T) act on the card as `mutateThreads` and the reader's actions do. AI 回复 (I) opens the
+//!   reader's AiReplyPopover above its button (app/ai_reply.rs).
 //! - **Motion**: the card comes in on `SPRING_GENTLE` (opacity 0 → 1, 12px up) once the one before
 //!   has left (160 ms on `EASE_APPLE`, to the left when archived, up and right when snoozed, down
 //!   when deleted, as set by the last button or snooze choice); the progress bar's width springs;
@@ -372,6 +372,17 @@ impl WaftApp {
 
     /// `setViewMode("flow")`: from the card at the top of the list, the Inbox's open
     /// conversation kept aside. Again while it shows: back to the first card.
+    /// `flowIndex` and `flowHandledToday`, which a rebuilt main window takes over
+    /// (releasedView.ts; src/system/release.rs).
+    pub(super) fn flow_place(&self) -> (usize, usize) {
+        (self.flow.index, self.flow.handled)
+    }
+
+    pub(super) fn set_flow_place(&mut self, index: usize, handled: usize) {
+        self.flow.index = index;
+        self.flow.handled = handled;
+    }
+
     pub(super) fn enter_flow(&mut self, animate: bool, cx: &mut Context<Self>) {
         self.flow.index = 0;
         if self.flow.active {
@@ -662,8 +673,10 @@ impl WaftApp {
         .capture_action(cx.listener(|app, _: &ReplyAllMail, window, cx| app.flow_reply_key(ReplyMode::ReplyAll, window, cx)))
         .capture_action(cx.listener(|app, _: &ForwardMail, window, cx| app.flow_reply_key(ReplyMode::Forward, window, cx)))
         .on_action(cx.listener(|app, _: &FlowAiReply, window, cx| {
-            if app.flow.active && app.flow_reply_card().is_some() {
-                app.run_menu_action(MenuAction::Pending("ai-reply"), window, cx);
+            // `waftmail:ai-reply`: the popover for the card, unless it is open already.
+            let open = app.reader.ai_reply.popover.as_ref().is_some_and(|p| p.open);
+            if app.flow.active && app.flow_reply_card().is_some() && !app.reader_waits() && !open {
+                app.toggle_ai_reply(window, cx);
             }
         }))
     }
@@ -1165,7 +1178,11 @@ impl WaftApp {
 
         let ai_group = group("ai");
         let ai = has_message.then(|| {
+            // AiReplyPopover hangs from this button while the flow shows (app/ai_reply.rs).
+            let anchor = self.reader.ai_reply.button.clone();
             press_button(t, "flow-ai", &ai_group, Variant::Ghost, ink, false)
+                .relative()
+                .child(canvas(move |b, _, _| anchor.set(b), |_, _, _, _| {}).absolute().size_full())
                 .pl(px(12.))
                 .pr(px(8.))
                 .child(icon("sparkles", 16., t.accent))
@@ -1174,8 +1191,7 @@ impl WaftApp {
                 .tooltip(tip(lang.t("AI 回复")))
                 .tooltip_show_delay(delay)
                 .on_mouse_down(MouseButton::Left, keep_press)
-                // AiReplyPopover isn't built in the native client yet.
-                .on_click(cx.listener(|app, _, window, cx| app.run_menu_action(MenuAction::Pending("ai-reply"), window, cx)))
+                .on_click(cx.listener(|app, _, window, cx| app.toggle_ai_reply(window, cx)))
         });
 
         let translate_group = group("translate");
@@ -1387,6 +1403,28 @@ mod tests {
 
     fn ms(y: i32, m: u32, d: u32, h: u32, min: u32) -> i64 {
         Local.with_ymd_and_hms(y, m, d, h, min, 0).single().map(|d| d.timestamp_millis()).unwrap_or_default()
+    }
+
+    /// Every text FlowView.tsx shows has its translation in each of the other five languages.
+    #[test]
+    fn every_text_is_translated() {
+        let texts = [
+            "(无主题)", "今天已处理 {0} 封邮件。保持从容与专注。", "今日已处理", "原文", "取消星标", "回复", "复制", "完成", "封",
+            "已复制", "已屏蔽 {0} 张远程图片", "待处理已清空", "星标", "显示原文", "显示这封邮件的图片", "未知发件人",
+            "查看会话中其他有风险提示的邮件", "正在加载邮件…", "移至废纸篓", "稍后", "翻译", "翻译失败", "翻译设置", "翻译邮件",
+            "返回收件箱", "逐封处理 · 还剩", "验证码 {0} 已复制", "AI 回复", "撤销", "已设稍后提醒",
+        ];
+        for lang in [Lang::ZhHant, Lang::En, Lang::Ja, Lang::Fr, Lang::Es] {
+            for text in texts {
+                let shown = lang.t(text);
+                assert!(!shown.is_empty(), "{lang:?}: {text}");
+                // A few words are written the same in Japanese or traditional Chinese (原文, 封).
+                if !matches!((lang, text), (Lang::Ja | Lang::ZhHant, "原文" | "封")) {
+                    assert_ne!(shown, text, "{lang:?}: {text}");
+                }
+                assert_eq!(shown.contains("{0}"), text.contains("{0}"), "{lang:?}: {text}");
+            }
+        }
     }
 
     /// The card's time as WebKit's `toLocaleString` writes it in each language (the system's

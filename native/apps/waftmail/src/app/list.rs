@@ -25,6 +25,9 @@ use waftmail_core::models::SearchResultItem;
 use waftmail_core::{DataChange, PageCursor};
 
 use super::toast::ToastKind;
+
+mod row_hover;
+pub(crate) use row_hover::{RowHover, RowHovers};
 use super::{Row, WaftApp};
 use crate::model::{cursor_after, date_group, read_accounts, read_folders, read_page, Account, Folder, ListScope, Thread, ThreadAction, PAGE_SIZE};
 
@@ -177,6 +180,8 @@ pub(crate) struct ListData {
     /// The filter chips' width with their gaps and 全部已读's with its words, measured each
     /// frame (`note_filter_widths`) for `useTooNarrow`.
     pub filter_widths: std::cell::Cell<(f32, f32)>,
+    /// The pointer over the rows, eased as the app's CSS eases it (list/row_hover.rs).
+    pub row_hover: RowHovers,
 }
 
 impl ListData {
@@ -210,6 +215,7 @@ impl ListData {
             reveal_last: std::cell::Cell::new(None),
             reveal_at: std::cell::Cell::new(None),
             filter_widths: std::cell::Cell::new((0., 0.)),
+            row_hover: RowHovers::default(),
         }
     }
 
@@ -909,8 +915,19 @@ impl WaftApp {
 
     // ------------------------------------------------------------------ scope
 
-    /// `selectFolder` / `selectAccount` after the scope was set: nothing is open until the
-    /// list is read, then its first conversation opens, without being marked read.
+    /// The pointer came onto a row or left it (its `on_hover`, which ignores key presses as
+    /// CSS `:hover` does); the hover look eases in or out from here (list/row_hover.rs).
+    pub(super) fn note_row_hover(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
+        if self.list.row_hover.set(id, hovered, Instant::now()) {
+            cx.notify();
+        }
+    }
+
+    /// How far a row is into its hover look now.
+    pub(super) fn row_hover(&self, id: &str, now: Instant) -> RowHover {
+        self.list.row_hover.at(id, now)
+    }
+
     /// The first page, read before the window opened, as `refreshThreads` takes its result
     /// (`list_replaced`): wide, the first conversation opens, not marked read; narrow or in
     /// the to-dos nothing does, and the list shows until one is picked.
@@ -924,6 +941,8 @@ impl WaftApp {
         }
     }
 
+    /// `selectFolder` / `selectAccount` after the scope was set: nothing is open until the
+    /// list is read, then its first conversation opens, without being marked read.
     pub(super) fn show_new_scope(&mut self, cx: &mut Context<Self>) {
         self.list.new_scope(true);
         // `selectedIds: [], selectionCursor: null` (app/multiselect.rs).
@@ -1130,7 +1149,12 @@ impl WaftApp {
         let after: Vec<_> = accounts.iter().map(key).collect();
         let gone: Vec<String> =
             self.mailbox.accounts.iter().filter(|a| !accounts.iter().any(|b| b.id == a.id)).map(|a| a.id.clone()).collect();
+        // The samples leave as soon as the first real mailbox arrives (`forgetAccounts`).
+        let samples_left = self.mailbox.accounts.iter().any(|a| gone.contains(&a.id) && a.provider == "demo")
+            && accounts.iter().any(|a| a.provider != "demo");
         self.mailbox.accounts = accounts;
+        // Website icons for a mailbox on its own domain that was added (src/domain_icon.rs).
+        self.load_domain_icons(cx);
         // The account page and the strip read more of each account (app/mail.rs).
         self.reload_account_details(cx);
         if after != before {
@@ -1139,6 +1163,9 @@ impl WaftApp {
             self.mail.statuses.retain(|s| after.iter().any(|a| a.0 == s.account_id));
         }
         if !gone.is_empty() {
+            // Their sender checks and cached conversations (`senderChecks`, `detailCache`).
+            self.security.forget_accounts(&gone);
+            self.detail.cache.forget_accounts(&gone);
             let open_gone = self.selected.as_deref().and_then(|id| self.mailbox.thread(id)).is_some_and(|t| gone.contains(&t.account_id));
             let n = self.mailbox.threads.len();
             self.mailbox.threads.retain(|t| !gone.contains(&t.account_id));
@@ -1146,6 +1173,9 @@ impl WaftApp {
                 self.list.touch();
                 self.rebuild_rows();
             }
+            // The ticked conversations still listed (`selectedIds`).
+            let listed: std::collections::HashSet<String> = self.mailbox.threads.iter().map(|t| t.id.clone()).collect();
+            self.multi.selection.retain(|id| listed.contains(id));
             if open_gone {
                 self.list.detached = None;
                 self.mailbox.detached = None;
@@ -1156,6 +1186,10 @@ impl WaftApp {
         // A mailbox shown that was removed meanwhile.
         if self.sidebar.active_account.as_ref().is_some_and(|id| !self.mailbox.accounts.iter().any(|a| &a.id == id)) {
             self.show_account(None, cx);
+        }
+        if samples_left {
+            let title = self.lang.t("示例邮件已移除");
+            self.toast(super::toast::ToastKind::Success, title, None, cx);
         }
     }
 

@@ -94,6 +94,24 @@ fn shown(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Shown>
     .map_err(gone)
 }
 
+/// A read made stale by a later choice: dropped when it comes back, leaving the list as `check`
+/// found it. Reads run on other threads and may come back in any order; the stale one may
+/// land after the list already shows the later choice (the steps below make it land last),
+/// so it is waited for (up to ten seconds), not assumed to be in. The count it reached, or
+/// the error `stale` names.
+async fn stale_dropped(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, stale: &str, before: usize, got: &Shown) -> Step<usize> {
+    let waited = wait_until(this, cx, stale, |app| app.list.dropped > before).await;
+    let now = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
+    if waited.is_err() {
+        return Err(format!("{stale}: dropped {before} → {now}, {} listed", got.ids.len()));
+    }
+    let after = shown(this, cx)?;
+    if after.ids != got.ids || after.has_more != got.has_more || after.footer != got.footer || after.limit != got.limit {
+        return Err(format!("{stale}: the stale read changed the list, {} listed, {} before", after.ids.len(), got.ids.len()));
+    }
+    Ok(now)
+}
+
 /// Every conversation of the scope, read whole.
 async fn everything(core: &Core, cx: &mut AsyncWindowContext, scope: &ListScope) -> Step<Vec<String>> {
     let (core, query) = (core.clone(), scope.query(1_000_000, None, None));
@@ -382,18 +400,19 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     }
 
     // Stale reads are dropped: two scopes chosen before the first read came back, and a
-    // page asked for before a filter changed.
+    // page asked for before a filter changed. Each stale read comes back last (300 ms against
+    // 30 ms), after the list shows the later choice, which it must leave as it is.
     let dropped = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
     update(cx, &mut |app, window, cx| {
         app.list.delay = Some(Duration::from_millis(300));
         app.select_account(Some("acct-personal".into()), window, cx);
+        app.list.delay = Some(Duration::from_millis(30));
         app.select_folder("archive", None, cx);
     })?;
     let got = check(this, &core, cx, "acct-personal archive, chosen right after acct-personal", PAGE_SIZE).await?;
-    let (now, folder, account) = this
-        .update(cx, |app, _| (app.list.dropped, app.folder, app.sidebar.active_account.clone()))
-        .map_err(gone)?;
-    if now < dropped + 1 || folder != "archive" || account.as_deref() != Some("acct-personal") {
+    let now = stale_dropped(this, cx, "stale scope", dropped, &got).await?;
+    let (folder, account) = this.update(cx, |app, _| (app.folder, app.sidebar.active_account.clone())).map_err(gone)?;
+    if folder != "archive" || account.as_deref() != Some("acct-personal") {
         return Err(format!("stale scope: dropped {} → {now}, {folder} of {account:?}", dropped));
     }
     let wrong = this.update(cx, |app, _| app.mailbox.threads.iter().filter(|t| t.account_id != "acct-personal").count()).map_err(gone)?;
@@ -415,6 +434,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
                 dropped = app.list.dropped;
                 app.list.delay = Some(Duration::from_millis(300));
                 app.load_more(cx);
+                app.list.delay = Some(Duration::from_millis(30));
                 app.set_filters(true, false, cx);
                 asked = true;
             }
@@ -427,8 +447,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         }
     }
     let got = check(this, &core, cx, "未读, chosen while a page was being read", PAGE_SIZE).await?;
-    let now = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
-    if now < dropped + 1 || got.ids.len() > PAGE_SIZE {
+    let now = stale_dropped(this, cx, "stale page", dropped, &got).await?;
+    if got.ids.len() > PAGE_SIZE {
         return Err(format!("stale page: dropped {dropped} → {now}, {} listed", got.ids.len()));
     }
 

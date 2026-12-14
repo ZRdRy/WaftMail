@@ -750,10 +750,12 @@ impl WaftApp {
 
     /// The bodies whose remote pictures are now allowed or blocked when they weren't before
     /// (阻止远程图片 switched, a security verdict or the spam state changed), made again; the
-    /// others are left as they are, as React keeps a frame whose `srcDoc` didn't change.
+    /// others are left as they are, as React keeps a frame whose `srcDoc` didn't change. A body
+    /// still being made counts too: a verdict that lands before its first body (a local check
+    /// faster than the layout) would otherwise leave it with the pictures it was asked with.
     pub(super) fn refresh_remote_images(&mut self) {
         let Some(mut view) = self.reader.thread.take() else { return };
-        for card in view.cards.iter_mut().filter(|c| c.body.is_some()) {
+        for card in view.cards.iter_mut().filter(|c| c.body.is_some() || c.building) {
             if self.allows_remote_images(card) != card.remote_images {
                 self.rebuild_card_body(card);
             }

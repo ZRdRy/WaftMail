@@ -1,0 +1,227 @@
+//! The calendar WebKit opens under a `datetime-local` field on macOS, for the custom snooze
+//! time (app/custom_snooze.rs): AppKit's own NSDatePicker in a borderless child window under
+//! the field, made as WebKit makes it (datetime_popover.m). So it looks and behaves as
+//! WebKit's does: ◀ and ▶ change the month, ● goes back to the chosen date's month, today's
+//! date is drawn in the accent colour and the chosen one on a grey square, days outside the
+//! limits are grey and a click on one chooses the nearest limit, and light or dark follows the
+//! page. A click on a day chooses it and keeps the field's time; the calendar stays open.
+//!
+//! As in WebKit, it opens when the field is clicked (not when it gets the focus), follows the
+//! value as it is typed, and closes when the field loses the focus or goes away. It never takes
+//! the keyboard: keys go on editing the field. Other systems have no calendar (WebView2 and
+//! WebKitGTK draw their own); the field works by keyboard there.
+
+use chrono::NaiveDateTime;
+use gpui::{Bounds, Pixels, Window};
+
+/// `<input type=datetime-local>`'s maximum (275760-09-13T00:00Z), which WebKit hands the picker
+/// when the field has none.
+const MAXIMUM_MS: f64 = 8.64e15;
+
+/// A wall-clock time as the picker takes it: its digits read as UTC.
+fn wall_ms(value: NaiveDateTime) -> f64 {
+    value.and_utc().timestamp_millis() as f64
+}
+
+/// The date the picker chose, to the minute (WebKit's `yyyy-MM-dd'T'HH:mm`).
+pub fn from_wall_ms(ms: f64) -> Option<NaiveDateTime> {
+    use chrono::Timelike;
+    let at = chrono::DateTime::from_timestamp_millis(ms.round() as i64)?.naive_utc();
+    at.with_second(0)?.with_nanosecond(0)
+}
+
+/// What the calendar was last given, to leave AppKit alone while nothing changes.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    anchor: [f32; 4],
+    value: Option<NaiveDateTime>,
+    min: NaiveDateTime,
+    dark: bool,
+}
+
+/// The open calendar; dropping it closes it.
+pub struct Calendar {
+    #[cfg(target_os = "macos")]
+    handle: *mut std::ffi::c_void,
+    shown: Shown,
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::cell::RefCell;
+
+    use chrono::NaiveDateTime;
+    use futures::channel::mpsc::UnboundedSender;
+
+    unsafe extern "C" {
+        pub fn waft_date_picker_show(
+            ns_view: *mut std::ffi::c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            value: f64,
+            minimum: f64,
+            maximum: f64,
+            dark: bool,
+            chosen: extern "C" fn(f64),
+        ) -> *mut std::ffi::c_void;
+        pub fn waft_date_picker_update(
+            handle: *mut std::ffi::c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            value: f64,
+            minimum: f64,
+            maximum: f64,
+            dark: bool,
+        );
+        pub fn waft_date_picker_close(handle: *mut std::ffi::c_void);
+        pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64);
+        pub fn waft_date_picker_value(handle: *mut std::ffi::c_void) -> f64;
+        pub fn waft_date_picker_shown(handle: *mut std::ffi::c_void) -> bool;
+    }
+
+    thread_local! {
+        /// Where the open calendar's choices go (one calendar at a time, on the main thread).
+        pub static CHOSEN: RefCell<Option<UnboundedSender<NaiveDateTime>>> = const { RefCell::new(None) };
+    }
+
+    /// `didChooseDate:` (AppKit's target-action, on the main thread).
+    pub extern "C" fn chosen(ms: f64) {
+        let Some(value) = super::from_wall_ms(ms) else { return };
+        CHOSEN.with(|sender| {
+            if let Some(sender) = sender.borrow().as_ref() {
+                let _ = sender.unbounded_send(value);
+            }
+        });
+    }
+}
+
+fn anchor_of(bounds: Bounds<Pixels>) -> [f32; 4] {
+    [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)]
+}
+
+impl Calendar {
+    /// Opens the calendar under `field` (its border box in the window), showing `value` (or now,
+    /// within the limits, while the value is incomplete) with nothing before `min` to choose.
+    /// The dates chosen in it arrive on the receiver.
+    #[cfg(target_os = "macos")]
+    pub fn open(
+        window: &Window,
+        field: Bounds<Pixels>,
+        value: Option<NaiveDateTime>,
+        min: NaiveDateTime,
+        dark: bool,
+    ) -> Option<(Calendar, futures::channel::mpsc::UnboundedReceiver<NaiveDateTime>)> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let view = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr(),
+            _ => return None,
+        };
+        let shown = Shown { anchor: anchor_of(field), value, min, dark };
+        let [x, y, w, h] = shown.anchor.map(f64::from);
+        // SAFETY: the window's own NSView, on the main thread (GPUI's); the picker keeps a
+        // weak reference to it and is released by `Drop`.
+        let handle = unsafe {
+            mac::waft_date_picker_show(
+                view,
+                x,
+                y,
+                w,
+                h,
+                value.map_or(f64::NAN, wall_ms),
+                wall_ms(min),
+                MAXIMUM_MS,
+                dark,
+                mac::chosen,
+            )
+        };
+        if handle.is_null() {
+            return None;
+        }
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        mac::CHOSEN.with(|chosen| *chosen.borrow_mut() = Some(sender));
+        Some((Calendar { handle, shown }, receiver))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn open(
+        _: &Window,
+        _: Bounds<Pixels>,
+        _: Option<NaiveDateTime>,
+        _: NaiveDateTime,
+        _: bool,
+    ) -> Option<(Calendar, futures::channel::mpsc::UnboundedReceiver<NaiveDateTime>)> {
+        None
+    }
+
+    /// The field moved, its value changed or the limit or the appearance did (`updatePicker`).
+    pub fn update(&mut self, field: Bounds<Pixels>, value: Option<NaiveDateTime>, min: NaiveDateTime, dark: bool) {
+        let shown = Shown { anchor: anchor_of(field), value, min, dark };
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        #[cfg(target_os = "macos")]
+        {
+            let [x, y, w, h] = shown.anchor.map(f64::from);
+            // SAFETY: the picker made by `open`, not yet closed.
+            unsafe {
+                mac::waft_date_picker_update(self.handle, x, y, w, h, value.map_or(f64::NAN, wall_ms), wall_ms(min), MAXIMUM_MS, dark)
+            };
+        }
+    }
+}
+
+/// For tests/calendar_e2e.rs (app/custom_snooze/calendar_e2e.rs).
+#[cfg(target_os = "macos")]
+impl Calendar {
+    /// A click at `x`, `y` points from the calendar's top left, as AppKit gets a person's.
+    pub fn click(&self, x: f64, y: f64) {
+        // SAFETY: the picker made by `open`, not yet closed; on the main thread.
+        unsafe { mac::waft_date_picker_click(self.handle, x, y) }
+    }
+
+    /// The date the picker shows as chosen.
+    pub fn shown_value(&self) -> Option<NaiveDateTime> {
+        // SAFETY: as above.
+        from_wall_ms(unsafe { mac::waft_date_picker_value(self.handle) })
+    }
+
+    /// The calendar's window is on screen, over the field's window.
+    pub fn on_screen(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { mac::waft_date_picker_shown(self.handle) }
+    }
+}
+
+impl Drop for Calendar {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            mac::CHOSEN.with(|chosen| *chosen.borrow_mut() = None);
+            // SAFETY: the picker made by `open`, closed once.
+            unsafe { mac::waft_date_picker_close(self.handle) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn wall_clock_times_go_through_the_picker_unchanged() {
+        for v in ["2026-12-14 12:30", "2027-02-28 00:00", "2028-02-29 23:59"] {
+            assert_eq!(from_wall_ms(wall_ms(at(v))), Some(at(v)), "{v}");
+        }
+        // What the picker hands back carries seconds; the field keeps minutes.
+        assert_eq!(from_wall_ms(wall_ms(at("2026-12-22 12:30")) + 42_500.), Some(at("2026-12-22 12:30")));
+    }
+}

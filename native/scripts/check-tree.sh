@@ -10,7 +10,15 @@ full=0
 if [ "$#" -eq 0 ]; then set -- -p waftmail-native -p waftmail-core --tests; full=1; fi
 # Only a full check (no arguments) records the tree status the coordinator watches.
 if [ "$full" = 1 ]; then status="target/tree-status.txt"; else status=/dev/null; fi
-out=$(scripts/locked.sh cargo check --release "$@" --message-format short 2>&1 || true)
+# A type check needs no binary, so it doesn't wait behind window tests for the build lock.
+# It runs the toolchain's stock cargo (the fork used for builds always writes into the shared
+# target directory) with a target directory of its own, under its own lock, at low priority
+# so that window tests and measurements running at the same time keep the machine.
+check_dir="$HOME/.cargo/targets/WaftMail-native-check"
+stock_cargo="$HOME/.cargo/bin/cargo.rustup"
+[ -x "$stock_cargo" ] || stock_cargo=cargo
+mkdir -p target
+out=$(CARGO_TARGET_DIR="$check_dir" lockf -k target/.check.lock nice -n 19 "$stock_cargo" check --release "$@" --message-format short 2>&1 || true)
 errors=$(printf '%s\n' "$out" | grep -E '^[^ ]+:[0-9]+:[0-9]+: error' || true)
 if [ -z "$errors" ]; then
   echo "$(date +%H:%M:%S) tree compiles" > "$status"

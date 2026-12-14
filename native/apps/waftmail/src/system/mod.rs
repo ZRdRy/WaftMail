@@ -20,6 +20,8 @@ pub mod release;
 pub mod shell;
 pub mod single_instance;
 pub mod window;
+/// The title bar and frame in the window's colours on Windows (windows_appearance.rs).
+pub mod windows_appearance;
 
 use std::sync::OnceLock;
 
@@ -52,6 +54,8 @@ pub enum SystemEvent {
     ItemMoved,
     /// The notification permission was read.
     Permission(notify::Permission),
+    /// An agent's `draft open` came while there was no main window (release.rs).
+    AgentDraft,
 }
 
 static EVENTS: OnceLock<UnboundedSender<SystemEvent>> = OnceLock::new();
@@ -92,8 +96,8 @@ pub struct System {
     pub front_window: Option<gpui::AnyWindowHandle>,
     pub notifier: std::sync::Arc<dyn notify::Notifier>,
     pub autostart: autostart::Backend,
-    /// The main window was closed for good by the memory probe (demo.rs
-    /// `system-release-probe`); the app runs on without a window.
+    /// The hidden main window was let go (release.rs); the app runs on without a window
+    /// until something asks for it.
     pub released: bool,
     _subscription: Option<waftmail_core::Subscription>,
 }
@@ -152,6 +156,23 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         }
     })
     .detach();
+    // At quit, whether or not there is a main window (it may have been let go, release.rs,
+    // and its own quit handlers with it): what the interface saved is written and the Agent
+    // socket closes (the desktop's `RunEvent::Exit`).
+    if let Some(core) = core.clone() {
+        cx.on_app_quit(move |_| {
+            if let Err(e) = core.flush_ui_values() {
+                eprintln!("[waftmail-native] could not save interface state: {e}");
+            }
+            #[cfg(target_os = "macos")]
+            {
+                core.set_agent_compose_opener(None);
+                core.stop_agent_bridge();
+            }
+            async {}
+        })
+        .detach();
+    }
     // Like Tauri's: the app ends when its last window has closed (a hidden one still counts).
     cx.on_window_closed(|cx, _| {
         let released = cx.try_global::<System>().is_some_and(|s| s.released);
@@ -166,16 +187,24 @@ fn handle(event: SystemEvent, cx: &mut App) {
     match event {
         SystemEvent::Show => show_main(cx),
         SystemEvent::OpenConversation(id) => {
+            // Built again first if it was let go, then the conversation opened over what it
+            // showed.
             show_main(cx);
-            if let (Some(main), Some(id)) = (main_window(cx), id) {
-                let _ = main.handle.update(cx, |app, window, cx| app.show_conversation(&id, window, cx));
-            }
+            release::when_built(cx, move |cx| {
+                if let (Some(main), Some(id)) = (main_window(cx), id) {
+                    let _ = main.handle.update(cx, |app, window, cx| app.show_conversation(&id, window, cx));
+                }
+            });
         }
         SystemEvent::Compose => {
             shell::window_shown(cx);
-            if let Some(main) = main_window(cx) {
-                let _ = main.handle.update(cx, |app, window, cx| app.compose_from_system(window, cx));
-            }
+            // main_window.rs `request_compose`: a window let go is built, out of sight.
+            release::open(release::Then::StayHidden, cx);
+            release::when_built(cx, |cx| {
+                if let Some(main) = main_window(cx) {
+                    let _ = main.handle.update(cx, |app, window, cx| app.compose_from_system(window, cx));
+                }
+            });
         }
         SystemEvent::Quit => quit(cx),
         SystemEvent::NewMail(news) => notify::announce(news, cx),
@@ -188,6 +217,7 @@ fn handle(event: SystemEvent, cx: &mut App) {
         SystemEvent::DataChanged => shell::data_changed(cx),
         SystemEvent::ItemMoved => shell::check_item_place(cx),
         SystemEvent::Permission(state) => notify::set_permission(state, cx),
+        SystemEvent::AgentDraft => release::open_agent_drafts(cx),
     }
 }
 
@@ -223,7 +253,6 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
     window.on_window_should_close(cx, |window, cx| window::should_close_main(window, cx));
     window::keep_frame(window, view, cx);
     notify::follow_activation(window, view, cx);
-    release::follow_visibility(window);
 }
 
 /// 退出 Waft (the menu bar item's and the tray's menus, ⌘Q, the app menu): each compose
@@ -241,9 +270,12 @@ pub fn quit(cx: &mut App) {
 }
 
 /// `tray::show_main`: the Dock icon comes back first, then the window is shown, restored
-/// and focused.
+/// and focused; built again first if it was let go in the background (release.rs).
 pub fn show_main(cx: &mut App) {
     shell::window_shown(cx);
+    if release::open(release::Then::Show, cx) {
+        return;
+    }
     if let Some(main) = main_window(cx) {
         window::show(&main, cx);
     }

@@ -15,12 +15,16 @@ run options:
   --stretch S         longest locked stretch (default 840)
   --tag NAME          results subdirectory (default: "unlocked" or "locked")
   --cooldown S        override every scenario's cool-down (seconds)
+  --attempts N        locked: a stretch in which a compiler or linker ran (2 s samples, ps) or a
+                      run failed is set aside under <work>/discarded and run again, up to N times
 """
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,22 +32,22 @@ NATIVE = HERE.parent.parent
 REPO = NATIVE.parent
 WORK = Path(os.environ.get("WAFT_BENCH_WORK", Path(os.environ.get("TMPDIR", "/tmp")) / "waft-bench")).resolve()
 
-# (scenario, run.py extra args, expected seconds for one run, cool-down)
+# (scenario, run.py extra args, seconds one run takes, measured on the development machine)
 SCENARIOS = {
-    "idle": ("idle", [], 330),
-    "read": ("read:1000", ["--cooldown", "120"], 420),
-    "complex": ("complex:20", ["--cooldown", "90"], 150),
-    "images": ("images", ["--cooldown", "90"], 150),
-    "accounts": ("accounts:10", ["--cooldown", "90"], 140),
-    "compose": ("compose:20", ["--cooldown", "90"], 160),
-    "settings": ("settings:30", ["--cooldown", "90"], 140),
-    "translate": ("translate:20", ["--cooldown", "90"], 150),
-    "scroll": ("scroll:10", ["--cooldown", "30"], 70),
-    "background": ("background", ["--cooldown", "30"], 380),
-    "stability": ("stability:30", ["--cooldown", "120", "--interval", "1000", "--limit", "2100", "--leaks"], 2080),
+    "idle": ("idle", [], 312),
+    "read": ("read:1000", ["--cooldown", "120"], 330),
+    "complex": ("complex:20", ["--cooldown", "90"], 120),
+    "images": ("images", ["--cooldown", "90"], 115),
+    "accounts": ("accounts:10", ["--cooldown", "90"], 120),
+    "compose": ("compose:20", ["--cooldown", "90"], 135),
+    "settings": ("settings:30", ["--cooldown", "90"], 125),
+    "translate": ("translate:20", ["--cooldown", "90"], 125),
+    "scroll": ("scroll:10", ["--cooldown", "30"], 55),
+    "background": ("background", ["--cooldown", "30"], 345),
+    "stability": ("stability:30", ["--cooldown", "120", "--interval", "1000", "--limit", "2100", "--leaks"], 1990),
     # Shorter forms for the locked stretches (CPU and latency; memory comes from the full forms).
-    "idle-cpu": ("idle", ["--idle", "180"], 210),
-    "read-300": ("read:300", ["--cooldown", "30"], 140),
+    "idle-cpu": ("idle", ["--idle", "180"], 195),
+    "read-300": ("read:300", ["--cooldown", "30"], 100),
 }
 DEFAULT = ["idle", "read", "complex", "images", "accounts", "compose", "settings", "translate", "scroll", "background"]
 
@@ -133,14 +137,49 @@ def run(opts) -> None:
         length += cost
     if current:
         batches.append(current)
-    for batch in batches:
-        spec = WORK / "runs" / "batch.json"
-        spec.parent.mkdir(parents=True, exist_ok=True)
-        spec.write_text(json.dumps({"results": str(results), "runs": batch}))
-        cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
-        if COOLDOWN is not None:
-            cmd += ["--cooldown", str(COOLDOWN)]
-        subprocess.run(cmd)
+    for number, batch in enumerate(batches, 1):
+        for attempt in range(1, opts.attempts + 1):
+            spec = WORK / "runs" / "batch.json"
+            spec.parent.mkdir(parents=True, exist_ok=True)
+            spec.write_text(json.dumps({"results": str(results), "runs": batch}))
+            cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
+            if COOLDOWN is not None:
+                cmd += ["--cooldown", str(COOLDOWN)]
+            subprocess.run(cmd)
+            # A stretch that met a compiler (the type checks run outside the lock) or a failed run
+            # is set aside, not reported, and run again.
+            why = [d for d in (disturbed(results, app, key, rep) for app, key, rep in batch) if d]
+            if not why:
+                print(f"stretch {number}/{len(batches)}: clean", flush=True)
+                break
+            aside = WORK / "discarded" / tag / f"stretch{number}-attempt{attempt}-{int(time.time())}"
+            for app, key, rep in batch:
+                d = run_dir(results, app, key, rep)
+                if d.exists():
+                    (aside / app / d.parent.name).mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(d), str(aside / app / d.parent.name / d.name))
+            print(f"stretch {number}/{len(batches)} attempt {attempt} set aside: {'; '.join(why)}", flush=True)
+
+
+def run_dir(results: Path, app: str, key: str, rep: int) -> Path:
+    return results / app / scenario(key)[0].replace(":", "-") / f"rep{rep}"
+
+
+def disturbed(results: Path, app: str, key: str, rep: int):
+    """Why this run doesn't count as a clean locked run, or None."""
+    meta = run_dir(results, app, key, rep) / "meta.json"
+    if not meta.exists():
+        return f"{app} {key} rep{rep}: no result"
+    m = json.loads(meta.read_text())
+    if m.get("status") != "ok":
+        return f"{app} {key} rep{rep}: {m.get('status')}"
+    during = m.get("during", {})
+    if during.get("builders_cpu_max", 0) >= BUILD_CPU_LIMIT:
+        return f"{app} {key} rep{rep}: compilers at {during['builders_cpu_max']} % CPU"
+    return None
+
+
+BUILD_CPU_LIMIT = 20.0  # % of a core used by compilers and linkers (ps) at any 2 s sample
 
 
 def batch(spec_path: str) -> None:
@@ -159,6 +198,7 @@ def main() -> None:
     ap.add_argument("--stretch", type=int, default=840)
     ap.add_argument("--tag")
     ap.add_argument("--cooldown", type=int)
+    ap.add_argument("--attempts", type=int, default=3, help="locked: tries per stretch before giving up on a clean one")
     opts = ap.parse_args()
     global COOLDOWN
     COOLDOWN = opts.cooldown

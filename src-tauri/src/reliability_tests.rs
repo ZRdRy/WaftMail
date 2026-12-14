@@ -5370,3 +5370,62 @@ fn each_kind_of_mailbox_is_told_where_restored_mail_goes() {
     assert_eq!(destination(&outlook, &format!("{}:drafts", outlook.id)).as_deref(), Some("drafts"));
     assert_eq!(destination(&outlook, &folder).as_deref(), Some("AAMkAD-clients"));
 }
+
+#[test]
+fn gmail_and_outlook_syncs_keep_read_and_star_changes_that_still_wait_to_be_sent() {
+    for provider in [ProviderKind::Gmail, ProviderKind::Outlook] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "api-flags", provider.clone(), AuthMethod::Oauth);
+        let a = account.id.clone();
+        let inbox = format!("{a}:inbox");
+        // A message as the Gmail or Outlook sync stores it: no UID, its provider id.
+        let fetched = |n: u32, unread: bool, starred: bool| {
+            let mut m = source(&a, &inbox, 0, &format!("api{n}"));
+            m.id = format!("{a}:api:m{n}");
+            m.remote_uid = None;
+            m.uid_validity = None;
+            m.provider_msg_id = Some(format!("m{n}"));
+            m.rfc_message_id = format!("<api-{n}@example.invalid>");
+            (m.is_unread, m.is_starred) = (unread, starred);
+            m
+        };
+        let first = db.upsert_message(fetched(1, true, false)).unwrap();
+        let second = db.upsert_message(fetched(2, true, false)).unwrap();
+        // What the server says, written as the sync writes it.
+        let sync = |one: (bool, bool), two: (bool, bool)| {
+            db.upsert_received_messages_batch(vec![(fetched(1, one.0, one.1), None), (fetched(2, two.0, two.1), None)]).unwrap();
+        };
+        let state = |thread: &str| {
+            let summary = db.get_thread_detail(thread).unwrap().unwrap().summary;
+            (summary.is_unread, summary.is_starred)
+        };
+
+        // Marked read here, not sent yet: the server's older "unread" does not undo it.
+        let op = act(&db, &first, "read").remove(0);
+        assert_eq!(payload_of(&op).provider_msg_ids, ["m1"], "{provider:?}");
+        sync((true, false), (true, false));
+        assert_eq!((state(&first), state(&second)), ((false, false), (true, false)), "{provider:?}");
+        db.fail_pending_op(&op.op_id, "timeout").unwrap();
+        sync((true, false), (true, false));
+        assert_eq!(state(&first), (false, false), "{provider:?}: retried later, still wins");
+        db.mark_op_for_review(&op.op_id, "refused").unwrap();
+        sync((true, false), (true, false));
+        assert_eq!(state(&first), (true, false), "{provider:?}: given up, the server applies");
+
+        // Sent: the server's flags apply, including later changes made elsewhere.
+        let op = act(&db, &first, "read").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync((false, false), (false, false));
+        assert_eq!((state(&first), state(&second)), ((false, false), (false, false)), "{provider:?}");
+        sync((true, false), (false, false));
+        assert_eq!(state(&first), (true, false), "{provider:?}: nothing queued, the server applies");
+
+        // Only the flag the change sets: a queued star is kept, the read mark follows the server.
+        let op = act(&db, &first, "star").remove(0);
+        sync((false, false), (false, true));
+        assert_eq!((state(&first), state(&second)), ((false, true), (false, true)), "{provider:?}");
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync((false, false), (false, true));
+        assert_eq!(state(&first), (false, false), "{provider:?}");
+    }
+}

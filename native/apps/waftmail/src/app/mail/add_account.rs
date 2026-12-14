@@ -29,6 +29,7 @@ use waftmail_core::models::{
 };
 
 use super::controls::{ease_apple, field_style, icon_button, press_button, spinner, Reveal, Size, Variant};
+use super::probe::probe;
 use super::provider_id;
 use crate::app::toast::ToastKind;
 use crate::app::{MenuAction, WaftApp};
@@ -831,6 +832,8 @@ impl WaftApp {
         state.test_result = None;
         state.test_reveal.set(false);
         cx.notify();
+        // The website icon loads alongside detection and appears in the header when ready.
+        crate::domain_icon::load(&address, Some(&core), cx);
         let task = core.discover_autoconfig(&address);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -1232,7 +1235,13 @@ impl WaftApp {
                     icon_button(t, "add-account-back", "arrow-left", 16., lang.t("返回服务商列表"), false, None, false)
                         .on_click(cx.listener(|app, _, window, cx| app.add_account_back(window, cx))),
                 )
-                .child(provider_icon(&provider_id(&preset.id), 20., t))
+                // The detected domain's website icon once it has come (`detectedIcon`).
+                .child(match state.detection.as_ref().map(|(email, _)| email) {
+                    Some(email) if provider_id(&preset.id) == "customImap" && crate::domain_icon::icon(email).is_some() => {
+                        crate::compose::domain_icon(email, "", 20., t)
+                    }
+                    _ => provider_icon(&provider_id(&preset.id), 20., t),
+                })
                 .child(title(lang.tf("连接 {0}", &[&lang.t(&preset.name)]))),
             None => div()
                 .flex()
@@ -1831,7 +1840,7 @@ impl WaftApp {
             );
             // The password.
             let visible = state.show_password;
-            let password_box = self.form_box(Field::Password, 36., 12., 40., false).child(
+            let password_box = self.form_box(Field::Password, 36., 12., 40., false).children(probe("add-account-password")).child(
                 div()
                     .id("add-account-eye")
                     .absolute()
@@ -2342,6 +2351,16 @@ impl WaftApp {
     /// What the form shows of a test or an addition, for the end-to-end run.
     pub(crate) fn add_account_result(&self) -> Option<(bool, String)> {
         self.mail.add_account.as_ref().and_then(|s| s.test_result.clone())
+    }
+
+    /// The password field's input, for the end-to-end run's input method.
+    pub(crate) fn add_account_password_input(&self) -> Option<Entity<TextInput>> {
+        self.mail.add_account.as_ref().map(|s| s.input(Field::Password).clone())
+    }
+
+    /// Whether 添加并同步 (or 测试收发连接) has started.
+    pub(crate) fn add_account_sent(&self) -> bool {
+        self.mail.add_account.as_ref().is_some_and(|s| s.testing || s.submitting)
     }
 
     pub(crate) fn add_account_busy(&self) -> bool {

@@ -4,17 +4,22 @@
 //! what they reach.
 //!
 //! `mail-accounts-e2e`: 添加邮箱账号 opens by itself on the empty data folder and adds the
-//! mailbox; then each way in opens it again and Escape closes it: the sidebar's 添加邮箱, the
-//! account popover's 添加邮箱账号…, the palette (⌘K, "tjzh", Enter) and Settings › 账号's
-//! 添加邮箱账号. In 本地存储 (管理): 清理旧邮件正文 frees a large old body (已释放 … 本地空间);
-//! with one mail gone from the server, 清理附件缓存 removes the empty attachment that can still
-//! be downloaded (已清理本地内容，数据库空间可供复用), then finds nothing it may remove
-//! (当前没有可清理的本地副本). An archive whose confirmation is lost (the connection drops after
-//! UID MOVE) waits for review: the strip's 去处理 opens Settings › 账号, where 采用服务器状态
-//! settles it.
+//! mailbox with Return in the password field, typed with the keys and its last word composed
+//! in an input method (Return while composing adds nothing); then each way in opens it again
+//! and Escape closes it: the sidebar's 添加邮箱, the account popover's 添加邮箱账号…, the
+//! palette (⌘K, "tjzh", Enter) and Settings › 账号's 添加邮箱账号. In 本地存储 (管理):
+//! 清理旧邮件正文 frees a large old body (已释放 … 本地空间); with one mail gone from the
+//! server, 清理附件缓存 removes the empty attachment that can still be downloaded
+//! (已清理本地内容，数据库空间可供复用), then finds nothing it may remove
+//! (当前没有可清理的本地副本). An archive whose confirmation is lost (the connection drops
+//! after UID MOVE) waits for review: the strip's 去处理 opens Settings › 账号, where
+//! 采用服务器状态 settles it.
 //!
 //! `mail-review-retry-e2e`: a star the server refuses five times waits for review; once the
 //! server takes flags again, 重新提交 sends it.
+//!
+//! `mail-groups-e2e` (on `--seed`'s sample mailboxes, no servers): 邮箱分组's suggestions taken
+//! with Return and with a click (`groups_e2e_demo`).
 //!
 //! The test is asked for each change on the servers with a line on stdout and answers with a
 //! file in `WAFT_E2E_ACK_DIR`. Every toast shown is printed (`[accounts-e2e] toast: …`). Prints
@@ -24,7 +29,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{AsyncWindowContext, Context, EntityInputHandler, Focusable, WeakEntity, Window};
 
 use super::{probe, thread_by_subject, toast_titled, wait_for, MailAction, StripView, E2E_PASSWORD, E2E_USER};
 use crate::app::settings::values::Page;
@@ -145,15 +150,18 @@ impl Run {
         Ok(())
     }
 
-    /// 添加邮箱账号 open by itself on the empty data folder; the loopback mailbox added in it,
-    /// synced and listed. Returns its id.
+    /// 添加邮箱账号 open by itself on the empty data folder; the loopback mailbox added in it
+    /// with Return in the password field (`password_with_input_method`), synced and listed.
+    /// Returns its id.
     async fn add_account(&self, imap: u16, smtp: u16, cx: &mut AsyncWindowContext) -> Result<String, String> {
         self.wait(cx, "添加邮箱账号 opened by itself on the empty data folder", 10, |app| app.add_account_open()).await?;
         self.update(cx, |app, window, cx| {
             app.choose_preset("customImap", window, cx);
-            app.fill_add_account(E2E_USER, E2E_PASSWORD, Some(("127.0.0.1", imap, "127.0.0.1", smtp)), cx);
-            app.add_password_account(window, cx);
+            app.fill_add_account(E2E_USER, "", Some(("127.0.0.1", imap, "127.0.0.1", smtp)), cx);
         })?;
+        self.password_with_input_method(cx).await?;
+        probe::key(cx, "enter").await?;
+        self.wait(cx, "Return in the password field started 添加并同步", 10, |app| app.add_account_sent() || !app.mailbox.accounts.is_empty()).await?;
         self.wait(cx, "the mailbox was added", 60, |app| !app.add_account_open() && !app.mailbox.accounts.is_empty()).await?;
         self.added.set(Some(Instant::now()));
         let account = self.update(cx, |app, _, _| app.mailbox.accounts.first().map(|a| a.id.clone()))?.ok_or("no mailbox")?;
@@ -162,6 +170,54 @@ impl Run {
         })
         .await?;
         Ok(account)
+    }
+
+    /// The password put in as a person does: a click in its field, the keys, and the last word
+    /// through an input method (as with pinyin: the letters composed, `setMarkedText`, then
+    /// committed as they are, `insertText`). Return while the word is still composing reaches
+    /// the field as just the key-down (the input method takes it to commit the word) and must
+    /// neither add the mailbox nor change the field.
+    async fn password_with_input_method(&self, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        const TYPED: &str = "l o o p b a c k - a p p -";
+        const COMPOSED: &str = "password";
+        let input = self.update(cx, |app, _, _| app.add_account_password_input())?.ok_or("添加邮箱账号 closed")?;
+        probe::click(cx, "add-account-password").await?;
+        if !self.update(cx, |_, window, cx| input.read(cx).focus_handle(cx).is_focused(window))? {
+            return Err("the click in the password field left it without the keyboard".into());
+        }
+        probe::key(cx, TYPED).await?;
+        let state = |app: &mut WaftApp, window: &mut Window, cx: &mut Context<WaftApp>| {
+            let composing = input.update(cx, |input, cx| input.marked_text_range(window, cx));
+            let sent = app.add_account_sent() || !app.add_account_open() || !app.mailbox.accounts.is_empty();
+            (input.read(cx).text().to_owned(), composing, sent)
+        };
+        let (text, _, _) = self.update(cx, state)?;
+        if text != TYPED.replace(' ', "") {
+            return Err(format!("the keys typed {} characters into the password field", text.chars().count()));
+        }
+        self.update(cx, |_, window, cx| {
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "pass", None, window, cx);
+                input.replace_and_mark_text_in_range(None, COMPOSED, None, window, cx);
+            })
+        })?;
+        probe::key_down(cx, "enter").await?;
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let (text, composing, sent) = self.update(cx, state)?;
+        if sent {
+            return Err("Return added the mailbox while the input method was composing".into());
+        }
+        if text != E2E_PASSWORD || composing.is_none() {
+            return Err(format!("Return while composing changed the password field ({} characters, composing {composing:?})", text.chars().count()));
+        }
+        self.update(cx, |_, window, cx| input.update(cx, |input, cx| input.replace_text_in_range(None, COMPOSED, window, cx)))?;
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let (text, composing, sent) = self.update(cx, state)?;
+        if sent || text != E2E_PASSWORD || composing.is_some() {
+            return Err(format!("committing the word: sent {sent}, {} characters, composing {composing:?}", text.chars().count()));
+        }
+        println!("[accounts-e2e] Return while composing left the password as it was and added nothing");
+        Ok(())
     }
 
     /// Escape closes 添加邮箱账号 (it has the keyboard as it opens).
@@ -349,5 +405,151 @@ impl Run {
             self.update(cx, |app, window, cx| app.run_mail_action(MailAction::SyncNow(Some(account.to_owned())), window, cx))?;
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
+    }
+}
+
+impl WaftApp {
+    /// `--demo mail-groups-e2e` with a new `--data-dir` and `--seed` (the two sample mailboxes,
+    /// no mail servers; tests/accounts_app_e2e.rs runs it): in Settings › 账号 each mailbox is
+    /// put in a group typed into 编辑邮箱's 邮箱分组 and saved (home, work). In the first one's
+    /// editor again a click in the field shows the suggestions; emptied (⌘A ⌫) it suggests both;
+    /// ↓ stops at the last, ↑ moves back, and Return takes the highlighted one without saving
+    /// or closing the editor; typing filters them; a click on a row takes it; 保存资料 saves it.
+    /// Prints `[accounts-e2e] PASS` and quits, or `… FAIL: …` and exits with status 1.
+    pub(super) fn groups_e2e_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mailbox.core.is_none() || self.mailbox.accounts.len() < 2 || self.mailbox.accounts.iter().any(|a| !a.group.is_empty()) {
+            println!("[accounts-e2e] FAIL: needs a new --data-dir with --seed");
+            std::process::exit(1);
+        }
+        probe::start();
+        cx.spawn_in(window, async move |this, cx| {
+            let run = Groups { this: this.clone() };
+            match run.run(cx).await {
+                Ok(()) => {
+                    println!("[accounts-e2e] PASS");
+                    cx.update(|_, cx| cx.quit()).ok();
+                }
+                Err(e) => {
+                    let shown = this
+                        .update(cx, |app, cx| format!("suggestions {:?}; 邮箱分组 {:?}; toasts {:?}", suggestions(app), group_field(app, cx), app.toast_titles()))
+                        .unwrap_or_default();
+                    println!("[accounts-e2e] FAIL: {e} ({shown})");
+                    std::process::exit(1);
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// The suggestions under 邮箱分组 and the highlighted one, while they show.
+fn suggestions(app: &WaftApp) -> Option<(Vec<String>, Option<usize>)> {
+    let editor = app.mail.accounts_page.editor.as_ref().filter(|e| !e.closing)?;
+    editor.groups.as_ref().map(|list| (list.items.clone(), list.highlighted))
+}
+
+/// What 邮箱分组 holds while an editor is open.
+fn group_field(app: &WaftApp, cx: &gpui::App) -> Option<String> {
+    let editor = app.mail.accounts_page.editor.as_ref().filter(|e| !e.closing)?;
+    Some(editor.group.read(cx).text().to_owned())
+}
+
+/// Both groups suggested, in either order.
+fn both(app: &WaftApp) -> bool {
+    suggestions(app).is_some_and(|(mut items, _)| {
+        items.sort();
+        items == ["home", "work"]
+    })
+}
+
+struct Groups {
+    this: WeakEntity<WaftApp>,
+}
+
+impl Groups {
+    async fn wait(&self, cx: &mut AsyncWindowContext, what: &str, mut check: impl FnMut(&WaftApp, &gpui::App) -> bool) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            if self.this.update(cx, |app, cx| check(app, cx)).map_err(closed)? {
+                println!("[accounts-e2e] {what}");
+                return Ok(());
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err(format!("timed out waiting for: {what}"));
+            }
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn read<R>(&self, cx: &mut AsyncWindowContext, f: impl FnOnce(&WaftApp) -> R) -> Result<R, String> {
+        self.this.update(cx, |app, _| f(app)).map_err(closed)
+    }
+
+    /// 编辑邮箱 clicked on the mailbox's row.
+    async fn open_editor(&self, cx: &mut AsyncWindowContext, id: &str) -> Result<(), String> {
+        probe::click(cx, &format!("account-edit-{id}")).await?;
+        self.wait(cx, &format!("编辑邮箱 opened {id}'s editor"), |app, _| {
+            app.mail.accounts_page.editor.as_ref().is_some_and(|e| e.account == id && !e.closing)
+        })
+        .await
+    }
+
+    /// 保存资料 clicked: the editor closes, 已保存 shows and the mailbox is in `group`.
+    async fn save(&self, cx: &mut AsyncWindowContext, id: &str, group: &str) -> Result<(), String> {
+        probe::click(cx, "profile-save").await?;
+        self.wait(cx, &format!("保存资料 put {id} in {group}"), |app, _| {
+            app.mail.accounts_page.editor.is_none()
+                && toast_titled(app, "已保存")
+                && app.mailbox.accounts.iter().any(|a| a.id == id && a.group == group)
+                && app.settings.values.account_organization.get(id).is_some_and(|o| o.group == group)
+        })
+        .await
+    }
+
+    async fn run(&self, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        probe::key(cx, "cmd-,").await?;
+        self.wait(cx, "⌘, opened Settings", |app, _| app.settings.open).await?;
+        self.this.update_in(cx, |app, window, cx| app.select_settings_page(Page::Accounts, window, cx)).map_err(closed)?;
+        self.wait(cx, "Settings › 账号 lists the two sample mailboxes", |app, _| app.settings.page == Page::Accounts && app.mail.details.len() >= 2).await?;
+        let ids: Vec<String> = self.read(cx, |app| app.mail.details.iter().take(2).map(|a| a.id.clone()).collect())?;
+        for (id, group, keys) in [(&ids[0], "home", "h o m e"), (&ids[1], "work", "w o r k")] {
+            self.open_editor(cx, id).await?;
+            probe::click(cx, "profile-group").await?;
+            probe::key(cx, keys).await?;
+            self.wait(cx, &format!("{group} typed into 邮箱分组"), |app, cx| group_field(app, cx).as_deref() == Some(group)).await?;
+            self.save(cx, id, group).await?;
+        }
+        let first = &ids[0];
+        self.open_editor(cx, first).await?;
+        probe::click(cx, "profile-group").await?;
+        self.wait(cx, "a click in 邮箱分组 shows its suggestions", |app, _| suggestions(app).is_some()).await?;
+        probe::key(cx, "cmd-a backspace").await?;
+        self.wait(cx, "emptied, it suggests both groups, none highlighted", |app, _| both(app) && suggestions(app).is_some_and(|(_, lit)| lit.is_none())).await?;
+        // ↑/↓ move the highlight without wrapping.
+        probe::key(cx, "down down down").await?;
+        self.wait(cx, "↓ stops at the last suggestion", |app, _| suggestions(app).is_some_and(|(_, lit)| lit == Some(1))).await?;
+        probe::key(cx, "up").await?;
+        self.wait(cx, "↑ moves back to the first", |app, _| suggestions(app).is_some_and(|(_, lit)| lit == Some(0))).await?;
+        if self.read(cx, |app| suggestions(app).is_some_and(|(items, _)| items[0] != "home"))? {
+            probe::key(cx, "down").await?;
+        }
+        self.wait(cx, "home is highlighted", |app, _| suggestions(app).is_some_and(|(items, lit)| lit.and_then(|i| items.get(i)).is_some_and(|g| g == "home"))).await?;
+        probe::key(cx, "enter").await?;
+        self.wait(cx, "Return took home: the field holds it, the list closed, the editor still open and unsaved", |app, cx| {
+            group_field(app, cx).as_deref() == Some("home") && suggestions(app).is_none() && !app.mail.accounts_page.profile_saving
+        })
+        .await?;
+        // Typing filters them; a click takes one.
+        probe::key(cx, "cmd-a backspace r").await?;
+        self.wait(cx, "typing r leaves work", |app, _| suggestions(app).is_some_and(|(items, _)| items == ["work"])).await?;
+        probe::key(cx, "backspace").await?;
+        self.wait(cx, "emptied again, both are suggested", |app, _| both(app)).await?;
+        let row = self.read(cx, |app| suggestions(app).and_then(|(items, _)| items.iter().position(|g| g == "work")))?.ok_or("work is not suggested")?;
+        probe::click(cx, &format!("group-suggestion-{row}")).await?;
+        self.wait(cx, "a click took work: the field holds it and the list closed", |app, cx| {
+            group_field(app, cx).as_deref() == Some("work") && suggestions(app).is_none()
+        })
+        .await?;
+        self.save(cx, first, "work").await
     }
 }

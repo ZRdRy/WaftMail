@@ -26,6 +26,9 @@ use gpui::{
 
 use super::{MenuAction, WaftApp};
 use crate::i18n::Lang;
+
+// `--demo first-run-e2e` and `first-run-check`, driven by tests/first_run_e2e.rs.
+mod e2e;
 use crate::motion::{Spring, EASE_APPLE, SPRING_GENTLE};
 use crate::theme::{shadows, Theme};
 
@@ -88,11 +91,12 @@ pub struct TourState {
 impl TourState {
     /// The phase as this data directory remembers it (`initialPhase`).
     pub fn new(core: Option<&waftmail_core::Core>, demo: Option<&str>, sample_mailbox: bool) -> Self {
-        let own_demo = demo.is_some_and(|d| d.starts_with("first-run") || d.starts_with("tour"));
+        // The first run's end-to-end runs (tests/first_run_e2e.rs) start where the directory
+        // says; its other demos start it themselves (app/intro.rs `first_run_demo`).
+        let remembered = demo.is_some_and(|d| d.starts_with("first-run-e2e") || d == "first-run-check");
         let phase = match core {
-            _ if own_demo => Phase::Done,
             None => Phase::Done,
-            Some(_) if demo.is_some() || sample_mailbox => Phase::Done,
+            Some(_) if !remembered && (demo.is_some() || sample_mailbox) => Phase::Done,
             Some(core) => match (core.ui_value(INTRO_KEY), core.ui_value(TOUR_KEY)) {
                 (Ok(intro), Ok(tour)) => initial_phase(intro.is_some(), tour.is_some()),
                 // Nothing can be remembered: leave it out rather than show it every time.
@@ -320,8 +324,9 @@ fn pieces(sentence: &str, keys: &[String]) -> Vec<Piece> {
                 word.push(c);
                 continue;
             }
-            // Latin: a word runs to its space.
-            if word.chars().last().is_some_and(|l| is_cjk(l) || "，。、；：！？）」』》〉".contains(l)) {
+            // Latin: a word runs to its space. A space after a CJK character stays with it, as
+            // the line breaks after a space, not before it ("按 " then the key cap).
+            if c != ' ' && word.chars().last().is_some_and(|l| is_cjk(l) || "，。、；：！？）」』》〉".contains(l)) {
                 out.push(Piece::Text(std::mem::take(&mut word)));
             }
             word.push(c);
@@ -661,7 +666,6 @@ impl WaftApp {
         }
         let now = Instant::now();
         let t = self.theme();
-        let lang = self.lang;
         let vw = f32::from(window.viewport_size().width);
         let vh = f32::from(window.viewport_size().height);
         // The overlay's own fade in and out.
@@ -757,7 +761,7 @@ impl WaftApp {
             let p = (now.saturating_duration_since(since).as_secs_f32() / CARD_OUT.as_secs_f32()).clamp(0., 1.);
             if p < 1. {
                 moving = true;
-                card = Some(self.tour_card(old, 1. - p, 0., vw, vh, window, cx));
+                card = Some(self.tour_card(old, 1. - p, 0., vw, vh, cx));
             } else {
                 self.tour.leaving = None;
             }
@@ -765,7 +769,7 @@ impl WaftApp {
         if card.is_none() {
             let p = eased(self.tour.card_since, CARD_IN, now);
             moving |= p < 1.;
-            card = Some(self.tour_card(self.tour.index, p, 8. * (1. - p), vw, vh, window, cx));
+            card = Some(self.tour_card(self.tour.index, p, 8. * (1. - p), vw, vh, cx));
         }
         if moving {
             window.request_animation_frame();
@@ -810,7 +814,7 @@ impl WaftApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tour_card(&mut self, index: usize, opacity: f32, rise: f32, vw: f32, vh: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn tour_card(&mut self, index: usize, opacity: f32, rise: f32, vw: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
         let lang = self.lang;
         let steps = steps();
@@ -1084,8 +1088,14 @@ mod tests {
             "现在看到的是示例邮件。登录后，你自己的邮件会同步到这台电脑上。支持 Gmail、Outlook、iCloud、QQ、163 等邮箱。",
             "登录后，你自己的邮件会同步到这台电脑上。支持 Gmail、Outlook、iCloud、QQ、163 等邮箱。",
         ]);
+        // The same in both scripts, as the desktop's zh-Hant.json has them.
+        let same_in_zh_hant = ["下一步", "上一步"];
         for lang in [Lang::ZhHant, Lang::En, Lang::Ja, Lang::Fr, Lang::Es] {
             for text in &texts {
+                if lang == Lang::ZhHant && same_in_zh_hant.contains(text) {
+                    assert_eq!(lang.t(text), *text, "{lang:?}: {text}");
+                    continue;
+                }
                 assert_ne!(lang.t(text), *text, "{lang:?}: {text}");
             }
         }

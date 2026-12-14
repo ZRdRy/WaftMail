@@ -5,8 +5,8 @@
 
 <results dir> holds one subdirectory per series of runs (e.g. `unlocked`, `locked`, `quiet`),
 each <app>/<scenario>/rep<N>/ as run.py writes them. Writes <results dir>/summary.json (every
-run's numbers), <results dir>/tables.md (median and range per scenario, old vs new) and PNG
-charts into <chart dir>.
+run's numbers), tables.md (median and range per scenario, old vs new) into both directories,
+and PNG charts into <chart dir>/<series>/.
 
 Definitions (all from the sampler's per-process phys_footprint, summed over every process the
 app is responsible for at each sample):
@@ -40,7 +40,7 @@ def kind_of(name: str, app: str) -> str:
     if "WebKit.Networking" in name:
         return "WebKit Networking"
     if "SafariPlatformSupport" in name:
-        return "AutoFill helper"
+        return "SafariPlatformSupport.Helper"
     return "other"
 
 
@@ -144,6 +144,11 @@ def run_metrics(d: Path, tag: str):
         "builds_before": meta["before"].get("build_processes"), "builds_after": meta["after"].get("build_processes"),
         "dir": str(d),
     }
+    during = meta.get("during") or {}
+    if during:
+        r["during_text"] = f"{during['load_max']:.1f}, {during['builders_cpu_max']:.0f}"
+        r["load_max_during"] = during["load_max"]
+        r["builders_cpu_max"] = during["builders_cpu_max"]
     if not ticks or not ev("first-list-frame"):
         return r
     t_spawn = meta["t_spawn"]
@@ -170,12 +175,34 @@ def run_metrics(d: Path, tag: str):
         # for activities of at least a minute.
         if span >= 60000:
             r["trend_mb_per_min"] = slope([((t - t_start) / 60000, v) for t, v in act])
+        if span >= 600000:
+            # Long runs: the first and last five minutes, and the trend once warmed up.
+            r["first5"] = median([v for t, v in act if t <= t_start + 300000])
+            r["last5"] = median([v for t, v in act if t >= t_done - 300000])
+            r["trend_second_half"] = slope([((t - t_start) / 60000, v) for t, v in act if t >= t_start + span / 2])
+            mains = [(t, total(p, "main")) for t, p in ticks if t_start <= t <= t_done]
+            r["main_first5"] = median([v for t, v in mains if t <= t_start + 300000])
+            r["main_last5"] = median([v for t, v in mains if t >= t_done - 300000])
+            r["main_trend_second_half"] = slope([((t - t_start) / 60000, v) for t, v in mains if t >= t_start + span / 2])
         r["activity_s"] = span / 1000
     if meta["scenario"] != "idle":
         cool = [v for t, v in totals if t >= t_end - 30000 and t > t_done]
         r["fallback"] = median(cool)
     else:
         r["fallback"] = None
+    if meta["scenario"] == "background" and all(ev(x) for x in ("minimize", "restore", "hide", "show")):
+        # Memory and CPU in each phase: just after start, minimised, restored, closed to the background
+        # (before and after the 120 s release), shown again.
+        tm, tr, th, ts = ev("minimize")[0][0], ev("restore")[0][0], ev("hide")[0][0], ev("show")[0][0]
+        phases = {"after start (3 s)": (t_first, tm), "minimised": (tm + 5000, tr), "restored": (tr + 5000, th),
+                  "hidden, first 2 min": (th + 5000, th + 115000), "hidden, after 2 min": (th + 125000, ts),
+                  "shown again": (ts + 5000, t_done)}
+        r["phases"] = {}
+        for name, (a, b) in phases.items():
+            if b - a < 3000:
+                continue
+            r["phases"][name] = {"mb": median([v for t, v in totals if a <= t <= b]),
+                                 "cpu_pct": 100 * counter_delta(ticks, "cpu", a, b) / 1e9 / ((b - a) / 1000)}
     # Per-process kind at the steady window.
     kinds = defaultdict(list)
     tail = [(t, p) for t, p in ticks if t_start <= t <= t_done]
@@ -184,7 +211,7 @@ def run_metrics(d: Path, tag: str):
         per = defaultdict(float)
         for p in procs.values():
             per[p["kind"]] += p["fp"] / MB
-        for k in ("main", "WebContent", "WebKit GPU", "WebKit Networking", "AutoFill helper", "other"):
+        for k in ("main", "WebContent", "WebKit GPU", "WebKit Networking", "SafariPlatformSupport.Helper", "other"):
             kinds[k].append(per.get(k, 0.0))
     r["steady_by_kind"] = {k: median(v) for k, v in kinds.items()}
     r["processes"] = sorted({p["name"] for _, procs in ticks for p in procs.values()})
@@ -194,6 +221,16 @@ def run_metrics(d: Path, tag: str):
         label = f.get("label", "")
         if label.startswith("read-"):
             r[f"mem_{label}"] = median([v for tt, v in totals if t - 5000 <= tt <= t])
+    # Reading: memory against mails read, from the 200th on (past the caches' warm-up).
+    opens = [t for t, name, f in events if name == "open" and f.get("kind") == "read"]
+    if len(opens) >= 300:
+        def near(t, kind=None):
+            vals = [total(p, kind) for tt, p in ticks if abs(tt - t) <= 600]
+            return median(vals)
+        pts = [(n / 100, near(t)) for n, t in enumerate(opens, 1) if n >= 200]
+        r["read_slope_per_100"] = slope([(x, y) for x, y in pts if y is not None])
+        pts = [(n / 100, near(t, "main")) for n, t in enumerate(opens, 1) if n >= 200]
+        r["read_slope_per_100_main"] = slope([(x, y) for x, y in pts if y is not None])
     # CPU, GPU, disk, energy.
     act_s = max(0.001, (t_done - t_start) / 1000)
     r["cpu_s_activity"] = counter_delta(ticks, "cpu", t_start, t_done) / 1e9
@@ -202,13 +239,20 @@ def run_metrics(d: Path, tag: str):
     r["gpu_pct_activity"] = 100 * r["gpu_ms_activity"] / 1000 / act_s
     r["energy_j_activity"] = counter_delta(ticks, "nj", t_start, t_done) / 1e9
     r["cpu_s_startup"] = (counter_at(ticks, "cpu", t_first + 3000) or 0) / 1e9
-    r["disk_read_mb"] = counter_delta(ticks, "dr", 0, float("inf")) / MB
-    r["disk_written_mb"] = counter_delta(ticks, "dw", 0, float("inf")) / MB
+    # Disk: each process's counters from its start (all of them start with or after the client),
+    # as last seen, summed: the whole run.
+    last = {}
+    for _, procs in ticks:
+        for pid, p in procs.items():
+            last[pid] = p
+    r["disk_read_mb"] = sum(p["dr"] for p in last.values()) / MB
+    r["disk_written_mb"] = sum(p["dw"] for p in last.values()) / MB
     if meta["scenario"] == "idle":
         # Idle CPU after the first minute (start-up work done).
         a, b = t_first + 60000, t_end
         r["idle_cpu_pct"] = 100 * counter_delta(ticks, "cpu", a, b) / 1e9 / max(0.001, (b - a) / 1000)
         r["idle_gpu_pct"] = 100 * counter_delta(ticks, "gpu", a, b) / 1e9 / max(0.001, (b - a) / 1000)
+        r["idle_settled"] = median([v for t, v in totals if t_first + 10000 <= t <= t_first + 60000])
         r["idle_cpu_pct_first_min"] = 100 * counter_delta(ticks, "cpu", t_first, t_first + 60000) / 1e9 / 60
     if meta["scenario"] != "idle":
         cool_a = t_done + 5000
@@ -246,15 +290,23 @@ def run_metrics(d: Path, tag: str):
             except json.JSONDecodeError:
                 continue
             cats = defaultdict(lambda: [0, 0])
-            for proc in fp.get("processes", []):
-                for name, c in proc.get("categories", {}).items():
+            # Each process's own memory, plus the shared memory footprint charges to one of them
+            # (IOSurfaces between the app and WebKit's processes): together the total.
+            charged = [proc.get("categories", {}) for proc in fp.get("processes", [])]
+            charged += [e.get("categories", {}) for e in fp.get("shared", []) if "specific_to_pid" in e]
+            for categories in charged:
+                for name, c in categories.items():
                     cats[name][0] += c.get("dirty", 0) + c.get("swapped", 0)
                     cats[name][1] += c.get("reclaimable", 0)
             r[which] = {
                 "total_mb": fp.get("total footprint", 0) / MB,
                 "processes": {f"{p['name']}[{p['pid']}]": p["footprint"] / MB for p in fp.get("processes", [])},
-                "categories": {k: {"dirty_mb": v[0] / MB, "reclaimable_mb": v[1] / MB} for k, v in sorted(cats.items(), key=lambda kv: -kv[1][0])[:14]},
+                "categories": {k: {"dirty_mb": v[0] / MB, "reclaimable_mb": v[1] / MB} for k, v in sorted(cats.items(), key=lambda kv: -kv[1][0])},
             }
+    lk = d / "leaks-main.txt"
+    if lk.exists():
+        m = re.search(r"(\d+) leaks? for (\d+) total leaked bytes", lk.read_text(errors="replace"))
+        r["leaks"] = {"count": int(m.group(1)), "bytes": int(m.group(2))} if m else {"error": lk.read_text(errors="replace")[:300]}
     vm = d / "vmmap-main.txt"
     if vm.exists():
         m = re.search(r"^TOTAL\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)%", vm.read_text(), re.M)
@@ -317,7 +369,7 @@ def tables(runs, tag):
             ok = sum(1 for r in rs if r["status"] == "ok")
             out.append(f"| {s} | {app} | {len(rs)} | {ok} | {fmt(g('after_start'))} | {fmt(g('peak'))} | {fmt(g('steady'))} | {fmt(g('fallback'))} | {fmt(g('trend_mb_per_min'), 1)} |")
     out.append("\n### Steady state by process (MB, median over repetitions)\n")
-    out.append("| Scenario | App | main | WebContent | WebKit GPU | WebKit Networking | AutoFill helper | other |")
+    out.append("| Scenario | App | main | WebContent | WebKit GPU | WebKit Networking | SafariPlatformSupport.Helper | other |")
     out.append("|---|---|---|---|---|---|---|---|")
     for s in scen:
         for app in ("desktop", "native"):
@@ -325,19 +377,19 @@ def tables(runs, tag):
             if not rs:
                 continue
             cells = []
-            for k in ("main", "WebContent", "WebKit GPU", "WebKit Networking", "AutoFill helper", "other"):
+            for k in ("main", "WebContent", "WebKit GPU", "WebKit Networking", "SafariPlatformSupport.Helper", "other"):
                 cells.append(fmt(stats([r.get("steady_by_kind", {}).get(k) for r in rs])))
             out.append(f"| {s} | {app} | " + " | ".join(cells) + " |")
-    out.append("\n### CPU, GPU, disk, energy during the activity (median (min–max))\n")
-    out.append("| Scenario | App | Activity s | CPU s | CPU % of a core | GPU % | Energy J | Disk read MB | Disk written MB | Data dir growth MB | Start-up CPU s |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    out.append("\n### CPU, GPU, energy during the activity; disk over the whole run (median (min–max))\n")
+    out.append("| Scenario | App | Activity s | CPU s | CPU % of a core | GPU % | Energy J | Disk read MB | Disk written MB | Data dir growth MB | WebKit dirs MB | Start-up CPU s |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in scen:
         for app in ("desktop", "native"):
             rs = by.get((s, app), [])
             if not rs:
                 continue
             g = lambda k: stats([r.get(k) for r in rs])
-            out.append(f"| {s} | {app} | {fmt(g('activity_s'))} | {fmt(g('cpu_s_activity'), 1)} | {fmt(g('cpu_pct_activity'), 1)} | {fmt(g('gpu_pct_activity'), 2)} | {fmt(g('energy_j_activity'), 0)} | {fmt(g('disk_read_mb'), 1)} | {fmt(g('disk_written_mb'), 1)} | {fmt(g('data_growth_mb'), 2)} | {fmt(g('cpu_s_startup'), 2)} |")
+            out.append(f"| {s} | {app} | {fmt(g('activity_s'))} | {fmt(g('cpu_s_activity'), 1)} | {fmt(g('cpu_pct_activity'), 1)} | {fmt(g('gpu_pct_activity'), 2)} | {fmt(g('energy_j_activity'), 0)} | {fmt(g('disk_read_mb'), 1)} | {fmt(g('disk_written_mb'), 1)} | {fmt(g('data_growth_mb'), 2)} | {fmt(g('webkit_dirs_mb'), 2)} | {fmt(g('cpu_s_startup'), 2)} |")
     idle = [(app, by.get(("idle", app), [])) for app in ("desktop", "native")]
     if any(rs for _, rs in idle):
         out.append("\n### Idle (after the first minute of the 5-minute idle run)\n")
@@ -379,26 +431,136 @@ def tables(runs, tag):
     rd = [(app, by.get(("read:1000", app), [])) for app in ("desktop", "native")]
     if any(rs for _, rs in rd):
         out.append("\n### Reading 100 / 500 / 1000 mails in a row: total memory (MB) over the 5 s before each mark\n")
-        out.append("| App | after start | 100 read | 500 read | 1000 read | 2 min after the last |")
-        out.append("|---|---|---|---|---|---|")
+        out.append("| App | after start | 100 read | 500 read | 1000 read | 2 min after the last | MB per 100 mails from the 200th: all | main process |")
+        out.append("|---|---|---|---|---|---|---|---|")
         for app, rs in rd:
             g = lambda k: stats([r.get(k) for r in rs])
-            out.append(f"| {app} | {fmt(g('after_start'))} | {fmt(g('mem_read-100'))} | {fmt(g('mem_read-500'))} | {fmt(g('mem_read-1000'))} | {fmt(g('fallback'))} |")
+            out.append(f"| {app} | {fmt(g('after_start'))} | {fmt(g('mem_read-100'))} | {fmt(g('mem_read-500'))} | {fmt(g('mem_read-1000'))} | {fmt(g('fallback'))} | {fmt(g('read_slope_per_100'), 1)} | {fmt(g('read_slope_per_100_main'), 1)} |")
+    long = [(s, app, by[(s, app)]) for s in scen for app in ("desktop", "native") if any("first5" in r for r in by.get((s, app), []))]
+    if long:
+        out.append("\n### Long runs: first and last five minutes of the activity, and the trend over its second half\n")
+        out.append("| Scenario | App | n | All processes: first 5 min | last 5 min | trend MB/min | Main process: first 5 min | last 5 min | trend MB/min |")
+        out.append("|---|---|---|---|---|---|---|---|---|")
+        for s, app, rs in long:
+            g = lambda k: stats([r.get(k) for r in rs])
+            out.append(f"| {s} | {app} | {len(rs)} | {fmt(g('first5'))} | {fmt(g('last5'))} | {fmt(g('trend_second_half'), 2)} | {fmt(g('main_first5'))} | {fmt(g('main_last5'))} | {fmt(g('main_trend_second_half'), 2)} |")
+    bg = [(app, by.get(("background", app), [])) for app in ("desktop", "native")]
+    if any(rs for _, rs in bg):
+        names = ["after start (3 s)", "minimised", "restored", "hidden, first 2 min", "hidden, after 2 min", "shown again"]
+        out.append("\n### Minimised and closed to the background: memory (MB) and CPU (% of a core) per phase\n")
+        out.append("| App | " + " | ".join(names) + " |")
+        out.append("|---|" + "---|" * len(names))
+        for app, rs in bg:
+            cells = []
+            for n in names:
+                mb = stats([r.get("phases", {}).get(n, {}).get("mb") for r in rs])
+                cpu = stats([r.get("phases", {}).get(n, {}).get("cpu_pct") for r in rs])
+                cells.append(f"{fmt(mb)} MB, {fmt(cpu, 2)} %")
+            out.append(f"| {app} | " + " | ".join(cells) + " |")
+    lk = [r for r in runs if "leaks" in r]
+    if lk:
+        out.append("\n### `leaks` on the main process after the cool-down\n")
+        out.append("| Scenario | App | rep | Leaked blocks | Leaked bytes |")
+        out.append("|---|---|---|---|---|")
+        for r in lk:
+            l = r["leaks"]
+            out.append(f"| {r['scenario']} | {r['app']} | {r['rep']} | {l.get('count', l.get('error', '?'))} | {l.get('bytes', '–')} |")
+    out.append(targets(by))
+    out.append(reductions(by, scen))
     out.append("\n### Machine state per run (1-min load average before → after; build processes seen)\n")
-    out.append("| Scenario | App | rep | status | locked | load | builds |")
-    out.append("|---|---|---|---|---|---|---|")
+    out.append("| Scenario | App | rep | status | locked | load | builds | during the run: load max, compilers' CPU max (%) |")
+    out.append("|---|---|---|---|---|---|---|---|")
     for s in scen:
         for app in ("desktop", "native"):
             for r in sorted(by.get((s, app), []), key=lambda r: r["rep"]):
-                out.append(f"| {s} | {app} | {r['rep']} | {r['status']} | {'yes' if r['locked'] else 'no'} | {r['load_before']:.1f} → {r['load_after']:.1f} | {r['builds_before']} → {r['builds_after']} |")
+                out.append(f"| {s} | {app} | {r['rep']} | {r['status']} | {'yes' if r['locked'] else 'no'} | {r['load_before']:.1f} → {r['load_after']:.1f} | {r['builds_before']} → {r['builds_after']} | {r.get('during_text', '–')} |")
     return "\n".join(out) + "\n"
+
+
+def reductions(by, scen) -> str:
+    """How much less memory the native client used than the desktop app, per scenario (medians)."""
+    rows = []
+    for sc in scen:
+        n, d = by.get((sc, "native"), []), by.get((sc, "desktop"), [])
+        if not n or not d:
+            continue
+        cells = []
+        for key in ("peak", "steady", "fallback"):
+            nm, dm = median([r.get(key) for r in n]), median([r.get(key) for r in d])
+            cells.append(f"{nm:.0f} vs {dm:.0f}: {100 * (1 - nm / dm):.0f} %" if nm and dm else "–")
+        rows.append(f"| {sc} | " + " | ".join(cells) + " |")
+    if not rows:
+        return ""
+    head = ["\n### Native vs desktop memory, per scenario (MB, native vs desktop medians: how much lower the native client is)\n",
+            "| Scenario | Peak | Steady | Fall-back |", "|---|---|---|---|"]
+    return "\n".join(head + rows) + "\n"
+
+
+def targets(by) -> str:
+    """The native client against the targets, and old against new, from this series' runs."""
+    rows = []
+
+    def get(scenario, app, key):
+        return stats([r.get(key) for r in by.get((scenario, app), [])])
+
+    def line(what, target, scenario, key, lo, hi, how):
+        n, d = get(scenario, "native", key), get(scenario, "desktop", key)
+        if not n:
+            return
+        verdict = "within" if lo <= n["median"] <= hi else ("below" if n["median"] < lo else "above")
+        ratio = f"{100 * (1 - n['median'] / d['median']):.0f} % lower" if d and d["median"] else "–"
+        rows.append(f"| {what} | {target} | {how} | {fmt(n)} | {verdict} | {fmt(d)} | {ratio} |")
+
+    line("idle after cold start", "40–70 MB", "idle", "after_start", 40, 70, "idle: the 3 s after the first list frame (start-up drawing included)")
+    line("idle after cold start", "40–70 MB", "idle", "idle_settled", 40, 70, "idle: 10–60 s after the first list frame")
+    line("idle after cold start", "40–70 MB", "idle", "steady", 40, 70, "idle: the last minute of 5")
+    line("browsing the list", "50–90 MB", "scroll:10", "steady", 50, 90, "scroll: the last 20 % of 10 s of scrolling")
+    line("browsing the list", "50–90 MB", "scroll:10", "fallback", 50, 90, "scroll: 30 s after it stopped")
+    line("reading normal mail", "60–100 MB", "read:1000", "mem_read-100", 60, 100, "read: the 5 s before the 100th mail")
+    line("reading complex HTML", "90–150 MB", "complex:20", "steady", 90, 150, "complex: the last 20 % of the activity")
+    line("reading complex HTML", "90–150 MB", "complex:20", "fallback", 90, 150, "complex: 90 s after the last")
+    line("steady state after continuous reading", "70–120 MB", "read:1000", "steady", 70, 120, "read: the last 20 % of 1000 mails")
+    line("steady state after continuous reading", "70–120 MB", "read:1000", "fallback", 70, 120, "read: 2 min after the last mail")
+    n, d = get("idle", "native", "idle_cpu_pct"), get("idle", "desktop", "idle_cpu_pct")
+    if n:
+        rows.append(f"| idle CPU | < 0.5 % | idle: minutes 1–5 (or 1–3), % of one core | {fmt(n, 3)} | {'within' if n['median'] < 0.5 else 'above'} | {fmt(d, 3)} | – |")
+    if not rows:
+        return ""
+    head = ["\n### The native client against the targets (memory: all its processes; MB)\n",
+            "| Target | Range | Measured as | Native | | Desktop | Native vs desktop |",
+            "|---|---|---|---|---|---|---|"]
+    return "\n".join(head + rows) + "\n"
 
 
 # ---------------------------------------------------------------------------- charts
 
 NEW, OLD = "#257de0", "#f47230"  # native (new), desktop (old)
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
-KIND_COLORS = {"main": "#257de0", "WebContent": "#f47230", "WebKit GPU": "#00b894", "WebKit Networking": "#f2a600", "AutoFill helper": "#ee7fac", "other": "#008a17"}
+KIND_COLORS = {"main": "#257de0", "WebContent": "#f47230", "WebKit GPU": "#00b894", "WebKit Networking": "#f2a600", "SafariPlatformSupport.Helper": "#ee7fac", "other": "#008a17"}
+
+
+CATEGORY_GROUPS = {  # footprint's categories, grouped; colours in the palette's fixed order
+    "malloc heap": "#257de0",
+    "WebKit heap": "#f47230",
+    "GPU and window surfaces": "#00b894",
+    "JavaScript": "#f2a600",
+    "code, data, page tables": "#ee7fac",
+    "other": "#008a17",
+}
+
+
+def category_group(name: str) -> str:
+    if name.startswith("WebKit Malloc") or name.startswith("WebKit "):
+        return "WebKit heap"
+    if name.startswith("Malloc") or name.startswith("SQLite"):
+        return "malloc heap"
+    if "graphics" in name or name.startswith(("IOSurface", "IOAccelerator", "IOKit", "CoreAnimation", "CG ")):
+        return "GPU and window surfaces"
+    if name.startswith(("JS ", "JavaScript", "WebAssembly", "Gigacage")):
+        return "JavaScript"
+    if name.startswith(("__", "page table", "dyld", "unused dyld", "Kernel")):
+        return "code, data, page tables"
+    return "other"
 
 
 def style(ax, title, xlabel, ylabel):
@@ -495,7 +657,7 @@ def charts(root: Path, tag: str, out: Path, runs):
     if scen:
         fig, ax = plt.subplots(figsize=(11.5, 4.8))
         style(ax, "Steady-state memory by process (median of repetitions)", "", "MB")
-        kinds = ["main", "WebContent", "WebKit GPU", "WebKit Networking", "AutoFill helper", "other"]
+        kinds = ["main", "WebContent", "WebKit GPU", "WebKit Networking", "SafariPlatformSupport.Helper", "other"]
         width = 0.38
         used = set()
         for i, s in enumerate(scen):
@@ -556,6 +718,52 @@ def charts(root: Path, tag: str, out: Path, runs):
         fig.savefig(out / "startup.png", facecolor="white")
         plt.close(fig)
         made.append("startup.png")
+
+    # What the memory is, by footprint category, when the activity ends and after the cool-down.
+    picks = [sc for sc in ("idle", "read:1000", "complex:20", "images", "compose:20", "stability:30") if (sc, "native") in by]
+    if picks:
+        fig, ax = plt.subplots(figsize=(11.5, 4.8))
+        style(ax, "Memory by kind at the end of the activity (A) and after the cool-down (C), median of repetitions", "", "MB (all processes)")
+        x, labels, used = 0, [], set()
+        for sc in picks:
+            for app in ("desktop", "native"):
+                rs = by.get((sc, app), [])
+                for which, tag in (("footprint-end-activity", "A"), ("footprint-end", "C")):
+                    if sc == "idle" and which == "footprint-end":
+                        continue
+                    groups = defaultdict(list)
+                    for r in rs:
+                        g = defaultdict(float)
+                        for name, c in r.get(which, {}).get("categories", {}).items():
+                            g[category_group(name)] += c["dirty_mb"]
+                        for k in CATEGORY_GROUPS:
+                            groups[k].append(g.get(k, 0.0))
+                    bottom = 0
+                    for k in CATEGORY_GROUPS:
+                        v = median(groups[k]) or 0
+                        if v <= 0.05:
+                            continue
+                        ax.bar(x, v, 0.8, bottom=bottom, color=CATEGORY_GROUPS[k], edgecolor="white", linewidth=1, label=k if k not in used else None)
+                        used.add(k)
+                        bottom += v
+                    ax.text(x, bottom + 5, ("D" if app == "desktop" else "N") + tag, ha="center", fontsize=7, color=INK2)
+                    x += 1
+            labels.append((x, sc))
+            x += 0.8
+        prev = 0
+        ticks = []
+        for end, sc in labels:
+            ticks.append(((prev + end - 1) / 2, sc))
+            prev = end + 0.8
+        ax.set_xticks([t for t, _ in ticks])
+        ax.set_xticklabels([sc for _, sc in ticks], fontsize=8)
+        ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1.0))
+        ax.text(1.0, -0.16, "D = desktop, N = native; A = end of activity, C = end of cool-down. Dirty + swapped memory; reclaimable (purgeable) memory is not counted.",
+                transform=ax.transAxes, ha="right", fontsize=8, color=INK2)
+        fig.tight_layout()
+        fig.savefig(out / "memory-by-kind.png", facecolor="white")
+        plt.close(fig)
+        made.append("memory-by-kind.png")
     return made
 
 
@@ -583,7 +791,9 @@ def main():
         text.append("Charts: " + ", ".join(made) + "\n")
     (root / "summary.json").write_text(json.dumps(everything, indent=1, default=str))
     (root / "tables.md").write_text("\n".join(text))
-    print(root / "tables.md")
+    chart_dir.mkdir(parents=True, exist_ok=True)
+    (chart_dir / "tables.md").write_text("\n".join(text))
+    print(chart_dir / "tables.md")
 
 
 if __name__ == "__main__":

@@ -205,6 +205,9 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert!(text.contains("LAST-MESSAGE-MARKER") && !text.contains("EARLIER-MESSAGE-MARKER"), "{text}");
     assert_eq!(parsed.attachment_count(), 0, "the export leaves the attachments out");
     assert!(lines.iter().any(|l| l.starts_with("[reader-export-e2e] source: ") && l.ends_with("bytes, copied")), "{lines:#?}");
+    // A selection copied with ⌘C is the text as shown, without the zero-width spaces that break
+    // its lines (checked against the export inside the run).
+    assert!(lines.iter().any(|l| l.starts_with("[reader-export-e2e] ⌘C on the selection: ") && l.ends_with("no zero-width spaces")), "{lines:#?}");
 
     // Saved files: the picture twice (保存至下载 in the preview, then 全部保存, under a free
     // name), the program and the PDF once, each as it was sent.
@@ -242,10 +245,16 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert_eq!(pages_opened, [UNSUBSCRIBE, UNSUBSCRIBE], "{would:?}");
     assert_eq!(would.len(), 6, "{would:?}");
 
-    // The remote picture: asked for once, by the reader; the print asked for nothing.
+    // The remote picture: asked for only by the reader (once, unless the mail was checked as
+    // dangerous and its pictures blocked); the print asked for nothing.
+    let reader_asks: usize = line_after(&lines, "[reader-export-e2e] the reader asked for ")
+        .and_then(|l| l.strip_suffix(" remote picture(s)"))
+        .and_then(|n| n.parse().ok())
+        .expect("what the reader asked for");
     let seen = pictures.seen();
     let remote_asks = seen.iter().filter(|s| s.path.starts_with("/png/50x50/print-remote")).count();
-    assert_eq!(remote_asks, 1, "{:?}", seen.iter().map(|s| &s.path).collect::<Vec<_>>());
+    assert_eq!(remote_asks, reader_asks, "{:?}", seen.iter().map(|s| &s.path).collect::<Vec<_>>());
+    assert!(reader_asks <= 1, "the reader asked {reader_asks} times");
 
     // The PDF (macOS): the newest message only, with its cid: picture and without the remote one.
     if cfg!(target_os = "macos") {

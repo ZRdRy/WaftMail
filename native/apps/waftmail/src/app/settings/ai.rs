@@ -116,6 +116,8 @@ impl AiPage {
 #[derive(Default)]
 pub struct AiSettings {
     pub page: Option<AiPage>,
+    /// AI 回复 while it is shown (`ai_reply_page.rs`).
+    pub reply: Option<super::ai_reply_page::AiReplyPage>,
     /// `aiConfig` as last read or saved.
     pub config: Option<AiConfig>,
     /// The last save queued; each waits for the one before.

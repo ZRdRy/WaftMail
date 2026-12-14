@@ -128,7 +128,48 @@ impl WaftApp {
             cx.notify();
             return;
         }
-        // The verdict stored with the message, as the database would give it.
+        // The opened conversation waits in `reader.pending` until its bodies are made, so the
+        // verdict goes on once it is on screen; then the button is pressed, as a person would.
+        let rest = rest.to_owned();
+        let tone = tone.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(10) {
+                let shown = this.update(cx, |app, _| app.demo_thread_shown()).unwrap_or(true);
+                if shown {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            let _ = this.update(cx, |app, cx| app.store_demo_verdict(&tone, analysis, cx));
+            if rest.is_empty() {
+                return;
+            }
+            // Once the card has been drawn and its checks have run.
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                let Some(mount) = app.demo_mount() else { return };
+                match rest.as_str() {
+                    "modal" => app.open_security_modal(mount, window, cx),
+                    "spam" => app.handle_spam(&mount, true, window, cx),
+                    "consent" => app.review_with_ai(&mount.id, window, cx),
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the selected conversation is the one the reader shows.
+    fn demo_thread_shown(&self) -> bool {
+        let Some(selected) = self.selected_thread() else { return true };
+        self.reader.thread.as_ref().is_some_and(|v| v.thread_id == selected.id && !v.cards.is_empty())
+    }
+
+    /// The verdict stored with the open conversation's messages, as the database would give
+    /// it, and for `security-fail` the sender check of this version of the message that failed
+    /// earlier.
+    fn store_demo_verdict(&mut self, tone: &str, analysis: Option<SecurityAnalysis>, cx: &mut Context<Self>) {
         if let Some(view) = self.reader.thread.as_mut() {
             for card in view.cards.iter_mut() {
                 card.msg.security_analysis = analysis.clone().map(|mut a| {
@@ -137,7 +178,6 @@ impl WaftApp {
                 });
             }
         }
-        // `security-fail`: the sender check of this version of the message failed earlier.
         if tone == "fail" {
             if let Some(card) = self.reader.thread.as_ref().and_then(|v| v.cards.last()) {
                 let key = super::text::auth_key(&card.msg);
@@ -153,24 +193,6 @@ impl WaftApp {
         }
         self.refresh_remote_images();
         cx.notify();
-        let rest = rest.to_owned();
-        if rest.is_empty() {
-            return;
-        }
-        // Once the card has been drawn and its checks have run, as a person would press.
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(600)).await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                let Some(mount) = app.demo_mount() else { return };
-                match rest.as_str() {
-                    "modal" => app.open_security_modal(mount, window, cx),
-                    "spam" => app.handle_spam(&mount, true, window, cx),
-                    "consent" => app.review_with_ai(&mount.id, window, cx),
-                    _ => {}
-                }
-            });
-        })
-        .detach();
     }
 
     /// The open message's card as last drawn.

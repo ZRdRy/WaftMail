@@ -5,7 +5,8 @@
 //! real click, decides what is under the pointer, so a covered or missing button is not
 //! pressed. A click waits for its target to stop moving first (a strip or panel that is still
 //! opening would move away from the pointer, as it would from a person's). `key` sends a
-//! keystroke the same way (the focused element and the key bindings decide what it does).
+//! keystroke the same way (the focused element and the key bindings decide what it does);
+//! `key_down` only its key-down, as a key reaches the window while an input method composes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -132,5 +133,20 @@ pub(crate) async fn key(cx: &mut AsyncWindowContext, keys: &'static str) -> Resu
         .map_err(|_| "the window closed".to_owned())?;
         cx.background_executor().timer(Duration::from_millis(40)).await;
     }
+    Ok(())
+}
+
+/// A key as the window gets it while an input method is composing: the key-down event alone.
+/// On macOS the input method sees the key first (gpui_platform_macos's `handle_key_event`); a
+/// key it doesn't take reaches the window as just the key-down, without the text `key` also
+/// types into the focused field (Return's line break, which would replace the composition).
+pub(crate) async fn key_down(cx: &mut AsyncWindowContext, stroke: &'static str) -> Result<(), String> {
+    let keystroke = gpui::Keystroke::parse(stroke).map_err(|e| format!("{stroke}: {e}"))?;
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.dispatch_event(PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx)
+    })
+    .map_err(|_| "the window closed".to_owned())?;
+    cx.background_executor().timer(Duration::from_millis(40)).await;
     Ok(())
 }

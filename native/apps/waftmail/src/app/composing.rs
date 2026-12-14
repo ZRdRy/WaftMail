@@ -123,6 +123,8 @@ impl WaftApp {
 
     /// `openCompose(partial)`: a compose window over this one.
     pub(super) fn open_compose(&mut self, partial: ComposePartial, demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // The compose window's AI goes through this window's settings.
+        cx.set_global(super::ai_ui::MainAi(cx.entity().downgrade()));
         let mut env = self.compose_env(cx);
         if demo.is_some() {
             env = Rc::new(ComposeEnv { demo, ..(*env).clone() });

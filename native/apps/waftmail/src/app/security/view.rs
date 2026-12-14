@@ -430,9 +430,10 @@ impl WaftApp {
                     .child(div().text_size(px(12.)).line_height(px(19.5)).text_color(t.ink_2).child(summary)),
             )
             .child(
+                // Shrinks as the app's does (flex-shrink 1 beside a long summary: 16.84px wide in
+                // WebKit for the danger fixture), which moves its ✕ to where the app draws it.
                 div()
                     .id("security-modal-close")
-                    .flex_none()
                     .size(px(28.))
                     .flex()
                     .items_center()

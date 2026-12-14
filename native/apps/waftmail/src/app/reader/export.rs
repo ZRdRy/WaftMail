@@ -38,7 +38,7 @@ use super::print;
 use crate::app::selectable::{selectable, selectable_text, Selectable};
 use crate::model::{BodySource, ThreadAction};
 use crate::motion::{Spring, Transition, SPRING_GENTLE, TRANSITION_FAST};
-use crate::scrollbar::{gutter_px, scrollbar, Source};
+use crate::scrollbar::{scrollbar, Source};
 use crate::theme::shadows;
 use crate::widgets::icon;
 
@@ -94,12 +94,14 @@ pub(crate) struct SourceView {
     /// The conversation it was opened in; it closes when another one is opened.
     pub thread_id: String,
     pub text: String,
-    /// The text as drawn (`whitespace-pre-wrap`, lines broken anywhere with `break-all`).
+    /// The text as drawn: `whitespace-pre-wrap` with a break allowed between any two characters
+    /// (`break-all`).
     shown: SharedString,
     /// 已复制 since then (`rawCopied`, 1.5 s).
     copied: Option<Instant>,
     scroll: ScrollHandle,
-    selection: Selectable,
+    /// The selection over [`Self::shown`] (the end-to-end run selects and copies it).
+    pub(super) selection: Selectable,
     focus: FocusHandle,
     opened: Instant,
 }
@@ -213,9 +215,12 @@ pub(crate) fn unsubscribe_url(message: &MessageDetail) -> Option<String> {
     HTTPS.find(message.list_unsubscribe.as_deref()?).map(|m| m.as_str().to_owned())
 }
 
-/// The text as a `<pre>` shows it: each CRLF one line break.
+/// The text as the `<pre>` shows it: each CRLF one line break, and `break-all` as a zero-width
+/// space after every character (drawn as nothing, left out when copied). GPUI's `break_all()`
+/// style doesn't break between two Latin letters (WebKit's table for ASCII pairs is consulted
+/// before the break-all rule in vendor/parley_engine's webkit_line_break.rs).
 fn pre_text(text: &str) -> String {
-    text.replace("\r\n", "\n")
+    text.replace("\r\n", "\n").chars().flat_map(|c| [c, '\u{200B}']).collect()
 }
 
 /// The modals' entrance: the backdrop fades in over `TRANSITION_FAST`, the sheet comes in on
@@ -375,11 +380,11 @@ impl WaftApp {
         .detach();
     }
 
-    /// ⌘C in the preview: the selected source.
+    /// ⌘C in the preview: the selected source, without the breaks it is drawn with.
     fn copy_source_selection(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.reader.files.source.as_ref() else { return };
         if let Some(text) = source.selection.borrow().selected() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_to_clipboard(ClipboardItem::new_string(text.replace('\u{200B}', "")));
         }
     }
 
@@ -589,7 +594,10 @@ impl WaftApp {
         let width = (f32::from(viewport.width) - 48.).min(740.);
         let max_height = f32::from(viewport.height) * 0.82;
         let copied = source.copied.is_some();
-        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) };
+        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) }.flex_none();
+        // The two buttons give way to the title as flex items do in WebKit: a long title (English)
+        // squeezes them until their labels wrap, centered as a <button> centers its text.
+        let give_way = |b: gpui::Stateful<gpui::Div>| b.flex_shrink_1().whitespace_normal().text_center();
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -617,11 +625,11 @@ impl WaftApp {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        press_button(t, "source-copy", lang.t(if copied { "已复制" } else { "复制源码" }), Some(copy_icon.into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                        give_way(press_button(t, "source-copy", lang.t(if copied { "已复制" } else { "复制源码" }), Some(copy_icon.into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
                             .on_click(cx.listener(|app, _, _, cx| app.copy_source(cx))),
                     )
                     .child(
-                        press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                        give_way(press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).flex_none().into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
                             .on_click(cx.listener(|app, _, _, cx| app.download_eml(cx))),
                     )
                     .child(
@@ -640,7 +648,6 @@ impl WaftApp {
                     ),
             );
         let scroll = Source::Div(&source.scroll);
-        let gutter = gutter_px(&scroll);
         let pre = div()
             .relative()
             .flex_shrink_1()
@@ -657,13 +664,15 @@ impl WaftApp {
                     .track_scroll(&source.scroll)
                     .pt(px(16.))
                     .pb(px(16.))
+                    // `p-4`. WebKit breaks the lines as if the 10px scrollbar weren't there (its
+                    // 99-character lines are 703.8px in a 696px box), so the gutter isn't taken
+                    // off; the scrollbar is drawn over the padding.
                     .pl(px(16.))
-                    .pr(px(16.) + gutter)
+                    .pr(px(16.))
                     .font_family(MONO)
                     .text_size(px(11.5))
                     .line_height(px(18.4))
                     .text_color(t.ink_2)
-                    .break_all()
                     .child(selectable_text("source-selectable", &source.selection, source.shown.clone(), &source.focus, t, window)),
             )
             .children(scrollbar(t, scroll, 0.));
@@ -776,7 +785,8 @@ mod tests {
     }
 
     #[test]
-    fn the_source_shows_each_crlf_as_one_line_break() {
-        assert_eq!(pre_text("From: a\r\n\r\n中文\r\n"), "From: a\n\n中文\n");
+    fn the_source_shows_each_crlf_as_one_line_break_and_copies_back_without_breaks() {
+        assert_eq!(pre_text("From: a\r\n\r\n中文\r\n").replace('\u{200B}', ""), "From: a\n\n中文\n");
+        assert_eq!(pre_text("ab"), "a\u{200B}b\u{200B}");
     }
 }

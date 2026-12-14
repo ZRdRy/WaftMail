@@ -72,7 +72,23 @@ export interface MountOptions {
    * incomplete address typed in To and left; "send": 发送 pressed (the checks' dialog).
    */
   demo?: "quote" | "cc" | "from" | "suggest" | "invalid" | "send";
+  /**
+   * The AI states (compose/window/ai.rs `run_ai_demo`): "setup" the drawer without AI set up
+   * (AiQuickSetup); "drawer" the drawer set up; "preview" 润色优化 run and its preview shown;
+   * "bar" a reply AI wrote, with AiDraftBar; "bar-versions" that bar after 换一版. The answers
+   * are the native sample mailbox's stand-in's.
+   */
+  ai?: "setup" | "drawer" | "preview" | "bar" | "bar-versions";
 }
+
+/** The native sample mailbox's stand-in answers (compose/window/ai.rs). */
+const SAMPLE_POLISH_NOTE = "（示例邮箱没有连接 AI 服务，这是演示结果。）";
+const SAMPLE_REPLY = "（示例邮箱没有连接 AI 服务，这是演示草稿。）";
+/** The request an AI-written reply came from (compose/window/ai.rs `run_ai_demo`). */
+const SAMPLE_AI_REPLY = {
+  threadId: "t03", intent: "confirm", tone: "professional", customInstruction: "", intentPrompt: "", tonePrompt: "",
+  guidance: "", audience: [], previousVersion: "", revision: "",
+};
 
 /** The fields `fill` puts in a new message (as compose/window/demo.rs `demo_partial`). */
 function filled(fill: MountOptions["fill"]): Partial<ComposeDraft> | undefined {
@@ -159,7 +175,8 @@ function draftFor(options: MountOptions): ComposeDraft {
   const t = data.threads.find((x) => x.id === (options.thread ?? "t03"))!;
   const msg = latestReplyMessage([message(t)]);
   const own = accounts.find((a) => a.id === msg.accountId)!.email;
-  return openCompose({ ...replyFields(msg, options.scenario, own), attachments: [] });
+  const aiReply = options.ai?.startsWith("bar") ? SAMPLE_AI_REPLY : undefined;
+  return openCompose({ ...replyFields(msg, options.scenario, own), attachments: [], aiReply } as Partial<ComposeDraft>);
 }
 
 export function mount(options: MountOptions) {
@@ -173,7 +190,16 @@ export function mount(options: MountOptions) {
       case "get_settings":
         return { ...useWaftmailStore.getState().settings, language: options.language, theme: options.theme };
       case "list_accounts": return accounts;
-      case "get_ai_config": return null;
+      case "get_ai_config":
+        return options.ai && options.ai !== "setup"
+          ? { enabled: true, providerPreset: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", autoAnalyzePhishing: false, hasApiKey: true }
+          : null;
+      case "ai_polish_draft": {
+        const req = (args as { req: { draftHtml: string; draftText: string } }).req;
+        return { revisedSubject: null, revisedHtml: req.draftHtml, revisedText: req.draftText, changeSummary: SAMPLE_POLISH_NOTE };
+      }
+      case "ai_generate_reply":
+        return { subject: "", htmlBody: `<p>${SAMPLE_REPLY}</p>`, textBody: SAMPLE_REPLY };
       case "suggest_contacts": return suggestContacts(String((args as { query?: string })?.query ?? ""));
       case "save_draft": return draft?.draftId ?? null;
       default: return null;
@@ -212,6 +238,18 @@ export function mount(options: MountOptions) {
       }
     } else if (options.demo === "send") {
       sendButton()?.click();
+    }
+    if (options.ai === "setup" || options.ai === "drawer" || options.ai === "preview") {
+      // The toolbar's AI 润色整理.
+      document.querySelector<SVGElement>("button svg.lucide-sparkles")?.closest("button")?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      if (options.ai === "preview") {
+        // 润色优化, the first chip (the chips sit just before the instruction's form).
+        document.querySelector("form")?.previousElementSibling?.querySelector<HTMLButtonElement>("button")?.click();
+      }
+    } else if (options.ai === "bar-versions") {
+      // AI 草稿's 换一版.
+      document.querySelector<HTMLButtonElement>("[data-ai-draft-bar] button")?.click();
     }
     await new Promise((r) => setTimeout(r, 500));
     (window as { __waftReady?: boolean }).__waftReady = true;

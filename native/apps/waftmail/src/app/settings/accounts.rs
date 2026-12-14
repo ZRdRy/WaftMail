@@ -428,6 +428,7 @@ impl WaftApp {
                 .when(lit, |d| d.bg(if dark { gpui::rgb(0x0059d1) } else { gpui::rgb(0x0064e1) }))
                 // AppKit's cell puts the text 2.5px above the row's middle.
                 .child(div().relative().top(px(-2.5)).child(item.clone()))
+                .children(probe(format!("group-suggestion-{ix}")))
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.choose_group(value.clone(), window, cx);
@@ -788,6 +789,7 @@ impl WaftApp {
             let saving = page.profile_saving;
             buttons = buttons.child(
                 icon_button(t, ids("edit"), "pencil", 14., lang.t("编辑邮箱"), false, None, saving)
+                    .children(probe(format!("account-edit-{id}")))
                     .when(!saving, |d| d.on_click(cx.listener(move |app, _, window, cx| app.toggle_profile_editor(id.clone(), window, cx)))),
             );
         }
@@ -971,6 +973,7 @@ impl WaftApp {
                                     }
                                 }))
                                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(|app, _, _, cx| app.show_group_suggestions(cx)))
+                                .children(probe("profile-group"))
                                 .when(!measuring, |d| d.children(self.group_suggestions(cx))),
                         ),
                     ),
@@ -991,6 +994,7 @@ impl WaftApp {
                     )
                     .child(
                         press_button(t, "profile-save", lang.t(if saving { "保存中…" } else { "保存资料" }), None, Variant::Primary, Size::Sm, false, None, saving)
+                            .children(probe("profile-save"))
                             .when(!saving, |d| d.on_click(cx.listener(|app, _, window, cx| app.save_profile(window, cx)))),
                     ),
             )

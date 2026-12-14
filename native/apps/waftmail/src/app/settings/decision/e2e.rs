@@ -42,6 +42,9 @@ pub const LUNCH: &str = "Lunch on Friday?";
 
 type Run = Result<(), String>;
 
+/// When the driver started, for the timing lines.
+static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
 struct Driver {
     this: WeakEntity<WaftApp>,
     acks: PathBuf,
@@ -92,6 +95,7 @@ impl Driver {
 
 impl WaftApp {
     pub(crate) fn decision_e2e(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        std::sync::LazyLock::force(&START);
         let mut parts = demo.splitn(5, ':').skip(1);
         let mut port = || parts.next().and_then(|p| p.parse::<u16>().ok());
         let (Some(imap), Some(smtp), Some(model)) = (port(), port(), port()) else {
@@ -115,6 +119,9 @@ impl WaftApp {
                         println!("[triage-e2e] event {name} {payload}");
                     }
                     MailEvent::DataChanged(_) => println!("[triage-e2e] event data-changed"),
+                    // When the mailbox synced (a separate prefix: the test reads `event` lines
+                    // as the decision model's), for the timing of new mail.
+                    MailEvent::SyncStatus(s) => println!("[triage-e2e] sync {} {} {:?}", s.state, s.detail, START.elapsed()),
                     _ => {}
                 }
             }
@@ -404,13 +411,24 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         .await?;
     d.step("tag", report, cx).await?;
 
-    // A new mail (the test delivered it): sorted as it arrives.
+    // A new mail (the test delivered it before answering): fetched in the background as the
+    // desktop does (`background_sync`: the IDLE watcher at once, else the one-minute sync;
+    // nothing pressed), then sorted as it arrives.
+    let delivered = Instant::now();
+    println!("[triage-e2e] delivered at {:?}", START.elapsed());
+    let fetched = d.wait("the new mail fetched in the background", 90, cx, |app, _, _| app.mailbox.threads.iter().any(|t| t.subject == LUNCH).then_some(())).await;
+    if fetched.is_err() {
+        let statuses = d.act(cx, |app, _, _| format!("{:?}", app.mail.statuses.iter().map(|s| (s.state.clone(), s.detail.clone())).collect::<Vec<_>>()))?;
+        return Err(format!("the new mail was not fetched within 90 s of its delivery (sync statuses {statuses})"));
+    }
+    println!("[triage-e2e] fetched after {:?}", delivered.elapsed());
     let report = d
         .wait("the new mail sorted", 90, cx, |app, _, _| {
             let t = app.mailbox.threads.iter().find(|t| t.subject == LUNCH)?;
             (t.needs_reply && t.triage_category.as_deref() == Some("people")).then(|| app.triage_rows())
         })
         .await?;
+    println!("[triage-e2e] sorted after {:?}", delivered.elapsed());
     d.step("arrived", report, cx).await?;
 
     // 发送前查附件 (`decision_check_draft`), as the compose window asks it.

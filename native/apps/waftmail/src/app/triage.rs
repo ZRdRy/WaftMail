@@ -377,7 +377,7 @@ impl WaftApp {
                     .gap(px(2.))
                     .child(label)
                     .child(icon("chevron-down", 12., Theme::alpha(color, 0.7)))
-                    .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|app, _, window, cx| app.open_category_menu(window, cx)))
                     .into_any_element(),
@@ -624,8 +624,10 @@ impl WaftApp {
                     .rounded(px(9999.))
                     .px(px(8.))
                     .py(px(2.))
-                    .when(!open, |d| d.bg(t.wash))
-                    .group_hover("triage-tag", |s| s.bg(gpui::transparent_black()))
+                    .bg(t.wash)
+                    // `group-hover/tag:bg-transparent`; while the menu is open (Radix's modal menu
+                    // takes the pointer from the page) the pill keeps its wash over the button's.
+                    .when(!open, |d| d.group_hover("triage-tag", |s| s.bg(gpui::transparent_black())))
                     .child(text)
             };
             match changed {
@@ -666,7 +668,7 @@ impl WaftApp {
                     icon("chevron-down", 12., t.ink_3)
                         .with_transformation(gpui::Transformation::rotate(gpui::radians(if open { std::f32::consts::PI } else { 0. }))),
                 )
-                .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |app, _, window, cx| app.open_tag_menu(id.clone(), window, cx)))
                 .into_any_element(),

@@ -36,6 +36,10 @@ url = "2"
 idna = "1"
 psl = "2"
 dom_query = "0.30"
+# Website icons for accounts on their own domain (src-tauri/src/providers/domain_icon.rs, compiled
+# in place): PNG and ICO decoding and the PNG the icon is kept as, at the desktop's versions.
+png = "0.18"
+ico = "0.6"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }

@@ -76,6 +76,9 @@ base64 = "0.22"
 # tests/update_e2e.rs packs the update as the release does (`Waft.app.tar.gz`).
 tar = "0.4"
 flate2 = "1"
+# tests/support/db.rs reads the app's database while it runs (the core's rusqlite; Windows has no
+# sqlite3 program).
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [build-dependencies]
 cc = "1"

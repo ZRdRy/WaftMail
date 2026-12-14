@@ -473,6 +473,24 @@ impl DocLayout {
     }
 }
 
+impl DocLayout {
+    /// The character under a point relative to the editor, as its document position; None off
+    /// the text (past the end of a row, beside a block, on a rule). A secondary click selects
+    /// the word there.
+    pub fn char_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let Hit::Text { pos, upstream } = self.hit(p)? else { return None };
+        let (_, t) = self.text_box_at(pos)?;
+        let row = &t.rows[t.row_for(pos - t.content_start, upstream)];
+        let line = t.lines.get(row.seg)?;
+        let ux = p.x - t.origin.x - row.offset_x + row.start_x;
+        if ux < row.start_x {
+            return None;
+        }
+        let idx = line.unwrapped_layout.index_for_x(ux)? + t.seg_starts[row.seg];
+        (idx >= row.start && idx < row.end).then(|| t.content_start + floor_char_boundary(&t.text, idx))
+    }
+}
+
 impl TextBox {
     pub fn content_end(&self) -> usize {
         self.content_start + self.text.len()

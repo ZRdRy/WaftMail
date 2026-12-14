@@ -23,10 +23,13 @@
 //!   compose field and the compose body.
 //! - `system-quit-keeps-drafts`: ⌘Q right after typing in a compose window; `system-draft:<id>`
 //!   says what is stored for that draft.
-//! - `system-slim`: the hidden window lets its GPU surfaces go after the wait and comes back
-//!   whole (release.rs).
-//! - `system-release-probe`: the process's memory with the window shown, hidden, slimmed and
-//!   let go.
+//! - `system-release`: the hidden window let go after the wait and built again, as it was,
+//!   by the Dock, the menu bar item and a notification; held by a dialog and a compose window;
+//!   built out of sight for 写新邮件 (release.rs).
+//! - `system-release-send:<imap>:<smtp>`: a delayed send going out while there is no window,
+//!   its result shown once in the window built again.
+//! - `system-release-probe`: the process's memory with the window shown, hidden, let go and
+//!   built again.
 //! - `system-settings-notify-<state>`: 通用 with the permission row in that state (screenshots).
 
 use std::time::{Duration, Instant};
@@ -496,62 +499,198 @@ pub fn run(name: &str, cx: &mut App) -> bool {
             })
             .detach();
         }
-        // The hidden window lets its surfaces go after the wait (release.rs), and comes back
-        // whole by show_main, by GPUI's own activate, and not at all when shown in time.
+        // The hidden window let go after the wait and built again by the Dock, the menu bar
+        // item's 打开 Waft and a click on a notification, as it was; held by an open dialog
+        // and by a compose window; built out of sight for 写新邮件; kept when shown in time
+        // (release.rs). Each wait is on what it waits for, with a limit, not a fixed time.
         #[cfg(target_os = "macos")]
-        "system-slim" => {
+        "system-release" => {
             cx.spawn(async |cx| {
-                wait(cx, 2500).await;
+                let log = std::env::var_os("WAFT_NOTIFY_LOG").map(std::path::PathBuf::from);
+                // Somewhere else than where it opens: a mailbox, its third conversation, scrolled.
+                wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
+                for step in 0..3u8 {
+                    cx.update(|cx| on_main(cx, |app, _, cx| app.place_for_release_demo(step, cx)));
+                    wait(cx, 1500).await;
+                }
+                wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
+                wait(cx, 1000).await;
                 let before = cx.update(|cx| {
-                    println!("system: slim shown drawable {}", drawable(cx));
+                    println!("system: release before {}", describe(cx));
+                    println!("system: release frame before {}", frame(cx));
                     window_shot(cx, "before")
                 });
-                for way in ["show", "activate"] {
-                    cx.update(|cx| {
-                        if let Some(main) = super::main_window(cx) {
-                            window::hide(&main, cx);
-                        }
-                    });
-                    wait(cx, 2500).await;
-                    cx.update(|cx| println!("system: slim hidden slim {} drawable {}", super::release::is_slim(), drawable(cx)));
-                    cx.update(|cx| match way {
-                        "show" => super::show_main(cx),
-                        _ => {
-                            if let Some(main) = super::main_window(cx) {
-                                let _ = main.handle.update(cx, |_, window, _| window.activate_window());
-                            }
-                        }
-                    });
-                    wait(cx, 1500).await;
-                    cx.update(|cx| {
-                        let after = window_shot(cx, way);
-                        let changed = match (&before, &after) {
-                            (Some(a), Some(b)) => differs(a, b).map_or("other size".into(), |p| format!("{p:.2}%")),
-                            _ => "no shot".into(),
-                        };
-                        println!("system: slim back by {way} slim {} drawable {} differs {changed}", super::release::is_slim(), drawable(cx));
-                    });
-                }
-                // Shown again before the wait is over: nothing is let go.
+                // Hidden: let go after the wait; the database trimmed 15 s after hiding.
+                let trims = super::release::trims();
+                let gone = let_go(cx).await;
                 cx.update(|cx| {
-                    if let Some(main) = super::main_window(cx) {
-                        window::hide(&main, cx);
+                    println!(
+                        "system: release let go {gone} windows {} view alive {:?}",
+                        cx.windows().len(),
+                        super::release::released_view_alive(cx)
+                    );
+                    println!("system: release held view {}", super::release::held_view(cx).unwrap_or_default());
+                });
+                let trimmed = wait_until(cx, 60_000, |_| super::release::trims() > trims).await;
+                println!("system: release trimmed {trimmed} {}", super::release::trims() - trims);
+                // The Dock icon clicked (application.on_reopen).
+                cx.update(super::show_main);
+                let back = back_again(cx, 1).await;
+                cx.update(|cx| {
+                    let after = window_shot(cx, "dock");
+                    let changed = match (&before, &after) {
+                        (Some(a), Some(b)) => differs(a, b).map_or("other size".into(), |p| format!("{p:.2}%")),
+                        _ => "no shot".into(),
+                    };
+                    println!("system: release back by dock {back} shown {} {}", shown(cx), describe(cx));
+                    println!("system: release frame after {}", frame(cx));
+                    println!("system: release dock differs {changed}");
+                });
+                // 打开 Waft in the menu bar item's menu (轻量模式 for this run, not saved).
+                cx.update(|cx| {
+                    let mut settings = super::settings(cx);
+                    settings.menu_bar_mode = true;
+                    settings.close_to_tray = true;
+                    if let Some(system) = super::system_mut(cx) {
+                        system.settings = settings.clone();
+                    }
+                    super::shell::apply(cx, &settings);
+                });
+                wait(cx, 1000).await;
+                let gone = let_go(cx).await;
+                cx.update(|cx| println!("system: release menu bar let go {gone} chose open {}", super::shell::choose_in_item_menu(cx, "open")));
+                let back = back_again(cx, 2).await;
+                cx.update(|cx| println!("system: release back by menu bar {back} shown {} {}", shown(cx), describe(cx)));
+                // A click on a new-mail notification: that conversation, in the window built again.
+                let gone = let_go(cx).await;
+                let _ = log_reset(&log);
+                cx.update(|cx| {
+                    if let Some(system) = super::system_mut(cx) {
+                        system.front = Some(false);
                     }
                 });
+                send(SystemEvent::NewMail(waftmail_core::NewMail { count: 2, text: "你有新邮件。".into() }));
+                let read = log.clone();
+                let notified = move || read.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+                let seen = notified.clone();
+                wait_until(cx, 10_000, move |_| !seen().trim().is_empty()).await;
+                let thread = notified()
+                    .lines()
+                    .last()
+                    .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .and_then(|l| l["thread"].as_str().map(str::to_owned));
+                cx.update(|cx| {
+                    if let Some(system) = super::system_mut(cx) {
+                        system.front = None;
+                    }
+                });
+                send(SystemEvent::OpenConversation(thread.clone()));
+                let back = back_again(cx, 3).await;
+                let wanted = thread.clone();
+                wait_until(cx, 10_000, move |cx| on_main(cx, |app, _, _| app.selected_conversation()).flatten() == wanted).await;
+                cx.update(|cx| {
+                    let selected = on_main(cx, |app, _, _| app.selected_conversation()).flatten();
+                    println!("system: release back by notification {gone} {back} wanted {thread:?} selected {selected:?} shown {}", shown(cx));
+                });
+                // Held while a dialog is open; let go once it is closed.
+                cx.update(|cx| on_main(cx, |app, window, cx| app.open_general_settings(window, cx)));
+                wait(cx, 800).await;
+                hide(cx);
+                wait_until(cx, 15_000, |cx| !super::release::last_holds(cx).is_empty()).await;
+                wait(cx, 2500).await;
+                cx.update(|cx| {
+                    println!("system: release held by {:?} window there {}", super::release::last_holds(cx), super::main_window(cx).is_some());
+                });
+                cx.update(|cx| on_main(cx, |app, window, cx| app.close_settings(window, cx)));
+                let gone = wait_until(cx, 15_000, |cx| super::main_window(cx).is_none()).await;
+                println!("system: release after the dialog let go {gone}");
+                // 写新邮件 in the menu bar item's menu: built out of sight, the compose window open.
+                cx.update(|cx| println!("system: release chose compose {}", super::shell::choose_in_item_menu(cx, "compose")));
+                let composing = wait_until(cx, 15_000, |cx| !crate::compose::open_windows(cx).is_empty()).await;
+                let built = super::release::counts().1;
+                cx.update(|cx| println!("system: release compose {composing} built {built} main shown {}", shown(cx)));
+                // Held while it is open (wait a few turns).
+                wait(cx, 3500).await;
+                cx.update(|cx| println!("system: release with compose window there {} holds {:?}", super::main_window(cx).is_some(), super::release::last_holds(cx)));
+                let closing = cx.update(crate::compose::close_all_windows);
+                let _ = closing.await;
+                let gone = wait_until(cx, 15_000, |cx| super::main_window(cx).is_none()).await;
+                println!("system: release after compose let go {gone}");
+                // Shown again in time: kept.
+                cx.update(super::show_main);
+                back_again(cx, built + 1).await;
+                let released = super::release::counts().0;
+                hide(cx);
                 wait(cx, 300).await;
                 cx.update(super::show_main);
-                wait(cx, 2500).await;
-                cx.update(|cx| println!("system: slim shown in time slim {} drawable {}", super::release::is_slim(), drawable(cx)));
-                // 15 s hidden: the database is trimmed too (App.tsx's `trimMemory`), once.
-                let trims = super::release::trims();
+                wait(cx, 3500).await;
+                cx.update(|cx| println!("system: release shown in time let go {} shown {}", super::release::counts().0 - released, shown(cx)));
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        // A message sent with 撤销发送's delay, the window let go before it went out: the send
+        // goes out on time and its result shows once, in the window built again.
+        name if name.starts_with("system-release-send:") => {
+            let ports: Vec<u16> = name.split(':').skip(1).filter_map(|p| p.parse().ok()).collect();
+            cx.spawn(async move |cx| {
+                let Some(core) = cx.update(|cx| cx.try_global::<super::System>().and_then(|s| s.core.clone())) else {
+                    println!("system: send failed: no data directory");
+                    return cx.update(|cx| cx.quit());
+                };
+                if ports.len() != 2 || !core.mail_started() {
+                    println!("system: send failed: needs a new --data-dir and <imap>:<smtp>");
+                    return cx.update(|cx| cx.quit());
+                }
+                if let Err(e) = add_loopback_account(&core, &ports).await {
+                    println!("system: send failed: {e}");
+                    return cx.update(|cx| cx.quit());
+                }
+                let inbox = waftmail_core::ThreadQuery::role("inbox");
+                let listed = core.clone();
+                wait_until(cx, 30_000, move |_| listed.list_threads(&inbox).is_ok_and(|t| !t.is_empty())).await;
+                // Someone past the first run: the window built again reads that, as a reloaded
+                // page does, and does not start the welcome over.
+                let seen = core.clone();
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move { ["firstRun.intro", "firstRun.tour"].iter().try_for_each(|key| seen.set_ui_value(key, "1")) })
+                    .await;
+                let _ = core.update_settings(|s| s.send_delay_seconds = 5);
+                send(SystemEvent::Compose);
+                wait_until(cx, 10_000, |cx| !crate::compose::open_windows(cx).is_empty()).await;
+                wait(cx, 800).await;
                 cx.update(|cx| {
-                    if let Some(main) = super::main_window(cx) {
-                        window::hide(&main, cx);
+                    if let Some(compose) = crate::compose::open_windows(cx).first().copied() {
+                        let _ = compose.update(cx, |view, window, cx| {
+                            view.type_message(&["friend@example.test"], "Sent while away", "<p>Out while the window was away.</p>", window, cx);
+                            view.press_send(window, cx);
+                        });
                     }
                 });
-                wait(cx, 16_000).await;
-                println!("system: slim trimmed after 15s {}", super::release::trims() - trims);
-                cx.update(|cx| cx.quit());
+                let sent = wait_until(cx, 10_000, |cx| crate::compose::open_windows(cx).is_empty()).await;
+                let counting = wait_until(cx, 5_000, |cx| on_main(cx, |app, _, _| app.shown_toasts().len()).unwrap_or(0) > 0).await;
+                println!("system: send queued {sent} countdown {counting}");
+                let gone = let_go(cx).await;
+                let kept = wait_until(cx, 30_000, |cx| super::release::kept_send_results(cx) > 0).await;
+                cx.update(|cx| println!("system: send let go {gone} result kept {kept} {}", super::release::kept_send_results(cx)));
+                cx.update(super::show_main);
+                back_again(cx, 1).await;
+                wait(cx, 1500).await;
+                cx.update(|cx| {
+                    let toasts = on_main(cx, |app, _, _| app.shown_toasts()).unwrap_or_default();
+                    println!("system: send back kept {} toasts {toasts:?}", super::release::kept_send_results(cx));
+                });
+                // The result is heard once: not again after another release.
+                let gone = let_go(cx).await;
+                cx.update(super::show_main);
+                back_again(cx, 2).await;
+                wait(cx, 1500).await;
+                cx.update(|cx| {
+                    let toasts = on_main(cx, |app, _, _| app.shown_toasts()).unwrap_or_default();
+                    println!("system: send again {gone} toasts {toasts:?}");
+                    cx.quit();
+                });
             })
             .detach();
         }
@@ -582,20 +721,15 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 wait(cx, 3000).await;
                 println!("system: probe hidden");
                 wait(cx, pause).await;
-                let slimmed = cx.update(|cx| super::main_window(cx).is_some_and(|main| super::release::slim(&main)));
+                // Let go as after the wait (release.rs), at once.
+                let released = cx.update(super::release::release_now);
                 wait(cx, 3000).await;
-                println!("system: probe slimmed {slimmed}");
+                println!("system: probe released {released} windows {}", cx.update(|cx| cx.windows().len()));
                 wait(cx, pause).await;
-                cx.update(|cx| {
-                    let Some(main) = super::main_window(cx) else { return };
-                    if let Some(system) = super::system_mut(cx) {
-                        system.released = true;
-                        system.main = None;
-                    }
-                    let _ = main.handle.update(cx, |_, w, _| w.remove_window());
-                });
-                wait(cx, 3000).await;
-                println!("system: probe released windows {}", cx.update(|cx| cx.windows().len()));
+                // Built again by the Dock, as it was.
+                cx.update(super::show_main);
+                let built = back_again(cx, 1).await;
+                println!("system: probe rebuilt {built}");
                 wait(cx, pause).await;
                 cx.update(|cx| cx.quit());
             })
@@ -629,29 +763,8 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     println!("system: background failed: needs a new --data-dir and <imap>:<smtp>");
                     return cx.update(|cx| cx.quit());
                 }
-                use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, ServerConfig};
-                let added = core
-                    .add_password_account(AddPasswordAccountRequest {
-                        provider: ProviderKind::CustomImap,
-                        email: "idle@example.test".into(),
-                        display_name: Some("idle".into()),
-                        password: "loopback-app-password".into(),
-                        color: None,
-                        server_config: ServerConfig {
-                            imap_host: "127.0.0.1".into(),
-                            imap_port: ports[0],
-                            imap_tls: true,
-                            pop3: None,
-                            smtp_host: "127.0.0.1".into(),
-                            smtp_port: ports[1],
-                            smtp_tls: "tls".into(),
-                            needs_imap_id: false,
-                            oauth_client_id: None,
-                        },
-                    })
-                    .await;
-                if let Err(e) = added {
-                    println!("system: background failed: {}", e.message());
+                if let Err(e) = add_loopback_account(&core, &ports).await {
+                    println!("system: background failed: {e}");
                     return cx.update(|cx| cx.quit());
                 }
                 // The Inbox synced once, with the window in front.
@@ -676,6 +789,91 @@ pub fn run(name: &str, cx: &mut App) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Runs `f` with the main window's view, if there is a main window.
+fn on_main<R>(cx: &mut App, f: impl FnOnce(&mut crate::app::WaftApp, &mut gpui::Window, &mut gpui::Context<crate::app::WaftApp>) -> R) -> Option<R> {
+    let main = super::main_window(cx)?;
+    main.handle.update(cx, f).ok()
+}
+
+/// Waits until `done` (checked every 100 ms, up to `limit_ms`); whether it came.
+async fn wait_until(cx: &mut AsyncApp, limit_ms: u64, done: impl Fn(&mut App) -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if cx.update(|cx| done(cx)) {
+            return true;
+        }
+        if started.elapsed() > Duration::from_millis(limit_ms) {
+            return false;
+        }
+        wait(cx, 100).await;
+    }
+}
+
+fn hide(cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        if let Some(main) = super::main_window(cx) {
+            window::hide(&main, cx);
+        }
+    });
+}
+
+/// Hides the main window and waits for it to be let go.
+async fn let_go(cx: &mut AsyncApp) -> bool {
+    let before = super::release::counts().0;
+    hide(cx);
+    wait_until(cx, 20_000, move |cx| super::release::counts().0 > before && super::main_window(cx).is_none()).await
+}
+
+/// Waits for the window to have been built `n` times, and its letter laid out.
+async fn back_again(cx: &mut AsyncApp, n: u64) -> bool {
+    let built = wait_until(cx, 20_000, move |cx| super::release::counts().1 >= n && super::main_window(cx).is_some()).await;
+    wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
+    // The list and the letter put back where they were (each within a few frames).
+    wait(cx, 1500).await;
+    built
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn shown(cx: &App) -> bool {
+    super::main_window(cx).is_some_and(|m| window::on_screen(&m))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn describe(cx: &mut App) -> String {
+    on_main(cx, |app, _, _| app.capture_view().describe()).unwrap_or_else(|| "no window".into())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn frame(cx: &mut App) -> String {
+    on_main(cx, |_, w, _| window::current_frame(w).map(|f| f.encode())).flatten().unwrap_or_default()
+}
+
+/// An account on the loopback servers (`system-background`, `system-release-send`).
+async fn add_loopback_account(core: &waftmail_core::Core, ports: &[u16]) -> Result<(), String> {
+    use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, ServerConfig};
+    core.add_password_account(AddPasswordAccountRequest {
+        provider: ProviderKind::CustomImap,
+        email: "idle@example.test".into(),
+        display_name: Some("idle".into()),
+        password: "loopback-app-password".into(),
+        color: None,
+        server_config: ServerConfig {
+            imap_host: "127.0.0.1".into(),
+            imap_port: ports[0],
+            imap_tls: true,
+            pop3: None,
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: ports[1],
+            smtp_tls: "tls".into(),
+            needs_imap_id: false,
+            oauth_client_id: None,
+        },
+    })
+    .await
+    .map(|_| ())
+    .map_err(|e| e.message().to_owned())
 }
 
 /// Starts the notification log afresh (after the in-front check, whatever it found).
@@ -752,17 +950,12 @@ async fn notch_pins(cx: &mut AsyncApp) {
     cx.update(|_| super::macos::notch_unpin());
 }
 
-#[cfg(target_os = "macos")]
-fn drawable(cx: &App) -> String {
-    super::main_window(cx).map_or("none".into(), |main| super::release::drawable_size(&main))
-}
-
 /// The main window as the window server shows it (`screencapture -l`, as
-/// scripts/capture-native.sh takes it), into `WAFT_SLIM_SHOTS`: its pixels, size and samples
+/// scripts/capture-native.sh takes it), into `WAFT_RELEASE_SHOTS`: its pixels, size and samples
 /// per pixel.
 #[cfg(target_os = "macos")]
 fn window_shot(cx: &App, name: &str) -> Option<(Vec<u8>, u32, u32, usize)> {
-    let dir = std::env::var("WAFT_SLIM_SHOTS").ok()?;
+    let dir = std::env::var("WAFT_RELEASE_SHOTS").ok()?;
     let main = super::main_window(cx)?;
     let number = super::macos::window_number(main.view as *mut _);
     let path = std::path::Path::new(&dir).join(format!("{name}.png"));

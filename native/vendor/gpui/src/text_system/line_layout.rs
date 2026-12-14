@@ -482,8 +482,7 @@ impl LineLayout {
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let clusters = self.clusters();
-        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
-        if crate::text_system::ab_upstream_text() || clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+        if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
             return self.upstream_compute_wrap_boundaries(text, wrap_width, max_lines, scratch);
         }
         let break_indices = &mut scratch.break_indices;

@@ -102,8 +102,11 @@ the desktop one is in `desktop/bench.patch` (`src/bench/`, `WAFT_BENCH=<scenario
 
 Runs the scenarios old and new back to back, alternating which client goes first in each
 repetition (A B, B A, A B). `--locked` packs the pairs into build-lock stretches of at most
-14 minutes (`scripts/locked.sh`), so no compiler runs during them; use it for CPU and latency
-figures. `--tag` names the series; `--cooldown` shortens the cool-downs. The full-length forms
+14 minutes (`scripts/locked.sh`), so no build runs during them; use it for CPU and latency
+figures. The repository's type checks don't take the lock, so every run also samples, every
+2 s, the load average and the CPU the compilers and linkers on the machine use; a locked
+stretch in which they reached 20 % of a core, or in which a run failed, is moved to
+`<work>/discarded` and run again (`--attempts`, default 3). `--tag` names the series; `--cooldown` shortens the cool-downs. The full-length forms
 measure memory; `idle-cpu` (3 minutes idle) and `read-300` are the shorter locked forms.
 
 ### 6. `bench.py analyze` (`analyze.py`)

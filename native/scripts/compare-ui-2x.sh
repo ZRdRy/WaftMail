@@ -44,13 +44,24 @@ mkdir -p "$out" target/hidpi
 snapshot=target/hidpi/waftmail-native-snapshot
 marker="could not draw the window"
 if [ "${WAFT_NO_BUILD:-0}" != 1 ]; then
-  exe=$(cargo build --release -p waftmail-native --features ui-snapshot --message-format=json 2>/dev/null \
+  log=$(mktemp)
+  # Compiler errors arrive as JSON messages; they are printed if no executable came out.
+  exe=$(cargo build --release -p waftmail-native --features ui-snapshot --message-format=json 2>"$log" \
     | python3 -c 'import json, sys
+errors = []
 for line in sys.stdin:
-    message = json.loads(line)
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
     if message.get("executable"):
-        print(message["executable"])' || true)
-  [ -n "$exe" ] || { echo "cargo build --features ui-snapshot failed:" >&2; cargo build --release -p waftmail-native --features ui-snapshot 2>&1 | grep -E '^error' -A5 >&2; exit 1; }
+        print(message["executable"])
+    elif message.get("reason") == "compiler-message" and message["message"].get("level") == "error":
+        errors.append(message["message"].get("rendered") or message["message"]["message"])
+if errors:
+    sys.stderr.write("".join(errors))' || true)
+  [ -n "$exe" ] || { echo "cargo build --features ui-snapshot failed:" >&2; tail -5 "$log" >&2; rm -f "$log"; exit 1; }
+  rm -f "$log"
   cp "$exe" "$snapshot.new"
   grep -q "$marker" "$snapshot.new" || { echo "the build at $exe has no --snapshot (another build replaced it); run again" >&2; exit 1; }
   mv "$snapshot.new" "$snapshot"

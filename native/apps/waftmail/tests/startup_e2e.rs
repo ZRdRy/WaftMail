@@ -100,3 +100,49 @@ fn a_data_directory_that_cannot_be_made_shows_where_it_failed() {
     assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Runs the sample mailbox (no data directory) with `--demo <demo>` in `lang` and returns what
+/// it printed, once it quit by itself.
+fn run_demo(demo: &str, lang: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+        .args(["--lang", lang, "--theme", "light", "--demo", demo])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the app");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("--demo {demo} did not finish within a minute");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    println!("{out}{err}");
+    assert!(status.success(), "the client failed: {status}");
+    format!("{out}{err}")
+}
+
+/// `AppErrorBoundary` (src/startup.rs `guard_render`): the mail window's drawing panics; the
+/// window shows the card with the panic's message instead of going away, the panic is logged
+/// as the app logs it ("Waft render error: …"), and 重新加载, clicked where it is drawn, draws
+/// the window again.
+#[test]
+fn a_window_that_fails_to_draw_shows_the_error_card_and_reloads() {
+    let message = "deliberate failure (--demo render-error-check)";
+    for (lang, title, reload) in [("zh-CN", "界面渲染遇到异常", "重新加载"), ("en", "The interface encountered an error", "Reload")] {
+        let out = run_demo("render-error-check", lang);
+        let card = format!("[render-error] card: {title} | {message} | {reload}");
+        assert!(out.lines().any(|l| l == card), "expected {card:?} in:\n{out}");
+        assert!(out.lines().any(|l| l == format!("Waft render error: {message}")), "the failure was not logged:\n{out}");
+        let again = format!("[render-error] after {reload}: the window draws itself again");
+        assert!(out.lines().any(|l| l == again), "expected {again:?} in:\n{out}");
+    }
+}

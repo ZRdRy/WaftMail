@@ -45,6 +45,7 @@ const EXTRACTS: &[Extract] = &[
             "struct AppState",
             "fn list_provider_presets",
             "fn discover_email_autoconfig",
+            "fn get_domain_icon",
             "fn test_imap_connection",
             "fn check_password_connection",
             "fn verify_password_connection",

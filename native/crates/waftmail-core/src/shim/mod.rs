@@ -26,6 +26,7 @@ pub(crate) mod commands {
         ProviderPreset, SendResponse, ServerConfig, TestConnectionResult, ThreadMutationRequest,
     };
     use crate::providers::discovery::discover_autoconfig;
+    use crate::providers::domain_icon;
     use crate::providers::presets::{all_presets, capabilities_for};
     use crate::security;
     use chrono::Utc;

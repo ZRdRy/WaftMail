@@ -444,6 +444,32 @@ impl WaftApp {
                 })
                 .detach();
             }
+            // As the row-focus reference is made (scripts/compare-multiselect.sh): the first row
+            // focused with its ring, the pointer left on it at (420, 250), then Escape. As in
+            // WebKit, the key press doesn't take the hover away: the action pill shows.
+            "list-row-hover" => {
+                let first = self.visible_ids().into_iter().next();
+                self.multi.focus = first.map(|id| super::selection::RowFocus { id, visible: true });
+                self.multi.settle_motion();
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = cx.update(|window, cx| {
+                        let modifiers = gpui::Modifiers::default();
+                        let position = gpui::point(px(420.), px(250.));
+                        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    });
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let _ = cx.update(|window, cx| {
+                        let keystroke = gpui::Keystroke::parse("escape").expect("a key");
+                        window.dispatch_event(
+                            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }),
+                            cx,
+                        );
+                        println!("[list-row-hover] pointer on the first row, Escape pressed");
+                    });
+                })
+                .detach();
+            }
             // The first read of a scope that hasn't come back, nothing listed yet.
             "list-loading" => {
                 self.list.still = true;

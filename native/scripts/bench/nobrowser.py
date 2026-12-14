@@ -51,7 +51,7 @@ def static(lines: list) -> bool:
         bad = [c for c in crates if CRATES.match(c)]
         web = [c for c in crates if "web" in c.lower() and c not in bad]
         ok &= tree.returncode == 0 and not bad and bool(crates)
-        lines.append(f"- `cargo tree -p {pkg}` (normal and build dependencies, aarch64-apple-darwin): {len(crates)} crates; "
+        lines.append(f"- `cargo tree -p {pkg}` (normal and build dependencies, aarch64-apple-darwin): {len(crates)} distinct crate names; "
                      f"browser crates: {', '.join(bad) or 'none'}" + (f"; error: {tree.stderr.strip()[:200]}" if tree.returncode else "")
                      + (f". Crates with \"web\" in the name, none of them an engine: {', '.join(web)}" if web else ""))
     libs = sh(["otool", "-L", BIN]).stdout.splitlines()[1:]
@@ -101,9 +101,11 @@ def processes(lines: list) -> bool:
     return ok
 
 
-def images_of(pid: int) -> set:
+def images_of(pid: int):
+    """The files mapped into the process (its libraries among them), or None if vmmap can't read it."""
     out = sh(["vmmap", "-w", str(pid)], timeout=120).stdout
-    return {m.group(1) for m in re.finditer(r"\s(/(?:System|usr|Library|private|Users|Applications)\S*)\s*$", out, re.M)}
+    found = {m.group(1) for m in re.finditer(r"\s(/(?:System|usr|Library|private|Users|Applications)\S*)\s*$", out, re.M)}
+    return found or None
 
 
 def responsible(root: int) -> dict:
@@ -130,25 +132,33 @@ def runtime(lines: list) -> bool:
             run = subprocess.Popen([sys.executable, HERE / "run.py", app, scenario, "1", "--out", results, "--golden", WORK / "golden",
                                     "--work", WORK / "runs", "--tools", WORK / "tools", "--native-bin", BIN,
                                     "--desktop-bin", DESKTOP_BIN, "--cooldown", cooldown])
-            binary = BIN if app == "native" else DESKTOP_BIN
+            name = "waftmail-native" if app == "native" else "WaftBench"
             pid = None
             loaded = defaultdict(set)
             snaps = defaultdict(int)
+            unreadable = defaultdict(int)
             names = {}
             while run.poll() is None:
                 if pid is None:
-                    found = sh(["pgrep", "-n", "-f", str(binary)]).stdout.split()
+                    # The client is run.py's child (disclaim execs into it, keeping the pid).
+                    found = sh(["pgrep", "-P", str(run.pid), "-x", name]).stdout.split()
                     pid = int(found[0]) if found else None
                 if pid:
-                    for p, name in responsible(pid).items():
-                        names[p] = name
+                    for p, pname in responsible(pid).items():
+                        names[p] = pname
                         try:
-                            loaded[p] |= images_of(p)
-                            snaps[p] += 1
+                            imgs = images_of(p)
                         except subprocess.TimeoutExpired:
-                            pass
-                time.sleep(20)
-            for p, imgs in sorted(loaded.items()):
+                            imgs = None
+                        loaded[p] |= imgs or set()
+                        snaps[p] += 1 if imgs is not None else 0
+                        unreadable[p] += 1 if imgs is None else 0
+                time.sleep(20 if pid else 1)
+            for p in sorted(names):
+                imgs = loaded.get(p, set())
+                if not snaps[p]:
+                    lines.append(f"| {app} | {scenario} | {names[p]} | 0 ({unreadable[p]} refused) | not readable without root |")
+                    continue
                 web = sorted({Path(i).name for i in imgs if LIBS.search(i)})
                 (OUT / f"images-{app}-{scenario.replace(':', '-')}-{names[p]}-{p}.txt").write_text("\n".join(sorted(imgs)) + "\n")
                 if app == "native" and names[p] == "waftmail-native" and web:

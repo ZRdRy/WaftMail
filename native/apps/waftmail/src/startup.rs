@@ -33,10 +33,20 @@ fn shadow_lg() -> Vec<gpui::BoxShadow> {
     shadows(&[Shadow(0., 10., 15., -3., black(0.1), false), Shadow(0., 4., 6., -4., black(0.1), false)])
 }
 
-/// `break-all`: a break allowed after every character (a zero-width space after each, which
-/// the line breaker takes as a break opportunity and draws as nothing).
+/// `break-all`: a break allowed between any two letters or digits, as between ideographs (a
+/// zero-width space there, which the line breaker takes as a break opportunity and draws as
+/// nothing). Punctuation keeps its own rules, as in WebKit: nothing breaks before `)` or `.`,
+/// or on either side of a `'`, so "provider')" ends a line whole.
 fn break_all(text: &str) -> String {
-    text.chars().flat_map(|c| [c, '\u{200B}']).collect()
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c.is_alphanumeric() && chars.peek().is_some_and(|n| n.is_alphanumeric()) {
+            out.push('\u{200B}');
+        }
+    }
+    out
 }
 
 /// What a copy of [`break_all`] text gives: the text without the breaks.
@@ -246,6 +256,73 @@ thread_local! {
     static FAILED: RefCell<HashMap<EntityId, String>> = RefCell::new(HashMap::new());
     /// A panic to raise in the next drawing (`--demo render-error`).
     static FAIL_NEXT: RefCell<HashMap<EntityId, String>> = RefCell::new(HashMap::new());
+    /// Per window view: the texts of the card last drawn and where its 重新加载 is
+    /// (`--demo render-error-check`).
+    static CARDS: RefCell<HashMap<EntityId, ([String; 3], Option<Bounds<gpui::Pixels>>)>> = RefCell::new(HashMap::new());
+    /// Per window view: how many times it has drawn itself (not the card).
+    static DRAWN: RefCell<HashMap<EntityId, u64>> = RefCell::new(HashMap::new());
+}
+
+fn drawn(view: EntityId) -> u64 {
+    DRAWN.with(|d| d.borrow().get(&view).copied().unwrap_or(0))
+}
+
+/// `--demo render-error-check` (tests/startup_e2e.rs): the window's next drawing panics. Once
+/// the card is on screen its texts are printed and 重新加载 is clicked where it was laid out;
+/// once the window has drawn itself again, that is printed too, and the app quits.
+pub fn check_render_error<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
+    let id = cx.entity_id();
+    fail_next_render(id, "deliberate failure (--demo render-error-check)".into());
+    cx.notify();
+    cx.spawn_in(window, async move |_, cx| {
+        let executor = cx.background_executor().clone();
+        let pause = |ms| executor.timer(std::time::Duration::from_millis(ms));
+        let mut shown = None;
+        for _ in 0..100 {
+            pause(100).await;
+            if let Some((texts, Some(at))) = card(id) {
+                shown = Some((texts, at));
+                break;
+            }
+        }
+        match shown {
+            None => println!("[render-error] the card did not show"),
+            Some(([title, message, reload], at)) => {
+                println!("[render-error] card: {title} | {message} | {reload}");
+                let before = drawn(id);
+                let _ = cx.update(|window, cx| {
+                    use gpui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+                    let (position, modifiers) = (at.center(), Modifiers::default());
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }),
+                        cx,
+                    );
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+                });
+                let mut again = false;
+                for _ in 0..50 {
+                    pause(100).await;
+                    if card(id).is_none() && drawn(id) > before {
+                        again = true;
+                        break;
+                    }
+                }
+                println!("[render-error] after {reload}: {}", if again { "the window draws itself again" } else { "still the card" });
+            }
+        }
+        let _ = cx.update(|_, cx| cx.quit());
+    })
+    .detach();
+}
+
+/// The card `view` showed last: its title, the message and the button's word, and where the
+/// button was laid out; `None` once the window draws itself again.
+pub fn card(view: EntityId) -> Option<([String; 3], Option<Bounds<gpui::Pixels>>)> {
+    if FAILED.with(|f| !f.borrow().contains_key(&view)) {
+        return None;
+    }
+    CARDS.with(|c| c.borrow().get(&view).cloned())
 }
 
 /// The message `--demo render-error` fails with: the one WebKit gives the reference page's
@@ -290,7 +367,10 @@ pub fn guard_render<V: 'static>(
         draw(view, window, cx)
     }));
     match drawn {
-        Ok(element) => element,
+        Ok(element) => {
+            DRAWN.with(|d| *d.borrow_mut().entry(id).or_default() += 1);
+            element
+        }
         Err(payload) => {
             let message = panic_message(payload);
             // `componentDidCatch`: console.error("Waft render error:", …).
@@ -305,6 +385,12 @@ pub fn guard_render<V: 'static>(
 fn render_error<V: 'static>(message: &str, lang: Lang, t: &Theme, cx: &mut Context<V>) -> AnyElement {
     let id = cx.entity_id();
     let accent = t.accent;
+    let (title, reload) = (lang.t("界面渲染遇到异常"), lang.t("重新加载"));
+    CARDS.with(|c| {
+        let mut cards = c.borrow_mut();
+        let at = cards.get(&id).and_then(|(_, at)| *at);
+        cards.insert(id, ([title.clone(), message.to_owned(), reload.clone()], at));
+    });
     div()
         .size_full()
         .flex()
@@ -328,7 +414,7 @@ fn render_error<V: 'static>(message: &str, lang: Lang, t: &Theme, cx: &mut Conte
                 .bg(t.surface)
                 .p(px(20.))
                 .shadow(shadow_lg())
-                .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(lang.t("界面渲染遇到异常")))
+                .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
                     // text-[12px] text-ink-2 font-mono break-all bg-wash rounded-lg p-2.5
                     div()
@@ -342,7 +428,17 @@ fn render_error<V: 'static>(message: &str, lang: Lang, t: &Theme, cx: &mut Conte
                         .child(break_all(message)),
                 )
                 .child(
-                    div().flex().justify_end().child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            CARDS.with(|c| {
+                                if let Some(card) = c.borrow_mut().get_mut(&id) {
+                                    card.1 = bounds.first().copied();
+                                }
+                            })
+                        })
+                        .child(
                         // rounded-lg bg-accent text-white px-3.5 py-1.5 text-[12px] font-medium
                         div()
                             .id("render-error-reload")
@@ -354,7 +450,7 @@ fn render_error<V: 'static>(message: &str, lang: Lang, t: &Theme, cx: &mut Conte
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(lang.t("重新加载"))
+                            .child(reload)
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 // `window.location.reload()`: draw the window again from its
                                 // state (the native window has no page to load anew).
@@ -401,6 +497,9 @@ mod tests {
     fn break_all_text_copies_without_its_breaks() {
         let path = "/Users/a/waftmail.sqlite";
         assert_eq!(unbroken(&break_all(path)), path);
-        assert_eq!(break_all("ab"), "a\u{200B}b\u{200B}");
+        assert_eq!(break_all("ab"), "a\u{200B}b");
+        // Only between letters and digits: punctuation keeps its own rules.
+        assert_eq!(break_all("r')"), "r')");
+        assert_eq!(break_all("s.q1"), "s.q\u{200B}1");
     }
 }

@@ -83,6 +83,10 @@ impl WaftApp {
             let ring = state.keyboard && state.focused == ix;
             div()
                 .id(if primary { "confirm-accept" } else { "confirm-cancel" })
+                // A <button> centres its label: the borderless accept is stretched to the
+                // bordered cancel's height, and its label sits 1px lower than its padding says.
+                .flex()
+                .items_center()
                 .rounded(px(8.))
                 .px(px(12.))
                 .py(px(6.))

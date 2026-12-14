@@ -26,7 +26,11 @@ for demo in "${demos[@]}"; do
   case $demo in
     # The card above the sidebar's footer, and the footer.
     update-collapsed | update-later) regions="card:0,700,220,120" ;;
-    update-notes*) regions="dialog:340,60,600,700" ;;
+    # The notes' panel. Around it the backdrop blurs the window (`backdrop-blur-xs`), which
+    # WebKit's snapshot leaves sharp: that part is counted in `all` only.
+    update-notes | update-notes-failed) regions="panel:360,199,560,422" ;;
+    update-notes-plain) regions="panel:360,314,560,192" ;;
+    update-notes-link) regions="panel:360,328,560,162" ;;
     update-about*) regions="dialog:230,115,820,590 page:427,115,623,590" ;;
     *) regions="card:0,560,220,260" ;;
   esac

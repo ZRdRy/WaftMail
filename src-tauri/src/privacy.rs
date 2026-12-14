@@ -280,7 +280,7 @@ pub fn extract_otp_code(subject: &str, text_body: &str) -> Option<String> {
     fallback.map(|code| code.as_str().to_owned())
 }
 
-fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     matches!(
         c as u32,
         0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF

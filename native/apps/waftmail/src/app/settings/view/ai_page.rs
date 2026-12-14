@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, AnimationExt, AnyElement, Context, Div, Entity, FontWeight, Rgba, Window};
 
-use super::{card, not_ported, LABEL_LINE};
+use super::{card, LABEL_LINE};
 use crate::app::settings::ai::{key_page, AiDetail, AiPane, AI_PRESETS};
 use crate::app::settings::field::Field;
 use crate::app::WaftApp;
@@ -169,26 +169,7 @@ impl WaftApp {
         ))]
     }
 
-    fn ai_not_ported_card(&self) -> Div {
-        let t = self.theme();
-        card(
-            t,
-            self.settings_palette(),
-            vec![Some(
-                div()
-                    .id("not-ported")
-                    .px(px(16.))
-                    .py(px(12.))
-                    .text_size(px(12.))
-                    .line_height(px(19.5))
-                    .text_color(t.ink_2)
-                    .child(not_ported(self.lang))
-                    .into_any_element(),
-            )],
-        )
-    }
-
-    /// A feature page: the way back, its title and line, and (not ported yet) its settings.
+    /// A feature page: the way back, its title and line, and its settings.
     fn ai_detail_page(&self, detail: AiDetail, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme();
         let p = self.settings_palette();
@@ -233,7 +214,7 @@ impl WaftApp {
                     .child(div().mt(px(2.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(lang.t(line))),
             );
         match detail {
-            AiDetail::Reply => vec![head, self.ai_not_ported_card()],
+            AiDetail::Reply => std::iter::once(head).chain(self.ai_reply_blocks(measuring, window, cx)).collect(),
             // AiTodoSettings (decision_page.rs).
             AiDetail::Todos => std::iter::once(head).chain(self.todo_settings_blocks(measuring, window, cx)).collect(),
         }

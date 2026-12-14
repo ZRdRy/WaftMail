@@ -7,7 +7,7 @@
 //! from its menu, corrects the reader's tag, sees a new mail sorted as it arrives, asks the
 //! attachment check of a draft, and turns the model off.
 //!
-//! After each step the app waits while the test reads the database (read-only, with sqlite3)
+//! After each step the app waits while the test reads the database (read-only, support/db.rs)
 //! and changes how the model answers; the test checks what the model was sent, what the
 //! database holds after each step, and the decision model's events.
 
@@ -16,6 +16,8 @@
 mod mock_servers;
 #[path = "support/ai_model.rs"]
 mod ai_model;
+#[path = "support/db.rs"]
+mod db;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -25,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ai_model::{AiModel, Asked, Reply};
+use db::query;
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
 
 const USER: &str = "triage@example.test";
@@ -73,13 +76,6 @@ fn answer(v: &serde_json::Value) -> serde_json::Value {
         answers.insert(id, given);
     }
     serde_json::json!({ "answers": answers })
-}
-
-/// `sqlite3 -readonly` on the app's database while it runs: rows as `a|b|c` lines.
-fn query(db: &Path, sql: &str) -> Vec<String> {
-    let out = Command::new("sqlite3").arg("-readonly").arg(db).arg(sql).output().expect("sqlite3");
-    assert!(out.status.success(), "{sql}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect()
 }
 
 /// Each conversation's filing, by subject: `subject|category|needs a reply`.
@@ -186,6 +182,13 @@ fn the_decision_model_sorts_the_inbox_as_the_app_does() {
                     "failure" => refuse.store(false, Ordering::SeqCst),
                     // A new mail from a person, arriving now.
                     "tag" => {
+                        // Dated after 决策模型 was turned on. The automatic pass takes mail dated
+                        // after that moment (`m.date > decision_auto_since`, in milliseconds),
+                        // and a Date header counts whole seconds: a mail sent within the same
+                        // second as turning it on is left out, here as in the desktop app. So the
+                        // mail is sent once the next second has begun.
+                        let into_second = chrono::Utc::now().timestamp_subsec_millis() as u64;
+                        std::thread::sleep(Duration::from_millis(1000 - into_second.min(1000) + 20));
                         let now = chrono::Utc::now().to_rfc2822();
                         imap.deliver_to_inbox(mail("lunch@example.test", "Carol Example <carol@example.test>", LUNCH, &now, "", "Are you free for lunch on Friday?"));
                     }

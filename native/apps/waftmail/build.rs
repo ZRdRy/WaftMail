@@ -48,6 +48,14 @@ fn main() {
         .flag("-fblocks")
         .flag("-Wno-deprecated-declarations")
         .compile("waft_native_shell");
+    // The date field's calendar, AppKit's NSDatePicker as WebKit shows it (src/datetime_popover.m).
+    let picker = manifest.join("src/datetime_popover.m");
+    println!("cargo:rerun-if-changed={}", picker.display());
+    cc::Build::new().file(&picker).flag("-fobjc-arc").compile("waft_native_date_picker");
+    // A text field's menu, as WebKit shows it (src/text_menu.m).
+    let text_menu = manifest.join("src/text_menu.m");
+    println!("cargo:rerun-if-changed={}", text_menu.display());
+    cc::Build::new().file(&text_menu).flag("-fobjc-arc").flag("-fblocks").compile("waft_native_text_menu");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=QuartzCore");
     // As the desktop links it: UserNotifications arrived in 10.14. `@available` is answered

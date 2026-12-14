@@ -162,7 +162,7 @@ impl Render for KeyTip {
     }
 }
 
-fn key_tip(text: String, key: Option<&'static str>, theme: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub(crate) fn key_tip(text: String, key: Option<&'static str>, theme: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = SharedString::from(text);
     move |_, cx| cx.new(|_| KeyTip { text: text.clone(), key: key.map(SharedString::from), theme }).into()
 }

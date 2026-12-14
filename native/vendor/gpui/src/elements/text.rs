@@ -694,9 +694,7 @@ impl TextMeasure {
         // WAFTMAIL: CSS's min-content width of wrapping text is its widest piece between soft
         // wrap opportunities, not the whole line (upstream measured it unwrapped), so a flex
         // item holding text shrinks and wraps as in WebKit.
-        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
-        let min_content = !crate::text_system::ab_upstream_text()
-            && text_style.white_space == WhiteSpace::Normal
+        let min_content = text_style.white_space == WhiteSpace::Normal
             && known_dimensions.width.is_none()
             && available_space.width == crate::AvailableSpace::MinContent;
 
@@ -759,8 +757,6 @@ impl TextMeasure {
                 // already measured untruncated this frame.
                 (text.clone(), Cow::Borrowed(runs.as_slice()))
             } else if truncate_from == TruncateFrom::End
-                // TEMPORARY-AB: before/after measurement switch, removed after measuring.
-                && !crate::text_system::ab_upstream_text()
                 && let Some(truncated) = truncate_end_shaped(
                     text,
                     runs,
@@ -826,7 +822,7 @@ impl TextMeasure {
         // rounded to later (waftmail_css_text.rs), as WebKit sizes a text box. Upstream rounds it
         // up to a whole pixel, so "18分钟前" (48.17px) right-aligned in a list row started at
         // 510 instead of WebKit's 510.83, and a centred letter sat up to half a pixel left.
-        if !crate::text_system::css_text_boxes() || crate::text_system::tmp_old() {
+        if !crate::text_system::css_text_boxes() {
             size.width = size.width.ceil();
         }
         if final_layout || element_state.0.borrow().is_none() {
@@ -850,7 +846,7 @@ impl TextMeasure {
 /// grapheme cluster whose end, as drawn, leaves room for the ellipsis is kept, as WebKit keeps
 /// them. Upstream summed each character's advance on its own (no kerning, no
 /// `letter-spacing` or `text-autospace`), so the cut could fall a character early or late.
-/// `None` for text of more than one line, which keeps upstream's cut.
+/// `None` for text of more than one line or right to left, which keeps upstream's cut.
 fn truncate_end_shaped<'a>(
     text: &SharedString,
     runs: &'a [TextRun],
@@ -881,10 +877,19 @@ fn truncate_end_shaped<'a>(
         text_system.layout_line(affix, font_size, &[run], None).width
     };
     let room = truncate_width - affix_width;
+    // Glyphs in text order (right-to-left text keeps upstream's cut).
+    let glyphs = line.runs.iter().flat_map(|run| run.glyphs.iter());
+    if glyphs.clone().zip(glyphs.clone().skip(1)).any(|(a, b)| a.index > b.index) {
+        return None;
+    }
+    let mut glyphs = glyphs.peekable();
     let mut cut = 0;
     for (index, grapheme) in text.grapheme_indices(true) {
         let end = index + grapheme.len();
-        if line.x_for_index(end) > room {
+        // Where the grapheme ends: the next glyph's x (`LineLayout::x_for_index`).
+        while glyphs.next_if(|glyph| glyph.index < end).is_some() {}
+        let x = glyphs.peek().map_or(line.width, |glyph| glyph.position.x);
+        if x > room {
             break;
         }
         cut = end;
@@ -977,7 +982,6 @@ impl TextLayout {
             .unwrap();
         element_state.bounds = Some(bounds);
         element_state.paint_bounds = Some(window.unsnapped_bounds_of(bounds));
-        if crate::text_system::tmp_old() { element_state.paint_bounds = Some(Bounds { origin: window.unsnapped_origin_of(bounds), size: bounds.size }); } // TMP-AB
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {

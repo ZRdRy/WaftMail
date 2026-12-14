@@ -114,6 +114,10 @@ fn app_bundle(executable: &std::path::Path) -> Option<&std::path::Path> {
 /// ordinary way never starts a second copy, so asking again is safe. Should five attempts
 /// all start nothing, a new copy is started all the same: a second Dock tile is better than
 /// an update that leaves Waft closed.
+///
+/// `ps` is asked in UTF-8. Without a locale, as an app opened from the Finder or the Dock
+/// runs, it prints every byte outside ASCII escaped (`M-g…`): a bundle in a folder named,
+/// say, 应用 would never be seen running, and would be started a second time.
 #[cfg(target_os = "macos")]
 const REOPEN_WHEN_GONE: &str = r#"n=0
 while kill -0 "$1" 2>/dev/null; do
@@ -128,7 +132,7 @@ while [ "$n" -lt 5 ]; do
   m=0
   while [ "$m" -lt 10 ]; do
     sleep 0.1
-    if ps -axo comm= | grep -qF "$2/Contents/MacOS/"; then exit 0; fi
+    if LC_ALL=en_US.UTF-8 ps -axo comm= | grep -qF "$2/Contents/MacOS/"; then exit 0; fi
     m=$((m + 1))
   done
   n=$((n + 1))
@@ -238,8 +242,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let folder = std::env::temp_dir().join(format!("waft-reopen-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
-            // A space in the path, as in "My Apps", must survive the helper.
-            let bundle = folder.join("My Apps").join("Waft.test");
+            // A space and letters outside ASCII in the path, as in "My Apps" or a folder named
+            // in Chinese, must survive the helper.
+            let bundle = folder.join("My Apps").join("应用").join("Waft.test");
             let binary = bundle.join("Contents").join("MacOS");
             std::fs::create_dir_all(&binary).unwrap();
             std::os::unix::fs::symlink("/bin/sleep", binary.join("Waft")).unwrap();
@@ -255,9 +260,13 @@ mod tests {
             Self { folder, bundle, start_at }
         }
 
-        /// The helper for `old`, set up as the app sets it up.
+        /// The helper for `old`, set up as the app sets it up, and without a locale, as an app
+        /// opened from the Finder or the Dock runs.
         fn helper(&self, old: &std::process::Child, patience: u32) -> std::process::Child {
             reopen_when_gone(old.id(), &self.bundle, self.folder.join("open").to_str().unwrap(), patience)
+                .env_remove("LC_ALL")
+                .env_remove("LC_CTYPE")
+                .env_remove("LANG")
                 .env("WAFT_STAND_IN", &self.folder)
                 .env("WAFT_START_AT", self.start_at.to_string())
                 .spawn()

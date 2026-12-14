@@ -22,6 +22,8 @@ pub(crate) mod controls;
 pub(crate) mod password_form;
 mod oauth_e2e;
 mod accounts_e2e;
+// The sample mailbox leaving once a real one is added (`forgetAccounts`).
+mod samples_e2e;
 pub(crate) mod probe;
 
 use std::cell::{Cell, RefCell};
@@ -288,7 +290,9 @@ impl WaftApp {
         self.mail.window = Some(window.window_handle());
         self.load_account_details();
         let (Some(core), Some(credentials)) = (self.mailbox.core.clone(), credentials) else { return };
-        let mut events = core.events();
+        // One stream for the run, handed from a main window let go in the background to the
+        // one built again, so no send result is lost or heard twice (src/system/release.rs).
+        let mut events = crate::system::release::mail_events(&core);
         self.mail._events = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
                 if this.update_in(cx, |app, window, cx| app.on_mail_event(event, window, cx)).is_err() {
@@ -921,6 +925,14 @@ impl WaftApp {
         // The ways in to 添加邮箱账号, 本地存储 and the changes to review (app/mail/accounts_e2e.rs).
         if demo.starts_with("mail-accounts-e2e") || demo.starts_with("mail-review-retry-e2e") {
             return self.accounts_e2e_demo(demo, window, cx);
+        }
+        // 邮箱分组's suggestions, on the sample mailboxes (app/mail/accounts_e2e.rs).
+        if demo == "mail-groups-e2e" {
+            return self.groups_e2e_demo(window, cx);
+        }
+        // The sample mailbox leaving once a real one is added (app/mail/samples_e2e.rs).
+        if demo.starts_with("mail-samples-e2e") {
+            return self.samples_e2e_demo(demo, window, cx);
         }
         let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
         let (Some(Some(imap)), Some(Some(smtp))) = (ports.next(), ports.next()) else {

@@ -12,7 +12,11 @@
 //! 5. 停止 while the model is writing: what was written stays, no failure, the request ends;
 //! 6. the panel closed while the model is writing: the request ends;
 //! 7. AI 智能回复 (the toolbar's AI button): 礼貌确认 written as it comes, then opened as a
-//!    reply to Bob in a compose window with the model's subject and words;
+//!    reply to Bob in a compose window with the model's subject and words; there, AI 草稿's
+//!    换一版 writes it again (shown over the editor as it comes; both versions kept and
+//!    stepped through), 更短 is stopped while written (the draft stays), the drawer's 润色优化
+//!    is previewed (unsafe links dropped) and 采用替换 puts it in the draft and the subject, and
+//!    an instruction the model fails on (500) is retried with 重试 and 追加到正文 adds it;
 //! 8. 停止 while a reply is written: nothing opens, the request ends;
 //! 9. 发送前检查附件: a new message that speaks of a deck without attaching it, the decision
 //!    model (System One, at the same stand-in) asked before sending: sending stops at the
@@ -107,7 +111,7 @@ pub(super) async fn wait_for<T>(
             })
             .map_err(|_| "the window closed".to_owned())?;
         if let Some(found) = found {
-            println!("[ai-e2e] {what}");
+            println!("[ai-e2e] {what} ({} ms)", started.elapsed().as_millis());
             return Ok(found);
         }
         if started.elapsed() > Duration::from_secs(seconds) {
@@ -400,6 +404,9 @@ async fn reply_steps(this: &WeakEntity<WaftApp>, core: &waftmail_core::Core, mod
     if growing < 3 || done.0 || done.3.is_some() {
         return Err(format!("the reply wasn't written piece by piece and opened: {seen:?} {done:?}"));
     }
+    // The notice shows as the reply is done (it lasts 4 s; the window may take longer to open).
+    let toasts = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
+    println!("[ai-e2e] toasts: {toasts:?}");
     let mut opened = None;
     let started = Instant::now();
     while opened.is_none() {
@@ -410,20 +417,21 @@ async fn reply_steps(this: &WeakEntity<WaftApp>, core: &waftmail_core::Core, mod
         cx.background_executor().timer(Duration::from_millis(50)).await;
     }
     let handle = opened.ok_or("no window")?;
+    println!("[ai-e2e] reply window opened ({} ms)", started.elapsed().as_millis());
     cx.background_executor().timer(Duration::from_millis(300)).await;
     let request = handle.update(cx, |view, _, cx| view.current_request(cx)).map_err(gone)?;
     println!(
         "[ai-e2e] reply opened: to {:?} subject {:?} in-reply-to {:?} body {:?}",
         request.to, request.subject, request.in_reply_to, request.html_body
     );
-    let toasts = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
-    println!("[ai-e2e] toasts: {toasts:?}");
     if request.to != ["bob@example.test"] || request.subject != "Re: Quarterly plan" || !request.html_body.contains("Thanks Bob") {
         return Err(format!("the reply opened wrong: {request:?}"));
     }
     if !toasts.iter().any(|t| t == "AI 已生成回复草稿，可继续微调或润色") {
         return Err(format!("no notice that the reply was drafted: {toasts:?}"));
     }
+    println!("[ai-e2e] mark reply-opened");
+    compose_ai_steps(&handle, cx).await?;
     handle.update(cx, |view, window, cx| view.press_discard(window, cx)).map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(500)).await;
     println!("[ai-e2e] mark replied");
@@ -436,9 +444,11 @@ async fn reply_steps(this: &WeakEntity<WaftApp>, core: &waftmail_core::Core, mod
     this.update(cx, |app, cx| app.stop_ai_reply(cx)).map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(400)).await;
     let stopped = this.update(cx, |app, _| reply_shown(app)).map_err(gone)?;
-    let after = windows(cx)?;
-    println!("[ai-e2e] reply stopped: {stopped:?} windows {} -> {}", before.len(), after.len());
-    if !stopped.as_ref().is_some_and(|s| s.0 && !s.1 && s.2.is_empty() && s.3.is_none()) || after.len() != before.len() {
+    // Nothing new opened. (Counting the windows would race with step 7's window, which may
+    // still be closing after 舍弃.)
+    let opened = windows(cx)?.into_iter().filter(|h| !before.iter().any(|b| b.window_id() == h.window_id())).count();
+    println!("[ai-e2e] reply stopped: {stopped:?} new windows {opened}");
+    if !stopped.as_ref().is_some_and(|s| s.0 && !s.1 && s.2.is_empty() && s.3.is_none()) || opened != 0 {
         return Err(format!("the stop didn't end the reply: {stopped:?}"));
     }
     this.update_in(cx, |app, window, cx| app.toggle_ai_reply(window, cx)).map_err(gone)?;
@@ -501,5 +511,169 @@ async fn reply_steps(this: &WeakEntity<WaftApp>, core: &waftmail_core::Core, mod
         .map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(500)).await;
     println!("[ai-e2e] mark attachment-check");
+    Ok(())
+}
+
+/// Polls what the compose window's AI shows every 20 ms for up to `seconds`.
+async fn wait_compose<T>(
+    handle: &gpui::WindowHandle<crate::compose::ComposeWindow>,
+    cx: &mut AsyncWindowContext,
+    what: &str,
+    seconds: u64,
+    mut check: impl FnMut(&crate::compose::ComposeWindow, &gpui::App) -> Option<T>,
+) -> Result<T, String> {
+    let started = Instant::now();
+    loop {
+        let found = handle
+            .update(cx, |view, _, cx| {
+                cx.notify();
+                check(view, cx)
+            })
+            .map_err(gone)?;
+        if let Some(found) = found {
+            println!("[ai-e2e] {what} ({} ms)", started.elapsed().as_millis());
+            return Ok(found);
+        }
+        if started.elapsed() > Duration::from_secs(seconds) {
+            let shown = handle.update(cx, |view, _, cx| format!("{:?}", view.ai_shown(cx))).map_err(gone)?;
+            return Err(format!("timed out waiting for: {what}: {shown}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
+/// Step 7's compose window: AI 草稿 (换一版, the versions, 更短 stopped) and the drawer
+/// (润色优化 applied, a failed instruction retried and added).
+async fn compose_ai_steps(handle: &gpui::WindowHandle<crate::compose::ComposeWindow>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let first = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    println!("[ai-e2e] draft bar: {:?} version {:?}", first.bar, first.version);
+    if first.bar != Some("idle") || first.version != (1, 1) {
+        return Err(format!("no AI 草稿 bar on the reply: {first:?}"));
+    }
+
+    // 换一版: written over the editor as it comes, then the second version.
+    handle.update(cx, |view, window, cx| view.press_ai_redo("different", window, cx)).map_err(gone)?;
+    let mut seen: Vec<String> = Vec::new();
+    let done = wait_compose(handle, cx, "the reply was written again", 30, |view, cx| {
+        let shown = view.ai_shown(cx);
+        if seen.last() != Some(&shown.redo_written) {
+            seen.push(shown.redo_written.clone());
+        }
+        (shown.bar == Some("idle")).then_some(shown)
+    })
+    .await?;
+    let growing = seen.iter().filter(|w| !w.is_empty()).count();
+    println!("[ai-e2e] redone: {growing} steps, version {:?}, body {:?}", done.version, done.body_html);
+    if growing < 3 || done.version != (2, 2) || !done.body_html.contains("Agreed, Bob: sync goes first.") {
+        return Err(format!("换一版 wasn't written piece by piece and kept: {seen:?} {done:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.step_ai_draft(-1, window, cx)).map_err(gone)?;
+    let back = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    handle.update(cx, |view, window, cx| view.step_ai_draft(1, window, cx)).map_err(gone)?;
+    let forward = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    println!("[ai-e2e] stepped: {:?} {:?} / {:?} {:?}", back.version, back.body_html, forward.version, forward.body_html);
+    if back.version != (1, 2) || !back.body_html.contains("Thanks Bob, sync first works for us.") || forward.version != (2, 2) || !forward.body_html.contains("Agreed, Bob") {
+        return Err("the versions don't step back and forth".into());
+    }
+    println!("[ai-e2e] mark redone");
+
+    // 更短, stopped while it is written: the draft stays as it was.
+    handle.update(cx, |view, window, cx| view.press_ai_redo("shorter", window, cx)).map_err(gone)?;
+    wait_compose(handle, cx, "更短 started", 30, |view, cx| {
+        let shown = view.ai_shown(cx);
+        (shown.bar == Some("busy") && shown.redo_written.starts_with("Partial")).then_some(())
+    })
+    .await?;
+    handle.update(cx, |view, _, cx| view.stop_ai_draft(cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(400)).await;
+    let stopped = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    println!("[ai-e2e] redo stopped: {stopped:?}");
+    if stopped.bar != Some("idle")
+        || stopped.bar_failure.is_some()
+        || stopped.version != (2, 2)
+        || !stopped.body_html.contains("Agreed, Bob")
+        || !stopped.redo_written.is_empty()
+    {
+        return Err(format!("停止 didn't leave the draft as it was: {stopped:?}"));
+    }
+    println!("[ai-e2e] mark redo-stopped");
+
+    // The drawer: 润色优化 written as it comes, previewed, then 采用替换.
+    handle.update(cx, |view, _, cx| view.press_ai_button(cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let opened = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    if !opened.drawer || opened.setting_up {
+        return Err(format!("the AI drawer isn't ready: {opened:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.run_ai_polish("polish", String::new(), window, cx)).map_err(gone)?;
+    let mut seen: Vec<String> = Vec::new();
+    let done = wait_compose(handle, cx, "the draft was polished", 30, |view, cx| {
+        let shown = view.ai_shown(cx);
+        if seen.last() != Some(&shown.written) {
+            seen.push(shown.written.clone());
+        }
+        (!shown.busy).then_some(shown)
+    })
+    .await?;
+    let growing = seen.iter().filter(|w| !w.is_empty()).count();
+    println!("[ai-e2e] polished: {growing} steps {seen:?} then {:?}", done.preview);
+    let Some((summary, subject, html)) = done.preview.clone() else { return Err(format!("no preview: {done:?}")) };
+    if growing < 3 || summary != "Smoothed the wording" || subject.as_deref() != Some("Re: Quarterly plan, agreed") || html.contains("javascript") || html.contains("<img") || !html.contains("<a>September</a>") {
+        return Err(format!("the preview is wrong: {done:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.apply_ai_preview(true, window, cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+    let applied = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    let toasts = handle.update(cx, |view, _, _| view.toast_list()).map_err(gone)?;
+    println!("[ai-e2e] applied: subject {:?} body {:?} toasts {toasts:?}", applied.subject, applied.body_html);
+    if applied.subject != "Re: Quarterly plan, agreed"
+        || !applied.body_html.contains("Agreed, Bob: sync first, then search.")
+        || applied.body_html.contains("Agreed, Bob: sync goes first.")
+        || !applied.body_html.contains("https://plan.example/q3")
+        || applied.preview.is_some()
+        || !toasts.iter().any(|t| t == "已应用 AI 优化结果")
+    {
+        return Err(format!("采用替换 didn't put the preview in: {applied:?}"));
+    }
+    println!("[ai-e2e] mark polished");
+
+    // An instruction the model fails on: the notice, 重试, then 追加到正文.
+    handle.update(cx, |view, window, cx| view.submit_ai_instruction("fail-500 then tighten it", window, cx)).map_err(gone)?;
+    let failed = wait_compose(handle, cx, "the instruction failed", 30, |view, cx| {
+        let shown = view.ai_shown(cx);
+        (!shown.busy && shown.failure.is_some()).then_some(shown)
+    })
+    .await?;
+    println!("[ai-e2e] instruction failed: {:?}", failed.failure);
+    if failed.failure != Some(waftmail_core::assistant::AiFailureKind::Server) {
+        return Err(format!("the failure is wrong: {failed:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.retry_ai_polish(false, window, cx)).map_err(gone)?;
+    wait_compose(handle, cx, "the instruction was retried", 30, |view, cx| {
+        let shown = view.ai_shown(cx);
+        (!shown.busy && shown.preview.is_some() && shown.failure.is_none()).then_some(())
+    })
+    .await?;
+    handle.update(cx, |view, window, cx| view.apply_ai_preview(false, window, cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+    let appended = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;
+    let toasts = handle.update(cx, |view, _, _| view.toast_list()).map_err(gone)?;
+    println!("[ai-e2e] appended: body {:?} toasts {toasts:?}", appended.body_html);
+    if appended.body_html.matches("Agreed, Bob: sync first, then search.").count() != 2 || !toasts.iter().any(|t| t == "已追加到正文末尾") {
+        return Err(format!("追加到正文 didn't add the preview: {appended:?}"));
+    }
+    println!("[ai-e2e] mark polish-retried");
+
+    // The drawer's model name: the main window shows AI 与安全, then it is closed again.
+    handle.update(cx, |_, _, cx| crate::app::ai_ui::open_ai_settings(cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let main = cx.update(|_, cx| crate::app::ai_ui::main_app(cx)).map_err(gone)?.ok_or("no main window")?;
+    let shown = main.update(cx, |app, _| (app.settings.open, app.settings.page));
+    println!("[ai-e2e] settings from the compose window: {shown:?}");
+    if shown != (true, crate::app::settings::values::Page::Ai) {
+        return Err(format!("the model name didn't open AI 与安全: {shown:?}"));
+    }
+    main.update(cx, |app, cx| app.with_main_window(cx, |app, window, cx| app.close_settings(window, cx)));
+    cx.background_executor().timer(Duration::from_millis(300)).await;
     Ok(())
 }

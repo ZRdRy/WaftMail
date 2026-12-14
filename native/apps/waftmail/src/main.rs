@@ -26,6 +26,10 @@
 mod app;
 mod compose;
 mod datetime_field;
+// The date field's calendar (macOS: AppKit's NSDatePicker, as WebKit shows it).
+mod datetime_popover;
+// The website icons of mailboxes on their own domain (src/lib/domainIcon.ts).
+mod domain_icon;
 mod i18n;
 #[rustfmt::skip]
 mod icons_gen;
@@ -40,6 +44,8 @@ mod startup;
 // The menus, notifications, menu bar and tray, closing to the background, one instance per
 // data directory, the sign-in notch and launching at login (src/system).
 mod system;
+/// The menu a secondary click opens on a text field (WebKit's editing menu).
+mod text_menu;
 mod theme;
 // `--snapshot OUT.png --scale S`: the window drawn off screen at any scale (ui_snapshot.rs).
 #[cfg(feature = "ui-snapshot")]
@@ -48,10 +54,11 @@ mod widgets;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    point, px, size, App, AppContext, AssetSource, Bounds, KeyBinding, SharedString, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    point, px, size, App, AppContext, AssetSource, Bounds, KeyBinding, SharedString, Task, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -324,38 +331,50 @@ fn main() {
         // In the background from the start, as asked on the command line or in Settings (a
         // demo run only follows the command line).
         let hidden = if demo.is_some() { minimized } else { system::starts_hidden(minimized, core.as_ref()) };
-        let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
-        // Where the window was last time, unless --size asks for a size.
-        let restored = if sized { None } else { system::window::restored_bounds(core.as_ref(), cx) };
-        let options = WindowOptions {
-            window_bounds: Some(restored.unwrap_or(WindowBounds::Windowed(bounds))),
-            show: !hidden,
-            focus: !hidden,
-            // On macOS the content runs under a transparent title bar, the window buttons over
-            // the sidebar. Windows and Linux keep the system's own title bar above it, as the
-            // desktop app does there ("The other desktops have a separate title bar", index.css).
-            titlebar: Some(TitlebarOptions {
-                title: Some("Waft".into()),
-                appears_transparent: cfg!(target_os = "macos"),
-                traffic_light_position: Some(point(px(16.), px(19.))),
-            }),
-            window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },
-            window_min_size: Some(size(px(740.), px(560.))),
-            app_id: Some("app.waft.native".into()),
-            ..Default::default()
-        };
+        // How the main window is built: now, and again when it was let go in the background
+        // and is asked for (src/system/release.rs). Out of sight unless `show`; at `at`, or
+        // where it was last time unless --size asks for a size.
+        let open_main: Rc<dyn Fn(model::Mailbox, Options, Option<WindowBounds>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>> =
+            Rc::new(move |mailbox: model::Mailbox, opts: Options, at: Option<WindowBounds>, show: bool, cx: &mut App| {
+                let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+                let restored = at.or_else(|| if sized { None } else { system::window::restored_bounds(mailbox.core.as_ref(), cx) });
+                let options = WindowOptions {
+                    window_bounds: Some(restored.unwrap_or(WindowBounds::Windowed(bounds))),
+                    show,
+                    focus: show,
+                    // On macOS the content runs under a transparent title bar, the window buttons over
+                    // the sidebar. Windows and Linux keep the system's own title bar above it, as the
+                    // desktop app does there ("The other desktops have a separate title bar", index.css).
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Waft".into()),
+                        appears_transparent: cfg!(target_os = "macos"),
+                        traffic_light_position: Some(point(px(16.), px(19.))),
+                    }),
+                    window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },
+                    window_min_size: Some(size(px(740.), px(560.))),
+                    app_id: Some("app.waft.native".into()),
+                    ..Default::default()
+                };
+                cx.open_window(options, move |window, cx| {
+                    let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
+                    window.focus(&view.read(cx).focus.clone(), cx);
+                    system::attach_main_window(window, &view, cx);
+                    view
+                })
+            });
         // The language and theme saved in Settings, unless --lang / --theme say otherwise.
+        let (cli_lang, cli_theme) = (lang, theme);
         let (lang, theme) = app::settings::startup_look(mailbox.core.as_ref(), lang, theme);
         let opts = Options { lang, theme, backdrop, select: select.clone(), demo: demo.clone(), mail: mail.clone() };
-        cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
-            window.focus(&view.read(cx).focus.clone(), cx);
-            system::attach_main_window(window, &view, cx);
-            view
-        })
-        .detach();
+        open_main(mailbox, opts, None, !hidden, cx).detach();
+        system::release::set_builder(
+            system::release::Builder { open: open_main, lang: cli_lang, theme: cli_theme, backdrop, mail: mail.clone() },
+            cx,
+        );
         if hidden {
             system::shell::window_hidden(cx);
+            // Let go after the wait, as a window hidden later is (src/system/release.rs).
+            system::release::hidden(cx);
         } else {
             cx.activate(true);
         }

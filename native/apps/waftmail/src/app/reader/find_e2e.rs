@@ -6,8 +6,9 @@
 //! ⌘F opens the bar with the focus; "lumen" typed into it finds matches in both cards (the
 //! folded one by its text); Enter steps through the open card's matches, each scrolled into
 //! the reader's view, and on into the folded card, which opens; Shift+Enter and ⌘G step back
-//! and forward; translating the mail leaves no match for the English word and some for its
-//! translation; Escape closes the bar, clears every mark and gives the focus to the reader.
+//! and forward; translating the mail leaves no match for an English word and some for its
+//! translation, and keeps the brand name marked `translate="no"`; Escape closes the bar, clears
+//! every mark and gives the focus to the reader.
 //!
 //! Prints `[reader-find-e2e] <step>: ok` lines, then PASS or `FAIL: …`, and exits.
 
@@ -87,6 +88,28 @@ fn in_view(app: &WaftApp) -> bool {
     let bounds = app.reader_scroll.bounds();
     let (top, bottom) = (f32::from(bounds.top()) + FIND_TEST_BAND - 1., f32::from(bounds.bottom()) - 23.);
     current(app).and_then(|c| c.2).is_some_and(|(y0, y1)| y0 >= top && y1 <= bottom)
+}
+
+/// Each card: (expanded, made in the background now, body translated, matches) — for failures.
+fn cards(app: &WaftApp) -> Vec<(bool, bool, Option<bool>, usize)> {
+    let counts = app.find_counts();
+    let Some(view) = app.reader.thread.as_ref() else { return Vec::new() };
+    view.cards
+        .iter()
+        .zip(counts.iter().map(|c| c.1).chain(std::iter::repeat(0)))
+        .map(|(c, n)| (c.expanded, c.building, c.body.as_ref().map(|b| b.borrow().doc.is_translated()), n))
+        .collect()
+}
+
+/// Puts `query` in the field as typing does (`set_text` alone tells no one).
+fn search(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, query: &str) -> Step<()> {
+    this.update_in(cx, |app, window, cx| {
+        if let Some(input) = app.reader.find.as_ref().map(|b| b.input.clone()) {
+            input.update(cx, |input, cx| input.set_text(query, cx));
+        }
+        app.find_changed(window, cx);
+    })
+    .map_err(gone)
 }
 
 fn total(app: &WaftApp) -> usize {
@@ -183,40 +206,40 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
     println!("[reader-find-e2e] cmd-g: ok");
 
-    // Translated, the English word is gone and its translation is found.
+    // Translated, the English word is gone and its translation is found. The mail keeps its
+    // brand name untranslated (`<span translate="no">Lumen Cloud</span>`, as the translator
+    // does in the app), so "lumen" stays in part; "backups" is only in translated text.
     let before = this.update_in(cx, |app, _, _| total(app)).map_err(gone)?;
+    let english = "backups";
+    search(this, cx, english)?;
+    let english_before = this.update_in(cx, |app, _, _| total(app)).map_err(gone)?;
+    if english_before == 0 {
+        return Err(format!("translation: {english} not found before translating"));
+    }
     this.update_in(cx, |app, window, cx| app.toggle_translate(window, cx)).map_err(gone)?;
     let translated = until(this, cx, STEP_MS, |app, _| {
         app.reader.thread.as_ref().is_some_and(|v| v.cards.iter().all(|c| c.body.as_ref().is_some_and(|b| b.borrow().doc.is_translated()))) && total(app) == 0
     })
     .await?;
     if !translated {
-        return Err(format!("translated: {} matches left", this.update_in(cx, |app, _, _| total(app)).map_err(gone)?));
+        return Err(format!("translated: {} matches for {english} left; cards {:?}", this.update_in(cx, |app, _, _| total(app)).map_err(gone)?, this.update_in(cx, |app, _, _| cards(app)).map_err(gone)?));
     }
-    let shown_translated = waftmail_mail_html::pseudo_translate("lumen");
-    this.update_in(cx, |app, window, cx| {
-        if let Some(input) = app.reader.find.as_ref().map(|b| b.input.clone()) {
-            input.update(cx, |input, cx| input.set_text(&shown_translated, cx));
-        }
-        app.find_changed(window, cx);
-    })
-    .map_err(gone)?;
+    let shown_translated = waftmail_mail_html::pseudo_translate(english);
+    search(this, cx, &shown_translated)?;
     let found = this.update_in(cx, |app, _, _| total(app)).map_err(gone)?;
     if found == 0 {
         return Err(format!("translated: {shown_translated} found nothing"));
     }
-    this.update_in(cx, |app, window, cx| {
-        app.toggle_translate(window, cx);
-        if let Some(input) = app.reader.find.as_ref().map(|b| b.input.clone()) {
-            input.update(cx, |input, cx| input.set_text("lumen", cx));
-        }
-        app.find_changed(window, cx);
-    })
-    .map_err(gone)?;
+    search(this, cx, "lumen")?;
+    let kept = this.update_in(cx, |app, _, _| total(app)).map_err(gone)?;
+    if kept == 0 || kept >= before {
+        return Err(format!("translated: lumen found {kept} times, {before} before (the brand name is kept, the rest translated)"));
+    }
+    this.update_in(cx, |app, window, cx| app.toggle_translate(window, cx)).map_err(gone)?;
     if !until(this, cx, STEP_MS, |app, _| total(app) == before).await? {
         return Err(format!("back from the translation: {} matches, {before} before", this.update_in(cx, |app, _, _| total(app)).map_err(gone)?));
     }
-    println!("[reader-find-e2e] translation: ok (lumen 0, {shown_translated} {found}, back to {before})");
+    println!("[reader-find-e2e] translation: ok ({english} {english_before} → 0, {shown_translated} {found}, lumen {before} → {kept} → {before})");
 
     // Escape from the field: no bar, no marks, the reader has the focus.
     this.update_in(cx, |app, window, cx| {

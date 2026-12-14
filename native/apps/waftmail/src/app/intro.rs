@@ -81,8 +81,18 @@ impl IntroState {
         }
     }
 
-    fn button_shown(&self) -> bool {
+    pub(in crate::app) fn button_shown(&self) -> bool {
         self.shown_at.is_some()
+    }
+
+    /// A click or a key came before the button: the scene plays faster.
+    pub(in crate::app) fn hurried(&self) -> bool {
+        self.rate == HURRY_RATE
+    }
+
+    /// The button was pressed.
+    pub(in crate::app) fn entered(&self) -> bool {
+        self.entered_at.is_some()
     }
 
     fn hurry(&mut self) {
@@ -367,8 +377,15 @@ impl WaftApp {
     /// `--demo tour…` / `first-run…`:
     /// - `tour` or `tour-<n>`: the tour at step n (1 to 6), drawn at rest;
     /// - `first-run`: the first run from the welcome scene, live;
-    /// - `first-run-seek:<at>[:<exitAt>]`: the scene held at `at` seconds (`__waftIntro.seek`).
+    /// - `first-run-seek:<at>[:<exitAt>]`: the scene held at `at` seconds (`__waftIntro.seek`);
+    /// - `first-run-e2e:<imap>:<smtp>`, `first-run-check`: tests/first_run_e2e.rs (tour/e2e.rs).
     pub(super) fn first_run_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if demo.starts_with("first-run-e2e") {
+            return self.first_run_e2e(demo, window, cx);
+        }
+        if demo == "first-run-check" {
+            return self.first_run_check(window, cx);
+        }
         if let Some(step) = demo.strip_prefix("tour") {
             let n = step.trim_start_matches('-').parse::<usize>().unwrap_or(1).clamp(1, super::tour::STEP_COUNT);
             self.run_tour_action(super::tour::TourAction::Replay, window, cx);
@@ -393,5 +410,68 @@ impl WaftApp {
             self.intro = Some(intro);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scene `secs` of frames at 60 a second after `from`.
+    fn play(intro: &mut IntroState, from: Instant, secs: f32) -> Instant {
+        let mut now = from;
+        for _ in 0..(secs * 60.).round() as usize {
+            now += Duration::from_micros(16_667);
+            intro.advance(now);
+        }
+        now
+    }
+
+    #[test]
+    fn the_button_comes_at_its_time_and_sooner_when_hurried() {
+        let start = Instant::now();
+        let mut intro = IntroState::new(false);
+        intro.last = start;
+        let now = play(&mut intro, start, 2.7);
+        assert!(!intro.button_shown(), "at {}", intro.time);
+        play(&mut intro, now, 0.15);
+        assert!(intro.button_shown(), "at {}", intro.time);
+
+        let mut hurried = IntroState::new(false);
+        hurried.last = start;
+        hurried.hurry();
+        assert!(hurried.hurried());
+        let now = play(&mut hurried, start, 2.8 / HURRY_RATE + 0.05);
+        assert!(hurried.button_shown(), "hurried, at {}", hurried.time);
+        // Once the button is there the scene keeps its own pace.
+        let before = hurried.time;
+        play(&mut hurried, now, 1.);
+        assert!((hurried.time - before - 1.).abs() < 0.01, "{} after {before}", hurried.time);
+    }
+
+    #[test]
+    fn a_stalled_frame_pauses_the_scene() {
+        let start = Instant::now();
+        let mut intro = IntroState::new(false);
+        intro.last = start;
+        intro.advance(start + Duration::from_secs(2));
+        assert!((intro.time - 0.05).abs() < 1e-4, "{}", intro.time);
+    }
+
+    #[test]
+    fn the_scene_ends_when_the_sky_has_cleared() {
+        let mut intro = IntroState::new(false);
+        intro.time = 4.;
+        intro.exit_at = 4.;
+        assert!(!intro.finished());
+        intro.time = 4. + scene::EXIT_DURATION;
+        assert!(intro.finished());
+        let mut reduced = IntroState::new(true);
+        reduced.last = Instant::now();
+        reduced.advance(reduced.last + Duration::from_millis(16));
+        assert!(reduced.button_shown(), "with reduced motion the button is there at once");
+        reduced.exit_at = reduced.time;
+        reduced.time += REDUCED_FADE;
+        assert!(reduced.finished());
     }
 }

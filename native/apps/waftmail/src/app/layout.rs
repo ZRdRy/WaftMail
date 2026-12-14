@@ -95,6 +95,9 @@ pub(crate) enum SearchPill {
     TextAndKey,
 }
 
+/// The search pill's key and its tooltip's (`PRIMARY_MODIFIER + "K"`).
+pub(crate) const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+
 pub(crate) fn search_pill(reader: f32) -> SearchPill {
     if reader >= 600. {
         SearchPill::TextAndKey
@@ -354,9 +357,14 @@ impl WaftApp {
         cx.notify();
     }
 
-    /// The reader's search pill, as wide as the reader allows (`searchPillButton`).
+    /// The reader's search pill, as wide as the reader allows (`searchPillButton`): the
+    /// magnifier in ink-3, 搜索 in ink-2 turning ink under the pointer (the ghost button's
+    /// `hover:text-ink`; its `hover:bg-liquid-hover` loses to `.waftmail-liquid-pill`'s own
+    /// background, which is outside Tailwind's layers), ⌘K (Ctrl+K off the Mac) in ink-3, and
+    /// the tooltip 搜索 with the key after 380ms. It opens the command palette.
     pub(super) fn search_pill(&self, t: &'static Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let shows = search_pill(self.reader_width());
+        let ink = t.ink;
         liquid_pill(t, t.paper)
             .id("search")
             .flex_none()
@@ -366,11 +374,14 @@ impl WaftApp {
             .text_size(px(12.))
             .line_height(px(18.))
             .text_color(t.ink_2)
-            .child(icon("search", 14., t.ink_2))
+            .hover(move |s| s.text_color(ink))
+            .tooltip(super::batch_bar::key_tip(self.lang.t("搜索"), Some(SEARCH_KEY), t))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            .child(icon("search", 14., t.ink_3))
             .when(shows != SearchPill::Icon, |d| d.child(self.lang.t("搜索")))
             .when(shows == SearchPill::TextAndKey, |d| {
-                // `kbd … ml-0.5`: 2px on top of the button's `gap-1.5`.
-                d.child(div().ml(px(2.)).text_size(px(10.5)).text_color(t.ink_3).font_family(super::MONO).child("⌘K"))
+                // `kbd font-mono text-[10px] … ml-0.5`: 2px on top of the button's `gap-1.5`.
+                d.child(div().ml(px(2.)).text_size(px(10.)).text_color(t.ink_3).font_family(super::MONO).child(SEARCH_KEY))
             })
     }
 
@@ -497,6 +508,12 @@ mod tests {
         assert_eq!(search_pill(560.), SearchPill::Text);
         assert_eq!(search_pill(599.), SearchPill::Text);
         assert_eq!(search_pill(600.), SearchPill::TextAndKey);
+    }
+
+    #[test]
+    fn the_search_key_is_the_platforms_primary_modifier_and_k() {
+        // KeyCap.tsx: `PRIMARY_MODIFIER = usesAppleKeys ? "⌘" : "Ctrl+"`.
+        assert_eq!(SEARCH_KEY, if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" });
     }
 
     fn at(start: Instant, ms: u64) -> Instant {

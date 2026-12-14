@@ -35,6 +35,14 @@ fn mail(id: &str, subject: &str, date: &str, body: &str) -> Vec<u8> {
 }
 
 const REPLY_JSON: &str = r#"{"subject":"Re: Quarterly plan","textBody":"Thanks Bob, sync first works for us.\n\nWe will plan search for September."}"#;
+const REDO_JSON: &str = r#"{"subject":"Re: Quarterly plan","textBody":"Agreed, Bob: sync goes first.\n\nSearch follows in September."}"#;
+const POLISH_JSON: &str = r#"{"revisedHtml":"<p>Agreed, Bob: sync first, then search.</p><p>Search follows in <a href=\"javascript:alert(1)\">September</a> <img src=\"https://track.example/p.gif\"><a href=\"https://plan.example/q3\">plan</a>.</p>","revisedSubject":"Re: Quarterly plan, agreed","changeSummary":"Smoothed the wording"}"#;
+
+/// The request's payload, for 润色 in the compose window (its system prompt is the desktop's
+/// co-writer's).
+fn polish_payload(asked: &Asked) -> Option<serde_json::Value> {
+    asked.system().starts_with("你是 Waft 内置的 AI 协同写信助手").then(|| serde_json::from_str(&asked.user()).ok()).flatten()
+}
 
 /// The request's payload, for AI 智能回复 (its system prompt is the desktop's reply writer's).
 fn reply_payload(asked: &Asked) -> Option<serde_json::Value> {
@@ -73,8 +81,31 @@ fn the_reader_asks_ai_about_selected_text() {
         if asked.path == "/v1/systemone" {
             return Reply::Status(200, serde_json::json!({"answers": {"attachment": {"noul": 0.93}}}));
         }
-        // AI 智能回复: the reply as JSON, its words streamed; "hang" never finishes.
+        // 润色: the revised draft as JSON, its HTML streamed; an instruction with "fail-500"
+        // fails the first time.
+        if let Some(polish) = polish_payload(asked) {
+            let instruction = polish["customInstruction"].as_str().unwrap_or_default().to_owned();
+            let times = {
+                let mut seen = seen.lock().unwrap();
+                let n = seen.entry(format!("polish:{instruction}")).or_default();
+                *n += 1;
+                *n
+            };
+            if instruction.contains("fail-500") && times == 1 {
+                return Reply::Status(500, serde_json::json!({"error": {"message": "upstream exploded", "type": "server_error"}}));
+            }
+            return Reply::Text { content: POLISH_JSON.into(), chunk: 6, pause: Duration::from_millis(30) };
+        }
+        // AI 智能回复: the reply as JSON, its words streamed; "hang" never finishes. Written again
+        // from the compose window: 换一版 another version, 更短 never finishes (ai.rs words the
+        // bar's "different" and "shorter" as 换一版 and 更短 for the model).
         if let Some(reply) = reply_payload(asked) {
+            if reply["revision"] == "更短" {
+                return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
+            }
+            if reply["revision"] == "换一版" {
+                return Reply::Text { content: REDO_JSON.into(), chunk: 6, pause: Duration::from_millis(40) };
+            }
             if reply["userInstruction"] == "hang" {
                 return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
             }
@@ -196,7 +227,7 @@ fn the_reader_asks_ai_about_selected_text() {
     assert_eq!(at("closed").2, 2, "{marks:?}");
 
     // 7. AI 智能回复 with 礼貌确认, in the default tone, to the sender only, streamed.
-    let replies: Vec<&Asked> = asked[at("closed").1..at("replied").1].iter().collect();
+    let replies: Vec<&Asked> = asked[at("closed").1..at("reply-opened").1].iter().collect();
     assert_eq!(replies.len(), 1, "{replies:?}");
     let reply = reply_payload(replies[0]).expect("a reply request");
     assert!(replies[0].streamed());
@@ -209,6 +240,50 @@ fn the_reader_asks_ai_about_selected_text() {
     assert!(reply.get("replyAudience").is_none(), "{reply}");
     assert!(reply["conversationHistory"].to_string().contains("Search lands in September"), "{reply}");
 
+    // 7b. 换一版 from the compose window: the same request, with the version on screen and how
+    // to redo it.
+    let redone: Vec<&Asked> = asked[at("reply-opened").1..at("redone").1].iter().collect();
+    assert_eq!(redone.len(), 1, "{redone:?}");
+    let again = reply_payload(redone[0]).expect("a reply request");
+    assert!(redone[0].streamed());
+    // AiDraftBar asks with revision "different"; ai.rs describes it to the model as 换一版.
+    assert_eq!(again["revision"], "换一版");
+    assert_eq!(again["previousVersion"], "Thanks Bob, sync first works for us.\n\nWe will plan search for September.");
+    assert_eq!(again["requestedIntent"], reply["requestedIntent"]);
+    assert_eq!(again["requestedTone"], reply["requestedTone"]);
+    assert_eq!(again["threadSubject"], "Quarterly plan");
+
+    // 7c. 更短, asked with the second version and hung up on.
+    let shorter: Vec<serde_json::Value> = asked[at("redone").1..at("redo-stopped").1].iter().filter_map(reply_payload).collect();
+    assert_eq!(shorter.len(), 1);
+    assert_eq!(shorter[0]["revision"], "更短");
+    assert_eq!(shorter[0]["previousVersion"], "Agreed, Bob: sync goes first.\n\nSearch follows in September.");
+    assert_eq!(at("redo-stopped").2, at("redone").2 + 1, "{marks:?}");
+
+    // 7d. 润色优化: the draft (its HTML and text) and subject, the desktop's wording of the
+    // action, streamed, with the saved key.
+    let polished: Vec<&Asked> = asked[at("redo-stopped").1..at("polished").1].iter().collect();
+    assert_eq!(polished.len(), 1, "{polished:?}");
+    let polish = polish_payload(polished[0]).expect("a polish request");
+    assert!(polished[0].streamed());
+    assert_eq!(polished[0].key(), Some("sk-e2e-new"));
+    assert_eq!(polish["subject"], "Re: Quarterly plan");
+    assert_eq!(polish["draftText"], "Agreed, Bob: sync goes first.\n\nSearch follows in September.");
+    assert!(polish["draftHtml"].as_str().is_some_and(|h| h.contains("<p>Agreed, Bob: sync goes first.</p>")), "{polish}");
+    assert!(polish["action"].as_str().is_some_and(|a| a.starts_with("全面润色表达")), "{polish}");
+    assert_eq!(polish["customInstruction"], "");
+    assert_eq!(polish["tone"], "professional");
+
+    // 7e. The instruction, failed once and asked again the same way.
+    let retried: Vec<serde_json::Value> = asked[at("polished").1..at("polish-retried").1].iter().filter_map(polish_payload).collect();
+    assert_eq!(retried.len(), 2);
+    for r in &retried {
+        assert_eq!(r["customInstruction"], "fail-500 then tighten it");
+        assert!(r["action"].as_str().is_some_and(|a| a.starts_with("严格按照用户的自定义协同修改指令")), "{r}");
+        assert!(r["draftText"].as_str().is_some_and(|t| t.starts_with("Agreed, Bob: sync first, then search.")), "{r}");
+    }
+    assert_eq!(at("replied").1, at("polish-retried").1);
+
     // 8. The stopped reply: asked once, hung up on.
     let stopped: Vec<serde_json::Value> = asked[at("replied").1..at("reply-stopped").1].iter().filter_map(reply_payload).collect();
     assert_eq!(stopped.len(), 1);
@@ -216,7 +291,7 @@ fn the_reader_asks_ai_about_selected_text() {
     // The popover asks with intent "custom" (AiReplyPopover.tsx); ai.rs describes it to the
     // model as its catch-all wording.
     assert_eq!(stopped[0]["requestedIntent"], "根据用户补充要求撰写回复");
-    assert_eq!(at("reply-stopped").2, 3, "{marks:?}");
+    assert_eq!(at("reply-stopped").2, at("redo-stopped").2 + 1, "{marks:?}");
 
     // 9. One closed question about the draft, to the decision model's address, with its key.
     let checks: Vec<&Asked> = asked[at("reply-stopped").1..at("attachment-check").1].iter().collect();

@@ -21,6 +21,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::compose::input::password;
+
 /// What a field tells the dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldEvent {
@@ -148,6 +150,13 @@ impl Field {
         cx.notify();
     }
 
+    /// Everything selected (`select()`, as `onFocus={(e) => e.currentTarget.select()}` does).
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.content.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
     pub fn placeholder(&self) -> &str {
         &self.placeholder
     }
@@ -161,22 +170,19 @@ impl Field {
         self.focus.is_focused(window)
     }
 
-    /// The text as drawn: a password field's as dots.
+    /// The text as laid out: a password field's as WebKit's dots (`password`, shared with
+    /// the compose window's fields).
     fn display(&self) -> String {
-        if self.secure { "\u{2022}".repeat(self.content.chars().count()) } else { self.content.clone() }
+        if self.secure { password::masked(&self.content) } else { self.content.clone() }
     }
 
-    /// An offset in the text as an offset in what is drawn, and back.
+    /// An offset in the text as an offset in what is laid out, and back.
     fn to_display(&self, offset: usize) -> usize {
-        if self.secure { self.content[..offset.min(self.content.len())].chars().count() * '\u{2022}'.len_utf8() } else { offset }
+        if self.secure { password::shown_offset(&self.content, offset) } else { offset }
     }
 
     fn from_display(&self, offset: usize) -> usize {
-        if !self.secure {
-            return offset;
-        }
-        let n = offset / '\u{2022}'.len_utf8();
-        self.content.char_indices().nth(n).map_or(self.content.len(), |(i, _)| i)
+        if self.secure { password::text_offset(&self.content, offset) } else { offset }
     }
 
     /// ⌘C while the field has the focus (never from a password field).
@@ -463,6 +469,88 @@ impl Field {
         if event.modifiers.shift { self.select_to(at, cx) } else { self.move_to(at, cx) }
     }
 
+    /// The character under `p` (window coordinates), None past the end of the text.
+    fn char_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let local = self.local(p);
+        let at = self.offset_at(local);
+        let drawn = self.position_of(at);
+        let same_line = (local.y - drawn.y).abs() < px(self.style.line_height);
+        if local.x < drawn.x && same_line && at > 0 {
+            Some(self.previous_boundary(at))
+        } else if at >= self.content.len() {
+            None
+        } else {
+            Some(at)
+        }
+    }
+
+    /// Where the selection starts to be drawn, one line high (window coordinates).
+    fn selection_bounds(&self) -> Bounds<Pixels> {
+        let Some(bounds) = self.last_bounds else { return Bounds::default() };
+        let (start, end) = (self.position_of(self.selected.start), self.position_of(self.selected.end));
+        let width = if (end.y - start.y).abs() < px(1.) { end.x - start.x } else { bounds.size.width - start.x };
+        Bounds {
+            origin: point(bounds.left() + start.x - self.scroll.x, bounds.top() + start.y - self.scroll.y),
+            size: size(width.max(px(0.)), px(self.style.line_height)),
+        }
+    }
+
+    /// A secondary click: WebKit's editing menu (src/text_menu.rs), after selecting what
+    /// WebKit selects.
+    fn on_secondary_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::text_menu::{self, FieldKind};
+        window.focus(&self.focus, cx);
+        let kind = if self.secure { FieldKind::Password } else { FieldKind::Text };
+        let at = self.char_at(event.position);
+        if let Some(selected) = text_menu::contextual_selection(&self.content, &self.selected, at, kind) {
+            self.selected = selected;
+            self.reversed = false;
+        }
+        self.selecting = false;
+        self.goal_x = None;
+        cx.notify();
+        let request = text_menu::Request {
+            at: event.position,
+            text: self.content.clone(),
+            selected: self.selected.clone(),
+            kind,
+            selection_bounds: self.selection_bounds(),
+            font_size: self.style.size,
+            marks: [false; 3],
+        };
+        text_menu::open(request, window, cx, |field, command, _, cx| field.menu_command(command, cx));
+        cx.stop_propagation();
+    }
+
+    /// What the menu's Cut, Copy, Paste and transformations do here (as ⌘X, ⌘C, ⌘V).
+    fn menu_command(&mut self, command: crate::text_menu::Command, cx: &mut Context<Self>) {
+        use crate::text_menu::Command;
+        match command {
+            Command::Copy => self.copy_selection(cx),
+            Command::Cut => {
+                if !self.selected.is_empty() && !self.secure {
+                    self.copy_selection(cx);
+                    self.replace(self.selected.clone(), "", cx);
+                }
+            }
+            Command::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(self.selected.clone(), &text, cx);
+                    cx.emit(FieldEvent::Pasted);
+                }
+            }
+            _ => {
+                let range = self.selected.clone();
+                if let Some(text) = crate::text_menu::transform(command, &self.content[range.clone()]) {
+                    // The changed text stays selected, as in WebKit.
+                    self.replace(range.clone(), &text, cx);
+                    self.selected = range.start..range.start + text.len();
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.selecting = false;
     }
@@ -582,6 +670,9 @@ fn shown(field: &Field) -> (String, Vec<TextRun>) {
     let style = field.style;
     let (text, color) = if field.content.is_empty() {
         (field.placeholder.to_string(), style.placeholder)
+    } else if field.secure {
+        // The spots are drawn clear, WebKit's dots painted over them.
+        (field.display(), Rgba { a: 0., ..style.color })
     } else {
         (field.display(), style.color)
     };
@@ -620,6 +711,9 @@ struct Prepaint {
     scroll: Point<Pixels>,
     quads: Vec<gpui::PaintQuad>,
     caret: Option<gpui::PaintQuad>,
+    /// A password's dots (`password::dots`) and their colour.
+    dots: Vec<(Point<Pixels>, Pixels)>,
+    dot_color: gpui::Hsla,
 }
 
 impl Element for FieldElement {
@@ -749,8 +843,14 @@ impl Element for FieldElement {
                 quads.push(fill(Bounds::from_corners(origin + point(px(0.), b.y), origin + point(b.x, b.y + line_height)), color));
             }
         }
+        let dots = if field.secure && !field.content.is_empty() {
+            let middle = origin.y + line_height / 2.;
+            password::dots(field.content.chars().count(), |i| position(i).x, origin.x, middle, style.size)
+        } else {
+            Vec::new()
+        };
         window.with_element_offset(point(-scroll.x, -scroll.y), |window| layout.text.prepaint(window, cx));
-        Prepaint { lines, scroll, quads, caret }
+        Prepaint { lines, scroll, quads, caret, dots, dot_color: gpui::Hsla::from(style.color) }
     }
 
     fn paint(
@@ -770,6 +870,7 @@ impl Element for FieldElement {
                 window.paint_quad(quad);
             }
             layout.text.paint(window, cx);
+            password::paint(window, &prepaint.dots, prepaint.dot_color);
             if let Some(caret) = prepaint.caret.take() {
                 window.paint_quad(caret);
             }
@@ -795,6 +896,7 @@ impl Render for Field {
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_secondary_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

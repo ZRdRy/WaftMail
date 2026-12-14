@@ -66,7 +66,9 @@ the sampler's clocks.
 
 ## Scenarios
 
-All scenarios start in the unified Inbox, nothing selected, 3 s after `first-list-frame`.
+All scenarios start in the unified Inbox 3 s after `first-list-frame`, with its first
+conversation open: both clients open it by themselves at start (the native driver logs
+`mark label=selected-at-start`), so the first J goes to the second row in both.
 
 | Scenario | What the driver does |
 |---|---|

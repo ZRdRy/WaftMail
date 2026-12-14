@@ -354,6 +354,18 @@ impl DateTimeField {
         self.values[self.focused] = Some(v);
     }
 
+    /// The whole value at once (a day chosen in the calendar, datetime_popover.rs): every
+    /// field filled.
+    pub fn set_value(&mut self, value: NaiveDateTime) {
+        let DateTimeField { format, values, typed, .. } = self;
+        for (i, part) in format.parts.iter().enumerate() {
+            if let Part::Field(kind) = part {
+                values[i] = Some(read(*kind, value));
+            }
+        }
+        typed.clear();
+    }
+
     /// Backspace or Delete: the field is emptied.
     pub fn clear(&mut self) {
         self.typed.clear();
@@ -503,6 +515,18 @@ mod tests {
         assert_eq!(f.value(), Some(at("2027-03-05 21:05")));
         f.focus_first();
         assert!(!f.move_focus(false));
+    }
+
+    #[test]
+    fn a_chosen_date_fills_every_field() {
+        let us = Format::parse("M/d/yy, h:mm a", "AM", "PM");
+        let mut f = DateTimeField::new(us, at("2026-12-14 09:05"));
+        f.focus(2);
+        f.clear();
+        assert_eq!(f.value(), None);
+        f.set_value(at("2026-12-22 21:05"));
+        assert_eq!(f.value(), Some(at("2026-12-22 21:05")));
+        assert_eq!(f.focused, 2, "the focus stays where it was");
     }
 
     #[test]

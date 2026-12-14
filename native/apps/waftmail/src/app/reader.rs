@@ -211,6 +211,12 @@ impl WaftApp {
             self.reader.toolbar_glass.set((fade, generation));
         }
         let style = move |d: gpui::Div, glass: f32| {
+            // Windows paints its drag regions in the window's surface (the paper there), without
+            // a backdrop filter, and transitions only the border colour (index.css,
+            // `:root[data-window-platform="windows"] [data-tauri-drag-region]`).
+            if cfg!(target_os = "windows") {
+                return d.border_color(crate::theme::Theme::alpha(t.border, glass.clamp(0., 1.))).bg(t.paper);
+            }
             if glass <= 0. {
                 return d.border_color(gpui::transparent_black()).bg(t.paper);
             }
@@ -622,6 +628,8 @@ impl WaftApp {
                         "reader-translate-selection" => app.translate_selection_demo(point(px(at.map_or(700., |a| a.0)), px(at.map_or(300., |a| a.1))), window, cx),
                         "reader-translate-result-select" => app.select_panel_result_demo(window, cx),
                         ask if ask.starts_with("reader-ask-ai") => app.ask_ai_demo(ask, at, window, cx),
+                        // AI 智能回复 as the I key opens it (scripts/compare-ai-reply.sh).
+                        "reader-ai-reply" => app.toggle_ai_reply(window, cx),
                         "reader-bottom" => {
                             let max = app.reader_scroll.max_offset();
                             app.reader_scroll.set_offset(point(px(0.), -max.y));

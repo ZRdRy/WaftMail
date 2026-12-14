@@ -1588,7 +1588,7 @@ impl Element for List {
         // device pixel up at 2x. Their boxes' edges are snapped where they land
         // (`Window::with_layout_shift`). The list's own arithmetic (scrolling, autoscroll)
         // keeps the snapped bounds.
-        let unsnapped_shift = if crate::text_system::tmp_old() { Point::default() /* TMP-AB */ } else { window.unsnapped_origin_of(bounds) - bounds.origin };
+        let unsnapped_shift = window.unsnapped_origin_of(bounds) - bounds.origin;
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 

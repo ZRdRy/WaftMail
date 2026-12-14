@@ -41,6 +41,7 @@ unsafe extern "system" {
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
 }
 
 /// `keeps_running`: the user wants Waft to stay (closeToTray, or the menu bar mode on the
@@ -90,14 +91,12 @@ pub fn hide(main: &MainWindow, cx: &mut App) {
         core.set_window_in_use(false);
     }
     super::shell::window_hidden(cx);
-    // 120 s from now, a window still hidden lets its GPU surfaces go (release.rs).
+    // 120 s from now, a window still hidden is let go if nothing holds it (release.rs).
     super::release::hidden(cx);
 }
 
 /// Shows, restores and focuses the main window.
 pub fn show(main: &MainWindow, cx: &mut App) {
-    // A window that let its surfaces go has them back before it is on screen (release.rs).
-    let _ = main.handle.update(cx, |_, window, _| super::release::unslim(main, window));
     #[cfg(target_os = "macos")]
     super::macos::window_show(main.view as *mut _);
     #[cfg(target_os = "windows")]
@@ -113,7 +112,12 @@ pub fn show(main: &MainWindow, cx: &mut App) {
 pub fn on_screen(main: &MainWindow) -> bool {
     #[cfg(target_os = "macos")]
     return super::macos::window_visible(main.view as *mut _) || super::macos::window_minimized(main.view as *mut _);
-    #[cfg(not(target_os = "macos"))]
+    // Hidden with SW_HIDE; a minimized window is still visible to Windows.
+    #[cfg(target_os = "windows")]
+    return unsafe { IsWindowVisible(main.hwnd) != 0 };
+    // Linux hides by minimizing, which says nothing reliable about being out of sight: the
+    // window counts as on screen, and is never let go there.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = main;
         true

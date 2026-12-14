@@ -553,6 +553,11 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   14,720 pairs of 126 representative characters 20 still differ, all a lone combining
   accent at the start of the text (a width difference, not a break). `!“` breaks except in
   `ja` and `de`, as WebKit's ICU does. The default stays `Unicode`.
+- **WebKit soft wrap opportunities for GPUI** (`analysis.rs`
+  `webkit_soft_wrap_opportunities`, `lib.rs`). The opportunities above, for a whole text in
+  one language with a CSS `word-break` and `line-break: auto` (`LineBreak::Strict`, as
+  WebKit maps it), without building a layout: GPUI's interface text wraps with them (see
+  "Line breaking as WebKit" under gpui). `WordBreak` is re-exported for it.
 - **Apple Color Emoji as CoreText sets it** (`platform_metrics::apple_emoji_size`,
   `apple_emoji_advances`, `shape/shaper.rs`, `shape/reshape.rs`). Up to 24px CoreText draws
   Apple Color Emoji larger than the font size (1.25 times up to 16px, then 20px at 16px
@@ -985,6 +990,62 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`
     passes on this Mac: nothing selected, a mail body's selection, a compose field with the
     caret and with a selection, the compose body after typing and after ⌘Z).
+- **Line breaking as WebKit** (`text_system/waftmail_line_break.rs`, `line_layout.rs`
+  `compute_wrap_boundaries`, `line_wrapper.rs`, `style.rs`, `styled.rs`, `elements/text.rs`,
+  `text_system.rs` `shape_text_with_options`).
+  - **What.** A line wraps where WebKit wraps it. The soft wrap opportunities are WebKit's
+    (parley_engine's `webkit_soft_wrap_opportunities`, for the language set with
+    `TextSystem::set_language`: UAX #14 as WebKit tailors it, CJK punctuation kept off line
+    starts). The line is filled greedily from the glyph positions of the shaped line, so
+    kerning, `letter-spacing` and `text-autospace` count. Spaces at the end of a line hang,
+    and a line fits when it is at most 1/64px (WebKit's `LayoutUnit::epsilon()`) wider than
+    its box. A word too wide for a line overflows unless `overflow-wrap` lets it break
+    (`break-word`, `anywhere`: at the last grapheme that fits). With `word-break: break-all`
+    every grapheme boundary inside a word is an opportunity too: WebKit splits a run that
+    overflows at an arbitrary position (`InlineContentBreaker`), between letters or digits,
+    before "-" and after ".", which `BreakablePositions` alone doesn't give (its Latin-1 pair
+    table answers first). `TextStyle` carries CSS
+    `word-break` and `overflow-wrap` (inherited; `Styled::word_break`, `overflow_wrap`,
+    `break_words`, `break_all`), and code that shapes text itself passes them, and
+    `white-space: break-spaces`, in a `WrapOptions` to `shape_text_with_options`. They are
+    part of the line layout cache's key. Lines whose glyphs aren't in text order (right to
+    left) keep upstream's wrapping, now `upstream_compute_wrap_boundaries`.
+  - **Why.** Upstream broke after the last space that fit, counting the space, and broke a
+    long word anywhere. "La dirección de respuesta de este mensaje antiguo aún no " is
+    378.66px with its space and 374.88 without, in a 378px dialog: upstream wrapped before
+    "no", WebKit after, and the Spanish reply-address dialog took three lines, not two (5.10%
+    of the compose window different, 0.26 after).
+  - **Min-content.** Wrapping text measured for `AvailableSpace::MinContent` is as wide as
+    its widest unbreakable piece, as in CSS (each grapheme with `overflow-wrap: anywhere`),
+    not its whole line.
+  - **Ellipsis from the shaped line** (`elements/text.rs` `truncate_end_shaped`). One-line
+    `text-overflow: ellipsis` at the end keeps every grapheme whose end, as drawn, leaves
+    room for the shaped ellipsis. Upstream summed per-character advances (no kerning,
+    spacing or autospace); `LineWrapper::truncate_line` is still used for the start and for
+    text of several lines.
+  - **Aligned lines without their hanging spaces** (`line.rs` `without_hanging_spaces`). A
+    centred or right-aligned wrapped line is placed by its width without the spaces it ends
+    with, as WebKit places it; upstream counted the space it wrapped after.
+  - **Measured.** `apps/waftmail/tests/text_wrap_webkit.rs`: eight texts (English with
+    kerning pairs at 400 and 500, Spanish, Japanese and Chinese with CJK punctuation, mixed
+    Chinese and Latin, Traditional Chinese) at every whole width from 40 to 399px, on each
+    side of every change to 1/16px, and ten texts with `word-break: break-all` (letters,
+    digits, a URL, an address, accented letters) at five widths (3,326 wraps), against
+    `WKWebView`: all match.
+    With the trailing space counted and no language set, 949 differ.
+  - **Performance.** Wrapping reads the glyph positions of the shaped line, which the line
+    layout cache already keeps; the opportunities are found once per wrapped layout, which
+    is cached like the line. Measured with `WindowTextSystem::shape_text_with_options`, cold
+    (a new window cache each time, best of 7), 14px: 1,000 list rows of about 18 words
+    clamped to two lines at 320px take 0.02–0.06ms more than unwrapped shaping before and
+    0.04ms after (en, zh-CN, ja); 30 dialog paragraphs of about 70 words at 380px 0.09–0.21ms
+    before, 0.14–0.17ms after, against 0.6–1.6ms of shaping. From the cache, 0.12ms for the
+    rows and 0.006ms for the paragraphs, as before.
+- **Content language** (`text_system.rs` `TextSystem::set_language`, `platform.rs`
+  `PlatformTextSystem::set_language`). The application sets the language of its interface
+  text, as `lang` on an HTML page. Line breaking follows it (process-wide), and the platform
+  text system makes its system UI font for it (see gpui_platform_apple). Changing it clears
+  the resolved fonts and bumps the font generation, so text is laid out again.
 
 ## gpui_platform_apple
 - **Font smoothing off** (`text_system.rs` `rasterize_glyph`). A glyph asked for with
@@ -1141,6 +1202,30 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     forward 1.78 → 1.22; English unchanged (the new-message address row differs only by the
     Gmail icon, an SVG that loads asynchronously and is missing from about a third of
     captures with either build). Test: `apps/waftmail/tests/system_font_cjk_punctuation.rs`.
+- **The system UI font for the content language** (`text_system.rs` `set_language`,
+  `font_for_language`, `load_family`).
+  - **What.** Once `set_language` is given a language, each face of `.AppleSystemUIFont` is
+    loaded as a copy carrying it (`CTFontCreateCopyWithAttributes` with
+    `CTFontDescriptorLanguageAttribute`), the attribute `CTFontCreateUIFontForLanguage` sets
+    and through which WebKit makes `-apple-system` for an element's `lang`
+    (`SystemFontDatabaseCoreText::createSystemUIFont`). CoreText's cascade from the copy is the
+    language's; copies of it (sizes, weights, `system_ui_font_at`) keep it. Fonts resolved
+    before are dropped and families load again.
+  - **Why.** Without it the UI font is made for the user's first language. For `ja` WebKit
+    draws kana and kanji from Hiragino's interface face (`.HiraKakuInterface-W4`, W5 at 500
+    and 600, W6 at 700), 0.923em; on a Chinese system GPUI took kanji from PingFang UI
+    (0.992em) and kana from the CJK Symbols Fallback face (0.949em): "テスト" was 39.86px at
+    14px against WebKit's 38.78 (now 38.78), the Japanese compose toolbar 5.47% different
+    (0.46 after) and a Japanese dialog wrapped a line more. For `en`, `fr` and `es` San Francisco
+    now draws `[ ] · “ ”` itself, as WebKit does with those `lang`s ("·" 3.448px, not the
+    fallback's 5.515 at 11.5px; the reader's English key hint "↑ / ↓ Navigate · E Archive ·
+    L Snooze · ⌘K Search" is 6.6px narrower at 12px); `zh-Hant` falls back to PingFang UI
+    TC; `zh-CN` is unchanged.
+  - **Measured.** `apps/waftmail/tests/system_font_language.rs`: 31 texts in `ja`, `zh-Hant`,
+    `en`, `es` and `zh-CN` at 11, 12.5, 13, 14 and 16px and weights 400 to 700 (620 widths)
+    against `WKWebView` with each `lang` and the interface's font list for it: all within
+    0.01px. `system_font_cjk_punctuation` and `system_font_cjk_symbols` (no language set)
+    pass unchanged.
 
 ## gpui_platform_windows and gpui_renderer_wgpu
 Vendored only so the Windows backend and the Linux renderer and text system build against the
@@ -1176,11 +1261,14 @@ patched gpui above; nothing they draw is changed.
   - CJK text is narrower than WebKit's from 20px up, at every weight, by about 0.034em per
     PingFang glyph: "··· 展开历史引用" by 4.02px at 20px (4.8 at 24px), "，。、：；！？" by
     4.70 (5.60), "第①条" by 1.34 (1.60). Sizes up to 18px match.
-  - Kana falls back to a different font than WebKit's: "テスト" is 0.9–2.8px and "あ1"
-    0.3–0.9px wider than in WebKit at 11–16px. The fallback is CoreText's (the CJK Symbols
-    Fallback face); WebKit's own fallback picks a face whose "あ" and "水" are 0.923em.
-  - GPUI's system font is made for the user's first language. The English interface
-    reference is `lang="en"`, whose UI font keeps the CJK symbols at 400 and 700 too.
+  - Kana in a document that isn't Japanese falls back to a different font than WebKit's:
+    in `zh-CN` "テスト" is 39.86px at 14px against 38.78 (1.1px wider at 11–16px; 41.25 at
+    500). The fallback is CoreText's cascade from the PingFang UI font (the CJK Symbols
+    Fallback face); WebKit's own per-character fallback picks Hiragino (0.923em). With the
+    interface in Japanese (`set_language("ja")`) kana match.
+  - The interface's `font-feature-settings: "cv02", "cv03", "cv04", "cv11"` (index.css) isn't
+    set on native text. In San Francisco they make "4" 0.53px narrower at 14px ("0123456789"
+    82.70px in WebKit, 83.23 without them), which can move a wrap in text with digits.
 - A caption's `min-width` and `max-width` apply to its `auto` width only as lengths and
   percentages of the table's width; a caption in a right-to-left table puts an
   over-constrained width at its left margin, where CSS ignores the right margin in LTR only.

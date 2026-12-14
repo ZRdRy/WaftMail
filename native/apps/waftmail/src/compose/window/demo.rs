@@ -60,6 +60,10 @@ pub(crate) fn demo_partial(part: Option<&str>) -> ComposePartial {
 impl ComposeWindow {
     /// Startup states for screenshots (`--demo compose-…`).
     pub(super) fn run_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The AI states (window/ai.rs), after any other part: `filled+ai-drawer`.
+        if let Some(ai) = demo.split('+').find(|p| p.starts_with("ai-")) {
+            self.run_ai_demo(ai, window, cx);
+        }
         match part_of(demo) {
             "quote" => self.quote_expanded = true,
             "cc" => {
