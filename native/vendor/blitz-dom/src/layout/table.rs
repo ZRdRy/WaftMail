@@ -380,8 +380,6 @@ pub(crate) fn build_table_context(
         }
     }
     let mut first_cell_border: Option<ServoArc<Border>> = None;
-    // Percentage widths set on first-row cells: (column index, percentage, padding + border)
-    let mut percent_columns: Vec<(u16, f32, f32)> = Vec::new();
     let mut calc_values: Vec<LengthPercentage> = Vec::new();
     // Header row groups are laid out before other rows, and footer row groups after
     let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
@@ -418,7 +416,6 @@ pub(crate) fn build_table_context(
                 &mut rows,
                 &mut column_sizes,
                 &mut first_cell_border,
-                &mut percent_columns,
                 &mut anonymous,
             );
         }
@@ -492,28 +489,26 @@ pub(crate) fn build_table_context(
             BorderCollapse::Collapse => 0.0,
         };
         let inner_spacing = spacing_x * num_columns.saturating_sub(1) as f32;
-        let mut percent_track = |percent: f32, extra: f32| -> TrackSizingFunction {
-            let extra = extra - percent * inner_spacing;
-            if extra == 0.0 {
-                style_helpers::percent(percent)
-            } else {
-                percent_plus_length(&mut calc_values, percent, extra)
-            }
-        };
-
+        // WAFTMAIL: percentage cells share the available track width.
+        // A percentage includes padding and borders, unlike a length. With
+        // no auto or fixed columns, WebKit proportions the space by the
+        // sum, even when the declared percentages do not add up to 100%.
+        let total = column_sizes.iter().try_fold(0.0_f32, |sum, column| {
+            let width = column.max.into_raw();
+            (width.tag() == taffy::CompactLength::PERCENT_TAG && width.value() > 0.0)
+                .then(|| sum + width.value())
+        });
+        let divisor = total.filter(|sum| *sum > 0.0 && sum.is_finite()).unwrap_or(1.0);
         for column in column_sizes.iter_mut() {
             if column.max.is_auto() {
                 *column = remaining_column;
             } else if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = percent_track(column.max.into_raw().value(), 0.0);
-            }
-        }
-
-        // Percentage widths on cells apply to the cell's content box, so the
-        // cell's horizontal padding and border must be added to the column width.
-        for (col_idx, percent, extra) in percent_columns {
-            if let Some(column) = column_sizes.get_mut(col_idx as usize) {
-                *column = percent_track(percent, extra);
+                let percent = column.max.into_raw().value() / divisor;
+                *column = if inner_spacing == 0.0 {
+                    style_helpers::percent(percent)
+                } else {
+                    percent_plus_length(&mut calc_values, percent, -percent * inner_spacing)
+                };
             }
         }
     }
@@ -1161,7 +1156,6 @@ fn collect_table_cells(
     rows: &mut Vec<TableRow>,
     columns: &mut Vec<TrackSizingFunction>,
     first_cell_border: &mut Option<ServoArc<Border>>,
-    percent_columns: &mut Vec<(u16, f32, f32)>,
     anonymous: &mut Vec<NodeId>,
 ) {
     // WAFTMAIL: computed up front, while `doc` is not mutably borrowed
@@ -1222,7 +1216,6 @@ fn collect_table_cells(
                     rows,
                     columns,
                     first_cell_border,
-                    percent_columns,
                     anonymous,
                 );
             }
@@ -1266,7 +1259,6 @@ fn collect_table_cells(
                     rows,
                     columns,
                     first_cell_border,
-                    percent_columns,
                     anonymous,
                 );
             }
@@ -1349,18 +1341,6 @@ fn collect_table_cells(
                     }
                     taffy::CompactLength::PERCENT_TAG => {
                         if is_fixed {
-                            let extra = match style.box_sizing {
-                                taffy::BoxSizing::ContentBox => {
-                                    let padding =
-                                        style.padding.resolve_or_zero(None, resolve_calc_value);
-                                    let border =
-                                        style.border.resolve_or_zero(None, resolve_calc_value);
-                                    padding.left + padding.right + border.left + border.right
-                                }
-                                taffy::BoxSizing::BorderBox => 0.0,
-                            };
-                            // Resolved in `build_table_context` once the column count is known
-                            percent_columns.push((col, style.size.width.value(), extra));
                             style_helpers::percent(style.size.width.value())
                         } else {
                             style_helpers::auto()

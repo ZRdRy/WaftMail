@@ -1,0 +1,17 @@
+commit,platform,reference,fixture,reported_differences
+e4d5ba6,macOS-arm64,repository,font-matching,2
+e4d5ba6,macOS-arm64,repository,system-font-cjk-symbols,246
+e4d5ba6,macOS-arm64,repository,system-font-fallbacks,6
+e4d5ba6,macOS-arm64,same_machine,break-all,129
+e4d5ba6,macOS-arm64,same_machine,line-breaks,445
+e4d5ba6,macOS-arm64,same_machine,list-marker-hosts,244
+e4d5ba6,macOS-arm64,same_machine,ruby,39
+e4d5ba6,macOS-arm64,same_machine,system-font-cjk-symbols,42
+e4d5ba6,macOS-x64,repository,font-matching,2
+e4d5ba6,macOS-x64,repository,system-font-cjk-symbols,246
+e4d5ba6,macOS-x64,repository,system-font-fallbacks,6
+e4d5ba6,macOS-x64,same_machine,break-all,129
+e4d5ba6,macOS-x64,same_machine,line-breaks,445
+e4d5ba6,macOS-x64,same_machine,list-marker-hosts,244
+e4d5ba6,macOS-x64,same_machine,ruby,39
+e4d5ba6,macOS-x64,same_machine,system-font-cjk-symbols,42

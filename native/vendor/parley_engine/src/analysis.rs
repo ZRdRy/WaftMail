@@ -284,7 +284,7 @@ pub fn webkit_soft_wrap_opportunities(
         out.extend(line_segmenter_impl(options).segment_str(substring));
     };
     out.clear();
-    crate::webkit_line_break::line_breaks(text, &[(0..text.len(), config)], &icu4x, out);
+    crate::webkit_line_break::line_breaks(text, &[(0..text.len(), config)], false, &icu4x, out);
 }
 
 /// WAFTMAIL: WebKit's `canBreakBefore` (`InlineContentBreaker`, for `line-break` other than
@@ -783,7 +783,7 @@ pub(crate) fn analyze_text(
     // own rules leave open.
     let contiguous_substrings = (options.line_breaking == crate::LineBreaking::Unicode)
         .then(|| LineBreakSegmentIter::new(segment_text, segments, first_segment));
-    if options.line_breaking == crate::LineBreaking::WebKit {
+    if matches!(options.line_breaking, crate::LineBreaking::WebKit | crate::LineBreaking::WebKit26) {
         let icu4x = |substring: &str, config: &LineBreakConfig, out: &mut Vec<usize>| {
             out.clear();
             let segmenter = data_sources.line_segmenter(SegmenterKey::new(config));
@@ -792,6 +792,7 @@ pub(crate) fn analyze_text(
         crate::webkit_line_break::line_breaks(
             segment_text,
             options.line_break,
+            options.line_breaking == crate::LineBreaking::WebKit26,
             &icu4x,
             line_boundary_positions,
         );

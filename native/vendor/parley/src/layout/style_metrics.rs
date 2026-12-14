@@ -138,13 +138,15 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             .line_height
             .resolve(style.font_size, &font_metrics, quantize);
 
-        // WAFTMAIL: only `line-height: normal` boxes are whole pixels. WebKit rounds the font's
+        // WAFTMAIL: on newer WebKit only normal boxes are whole pixels. WebKit rounds the font's
         // ascent, descent and gap into the line spacing it uses for `normal`, but lays a box
         // with a set line height out from the font's exact ascent and descent (half-leading
         // unrounded, in 1/64px layout units): a 14.5px span in the system font inside a
         // Helvetica block with `line-height: 1.7` makes a 25.2px line, not 24.65px.
-        let whole_pixels = quantize
-            && matches!(style.line_height, LineHeight::MetricsRelative(_) | LineHeight::WholeCssNormal);
+        // In 21624 the previous line's content descent also uses whole
+        // pixels when calculating how far ruby can extend into the gap.
+        let whole_pixels = matches!(style.line_height, LineHeight::WholeCssPixels(_))
+            || (quantize && matches!(style.line_height, LineHeight::MetricsRelative(_) | LineHeight::WholeCssNormal));
         let mut metrics =
             StyleMetrics::from_font(&font_metrics, line_height, whole_pixels, style.line_height);
         metrics.font_size = style.font_size;

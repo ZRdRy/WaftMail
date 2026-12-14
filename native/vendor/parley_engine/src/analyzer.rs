@@ -61,6 +61,9 @@ pub enum LineBreaking {
     /// WebKit's (`BreakablePositions` in WebCore): its own table and shortcuts, then ICU, the
     /// system's on macOS. [`AnalysisOptions::line_break_override`] still applies on top.
     WebKit,
+    /// WebKit 21624 on macOS 26 keeps single quotation marks and guillemets
+    /// attached to neighbouring ideographs, unlike the newer engine.
+    WebKit26,
 }
 
 /// Configuration of line break opportunities for a range of text.

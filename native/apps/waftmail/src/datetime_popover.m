@@ -281,6 +281,14 @@ void waft_date_picker_click(void *handle, double x, double y)
     [NSApp postEvent:down atStart:YES];
 }
 
+#ifdef WAFT_CALENDAR_TEST
+bool waft_date_picker_click_completed(void *handle)
+{
+    WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
+    return picker.window.testDown && picker.window.testAction;
+}
+#endif
+
 // The class of the view under `x`, `y` (from the calendar's top left), for the test's log.
 void waft_date_picker_hit(void *handle, double x, double y, char *out, unsigned long size)
 {

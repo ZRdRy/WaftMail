@@ -596,6 +596,7 @@ impl LayoutPassState<'_> {
                         .flags
                         .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
                 let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+                let replaced = style.flags.contains(StyleFlags::IS_REPLACED);
                 let exports_baseline = !(contain_layout
                     || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
                 let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
@@ -650,6 +651,14 @@ impl LayoutPassState<'_> {
                 let margin_box_height = margin.top + margin.bottom + output.size.height;
                 ibox.height = if ibox.baseline.is_some() {
                     (margin_box_height * scale).min(f32::MAX)
+                } else if replaced
+                    && ibox.vertical_align == parley::VerticalAlign::BASELINE
+                    && crate::stylo::whole_css_metrics()
+                {
+                    // WAFTMAIL: WebKit 21624 rounds the ascent reserved by a
+                    // baseline-aligned image in CSS pixels, even on Retina.
+                    // Keep the actual layout and painted image fractional.
+                    (margin_box_height.max(0.0).round() * scale).min(f32::MAX)
                 } else {
                     (margin_box_height.max(0.0) * scale).min(f32::MAX)
                 };

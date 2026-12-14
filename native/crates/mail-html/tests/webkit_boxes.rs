@@ -198,3 +198,57 @@ fn known_differences_name_real_elements() {
         assert!(*index < boxes.len(), "{page} has no element #{index}");
     }
 }
+
+/// Selected positions from the macOS 26.7.3 WKWebView on run 49382411807.
+/// Test this policy even on the newer host. The full live comparison above
+/// stays independent and checks every visible element on the actual runner.
+#[test]
+fn macos_26_wraps_quotes_and_positions_list_markers_and_ruby() {
+    blitz_dom::with_webkit_26_metrics(|| {
+        let mut failures = Vec::new();
+        for (name, html, measurements) in [
+            ("quotes", include_str!("webkit-boxes/line-breaks.html"),
+                &[(1618, 22.0), (1626, 22.0), (1636, 22.0), (1692, 19.0)][..]),
+            ("markers", include_str!("webkit-boxes/list-marker-hosts.html"),
+                &[(109, 74.0), (116, 54.0), (230, 98.5), (242, 78.5), (350, 30.0), (372, 24.0), (429, 24.0)][..]),
+            ("ruby", include_str!("webkit-boxes/ruby.html"),
+                &[(1, 76.0), (6, 10.0), (15, 10.0), (40, 10.0), (61, 16.0)][..]),
+        ] {
+            let boxes = native_boxes(html);
+            for &(index, height) in measurements {
+                let actual = boxes[index].1[3];
+                if (actual - height).abs() > 0.05 {
+                    failures.push(format!("{name} #{index} {actual} instead of {height}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join(", "));
+    });
+}
+
+#[test]
+fn fixed_percentage_columns_include_padding_and_borders() {
+    // Both readers lay the tracks out inside the 400px table. With 2px
+    // spacing there are four gaps, including the outer two.
+    for (widths, gap, expected) in [
+        (["30%", "40%", "30%"], 0, [120., 160., 120.]),
+        (["30%", "40%", ""], 0, [120., 160., 120.]),
+        (["20%", "30%", "20%"], 2, [112., 168., 112.]),
+        (["60%", "60%", "30%"], 0, [160., 160., 80.]),
+    ] {
+        let [left, middle, right] = widths;
+        let html = format!(r#"<!doctype html><body style="margin:0">
+            <table style="border-spacing:{gap}px;table-layout:fixed;width:400px"><tr>
+            <td width="{left}" style="padding:0">x</td>
+            <td width="{middle}" style="border:2px solid;padding:0 5px">x</td>
+            <td width="{right}" style="padding:0">x</td></tr></table>"#);
+        let cells: Vec<_> = native_boxes(&html).into_iter().filter(|b| b.0 == "td").collect();
+        assert_eq!(cells.len(), 3);
+        let mut x = f64::from(gap);
+        for ((_, rect), width) in cells.iter().zip(expected) {
+            assert!((rect[0] - x).abs() <= 0.02 && (rect[2] - width).abs() <= 0.02,
+                "{widths:?}: expected x={x}, width={width}, got {rect:?}");
+            x += width + f64::from(gap);
+        }
+    }
+}

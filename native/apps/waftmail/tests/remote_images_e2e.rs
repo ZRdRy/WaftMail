@@ -38,14 +38,14 @@ fn remote_pictures_load_as_in_the_app() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("remote-images-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let servers = tokio::runtime::Runtime::new().unwrap();
-    let pictures = servers.block_on(ImageServer::start());
+    let pictures = Arc::new(servers.block_on(ImageServer::start()));
     let tls = TestTls::new();
     let ca = root.join("loopback-ca.pem");
     std::fs::write(&ca, format!("{}\n{}", tls.ca_pem, pictures.ca_pem)).unwrap();
 
     let https = |path: &str| pictures.url(path).to_string();
     let plain = format!("http://{}/png/10x10/a-plain", pictures.plain_addr);
-    // A: a 300×200 picture 1.5 s late (no size given, so it takes a line until it comes), a lazy
+    // A: a 300×200 picture held until the first layout (no size given, so it takes a line), a lazy
     // one, a CSS background, one over plain http, one redirected to plain http, and a tracker
     // pixel.
     let a = format!(
@@ -57,7 +57,7 @@ fn remote_pictures_load_as_in_the_app() {
 <p><img src="{redirect}" alt="moved"></p>
 <img src="{pixel}" width="1" height="1" alt="">
 <p>Thanks.</p></div>"#,
-        big = https("/png/300x200/a-big?delay=1500"),
+        big = https("/png/300x200/a-big?hold=a-big"),
         lazy = https("/png/120x80/a-lazy"),
         back = https("/png/40x40/a-back"),
         redirect = https(&format!("/redirect?to={}", encode(&format!("http://{}/png/10x10/a-redirected", pictures.plain_addr)))),
@@ -100,9 +100,13 @@ fn remote_pictures_load_as_in_the_app() {
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let reader = {
         let (stdout, lines) = (child.stdout.take().unwrap(), lines.clone());
+        let pictures = pictures.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
+                if line == "[images-e2e] release a-big" {
+                    pictures.release("a-big");
+                }
                 lines.lock().unwrap().push(line);
             }
         })

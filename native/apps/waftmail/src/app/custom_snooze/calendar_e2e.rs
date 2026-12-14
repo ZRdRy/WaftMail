@@ -5,7 +5,7 @@
 //! 1. the calendar is on screen over the window, showing the field's date;
 //! 2. a click on the 22nd: the field reads 2026-12-22 10:30 (the date chosen, the time kept);
 //! 3. a click on the 8th, before the limit: the field reads the limit, 2026-12-10 09:30;
-//! 4. ↑ on the year: the field reads 2027 and the calendar follows it;
+//! 4. → to the year if needed, then ↑: the field reads 2027 and the calendar follows it;
 //! 5. Tab out of the field to 取消: the calendar closes.
 //!
 //! Each day is clicked where AppKit draws it, found from the month the calendar shows and its
@@ -18,6 +18,7 @@ use chrono::NaiveDateTime;
 use gpui::{AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
 
 use crate::app::WaftApp;
+use crate::datetime_field::{Format, Kind, Part};
 
 type Step<T> = Result<T, String>;
 
@@ -59,7 +60,8 @@ async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, wha
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(20) {
-            return Err(format!("timed out waiting for {what}"));
+            let (field, picker) = this.update(cx, |app, _| (value(app), calendar(app, |c| c.shown_value()))).map_err(gone)?;
+            return Err(format!("timed out waiting for {what}, field {field:?}, picker {picker:?}"));
         }
         cx.background_executor().timer(Duration::from_millis(30)).await;
     }
@@ -111,6 +113,10 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
                 .map_err(gone)?
                 .ok_or("the calendar closed during the click")?;
             println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}, picker {picked:?}, {state}", point.0, point.1);
+            #[cfg(feature = "e2e-drivers")]
+            if this.update(cx, |app, _| calendar(app, |c| c.click_completed())).map_err(gone)? != Some(true) {
+                return Err(format!("missing picker mouseDown or action for {day}: {state}"));
+            }
             if picked != now {
                 return Err(format!("picker {picked:?} and field {now:?} disagree after clicking {day}"));
             }
@@ -127,6 +133,21 @@ async fn key(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
     .map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(80)).await;
     Ok(())
+}
+
+// The first field uses the Mac's date order even when the app runs with --lang zh-CN.
+// One right arrow advances by one editable field, skipping separators.
+fn path_to_year(format: &Format) -> Step<Vec<usize>> {
+    let mut path = Vec::new();
+    for (index, part) in format.parts.iter().enumerate() {
+        if let Part::Field(kind) = part {
+            path.push(index);
+            if *kind == Kind::Year {
+                return Ok(path);
+            }
+        }
+    }
+    Err("no year field in the system date format".to_owned())
 }
 
 async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
@@ -155,7 +176,23 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
     println!("[calendar-e2e] 8th gives the limit");
 
-    // ↑ on the year (the field's first number has the focus): the calendar follows.
+    // Keep the system's field order. Check the focus after each actual keystroke.
+    let path = this
+        .update(cx, |app, _| app.custom_snooze.as_ref().map(|s| path_to_year(&s.field.format)))
+        .map_err(gone)?
+        .ok_or("the dialog closed before choosing the year")??;
+    for (step, &expected) in path.iter().enumerate() {
+        if step > 0 {
+            key(cx, "right").await?;
+        }
+        let (focus, date) = this
+            .update(cx, |app, _| (app.custom_snooze.as_ref().map(|s| (s.focused, s.field.focused)), value(app)))
+            .map_err(gone)?;
+        if focus != Some((0, expected)) || date != got {
+            return Err(format!("after {step} right arrows, expected field part {expected} at {got:?}, got {focus:?} at {date:?}"));
+        }
+    }
+    println!("[calendar-e2e] year focused after {} right arrows", path.len() - 1);
     key(cx, "up").await?;
     wait_until(this, cx, "the calendar in 2027", |app| {
         value(app) == Some(at("2027-12-10 09:30")) && calendar(app, |c| c.shown_value()).flatten() == Some(at("2027-12-10 09:30"))
@@ -173,4 +210,24 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     wait_until(this, cx, "the calendar closed", |app| app.custom_snooze.as_ref().is_some_and(|s| s.calendar.borrow().is_none())).await?;
     println!("[calendar-e2e] closed with the focus");
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_steps_the_year_in_system_date_order() {
+    use crate::datetime_field::DateTimeField;
+
+    for (pattern, arrows) in [("y/M/d HH:mm", 0), ("M/d/yy, h:mm a", 2), ("dd.MM.yy, HH:mm", 2)] {
+        let mut field = DateTimeField::new(Format::parse(pattern, "AM", "PM"), at("2026-12-10 10:30"));
+        field.set_value(at("2026-12-10 09:30"));
+        let path = path_to_year(&field.format).unwrap();
+        assert_eq!(path.len(), arrows + 1, "{pattern}");
+        assert_eq!(field.focused, path[0]);
+        for &expected in &path[1..] {
+            assert!(field.move_focus(true));
+            assert_eq!(field.focused, expected);
+        }
+        field.step(1);
+        assert_eq!(field.value(), Some(at("2027-12-10 09:30")), "{pattern}");
+    }
 }

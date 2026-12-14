@@ -158,7 +158,9 @@ async fn settled(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, subjec
             }
             _ => {}
         }
-        if now.map(|s| s.height) != last.map(|s: Shown| s.height) {
+        // The fetcher counts an answer before waking GPUI to lay out the new image.
+        // Time spent waiting for that answer cannot count towards the settled frame.
+        if now != last {
             since = Instant::now();
         }
         last = now;
@@ -242,9 +244,11 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     //    they arrive.
     set_block(cx, false)?;
     let early = wait_for(this, cx, "A is made again with its pictures allowed", 20, |app| {
-        shown(app, "Pictures A").filter(|s| s.has_body && s.made && s.remote && s.height > 0.)
+        shown(app, "Pictures A").filter(|s| s.has_body && s.made && s.remote && s.height > 0. && s.requests == 4)
     })
     .await?;
+    // The loopback server holds the unsized chart until we have measured its placeholder.
+    println!("[images-e2e] release a-big");
     let loaded = settled(this, cx, "Pictures A").await?;
     println!("[images-e2e] A: {early:?} first, then {loaded:?}");
     // Four requests: the three pictures and the one redirected to plain http (refused at the
@@ -252,7 +256,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     if loaded.blocked != 0 || loaded.requests != 4 {
         return Err(format!("A should ask for four pictures and block none: {loaded:?}"));
     }
-    // The 300×200 picture arrives 1.5 s after it is asked for, where a line of text was.
+    // The 300×200 picture arrives where a line of text was.
     if early.answers == early.requests || loaded.height < early.height + 150. {
         return Err(format!("A's body did not grow as its pictures arrived: {early:?} → {loaded:?}"));
     }

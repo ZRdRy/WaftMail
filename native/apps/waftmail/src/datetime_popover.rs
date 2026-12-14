@@ -92,6 +92,8 @@ mod mac {
         );
         pub fn waft_date_picker_close(handle: *mut std::ffi::c_void);
         pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64);
+        #[cfg(feature = "e2e-drivers")]
+        pub fn waft_date_picker_click_completed(handle: *mut std::ffi::c_void) -> bool;
         pub fn waft_date_picker_hit(handle: *mut std::ffi::c_void, x: f64, y: f64, out: *mut std::ffi::c_char, size: std::ffi::c_ulong);
         pub fn waft_date_picker_value(handle: *mut std::ffi::c_void) -> f64;
         pub fn waft_date_picker_day_point(handle: *mut std::ffi::c_void, year: i32, month: i32, day: i32, x: *mut f64, y: *mut f64) -> bool;
@@ -213,6 +215,13 @@ impl Calendar {
             mac::waft_date_picker_click(self.handle, x, y);
             hit
         }
+    }
+
+    /// Both mouseDown and the picker action ran since the most recent queued click.
+    #[cfg(feature = "e2e-drivers")]
+    pub fn click_completed(&self) -> bool {
+        // SAFETY: the picker is open and we are on the main thread.
+        unsafe { mac::waft_date_picker_click_completed(self.handle) }
     }
 
     /// The date the picker shows as chosen.

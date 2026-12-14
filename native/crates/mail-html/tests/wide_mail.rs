@@ -80,6 +80,39 @@ fn a_responsive_picture_fits_the_cell_without_shrinking_the_whole_mail() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn fitted_inline_images_keep_their_size_while_their_line_ascent_follows_webkit() {
+    // WebKit 21624 (run 49382411807) rounds the space above the baseline
+    // once per image line. Subtract the first line to remove the font descent.
+    let mut body = String::from(r#"<main style="width:600px;font:16px/1.5 Arial">"#);
+    for height in [96, 98, 100, 102] {
+        body.push_str(&format!(
+            r#"<div><img width="64" height="{height}" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2296%22/%3E"></div>"#,
+        ));
+    }
+    body.push_str("</main>");
+    let check = |scale, expected: [f64; 4]| {
+        let mut doc = document(&body);
+        doc.set_device_scale(scale);
+        let zoom = f64::from(doc.layout(375.).scale);
+        assert_eq!(zoom, 0.625);
+        let boxes = doc.element_boxes();
+        let lines: Vec<_> = boxes.iter().filter(|b| b.tag == "div").collect();
+        let pictures: Vec<_> = boxes.iter().filter(|b| b.tag == "img").collect();
+        assert_eq!((lines.len(), pictures.len()), (4, 4));
+        for (i, growth) in expected.into_iter().enumerate() {
+            assert_eq!(pictures[i].height * zoom, 60. + 1.25 * i as f64);
+            assert_eq!((lines[i].height * zoom) - (lines[0].height * zoom), growth);
+            assert_eq!(pictures[i].y, lines[i].y);
+        }
+    };
+    for scale in [1., 2.] {
+        blitz_dom::with_webkit_26_metrics(|| check(scale, [0., 1., 3., 4.]));
+        blitz_dom::with_webkit_27_metrics(|| check(scale, [0., 1.25, 2.5, 3.75]));
+    }
+}
+
 #[test]
 fn a_picture_with_auto_height_keeps_its_ratio_and_respects_a_minimum_width() {
     let mut doc = document(

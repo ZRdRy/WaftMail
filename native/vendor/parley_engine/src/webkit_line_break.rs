@@ -231,6 +231,7 @@ fn next_breakable_position(
     start: usize,
     end: usize,
     normal_rules: bool,
+    legacy_quotes: bool,
     words: Words,
     icu: &IcuBoundaries,
 ) -> usize {
@@ -288,6 +289,9 @@ fn next_breakable_position(
                 if pair & ID != 0
                     && pair & QU != 0
                     && (after.class & PI != 0 || before.class & PF != 0)
+                    // WebKit 21624 only allows this exception for double
+                    // curly quotes. Single quotes and guillemets stay glued.
+                    && (!legacy_quotes || after.ch == '“' || before.ch == '”')
                 {
                     return i;
                 }
@@ -391,6 +395,7 @@ fn icu_boundaries(
 pub(crate) fn line_breaks(
     text: &str,
     line_break: &[(Range<usize>, LineBreakConfig)],
+    legacy_quotes: bool,
     icu4x: &dyn Fn(&str, &LineBreakConfig, &mut Vec<usize>),
     out: &mut Vec<usize>,
 ) {
@@ -454,7 +459,7 @@ pub(crate) fn line_breaks(
             let found = if words == Words::KeepAll {
                 next_breakable_space(&chars, position, range.end)
             } else {
-                next_breakable_position(&chars, position, range.end, normal_rules, words, &icu)
+                next_breakable_position(&chars, position, range.end, normal_rules, legacy_quotes, words, &icu)
             };
             if found >= range.end {
                 // An opportunity at the end of the range is the next range's to find.
@@ -654,7 +659,7 @@ mod tests {
 
     fn breaks(text: &str) -> Vec<usize> {
         let mut out = Vec::new();
-        line_breaks(text, &[], &|_, _, out| out.clear(), &mut out);
+        line_breaks(text, &[], false, &|_, _, out| out.clear(), &mut out);
         out
     }
 

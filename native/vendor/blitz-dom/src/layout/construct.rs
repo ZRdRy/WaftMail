@@ -1561,6 +1561,11 @@ fn search_marker_host(
             }
             MarkerSearchItem::EmptyInline => {}
             MarkerSearchItem::Line => return Ok(MarkerHost::Line),
+            // In 21624 the initial block of a split inline can still
+            // collapse through the start of the list item.
+            MarkerSearchItem::Split(_) if crate::stylo::whole_css_metrics() => {
+                return Ok(MarkerHost::Line);
+            }
             MarkerSearchItem::Split(leading) => return Ok(MarkerHost::Before(leading)),
             MarkerSearchItem::Block(child_block) => match search_marker_host(doc, child_block, false)
             {
@@ -1656,7 +1661,17 @@ pub(crate) fn place_outside_marker(
             collected.children.pop();
             collected.children.insert(0, anon_id);
             if let Some(el) = doc.nodes[anon_id].element_data_mut() {
-                el.holds_collapsed_marker_line = true;
+                if crate::stylo::whole_css_metrics() {
+                    // On macOS 26 a marker before a table or block image
+                    // creates a full line, just as an empty inline run does.
+                    el.split_inline_edges.push(crate::node::SplitInlineEdge {
+                        inline: anon_id,
+                        start: true,
+                        position: 0,
+                    });
+                } else {
+                    el.holds_collapsed_marker_line = true;
+                }
             }
             Some(anon_id)
         }

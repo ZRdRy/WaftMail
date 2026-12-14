@@ -84,6 +84,10 @@ three named unit tests that check the changed behaviour directly. Any other fail
 ## blitz-dom
 
 ### Tables
+- In fixed layout, first-row percentages include cell padding and borders.
+  The available width excludes the gaps. When every track has a positive
+  percentage, normalize by the sum of the percentages. Covered by
+  `fixed_percentage_columns_include_padding_and_borders`.
 - **Automatic table layout** (`layout/auto_table.rs`, `layout/table.rs`). A port of WebKit's
   `AutoTableLayout`: per-column minimum and maximum widths with Auto, Fixed or Percent
   types, spanning cells distributed over their columns, percentage scaling, and
@@ -199,6 +203,9 @@ three named unit tests that check the changed behaviour directly. Any other fail
   `bordercolor` even when they had no border.
 
 ### Baselines (`layout/mod.rs`, `layout/inline/layout.rs`, taffy)
+- On macOS 26, a baseline-aligned replaced element without a baseline
+  reserves a whole CSS pixel ascent after zoom. Its painted dimensions
+  retain their fractions. See the two-scale test in `wide_mail.rs`.
 - **Baselines in layout units** (`layout/inline/layout.rs`). A block's first and last
   baselines, which place inline-blocks, table cells and flex items, are cut down to 1/64px as
   WebKit keeps them. An inline-block whose line puts its baseline 17.9895px down sits on
@@ -342,6 +349,9 @@ three named unit tests that check the changed behaviour directly. Any other fail
   match it (7.8% of pixels differed, now 0.2%).
 
 ### List items and `display: contents` (`layout/construct.rs`, `layout/inline/build.rs`, `text/parley/inline.rs`)
+- WebKit 21624 puts the initial marker before a table or block image
+  on a full line. A block that starts a split inline can collapse its
+  margin through the start of the item. Later engines follow the rules below.
 - A list item with an outside marker whose content puts nothing on a line has a line for the
   marker: nothing, or empty inlines, comments, collapsible white space and elements not
   rendered (`<li><font></font></li>` is a line tall in WebKit). An item with only an empty
@@ -459,6 +469,9 @@ CSP (`crates/mail-html/tests/webkit-boxes/broken-images.html`, 23 cases):
 blitz-paint draws it (`render/broken_image.rs`).
 
 ### Ruby (`layout/inline/ruby.rs`, `layout/inline/layout.rs`, `stylo/prefs.rs`, `assets/default.css`)
+- WebKit 21624 rounds the base font ascent, the annotation font extents
+  and the previous line's content descent before placing ruby. Fractional
+  annotation heights below describe the newer engine.
 - **`<ruby>` annotations over their bases, as WebKit lays them out.** Stylo's
   `layout.css.display-ruby.enabled` is on, so `<ruby>` and `<rt>` get their UA displays
   (before, the reading was plain inline text beside the characters). A ruby is an atomic
@@ -702,6 +715,10 @@ blitz-paint draws it (`render/broken_image.rs`).
 - **ICU iterator lifetime** (`webkit_line_break.rs`). The Apple line breaker
   closes each handle on eviction, error or worker exit. Each thread caches at
   most eight language variants, detached from the caller's UTF-16 storage.
+- `LineBreaking::WebKit26` keeps single curly quotes and guillemets
+  together with adjacent ideographs, retaining the wrapping opportunity
+  for double curly quotes. The comparison in `webkit_boxes.rs` covers
+  both Han and Hangul pairs.
 - **WebKit's line breaking** (`webkit_line_break.rs`, `webkit_break_table.rs`,
   `AnalysisOptions::line_breaking`). With `LineBreaking::WebKit`, soft wrap opportunities
   are found as WebKit's `BreakablePositions` does: a break before each breakable space run

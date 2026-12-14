@@ -206,6 +206,10 @@ impl LayoutPassState<'_> {
         // The annotations sit on the top of the base's content area: the ruby's first available
         // font's ascent above the baseline (not the top of an `<rb>` box or a taller fallback)
         let ascent = layout.root_content_extents().map_or(0.0, |(a, _)| a);
+        // WebKit 21624 rounds each font extent in CSS pixels before
+        // positioning the annotation, including on a fractional line.
+        let whole = crate::stylo::whole_css_metrics();
+        let ascent = if whole { (ascent / scale).round() * scale } else { ascent };
         let base_top = content_top + block_offset + (line.metrics().baseline - ascent) / scale;
         let mut ends: Vec<(u64, f32)> = Vec::new();
         for item in line.items() {
@@ -252,6 +256,10 @@ impl LayoutPassState<'_> {
                         descent = descent.max(metrics.content_descent / rt_scale);
                     }
                 }
+            }
+            if whole {
+                ascent = ascent.round();
+                descent = descent.round();
             }
             let height = floor_to_layout_unit(ascent + descent);
             text.layout.distribute_space_around(pair.run * rt_scale);

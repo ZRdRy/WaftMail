@@ -5,7 +5,7 @@
 //! window opens on the screen for the run; nothing is written anywhere.
 #![cfg(target_os = "macos")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -44,4 +44,6 @@ fn the_calendar_chooses_days_within_the_limit_and_follows_the_field() {
     for step in ["22nd chosen", "8th gives the limit", "follows the field", "closed with the focus"] {
         assert!(log.iter().any(|l| l == &format!("[calendar-e2e] {step}")), "missing {step}: {log:#?}");
     }
+    // Keep one summary visible even when the test harness captures passing output.
+    let _ = writeln!(std::io::stdout(), "[calendar-e2e] 2 picker presses and actions, 22nd chosen, 8th clamped, year advanced, closed on Tab");
 }

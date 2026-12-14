@@ -88,7 +88,11 @@ pub(crate) fn build_inline_layout_into(
     #[cfg(target_os = "windows")]
     runs.set_line_break_override(Some(parley::CHROMIUM_LINE_BREAK_OVERRIDE));
     #[cfg(not(target_os = "windows"))]
-    runs.set_line_breaking(parley::LineBreaking::WebKit);
+    runs.set_line_breaking(if crate::stylo::whole_css_metrics() {
+        parley::LineBreaking::WebKit26
+    } else {
+        parley::LineBreaking::WebKit
+    });
     let mut builder = InlineBuilder::new(
         runs,
         inline_scratch,
