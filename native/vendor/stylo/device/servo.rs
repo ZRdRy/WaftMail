@@ -81,6 +81,9 @@ pub struct MediaData {
     pub device_size: Size2D<f32, DevicePixel>,
     /// The current device pixel ratio, from CSS pixels to device pixels.
     pub device_pixel_ratio: Scale<f32, CSSPixel, DevicePixel>,
+    /// WAFTMAIL: snap shrunken borders to CSS pixels on the older Mac reader.
+    /// Media queries and image selection still use the display's actual density.
+    pub whole_css_borders_when_shrinking: bool,
     /// The current quirks mode.
     #[ignore_malloc_size_of = "Pure stack type"]
     pub quirks_mode: QuirksMode,

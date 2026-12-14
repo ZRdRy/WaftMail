@@ -146,6 +146,16 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
         let whole_pixels = quantize && matches!(style.line_height, LineHeight::MetricsRelative(_));
         let mut metrics =
             StyleMetrics::from_font(&font_metrics, line_height, whole_pixels, quantize);
+        if matches!(style.line_height, LineHeight::WholeCssPixels(_)) {
+            // WAFTMAIL: WebKit 21624 places the baseline on a whole CSS pixel.
+            // Give any odd pixel of leading to the bottom. Using the fractional
+            // descent here makes a line with an 88px inline table 95.078125px
+            // tall instead of 95px (anonymous-tables, both display scales).
+            let ascent = font_metrics.ascent.round();
+            let descent = font_metrics.content_descent.round();
+            metrics.over = ascent + ((line_height - ascent - descent) * 0.5).floor();
+            metrics.under = line_height - metrics.over;
+        }
         metrics.font_size = style.font_size;
 
         if index == 0 {

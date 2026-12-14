@@ -16,6 +16,18 @@ pub(crate) use prefs::init_stylo_prefs;
 pub(crate) use presentational_hints::PresentationalHints;
 pub use user_agent::UserAgentStylesheet;
 
+/// WebKit 21624 uses whole CSS pixels for explicit line spacing and the
+/// minimum border width of fitted mail. WebKit 22625 retains fractions.
+#[inline]
+pub(crate) fn whole_css_metrics() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2::available!(macos = 26.0) && !objc2::available!(macos = 27.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 use crate::BaseDocument;
 use selectors::matching::QuirksMode;
 use style::parser::ParserContext;

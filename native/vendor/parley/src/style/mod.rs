@@ -81,6 +81,9 @@ pub enum LineHeight {
     /// spaced a whole number of pixels apart, or fitting lines into a given layout container
     /// height.
     Absolute(f32),
+    /// WAFTMAIL: an explicit CSS line height with an integral text baseline.
+    /// Only requested for the system reader on macOS 26.
+    WholeCssPixels(f32),
 }
 
 impl Default for LineHeight {
@@ -97,7 +100,8 @@ impl LineHeight {
         match (self, other) {
             (Self::MetricsRelative(a), Self::MetricsRelative(b))
             | (Self::FontSizeRelative(a), Self::FontSizeRelative(b))
-            | (Self::Absolute(a), Self::Absolute(b)) => nearly_eq(a, b),
+            | (Self::Absolute(a), Self::Absolute(b))
+            | (Self::WholeCssPixels(a), Self::WholeCssPixels(b)) => nearly_eq(a, b),
             _ => false,
         }
     }
@@ -105,6 +109,7 @@ impl LineHeight {
     pub(crate) fn scale(self, scale: f32) -> Self {
         match self {
             Self::Absolute(value) => Self::Absolute(value * scale),
+            Self::WholeCssPixels(value) => Self::WholeCssPixels(value * scale),
             // The other variants are relative to the font size, so scaling here needn't do anything
             value => value,
         }
@@ -124,7 +129,7 @@ impl LineHeight {
     /// 16.965px (an `<h3>` in 14.5px text) is 1.7 × 16.953125, 28.8125px, not 28.828125px.
     pub(crate) fn resolve(self, font_size: f32, metrics: &FontMetrics, quantize: bool) -> f32 {
         match self {
-            Self::Absolute(value) => value,
+            Self::Absolute(value) | Self::WholeCssPixels(value) => value,
             Self::FontSizeRelative(value) if quantize => {
                 let font_size = (font_size * 64.).trunc() / 64.;
                 (value * font_size * 64.).floor() / 64.

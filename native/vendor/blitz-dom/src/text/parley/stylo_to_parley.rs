@@ -411,21 +411,11 @@ pub(crate) fn white_space_collapse(input: stylo::WhiteSpaceCollapse) -> parley::
 // explicit line advance to CSS pixels, even on Retina. On macOS 27 (22625)
 // it keeps fractions. Apply this after inheritance and zoom, before Parley
 // scales the text. Normal line spacing still comes from the font.
-#[inline]
-fn whole_css_lines() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        objc2::available!(macos = 26.0) && !objc2::available!(macos = 27.0)
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
 fn line_style(font_size: f32, height: parley::LineHeight, whole: bool) -> parley::LineHeight {
-    use parley::LineHeight::{Absolute, FontSizeRelative};
+    use parley::LineHeight::{Absolute, FontSizeRelative, WholeCssPixels};
     match height {
-        FontSizeRelative(factor) if whole => Absolute((font_size * factor).floor()),
-        Absolute(px) if whole => Absolute(px.floor()),
+        FontSizeRelative(factor) if whole => WholeCssPixels((font_size * factor).floor()),
+        Absolute(px) if whole => WholeCssPixels(px.floor()),
         _ => height,
     }
 }
@@ -515,7 +505,7 @@ pub(crate) fn style(
             stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
             stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
         },
-        whole_css_lines(),
+        crate::stylo::whole_css_metrics(),
     );
     let vertical_align = self::vertical_align(style);
 
@@ -690,7 +680,7 @@ mod tests {
             for (factor, expected) in [1.2, 1.5, 1.7].into_iter().zip(heights) {
                 // Stylo resolves percentages to lengths at the originating element.
                 for input in [FontSizeRelative(factor), Absolute(size * factor)] {
-                    assert_eq!(line_style(size, input, true), Absolute(expected));
+                    assert_eq!(line_style(size, input, true), LineHeight::WholeCssPixels(expected));
                     assert_eq!(line_style(size, input, false), input);
                 }
             }

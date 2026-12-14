@@ -47,18 +47,52 @@ def matrix():
     return cases, "".join(html) + "</body></html>"
 
 
-def heights(folder, slug, renderer, tag, expected):
+def boxes(folder, slug, renderer):
     # The headless renderer may log a Metal failure after writing layout boxes
     # and still exit successfully. Require both outputs in this fresh directory.
     png = folder / f"{slug}.light.{renderer}.png"
     if not png.is_file() or png.stat().st_size == 0:
         raise ValueError(f"missing snapshot: {png}")
     path = png.with_suffix(".boxes.json")
-    boxes = json.loads(path.read_text(encoding="utf-8"))
-    result = [b[4] for b in boxes if b[0] == tag]
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def heights(folder, slug, renderer, tag, expected):
+    result = [b[4] for b in boxes(folder, slug, renderer) if b[0] == tag]
     if len(result) != expected or not all(math.isfinite(v) and v > 0 for v in result):
-        raise ValueError(f"{path}: expected {expected} positive <{tag}> heights, got {result}")
+        raise ValueError(f"{slug} {renderer}: expected {expected} positive <{tag}> heights, got {result}")
     return result
+
+
+def probe_page(cases):
+    """Record baseline and border geometry separately from the 290 height checks."""
+    html = ['<!doctype html><meta charset="utf-8"><body style="margin:0;font-family:Helvetica">']
+    probes = []
+    for case in cases:
+        if case["kind"] != "unitless":
+            continue
+        probes.append(dict(probe="baseline", size=case["size"], factor=case["factor"]))
+        # The baseline of an empty inline block is its bottom edge.
+        html.append(f'<section style="font-size:{case["size"]}px;line-height:{case["css"]}">'
+                    'cell<span style="display:inline-block;width:1px;height:1px"></span></section>')
+    for zoom in (0.6, 0.8, 1.0):
+        for width in (1, 2):
+            probes.append(dict(probe="border", zoom=zoom, width=width))
+            html.append(f'<article style="zoom:{zoom};border-top:{width}px solid"></article>')
+    return probes, "".join(html) + "</body>"
+
+
+def probe_values(out, renderer, probes):
+    rows = boxes(out, "geometry", renderer)
+    values = []
+    for pos, row in enumerate(rows):
+        if row[0] == "span" and rows[pos - 1][0] == "section":
+            values.append(row[2] + row[4] - rows[pos - 1][2])
+        elif row[0] == "article":
+            values.append(row[4])
+    if len(values) != len(probes) or not all(math.isfinite(v) and v > 0 for v in values):
+        raise ValueError(f"{renderer}: incomplete geometry measurements")
+    return values
 
 
 def measure(directory, reader, webkit, scale, cases):
@@ -93,12 +127,14 @@ def main():
     if platform.system() != "Darwin" or not args.reader.is_file():
         parser.error("requires macOS and a built waftmail-reader-snapshot (--reader PATH)")
     cases, html = matrix()
-    rows = []
+    rows, geometry = [], []
     with tempfile.TemporaryDirectory(prefix="waft-line-") as tmp:
         work = Path(tmp)
         source = work / "source"
         source.mkdir()
         (source / "metrics.light.html").write_text(html, encoding="utf-8")
+        probes, page = probe_page(cases)
+        (source / "geometry.light.html").write_text(page, encoding="utf-8")
         fixture = ROOT / "crates/mail-html/tests/webkit-boxes/anonymous-tables.html"
         (source / "anonymous-tables.light.html").write_bytes(fixture.read_bytes())
         swift = ROOT / "scripts/webkit-snapshot.swift"
@@ -108,12 +144,17 @@ def main():
             subprocess.run(["swiftc", "-O", swift, "-o", webkit], check=True, timeout=120)
         for scale in (1, 2):
             rows.extend(measure(work, args.reader.resolve(), webkit, scale, cases))
+            out = work / f"{scale}x"
+            reference = probe_values(out, "webkit", probes)
+            native = probe_values(out, "native", probes)
+            for probe, a, b in zip(probes, reference, native):
+                geometry.append(dict(probe, scale=scale, webkit=a, gpui=b, delta=b - a))
 
     info = Path("/System/Library/Frameworks/WebKit.framework/Resources/Info.plist")
     version = plistlib.loads(info.read_bytes()).get("CFBundleVersion") if info.is_file() else None
     failed = [r for r in rows if abs(r["delta"]) > TOLERANCE]
     report = dict(macos=platform.mac_ver()[0], architecture=platform.machine(), webkitBuild=version,
-                  tolerance=TOLERANCE, mismatches=len(failed), measurements=rows)
+                  tolerance=TOLERANCE, mismatches=len(failed), measurements=rows, geometry=geometry)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"macOS {report['macos']} {report['architecture']} WebKit {version}")
@@ -121,6 +162,10 @@ def main():
         if row["size"] == 14.5 and row["factor"] == 1.7:
             print("{scale}x 14.5px/{css} <{tag}> {kind} WebKit={webkit:.6f} GPUI={gpui:.6f} Δ={delta:+.6f}".format(**row))
     print(f"{len(failed)}/{len(rows)} boxes differ by more than {TOLERANCE} CSS px. Report in {args.out}")
+    for kind in ("baseline", "border"):
+        probes = [r for r in geometry if r["probe"] == kind]
+        different = sum(abs(r["delta"]) > TOLERANCE for r in probes)
+        print(f"Diagnostic {kind}: {different}/{len(probes)} differ by more than {TOLERANCE} CSS px")
     return int(args.check and bool(failed))
 
 

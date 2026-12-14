@@ -61,7 +61,7 @@ pub(crate) fn run_box_metrics<B: Brush>(
             let line_height = style.line_height.resolve(size, metrics, quantize);
             Some(BoxMetrics::from_font(metrics, line_height, quantize))
         }
-        LineHeight::FontSizeRelative(_) | LineHeight::Absolute(_) => None,
+        LineHeight::FontSizeRelative(_) | LineHeight::Absolute(_) | LineHeight::WholeCssPixels(_) => None,
     }
 }
 

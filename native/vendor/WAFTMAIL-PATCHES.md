@@ -528,6 +528,11 @@ blitz-paint draws it (`render/broken_image.rs`).
 
 ## stylo
 
+- **Zoomed borders on macOS 26** (`device/servo.rs`, `values/specified/border.rs`).
+  The Mac reader on that system keeps the thin borders of fitted tables a
+  CSS pixel wide. The device carries a separate flag for snapping borders
+  under zoom below 1. Resolution queries, image selection and painting keep
+  the actual display density. Compare the nested-table fixture at both scales.
 - **Bounded scratch buffers** (`traversal_buffer.rs`, `sharing/mod.rs`, `bloom.rs`).
   GCD workers may exit after a single message. Each traversal owns its buffers
   until the existing destructors clear the entries, even on a different thread.
@@ -746,6 +751,12 @@ blitz-paint draws it (`render/broken_image.rs`).
   before that change; text boxes use `content_descent`.
 
 ## parley
+- **Whole-pixel baselines for explicit line heights** (`style/mod.rs`,
+  `layout/data.rs`, `layout/style_metrics.rs`). The macOS 26 reader uses
+  `LineHeight::WholeCssPixels` for the explicit CSS advances from blitz-dom.
+  Round ascent and descent before dividing the extra space around the glyphs.
+  On the anonymous table fixture the first line then measures 95 CSS pixels
+  at both scales. Keep the fractional baseline for other line-height modes.
 - **`InlineBox::glue`** passes the above through, for edges pushed by parley_web.
 - **`word-break: break-all` as WebKit** (`layout/line_break.rs`
   `mark_break_all_opportunity`, `layout/data.rs`, `layout/mod.rs` `Style::word_break`). A
