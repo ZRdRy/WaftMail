@@ -524,7 +524,11 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Install the Tauri CLI
         working-directory: .
-        run: pnpm install --frozen-lockfile
+        run: |
+          if ! pnpm install --frozen-lockfile; then
+            echo "::warning::Dependency installation failed. Retrying once with the local store and fewer concurrent downloads."
+            pnpm install --frozen-lockfile --prefer-offline --network-concurrency=3
+          fi
 
       - name: Install the pinned Rust toolchain
         run: rustc --version && cargo --version

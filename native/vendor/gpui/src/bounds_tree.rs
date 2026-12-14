@@ -1558,6 +1558,29 @@ mod tests {
     }
 
     #[test]
+    fn mixed_nan_corners_have_the_same_order_when_packed_and_queried() {
+        let a = f32::from_bits(0xffc0_0000);
+        let b = f32::from_bits(0x7fc0_0001);
+        let mut corner = ScaledPixels(a);
+        corner += ScaledPixels(b);
+        assert_eq!(corner.0.to_bits(), (ScaledPixels(b) + ScaledPixels(a)).0.to_bits());
+        let left = bounds(a, 20., b, 62.);
+        let right = bounds(-197., 16., -12., 41.);
+        assert_eq!(
+            left.intersects(&right),
+            NodeBounds::from_bounds(&left).intersects(&NodeBounds::from_bounds(&right))
+        );
+        assert_matches_oracle(
+            &mut BoundsTree::default(),
+            &[
+                (left, PrimitiveKind::Quad, PrimitiveKind::Shadow),
+                (right, PrimitiveKind::Quad, PrimitiveKind::Shadow),
+            ],
+            "mixed NaN corners",
+        );
+    }
+
+    #[test]
     fn test_scaled_pixels_edge_values() {
         let edge_values = [
             -0.0,

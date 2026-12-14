@@ -2,7 +2,7 @@
 // (the engine the current Tauri reader uses on macOS), sizes the view to the document height
 // the way the reader sizes its iframe, and writes a PNG snapshot plus the measured size.
 //
-// Usage: swift webkit-snapshot.swift <frame.html> <out.png> <css-width> [scale] [--dark] [--hidpi]
+// Usage: swift webkit-snapshot.swift <frame.html> <out.png> <css-width> [scale] [--dark] [--hidpi] [--fit]
 // Prints: "<css-width> <css-height>" on success.
 //
 // --hidpi renders at `scale` as a Retina screen does (the web view's device scale factor set to
@@ -22,6 +22,54 @@ let output = URL(fileURLWithPath: args[2])
 let scale = args.count > 4 ? Double(args[4]) ?? 2.0 : 2.0
 let dark = args.contains("--dark")
 let hidpi = args.contains("--hidpi")
+
+// --fit takes the final, expanded column width. Follow the desktop reader's
+// keepWideTablesReachable and recomputeScale before reading the height.
+let measurement = args.contains("--fit") ? """
+(() => {
+const OVERFLOW_TOLERANCE = 4;
+function keepWideTablesReachable(doc, viewportWidth) {
+  const view = doc.defaultView;
+  if (!view) return;
+  const clipped = new Set();
+  const centered = new Set();
+  for (const table of doc.querySelectorAll("table")) {
+    const bounds = table.getBoundingClientRect();
+    if (bounds.width <= viewportWidth + OVERFLOW_TOLERANCE || bounds.height === 0) continue;
+    for (let wrapper = table.parentElement; wrapper && wrapper !== doc.body; wrapper = wrapper.parentElement) {
+      if (clipped.has(wrapper) || !wrapper.clientWidth || !wrapper.clientHeight) continue;
+      const left = wrapper.getBoundingClientRect().left + wrapper.clientLeft;
+      const right = left + wrapper.clientWidth;
+      if (bounds.left >= left - OVERFLOW_TOLERANCE && bounds.right <= right + OVERFLOW_TOLERANCE) continue;
+      const style = view.getComputedStyle(wrapper);
+      if (wrapper === table.parentElement &&
+          (style.display === "flex" || style.display === "inline-flex") &&
+          style.flexDirection === "row" && style.justifyContent === "center") {
+        centered.add(wrapper);
+      }
+      if ((style.overflowX === "hidden" || style.overflowX === "clip") &&
+          style.overflowY !== "auto" && style.overflowY !== "scroll" &&
+          wrapper.scrollHeight <= wrapper.clientHeight + OVERFLOW_TOLERANCE) {
+        clipped.add(wrapper);
+      }
+    }
+  }
+  // A fixed-width table can otherwise be cut off before it reaches the iframe's scroll area.
+  for (const wrapper of clipped) wrapper.style.setProperty("overflow", "visible", "important");
+  // A centered flex child can protrude past the start of the scroll area.
+  for (const wrapper of centered) wrapper.style.setProperty("justify-content", "safe center", "important");
+}
+
+
+const doc=document, width=window.innerWidth;
+doc.documentElement.style.zoom="1";
+keepWideTablesReachable(doc, width);
+const natural=Math.max(doc.documentElement.scrollWidth,doc.body.scrollWidth);
+const scale=width > 120 && natural > width + 4 && width / natural >= 0.55 ? width / natural : 1;
+doc.documentElement.style.zoom=String(scale);
+return Math.max(40, Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight*scale)) + 16)
+})()
+""" : "Math.max(40, Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)) + 16)"
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
@@ -68,7 +116,7 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
     // resize observer would.
     func measure(attempt: Int, last: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            self.web.evaluateJavaScript("Math.max(40, Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)) + 16)") { value, _ in
+            self.web.evaluateJavaScript(measurement) { value, _ in
                 let height = max(1, (value as? NSNumber)?.doubleValue ?? 300)
                 if abs(height - last) > 0.5 && attempt < 20 {
                     self.window.setContentSize(NSSize(width: cssWidth, height: height))

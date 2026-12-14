@@ -5,7 +5,8 @@
 # screen at scale factor S (waftmail-reader-snapshot --scale S, src/headless.rs), then diffs them
 # as compare.sh does. Sizes and heightDelta are in device pixels.
 #
-# Usage: scripts/compare-2x.sh <theme> [filter] [--scale S]
+# Usage: scripts/compare-2x.sh <theme> [filter] [--scale S] [--width W]
+# Pass --width for narrow mail. It enables WebKit fitting at the final column width.
 # WAFT_COMPARE_OUT=dir writes there instead of target/compare-2x.
 # --scale 1 gives compare.sh's numbers (the off-screen drawing adds no difference of its own).
 # Uses waftmail-reader-snapshot and image-diff as built, from target/release, or from
@@ -17,10 +18,11 @@ cd "$(dirname "$0")/.."
 if [[ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]]; then
   exec scripts/locked.sh scripts/compare-2x.sh "$@"
 fi
-theme=light; filter=""; scale=2; positional=0
+theme=light; filter=""; scale=2; positional=0; width=716; fit=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --scale) scale=$2; shift 2 ;;
+    --width) width=$2; fit="--fit"; shift 2 ;;
     *) if [[ $positional == 0 ]]; then theme=$1; else filter=$1; fi; positional=$((positional + 1)); shift ;;
   esac
 done
@@ -35,14 +37,14 @@ dark=""; [[ "$theme" != light ]] && dark="--dark"
 # cut there is compared over the native height (image-diff compares the common part) and shows
 # a negative heightDelta.
 max_height=$(awk -v s="$scale" 'BEGIN { m = int(32000 / s); print (m < 30000 ? m : 30000) }')
-args=(--width 716 --theme "$theme" --frame-only --max-height "$max_height" --scale "$scale"); [[ -n "$filter" ]] && args+=(--only "$filter")
+args=(--width "$width" --theme "$theme" --frame-only --max-height "$max_height" --scale "$scale"); [[ -n "$filter" ]] && args+=(--only "$filter")
 "$reader" "$frames" "$out" "${args[@]}" >/dev/null
 summary="$out/summary.$theme.jsonl"; : > "$summary"
 for frame in "$frames"/*."$theme".html; do
   slug="$(basename "$frame" ".$theme.html")"
   [[ -n "$filter" && "$slug" != *"$filter"* ]] && continue
   base="$out/$slug.$theme.webkit.png"; native="$out/$slug.$theme.native.png"
-  ./target/webkit-snapshot "$frame" "$base" 716 "$scale" $dark --hidpi >/dev/null
+  ./target/webkit-snapshot "$frame" "$base" "$width" "$scale" $dark --hidpi $fit >/dev/null
   [[ -f "$native" ]] || { echo "{\"slug\":\"$slug\",\"error\":\"no native image\"}" >> "$summary"; continue; }
   result="$("$bins/image-diff" "$base" "$native" "$out/$slug.$theme")"
   echo "{\"slug\":\"$slug\",${result#\{}" >> "$summary"

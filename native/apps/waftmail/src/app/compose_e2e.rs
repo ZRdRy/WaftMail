@@ -718,8 +718,11 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     })?;
     println!("[compose-e2e] contact composition, keyboard choice and address-list paste passed");
     #[cfg(all(target_os = "macos", feature = "e2e-drivers"))]
-    if std::env::var("WAFT_COMPOSE_APPKIT_IME").as_deref() == Ok("1") {
-        appkit_input(cx, w).await?;
+    match std::env::var("WAFT_COMPOSE_APPKIT_IME").as_deref() {
+        Ok("1") => appkit_input(cx, w, false).await?,
+        Ok("pinyin") => appkit_input(cx, w, true).await?,
+        Ok(_) => return Err("WAFT_COMPOSE_APPKIT_IME must be 1 or pinyin".into()),
+        Err(_) => {}
     }
     let state = with(cx, w, |view, window, cx| {
         view.type_message(&[], "Dropped documents", "<p>Three documents.</p>", window, cx);
@@ -848,14 +851,19 @@ fn press(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, key: 
 /// Runs in a foreground session on the receive-only test account. Calls AppKit outside
 /// GPUI updates since the platform immediately calls the focused input handler back.
 #[cfg(all(target_os = "macos", feature = "e2e-drivers"))]
-async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) -> Step<()> {
+async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, live: bool) -> Step<()> {
     unsafe extern "C" {
-        fn waft_compose_ime_step(expected: usize, step: i32) -> *const std::ffi::c_char;
+        fn waft_compose_ime_step(expected: usize, step: i32, live: i32) -> *const std::ffi::c_char;
     }
     if !with(cx, handle, |view, _, _| view.receive_only())? {
         return Err("AppKit input test requires the receive-only test account".into());
     }
     for field in ["To", "Subject", "Body"] {
+        // The real IME chooses a word according to the user's dictionary. Never put it
+        // into the address list, which is also used for the next SMTP assertion.
+        if live && field == "To" {
+            continue;
+        }
         let expected = with(cx, handle, |view, window, cx| {
             match field {
                 "Subject" => view.focus_subject(window, cx),
@@ -865,15 +873,16 @@ async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeW
             crate::system::window::native_view(window)
         })?;
         pause(cx, 180).await;
-        for step in 0..3 {
+        let steps = if live { 7 } else { 3 };
+        for step in 0..steps {
             // The bridge checks the pointer against the app's own first responder.
             // Its errors are static strings. A stale handle cannot redirect the test.
-            let error = unsafe { waft_compose_ime_step(expected, step) };
+            let error = unsafe { waft_compose_ime_step(expected, step, i32::from(live)) };
             if !error.is_null() {
                 let reason = unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy();
                 return Err(format!("AppKit {field} step {step}: {reason}"));
             }
-            pause(cx, 90).await;
+            pause(cx, if live && matches!(step, 4 | 5) { 350 } else { 90 }).await;
             let valid = with(cx, handle, |view, _, cx| {
                 let draft = view.current_request(cx);
                 let text = match field {
@@ -881,8 +890,13 @@ async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeW
                     "Body" => draft.text_body,
                     _ => draft.to.last().cloned().unwrap_or_default(),
                 };
-                text == if step < 2 { "林xiao" } else { "林晓" }
-                    && !view.is_checking() && !view.is_submitting() && view.toast_list().is_empty()
+                let input_ok = if live {
+                    // Never log candidate text. The user's first suggestion may differ.
+                    step < 6 || (!text.is_empty() && text.chars().all(|c| ('一'..='鿿').contains(&c)))
+                } else {
+                    text == if step < 2 { "林xiao" } else { "林晓" }
+                };
+                input_ok && !view.is_checking() && !view.is_submitting() && view.toast_list().is_empty()
             })?;
             if !valid {
                 return Err(format!("AppKit {field} step {step}: draft or send state changed unexpectedly"));
@@ -896,7 +910,11 @@ async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeW
             press(cx, handle, "enter")?;
             with(cx, handle, |view, window, cx| view.remove_to(1, window, cx))?;
         }
-        println!("[compose-e2e] AppKit {field}: context, marked text, anchor, Command-Return guard and Chinese commit passed");
+        if live {
+            println!("[compose-e2e] Apple Pinyin {field}: live marked text, candidate anchor, Space and Chinese commit passed");
+        } else {
+            println!("[compose-e2e] AppKit {field}: context, marked text, anchor, Command-Return guard and Chinese commit passed");
+        }
     }
     Ok(())
 }

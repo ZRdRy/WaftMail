@@ -164,6 +164,20 @@ distribution and start-up times. Latencies count only while the client was the f
 (`frontmost.json`; for runs without one, `analyze` reads it from WindowServer's log, which keeps
 a few days); the tables give how many were dropped.
 
+### Auditing a stability run
+
+From `native/`, after the 30-minute or 60-minute run, pass the repetition directory to
+`python3 scripts/bench/check_stability.py "$WAFT_BENCH_WORK/results/quiet/native/stability-30/rep1"`
+(use the actual tag from `--tag`). The command writes aggregate JSON. It requires a complete
+run, a sampled cool-down, the expected operations per round and eight decoded photos in each
+picture message. It rejects missing samples, errors reported by the mock translation exercise
+and incomplete rounds even if the process stayed up.
+
+The default regression limit is 1 MiB/min over the second half, for both the main process
+and the total. Set `--max-growth` to use a different slope limit. This is a screening threshold.
+Inspect `leaks-main.txt`, peak, five-minute medians and the tail after activity separately.
+Run `python3 -m unittest discover -s scripts/bench -p test_check_stability.py` for synthetic tests.
+
 ### 7. `nobrowser.py`
 
 - `static`: `cargo tree` of `waftmail-native` and `waftmail-core` (no tauri, wry, tao, webkit,

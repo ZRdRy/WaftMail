@@ -3169,9 +3169,30 @@ impl From<usize> for DevicePixels {
 /// a single logical pixel may correspond to multiple physical pixels. By using `ScaledPixels`,
 /// dimensions and positions can be specified in a way that scales appropriately across different
 /// display resolutions.
-#[derive(Clone, Copy, Default, Add, AddAssign, Sub, SubAssign, Neg, Div, DivAssign, PartialEq)]
+#[derive(Clone, Copy, Default, Sub, SubAssign, Neg, Div, DivAssign, PartialEq)]
 #[repr(transparent)]
 pub struct ScaledPixels(pub f32);
+
+// WAFTMAIL: Bounds::intersects and the packed scene tree both add an origin and
+// an extent, then compare the result using total_cmp. A NaN sum may inherit either
+// operand's sign/payload depending on instruction selection. Give that sum one
+// ordering in both paths. Keep all non-NaN results, including signed zero.
+impl std::ops::Add for ScaledPixels {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        let sum = self.0 + rhs.0;
+        Self(if sum.is_nan() { f32::NAN } else { sum })
+    }
+}
+
+impl AddAssign for ScaledPixels {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
 
 impl ScaledPixels {
     /// Returns the raw `f32` value of this `ScaledPixels`.

@@ -495,7 +495,8 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
                 // `frame="box" border="3"` 3px.
                 ("table", "frame") => {
                     if let Some(sides) = table_frame_sides(value) {
-                        hints.extend(parse_declarations("border-width", "thin"));
+                        // Use a CSS length so frame borders participate in document zoom.
+                        hints.extend(parse_declarations("border-width", "1px"));
                         let names = ["top", "right", "bottom", "left"];
                         for (name, on) in names.into_iter().zip(sides) {
                             let style = if on { "solid" } else { "hidden" };

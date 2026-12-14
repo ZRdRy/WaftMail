@@ -7,8 +7,8 @@
 # The per-user installation goes into a folder of the runner's temporary directory (/S /D=…);
 # the binary, the uninstaller, the uninstall entry and the notification identity the installer
 # hook registers are checked; the app is started on a new data directory until its window shows,
-# then with no arguments, when an installed copy opens %APPDATA%\app.waft.native; then the same
-# installer runs over the installation with the arguments the native updater gives it
+# then with no arguments, when an installed copy opens %APPDATA%\app.waft.native; then the
+# current installer replaces a lower-version test installation with the native updater's arguments
 # (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
 # one uninstall entry and both data directories as they were, and start the app again; then the
 # uninstaller runs and everything it registered must be gone. Screenshots go to OUT.
@@ -24,9 +24,19 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $name = [IO.Path]::GetFileName($Installer)
-if ($name -notlike 'Waft Native_*_x64-setup.exe') {
+$match = [regex]::Match($name, '^Waft Native_(\d+\.\d+\.\d+)_x64-setup\.exe$')
+if (!$match.Success) {
     throw "Only the test flavour (Waft Native_…_x64-setup.exe) is installed on a runner, not $name."
 }
+$version = $match.Groups[1].Value
+$current = [version]$version
+$previous = if ($current.Build -gt 0) {
+    "$($current.Major).$($current.Minor).$($current.Build - 1)"
+} elseif ($current.Minor -gt 0) {
+    "$($current.Major).$($current.Minor - 1).0"
+} elseif ($current.Major -gt 0) {
+    "$($current.Major - 1).0.0"
+} else { throw 'No lower test version exists.' }
 $product = 'Waft Native'
 $identifier = 'app.waft.native'
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
@@ -149,9 +159,17 @@ function Confirm-Window([string]$Shot, [Diagnostics.Process]$process, [string]$e
 $data = Join-Path ([IO.Path]::GetTempPath()) "waft-native-data-$([guid]::NewGuid().ToString('N'))"
 $restartData = $null
 $updaterDir = $null
+$work = Join-Path $env:RUNNER_TEMP "wu-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 try {
+    Step "Building previous test installer $previous for update to $version"
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $gitBash = Join-Path (Split-Path (Get-Command sh.exe -ErrorAction Stop).Source) 'bash.exe'
+    & $gitBash (Join-Path $PSScriptRoot 'previous-windows.sh').Replace('\', '/') $work $version $previous
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build previous test installer.' }
+    $oldInstaller = Join-Path $work "previous\Waft Native_${previous}_x64-setup.exe"
+    if (!(Test-Path -LiteralPath $oldInstaller -PathType Leaf)) { throw "No installer at $oldInstaller" }
     # NSIS wants /D= last, unquoted.
-    $code = Invoke-Setup 'install' $Installer "/S /D=$installDir"
+    $code = Invoke-Setup 'install' $oldInstaller "/S /D=$installDir"
     if ($code -ne 0) { throw "Installation failed (exit code $code)." }
     if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         throw 'Installation did not create waftmail-native.exe and uninstall.exe.'
@@ -160,6 +178,8 @@ try {
         throw "The installer did not register the notification identity $identifier."
     }
     if (!(Test-Path -LiteralPath $uninstallKey)) { throw "No uninstall entry at $uninstallKey." }
+    if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne $previous) { throw 'Wrong baseline version installed.' }
+    $oldHash = (Get-FileHash -LiteralPath $binary).Hash
     Write-Host "Uninstall entry: $((Get-ItemProperty -LiteralPath $uninstallKey).DisplayName) $((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion)"
     $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
     if (Test-Path -LiteralPath $shortcut) { Write-Host "Start menu shortcut: $shortcut" } else { Write-Host "::warning::No Start menu shortcut at $shortcut after a silent install." }
@@ -179,7 +199,24 @@ try {
     if ((Test-Path -LiteralPath $desktopData) -ne $desktopDataBefore) { throw 'The test flavour created the desktop app''s data directory.' }
     Write-Host "Verified the installed copy opens $defaultData and leaves the desktop app's data alone."
 
-    # The same installer over the installation, as the native updater runs it (passive, the
+    # Distinguish a successful reopen from an app silently replacing its database.
+    $probe = @'
+import json, pathlib, sqlite3, sys
+mode, directory, version = sys.argv[1:]
+db = pathlib.Path(directory) / 'waftmail.sqlite'
+with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
+    if mode == 'write':
+        conn.execute('INSERT INTO kv_settings(key,value_json) VALUES (?,?)', ('ci.windows_upgrade', json.dumps(version)))
+    row = conn.execute("SELECT value_json FROM kv_settings WHERE key='ci.windows_upgrade'").fetchone()
+    if not row or json.loads(row[0]) != version or conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
+        raise RuntimeError("test data missing or damaged after " + mode)
+'@
+    foreach ($dir in @($data, $defaultData)) {
+        & python -c $probe write $dir $previous
+        if ($LASTEXITCODE -ne 0) { throw 'Could not write the previous version test setting.' }
+    }
+
+    # The new installer over the installation, as the native updater runs it (passive, the
     # desktop's installMode): /P /UPDATE, then /R /ARGS to start the app again with its arguments.
     # The restarted copy gets a data directory of its own, so the two above can be compared as
     # the installer left them.
@@ -194,11 +231,18 @@ try {
     $before = @(Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | ForEach-Object Id)
     # Where and under which name the updater keeps the installer it downloaded
     # (%TEMP%\<Product>-<version>-updater-XXXXXX\<Product>-<version>-installer.exe).
-    $version = ($name -replace '^Waft Native_(.+)_x64-setup\.exe$', '$1')
     $updaterDir = Join-Path ([IO.Path]::GetTempPath()) "$product-$version-updater-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
     New-Item -ItemType Directory -Force -Path $updaterDir | Out-Null
     $downloaded = Join-Path $updaterDir "$product-$version-installer.exe"
     Copy-Item -LiteralPath $Installer -Destination $downloaded
+    $env:WAFT_NSIS_TEST_PACKAGE = $Installer
+    $env:WAFT_NSIS_DOWNLOAD = $downloaded
+    $env:WAFT_NSIS_VERSION = $version
+    $env:WAFT_NSIS_PREVIOUS = $previous
+    $env:CARGO_PROFILE_RELEASE_STRIP = 'true'
+    Step 'Verify the actual NSIS bytes with a disposable minisign key and the native updater'
+    & cargo test --release --locked -p waftmail-core --features test-updater --test windows_package_upgrade -- --ignored --exact verify_windows_test_installer --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Installer signature or version verification failed.' }
     # Only the installer is waited for (not Start-Process -Wait, which also waits for the app it starts).
     $code = Invoke-Setup 'update' $downloaded "/P /UPDATE /R /ARGS --data-dir `"$restartData`""
     if ($code -ne 0) { throw "The update failed (exit code $code)." }
@@ -217,6 +261,10 @@ try {
             Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $product }
     })
     if ($entries.Count -ne 1) { throw "After the update there are $($entries.Count) uninstall entries for $product, not one." }
+    if ($entries[0].DisplayVersion -ne $version) { throw "Installation did not advance from $previous to $version." }
+    if ((Get-FileHash -LiteralPath $binary).Hash -eq $oldHash) { throw 'The update did not replace the previous executable.' }
+    & sh $check --packaged --identity development $binary.Replace('\', '/')
+    if ($LASTEXITCODE -ne 0) { throw 'Updated binary is not a packaged test flavour.' }
     if (((& $snapshot $data) -join "`n") -ne $dataBefore) { throw 'The update changed the --data-dir.' }
     if (((& $snapshot $defaultData) -join "`n") -ne $defaultBefore) { throw "The update changed $defaultData." }
     Step 'update: checked; waiting for the app /R starts'
@@ -230,6 +278,12 @@ try {
     Confirm-Window 'updated' $restarted ''
     if (!(Test-Path -LiteralPath (Join-Path $restartData 'waftmail.sqlite') -PathType Leaf)) { throw 'The app the update started did not get its /ARGS.' }
     Wait-Window 'updated-same-data' @('--data-dir', $data)
+    Wait-Window 'updated-default' @()
+    foreach ($dir in @($data, $defaultData)) {
+        & python -c $probe read $dir $previous
+        if ($LASTEXITCODE -ne 0) { throw 'The upgraded app did not keep the test setting.' }
+    }
+    if ((Test-Path -LiteralPath $desktopData) -ne $desktopDataBefore) { throw 'The update touched the desktop data directory.' }
     Write-Host 'Verified the update over the installation: one uninstall entry, data untouched, started again with its arguments and on the same data.'
 } finally {
     # Whatever still runs from the installation (the copy the update started, on a failure):
@@ -249,4 +303,5 @@ try {
     Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
     if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
     if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }

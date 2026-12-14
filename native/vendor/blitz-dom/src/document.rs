@@ -2648,6 +2648,7 @@ impl BaseDocument {
         let scale = if scale.is_finite() && scale >= 1.0 { scale } else { 1.0 };
         if scale != self.layout_device_scale {
             self.layout_device_scale = scale;
+            self.queue_device_changes(DeviceChanges::SCALE);
             self.mark_all_damaged();
             self.shell_provider.request_redraw();
         }
@@ -2789,7 +2790,14 @@ impl BaseDocument {
             return;
         }
 
-        let media_data = make_media_data(&self.viewport, self.media_type.clone());
+        let mut media_data = make_media_data(&self.viewport, self.media_type.clone());
+        // WAFTMAIL: Stylo snaps zoomed border widths to the device pixel.
+        // The reader already supplies CSS viewport dimensions, so report the
+        // extra display density without also shrinking its logical viewport.
+        if self.layout_device_scale > 1.0 {
+            media_data.device_pixel_ratio.0 *= self.layout_device_scale.min(8.0);
+            media_data.device_size = media_data.viewport_size * media_data.device_pixel_ratio;
+        }
         let device = self.stylist.device_mut();
         let old_viewport_size = device.au_viewport_size();
         device.set_media_data(media_data);
@@ -2808,7 +2816,7 @@ impl BaseDocument {
         // Color-scheme changes affect values that are resolved at cascade time
         // (`light-dark()`, system colors) without necessarily flipping any
         // media query result, so conservatively recascade the whole tree.
-        if changes.contains(DeviceChanges::COLOR_SCHEME) {
+        if changes.intersects(DeviceChanges::COLOR_SCHEME | DeviceChanges::SCALE) {
             if let Some(root_id) = self.try_root_element().map(|el| el.id) {
                 self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
             }

@@ -1736,22 +1736,33 @@ patched gpui above; nothing they draw is changed.
   had unchanged difference percentages. Mail that still requires zoom can differ in
   text layout because WebKit scales the CSS before laying out the text.
 
-## Minimum logical font size in fitted macOS mail
+## Fitting wide macOS mail at the display density
 
-The macOS reader opts into a minimum logical font size in the inline text builder
-(`blitz-dom/src/layout/inline/build.rs`, `parley/src/builder.rs` and `context.rs`). It applies
-only when automatically fitting a wide body. Styles starting at 9px or more keep at least
-9px after zoom. Smaller text, including zero-sized preheaders, scales normally. All other
-builders retain their default behaviour.
+The macOS reader applies CSS zoom to the root before layout, using the integer
+scroll width. Text, borders and automatic table sizing all see the fitted size.
+In `blitz-dom/src/text/parley/stylo_to_parley.rs`, fonts starting at 9px or more
+keep a 9px minimum while fitting. Smaller text, including zero-sized preheaders,
+scales normally. The corresponding adjustment in `stylo_taffy/src/wrapper.rs`
+handles margins computed as one em. At this stage Stylo has resolved the units,
+so an explicit margin equal to the font size is treated the same way.
 
-Measured in a WKWebView with the desktop reader's zoom calculation on macOS 27 arm64 at
-1x, fitting 668px into 375px with a 1.7 line height gives 15.296875px lines for 9px through
-16px text and 7.59375px for 8px text. The `wide_mail` test records three reader widths.
-Across 28 light fixtures at 375px, the mean pixel difference after the responsive image fix
-went from 4.80% to 2.97%. The nested report's height difference went from −119px to −6px
-and the long link sample's from −30px to −1px. At 521px the mean went from 1.91% to 1.89%.
-Two differences grew slightly (broken HTML by 0.004 percentage points at 375px and
-the minimal receipt by 0.006 at 521px). All 85 results at 716px were unchanged.
+`blitz-dom/src/document.rs` updates Stylo's pixel ratio when display density
+changes. `blitz-dom/src/stylo/presentational_hints.rs` represents a legacy table
+frame as a 1px CSS length so it zooms with the other borders.
+
+The `wide_mail` tests cover font sizes, repeated layout, link and selection
+coordinates, fractional scroll width and a change of display density. With the
+frames exported and snapshot binaries built in `native`, repeat the macOS check
+for each theme, width and density with a distinct output directory.
+
+```sh
+WAFT_LANE=test WAFT_COMPARE_OUT=target/light-375-2x scripts/compare-2x.sh light fixture --width 375 --scale 2
+```
+
+On macOS arm64, 28 synthetic messages at 375px and 521px, light and dark, 1x
+and 2x, gave 224 matching heights and 223 pixel differences below 1%. The dark
+521px 1x case for fixture 04 measured 1.020%. The table frame and scroll width
+corrections reduced six differences at 2x and left the other 218 unchanged.
 
 ## Releasing reader resources and restoring the X11 client origin
 
@@ -1763,3 +1774,14 @@ the minimal receipt by 0.006 at 521px). All 85 results at 716px were unchanged.
 - X11 supplies StaticGravity alongside the existing position and size hints. The saved
   origin refers to the client in root coordinates. Run 49288665433 showed Openbox adding
   (1, 22) on each launch. The native window placement test now runs in the blocking suite.
+
+## Deterministic scaled bounds
+
+On arm64 the release build failed the upstream seeded bounds-tree test at item 529.
+An earlier rectangle combined a negative NaN origin and positive NaN extent. The
+calculated right edge could compare above or below every real point depending on
+which NaN payload an addition propagated. ScaledPixels addition now gives NaN sums
+a fixed bit pattern so that the packed index and direct intersection agree. Signed
+zero and finite coordinates keep their ordinary arithmetic. Run scripts/test-gpui.sh
+to check the original oracle and the small mixed-NaN regression. On macOS this
+also runs the Apple platform suite with the font assets used by the GPUI suite.

@@ -329,7 +329,16 @@ impl WaftApp {
             cx.background_executor().timer(Duration::from_secs(15)).await;
             let _ = this.update(cx, |app, cx| {
                 if app.trim_reader_history() {
-                    cx.background_spawn(async { crate::system::memory::give_back_free_pages() }).detach();
+                    // Reading many distinct bodies also warms the database page caches.
+                    // Only shrink after actually evicting history, never per message.
+                    // A busy connection can delay this work, so keep it off the UI thread.
+                    let core = app.mailbox.core.clone();
+                    cx.background_spawn(async move {
+                        if let Some(core) = core {
+                            core.trim_memory();
+                        }
+                        crate::system::memory::give_back_free_pages();
+                    }).detach();
                 }
             });
         }));

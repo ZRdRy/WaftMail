@@ -323,6 +323,9 @@ impl MailDocument {
         }
         // `scrollWidth` counts a right-to-left body's overflow to the left as well.
         let natural = self.natural_width() - self.natural_left();
+        // The desktop reader fits the integer CSSOM scrollWidth, even on Retina.
+        #[cfg(target_os = "macos")]
+        let natural = natural.round();
         // `data-mail-wide`: once the body is wider than its column, the column widens; it stays
         // wide while this document is shown (the host lays the body out again at its width).
         if column > MIN_COLUMN && natural > column + OVERFLOW_TOLERANCE {
