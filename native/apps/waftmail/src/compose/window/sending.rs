@@ -1,4 +1,5 @@
-//! 发送 (`handleSend` in ComposeWindow.tsx): the addresses checked, then the checks before
+//! 发送 (`handleSend` in ComposeWindow.tsx): refused for a 仅收信 account (it has no outgoing
+//! server; the core refuses it too), the addresses checked, then the checks before
 //! sending (`sendWarnings`, and with a decision model the question whether the draft speaks
 //! of an attachment), one confirmation at most (MailConfirmation's 写信发送前检查), and the
 //! message put in the outbox (`queue_delivery`) after the saves before it. The main window
@@ -55,6 +56,11 @@ impl ComposeWindow {
             return;
         }
         let lang = self.lang();
+        // 发送 is disabled for a 仅收信 account; ⌘↩ still asks, and is told why.
+        if self.receive_only() {
+            self.toast(ToastKind::Error, lang.t("此账号仅收信，请选择其他发件账号"), cx);
+            return;
+        }
         let request = self.build_request(cx);
         let everyone: Vec<&String> = request.to.iter().chain(&request.cc).chain(&request.bcc).collect();
         if let Some(bad) = everyone.iter().find(|a| incomplete_address(a)) {

@@ -53,11 +53,13 @@ const TRIGGER_BOTTOM: f32 = 52. + 6. + 16.25 + 2. + 13.125 + 6.;
 const TITLE_BAR_APART: bool = cfg!(not(target_os = "macos"));
 
 /// Where the account button ends, for its popover: on Windows and Linux centred in the 52px
-/// row, or below the toggle's row when folded (a 32px button).
+/// row, or below the toggle's row when folded (a 32px button). Folded on macOS, below the
+/// window buttons' row, the toggle's and 8px, the button only its 20px icon in `py-1.5`.
 fn trigger_bottom(collapsed: bool) -> f32 {
     const BUTTON: f32 = 6. + 16.25 + 2. + 13.125 + 6.;
     match (TITLE_BAR_APART, collapsed) {
-        (false, _) => TRIGGER_BOTTOM,
+        (false, false) => TRIGGER_BOTTOM,
+        (false, true) => 52. + 32. + 8. + 6. + 20. + 6.,
         (true, false) => (52. - BUTTON) / 2. + BUTTON,
         (true, true) => 52. + 32.,
     }
@@ -964,7 +966,21 @@ impl WaftApp {
         let drag = |e: &MouseDownEvent, window: &mut Window, _: &mut gpui::App| {
             if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
         };
-        let header = if !TITLE_BAR_APART {
+        let header = if !TITLE_BAR_APART && collapsed {
+            // macOS, folded (index.css `[data-collapsed="true"]`: `"." 52px "toggle" 32px "."
+            // 8px "account" auto`): the window buttons keep the first row to themselves.
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px(px(10.))
+                .pb(px(8.))
+                .on_mouse_down(MouseButton::Left, drag)
+                .child(div().h(px(52.)))
+                .child(div().h(px(32.)).flex().items_center().justify_center().child(toggle.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())))
+                .child(div().h(px(8.)))
+                .child(trigger.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+        } else if !TITLE_BAR_APART {
             div()
                 .flex()
                 .flex_col()
@@ -2141,8 +2157,9 @@ mod tests {
     #[test]
     fn the_account_popover_opens_below_the_button_where_each_platform_puts_it() {
         if cfg!(target_os = "macos") {
-            // Below the traffic lights' 52px row.
+            // Below the traffic lights' 52px row; folded, below the toggle's row too.
             assert_eq!(trigger_bottom(false), 95.375);
+            assert_eq!(trigger_bottom(true), 124.);
         } else {
             // Centred in the 52px row beside the toggle; folded, below the toggle's row.
             assert_eq!(trigger_bottom(false), 47.6875);

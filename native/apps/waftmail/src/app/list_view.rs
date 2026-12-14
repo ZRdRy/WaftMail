@@ -70,6 +70,38 @@ pub(crate) fn mark_read_icon_only(list_width: f32, chips: f32, full: f32) -> boo
     chips + 6. + full > list_width - 1. - 24.
 }
 
+/// Where a line of `text` in the interface font puts its baseline below the top of its line
+/// box, as gpui paints it (text_system/line.rs `paint_line`): half the leading, then the
+/// shaped line's ascent. For lining up texts by baseline (`items-baseline`), which gpui's
+/// layout can't do itself: it aligns flex items by their bottom edges.
+pub(super) fn line_baseline(
+    window: &Window,
+    text: &str,
+    size: f32,
+    line_height: f32,
+    weight: FontWeight,
+    letter_spacing: f32,
+    features: Option<gpui::FontFeatures>,
+) -> f32 {
+    let text = if text.is_empty() { " " } else { text };
+    let mut font = gpui::font(".SystemUIFont");
+    font.weight = weight;
+    if let Some(features) = features {
+        font.features = features;
+    }
+    let run = gpui::TextRun {
+        letter_spacing: px(letter_spacing),
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(text.to_string().into(), px(size), &[run], None);
+    f32::from((px(line_height) - line.ascent - line.descent) / 2. + line.ascent)
+}
+
 /// What the list's toasts and menus ask of it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ListAction {
@@ -308,6 +340,28 @@ impl WaftApp {
             + self.triage_chips_width(&words);
         let full = 8. + 14. + 4. + words(&lang.t("全部已读")) + 8.;
         self.list.filter_widths.set((chips, full));
+    }
+
+    /// The list's title: the open label's name, or the folder's.
+    pub(super) fn list_heading(&self) -> String {
+        self.list_title().unwrap_or_else(|| {
+            super::SYSTEM_FOLDERS
+                .iter()
+                .find(|(r, _, _)| *r == self.folder)
+                .map(|(_, l, _)| self.lang.t(l))
+                .unwrap_or_else(|| self.lang.t("待办事项"))
+        })
+    }
+
+    /// The title and its count share a baseline (`flex items-baseline`). gpui's text gives the
+    /// layout no baseline, so `items_baseline` lines up the bottoms of the two line boxes,
+    /// which left the count 1px low (3 device px at 2x). Instead the count's box starts lower
+    /// by how much further down the title's line puts its baseline than the count's line.
+    pub(super) fn note_title_baseline(&self, window: &Window) {
+        let title = line_baseline(window, &self.list_heading(), 15., 22.5, FontWeight::SEMIBOLD, -0.02 * 15., None);
+        let count = self.mailbox.threads.len().to_string();
+        let count = line_baseline(window, &count, 11., 16.5, FontWeight::NORMAL, 0., Some(crate::widgets::tabular_nums()));
+        self.list.count_drop.set(title - count);
     }
 
     /// The filter row's 全部已读, when there is something to mark: the icon alone when its

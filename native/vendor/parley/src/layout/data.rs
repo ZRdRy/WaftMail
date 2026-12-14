@@ -9,7 +9,7 @@ use crate::layout::whitespace::whitespace_hangs;
 use crate::layout::{ContentWidths, LineMetrics, Style};
 use crate::resolve::ResolvedStyle;
 use crate::style::Brush;
-use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
+use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse, WordBreak};
 use core::range::Range;
 
 use alloc::string::String;
@@ -580,9 +580,13 @@ impl ContentWidthsMeasurer {
                 skip_atom = false;
                 let prev_text_wrap_mode = self.text_wrap_mode;
                 self.text_wrap_mode = style.text_wrap_mode;
+                // WAFTMAIL: `word-break: break-all` words are broken after each character for
+                // the min-content width, as by `overflow-wrap: anywhere` (WebKit's
+                // `simplifiedMinimumIntrinsicWidthBreak`).
                 if prev_text_wrap_mode == TextWrapMode::Wrap
                     && (cluster.is_soft_wrap_opportunity_before()
-                        || style.overflow_wrap == OverflowWrap::Anywhere)
+                        || style.overflow_wrap == OverflowWrap::Anywhere
+                        || style.word_break == WordBreak::BreakAll)
                 {
                     self.soft_break(i != empty_at);
                 }

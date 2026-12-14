@@ -21,6 +21,7 @@
 | 4 | `b59361f` | https://github.com/peng2132/WaftMail/actions/runs/49167095008 | 平台相关的修复全部生效；四个平台都因其他模块新加的、在 macOS 托管机上同样失败的测试而失败（第 3 节） |
 | 5 | `5b36d4b` | https://github.com/peng2132/WaftMail/actions/runs/49191048566 | 四个平台的非窗口测试全部通过；窗口测试的失败几乎都是在 Mac 托管机上同样失败的半成品（第 3 节） |
 | 6 | `865d09b` | https://github.com/peng2132/WaftMail/actions/runs/49206621589 | Windows 装上 `sqlite3` 后待办、分拣测试通过；四个平台都因同一批新加的单元测试失败（多选动画、引导文案），与平台无关（第 3 节） |
+| 7 | `44b191c` | https://github.com/peng2132/WaftMail/actions/runs/49219641218 | 新增的桌面端 Rust 测试在三个平台全部通过；Windows 屏幕调到 1920x1080 后两项已知失败通过；原生任务仍因其他模块新加的测试失败（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
@@ -40,10 +41,10 @@
 - **步骤**（工作目录 `native`）：
   1. Linux：安装 GPUI 的 X11/Wayland/wgpu 依赖（libxkbcommon、wayland、x11-xcb、vulkan、fontconfig 等）、托盘需要的 GTK 3/AppIndicator/libxdo、Secret Service 用的 D-Bus、OpenSSL，以及 Xvfb、Openbox、Mesa 的软件 Vulkan/OpenGL 驱动和 Noto 字体；打印 Vulkan 设备和 fontconfig 为 `sans-serif`、600 字重、中文、`monospace` 选中的字体。
   1a. Windows：用 `choco install sqlite` 安装 `sqlite3` 命令行工具（有几个窗口测试用它改应用的数据库；macOS 和 Ubuntu 托管机自带）。
-  1b. Windows：用 `scripts/ci/windows-display.ps1`（`ChangeDisplaySettings`）把托管机的屏幕从 1024x768 调到 1920x1080，打印显示器提供的分辨率和调整后的结果（不阻塞；只改这台用完即弃的虚拟机）。
+  1b. Windows：用 `scripts/ci/windows-display.ps1`（`ChangeDisplaySettings`）把托管机的屏幕从 1024x768 调到 1920x1080，打印显示器提供的分辨率和调整后的结果（不阻塞；只改这台用完即弃的虚拟机）。macOS 上用 `scripts/ci/macos-display.swift` 做同样的事（第 8 次运行起）。
   2. 删掉缓存带回的导出目录（`target/frames`、`target/sanitize`、`target/dark`、`target/compare`）。rust-cache 会保留 `target/` 下的其他目录，但会清空里面的文件，空的 `target/frames` 会被测试当成“导出了，但没有帧”。
   3. `scripts/ci/test-lists.sh check`：窗口测试清单和已知失败清单必须与源码一致（见下）。
-  4. `cargo build --release --locked -p waftmail-native`，上传可执行文件（保留 3 天）。
+  4. `cargo build --release --locked -p waftmail-native`，用 `scripts/ci/check-release-binary.sh` 检查它不带测试功能（第 8 节），再上传可执行文件（保留 3 天）。
   5. **非窗口测试**（阻塞）：`waftmail-core`、`waftmail-mail-html`、`waftmail-mail-view`、`waftmail-remote-images`、`waftmail-rich-text`、`waftmail-native`、`waftmail-keychain`、`waftmail-dirs` 的全部测试，`-- --exact` 加上窗口测试和本平台已知失败的 `--skip`。步骤开头打印它留下的每个测试。
   6. **窗口测试**（阻塞）：`scripts/ci/window-tests.txt` 列出的、会启动应用窗口的测试（`apps/waftmail/tests` 里用到 `CARGO_BIN_EXE_waftmail-native` 的全部测试），减去本平台的已知失败。Linux 上在 `scripts/ci/x11-session.sh`（Xvfb 1440x960、D-Bus 会话、Openbox）里跑。结果表写进运行摘要。
   7. **已知失败**（不阻塞）：`scripts/ci/known-failures.txt` 里本平台的每个测试单独运行一次，摘要里写明“仍失败”还是“已通过，应从清单移除”。这些测试每次推送都会运行，并没有被跳过。
@@ -57,6 +58,40 @@
   - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
 
 ## 3. 各平台结果
+
+### 第 7 次运行（`44b191c`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49219641218
+
+这次提交第一次包括了 `src-tauri` 的改动（第 7 节第 10 条），也第一次运行桌面端的 Rust 测试。
+
+| 平台 | 任务 | 用时 | 构建 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070839) | 22 分钟 | 通过（10 分 7 秒） | 794 通过，1 失败，13 忽略 | 30 通过，2 失败 | 2 个仍失败，1 个通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070861) | 29 分钟 | 通过（9 分 6 秒） | 794 通过，1 失败，12 忽略 | 29 通过，3 失败 | 1 个仍失败，2 个通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070821) | 38 分钟 | 通过（5 分 26 秒） | 822 通过，2 失败，12 忽略 | 37 通过，5 失败 | 4 个仍失败 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070747) | 76 分钟 | 通过（18 分 13 秒） | 822 通过，2 失败，12 忽略 | 36 通过，6 失败 | 2 个仍失败，2 个通过 |
+
+桌面端 Rust 测试（`desktop` 任务，`src-tauri` 的 `cargo test --locked`）：
+
+| 平台 | 任务 | 用时 | 全部测试 | 凭据库测试（`--ignored`） |
+| --- | --- | --- | --- | --- |
+| Linux x64（`ubuntu-22.04`） | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070749) | 4 分 32 秒 | **369 通过，0 失败**，16 忽略 | gnome-keyring：3 通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418070577) | 5 分 3 秒 | **371 通过，0 失败**，15 忽略 | Windows 凭据库：2 通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49219641218/job/151418071048) | 6 分 21 秒 | **379 通过，0 失败**，15 忽略 | 隔离的钥匙串：2 通过 |
+
+- **Windows 屏幕调大生效**：显示器提供 640x480 到 1920x1080 的分辨率；调整前 1024x768，`ChangeDisplaySettings` 返回 0，调整后 1920x1080。`multiselect_e2e` 在 Windows 上通过；已知失败里的 `the_window_opens_where_it_was_on_a_screen_that_is_there` 也通过了。
+- **Windows 关窗后隐藏**：`closing_the_window_keeps_waft_running_and_the_dock_brings_it_back` 在 Windows 上通过（“background hidden true”）。`mail_keeps_syncing_in_the_background_and_the_app_idles` 仍失败，但走得更远了：隐藏后来了新邮件，60 秒内没有提示（“new mail was not announced”）。
+- **Linux 的 `mark_read_e2e` 通过**：这次提交带着同步修复，测试在 Linux 上通过，已从已知失败清单移除。
+- 第 5、6 次运行四个平台都失败的 `reader_find_e2e`、多选和引导的单元测试，这次都通过了（查找功能的接线这次一起提交了）。
+- 四个平台都失败、与平台无关的（其他模块的半成品，已转给负责人）：
+  - 单元测试 `app::flow::tests::every_text_is_translated`（繁体 “完成” 与简体相同）；
+  - `ai_reply_settings_e2e`（“typed: stored none”）；
+  - `security_e2e`：应用在安全检查的测试里连了发件人的网站（“CONNECT example.test:443”“GET http://example.test/”），测试只允许 DNS over HTTPS 和 AI 两个地址。看起来是新加的发件域名图标在取网站图标。
+- 只在 Mac 上失败的（两台 Mac 都失败，其他模块的半成品，已转给负责人）：`text_wrap_webkit`（3326 处换行里有 12 处与 WebKit 不同）、`calendar_e2e`（“no word from the app”）、`first_run_e2e`（“after a key: hurried false, button true”）、`system_e2e` 的 `a_send_goes_out_while_the_window_is_away_and_is_told_once`；Intel 上还有 `text_menu_e2e`（“did not finish in 90s”）。
+- Mac 的已知失败：`plain_text_translation_e2e` 和 `reader_ai_e2e` 在 Intel 上通过、在 Apple 芯片上仍失败，所以保留；恢复窗口位置在 Intel 上仍是 “320 101 1280 821”（高了 1 点），在 Apple 芯片上是屏幕太小（“0 31 1024 674”）。
+- **Windows 上 `reader_export_e2e`**：应用里的检查这次全部通过（“复制源码”的 CRLF 修正生效），但测试外层比较路径时失败：应用报告的是规范路径 `\\?\D:\…\downloads`，测试拼的是 `D:\…\reader-export-e2e/downloads`。测试改为在 Windows 上先 `canonicalize` 再比较（第 4 节）。
+- 阅读器样本比较的数字与第 3 到 6 次运行完全相同。
 
 ### 第 6 次运行（`865d09b`）【VM】
 
@@ -257,8 +292,10 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **测试里“不受信任”的颁发机构**【VM】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。第 4 次运行里 `mail_e2e` 在 Windows 上通过。
 - **所有平台都按 LF 检出**【VM】：Windows 默认按 CRLF 检出，逐字节比较夹具的测试因此失败（第 4 次运行的 `security::demo` 一项）。`native/.gitattributes` 设为 `* text=auto eol=lf`，`vendor/**` 设为 `-text`，保持上游原样（harfrust 有几个 CRLF 文件）。
 - **Windows 托管机装上 `sqlite3`**【VM】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它；第 6 次运行里 `todos_e2e`、`triage_e2e` 在 Windows 上通过。
-- **Windows 托管机的屏幕调到 1920x1080**【VM 待第 7 次运行】：托管机桌面是 1024x768，放不下几个窗口测试要的 1280 点宽窗口。工作流在 Windows 上先用 `ChangeDisplaySettings` 调大（`scripts/ci/windows-display.ps1`）。
-- **Windows 剪贴板的换行**【交叉；VM 待第 7 次运行】：gpui 在 Windows 上写剪贴板时把 LF 换成 CRLF，读回时再换回 LF。`reader_export_e2e` 在 Windows 上与换成 LF 的导出正文比较（`apps/waftmail/src/app/reader/export_demo.rs`）。
+- **Windows 托管机的屏幕调到 1920x1080**【VM】：托管机桌面是 1024x768，放不下几个窗口测试要的 1280 点宽窗口。工作流在 Windows 上先用 `ChangeDisplaySettings` 调大（`scripts/ci/windows-display.ps1`）。第 7 次运行：调整后 1920x1080，`multiselect_e2e` 和恢复窗口位置的测试在 Windows 上通过。
+- **Apple 芯片托管机的屏幕**【VM 待第 8 次运行】：同样是 1024x768。工作流在 macOS 上用 `CGConfigureDisplayWithDisplayMode` 把主显示器调到至少 1920x1080（`scripts/ci/macos-display.swift`，只对本次登录会话有效；已经够大的显示器不动）。只在本机做过类型检查，没有在开发机上运行过。
+- **Windows 上导出测试的路径比较**【交叉；VM 待第 8 次运行】：应用在 Windows 上用 `canonicalize` 得到的 `\\?\` 规范路径报告下载目录，`reader_export_e2e` 在 Windows 上也先规范化再比较。
+- **Windows 剪贴板的换行**【VM】：gpui 在 Windows 上写剪贴板时把 LF 换成 CRLF，读回时再换回 LF。`reader_export_e2e` 在 Windows 上与换成 LF 的导出正文比较（`apps/waftmail/src/app/reader/export_demo.rs`）。第 7 次运行里这一步在 Windows 上通过。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
 
 ## 5. 截图
@@ -281,7 +318,7 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 | 方面 | Windows | Linux | 依据 |
 | --- | --- | --- | --- |
 | 构建和启动 | 能构建、能开窗、能同步收发（回环服务器） | 同左 | 【VM】第 3 次运行 |
-| 关窗后在后台继续收信 | 不行：`on_screen` 在非 macOS 上总是 true，关窗后窗口还在（`system/window.rs`）。系统集成那边正在做托盘（`tray-icon`）和 `ShowWindow(SW_HIDE)`，还没在 CI 上通过 | 桌面端在 Linux 上默认不开这个选项；打开后同样不行 | 【VM】`closing_the_window…`、`mail_keeps_syncing…` |
+| 关窗后在后台继续收信 | 关窗后隐藏可以了：第 7 次运行 `closing_the_window…` 在 Windows 上通过（“background hidden true”）。隐藏后来的新邮件 60 秒内没有提示（`mail_keeps_syncing…`：“new mail was not announced”），原因未查明 | 桌面端在 Linux 上默认不开这个选项；打开后同样不行 | 【VM】`closing_the_window…`、`mail_keeps_syncing…` |
 | 托盘图标 | 代码在 `system/shell.rs`（`tray-icon`），CI 上没有检查托盘是否出现 | 同左（AppIndicator） | 【未运行】 |
 | 系统通知 | 没有：非 macOS 上 `notify.rs` 返回 `Unsupported`。桌面端用 `tauri-plugin-notification`（Windows toast，Linux 走 D-Bus）。测试只检查 `WAFT_NOTIFY_LOG` 文件 | 同左 | 【VM】只验证了日志文件 |
 | 输入法（IME） | GPUI 的 Windows 后端有 IMM 支持，没有测试过 | GPUI 的 X11（XIM）和 Wayland（text-input）支持，没有测试过 | 【未运行】 |
@@ -290,9 +327,9 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 | 凭据 | 内存模式（默认）可用；`--keychain` 模式下密码按桌面端的做法存成 DPAPI 文件，放在 `%LOCALAPPDATA%\app.waftmail.native-dev` 下面。CI 上没有跑过钥匙串模式 | `--keychain` 模式走 Secret Service；CI 的会话里没有 Secret Service 服务，没有跑过 | 【VM】内存模式；其余【未运行】 |
 | 字体 | 界面字体走 DirectWrite 回退，截图正常。原生的等宽字体 `.AppleSystemUIFontMonospaced` 在 Windows 上解析不到；桌面端的字体栈是 `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` | `.SystemUIFont` 在 Linux 上映射到没有安装的 “IBM Plex Sans”，然后走 GPUI 的回退列表；**未读行没有加粗**（截图）；等宽字体同 Windows | 【VM 截图】；第 4 次运行起打印 `fc-match` 结果 |
 | 快捷键文字 | 原生版到处写 “⌘K”；桌面端在非 Apple 平台写 “Ctrl+”（`KeyCap.tsx` 的 `PRIMARY_MODIFIER`） | 同左 | 【VM 截图】 |
-| 恢复窗口位置 | 托管机屏幕太小，测试没法验证（1024x768） | Openbox 下不恢复位置：GPUI 的 X11 后端（`gpui_platform_linux` 0.3.0 `x11/window.rs`）在 `WM_NORMAL_HINTS` 里不写位置，窗口管理器就自己摆放窗口（“220 138” 对保存的 “100 200”）。修法是写入 `USPosition`，需要再放一份 vendor | 【VM】 |
+| 恢复窗口位置 | 第 7 次运行把托管机屏幕调到 1920x1080 后，测试在 Windows 上通过 | Openbox 下不恢复位置：GPUI 的 X11 后端（`gpui_platform_linux` 0.3.0 `x11/window.rs`）在 `WM_NORMAL_HINTS` 里不写位置，窗口管理器就自己摆放窗口（“220 138” 对保存的 “100 200”）。修法是写入 `USPosition`，需要再放一份 vendor | 【VM】 |
 | 安装包 | 没有。桌面端出 NSIS 安装包 | 没有。桌面端出 deb 等 | — |
-| 自动更新 | 没有。桌面端用 `tauri-plugin-updater` | 桌面端在 Linux 上也没有 | — |
+| 自动更新 | 原生版有自己的更新器（`waftmail-core` 的 `updater.rs`），读桌面端的发布清单，选 `windows-x86_64` 的 NSIS 安装包，按桌面端插件的参数（`/P /UPDATE /R /ARGS …`）运行；`update_e2e` 在 Windows 上通过（回环服务器）。原生版还没有自己的安装包和发布渠道，所以没法真正更新 | 与桌面端一样没有更新目标（`desktop_target` 为 None）；`update_e2e` 在 Linux 上通过 | 【VM】第 7 次运行 |
 | 单实例 | `a_second_launch_on_the_same_data_directory_hands_over_to_the_first` 通过 | 通过 | 【VM】 |
 | 阅读器与 WebKit 的像素对比 | 只在 macOS 上有基准（系统 WebKit）。Windows、Linux 上没有可比较的基准，没有做 | 同左 | — |
 
@@ -304,6 +341,28 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 4. **Windows 托管机的根证书**：为了让回环邮件测试在 Windows 上跑通，测试会把本次生成的颁发机构加进虚拟机的 LocalMachine\Root。只有在 `GITHUB_ACTIONS=true`、`RUNNER_ENVIRONMENT=github-hosted`、`WAFT_TRUST_TEST_CA=machine-root` 三个条件同时满足时才会这样做，做法与桌面端 CI 一致。自托管的 Windows 机器上不会生效，这一点要知道。
 5. **Windows、Linux 上的毛玻璃**：可以把 Metal 的模糊移植到 D3D11 和 wgpu 渲染器（工作量较大），也可以先在非 macOS 上把玻璃改成不透明。在没有模糊的情况下，不透明更接近桌面端的观感。另外有一处是确定的：阅读器工具栏在 Windows 上按桌面端应该用不透明的窗口表面色。这需要改 `app/reader.rs`，那是阅读器那边的文件，这里没有改。
 6. **Linux 恢复窗口位置**：需要给 `gpui_platform_linux` 打补丁（写 `USPosition`），也就是再放一份 vendor。也可以接受 Linux 上由窗口管理器决定窗口位置。
-7. **`webdav_e2e` 在 Windows 上的写法**：测试把密码存进钥匙串，但 Windows 上桌面端读的是 DPAPI 文件。可以让测试在 Windows 上按 DPAPI 的方式存，也可以接受这一项在 Windows 上不测。
+7. ~~**`webdav_e2e` 在 Windows 上的写法**~~：已解决。WebDAV 那边让测试在 Windows 上按桌面端的方式存密码，第 4 次运行起在 Windows 上通过，已从已知失败清单移除。
 8. **托管 Mac 上的阅读器基准**：原生在 macOS 26 托管机上比系统 WebKit 高，80 个样本里有 78 个如此。可以去查（例如这台机器上的字体），也可以只把这项比较当作参考，以开发机为准。
 9. **提交里带着其他人的半成品**：按约定，CI 提交包括了当时 `native/` 下其他人未完成的修改，前提是本机能编译。
+10. **这个分支上的 `src-tauri` 改动**：第 7 次运行（`44b191c`）起，提交里也包括 `src-tauri/src` 的改动：CJK 搜索摘要（`db/search_snippet.rs`、`db/mod.rs`、`privacy.rs`）、保留未发送的已读和星标改动的同步修复（`db/mod.rs`、`mail/imap.rs`、`reliability_tests.rs`），以及更新器重新打开应用时不受系统语言设置影响的修复（`desktop_update.rs`）。最初的任务说明不允许提交 `src-tauri`。这次是协调方转达用户的决定后放开的，条件是各部分的负责人确认完成，且本机的 `waftmail-core` 测试和 `src-tauri` 测试的编译检查都通过。桌面端的 `cargo test` 会在系统凭据库里以 `app.waftmail.desktop` 存取临时密钥，所以没有在开发机上运行，改由新的 `desktop` 任务在托管机上运行（第 2 节）。这些改动只在开发分支上，合并到 `main` 前桌面端的 `ci.yml` 还会完整检查一遍。
+
+## 8. 打包前的检查：发布用的二进制不能带测试功能
+
+`native/scripts/ci/check-release-binary.sh` 检查一个准备发布的 `waftmail-native` 是否混进了只给测试用的功能。每个功能用一段只有它的代码才有的字符串来认：
+
+| 功能 | 作用 | 认它的字符串 |
+| --- | --- | --- |
+| `waftmail-core` 的 `test-updater` | 更新器从 `WAFT_TEST_UPDATER_*` 取地址和公钥，测试可以自己签包 | `WAFT_TEST_UPDATER_` |
+| `waftmail-tls-roots` 的 `test-roots` | 邮件 TLS 信任 `SSL_CERT_FILE` 里的颁发机构 | `certificate in SSL_CERT_FILE` |
+| `waftmail-remote-images` 的 `test-roots` | 远程图片同样信任 `SSL_CERT_FILE` | `SSL_CERT_FILE: ` |
+| `ui-snapshot` | 离屏截图，用于截图对比 | `could not draw the window: `（`apps/waftmail/src/main.rs` 里 ui-snapshot 的出错路径） |
+
+- **为什么会混进来**：`cargo test` 会带着开发依赖的功能重新构建应用，并把 `target/release/waftmail-native` 换成带测试功能的那一份。所以 CI 在普通的 `cargo build --release --locked -p waftmail-native` 之后、任何 `cargo test` 之前运行这个检查，然后才上传二进制（第 2 节第 4 步之后）。
+- **对照**（协调方在开发用 Mac 上做的）【本机】：
+  - 正对照：测试通道里 `cargo test` 留下的二进制，检查失败，前三个字符串都找到了；
+  - 反对照：在单独的目标目录里干净地 `cargo build --release -p waftmail-native --locked`，检查通过（“ok”）；
+  - `ui-snapshot` 的正对照：`--features ui-snapshot` 构建出的二进制，检查失败（找到了）。最初用的字符串是 `--snapshot`，这个对照发现它认不出 ui-snapshot 构建：`match` 里的短字面量会被编译成整数比较，不以文本形式留在二进制里。所以改成了 ui-snapshot 出错路径里的一句话。
+  - 四段字符串所在的代码旁边都加了一行注释，说明这个脚本依赖它们，改的时候要一起改。
+  - 本流程的本机验证里，同样在 `cargo build` 之后、`cargo test` 之前检查了暂存树构建出的二进制（结果见第 3 节）。
+- **规则**：打包的二进制必须来自在干净的目标目录里执行的普通 `cargo build --release --locked`，并且在签名之前用这个脚本检查同一个文件。
+- **打包前还要做的（未做）**：应用二进制现在把端到端测试的驱动也编译了进去：`app/*/e2e.rs` 和 `--demo …`、`WAFT_E2E_ACK_DIR`、`WAFT_WEBDAV_E2E_*`、`WAFT_UPDATE_E2E_DAV_*`（其中有一个证书指纹）、`WAFT_PROBE_*`。正常使用不会走到这些代码，但在发布任何东西之前，它们要放到只有测试构建才打开的功能后面，检查脚本也要再加上这些字符串。这次没有做这个改动，只记录在这里。

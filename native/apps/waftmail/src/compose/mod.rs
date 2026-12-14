@@ -175,6 +175,8 @@ pub struct ComposeAccount {
     pub provider: String,
     pub color: String,
     pub signature: String,
+    /// 仅收信 (`serverConfig.receiveOnly`): the account has no outgoing server, so it can't send.
+    pub receive_only: bool,
 }
 
 /// `openCompose(partial)`: the draft a new compose window gets.

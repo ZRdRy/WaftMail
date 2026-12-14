@@ -14,6 +14,20 @@ static NSWindow *window_of(void *view) {
     return view ? ((__bridge NSView *)view).window : nil;
 }
 
+// ---- The menu bar item -----------------------------------------------------------------
+
+/// Where the menu bar item is, in points from the top left of the main screen (x, y, width,
+/// height), for the demo's picture of it and its bubble.
+void waft_native_item_frame(void *item, double *out) {
+    NSWindow *window = ((__bridge NSStatusItem *)item).button.window;
+    NSRect frame = window ? window.frame : NSZeroRect;
+    CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    out[0] = NSMinX(frame);
+    out[1] = top - NSMaxY(frame);
+    out[2] = NSWidth(frame);
+    out[3] = NSHeight(frame);
+}
+
 // ---- The main window -------------------------------------------------------------------
 
 void waft_native_window_hide(void *view) {

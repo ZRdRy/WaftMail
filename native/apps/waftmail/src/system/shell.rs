@@ -548,6 +548,12 @@ pub fn dock_hidden(cx: &App) -> bool {
     cx.try_global::<Shell>().is_some_and(|s| s.dock_hidden)
 }
 
+/// The item's frame in points from the main screen's top left (the demo's picture).
+#[cfg(target_os = "macos")]
+pub fn item_frame(cx: &mut App) -> Option<[f64; 4]> {
+    item_pointer(shell(cx)).map(super::macos::item_frame)
+}
+
 /// Shows the first-time bubble now, whether or not it was shown before (the demo).
 pub fn show_bubble_now(cx: &mut App) -> bool {
     let language = shell(cx).language.clone();

@@ -180,6 +180,9 @@ pub(crate) struct ListData {
     /// The filter chips' width with their gaps and 全部已读's with its words, measured each
     /// frame (`note_filter_widths`) for `useTooNarrow`.
     pub filter_widths: std::cell::Cell<(f32, f32)>,
+    /// How far below the title's line box the count's starts, so their baselines meet,
+    /// measured each frame (`note_title_baseline`).
+    pub count_drop: std::cell::Cell<f32>,
     /// The pointer over the rows, eased as the app's CSS eases it (list/row_hover.rs).
     pub row_hover: RowHovers,
 }
@@ -215,6 +218,7 @@ impl ListData {
             reveal_last: std::cell::Cell::new(None),
             reveal_at: std::cell::Cell::new(None),
             filter_widths: std::cell::Cell::new((0., 0.)),
+            count_drop: std::cell::Cell::new(0.),
             row_hover: RowHovers::default(),
         }
     }

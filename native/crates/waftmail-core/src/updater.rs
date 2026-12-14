@@ -963,6 +963,8 @@ fn shell_open(file: &Path, parameters: &str) -> std::io::Result<()> {
 /// - `WAFT_TEST_UPDATER_OPENER` (macOS): what the restart helper runs instead of `open`;
 /// - `WAFT_TEST_UPDATER_LAUNCH_LOG` (Windows): where the installer's path and arguments are
 ///   written instead of starting it.
+///
+/// scripts/ci/check-release-binary.sh recognizes this feature by the `WAFT_TEST_UPDATER_` names.
 #[cfg(feature = "test-updater")]
 pub mod test {
     use super::Config;

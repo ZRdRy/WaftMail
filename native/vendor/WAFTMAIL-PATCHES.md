@@ -58,7 +58,10 @@ Retina (2x) comparisons run on a 1x display, with nothing in the system changed:
   `compare-ui.sh`'s regions scaled. `--scale 1 --onscreen` also captures the on-screen window
   and compares it with the off-screen drawing: they differ only in the traffic lights and the
   four corners (0.08% light, 0.05% dark of the window), and against WebKit both give the same
-  numbers less those pixels.
+  numbers less those pixels. With t01, the window differed from WebKit's at 2x in 0.64% (light
+  zh-CN), 0.58% (dark) and 0.69% (light en) of its pixels before the font smoothing, image
+  sampling and exact layout patches here, and in 0.08%, 0.06% and 0.12% after; side by sides
+  (WebKit, GPUI before, GPUI after) are in docs/native-rewrite/screenshots/*-2x.webkit-vs-gpui.png.
 - **Reader.** `scripts/compare-2x.sh <theme> [filter] [--scale S]` does the same for the
   reader's 81 samples (`waftmail-reader-snapshot --scale S`, `apps/reader-snapshot/src/headless.rs`).
   At `--scale 1` its native PNGs are byte-identical to `compare.sh`'s.
@@ -558,6 +561,9 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   one language with a CSS `word-break` and `line-break: auto` (`LineBreak::Strict`, as
   WebKit maps it), without building a layout: GPUI's interface text wraps with them (see
   "Line breaking as WebKit" under gpui). `WordBreak` is re-exported for it.
+  `webkit_can_break_before` is WebKit's `canBreakBefore` (`InlineContentBreaker`): whether a
+  word broken inside under `word-break: break-all` may have its next piece start with a
+  character. GPUI and parley's line breaker use it.
 - **Apple Color Emoji as CoreText sets it** (`platform_metrics::apple_emoji_size`,
   `apple_emoji_advances`, `shape/shaper.rs`, `shape/reshape.rs`). Up to 24px CoreText draws
   Apple Color Emoji larger than the font size (1.25 times up to 16px, then 20px at 16px
@@ -591,6 +597,20 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
 
 ## parley
 - **`InlineBox::glue`** passes the above through, for edges pushed by parley_web.
+- **`word-break: break-all` as WebKit** (`layout/line_break.rs`
+  `mark_break_all_opportunity`, `layout/data.rs`, `layout/mod.rs` `Style::word_break`). A
+  `break-all` word that overflows its line is broken inside as WebKit's
+  `InlineContentBreaker` breaks it (see the gpui entry "Line breaking as WebKit"): at the
+  last position in the word that fits and comes before a character that may start a line
+  (parley_engine's `webkit_can_break_before`), even when the line has an earlier soft wrap
+  opportunity; without one, at that opportunity; on an empty line, after its first
+  character (in 8-bit text even before punctuation) or at its first character that may
+  start a line. Upstream broke such words only at the opportunities of its line breaker,
+  which has none between two Latin-1 letters, so a long token kept its line and overflowed
+  (or, with the mail body's `overflow-wrap: break-word`, broke at the last grapheme that
+  fit, before punctuation too). Its min-content width is its widest character, as WebKit's
+  (`simplifiedMinimumIntrinsicWidthBreak`). WebKit's `breakWord` search shortcuts aren't
+  reproduced here (the last fitting position is always found).
 - **Exact metrics for line boxes** (`layout/style_metrics.rs`). WebKit places every inline
   box from the fonts' exact ascent and descent with unrounded half-leading (its
   `FontMetrics::ascent` is a float). With a fixed or numeric `line-height` that is all;
@@ -1000,11 +1020,26 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     kerning, `letter-spacing` and `text-autospace` count. Spaces at the end of a line hang,
     and a line fits when it is at most 1/64px (WebKit's `LayoutUnit::epsilon()`) wider than
     its box. A word too wide for a line overflows unless `overflow-wrap` lets it break
-    (`break-word`, `anywhere`: at the last grapheme that fits). With `word-break: break-all`
-    every grapheme boundary inside a word is an opportunity too: WebKit splits a run that
-    overflows at an arbitrary position (`InlineContentBreaker`), between letters or digits,
-    before "-" and after ".", which `BreakablePositions` alone doesn't give (its Latin-1 pair
-    table answers first). `TextStyle` carries CSS
+    (`break-word`, `anywhere`, on a line with no earlier opportunity: where
+    `TextUtil::breakWord` finds its longest start that fits, else after its first character).
+  - **`word-break: break-all`** is WebKit's `InlineContentBreaker`
+    (`AtArbitraryPositionWithinWords`), not more soft wrap opportunities: WebKit finds the
+    `normal` ones for it, and breaks a word only when it overflows. `midWordBreak` takes the
+    word's longest start that fits (as `breakWord` searches for it: an estimate from the
+    average character width, then a bisection that starts at twice the room over that
+    average, so a start of narrow characters can be missed), then steps back to before a
+    character that may start a line (`canBreakBefore`: not punctuation of general category
+    Ps, Pe, Pi, Pf or Po other than "\\", not a no-break space, U+2010 or U+2013). It does
+    this even when the line has an earlier opportunity; if the word can't be broken there,
+    it moves to the next line whole. On an empty line where nothing fits, it breaks after
+    its first character, and in a text that isn't 8-bit (anything past Latin-1) after the
+    punctuation that follows it too; a word that starts with punctuation breaks before its
+    first character that may start a line. Its min-content is its widest character
+    (`simplifiedMinimumIntrinsicWidthBreak`). Measured in WebKit: "Q ab" in a box 0.3px wider
+    than "Q a" breaks between "a" and "b" for 1,449 of 2,809 pairs of 53 characters and at
+    the space for the others, and "ab" alone at 1px for 1,786. The previous version made every
+    grapheme boundary an opportunity, which broke before punctuation and filled lines WebKit
+    leaves short (12 of the 50 break-all wraps below differed). `TextStyle` carries CSS
     `word-break` and `overflow-wrap` (inherited; `Styled::word_break`, `overflow_wrap`,
     `break_words`, `break_all`), and code that shapes text itself passes them, and
     `white-space: break-spaces`, in a `WrapOptions` to `shape_text_with_options`. They are
@@ -1026,13 +1061,14 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   - **Aligned lines without their hanging spaces** (`line.rs` `without_hanging_spaces`). A
     centred or right-aligned wrapped line is placed by its width without the spaces it ends
     with, as WebKit places it; upstream counted the space it wrapped after.
-  - **Measured.** `apps/waftmail/tests/text_wrap_webkit.rs`: eight texts (English with
-    kerning pairs at 400 and 500, Spanish, Japanese and Chinese with CJK punctuation, mixed
-    Chinese and Latin, Traditional Chinese) at every whole width from 40 to 399px, on each
-    side of every change to 1/16px, and ten texts with `word-break: break-all` (letters,
-    digits, a URL, an address, accented letters) at five widths (3,326 wraps), against
-    `WKWebView`: all match.
-    With the trailing space counted and no language set, 949 differ.
+  - **Measured.** `apps/waftmail/tests/text_wrap_webkit.rs`, against `WKWebView` measured
+    on the machine the test runs on (`tests/webkit_live`, scripts/ui-snapshot.swift): eight
+    texts (English with kerning pairs at 400 and 500, Spanish, Japanese and Chinese with CJK
+    punctuation, mixed Chinese and Latin, Traditional Chinese) at every whole width from 40
+    to 399px and on each side of every change on macOS 27 to 1/16px, and ten texts with
+    `word-break: break-all` (letters, digits, a URL, an address, accented letters) at five
+    widths: 3,326 wraps, all the same on macOS 27.0.1. With the trailing space counted and no
+    language set, 949 of the first 3,276 differed.
   - **Performance.** Wrapping reads the glyph positions of the shaped line, which the line
     layout cache already keeps; the opportunities are found once per wrapped layout, which
     is cached like the line. Measured with `WindowTextSystem::shape_text_with_options`, cold
@@ -1221,11 +1257,12 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     fallback's 5.515 at 11.5px; the reader's English key hint "↑ / ↓ Navigate · E Archive ·
     L Snooze · ⌘K Search" is 6.6px narrower at 12px); `zh-Hant` falls back to PingFang UI
     TC; `zh-CN` is unchanged.
-  - **Measured.** `apps/waftmail/tests/system_font_language.rs`: 31 texts in `ja`, `zh-Hant`,
-    `en`, `es` and `zh-CN` at 11, 12.5, 13, 14 and 16px and weights 400 to 700 (620 widths)
-    against `WKWebView` with each `lang` and the interface's font list for it: all within
-    0.01px. `system_font_cjk_punctuation` and `system_font_cjk_symbols` (no language set)
-    pass unchanged.
+  - **Measured.** `apps/waftmail/tests/system_font_language.rs`: 32 texts in `ja`, `zh-Hant`,
+    `en`, `es` and `zh-CN` at 11, 12.5, 13, 14 and 16px and weights 400 to 700 (640 widths)
+    against `WKWebView` with each `lang` and the interface's font list for it, measured on the
+    machine the test runs on (fallbacks differ between macOS versions): all within 0.01px on
+    macOS 27.0.1. `system_font_cjk_punctuation` and `system_font_cjk_symbols` (no language
+    set) pass unchanged.
 
 ## gpui_platform_windows and gpui_renderer_wgpu
 Vendored only so the Windows backend and the Linux renderer and text system build against the

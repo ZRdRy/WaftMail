@@ -9,24 +9,44 @@
 //! resting within 0.5 of 1000 and slower than 2 per second, as motion's coarse thresholds for
 //! a value moving by 5 or more). With Reduce Motion on, it is at the new item at once, as
 //! `MotionConfig reducedMotion="user"` skips layout animations.
+//!
+//! Each item's label also fades between ink-2 and ink (`transition-colors`: 150 ms of
+//! cubic-bezier(0.4, 0, 0.2, 1)) as it is hovered (`hover:text-ink`) or becomes or stops
+//! being the page shown; its icon and weight change at once, having no transition. WebKit's
+//! frame trace (pointer_motion.rs) starts the fade at the frame after the change.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{point, px, size, Bounds, Pixels};
 
-use crate::motion::{Spring, SPRING_SNAPPY};
+use crate::app::pointer_motion::Pointer;
+use crate::motion::{Spring, Transition, Tween, EASE_TAILWIND, SPRING_SNAPPY};
+
+/// `transition-colors` with Tailwind 4's defaults.
+pub(crate) const NAV_INK: Tween = Tween { duration: Duration::from_millis(150), ease: EASE_TAILWIND };
 
 /// What the animation's progress runs to (motion's `animationTarget`).
 const TARGET: f32 = 1000.;
 
 #[derive(Default)]
 pub(crate) struct NavPill {
-    /// Each item's box as last laid out, relative to the first item's top left.
-    items: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    items: Rc<RefCell<LaidOut>>,
     /// The move under way: the box it started from, the item it goes to, its progress.
     moving: Option<(Bounds<Pixels>, usize, Spring)>,
+    /// Each item's label ink (0 ink-2, 1 ink; set at rest the first time it is drawn) and the
+    /// pointer over it.
+    inks: RefCell<Vec<(Option<Transition>, Pointer)>>,
+}
+
+/// The items' boxes as last laid out.
+#[derive(Default)]
+pub(crate) struct LaidOut {
+    /// Relative to the first item's top left.
+    relative: Vec<Bounds<Pixels>>,
+    /// In the window.
+    window: Vec<Bounds<Pixels>>,
 }
 
 fn mix(from: f32, to: f32, p: f32) -> f32 {
@@ -45,16 +65,49 @@ pub(crate) fn mix_box(from: Bounds<Pixels>, to: Bounds<Pixels>, p: f32) -> Bound
 
 impl NavPill {
     /// Where the prepaint listener of the items' column keeps their boxes.
-    pub fn items(&self) -> Rc<RefCell<Vec<Bounds<Pixels>>>> {
+    pub fn items(&self) -> Rc<RefCell<LaidOut>> {
         self.items.clone()
     }
 
-    /// The items' boxes as the column laid them out (window coordinates), kept relative to
-    /// the first item's top left.
-    pub fn note_items(items: &RefCell<Vec<Bounds<Pixels>>>, laid_out: &[Bounds<Pixels>]) {
+    /// The items' boxes as the column laid them out (window coordinates), kept as they are
+    /// and relative to the first item's top left.
+    pub fn note_items(items: &RefCell<LaidOut>, laid_out: &[Bounds<Pixels>]) {
         let Some(first) = laid_out.first() else { return };
         let origin = first.origin;
-        *items.borrow_mut() = laid_out.iter().map(|b| Bounds { origin: point(b.origin.x - origin.x, b.origin.y - origin.y), size: b.size }).collect();
+        let relative = laid_out.iter().map(|b| Bounds { origin: point(b.origin.x - origin.x, b.origin.y - origin.y), size: b.size }).collect();
+        *items.borrow_mut() = LaidOut { relative, window: laid_out.to_vec() };
+    }
+
+    /// The items' boxes in the window as last laid out.
+    pub fn window_items(&self) -> Vec<Bounds<Pixels>> {
+        self.items.borrow().window.clone()
+    }
+
+    /// The pointer over item `ix` changed (GPUI's hover, press and release listeners); true
+    /// when that changed it.
+    pub fn pointer(&self, ix: usize, change: impl FnOnce(&mut Pointer)) -> bool {
+        let mut inks = self.inks.borrow_mut();
+        if inks.len() <= ix {
+            inks.resize(ix + 1, (None, Pointer::default()));
+        }
+        let before = inks[ix].1;
+        change(&mut inks[ix].1);
+        inks[ix].1 != before
+    }
+
+    /// Item `ix`'s label ink at `now` (0 ink-2, 1 ink), set off towards ink while it is the
+    /// page shown or hovered and towards ink-2 otherwise, and whether it is still fading.
+    pub fn ink(&self, ix: usize, active: bool, now: Instant) -> (f32, bool) {
+        let mut inks = self.inks.borrow_mut();
+        if inks.len() <= ix {
+            inks.resize(ix + 1, (None, Pointer::default()));
+        }
+        let (fade, pointer) = &mut inks[ix];
+        let target = if active || pointer.hovered { 1. } else { 0. };
+        let fade = fade.get_or_insert_with(|| Transition::at_rest(NAV_INK, target));
+        fade.retarget(target, now);
+        let (value, done) = fade.sample(now);
+        (value, !done)
     }
 
     /// The page changed from item `from` to item `to`: the highlight sets off from where it
@@ -62,7 +115,7 @@ impl NavPill {
     pub fn moved(&mut self, from: usize, to: usize, now: Instant) {
         let start = match self.at(now) {
             Some((drawn, _)) => Some(drawn),
-            None => self.items.borrow().get(from).copied(),
+            None => self.items.borrow().relative.get(from).copied(),
         };
         // Not laid out yet (the dialog's first frame): nothing to move from.
         let Some(start) = start.filter(|_| from != to) else {
@@ -74,9 +127,10 @@ impl NavPill {
         self.moving = Some((start, to, progress));
     }
 
-    /// The dialog opened: the highlight sits on its item.
+    /// The dialog opened: the highlight sits on its item, the labels in their colours.
     pub fn settle(&mut self) {
         self.moving = None;
+        self.inks.borrow_mut().clear();
     }
 
     /// Where the highlight is drawn at `now` while it moves, and the item it is going to;
@@ -87,7 +141,7 @@ impl NavPill {
         if done {
             return None;
         }
-        let target = self.items.borrow().get(*to).copied()?;
+        let target = self.items.borrow().relative.get(*to).copied()?;
         Some((mix_box(*from, target, value / TARGET), *to))
     }
 }
@@ -159,6 +213,35 @@ mod tests {
         assert_eq!(to, 1);
         let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 1e-3;
         assert!(near(again.origin.y, drawn.origin.y) && near(again.size.height, drawn.size.height), "{again:?} {drawn:?}");
+    }
+
+    // WebKit's frame trace of Settings › 通用 (scratch recording, light zh-CN): 账号's label,
+    // red channel 88 → 24, at 0 / 2 / 10 / 29 / 44 / 53 / 58 / 62 / 64 in frames 7, 23, 39, 58,
+    // 73, 89, 106, 124 and 140 ms after the pointer arrived, i.e. 150 ms of Tailwind's curve
+    // from the frame after it (7.6 ms).
+    #[test]
+    fn a_label_fades_as_webkit_runs_transition_colors() {
+        let pill = laid_out();
+        let t0 = Instant::now();
+        let ms = |n: f32| t0 + Duration::from_secs_f32(n / 1000.);
+        // At rest where it starts: the page shown in ink, the others in ink-2.
+        assert_eq!(pill.ink(0, true, t0), (1., false));
+        assert_eq!(pill.ink(1, false, t0), (0., false));
+        pill.pointer(1, |p| p.hover(true));
+        let start = ms(7.6);
+        assert_eq!(pill.ink(1, false, start), (0., true));
+        for (at, red) in [(23., 2.), (39., 10.), (58., 29.), (73., 44.), (89., 53.), (106., 58.), (124., 62.)] {
+            let (ink, moving) = pill.ink(1, false, ms(at));
+            assert!(moving && (64. * ink - red).abs() < 1.6, "{at} ms: {} not {red}", 64. * ink);
+        }
+        assert_eq!(pill.ink(1, false, ms(7.6 + 150.)), (1., false));
+        // Clicked: it stays in ink, and the page it leaves fades out.
+        pill.pointer(1, Pointer::down);
+        pill.pointer(1, |p| p.up(true));
+        let later = ms(400.);
+        assert_eq!(pill.ink(1, true, later), (1., false));
+        assert_eq!(pill.ink(0, false, later), (1., true));
+        assert_eq!(pill.ink(0, false, later + NAV_INK.duration), (0., false));
     }
 
     #[test]

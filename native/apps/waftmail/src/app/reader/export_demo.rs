@@ -202,6 +202,14 @@ async fn wait_for<T>(
     }
 }
 
+/// A modal just closed plays its exit (it is still there) and is then dropped.
+async fn leaves(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str, shown: fn(&WaftApp) -> bool) -> Step<()> {
+    if !this.update(cx, |app, _| shown(app)).map_err(gone)? {
+        return Err(format!("{what} went without its exit"));
+    }
+    wait_for(this, cx, &format!("{what} has left"), 5, |app, _, _| (!shown(app)).then_some(())).await
+}
+
 fn act(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, action: FileAction) -> Step<()> {
     this.update_in(cx, |app, window, cx| app.run_menu_action(MenuAction::ReaderFile(action), window, cx)).map_err(gone)
 }
@@ -365,6 +373,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     }
     println!("[reader-export-e2e] ⌘C on the selection: {} bytes, no zero-width spaces", selected.len());
     act(this, cx, FileAction::CloseSource)?;
+    leaves(this, cx, "the source", |app| app.reader.files.source.is_some()).await?;
     println!("[reader-export-e2e] source: {} bytes, copied", raw.len());
 
     // 3. 导出为 PDF / 打印: written to the data directory instead of the print panel.
@@ -392,6 +401,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
         return Err(format!("在访达中显示 selected nothing: {:?}", captured_opens()));
     }
     act(this, cx, FileAction::ClosePreview)?;
+    leaves(this, cx, "the preview", |app| app.reader.files.preview.is_some()).await?;
 
     // 5. The program: asked first, the card working meanwhile; opened only once accepted.
     act(this, cx, FileAction::OpenAttachment { attachment: program.clone(), confirmed: false, from_preview: false })?;

@@ -151,8 +151,10 @@ analysis).
   query and first paint are all inside it. The OS file cache was warm (purging it needs root),
   and every binary had been launched once before measuring (the first launch of a newly copied
   unsigned binary waits about a minute for the system's assessment).
-- *Open latency*: the input (J, or a click on a row) → the first frame after the reader shows
-  the conversation with its body laid out.
+- *Open latency*: the input (J, or a click on a row) → the frame that shows the conversation
+  with its body. Desktop: the `requestAnimationFrame` after the body's frame has loaded and has
+  a height (the start of the frame that paints it). Native: the moment the body view is first
+  painted, inside the frame that shows it, so the native figure also holds that frame's paint.
 - *After start*: the median over the 3 s between the first list frame and the scenario start.
   *Peak*: the highest sample. *Steady*: the median over the last 20 % of the activity (at least
   10 s). *Fall-back*: the median over the last 30 s of the cool-down (90 s, or 120 s after
@@ -241,6 +243,78 @@ system after bursts (`malloc_zone_pressure_relief`); and find what starts
 `SafariPlatformSupport.Helper` with the window.
 
 <!-- LATENCY-MISSES -->
+
+## Long-running stability (30 minutes each, unlocked)
+
+`stability:30` repeats one loop for 30 minutes: read 40 mails (J), the complex mail three
+times, one round of accounts, compose twice, settings twice, translate twice, five picture
+mails, 3 s of scrolling. Both clients completed 80 loops. One run each (memory sampled every
+second; all processes):
+
+| Minute | 0 | 5 | 10 | 15 | 20 | 25 | 29 | 2 min after |
+|---|---|---|---|---|---|---|---|---|
+| Desktop, all processes (MB) | 584 | 632 | 727 | 834 | 954 | 1,051 | 1,128 | 989 |
+| of which WebContent | 367 | 427 | 515 | 617 | 736 | 837 | 913 | – |
+| Native, all processes (MB) | 272 | 254 | 243 | 240 | 238 | 238 | 238 | 150 |
+
+| | Desktop | Native |
+|---|---|---|
+| First 5 minutes, median | 580 MB | 249 MB |
+| Last 5 minutes, median | 1,103 MB | 238 MB |
+| Trend over the second half | +20.7 MB/min | +0.1 MB/min |
+| Main process, first → last 5 minutes | 44 → 46 MB | 237 → 225 MB |
+| Peak | 1,210 MB | 336 MB |
+| Two minutes after the last loop | 989 MB | 150 MB |
+| CPU over the 30 minutes (% of one core) | 54.8 % | 14.3 % |
+
+![Stability](perf/unlocked/memory-stability-30.png)
+
+## Leak analysis
+
+Memory that grows during use is not necessarily a leak: caches fill up to their bounds,
+allocators keep freed pages, and GPU memory comes and goes with drawing. The runs separate
+these by looking at the same activity repeated, at the fall-back after it, at the trend over
+a long run, and at what the memory consists of (`footprint` categories, `vmmap` malloc zones),
+never at one snapshot.
+
+**Native client.**
+
+- *Repeated activities return to the start.* After 20 complex mails, 20 compose windows, 30
+  settings openings, 20 translations, 10 account rounds and 10 s of scrolling, the live heap
+  of the main process is 39–42 MB (`vmmap`, against 38.7 MB at idle) and the whole client is
+  85–100 MB, against 80 MB idle. What remains above idle is allocator retention (11–28 %
+  fragmentation) and GPU buffers, not live objects.
+- *Reading levels off.* Reading 1,000 mails adds about 34 MB of live heap, all of it within the
+  first 75 or so mails; from the 200th mail on the trend is −1.0 MB per 100 mails (−1.2 to
+  +0.3). Bounded caches, not a leak (see "The heap at start and after reading").
+- *Thirty minutes do not grow it.* The stability run is at 238 MB from minute 20 to minute 29
+  (+0.1 MB/min over the second half) and falls to 150 MB two minutes after it. Its live heap at
+  the end is 66 MB with 34 % fragmentation (118 MB resident): the gap between the 150 MB
+  fall-back and the 80 MB idle is that heap's caches, the allocator's free pages and the GPU
+  buffers (`IOAccelerator` 20 MB, against 3.5 MB at idle), not a growing amount.
+- *`leaks`* (restricted mode, after the stability run): 459 unreachable blocks, 3.4 MB. 3.2 MB
+  of it is three large untyped blocks (1.3, 1.2 and 0.8 MB); the rest are small Objective-C
+  objects (`NSMutableArray`) and a cycle of `NSXPCConnection`s of Apple's LinkServices
+  (`LNDaemonApplicationInterface`), which the desktop app's main process shows as well. Whether
+  the three large blocks are truly unreferenced (`leaks` in restricted mode can't read every
+  region) and whether they grow with time was not established: one `leaks` snapshot is not a
+  trend, and the 30-minute memory trend above shows no growth that size would need to matter.
+
+**Desktop app.**
+
+- *The main process is flat* (44 → 46 MB over 30 minutes). `leaks` finds 933 unreachable
+  blocks, 33 KB in all, among them the same three LinkServices `NSXPCConnection` cycles
+  (417 blocks) and 50 `ipcURLSchemeHandler` objects.
+- *Its WebContent process grows without bound in the stability run:* 367 → 913 MB in 30
+  minutes, a steady 20 MB per minute, and the client is still at 989 MB two minutes after the
+  activity stopped. At the end, 747 MB of it is dirty `WebKit Malloc` (WebKit's and JavaScript's heap),
+  with another 653 MB marked reclaimable (purgeable, not counted). The 1,000-mail reading run
+  shows the same in two of three repetitions (+9.7 MB per 100 mails after the 200th). Whether
+  this is the app's JavaScript keeping old objects alive or WebKit's caches not being trimmed was
+  not determined (WebContent can't be inspected without root); it is the desktop app's largest
+  memory problem in these runs.
+- In the shorter runs the desktop's fall-back is 50–230 MB above its idle, mostly WebContent's
+  heap and WebKit's GPU process.
 
 <!-- SECTIONS-AFTER-RESULTS -->
 

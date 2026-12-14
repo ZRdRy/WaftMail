@@ -674,6 +674,23 @@
         "media-query-max-width-600",
         "hidden-preheader"
       ]
+    },
+    {
+      "file": "25-long-tokens-and-links-en.html",
+      "category": "transactional/shipping",
+      "language": "en",
+      "features": [
+        "long-urls-in-paragraphs",
+        "tracking-links",
+        "word-break-break-all",
+        "overflow-wrap-anywhere",
+        "inherited-word-wrap-break-word",
+        "narrow-table-cells",
+        "table-layout-fixed",
+        "auto-width-table-min-content",
+        "monospace-token",
+        "dotted-and-hyphenated-identifiers"
+      ]
     }
   ]
 }

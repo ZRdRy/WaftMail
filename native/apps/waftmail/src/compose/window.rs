@@ -148,6 +148,8 @@ pub struct ComposeWindow {
     pub(super) toasts: Toasts,
     confirm: Option<Confirm>,
     body_scroll: ScrollHandle,
+    /// The attachment strip, which scrolls past a quarter of the window's height.
+    attachments_scroll: ScrollHandle,
     focus: FocusHandle,
     dark: bool,
     _subscriptions: Vec<Subscription>,
@@ -237,8 +239,8 @@ impl ComposeWindow {
     }
 
     /// Puts the focus in the body (the Edit menu's test types there).
-    /// The body's editor (the text menu's e2e demo, app/text_menu_e2e.rs).
-    #[cfg(target_os = "macos")]
+    /// The body's editor (the e2e demos: app/text_menu_e2e.rs, and app/compose_e2e.rs's
+    /// document paste on every system).
     pub(crate) fn body_editor(&self) -> Entity<RichTextEditor> {
         self.editor.clone()
     }
@@ -356,6 +358,7 @@ impl ComposeWindow {
             toasts: Toasts::default(),
             confirm: None,
             body_scroll,
+            attachments_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             dark,
             env,
@@ -408,6 +411,16 @@ impl ComposeWindow {
     }
 
     // ------------------------------------------------------------------ the draft
+
+    /// `receiveOnly`: the account chosen to send from only receives mail.
+    pub(crate) fn receive_only(&self) -> bool {
+        self.account(&self.account_id).is_some_and(|a| a.receive_only)
+    }
+
+    /// 发送's `disabled={receiveOnly || readingFiles > 0}`.
+    pub(crate) fn send_disabled(&self) -> bool {
+        self.receive_only() || self.reading_files > 0
+    }
 
     fn account(&self, id: &str) -> Option<&ComposeAccount> {
         self.env.accounts.iter().find(|a| a.id == id)
@@ -671,7 +684,7 @@ impl ComposeWindow {
                 self.changed(cx);
             }
             RichTextEvent::Send => self.send(window, cx),
-            RichTextEvent::PastedImages(images) => self.attach_pasted(images.clone(), cx),
+            RichTextEvent::PastedFiles(files) => self.attach_pasted(files.clone(), cx),
             RichTextEvent::SecondaryClick(click) => self.editor_menu(click.clone(), window, cx),
             _ => cx.notify(),
         }
@@ -926,7 +939,9 @@ impl ComposeWindow {
     }
 
     fn render_from_row(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.account(&self.account_id).or_else(|| self.env.accounts.first()).cloned();
+        // `activeAccount`: the account chosen, or none (选择发件账号) when it is gone.
+        let active = self.account(&self.account_id).cloned();
+        let receive_only = active.as_ref().is_some_and(|a| a.receive_only);
         let wash = t.wash;
         let name = match &active {
             Some(a) => format!("{} <{}>", a.display_name, a.email),
@@ -962,7 +977,8 @@ impl ComposeWindow {
                             .gap(px(8.))
                             .min_w_0()
                             .children(active.as_ref().map(|a| account_icon(a, 14., t)))
-                            .child(div().min_w_0().truncate().text_color(t.ink).child(name)),
+                            .child(div().min_w_0().truncate().text_color(t.ink).child(name))
+                            .when(receive_only, |d| d.child(div().flex_none().text_color(t.amber).child(self.lang().t("仅收信")))),
                     )
                     .child(icon("chevron-down", 14., t.ink_3))
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -980,13 +996,14 @@ impl ComposeWindow {
     /// `onOpenAutoFocus`), without a ring until the keyboard moves it.
     fn open_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.from_open = true;
-        self.from_key = (0, false);
+        self.from_key = (first_pickable(&self.env.accounts).unwrap_or(0), false);
         window.focus(&self.from_focus, cx);
         cx.notify();
     }
 
     fn pick_from(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.env.accounts.get(at) else { return };
+        // A 仅收信 account's button is `disabled`.
+        let Some(account) = self.env.accounts.get(at).filter(|a| !a.receive_only) else { return };
         self.account_id = account.id.clone();
         self.from_open = false;
         self.editor.update(cx, |e, cx| e.focus(window, cx));
@@ -994,17 +1011,17 @@ impl ComposeWindow {
     }
 
     /// The picker's keys (a Radix popover of buttons): Tab and Shift+Tab move between the
-    /// accounts, Enter or Space picks the focused one, Escape closes it.
+    /// accounts that can send (a 仅收信 one's button is disabled, so the focus passes it by),
+    /// Enter or Space picks the focused one, Escape closes it.
     fn on_from_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.env.accounts.len();
         match event.keystroke.key.as_str() {
             "escape" => {
                 self.from_open = false;
                 self.editor.update(cx, |e, cx| e.focus(window, cx));
             }
-            "tab" if count > 0 => {
+            "tab" if first_pickable(&self.env.accounts).is_some() => {
                 let (at, _) = self.from_key;
-                let next = if event.keystroke.modifiers.shift { (at + count - 1) % count } else { (at + 1) % count };
+                let next = step_pickable(&self.env.accounts, at, event.keystroke.modifiers.shift).unwrap_or(at);
                 self.from_key = (next, true);
             }
             "enter" | "space" => {
@@ -1348,6 +1365,7 @@ impl ComposeWindow {
                 .on_click(cx.listener(move |view, _, window, cx| view.toggle_format(format, window, cx)))
         };
         let busy = self.saving || self.reading_files > 0;
+        let send_disabled = self.send_disabled();
         let (wash, ink, red) = (t.wash, t.ink, t.red);
         let pill = |id: &'static str| {
             div()
@@ -1458,9 +1476,11 @@ impl ComposeWindow {
                             .line_height(px(19.5))
                             .font_weight(FontWeight::MEDIUM)
                             .shadow(shadows(&t.shadow_sm))
+                            // `disabled={receiveOnly || readingFiles > 0}`: `disabled:opacity-45`, no click.
+                            .when(send_disabled, |d| d.opacity(0.45))
                             .child(icon("send", 14., gpui::white().into()))
                             .child(exact_text(window, ui_text(lang, "发送 ({0})", &[SEND_SHORTCUT]), 13., FontWeight::MEDIUM))
-                            .on_click(cx.listener(|view, _, window, cx| view.send(window, cx))),
+                            .when(!send_disabled, |d| d.on_click(cx.listener(|view, _, window, cx| view.send(window, cx)))),
                     ),
             )
     }
@@ -1473,9 +1493,13 @@ impl ComposeWindow {
         let notice = if self.compose.reply_notice.is_some() { 24. } else { 0. };
         let top = 52. + notice + 6. + 6. + 22.75 + 4.;
         let wash = t.wash;
+        let receive_only = self.lang().t("仅收信");
         let items = self.env.accounts.iter().enumerate().map(|(at, a)| {
             let active = a.id == self.account_id;
-            let ring = self.from_key == (at, true);
+            let ring = self.from_key == (at, true) && !a.receive_only;
+            // `disabled={a.serverConfig?.receiveOnly}`: the button takes no click; nothing in
+            // the app's styles dims it.
+            let name = if a.receive_only { format!("{} · {receive_only}", a.display_name) } else { a.display_name.clone() };
             div()
                 .id(gpui::SharedString::from(format!("from-{}", a.id)))
                 .w_full()
@@ -1499,12 +1523,12 @@ impl ComposeWindow {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.ink)
-                                .child(a.display_name.clone()),
+                                .child(name),
                         )
                         .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(a.email.clone())),
                 )
                 .when(active, |d| d.child(icon("check", 14., t.accent)))
-                .on_click(cx.listener(move |view, _, window, cx| view.pick_from(at, window, cx)))
+                .when(!a.receive_only, |d| d.on_click(cx.listener(move |view, _, window, cx| view.pick_from(at, window, cx))))
         });
         Some(
             deferred(
@@ -1730,7 +1754,7 @@ impl ComposeWindow {
             }))
             .child(self.render_address(t, window, cx))
             .child(self.render_body(t, window, cx))
-            .children(self.render_attachments(t, cx))
+            .children(self.render_attachments(t, window, cx))
             .children(ai_drawer)
             .child(self.render_toolbar(t, window, cx))
             .children(from_popover)
@@ -1738,5 +1762,53 @@ impl ComposeWindow {
             .children(toasts)
             .children(confirm)
             .children(ai_menu)
+    }
+}
+
+/// The first account the From picker can focus and pick (`onOpenAutoFocus` lands on the first
+/// button that isn't disabled; a 仅收信 account's is).
+fn first_pickable(accounts: &[ComposeAccount]) -> Option<usize> {
+    accounts.iter().position(|a| !a.receive_only)
+}
+
+/// Where Tab (or Shift+Tab, `back`) moves the picker's focus from `at`: the next account that
+/// can send, round the list.
+fn step_pickable(accounts: &[ComposeAccount], at: usize, back: bool) -> Option<usize> {
+    let count = accounts.len();
+    (1..=count)
+        .map(|step| if back { (at + count * 2 - step) % count } else { (at + step) % count })
+        .find(|&i| !accounts[i].receive_only)
+}
+
+#[cfg(test)]
+mod from_picker_tests {
+    use super::*;
+
+    fn account(id: &str, receive_only: bool) -> ComposeAccount {
+        ComposeAccount {
+            id: id.into(),
+            email: format!("{id}@example.test"),
+            display_name: id.into(),
+            provider: "customImap".into(),
+            color: String::new(),
+            signature: String::new(),
+            receive_only,
+        }
+    }
+
+    /// tests/browser/mail-interactions: a 仅收信 account's button is disabled, so the picker's
+    /// focus starts at and moves between the accounts that can send.
+    #[test]
+    fn the_picker_passes_receive_only_accounts_by() {
+        let accounts = [account("inbox", true), account("work", false), account("archive", true), account("home", false)];
+        assert_eq!(first_pickable(&accounts), Some(1));
+        assert_eq!(step_pickable(&accounts, 1, false), Some(3));
+        assert_eq!(step_pickable(&accounts, 3, false), Some(1));
+        assert_eq!(step_pickable(&accounts, 1, true), Some(3));
+        assert_eq!(step_pickable(&accounts, 3, true), Some(1));
+        let only = [account("inbox", true)];
+        assert_eq!((first_pickable(&only), step_pickable(&only, 0, false)), (None, None));
+        let one = [account("work", false)];
+        assert_eq!(step_pickable(&one, 0, false), Some(0));
     }
 }

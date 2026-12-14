@@ -46,8 +46,8 @@ const EDGES: &[(usize, &[f32])] = &[
 ];
 
 /// With `word-break: break-all` and `lang="en"`, at 14px and weight 400, at 37, 50, 61, 83
-/// and 120px: WebKit splits a word that overflows anywhere, between letters, digits, before
-/// "-" and after ".", filling the line.
+/// and 120px: WebKit breaks a word that overflows inside, between letters, digits, before "-",
+/// but not before punctuation, filling the line as far as its search for the break gets.
 const BREAK_ALL: &[&str] = &[
     "abcdefghijklmnopqrstuvwxyz",
     "12345678901234567890123",
@@ -62,11 +62,32 @@ const BREAK_ALL: &[&str] = &[
 ];
 const BREAK_ALL_WIDTHS: [f32; 5] = [37., 50., 61., 83., 120.];
 
+/// Under `word-break: break-all`, every pair of these, alone in a 1px block (a line's first
+/// piece breaks after its first character unless punctuation follows in a 16-bit text), and
+/// after "Q " in a block 0.3px wider than "Q " and the first (the pair breaks inside only
+/// before what isn't punctuation; otherwise it moves down whole).
+const PAIR_CHARACTERS: &str = "aZé1.,:;!?-/@=&_()[]\"'+*#%$~<>{}|\\^`’—…“”中あ、。「」ーﬁ\u{a0}·€°";
+
 /// The interface's line layout as the app sets it up for `lang`.
 fn text_system(lang: &str) -> WindowTextSystem {
     let text_system = Arc::new(TextSystem::new(Arc::new(AppleTextSystem::new())));
     text_system.set_language(Some(lang));
     WindowTextSystem::new(text_system)
+}
+
+/// `text` in the interface's font at `weight`.
+fn run(text: &str, weight: f32) -> TextRun {
+    let mut system_font = font(".SystemUIFont");
+    system_font.weight = FontWeight(weight);
+    TextRun {
+        len: text.len(),
+        letter_spacing: px(0.),
+        font: system_font,
+        color: Default::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
 }
 
 /// Where the lines after the first start when `text` wraps at `width`.
@@ -77,19 +98,8 @@ fn line_starts(
     width: f32,
     options: WrapOptions,
 ) -> Vec<usize> {
-    let mut system_font = font(".SystemUIFont");
-    system_font.weight = FontWeight(weight);
-    let run = TextRun {
-        len: text.len(),
-        letter_spacing: px(0.),
-        font: system_font,
-        color: Default::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
     let lines = text_system
-        .shape_text_with_options(text.to_owned().into(), px(14.), &[run], Some(px(width)), None, options)
+        .shape_text_with_options(text.to_owned().into(), px(14.), &[run(text, weight)], Some(px(width)), None, options)
         .expect("the text shapes");
     assert_eq!(lines.len(), 1);
     let line = &lines[0];
@@ -102,7 +112,7 @@ fn line_starts(
 struct Block {
     lang: &'static str,
     weight: f32,
-    text: &'static str,
+    text: String,
     width: f32,
     break_all: bool,
 }
@@ -122,7 +132,7 @@ fn webkit_line_starts(blocks: &[Block]) -> Vec<Vec<usize>> {
                 webkit_live::font_family(block.lang),
                 if block.break_all { "word-break:break-all" } else { "" }
             )),
-            webkit_live::escape(block.text)
+            webkit_live::escape(&block.text)
         ));
     }
     let measure = "() => JSON.stringify([...document.querySelectorAll('.c')].map(d => { \
@@ -162,12 +172,28 @@ fn interface_text_wraps_where_webkit_wraps_it() {
     for (i, &(lang, weight, text)) in TEXTS.iter().enumerate() {
         let edges = EDGES.iter().filter(|(case, _)| *case == i).flat_map(|(_, widths)| widths.iter().copied());
         for width in (40..400).map(|w| w as f32).chain(edges) {
-            blocks.push(Block { lang, weight, text, width, break_all: false });
+            blocks.push(Block { lang, weight, text: text.to_owned(), width, break_all: false });
         }
     }
     for &text in BREAK_ALL {
         for width in BREAK_ALL_WIDTHS {
-            blocks.push(Block { lang: "en", weight: 400., text, width, break_all: true });
+            blocks.push(Block { lang: "en", weight: 400., text: text.to_owned(), width, break_all: true });
+        }
+    }
+    let en = text_system("en");
+    for a in PAIR_CHARACTERS.chars() {
+        let first = format!("Q {a}");
+        let first_width = f32::from(en.layout_line(first.clone(), px(14.), &[run(&first, 400.)], None).width);
+        for b in PAIR_CHARACTERS.chars() {
+            let pair = format!("{a}{b}");
+            blocks.push(Block { lang: "en", weight: 400., text: pair.clone(), width: 1., break_all: true });
+            blocks.push(Block {
+                lang: "en",
+                weight: 400.,
+                text: format!("Q {pair}"),
+                width: first_width + 0.3,
+                break_all: true,
+            });
         }
     }
     let webkit = webkit_line_starts(&blocks);
@@ -186,7 +212,7 @@ fn interface_text_wraps_where_webkit_wraps_it() {
             word_break: if block.break_all { WordBreak::BreakAll } else { WordBreak::Normal },
             ..WrapOptions::default()
         };
-        let gpui = line_starts(text_system, block.text, block.weight, block.width, options);
+        let gpui = line_starts(text_system, &block.text, block.weight, block.width, options);
         if &gpui != webkit {
             failures.push(format!(
                 "{} {:?} at {}px, weight {}{}: lines start at {gpui:?} (WebKit {webkit:?})",
@@ -198,7 +224,7 @@ fn interface_text_wraps_where_webkit_wraps_it() {
             ));
         }
     }
-    assert!(blocks.len() > 3300);
+    assert!(blocks.len() > 8900);
     assert!(
         failures.is_empty(),
         "{} of {} wraps differ from WebKit's:\n{}",

@@ -18,7 +18,9 @@ use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placemen
 use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
 use crate::layout::{BreakReason, Layout, LayoutData, LineData, LineItemData, LineMetrics, Run};
 use crate::style::Brush;
-use crate::{BaselineShift, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse};
+use crate::{
+    BaselineShift, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse, WordBreak,
+};
 
 use core::range::Range;
 use parley_engine::shape::{
@@ -700,6 +702,9 @@ pub struct BreakerState {
     prev_boundary: Option<PrevBoundaryState>,
     /// Saved breaker state for the last emergency line-breaking opportunity
     emergency_boundary: Option<PrevBoundaryState>,
+    /// WAFTMAIL: saved breaker state for the last opportunity inside a `word-break: break-all`
+    /// word after `prev_boundary` (see [`BreakerState::mark_break_all_opportunity`]).
+    break_all_boundary: Option<PrevBoundaryState>,
 }
 
 impl Clone for BreakerState {
@@ -721,6 +726,7 @@ impl Clone for BreakerState {
             subtrees: self.subtrees.clone(),
             prev_boundary: self.prev_boundary.clone(),
             emergency_boundary: self.emergency_boundary.clone(),
+            break_all_boundary: self.break_all_boundary.clone(),
         }
     }
 
@@ -743,6 +749,7 @@ impl Clone for BreakerState {
             subtrees,
             prev_boundary,
             emergency_boundary,
+            break_all_boundary,
         } = source;
         self.items = *items;
         self.lines = *lines;
@@ -760,6 +767,7 @@ impl Clone for BreakerState {
         self.subtrees.clone_from(subtrees);
         self.prev_boundary.clone_from(prev_boundary);
         self.emergency_boundary.clone_from(emergency_boundary);
+        self.break_all_boundary.clone_from(break_all_boundary);
     }
 }
 
@@ -782,6 +790,7 @@ impl Default for BreakerState {
             subtrees: SubtreeHistory::default(),
             prev_boundary: None,
             emergency_boundary: None,
+            break_all_boundary: None,
         }
     }
 }
@@ -936,6 +945,7 @@ impl BreakerState {
                 self.emergency_boundary = boundary;
             } else {
                 self.prev_boundary = boundary;
+                self.break_all_boundary = None;
             }
         }
     }
@@ -944,6 +954,7 @@ impl BreakerState {
     /// the line breaking opportunity at this point.
     #[inline]
     fn mark_line_break_opportunity(&mut self) {
+        self.break_all_boundary = None;
         self.prev_boundary = Some(PrevBoundaryState {
             run_idx: self.run_idx,
             cluster_idx: self.cluster_idx,
@@ -960,6 +971,26 @@ impl BreakerState {
     #[inline]
     fn mark_emergency_break_opportunity(&mut self) {
         self.emergency_boundary = Some(PrevBoundaryState {
+            run_idx: self.run_idx,
+            cluster_idx: self.cluster_idx,
+            floated_box_idx: self.floated_box_idx,
+            state: self.line.clone(),
+            position: self.line.x,
+            contributed_len: self.contributed.len(),
+            subtrees_len: self.subtrees.save(),
+        });
+    }
+
+    /// WAFTMAIL: store the current iteration state as an opportunity inside a
+    /// `word-break: break-all` word, as WebKit's `InlineContentBreaker` breaks such a word when
+    /// it overflows (`WordBreakRule::AtArbitraryPositionWithinWords`): `midWordBreak` takes the
+    /// longest start of the word that fits, back to before a character that may start a line
+    /// (`canBreakBefore`), even when the line has an earlier soft wrap opportunity. The last such
+    /// position that fits is the one taken; without one, the line ends at its last soft wrap
+    /// opportunity, as WebKit's does.
+    #[inline]
+    fn mark_break_all_opportunity(&mut self) {
+        self.break_all_boundary = Some(PrevBoundaryState {
             run_idx: self.run_idx,
             cluster_idx: self.cluster_idx,
             floated_box_idx: self.floated_box_idx,
@@ -1071,6 +1102,11 @@ pub struct BreakLines<'a, B: Brush> {
     /// This is `f32::INFINITY` if we're breaking the line for the first time.
     step_back_max_advance: f32,
     done: bool,
+    /// WAFTMAIL: the text is Latin-1 only, which WebKit keeps in an 8-bit string: a
+    /// `word-break: break-all` word that doesn't fit even its first character on an empty line
+    /// then breaks after it even before punctuation (`firstCharacterBreakRespectingLineStart
+    /// Prohibitions`).
+    eight_bit_text: bool,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -1083,6 +1119,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         lines.lines.clear();
         lines.line_items.clear();
         lines.aligned_subtree_offsets.clear();
+        let eight_bit_text = layout.data.text.chars().all(|c| u32::from(c) <= 0xFF);
         let mut this = Self {
             layout,
             lines,
@@ -1091,6 +1128,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             prev_state: None,
             step_back_max_advance: f32::INFINITY,
             done: false,
+            eight_bit_text,
         };
         this.reset_line();
         this
@@ -1243,6 +1281,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         self.state.reshaped = self.layout.data.reshaped.mark();
         self.state.prev_boundary = None;
         self.state.emergency_boundary = None;
+        self.state.break_all_boundary = None;
         self.step_back_max_advance = f32::INFINITY;
 
         // `finish_line` reads the line's accumulated vertical metrics from `self.state.line`, so
@@ -1480,6 +1519,25 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         if self.state.line.x != 0.0 {
                             self.state.mark_line_break_opportunity();
                         }
+                    } else if style.word_break == WordBreak::BreakAll
+                        && text_wrap_mode == TextWrapMode::Wrap
+                    {
+                        // WAFTMAIL: inside a `word-break: break-all` word (see
+                        // `mark_break_all_opportunity`), before a character that may start a
+                        // line, or, in 8-bit text, after a line's first character.
+                        if self.state.line.x != 0.0 {
+                            let text = &self.layout.data.text;
+                            let character = text[first_character.text_byte_range()]
+                                .chars()
+                                .next()
+                                .unwrap_or_default();
+                            let line_chars = self.state.line.chars;
+                            if parley_engine::webkit_can_break_before(character)
+                                || (self.eight_bit_text && line_chars.end - line_chars.start == 1)
+                            {
+                                self.state.mark_break_all_opportunity();
+                            }
+                        }
                     } else if
                     // This text can contribute "emergency" line breaks.
                     style.overflow_wrap != OverflowWrap::Normal
@@ -1574,6 +1632,20 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             slice.characters_in(cluster.chars_range()),
                             &self.layout.data,
                             is_separator,
+                        );
+                    }
+                    // WAFTMAIL: case: the overflowing `word-break: break-all` word can be broken
+                    // inside, after the line's last soft wrap opportunity.
+                    else if let Some(boundary) = self.state.break_all_boundary.take() {
+                        let position = boundary.position;
+                        self.state.reset_to(boundary);
+                        if self.overflows_once_reshaped(max_advance, position) {
+                            return self.break_line_again(position);
+                        }
+                        return self.start_new_line(
+                            BreakReason::Regular,
+                            max_advance,
+                            line_indent,
                         );
                     }
                     // Case: we have previously encountered a REGULAR line-breaking opportunity in the current line

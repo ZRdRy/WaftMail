@@ -167,6 +167,20 @@ pub(crate) fn key_tip(text: String, key: Option<&'static str>, theme: &'static T
     move |_, cx| cx.new(|_| KeyTip { text: text.clone(), key: key.map(SharedString::from), theme }).into()
 }
 
+/// The rules over the ticked conversations listed, each `(unread, starred, in the Trash)`:
+/// 标为已读 if any is unread (`checkedUnread`), 取消星标 if all are starred
+/// (`checkedAllStarred`), 恢复 if all are in the Trash (`deleteEntry`). None listed (ticked
+/// ones the list no longer shows) is not "all".
+fn shown_for(count: usize, checked: &[(bool, bool, bool)], discard: bool) -> Shown {
+    Shown {
+        count,
+        any_unread: checked.iter().any(|c| c.0),
+        all_starred: !checked.is_empty() && checked.iter().all(|c| c.1),
+        restore: !checked.is_empty() && checked.iter().all(|c| c.2),
+        discard,
+    }
+}
+
 /// `DELETE_KEY`.
 const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
 
@@ -176,13 +190,8 @@ impl WaftApp {
         let ids = self.multi.selection.ids();
         let checked = super::selection::threads_in_list_order(&self.mailbox.threads, ids, |t| t.id.as_str());
         let listed: Vec<String> = checked.iter().map(|t| t.id.clone()).collect();
-        Shown {
-            count: ids.len(),
-            any_unread: checked.iter().any(|t| t.unread),
-            all_starred: !checked.is_empty() && checked.iter().all(|t| t.starred),
-            restore: !checked.is_empty() && checked.iter().all(|t| t.folder == "trash"),
-            discard: self.discards_drafts(&listed),
-        }
+        let flags: Vec<(bool, bool, bool)> = checked.iter().map(|t| (t.unread, t.starred, t.folder == "trash")).collect();
+        shown_for(ids.len(), &flags, self.discards_drafts(&listed))
     }
 
     /// The bar under the filter chips, while it shows.
@@ -388,6 +397,22 @@ mod tests {
         let (h, _, o) = bar.place(start + Duration::from_millis(200), true);
         assert_eq!(h, 0.);
         assert!(o > 0.);
+    }
+
+    #[test]
+    fn the_buttons_follow_any_unread_all_starred_and_all_in_the_trash() {
+        // (unread, starred, in the Trash): one unread is enough for 标为已读.
+        let s = shown_for(2, &[(false, true, false), (true, true, false)], false);
+        assert!(s.any_unread && s.all_starred && !s.restore, "{s:?}");
+        // None unread: 标为未读; one unstarred: 添加星标; all in the Trash: 恢复.
+        let s = shown_for(2, &[(false, true, true), (false, false, true)], false);
+        assert!(!s.any_unread && !s.all_starred && s.restore, "{s:?}");
+        // One outside the Trash: 移至废纸篓 (or 舍弃草稿, as `discard` says).
+        let s = shown_for(2, &[(false, false, true), (false, false, false)], true);
+        assert!(!s.restore && s.discard, "{s:?}");
+        // Ticked but none listed: the count still, and nothing is "all".
+        let s = shown_for(3, &[], false);
+        assert_eq!(s, Shown { count: 3, any_unread: false, all_starred: false, restore: false, discard: false });
     }
 
     #[test]

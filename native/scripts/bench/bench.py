@@ -9,14 +9,18 @@ Work files go to $WAFT_BENCH_WORK (default: $TMPDIR/waft-bench); results to <wor
 
 run options:
   --reps N            repetitions (default 3)
+  --first-rep N       number of the first repetition (default 1), to add repetitions later
+  --apps A,B          which clients (default native,desktop)
   --scenarios A,B     scenario names (default: the full list below)
-  --locked            each old/new pair inside one build-lock stretch (scripts/locked.sh),
-                      pairs packed into stretches of at most --stretch seconds
-  --stretch S         longest locked stretch (default 840)
+  --locked            old/new pairs under the build lane of scripts/locked.sh, as many as fit
+                      in --stretch seconds per turn, started only while its test lane is free
+  --stretch S         longest locked stretch in seconds (default 840)
   --tag NAME          results subdirectory (default: "unlocked" or "locked")
   --cooldown S        override every scenario's cool-down (seconds)
-  --attempts N        locked: a stretch in which a compiler or linker ran (2 s samples, ps) or a
-                      run failed is set aside under <work>/discarded and run again, up to N times
+  --attempts N        locked: a pair during which a compiler or linker ran (2 s samples, ps),
+                      the test lane was held, or a run failed is set aside under
+                      <work>/discarded and run again later, up to N times (default 12); clean
+                      pairs from an earlier call are kept
 """
 import argparse
 import json
@@ -45,6 +49,7 @@ SCENARIOS = {
     "scroll": ("scroll:10", ["--cooldown", "30"], 55),
     "background": ("background", ["--cooldown", "30"], 345),
     "stability": ("stability:30", ["--cooldown", "120", "--interval", "1000", "--limit", "2100", "--leaks"], 1990),
+    "stability-60": ("stability:60", ["--cooldown", "120", "--interval", "1000", "--limit", "3900", "--leaks"], 3790),
     # Shorter forms for the locked stretches (CPU and latency; memory comes from the full forms).
     "idle-cpu": ("idle", ["--idle", "180"], 195),
     "read-300": ("read:300", ["--cooldown", "30"], 100),
@@ -117,8 +122,8 @@ def run(opts) -> None:
     results.mkdir(parents=True, exist_ok=True)
     # Old and new back to back, the order alternating per repetition (A B, B A, A B, …).
     pairs = []
-    for rep in range(1, opts.reps + 1):
-        order = ["native", "desktop"] if rep % 2 else ["desktop", "native"]
+    for rep in range(opts.first_rep, opts.first_rep + opts.reps):
+        order = [a for a in (["native", "desktop"] if rep % 2 else ["desktop", "native"]) if a in opts.apps.split(",")]
         for key in keys:
             pairs.append([(app, key, rep) for app in order])
     if not opts.locked:
@@ -126,39 +131,61 @@ def run(opts) -> None:
             for app, key, rep in pair:
                 subprocess.run([str(a) for a in run_args(app, key, rep, results)])
         return
-    # Locked: pairs packed into stretches no longer than --stretch seconds.
-    batches, current, length = [], [], 0
-    for pair in pairs:
-        cost = sum(scenario(k)[2] for _, k, _ in pair)
-        if current and length + cost > opts.stretch:
-            batches.append(current)
-            current, length = [], 0
-        current += pair
-        length += cost
-    if current:
-        batches.append(current)
-    for number, batch in enumerate(batches, 1):
-        for attempt in range(1, opts.attempts + 1):
-            spec = WORK / "runs" / "batch.json"
-            spec.parent.mkdir(parents=True, exist_ok=True)
-            spec.write_text(json.dumps({"results": str(results), "runs": batch}))
-            cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
-            if COOLDOWN is not None:
-                cmd += ["--cooldown", str(COOLDOWN)]
-            subprocess.run(cmd)
-            # A stretch that met a compiler (the type checks run outside the lock) or a failed run
-            # is set aside, not reported, and run again.
-            why = [d for d in (disturbed(results, app, key, rep) for app, key, rep in batch) if d]
-            if not why:
-                print(f"stretch {number}/{len(batches)}: clean", flush=True)
-                break
-            aside = WORK / "discarded" / tag / f"stretch{number}-attempt{attempt}-{int(time.time())}"
-            for app, key, rep in batch:
-                d = run_dir(results, app, key, rep)
-                if d.exists():
-                    (aside / app / d.parent.name).mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(d), str(aside / app / d.parent.name / d.name))
-            print(f"stretch {number}/{len(batches)} attempt {attempt} set aside: {'; '.join(why)}", flush=True)
+    # Locked: each time this gets the build lane it runs pairs while the test lane stays free,
+    # for at most --stretch seconds. A pair that met a compiler (type checks take no lock), the
+    # test lane (`cargo test` runs beside the build lane) or a failure is set aside under
+    # <work>/discarded, not reported, and run again later. Clean pairs from an earlier call
+    # are kept, so the command can be run again after an interruption.
+    todo = [pair for pair in pairs if any(disturbed(results, *r) for r in pair)]
+    print(f"locked: {len(pairs) - len(todo)} of {len(pairs)} pairs already clean", flush=True)
+    tries, given_up = [0] * len(todo), 0
+    spec = WORK / "runs" / f"locked-{tag}.json"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    out = spec.with_suffix(".out.json")
+    while todo:
+        while test_lane_busy():
+            time.sleep(15)
+        spec.write_text(json.dumps({"results": str(results), "pairs": todo, "budget": opts.stretch, "tag": tag}))
+        out.unlink(missing_ok=True)
+        cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
+        if COOLDOWN is not None:
+            cmd += ["--cooldown", str(COOLDOWN)]
+        subprocess.run(cmd)
+        outcome = json.loads(out.read_text()) if out.exists() else []
+        if not outcome:
+            print("locked: the test lane was held when the build lane came free; waiting", flush=True)
+        keep, keep_tries = [], []
+        tried = {i: why for i, why in outcome}
+        for i, pair in enumerate(todo):
+            if i in tried and tried[i] is None:
+                continue
+            n = tries[i] + (1 if i in tried else 0)
+            if n >= opts.attempts:
+                print(f"locked: gave up on {pair[0][1]} rep{pair[0][2]} after {n} disturbed tries", flush=True)
+                given_up += 1
+                continue
+            keep.append(pair)
+            keep_tries.append(n)
+        todo, tries = keep, keep_tries
+        print(f"locked: {len(pairs) - len(todo) - given_up} of {len(pairs)} pairs clean, {given_up} given up", flush=True)
+
+
+def set_aside(results: Path, pair: list, tag: str) -> None:
+    aside = WORK / "discarded" / tag / f"{pair[0][1]}-rep{pair[0][2]}-{int(time.time())}"
+    for app, key, rep in pair:
+        d = run_dir(results, app, key, rep)
+        if d.exists():
+            (aside / app / d.parent.name).mkdir(parents=True, exist_ok=True)
+            shutil.move(str(d), str(aside / app / d.parent.name / d.name))
+
+
+def test_lane_busy() -> bool:
+    try:
+        line = (NATIVE / "target" / ".test.lock.holder").read_text().strip()
+        os.kill(int(line.split()[0]), 0)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def run_dir(results: Path, app: str, key: str, rep: int) -> Path:
@@ -176,6 +203,8 @@ def disturbed(results: Path, app: str, key: str, rep: int):
     during = m.get("during", {})
     if during.get("builders_cpu_max", 0) >= BUILD_CPU_LIMIT:
         return f"{app} {key} rep{rep}: compilers at {during['builders_cpu_max']} % CPU"
+    if during.get("test_lane_busy", 0):
+        return f"{app} {key} rep{rep}: the test lane was held ({len(during.get('test_lane_holders', []))} commands)"
     return None
 
 
@@ -183,9 +212,35 @@ BUILD_CPU_LIMIT = 20.0  # % of a core used by compilers and linkers (ps) at any 
 
 
 def batch(spec_path: str) -> None:
+    """One stretch under the build lane: pairs in order while the test lane is free and the
+    stretch stays under its budget; the outcome of each pair (None when clean) goes to
+    <spec>.out.json. Waits up to 90 s for a held test lane before giving the lane back."""
     spec = json.loads(Path(spec_path).read_text())
-    for app, key, rep in spec["runs"]:
-        subprocess.run([str(a) for a in run_args(app, key, rep, Path(spec["results"]))])
+    results, budget, tag = Path(spec["results"]), spec["budget"], spec["tag"]
+    out = Path(spec_path).with_suffix(".out.json")
+    start, outcome = time.time(), []
+    waited = 0
+    while test_lane_busy() and waited < 90:
+        time.sleep(5)
+        waited += 5
+    for i, pair in enumerate(spec["pairs"]):
+        cost = sum(scenario(k)[2] for _, k, _ in pair)
+        if test_lane_busy() or (outcome and time.time() - start + cost > budget):
+            break
+        why = None
+        for app, key, rep in pair:
+            d = run_dir(results, app, key, rep)
+            if d.exists():
+                set_aside(results, [(app, key, rep)], tag)
+            subprocess.run([str(a) for a in run_args(app, key, rep, results)])
+            why = disturbed(results, app, key, rep)
+            if why:
+                break
+        if why:
+            set_aside(results, pair, tag)
+        outcome.append([i, why])
+        out.write_text(json.dumps(outcome))
+        print(f"locked: {pair[0][1]} rep{pair[0][2]}: {why or 'clean'}", flush=True)
 
 
 def main() -> None:
@@ -193,12 +248,14 @@ def main() -> None:
     ap.add_argument("command", choices=["setup", "run", "analyze", "_batch"])
     ap.add_argument("spec", nargs="?")
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--first-rep", type=int, default=1)
+    ap.add_argument("--apps", default="native,desktop")
     ap.add_argument("--scenarios")
     ap.add_argument("--locked", action="store_true")
     ap.add_argument("--stretch", type=int, default=840)
     ap.add_argument("--tag")
     ap.add_argument("--cooldown", type=int)
-    ap.add_argument("--attempts", type=int, default=3, help="locked: tries per stretch before giving up on a clean one")
+    ap.add_argument("--attempts", type=int, default=12, help="locked: disturbed tries per pair before giving up on it")
     opts = ap.parse_args()
     global COOLDOWN
     COOLDOWN = opts.cooldown

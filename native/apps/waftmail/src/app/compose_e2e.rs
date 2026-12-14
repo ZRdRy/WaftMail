@@ -26,19 +26,30 @@
 //!    one with text as a draft and leaves none for the empty one.
 //! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 takes a saved draft
 //!    out of Drafts (its conversation to the Trash) with 已舍弃草稿, and 撤销 brings it back.
+//! 9. `receive-only`: a second, 仅收信 account (same mailbox, no outgoing server): a window
+//!    sending from it has 发送 disabled; 发送 and ⌘↩ (from the subject, and on macOS from the
+//!    body) only say 此账号仅收信，请选择其他发件账号; the From picker's focus starts on and
+//!    stays with the account that can send, and Enter picks it. Nothing is sent.
+//! 10. `documents`: in that window, a document pasted (as the Finder copies one: its path and
+//!    its name as text) and two dropped through the window's own file-drop events, one on the
+//!    To field and one on the body, are attached and nothing of them lands in the text; sent:
+//!    the bytes arrive exactly.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{AsyncWindowContext, Context, Image, ImageFormat, WeakEntity, Window, WindowHandle};
+use gpui::{
+    AsyncWindowContext, ClipboardEntry, ClipboardItem, ClipboardString, Context, ExternalPaths, FileDropEvent, Image, ImageFormat,
+    InputEvent as _, Keystroke, Pixels, Point, WeakEntity, Window, WindowHandle,
+};
 use waftmail_core::models::{ComposeRequest, MessageDetail};
 use waftmail_core::{Core, ThreadQuery};
 
 use super::super::settings::values::Change;
 use super::super::WaftApp;
 use super::ComposeAction;
-use crate::compose::{self, ComposeWindow, ReplyMode};
-use waftmail_rich_text::PastedImage;
+use crate::compose::{self, ComposePartial, ComposeWindow, ReplyMode};
+use waftmail_rich_text::PastedFile;
 
 const PASSWORD: &str = "loopback-app-password";
 /// The mailbox, as tests/compose_e2e.rs makes it.
@@ -370,7 +381,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let png = std::fs::read(test_file(&core, "pasted.png")).map_err(|e| e.to_string())?;
     with(cx, w, |view, _, cx| {
         view.remove_attachment(1, cx);
-        view.attach_pasted(vec![PastedImage::Data(Image::from_bytes(ImageFormat::Png, png.clone()))], cx);
+        view.attach_pasted(vec![PastedFile::Data(Image::from_bytes(ImageFormat::Png, png.clone()))], cx);
     })?;
     wait_until(cx, "the pasted picture was attached", 20, |cx| {
         with(cx, w, |view, _, _| view.files_being_read() == 0 && view.attachment_list().len() == 2)
@@ -613,5 +624,157 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     }
     println!("[compose-e2e] 撤销 brought the discarded draft back");
     checkpoint(cx, "saved-and-discarded").await?;
+
+    // 9. 仅收信: the same mailbox added again, receiving only. A window sending from it can't send.
+    let receive_only = core
+        .add_password_account(AddPasswordAccountRequest {
+            provider: ProviderKind::CustomImap,
+            email: USER.into(),
+            display_name: Some("Inbox only".into()),
+            password: PASSWORD.into(),
+            color: None,
+            server_config: ServerConfig {
+                imap_host: "127.0.0.1".into(),
+                imap_port: ports[0],
+                imap_tls: true,
+                pop3: None,
+                receive_only: true,
+                smtp_host: String::new(),
+                smtp_port: 0,
+                smtp_tls: String::new(),
+                needs_imap_id: false,
+                oauth_client_id: None,
+            },
+        })
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    if !receive_only.server_config.receive_only {
+        return Err("the 仅收信 account was stored as one that sends".into());
+    }
+    let receive_only = receive_only.id;
+    update(cx, &mut |_, _, cx| WaftApp::forget_compose_accounts(cx))?;
+    let before = windows(cx)?;
+    let from = receive_only.clone();
+    update(cx, &mut |app, window, cx| {
+        let partial = ComposePartial { account_id: Some(from.clone()), ..Default::default() };
+        app.open_compose(partial, None, window, cx);
+    })?;
+    let w = new_window(cx, &before, "a window sending from the 仅收信 account").await?;
+    let state = with(cx, w, |view, window, cx| {
+        view.type_message(&["kim@example.test"], "Dropped documents", "<p>Three documents.</p>", window, cx);
+        (view.sender_id().to_owned(), view.receive_only(), view.send_disabled())
+    })?;
+    if state != (receive_only.clone(), true, true) {
+        return Err(format!("the 仅收信 account's window: (sender, 仅收信, 发送 disabled) {state:?}"));
+    }
+    // 发送 pressed all the same, then ⌘↩ (Ctrl+Enter off macOS) from the subject, and on
+    // macOS from the body (the editor's own ⌘↩).
+    with(cx, w, |view, window, cx| view.press_send(window, cx))?;
+    with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
+    pause(cx, 150).await;
+    press(cx, w, "secondary-enter")?;
+    let mut asked = 2;
+    if cfg!(target_os = "macos") {
+        with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
+        pause(cx, 150).await;
+        press(cx, w, "cmd-enter")?;
+        asked += 1;
+    }
+    pause(cx, 300).await;
+    let (toasts, busy) = with(cx, w, |view, _, _| (view.toast_list(), view.is_checking() || view.is_submitting()))?;
+    let refusals = toasts.iter().filter(|t| *t == "此账号仅收信，请选择其他发件账号").count();
+    if refusals != asked || busy {
+        return Err(format!("sending from the 仅收信 account {asked} times: toasts {toasts:?}, still sending {busy}"));
+    }
+    if !drafts_titled(&core, cx, "Dropped documents").await?.iter().all(|d| d.local_state.is_none()) {
+        return Err("the refused send went on to the outbox".into());
+    }
+    checkpoint(cx, "receive-only").await?;
+    // The picker: its focus starts on the account that can send and stays there (the 仅收信
+    // one is disabled); Enter picks it, and 发送 is enabled.
+    with(cx, w, |view, window, cx| view.open_from_picker(window, cx))?;
+    pause(cx, 300).await;
+    let mut seen = vec![with(cx, w, |view, _, _| view.from_picker_focus())?];
+    for key in ["tab", "tab", "shift-tab"] {
+        press(cx, w, key)?;
+        seen.push(with(cx, w, |view, _, _| view.from_picker_focus())?);
+    }
+    if seen.iter().any(|focus| focus.as_deref() != Some(account_id.as_str())) {
+        return Err(format!("the From picker's focus went to {seen:?}, not only {account_id}"));
+    }
+    press(cx, w, "enter")?;
+    let state = with(cx, w, |view, _, _| (view.sender_id().to_owned(), view.receive_only(), view.send_disabled()))?;
+    if state != (account_id.clone(), false, false) {
+        return Err(format!("Enter in the From picker left (sender, 仅收信, 发送 disabled) {state:?}"));
+    }
+    println!("[compose-e2e] the From picker passed the 仅收信 account by");
+
+    // 10. Documents: one pasted as the Finder copies it (its path, and its name as text), two
+    // dropped on the To field and on the body. All three attached, none of it in the text.
+    let (brief, plan, table) = (test_file(&core, "brief.pdf"), test_file(&core, "plan.docx"), test_file(&core, "table.xlsx"));
+    let typed = with(cx, w, |view, _, cx| view.current_request(cx))?;
+    with(cx, w, |view, window, cx| {
+        let item = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(vec![brief.clone()].into())),
+                ClipboardEntry::String(ClipboardString::new("brief.pdf".into())),
+            ],
+        };
+        view.body_editor().update(cx, |editor, cx| editor.paste_item(&item, window, cx));
+    })?;
+    wait_until(cx, "the pasted document was attached", 20, |cx| {
+        with(cx, w, |view, _, _| view.files_being_read() == 0 && view.attachment_list().len() == 1)
+    })
+    .await?;
+    let [on_to, on_body] = with(cx, w, |view, _, cx| view.drop_points(cx))?.ok_or("the To field and the body are not drawn")?;
+    drop_files(cx, w, on_to, vec![plan.clone()])?;
+    pause(cx, 100).await;
+    drop_files(cx, w, on_body, vec![table.clone()])?;
+    wait_until(cx, "the dropped documents were attached", 20, |cx| {
+        with(cx, w, |view, _, _| view.files_being_read() == 0 && view.attachment_list().len() == 3)
+    })
+    .await?;
+    let (attached, now) = with(cx, w, |view, _, cx| {
+        let files: Vec<(String, String)> = view.attachment_list().iter().map(|a| (a.filename.clone(), a.mime_type.clone())).collect();
+        (files, view.current_request(cx))
+    })?;
+    let names: Vec<&str> = attached.iter().map(|(n, _)| n.as_str()).collect();
+    if names != ["brief.pdf", "plan.docx", "table.xlsx"] || attached[0].1 != "application/pdf" {
+        return Err(format!("pasted and dropped: {attached:?}"));
+    }
+    if (&now.to, &now.cc, &now.subject, &now.html_body, &now.text_body) != (&typed.to, &typed.cc, &typed.subject, &typed.html_body, &typed.text_body) {
+        return Err(format!("pasting or dropping changed the text: {:?} {:?} {:?}", now.to, now.subject, now.html_body));
+    }
+    send(cx, w).await?;
+    wait_delivery(&core, cx, "Dropped documents", "sent").await?;
+    checkpoint(cx, "documents").await?;
     Ok(())
+}
+
+/// A key pressed in the compose window, to whatever has the focus.
+fn press(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, key: &'static str) -> Step<()> {
+    let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e:?}"))?;
+    // The window itself, not its view: the key's listeners update the view.
+    gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+        window.dispatch_keystroke(stroke, cx);
+    })
+    .map_err(gone)
+}
+
+/// Files dragged from the Finder or Explorer and dropped at `position`, as the platform
+/// reports it (entered, moved, dropped, left, ended).
+fn drop_files(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, position: Point<Pixels>, paths: Vec<PathBuf>) -> Step<()> {
+    gpui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+        let paths = ExternalPaths(paths.into());
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+            FileDropEvent::Exited,
+            FileDropEvent::Ended,
+        ] {
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    })
+    .map_err(gone)
 }

@@ -5,8 +5,9 @@ positive control (README.md, "No-browser check").
   nobrowser.py static              crates, linked libraries, symbols and strings of the binary
   nobrowser.py processes           every process each client was responsible for, in every run
                                    under <work>/results (the sampler's lists)
-  nobrowser.py runtime             runs each client through `stability:3` and `background` and
-                                   lists the libraries loaded into each of its processes
+  nobrowser.py runtime             runs each client through `stability:3` and `background`, and the
+                                   smallest AppKit app as a control; lists each one's processes, their
+                                   web-engine heaps and libraries, its XPC services and its load trace
   nobrowser.py all
 
 Writes <work>/nobrowser/report.md and the raw lists beside it. <work> is $WAFT_BENCH_WORK
@@ -101,11 +102,27 @@ def processes(lines: list) -> bool:
     return ok
 
 
-def images_of(pid: int):
-    """The files mapped into the process (its libraries among them), or None if vmmap can't read it."""
+ENGINE_REGIONS = re.compile(r"^((?:WebKit Malloc|JS VM|JS JIT|JS Gigacage|JavaScriptCore|WebAssembly)[^\[\n]*?)\s{2,}", re.M)
+WEBKIT_LIB = "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit"
+
+
+def vm_of(pid: int):
+    """(libraries in use, web-engine heap region types) from `vmmap -w`, or (None, None) if vmmap
+    can't read the process. vmmap also names shared-cache libraries the process hasn't loaded
+    (lines marked "unused"); those are left out. A WebKit view or a JavaScript context leaves
+    regions of its own (WebKit Malloc, JS VM ...), so their absence says no engine was started."""
     out = sh(["vmmap", "-w", str(pid)], timeout=120).stdout
-    found = {m.group(1) for m in re.finditer(r"\s(/(?:System|usr|Library|private|Users|Applications)\S*)\s*$", out, re.M)}
-    return found or None
+    images = set()
+    for line in out.splitlines():
+        if "unused" in line:
+            continue
+        m = re.search(r"\s(/(?:System|usr|Library|private|Users|Applications)\S*)\s*$", line)
+        if m:
+            images.add(m.group(1))
+    if not images:
+        return None, None
+    regions = {re.sub(r"\s*\(.*$|_0x[0-9a-f]+$", "", m.group(1)).strip() for m in ENGINE_REGIONS.finditer(out)}
+    return images, regions
 
 
 def responsible(root: int) -> dict:
@@ -117,54 +134,173 @@ def responsible(root: int) -> dict:
     return procs
 
 
+def xpc_services(pid: int, start: float, end: float) -> list:
+    """The XPC services a process opened connections to, from the unified log (no root needed)."""
+    fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    out = sh(["/usr/bin/log", "show", "--style", "compact", "--start", fmt(start - 1), "--end", fmt(end + 2), "--predicate",
+              f'processID == {pid} AND eventMessage CONTAINS "activating connection"'], timeout=600).stdout
+    return sorted({m.group(1) for m in re.finditer(r"name=(\S+)", out)} - {"(anonymous)"})
+
+
+def load_trace(stderr: Path) -> dict:
+    """From DYLD_PRINT_LIBRARIES: when each web-engine library was first loaded (the last benchmark
+    or control event before it) and, for WebKit, the first loaded library whose own links lead
+    to it (dyld_info), with the links on the way."""
+    loaded, last_event, first = [], "start-up, before the first frame", {}
+    for line in stderr.read_text(errors="replace").splitlines():
+        if line.startswith("dyld[") and "> /" in line:
+            path = line.split("> ", 1)[1].strip()
+            loaded.append(path)
+            if LIBS.search(path) and Path(path).name not in first:
+                first[Path(path).name] = last_event
+        elif line.startswith("[bench]"):
+            last_event = "after " + line.split()[2]
+        elif line.startswith("[control]"):
+            last_event = "after " + line[len("[control] "):]
+    chain = None
+    if WEBKIT_LIB in loaded:
+        deps = {}
+
+        def links(img):
+            if img not in deps:
+                out = sh(["dyld_info", "-dependents", img]).stdout
+                deps[img] = re.findall(r"^\s+((?:weak-link|delay-init|upward|re-export|\s)*?)\s*(/\S+)\s*$", out, re.M)
+            return deps[img]
+
+        for root in loaded[:loaded.index(WEBKIT_LIB)]:
+            prev, queue = {root: None}, [root]
+            while queue and WEBKIT_LIB not in prev:
+                cur = queue.pop(0)
+                for attr, d in links(cur):
+                    if d not in prev:
+                        prev[d] = (cur, attr.strip() or "linked")
+                        queue.append(d)
+            if WEBKIT_LIB in prev:
+                chain, cur = [], WEBKIT_LIB
+                while prev[cur]:
+                    chain.append(f"{Path(cur).name} ({prev[cur][1]})")
+                    cur = prev[cur][0]
+                chain.append(f"{Path(cur).name} (library {loaded.index(cur) + 1} of {len(loaded)} loaded)")
+                chain.reverse()
+                break
+    return {"libraries": len(loaded), "first_loaded_after": first, "webkit_chain": chain}
+
+
+def watch(proc, name: str, every: float, parent: bool = True):
+    """Every `every` s while `proc` runs: the processes its client is responsible for, and vmmap of each."""
+    pid, seen = None, {}
+    while proc.poll() is None:
+        if pid is None:
+            if parent:  # run.py's child (disclaim execs into it, keeping the pid)
+                found = sh(["pgrep", "-P", str(proc.pid), "-x", name]).stdout.split()
+                pid = int(found[0]) if found else None
+            else:
+                pid = proc.pid
+        if pid:
+            for p, pname in responsible(pid).items():
+                entry = seen.setdefault(p, {"name": pname, "snapshots": 0, "refused": 0, "images": set(), "regions": set()})
+                try:
+                    images, regions = vm_of(p)
+                except subprocess.TimeoutExpired:
+                    images, regions = None, None
+                if images is None:
+                    entry["refused"] += 1
+                else:
+                    entry["snapshots"] += 1
+                    entry["images"] |= images
+                    entry["regions"] |= regions
+        time.sleep(every if pid else 0.5)
+    return pid, seen
+
+
+def table_rows(label: str, scenario: str, seen: dict, slug: str) -> list:
+    rows = []
+    for p in sorted(seen):
+        e = seen[p]
+        if not e["snapshots"]:
+            rows.append(f"| {label} | {scenario} | {e['name']} | 0 ({e['refused']} refused) | not readable without root | not readable without root |")
+            continue
+        web = sorted({Path(i).name for i in e["images"] if LIBS.search(i)})
+        (OUT / f"images-{slug}-{e['name']}-{p}.txt").write_text("\n".join(sorted(e["images"])) + "\n")
+        rows.append(f"| {label} | {scenario} | {e['name']} | {e['snapshots']} | {', '.join(sorted(e['regions'])) or 'none'} | "
+                    f"{', '.join(web) or 'none'} |")
+    return rows
+
+
 def runtime(lines: list) -> bool:
     ok = True
-    lines.append("## Libraries loaded at run time\n")
-    lines.append("Each client run through `stability:3` (start, reading, complex HTML, accounts, compose, "
-                 "settings, translation against the loopback model, picture mails, scrolling) and `background` "
-                 "(minimised, restored, closed to the background for 3 minutes, shown); every 20 s, "
-                 "`vmmap -w` of each process the client was responsible for at that moment.\n")
-    lines.append("| Client | Scenario | Process | Snapshots | Web-engine libraries loaded |")
-    lines.append("|---|---|---|---|---|")
+    rows, services, traces = [], [], []
     for app in ("native", "desktop"):
         for scenario, cooldown in (("stability:3", "10"), ("background", "10")):
             results = OUT / "runs"
+            start = time.time()
             run = subprocess.Popen([sys.executable, HERE / "run.py", app, scenario, "1", "--out", results, "--golden", WORK / "golden",
                                     "--work", WORK / "runs", "--tools", WORK / "tools", "--native-bin", BIN,
-                                    "--desktop-bin", DESKTOP_BIN, "--cooldown", cooldown])
+                                    "--desktop-bin", DESKTOP_BIN, "--cooldown", cooldown, "--print-libraries"])
             name = "waftmail-native" if app == "native" else "WaftBench"
-            pid = None
-            loaded = defaultdict(set)
-            snaps = defaultdict(int)
-            unreadable = defaultdict(int)
-            names = {}
-            while run.poll() is None:
-                if pid is None:
-                    # The client is run.py's child (disclaim execs into it, keeping the pid).
-                    found = sh(["pgrep", "-P", str(run.pid), "-x", name]).stdout.split()
-                    pid = int(found[0]) if found else None
-                if pid:
-                    for p, pname in responsible(pid).items():
-                        names[p] = pname
-                        try:
-                            imgs = images_of(p)
-                        except subprocess.TimeoutExpired:
-                            imgs = None
-                        loaded[p] |= imgs or set()
-                        snaps[p] += 1 if imgs is not None else 0
-                        unreadable[p] += 1 if imgs is None else 0
-                time.sleep(20 if pid else 1)
-            for p in sorted(names):
-                imgs = loaded.get(p, set())
-                if not snaps[p]:
-                    lines.append(f"| {app} | {scenario} | {names[p]} | 0 ({unreadable[p]} refused) | not readable without root |")
-                    continue
-                web = sorted({Path(i).name for i in imgs if LIBS.search(i)})
-                (OUT / f"images-{app}-{scenario.replace(':', '-')}-{names[p]}-{p}.txt").write_text("\n".join(sorted(imgs)) + "\n")
-                if app == "native" and names[p] == "waftmail-native" and web:
+            pid, seen = watch(run, name, 20)
+            slug = f"{app}-{scenario.replace(':', '-')}"
+            rows += table_rows(app, scenario, seen, slug)
+            for p, e in seen.items():
+                if app == "native" and (BROWSER_PROCESSES.search(e["name"]) or e["regions"]):
                     ok = False
-                lines.append(f"| {app} | {scenario} | {names[p]} | {snaps[p]} | {', '.join(web) or 'none'} |")
+            if pid:
+                names = xpc_services(pid, start, time.time())
+                webkit = [n for n in names if n.startswith("com.apple.WebKit")]
+                if app == "native" and webkit:
+                    ok = False
+                services.append(f"| {app} | {scenario} | {len(names)} | {', '.join(webkit) or 'none'} | "
+                                f"{', '.join(n for n in names if 'Safari' in n) or 'none'} |")
+                (OUT / f"xpc-{slug}.txt").write_text("\n".join(names) + "\n")
+            stderr = results / app / scenario.replace(":", "-") / "rep1" / "stderr.log"
+            if stderr.exists():
+                t = load_trace(stderr)
+                traces.append((app, scenario, t))
+    # The control: the smallest AppKit app, with and without a focused text field.
+    control = WORK / "tools" / "appkit-control"
+    sh(["clang", "-fobjc-arc", "-O2", "-framework", "AppKit", "-o", control, HERE / "appkit-control.m"], check=True)
+    for variant in ([], ["--text-field"]):
+        label = "AppKit control" + (" + text field" if variant else "")
+        log = OUT / f"control{'-text-field' if variant else ''}.log"
+        start = time.time()
+        with open(log, "w") as err:
+            proc = subprocess.Popen([WORK / "tools" / "disclaim", control, *variant, "15"], stderr=err,
+                                    env=dict(os.environ, DYLD_PRINT_LIBRARIES="1"))
+            pid, seen = watch(proc, control.name, 5, parent=False)
+        rows += table_rows(label, "window shown 15 s", seen, label.replace(" ", "-").replace("+", "").lower())
+        names = xpc_services(pid, start, time.time())
+        services.append(f"| {label} | window shown 15 s | {len(names)} | "
+                        f"{', '.join(n for n in names if n.startswith('com.apple.WebKit')) or 'none'} | "
+                        f"{', '.join(n for n in names if 'Safari' in n) or 'none'} |")
+        traces.append((label, "window shown 15 s", load_trace(log)))
+
+    lines.append("## At run time\n")
+    lines.append("Each client run through `stability:3` (start, reading, complex HTML, accounts, compose, settings, "
+                 "translation against the loopback model, picture mails, scrolling) and `background` (minimised, "
+                 "restored, closed to the background for 3 minutes, shown), and the smallest AppKit app (one window, "
+                 "with and without a focused text field) as a control. Every 20 s (control: 5 s), each process the "
+                 "client was responsible for at that moment, and `vmmap -w` of each: the web-engine heaps it holds "
+                 "(a WebKit view or a JavaScript context creates `WebKit Malloc` and `JS VM` regions) and the "
+                 "web-engine libraries it has loaded (vmmap's \"unused\" shared-cache entries left out).\n")
+    lines.append("| Client | Scenario | Process | Snapshots | Web-engine heaps | Web-engine libraries loaded |")
+    lines.append("|---|---|---|---|---|---|")
+    lines += rows
     lines.append("")
+    lines.append("XPC services the main process opened connections to (unified log, `activating connection`); a "
+                 "WebKit view connects to `com.apple.WebKit.WebContent`, `.Networking` and `.GPU`.\n")
+    lines.append("| Client | Scenario | Services | WebKit services | Safari services |")
+    lines.append("|---|---|---|---|---|")
+    lines += services
+    lines.append("")
+    lines.append("When the web-engine libraries were first loaded into the main process (`DYLD_PRINT_LIBRARIES`; "
+                 "the last benchmark event before the load) and the first loaded library whose own links lead to "
+                 "WebKit (`dyld_info -dependents`):\n")
+    for label, scenario, t in traces:
+        firsts = ", ".join(f"{k} ({v})" for k, v in sorted(t["first_loaded_after"].items())) or "none"
+        chain = " → ".join(t["webkit_chain"]) if t["webkit_chain"] else "WebKit not loaded"
+        lines.append(f"- {label}, {scenario}: {t['libraries']} libraries loaded. Web-engine ones: {firsts}. Chain: {chain}.")
+    lines.append("")
+    (OUT / "runtime.json").write_text(json.dumps({"traces": traces}, indent=1, default=list))
     return ok
 
 

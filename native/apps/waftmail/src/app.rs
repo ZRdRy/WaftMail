@@ -26,6 +26,7 @@ mod multiselect;
 mod batch_bar;
 mod layout;
 mod multiselect_e2e;
+pub(crate) mod pointer_motion;
 mod detail;
 // 逐封处理, the Inbox one conversation at a time (FlowView.tsx).
 pub(crate) mod flow;
@@ -628,6 +629,7 @@ impl WaftApp {
                 "multiselect-e2e" => app.multiselect_demo(window, cx),
                 demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
                 "motion-list" => app.list_motion_demo(window, cx),
+                demo @ ("motion-settings-nav" | "motion-search-pill") => app.pointer_motion_demo(demo, window, cx),
                 // The update card, its notes and 检查更新; `update-e2e` (app/updater/demo.rs).
                 demo if demo.starts_with("update-") => app.update_demo(demo, window, cx),
                 _ => {}
@@ -1148,10 +1150,10 @@ impl WaftApp {
         self.perf_list_frame();
         let t = self.theme();
         let lang = self.lang;
-        let folder_label = self.list_title().unwrap_or_else(|| {
-            SYSTEM_FOLDERS.iter().find(|(r, _, _)| *r == self.folder).map(|(_, l, _)| lang.t(l)).unwrap_or_else(|| lang.t("待办事项"))
-        });
+        let folder_label = self.list_heading();
         let count = self.mailbox.threads.len();
+        // `items-baseline`, which gpui's layout can't do for text (app/list_view.rs).
+        let count_drop = self.list.count_drop.get();
         let pad_x = layout::list_header_padding(self.list_pane_width());
 
         let header = div()
@@ -1168,7 +1170,7 @@ impl WaftApp {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_start()
                     .gap(px(6.))
                     .min_w_0()
                     .child(
@@ -1181,7 +1183,9 @@ impl WaftApp {
                             .truncate()
                             .child(folder_label),
                     )
-                    .child(self.numbers.draw("list", count, |d| d.text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.ink_3))),
+                    .child(self.numbers.draw("list", count, |d| {
+                        d.mt(px(count_drop)).text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.ink_3)
+                    })),
             )
             .child(
                 div()
@@ -1206,6 +1210,8 @@ impl WaftApp {
                                 .when(self.flow_button_text(), |d| d.child(lang.t("逐封处理")))
                                 // Where the tour's 逐封处理 step points (app/tour.rs).
                                 .child(tour::anchor(&self.tour.anchors, "flow"))
+                                // `tooltip={uiText("逐封处理")}`, with or without its words.
+                                .tooltip(crate::compose::tooltip::tip(lang.t("逐封处理"), t, t.dark))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|app, _, _, cx| app.enter_flow(true, cx))),
                         )
@@ -1789,8 +1795,9 @@ impl WaftApp {
         // app/multiselect.rs).
         self.note_viewport(window);
         self.note_row_focus(window);
-        // Whether 全部已读 has room for its words (app/list_view.rs).
+        // Whether 全部已读 has room for its words, and where the title's count sits (app/list_view.rs).
         self.note_filter_widths(window);
+        self.note_title_baseline(window);
         let now = std::time::Instant::now();
         if self.multi.moving(now) || self.list.row_hover.moving(now) {
             window.request_animation_frame();

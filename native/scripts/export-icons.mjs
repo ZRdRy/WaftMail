@@ -63,13 +63,20 @@ for (const [name, file] of [["SuccessIcon", "toast-success"], ["ErrorIcon", "toa
 }
 writeFileSync(path.join(out, "toast-close.svg"), `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>\n`);
 files.push("toast-close");
-// The reader's translate button (TranslateToggleIcon.tsx): lucide's `Languages` as its two glyphs,
-// each in a view box around its own strokes so the glyphs can move and scale on their own.
+// The reader's translate button (TranslateToggleIcon.tsx): one 24-unit icon as React draws it.
+// At rest it is lucide's `Languages` (languages.svg) or, translated, the same strokes with the
+// glyphs' groups moved as motion leaves them (CJK x +8, "A" x -10). During the 420ms swap each
+// glyph is a layer of its own, in the same 24-unit box so it lands on the same pixels.
 const languages = readFileSync(path.join(out, "languages.svg"), "utf8");
 const paths = [...languages.matchAll(/<path d="([^"]+)"\/>/g)].map((m) => m[1]);
-for (const [file, viewBox, d] of [["languages-han", "1 1 14 14", paths.slice(0, 4)], ["languages-latin", "11 11 12 12", paths.slice(4)]]) {
-  const size = viewBox.split(" ")[2];
-  writeFileSync(path.join(out, file + ".svg"), `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${viewBox}" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d.map((p) => `<path d="${p}"/>`).join("")}</svg>\n`);
+const strokes = (d) => d.map((p) => `<path d="${p}"/>`).join("");
+const icon = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>\n`;
+for (const [file, body] of [
+  ["languages-han", strokes(paths.slice(0, 4))],
+  ["languages-latin", strokes(paths.slice(4))],
+  ["languages-translated", `<g transform="translate(8 0)">${strokes(paths.slice(0, 4))}</g><g transform="translate(-10 0)">${strokes(paths.slice(4))}</g>`],
+]) {
+  writeFileSync(path.join(out, file + ".svg"), icon(body));
   files.push(file);
 }
 

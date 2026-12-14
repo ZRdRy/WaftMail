@@ -70,25 +70,33 @@ impl AvatarFace {
     }
 }
 
-/// How long the check mark takes to leave: until both its springs (scale 1 → 0.5, opacity
-/// 1 → 0, `SPRING_TACTILE`) are at rest, as motion waits for them before the letter comes.
-/// (In WebKit the letter shows about 50 ms later still: motion notices the end on its next
-/// frame, React mounts the letter, and its fade starts on the frame after.)
+/// How long the check mark takes to leave (scale 1 → 0.5, opacity 1 → 0, `SPRING_TACTILE`):
+/// motion mounts the letter once both animations have finished, and it times a spring
+/// animation by `calcGeneratorDuration`, the first 50 ms step at which the spring is at rest.
+/// The opacity runs in WAAPI, for which motion traces the spring on a 0..100 scale
+/// (`createGeneratorEasing`), so it rests by the coarse thresholds (0.5, 2/s); the scale
+/// runs in JS on its own values, by the fine ones (0.005, 0.01/s). Both give 500 ms (the
+/// exact rests are 451 and 459 ms; resting the opacity by the fine thresholds in 50 ms steps
+/// would give 600). Reduce Motion leaves only the opacity, also 500 ms.
+/// WebKit (ui-reference "motion-list", untick): the check mark until the frame at 515 ms,
+/// the letter first drawn at 531 ms at opacity 0.40, so its fade began about 517 ms, a frame
+/// after the exit ended, when React had mounted it.
 fn check_exit(reduce: bool) -> Duration {
     static TIMES: OnceLock<[Duration; 2]> = OnceLock::new();
     let times = TIMES.get_or_init(|| {
         let start = Instant::now();
-        let rest = |positional: bool| {
-            let mut scale = Spring::at_rest(SPRING_TACTILE, 1.);
-            let mut opacity = Spring::at_rest(SPRING_TACTILE, 1.).fading();
-            scale.retarget(0.5, start);
-            opacity.retarget(0., start);
-            (1..=3000u64)
-                .map(Duration::from_millis)
-                .find(|d| opacity.sample(start + *d).2 && (!positional || scale.sample(start + *d).2))
-                .unwrap_or(Duration::from_secs(3))
+        // `fading`, so the durations don't depend on this Mac's Reduce Motion.
+        let steps = |from: f32, to: f32| {
+            let mut spring = Spring::at_rest(SPRING_TACTILE, from).fading();
+            spring.retarget(to, start);
+            (0..=400u64)
+                .map(|n| Duration::from_millis(50 * n))
+                .find(|d| spring.sample(start + *d).2)
+                .unwrap_or(Duration::from_secs(20))
         };
-        [rest(true), rest(false)]
+        let opacity = steps(0., 100.);
+        let scale = steps(1., 0.5);
+        [opacity.max(scale), opacity]
     });
     times[reduce as usize]
 }
@@ -510,7 +518,8 @@ mod tests {
     fn unticking_waits_for_the_check_marks_springs_before_the_letter() {
         let m = Morph { checked: false, at: Instant::now() };
         let exit = check_exit(false);
-        // Motion's springs from 1 to 0.5 and 1 to 0 rest after about 0.45 s.
+        // Motion's springs from 1 to 0.5 and 1 to 0 rest after about 0.45 s; motion times
+        // them in 50 ms steps, so 0.5 s (the_letter_returns_when_motions_exit_of_the_check_mark_ends).
         assert!(exit > Duration::from_millis(400) && exit < Duration::from_millis(520), "{exit:?}");
         let f = at(m, 50).unwrap();
         assert!(f.check && f.opacity < 1. && f.scale < 1.);
@@ -519,6 +528,26 @@ mod tests {
         let f = face(m, m.at + exit, false).unwrap();
         assert_eq!(f, AvatarFace { check: false, scale: 0.8, opacity: 0. });
         assert_eq!(face(m, m.at + exit + TRANSITION_FAST.duration, false), None);
+    }
+
+    #[test]
+    fn the_letter_returns_when_motions_exit_of_the_check_mark_ends() {
+        // motion's 50 ms steps: the opacity on WAAPI's 0..100 scale, the scale on its own.
+        assert_eq!(check_exit(false), Duration::from_millis(500));
+        assert_eq!(check_exit(true), Duration::from_millis(500));
+        // WebKit drew the check mark until 515 ms and the letter first at 531 ms, at opacity
+        // 0.40. At 60 Hz the native letter first shows in the frame at 516.7 ms, within the
+        // frame before WebKit's, at about that opacity.
+        let m = Morph { checked: false, at: Instant::now() };
+        let frames = (1..60u64).map(|n| Duration::from_micros(16_667 * n));
+        let (first, f) = frames
+            .map(|d| (d, face(m, m.at + d, false).unwrap()))
+            .find(|(_, f)| !f.check && f.opacity >= 0.05)
+            .unwrap();
+        assert!(first > Duration::from_millis(500) && first <= Duration::from_millis(531), "{first:?}");
+        assert!(f.opacity > 0.3 && f.opacity < 0.6, "{f:?}");
+        let f = face(m, m.at + Duration::from_millis(499), false).unwrap();
+        assert!(f.check, "{f:?}");
     }
 
     #[test]

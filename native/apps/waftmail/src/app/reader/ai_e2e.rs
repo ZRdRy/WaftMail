@@ -21,7 +21,10 @@
 //! 9. 发送前检查附件: a new message that speaks of a deck without attaching it, the decision
 //!    model (System One, at the same stand-in) asked before sending: sending stops at the
 //!    confirmation that says so;
-//! 10. with AI turned off, the panel sets AI up first.
+//! 10. with AI turned off, the panel sets AI up first;
+//! 11. the panel opened on a long mail as soon as its text is there, while its body is still
+//!     being laid out and its frame grows to it, at the top and scrolled: it stays open, as
+//!     React's closes only on a scroll or a resize (what it watches is logged as it changes).
 //!
 //! Each step prints `[ai-e2e] mark <step>` once done and what the panel shows as
 //! `[ai-e2e] panel …` lines.
@@ -39,6 +42,8 @@ use crate::app::WaftApp;
 const USER: &str = "reader@example.test";
 const PASSWORD: &str = "loopback-app-password";
 pub(super) const SUBJECT: &str = "Quarterly plan";
+/// Long mails (tests/reader_ai_e2e.rs), opened in step 11 while their bodies are laid out.
+const LONG_SUBJECTS: [&str; 2] = ["Layout check", "Layout check, scrolled"];
 
 fn thread_by_subject(app: &WaftApp, subject: &str) -> Option<String> {
     app.mailbox.threads.iter().find(|t| t.subject == subject).map(|t| t.id.clone())
@@ -115,7 +120,11 @@ pub(super) async fn wait_for<T>(
             return Ok(found);
         }
         if started.elapsed() > Duration::from_secs(seconds) {
-            return Err(format!("timed out waiting for: {what}"));
+            let dismissed = this.update(cx, |app, _| app.reader.translation.panel_dismissed.clone()).ok().flatten();
+            return Err(match dismissed {
+                Some(why) => format!("timed out waiting for: {what} (the panel had closed by itself: {why})"),
+                None => format!("timed out waiting for: {what}"),
+            });
         }
         cx.background_executor().timer(Duration::from_millis(20)).await;
     }
@@ -305,13 +314,21 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     if refused.failure.as_ref().map(|f| f.0.as_str()) != Some("Key") {
         return Err(format!("not a key failure: {refused:?}"));
     }
+    // 更新密钥 on the panel: a panel already gone is the failure, said at once with the reason.
+    let mut gone = None;
     update(cx, &mut |app, _, cx| {
-        if let Some(panel) = app.reader.translation.panel.as_mut() {
-            panel.fixing = true;
-            panel.setup = None;
+        match app.reader.translation.panel.as_mut() {
+            Some(panel) => {
+                panel.fixing = true;
+                panel.setup = None;
+            }
+            None => gone = Some(app.reader.translation.panel_dismissed.clone().unwrap_or_else(|| "closed, not by itself".into())),
         }
         cx.notify();
     })?;
+    if let Some(why) = gone {
+        return Err(format!("the panel was gone before 更新密钥: {why}"));
+    }
     let fixing = wait_for(this, cx, "the panel sets AI up", 10, |app| Some(app.panel_shown()).filter(|s| s.setting_up)).await?;
     println!("[ai-e2e] setting up: {fixing:?}");
     update(cx, &mut |app, _, cx| {
@@ -358,7 +375,96 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     let setup = wait_for(this, cx, "the panel sets AI up first", 10, |app| Some(app.panel_shown()).filter(|s| s.setting_up)).await?;
     println!("[ai-e2e] off: {setup:?}");
     println!("[ai-e2e] mark off");
+
+    // 11. Opened while the body is laid out, at the top and scrolled: the panel stays.
+    for (subject, scrolled) in [(LONG_SUBJECTS[0], false), (LONG_SUBJECTS[1], true)] {
+        layout_step(this, subject, scrolled, cx).await?;
+    }
+    println!("[ai-e2e] mark layout");
     cx.background_executor().timer(Duration::from_millis(1500)).await;
+    Ok(())
+}
+
+/// What the panel's close rule watches (the window's size, the reader's place) and what moves
+/// under it as a body is laid out (how far the reader can scroll, the body's height).
+fn watched(app: &WaftApp, window: &Window) -> String {
+    let height = app.primary_card().and_then(|c| c.body.as_ref()).map(|b| b.borrow().doc.reader_layout().frame_height);
+    format!(
+        "window {:?} scroll {:?} max {:?} body {:?}",
+        window.viewport_size(),
+        app.reader_scroll.offset().y,
+        app.reader_scroll.max_offset().y,
+        height
+    )
+}
+
+/// Step 11 for one mail: selected, the panel opened on it as soon as its text is there (scrolled
+/// first by as much as the reader allows then, up to 150px, as a reader would), then watched
+/// until nothing has changed for 600 ms. The panel closing on its own fails the step.
+async fn layout_step(this: &WeakEntity<WaftApp>, subject: &str, scrolled: bool, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let id = wait_for(this, cx, "the long mail is listed", 30, |app| thread_by_subject(app, subject)).await?;
+    this.update(cx, |app, cx| {
+        app.select_thread(&id);
+        cx.notify();
+    })
+    .map_err(gone)?;
+    let started = Instant::now();
+    let mut log: Vec<String> = Vec::new();
+    let mut opened = false;
+    let mut since = Instant::now();
+    loop {
+        let (now, gone_why) = this
+            .update_in(cx, |app, window, cx| {
+                cx.notify();
+                if !opened {
+                    let body = app
+                        .reader
+                        .thread
+                        .as_ref()
+                        .and_then(|v| v.cards.first())
+                        .filter(|c| c.msg.subject == subject)
+                        .and_then(|c| c.body.clone())
+                        .filter(|b| !b.borrow().doc.body_text_content().trim().is_empty());
+                    if let Some(body) = body {
+                        if scrolled {
+                            let reachable = f32::from(app.reader_scroll.max_offset().y);
+                            app.reader_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-reachable.min(150.))));
+                        }
+                        let text = {
+                            let mut b = body.borrow_mut();
+                            b.doc.select_all();
+                            b.doc.selected_text().unwrap_or_default()
+                        };
+                        let anchor = (app.reader_left() + 60., 220., 240.);
+                        app.open_text_panel(PanelKind::Ai, text, anchor, &Rc::downgrade(&body), window, cx);
+                        opened = true;
+                    }
+                    return (None, None);
+                }
+                let gone_why = app.reader.translation.panel.is_none().then(|| {
+                    app.reader.translation.panel_dismissed.clone().unwrap_or_else(|| "closed, not by itself".into())
+                });
+                (Some(watched(app, window)), gone_why)
+            })
+            .map_err(gone)?;
+        if let Some(why) = gone_why {
+            return Err(format!("{subject}: the panel closed while the body was laid out: {why}; seen {log:?}"));
+        }
+        if let Some(now) = now {
+            if log.last() != Some(&now) {
+                log.push(now);
+                since = Instant::now();
+            } else if since.elapsed() > Duration::from_millis(600) {
+                break;
+            }
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err(format!("{subject}: never settled: {log:?}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    println!("[ai-e2e] layout {}: open through {} states: {log:?}", if scrolled { "scrolled" } else { "top" }, log.len());
+    this.update_in(cx, |app, window, cx| app.close_translation_panel(true, window, cx)).map_err(gone)?;
     Ok(())
 }
 

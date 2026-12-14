@@ -524,11 +524,12 @@ impl WaftApp {
     /// "motion-list" demo (`LIST_MOTION`), 1.5 s in and a second or so apart, each printed as
     /// `[motion] step <name> <ms>` with the frames after it (`trace_frame`). Side by side
     /// (1280px): the third row ⌘-clicked and Escape (the batch bar), then the third row
-    /// ⌘-clicked twice (its avatar); one column (narrower than 964px, nothing open): the second
-    /// conversation opened and 返回列表. The app quits a second after the last step.
+    /// ⌘-clicked twice (its avatar), then the flow and back (the switch between the Inbox and
+    /// the flow); one column (narrower than 964px, nothing open): the second conversation
+    /// opened and 返回列表. The app quits a second after the last step.
     pub(super) fn list_motion_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let steps: &'static [&'static str] =
-            if self.narrow() { &["narrow-open", "narrow-back", "quit"] } else { &["bar-in", "bar-out", "tick", "untick", "quit"] };
+            if self.narrow() { &["narrow-open", "narrow-back", "quit"] } else { &["bar-in", "bar-out", "tick", "untick", "flow-in", "flow-out", "quit"] };
         cx.spawn_in(window, async move |this, cx| {
             pause(cx, 1500).await;
             for step in steps {
@@ -549,6 +550,8 @@ impl WaftApp {
                             }
                         }
                         "narrow-back" => app.close_overlay(cx),
+                        "flow-in" => app.enter_flow(true, cx),
+                        "flow-out" => app.leave_flow(true, None, cx),
                         _ => cx.quit(),
                     }
                     cx.notify();

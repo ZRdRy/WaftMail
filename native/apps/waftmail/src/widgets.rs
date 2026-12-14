@@ -131,14 +131,26 @@ pub fn px_f(v: f32) -> Pixels {
     px(v)
 }
 
-/// `tabular-nums`: figures of one width.
+/// The interface's `font-feature-settings` (index.css, on `html, body, #root`), which every
+/// element of the document inherits, form controls too (Tailwind's preflight). In San
+/// Francisco: the open "4", another "J", ":" and "+". `main` makes them every font's default
+/// (`gpui::set_default_font_features`); mail is drawn without them (`Smoothed`). Preflight
+/// resets them on `code`, `kbd`, `samp` and `pre`, all in SF Mono here, which has none of them.
+pub fn interface_font_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(["cv02", "cv03", "cv04", "cv11"].map(|tag| (tag.into(), 1)).to_vec()))
+}
+
+/// `tabular-nums`: figures of one width (with the interface's features, which fonts get by
+/// default).
 pub fn tabular_nums() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// Draws its child with macOS font smoothing on, for mail: the reader's frame sets
 /// `-webkit-font-smoothing: auto` (SandboxedEmailFrame.tsx) where the rest of the interface
-/// is `antialiased` (see `gpui::set_font_smoothing` in main).
+/// is `antialiased` (see `gpui::set_font_smoothing` in main). The frame is a document of its
+/// own, so mail doesn't inherit the interface's `font-feature-settings` either: its fonts are
+/// resolved without them while it is laid out and drawn.
 pub struct Smoothed(pub gpui::AnyElement);
 
 impl gpui::Element for Smoothed {
@@ -160,7 +172,7 @@ impl gpui::Element for Smoothed {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> (gpui::LayoutId, ()) {
-        (self.0.request_layout(window, cx), ())
+        (gpui::without_default_font_features(|| self.0.request_layout(window, cx)), ())
     }
 
     fn prepaint(
@@ -172,7 +184,7 @@ impl gpui::Element for Smoothed {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
-        self.0.prepaint(window, cx);
+        gpui::without_default_font_features(|| self.0.prepaint(window, cx));
     }
 
     fn paint(
@@ -185,6 +197,6 @@ impl gpui::Element for Smoothed {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
-        gpui::with_font_smoothing(true, || self.0.paint(window, cx));
+        gpui::without_default_font_features(|| gpui::with_font_smoothing(true, || self.0.paint(window, cx)));
     }
 }

@@ -104,6 +104,10 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     #[cfg(target_os = "macos")]
                     println!("system: dock badge {:?}", super::macos::dock_badge_label());
                     println!("system: bubble {}", super::shell::show_bubble_now(cx));
+                    #[cfg(target_os = "macos")]
+                    if let Some([x, y, w, h]) = super::shell::item_frame(cx) {
+                        println!("system: item frame {x} {y} {w} {h}");
+                    }
                 });
                 wait(cx, 2500).await;
                 cx.update(|cx| {
@@ -656,6 +660,9 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     .background_executor()
                     .spawn(async move { ["firstRun.intro", "firstRun.tour"].iter().try_for_each(|key| seen.set_ui_value(key, "1")) })
                     .await;
+                // The empty directory asked for an account (app/mail.rs); it was added, and the
+                // dialog closed, as after adding one there.
+                cx.update(|cx| on_main(cx, |app, window, cx| app.close_add_account(window, cx)));
                 let _ = core.update_settings(|s| s.send_delay_seconds = 5);
                 send(SystemEvent::Compose);
                 wait_until(cx, 10_000, |cx| !crate::compose::open_windows(cx).is_empty()).await;

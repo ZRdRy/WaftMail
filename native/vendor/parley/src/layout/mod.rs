@@ -43,7 +43,7 @@ pub use crate::editing::{Cursor, Selection};
 // TODO - Move the following to `style` module and submodules.
 
 use crate::style::Brush;
-use crate::{LineHeight, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse};
+use crate::{LineHeight, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse, WordBreak};
 
 /// Style properties.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +63,9 @@ pub struct Style<B: Brush> {
     pub(crate) vertical_align: VerticalAlign,
     /// Per-cluster overflow-wrap setting
     pub(crate) overflow_wrap: OverflowWrap,
+    /// WAFTMAIL: per-cluster `word-break`, for breaking `break-all` words inside as WebKit does
+    /// (see `BreakerState::mark_break_all_opportunity`).
+    pub(crate) word_break: WordBreak,
     /// Per-cluster text-wrap-mode setting
     pub(crate) text_wrap_mode: TextWrapMode,
     /// Per-cluster whitespace collapsing and hanging behavior.

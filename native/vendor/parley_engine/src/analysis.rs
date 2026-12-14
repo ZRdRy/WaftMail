@@ -287,6 +287,28 @@ pub fn webkit_soft_wrap_opportunities(
     crate::webkit_line_break::line_breaks(text, &[(0..text.len(), config)], &icu4x, out);
 }
 
+/// WAFTMAIL: WebKit's `canBreakBefore` (`InlineContentBreaker`, for `line-break` other than
+/// `loose`): whether a word broken inside (`word-break: break-all`, or a first character kept
+/// on its line) may have its next piece start with `c`. Not with punctuation (general categories
+/// Ps, Pe, Pi, Pf, Po) other than "\\", a no-break space, U+2010 or U+2013. WebKit looks at a
+/// UTF-16 code unit: characters past the BMP are surrogates there, which can.
+pub fn webkit_can_break_before(c: char) -> bool {
+    if matches!(c, '\u{2010}' | '\u{2013}' | '\u{a0}') {
+        return false;
+    }
+    if c as u32 > 0xFFFF || c == '\\' {
+        return true;
+    }
+    !matches!(
+        CodePointMapData::<GeneralCategory>::new().get(c),
+        GeneralCategory::OpenPunctuation
+            | GeneralCategory::ClosePunctuation
+            | GeneralCategory::InitialPunctuation
+            | GeneralCategory::FinalPunctuation
+            | GeneralCategory::OtherPunctuation
+    )
+}
+
 #[cfg(feature = "complex-scripts")]
 #[inline(always)]
 fn line_segmenter_impl(opt: LineBreakOptions<'_>) -> LineSegmenterBorrowed<'static> {

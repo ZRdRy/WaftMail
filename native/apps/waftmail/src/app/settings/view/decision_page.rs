@@ -378,7 +378,10 @@ impl WaftApp {
             body = body.child(div().when(ix > 0, |d| d.mt(px(12.))).child(block));
         }
         body = body.children(failure).child(div().mt(px(12.)).child(status));
-        let service_card = card(t, p, vec![Some(services), protocol, Some(body.into_any_element())]);
+        // `{provider === "custom" && <SettingsSelectRow …/>}`: a `false` child, which
+        // SettingsCard leaves out, line and all.
+        let rows = std::iter::once(services).chain(protocol).chain([body.into_any_element()]);
+        let service_card = card(t, p, rows.map(Some).collect());
 
         // The features.
         let feature = |id: &'static str, title: &'static str, description: &'static str, on: bool, set: fn(&mut crate::app::settings::decision::DecisionPage, bool), cx: &mut Context<Self>| {
@@ -784,7 +787,10 @@ impl WaftApp {
                             .pb(px(14.))
                             .pt(px(6.))
                             .child(field)
-                            .child(div().mt(px(8.)).flex().flex_wrap().gap(px(6.)).children(examples)),
+                            // `mt-2`, after the line the `<textarea>` sits on: an inline block on
+                            // its baseline (its bottom edge), so the line's descent, 6 px in
+                            // WebKit, goes on below it (as in ai_reply_page.rs).
+                            .child(div().mt(px(8. + 6.)).flex().flex_wrap().gap(px(6.)).children(examples)),
                     )
                     .into_any_element(),
             )],

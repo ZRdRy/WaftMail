@@ -101,13 +101,17 @@ the desktop one is in `desktop/bench.patch` (`src/bench/`, `WAFT_BENCH=<scenario
 ### 5. `bench.py run`
 
 Runs the scenarios old and new back to back, alternating which client goes first in each
-repetition (A B, B A, A B). `--locked` packs the pairs into build-lock stretches of at most
-14 minutes (`scripts/locked.sh`), so no build runs during them; use it for CPU and latency
-figures. The repository's type checks don't take the lock, so every run also samples, every
-2 s, the load average and the CPU the compilers and linkers on the machine use; a locked
-stretch in which they reached 20 % of a core, or in which a run failed, is moved to
-`<work>/discarded` and run again (`--attempts`, default 3). `--tag` names the series; `--cooldown` shortens the cool-downs. The full-length forms
-measure memory; `idle-cpu` (3 minutes idle) and `read-300` are the shorter locked forms.
+repetition (A B, B A, A B). `--locked` runs the pairs under the build lane of
+`scripts/locked.sh`, so no build runs during them, as many pairs per turn as fit in 14
+minutes; use it for CPU and latency figures. Holding the build lane doesn't make the machine
+quiet: type checks take no lock, and `cargo test` has a lane of its own. So every run also
+samples, every 2 s, the load average, the CPU the compilers and linkers on the machine use, and
+the test lane's holder (`target/.test.lock.holder`). A turn starts only while the test lane is
+free; a pair during which compilers reached 20 % of a core, the test lane was held, or a run
+failed is moved to `<work>/discarded` and run again later (`--attempts`, default 12 per
+pair). Clean pairs are kept, so the command can simply be run again after an interruption.
+`--tag` names the series; `--cooldown` shortens the cool-downs. The full-length forms measure
+memory; `idle-cpu` (3 minutes idle) and `read-300` are the shorter locked forms.
 
 ### 6. `bench.py analyze` (`analyze.py`)
 

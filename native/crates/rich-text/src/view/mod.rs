@@ -34,14 +34,68 @@ pub use theme::{parse_css_color, EditorTheme};
 use element::EditorElement;
 use layout::{line_height, BlockBox, DocLayout, Hit};
 
-/// An image the user pasted. In the compose window these become attachments (TipTap's
-/// `handlePaste` handed them to the host instead of inserting them).
+/// A file the user pasted. In the compose window these become attachments: the compose
+/// window's `onPasteCapture` hands every file on the clipboard to `handleAttachFiles` instead
+/// of letting the editor insert it.
 #[derive(Clone, Debug)]
-pub enum PastedImage {
+pub enum PastedFile {
     /// Image data from the clipboard (a screenshot, an image copied in an app).
     Data(Image),
-    /// An image file copied in the Finder.
+    /// A file of any kind copied in the Finder or Explorer (a document as much as a picture).
     File(PathBuf),
+}
+
+impl PastedFile {
+    /// `file.type.startsWith("image/")`.
+    pub fn is_image(&self) -> bool {
+        match self {
+            PastedFile::Data(_) => true,
+            PastedFile::File(path) => is_image_path(path),
+        }
+    }
+}
+
+/// What a paste of `item` does (`onPasteCapture` in ComposeWindow.tsx): the files it attaches,
+/// then the text and HTML the editor still pastes. A copied file's text is its name or path,
+/// which the browser never exposes (it shows only the file), so a file copy pastes no text.
+/// Any other text pastes beside the files only when every file is an image (rich text with
+/// embedded pictures); otherwise the paste is the files alone. `system_html` is the pasteboard's
+/// HTML flavour, asked for when the item carries none.
+pub fn paste_parts(item: &ClipboardItem, system_html: impl FnOnce() -> Option<String>) -> (Vec<PastedFile>, Option<String>, Option<String>) {
+    let mut text = None;
+    let mut html = None;
+    let mut files = Vec::new();
+    let mut file_copy = false;
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::String(s) => {
+                text = Some(s.text.clone());
+                if let Some(meta) = &s.metadata {
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(meta) {
+                        if let Some(serde_json::Value::String(h)) = map.get(CLIPBOARD_HTML_KEY) {
+                            html = Some(h.clone());
+                        }
+                    }
+                }
+            }
+            ClipboardEntry::Image(image) => files.push(PastedFile::Data(image.clone())),
+            ClipboardEntry::ExternalPaths(paths) => {
+                file_copy |= !paths.paths().is_empty();
+                files.extend(paths.paths().iter().cloned().map(PastedFile::File));
+            }
+        }
+    }
+    if file_copy {
+        text = None;
+        html = None;
+    } else if html.is_none() {
+        html = system_html();
+    }
+    if !files.is_empty() && !(files.iter().all(PastedFile::is_image) && (text.is_some() || html.is_some())) {
+        text = None;
+        html = None;
+    }
+    (files, text, html)
 }
 
 /// What the editor tells its host.
@@ -52,8 +106,9 @@ pub enum RichTextEvent {
     /// The selection moved, or the marks the next typed text gets changed (Command-B at a
     /// caret), without the document changing: the toolbar's active states may have changed.
     SelectionChanged,
-    /// Images were pasted; the paste goes on only if the clipboard also had text or HTML.
-    PastedImages(Vec<PastedImage>),
+    /// Files were pasted (`paste_parts`); the paste goes on only if they are all images and the
+    /// clipboard also had text or HTML.
+    PastedFiles(Vec<PastedFile>),
     /// Command-Enter: send the message.
     Send,
     Focused,
@@ -669,46 +724,27 @@ impl RichTextEditor {
 
     fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
-        let mut text = None;
-        let mut html = None;
-        let mut images = Vec::new();
-        let mut image_files = false;
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::String(s) => {
-                    text = Some(s.text.clone());
-                    if let Some(meta) = &s.metadata {
-                        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(meta) {
-                            if let Some(serde_json::Value::String(h)) = map.get(CLIPBOARD_HTML_KEY) {
-                                html = Some(h.clone());
-                            }
-                        }
-                    }
-                }
-                ClipboardEntry::Image(image) => images.push(PastedImage::Data(image.clone())),
-                ClipboardEntry::ExternalPaths(paths) => {
-                    for p in paths.paths() {
-                        if is_image_path(p) {
-                            images.push(PastedImage::File(p.clone()));
-                            image_files = true;
-                        }
-                    }
-                }
-            }
-        }
-        if html.is_none() {
-            html = pasteboard::read_html();
-        }
-        if !images.is_empty() {
-            cx.emit(RichTextEvent::PastedImages(images));
-            // A copied file's text is its name; the browser exposed only the file.
-            if image_files {
-                text = None;
-                html = None;
-            }
-            if text.is_none() && html.is_none() {
-                return;
-            }
+        self.paste_from(&item, pasteboard::read_html, plain, window, cx);
+    }
+
+    /// A paste of `item` as Command-V pastes the clipboard's, without the system pasteboard
+    /// (the end-to-end runs hand the editor what a copy in the Finder or Explorer leaves).
+    pub fn paste_item(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_from(item, || None, false, window, cx);
+    }
+
+    /// `system_html`: the pasteboard's HTML flavour, read when the item carries none.
+    fn paste_from(
+        &mut self,
+        item: &ClipboardItem,
+        system_html: impl FnOnce() -> Option<String>,
+        plain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (files, text, html) = paste_parts(item, system_html);
+        if !files.is_empty() {
+            cx.emit(RichTextEvent::PastedFiles(files));
         }
         if text.is_none() && html.is_none() {
             return;
@@ -1253,6 +1289,62 @@ mod tests {
         let ev = key_event_for(&keystroke("2", Modifiers { alt: true, ..cmd() }, None)).unwrap();
         assert!(e.key_event(&ev, None).handled);
         assert_eq!(e.html(), "<h2>a</h2><p></p>");
+    }
+
+    fn files(paths: &[&str]) -> ClipboardEntry {
+        ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths.iter().map(PathBuf::from).collect()))
+    }
+
+    fn string(t: &str) -> ClipboardEntry {
+        ClipboardEntry::String(gpui::ClipboardString::new(t.to_owned()))
+    }
+
+    fn png() -> ClipboardEntry {
+        ClipboardEntry::Image(Image::from_bytes(gpui::ImageFormat::Png, vec![0x89, b'P', b'N', b'G']))
+    }
+
+    fn names(files: &[PastedFile]) -> Vec<String> {
+        files
+            .iter()
+            .map(|f| match f {
+                PastedFile::Data(_) => "<image data>".to_owned(),
+                PastedFile::File(p) => p.display().to_string(),
+            })
+            .collect()
+    }
+
+    /// ComposeWindow.tsx `onPasteCapture` and tests/browser/community-feedback.test.mjs: every
+    /// file attaches; a file copy never pastes its name or path; text pastes beside the files
+    /// only when they are all images.
+    #[test]
+    fn a_paste_hands_every_file_over_and_keeps_text_only_beside_images() {
+        let item = |entries: Vec<ClipboardEntry>| ClipboardItem { entries };
+        // Documents copied in the Finder (its text is the names) or Explorer: attached, no text.
+        let (got, text, html) = paste_parts(&item(vec![files(&["/f/报告.pdf", "/f/计划.docx"]), string("报告.pdf\r计划.docx")]), || {
+            Some("<p>stale</p>".into())
+        });
+        assert_eq!(names(&got), ["/f/报告.pdf", "/f/计划.docx"]);
+        assert_eq!((text, html), (None, None));
+        // A picture file copied in the Finder: attached, its name not pasted either.
+        let (got, text, html) = paste_parts(&item(vec![files(&["/f/photo.JPG"]), string("photo.JPG")]), || None);
+        assert_eq!(names(&got), ["/f/photo.JPG"]);
+        assert!(got[0].is_image());
+        assert_eq!((text, html), (None, None));
+        // A picture with text beside it (rich text with an embedded image): both.
+        let (got, text, _) = paste_parts(&item(vec![png(), string("caption")]), || None);
+        assert_eq!(names(&got), ["<image data>"]);
+        assert_eq!(text.as_deref(), Some("caption"));
+        // A picture with only the pasteboard's HTML: both.
+        let (_, text, html) = paste_parts(&item(vec![png()]), || Some("<p><b>caption</b></p>".into()));
+        assert_eq!((text, html.as_deref()), (None, Some("<p><b>caption</b></p>")));
+        // A picture alone: the file, nothing else.
+        let (got, text, html) = paste_parts(&item(vec![png()]), || None);
+        assert_eq!((got.len(), text, html), (1, None, None));
+        // Plain text: no files, the text and the pasteboard's HTML.
+        let (got, text, html) = paste_parts(&item(vec![string("hello")]), || Some("<p>hello</p>".into()));
+        assert!(got.is_empty());
+        assert_eq!((text.as_deref(), html.as_deref()), (Some("hello"), Some("<p>hello</p>")));
+        assert!(!PastedFile::File("/f/计划.docx".into()).is_image());
     }
 
     #[test]

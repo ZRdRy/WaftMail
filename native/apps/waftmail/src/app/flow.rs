@@ -719,8 +719,11 @@ impl WaftApp {
                 (p, if reduce { 0. } else { 4. * (1. - p) })
             }
         });
-        if place.is_some() {
+        if let Some((opacity, y)) = place {
             window.request_animation_frame();
+            // WAFT_MOTION_TRACE: timed against ui-reference's "motion-list" demo (flow-in, flow-out).
+            let view = if self.flow_displayed() { "flow" } else { "inbox" };
+            super::multiselect::trace_frame("mode", format_args!("{view} {y:.2} {opacity:.3}"));
         }
         let panes = if self.flow_displayed() {
             self.render_flow(window, cx)
@@ -1418,8 +1421,14 @@ mod tests {
             for text in texts {
                 let shown = lang.t(text);
                 assert!(!shown.is_empty(), "{lang:?}: {text}");
-                // A few words are written the same in Japanese or traditional Chinese (原文, 封).
-                if !matches!((lang, text), (Lang::Ja | Lang::ZhHant, "原文" | "封")) {
+                // A few are written the same in Japanese or traditional Chinese, as the desktop's
+                // ja.json and zh-Hant.json have them.
+                let same = match lang {
+                    Lang::Ja => ["原文"].as_slice(),
+                    Lang::ZhHant => ["原文", "完成", "封", "返回收件箱"].as_slice(),
+                    _ => [].as_slice(),
+                };
+                if !same.contains(&text) {
                     assert_ne!(shown, text, "{lang:?}: {text}");
                 }
                 assert_eq!(shown.contains("{0}"), text.contains("{0}"), "{lang:?}: {text}");

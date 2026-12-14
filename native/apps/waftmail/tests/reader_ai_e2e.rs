@@ -72,6 +72,11 @@ fn the_reader_asks_ai_about_selected_text() {
         ImapFolder::new("Archive", r"\Archive", 36),
     ];
     folders[0].add(mail("plan@example.test", "Quarterly plan", &now, &format!("<p>{BODY}</p>")), &[]);
+    // Step 11's long mails, laid out while the panel is open on them.
+    let long: String = (1..=240).map(|n| format!("<p>Paragraph {n}: the layout check goes on so the body takes a while to lay out.</p>\r\n")).collect();
+    for (id, subject) in [("layout@example.test", "Layout check"), ("layout-scrolled@example.test", "Layout check, scrolled")] {
+        folders[0].add(mail(id, subject, &now, &long), &[]);
+    }
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 
@@ -306,6 +311,13 @@ fn the_reader_asks_ai_about_selected_text() {
     // 10. With AI off nothing more was asked.
     assert_eq!(at("off").1, at("attachment-check").1);
     assert_eq!(asked.len(), at("off").1);
+
+    // 11. The panel opened on long mails still being laid out stayed open, at the top and
+    // scrolled (the app fails the step if it closes), and asked nothing with AI off.
+    assert_eq!(at("layout").1, at("off").1);
+    for which in ["top", "scrolled"] {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("[ai-e2e] layout {which}: open through "))), "{lines:#?}");
+    }
     drop(imap);
     drop(smtp);
 }

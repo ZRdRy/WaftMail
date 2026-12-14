@@ -7,6 +7,8 @@ mod line_wrapper;
 mod waftmail_glyph_position;
 mod waftmail_autospace;
 mod waftmail_css_text;
+// WAFTMAIL: the features every interface font is resolved with
+mod waftmail_font_features;
 // WAFTMAIL: where interface text wraps, as WebKit wraps it
 mod waftmail_line_break;
 
@@ -65,6 +67,7 @@ pub use waftmail_css_text::{
     NO_FONT_SMOOTHING, set_css_text_boxes, set_font_smoothing, with_font_smoothing,
 };
 pub(crate) use waftmail_css_text::{ceil_to_layout_unit, css_text_boxes, font_smoothing, layout_length};
+pub use waftmail_font_features::{set_default_font_features, without_default_font_features};
 pub(crate) use waftmail_autospace::{autospace_boundaries, autospace_shift, text_autospace_enabled};
 pub(crate) use waftmail_glyph_position::quantize_glyph_x;
 pub use waftmail_line_break::{OverflowWrap, WordBreak, WrapOptions};
@@ -397,6 +400,8 @@ impl TextSystem {
     ///
     /// Panics if the font and none of the fallbacks can be resolved.
     pub fn resolve_font(&self, font: &Font) -> FontId {
+        // WAFTMAIL: with the interface's default features (waftmail_font_features.rs).
+        let font = &*waftmail_font_features::with_default_font_features(font);
         if let Some(CachedFont::Direct(font_id) | CachedFont::Fallback(font_id)) =
             self.font_ids_by_font.read().get(font)
         {
@@ -689,6 +694,8 @@ const MAX_DENSE_FONT_METRICS: usize = 256;
 struct WindowFontCache {
     font_generation: usize,
     font_ids_by_font: FxHashMap<Font, FontId>,
+    /// WAFTMAIL: fonts resolved without the default features (waftmail_font_features.rs).
+    font_ids_without_defaults: FxHashMap<Font, FontId>,
     font_metrics: Vec<Option<FontMetrics>>,
 }
 
@@ -715,6 +722,7 @@ impl WindowTextSystem {
             font_cache: RefCell::new(WindowFontCache {
                 font_generation,
                 font_ids_by_font: FxHashMap::default(),
+                font_ids_without_defaults: FxHashMap::default(),
                 font_metrics: Vec::new(),
             }),
             text_system,
@@ -724,13 +732,18 @@ impl WindowTextSystem {
     /// See [`TextSystem::resolve_font`].
     pub fn resolve_font(&self, font: &Font) -> FontId {
         let generation = self.font_generation();
+        // WAFTMAIL: the text system adds the default features unless they are off right now;
+        // the two answers are kept apart.
+        let plain = waftmail_font_features::default_font_features_off();
         {
             let mut cache = self.font_cache.borrow_mut();
             if cache.font_generation != generation {
                 cache.font_ids_by_font.clear();
+                cache.font_ids_without_defaults.clear();
                 cache.font_generation = generation;
             }
-            if let Some(&font_id) = cache.font_ids_by_font.get(font) {
+            let ids = if plain { &cache.font_ids_without_defaults } else { &cache.font_ids_by_font };
+            if let Some(&font_id) = ids.get(font) {
                 return font_id;
             }
         }
@@ -738,7 +751,8 @@ impl WindowTextSystem {
         let font_id = self.text_system.resolve_font(font);
         let mut cache = self.font_cache.borrow_mut();
         if cache.font_generation == self.font_generation() {
-            cache.font_ids_by_font.insert(font.clone(), font_id);
+            let ids = if plain { &mut cache.font_ids_without_defaults } else { &mut cache.font_ids_by_font };
+            ids.insert(font.clone(), font_id);
         }
         font_id
     }

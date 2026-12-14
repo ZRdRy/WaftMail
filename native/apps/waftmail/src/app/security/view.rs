@@ -468,7 +468,15 @@ impl WaftApp {
                     .child(div().flex().flex_col().gap(px(4.)).pl(px(20.)).text_color(t.ink_2).children(m.hints.iter().map(|hint| {
                         div().relative().child(div().absolute().left(px(-12.5)).top_0().child("•")).child(lang.t(hint))
                     })))
-                    .child(div().text_size(px(11.)).text_color(t.ink_2).child(lang.t("仅供参考，风险等级仍由本地规则判断。")))
+                    // `text-xs`'s line height is a ratio (Tailwind 4: 1rem / 0.75rem), so this
+                    // 11px note is 14.67px tall in the app, not 16.
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(11. * 4. / 3.))
+                            .text_color(t.ink_2)
+                            .child(lang.t("仅供参考，风险等级仍由本地规则判断。")),
+                    )
                     .into_any_element(),
             );
         }

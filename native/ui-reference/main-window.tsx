@@ -7,6 +7,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { App } from "@/App";
+import { uiText } from "@/i18n";
 import { useWaftmailStore, type SettingsTab } from "@/store/useWaftmailStore";
 import type { Account, Folder, MessageDetail, ThreadDetail, ThreadSummary } from "@/types/mail";
 import "@/styles/index.css";
@@ -560,7 +561,9 @@ const MOTION = {
  *   its `s` scale and `o` opacity);
  * - "narrow-open" / "narrow-back" (in a window narrower than 964px): the second conversation
  *   opened, then `selectThread(null)` as 返回列表 does; the one-column pane shown (`pane` "list"
- *   or "reader", its `x` offset and `o` opacity).
+ *   or "reader", its `x` offset and `o` opacity);
+ * - "flow-in" / "flow-out": `setViewMode("flow")` / `setViewMode("inbox")`, as 逐封处理 and its
+ *   way back do; the view shown (`view` "inbox" or "flow", its `y` offset and `o` opacity).
  */
 const LIST_MOTION = {
   run(step: string) {
@@ -586,6 +589,18 @@ const LIST_MOTION = {
           if (!face) return { face: null };
           return { face: face.querySelector("svg") ? "check" : "letter", s: Math.round(matrix(face).a * 1000) / 1000, o: Number(getComputedStyle(face).opacity) };
         }
+        : step.startsWith("flow-")
+          ? () => {
+            // App's container of the view; the Inbox's own is `relative`, the flow's isn't.
+            const host = document.querySelector("div.flex-1.flex.min-w-0.min-h-0.relative.overflow-hidden");
+            return {
+              views: [...(host?.children ?? [])].map((el) => ({
+                view: el.classList.contains("relative") ? "inbox" : "flow",
+                y: Math.round(matrix(el).f * 100) / 100,
+                o: Number(getComputedStyle(el).opacity),
+              })),
+            };
+          }
         : () => {
           // The innermost of the nested flex-1 containers holds the one-column panes.
           const host = [...document.querySelectorAll("div.flex-1.flex.min-w-0.min-h-0.relative.overflow-hidden")].at(-1);
@@ -608,6 +623,10 @@ const LIST_MOTION = {
       if (second) void store.selectThread(second);
     } else if (step === "narrow-back") {
       void store.selectThread(null);
+    } else if (step === "flow-in") {
+      store.setViewMode("flow");
+    } else if (step === "flow-out") {
+      store.setViewMode("inbox");
     }
     const out: Record<string, unknown>[] = [];
     const tick = () => {
@@ -931,7 +950,7 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
   }
   if (demo === "toast-samples-removed") {
     // forgetAccounts' toast once the first real mailbox replaces the samples (useWaftmailStore.ts).
-    toast.success("示例邮件已移除");
+    toast.success(uiText("示例邮件已移除"));
     await pause(1200);
     return;
   }

@@ -543,6 +543,7 @@ impl<B: Brush> ResolvedStyle<B> {
             line_height: self.line_height,
             vertical_align: self.vertical_align,
             overflow_wrap: self.overflow_wrap,
+            word_break: self.word_break,
             text_wrap_mode: self.text_wrap_mode,
             white_space_collapse: self.white_space_collapse,
             locale: self.locale,

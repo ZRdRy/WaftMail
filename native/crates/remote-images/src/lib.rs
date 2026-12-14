@@ -148,6 +148,7 @@ impl RemoteImages {
         }
         #[cfg(feature = "test-roots")]
         if let Some(file) = std::env::var_os("SSL_CERT_FILE") {
+            // scripts/ci/check-release-binary.sh recognizes this feature by this message.
             let pem = std::fs::read(&file).map_err(|e| format!("SSL_CERT_FILE: {e}"))?;
             for cert in reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| e.to_string())? {
                 builder = builder.add_root_certificate(cert);

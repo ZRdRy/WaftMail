@@ -12,6 +12,8 @@ pub struct CubicBezier(pub f32, pub f32, pub f32, pub f32);
 pub const EASE_APPLE: CubicBezier = CubicBezier(0.22, 1.0, 0.36, 1.0);
 /// Tailwind's default `transition-timing-function`, which `transition-all` uses.
 pub const EASE_TAILWIND: CubicBezier = CubicBezier(0.4, 0.0, 0.2, 1.0);
+/// CSS's `ease` keyword (`.press-scale`'s colour transitions, for one).
+pub const EASE_CSS: CubicBezier = CubicBezier(0.25, 0.1, 0.25, 1.0);
 
 impl CubicBezier {
     /// The output progress at input progress `x` (0 to 1), as browsers solve it: the curve's
@@ -244,6 +246,14 @@ impl Transition {
         let progress = self.tween.ease.at(elapsed.as_secs_f32() / self.duration.as_secs_f32());
         (self.from + (self.to - self.from) * progress, false)
     }
+}
+
+/// `a` moved `p` of the way to `b` as a CSS transition moves a colour: in sRGB with
+/// premultiplied alpha.
+pub fn mix_colors(a: gpui::Rgba, b: gpui::Rgba, p: f32) -> gpui::Rgba {
+    let alpha = a.a + (b.a - a.a) * p;
+    let channel = |x: f32, y: f32| if alpha > 0. { (x * a.a + (y * b.a - x * a.a) * p) / alpha } else { y };
+    gpui::Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }
 }
 
 // ------------------------------------------------------------------------- Reduce Motion

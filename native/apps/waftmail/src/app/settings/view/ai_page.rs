@@ -335,6 +335,7 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(2.))
+                    .text_center()
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .font_weight(FontWeight::MEDIUM)

@@ -11,10 +11,12 @@
 # - multiselect: the second to fourth rows ⌘-clicked, at 1280 (the batch bar);
 # - row-focus: the first row focused from the keyboard (its focus ring), at 1280. WebKit draws
 #   the ring only in a key window after a key press, so the reference is captured on screen by
-#   target/webkit-interact (a click on the row, then Escape), the native window by
+#   target/webkit-interact (a click on the row, then Escape, then the pointer moved off it to
+#   the reader, so the row shows no hover actions), the native window by
 #   capture-native.sh (whose window is the key window).
 #
 # Usage: scripts/compare-multiselect.sh <out-dir> [widths|multiselect|row-focus ...]
+# (WAFT_WIDTHS="963 740" limits the widths.)
 # Needs target/ui-snapshot, target/ui-compare, target/webkit-interact (swiftc -O
 # scripts/<name>.swift -o target/<name>) and a release build. Holds scripts/locked.sh's lock
 # while it captures the client, so no build replaces the binary meanwhile.
@@ -50,7 +52,7 @@ compare() { # <name> <regions...>
 for part in "${parts[@]}"; do
   case "$part" in
     widths)
-      for w in 1280 963 800 740 640; do
+      for w in ${WAFT_WIDTHS:-1280 963 800 740 640}; do
         # The sidebar folds at 740 or less; one column below 964.
         side=220
         if [ "$w" -le 740 ]; then side=92; fi
@@ -92,7 +94,7 @@ for part in "${parts[@]}"; do
         lang=${v#*-}
         dark=()
         if [ "$theme" = dark ]; then dark=(--dark); fi
-        ./target/webkit-interact "$ref/sel/main-$v.html" 1280 820 ${dark[@]+"${dark[@]}"} --wait 0.5 --click 420,250 --wait 0.3 --key escape --wait 0.6 --shot "$out/ref-row-focus-$v.png" >/dev/null 2>&1
+        ./target/webkit-interact "$ref/sel/main-$v.html" 1280 820 ${dark[@]+"${dark[@]}"} --wait 0.5 --click 420,250 --wait 0.3 --key escape --move 900,700 --wait 0.6 --shot "$out/ref-row-focus-$v.png" >/dev/null 2>&1
         scripts/capture-native.sh --theme "$theme" --lang "$lang" --select t01 --demo row-focus --backdrop "$out/gpui-row-focus-$v.png"
         compare "row-focus-$v" "list:220,90,368,730" "row:224,170,360,92"
       done

@@ -52,6 +52,7 @@ unsafe extern "C" {
     fn waft_menu_bar_bubble(item: *const c_void, title: *const c_char, detail: *const c_char);
 
     // macos/shell.m
+    fn waft_native_item_frame(item: *const c_void, out: *mut f64);
     fn waft_native_window_hide(view: *mut c_void);
     fn waft_native_window_show(view: *mut c_void);
     fn waft_native_window_visible(view: *mut c_void) -> bool;
@@ -201,6 +202,13 @@ pub fn item_watch(item: *const c_void) {
 
 pub fn item_unwatch() {
     unsafe { waft_menu_bar_unwatch() }
+}
+
+/// The item's frame in points from the main screen's top left: x, y, width, height.
+pub fn item_frame(item: *const c_void) -> [f64; 4] {
+    let mut out = [0.; 4];
+    unsafe { waft_native_item_frame(item, out.as_mut_ptr()) };
+    out
 }
 
 pub fn item_bubble(item: *const c_void, title: &str, detail: &str) {

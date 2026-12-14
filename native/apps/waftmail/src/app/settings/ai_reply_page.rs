@@ -27,6 +27,10 @@ const LABEL_LIMIT: usize = 16;
 const PROMPT_LIMIT: usize = 500;
 const GUIDANCE_LIMIT: usize = 1000;
 /// `#007AFF`: 添加…, and the default tone's dot.
+/// A `<textarea>` is inline: its baseline is its bottom edge, so the line it sits on goes on
+/// below it by the strut's descent. Measured in WebKit under both text areas' boxes (zh-CN and
+/// en alike): the divider after an open item is 6 px lower than its padding alone puts it.
+const TEXTAREA_LINE_DESCENT: f32 = 6.;
 const SYSTEM_BLUE: Rgba = Rgba { r: 0., g: 122. / 255., b: 1., a: 1. };
 
 /// Which list an item is in.
@@ -188,22 +192,24 @@ impl WaftApp {
                 if page.pending.is_none() && page.source != source {
                     let prefs = prefs_of(source.0.as_ref(), lang);
                     page.source = source;
-                    self.show_ai_reply_prefs(prefs, cx);
+                    self.show_ai_reply_prefs(prefs, true, cx);
                 }
             }
         }
     }
 
-    /// `setPrefs`: the page shows `prefs`, its fields too (an item gone is no longer edited).
-    fn show_ai_reply_prefs(&mut self, prefs: AiReplySettings, cx: &mut Context<Self>) {
+    /// `setPrefs`: the page shows `prefs`; with `fields`, its fields are set to them too (prefs
+    /// from elsewhere, or 撤销), else they keep what is typed in them. An item gone is no
+    /// longer edited.
+    fn show_ai_reply_prefs(&mut self, prefs: AiReplySettings, fields: bool, cx: &mut Context<Self>) {
         let Some(page) = self.settings.ai.reply.as_mut() else { return };
-        if page.guidance.read(cx).text() != prefs.guidance {
+        if fields && page.guidance.read(cx).text() != prefs.guidance {
             let text = prefs.guidance.clone();
             page.guidance.update(cx, |f, cx| f.set_text(&text, cx));
         }
         if let Some(editing) = &page.editing {
             match editing.list.of(&prefs).iter().find(|p| p.id == editing.id) {
-                Some(item) => {
+                Some(item) if fields => {
                     for (field, text) in [(&editing.label, &item.label), (&editing.prompt, &item.prompt)] {
                         if field.read(cx).text() != text.as_str() {
                             let text = text.clone();
@@ -211,6 +217,7 @@ impl WaftApp {
                         }
                     }
                 }
+                Some(_) => {}
                 None => page.editing = None,
             }
         }
@@ -218,8 +225,13 @@ impl WaftApp {
         cx.notify();
     }
 
-    /// `change(next, now)`: shown at once, saved 400 ms after the last change or `now`.
+    /// `change(next, now)`: shown at once, saved 400 ms after the last change or `now`. The
+    /// fields are set to `next` only for 撤销 (`fields`); a change made in them stays as typed.
     fn change_ai_reply(&mut self, next: AiReplySettings, now: bool, cx: &mut Context<Self>) {
+        self.change_ai_reply_with(next, now, false, cx)
+    }
+
+    fn change_ai_reply_with(&mut self, next: AiReplySettings, now: bool, fields: bool, cx: &mut Context<Self>) {
         let Some(page) = self.settings.ai.reply.as_mut() else {
             // The page is gone (a toast's 撤销 after it was left): saved as it is.
             self.change_setting(Change::AiReply(Some(next)), cx);
@@ -227,7 +239,7 @@ impl WaftApp {
         };
         page.pending = Some(next.clone());
         page.timer = None;
-        self.show_ai_reply_prefs(next, cx);
+        self.show_ai_reply_prefs(next, fields, cx);
         if now {
             self.flush_ai_reply(cx);
         } else if let Some(page) = self.settings.ai.reply.as_mut() {
@@ -350,7 +362,7 @@ impl WaftApp {
         self.change_setting(Change::AiReply(None), cx);
         if let Some(page) = self.settings.ai.reply.as_mut() {
             page.source = (None, lang);
-            self.show_ai_reply_prefs(default_ai_reply(lang), cx);
+            self.show_ai_reply_prefs(default_ai_reply(lang), true, cx);
         }
         let undo = Some((lang.t("撤销"), MenuAction::AiReplyPrefs(before, true)));
         self.toast(ToastKind::Normal, lang.t("已恢复默认的快捷回复与语气"), undo, cx);
@@ -360,7 +372,7 @@ impl WaftApp {
     /// `updateSettings({ aiReply: before })`).
     pub(crate) fn undo_ai_reply_prefs(&mut self, before: Option<AiReplySettings>, restored: bool, cx: &mut Context<Self>) {
         match before {
-            Some(prefs) if !restored => self.change_ai_reply(prefs, true, cx),
+            Some(prefs) if !restored => self.change_ai_reply_with(prefs, true, true, cx),
             before => self.change_setting(Change::AiReply(before), cx),
         }
     }
@@ -423,6 +435,8 @@ impl WaftApp {
             );
         }
         let step = |ms: u64| Duration::from_millis(ms);
+        // A field's `Changed` reaches the page when the update it was emitted in ends (as each
+        // keystroke is an update of its own), so what follows typing is in the next update.
         let type_in = |field: &Entity<Field>, text: &str, cx: &mut Context<Self>| {
             field.update(cx, |f, cx| {
                 f.set_text(text, cx);
@@ -435,13 +449,16 @@ impl WaftApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 report(app, "opened", cx);
                 app.edit_ai_reply_preset(Some((PresetList::QuickReplies, "confirm".into())), window, cx);
-                let Some((_, Some((label, prompt)))) = app.ai_reply_page_fields() else { return };
+                let Some((_, Some((label, _)))) = app.ai_reply_page_fields() else { return };
                 let focused = label.read(cx).is_focused(window);
                 println!("settings-ai-reply-e2e: name focused {focused}");
                 type_in(&label, "确认收到啦", cx);
-                type_in(&prompt, "确认收到，下周一前回复细节", cx);
-                report(app, "typed", cx);
             });
+            let _ = this.update_in(cx, |app, _, cx| {
+                let Some((_, Some((_, prompt)))) = app.ai_reply_page_fields() else { return };
+                type_in(&prompt, "确认收到，下周一前回复细节", cx);
+            });
+            let _ = this.update_in(cx, |app, _, cx| report(app, "typed", cx));
             executor.timer(step(700)).await;
             let _ = this.update_in(cx, |app, _, cx| {
                 report(app, "400 ms later", cx);
@@ -453,10 +470,15 @@ impl WaftApp {
                 report(app, "a name too long", cx);
                 app.add_ai_reply_preset(PresetList::Tones, window, cx);
                 report(app, "a tone added", cx);
-                let id = app.ai_reply_shown().tones.last().map(|t| t.id.clone()).unwrap_or_default();
-                let Some((_, Some((label, prompt)))) = app.ai_reply_page_fields() else { return };
+                let Some((_, Some((label, _)))) = app.ai_reply_page_fields() else { return };
                 type_in(&label, "轻松", cx);
+            });
+            let _ = this.update_in(cx, |app, _, cx| {
+                let Some((_, Some((_, prompt)))) = app.ai_reply_page_fields() else { return };
                 type_in(&prompt, "轻松一点", cx);
+            });
+            let _ = this.update_in(cx, |app, _, cx| {
+                let id = app.ai_reply_shown().tones.last().map(|t| t.id.clone()).unwrap_or_default();
                 app.choose_default_tone(&id, cx);
                 report(app, "the new tone the default", cx);
                 app.remove_ai_reply_preset(PresetList::QuickReplies, "decline", cx);
@@ -469,8 +491,8 @@ impl WaftApp {
                 report(app, "撤销", cx);
                 let Some((guidance, _)) = app.ai_reply_page_fields() else { return };
                 type_in(&guidance, "落款写「Alex」", cx);
-                app.close_settings(window, cx);
             });
+            let _ = this.update_in(cx, |app, window, cx| app.close_settings(window, cx));
             executor.timer(step(300)).await;
             let _ = this.update_in(cx, |app, window, cx| {
                 report(app, "closed before it was saved", cx);
@@ -609,6 +631,7 @@ impl WaftApp {
                         .flex_col()
                         .gap(px(8.))
                         .when(list == PresetList::Tones, |d| d.pl(px(26.)))
+                        .pb(px(TEXTAREA_LINE_DESCENT))
                         .child(frame(&e.label, false, cx))
                         .child(frame(&e.prompt, true, cx))
                 });
@@ -646,7 +669,7 @@ impl WaftApp {
         tones.extend(list_rows(PresetList::Tones, cx));
         let guidance = div()
             .child(heading("每次回复都遵守", "写给 AI 的长期偏好，所有 AI 回复都会照做"))
-            .child(div().px(px(16.)).pb(px(14.)).pt(px(6.)).child(frame(&page.guidance, true, cx)))
+            .child(div().px(px(16.)).pb(px(14. + TEXTAREA_LINE_DESCENT)).pt(px(6.)).child(frame(&page.guidance, true, cx)))
             .into_any_element();
         let mut blocks = vec![card(t, p, replies), card(t, p, tones), card(t, p, vec![Some(guidance)])];
         if self.settings.values.ai_reply.is_some() {

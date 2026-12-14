@@ -2,9 +2,10 @@
 // Source/WebKit/UIProcess/mac/WebDateTimePickerMac.mm), built as WebKit builds it: AppKit's
 // NSDatePicker in its calendar style (year, month and day), 139 by 148 points, in a borderless
 // child window of the page's window whose top left corner is the field's bottom left. The
-// window never takes the keyboard (the field keeps it), draws the control background with a
-// 0.5pt border, square at the top left where it meets the field and rounded 10pt elsewhere, and
-// follows the page's light or dark appearance. The picker reads and writes wall-clock dates as
+// window never takes the keyboard (the field keeps it), has the window shadow, draws the
+// control background 0.5pt in from its sides, square at the top left where it meets the field
+// and rounded 10pt elsewhere, and follows the page's light or dark appearance. Captured beside
+// WebKit's own calendar (same value, limit and place) it matches it pixel for pixel. The picker reads and writes wall-clock dates as
 // UTC timestamps, as WebKit gives it them, so the time zone plays no part.
 //
 // Called from src/datetime_popover.rs on the main thread.
@@ -27,6 +28,8 @@ typedef void (*WaftDateChosen)(double ms);
     if (!self)
         return nil;
     [self setAllowsToolTipsWhenApplicationIsInactive:NO];
+    [self setHasShadow:YES];
+    [self setMovable:NO];
     [self setBackgroundColor:[NSColor clearColor]];
     [self setOpaque:NO];
     [self setTitleVisibility:NSWindowTitleHidden];
@@ -55,7 +58,7 @@ typedef void (*WaftDateChosen)(double ms);
     [NSGraphicsContext saveGraphicsState];
     [[NSColor controlBackgroundColor] setFill];
 
-    NSRect rect = NSInsetRect(self.bounds, kWindowBorderSize, kWindowBorderSize);
+    NSRect rect = NSInsetRect(self.bounds, kWindowBorderSize, 0);
     NSPoint topLeft = NSMakePoint(NSMinX(rect), NSMaxY(rect));
     NSPoint topRight = NSMakePoint(NSMaxX(rect), NSMaxY(rect));
     NSPoint bottomRight = NSMakePoint(NSMaxX(rect), NSMinY(rect));
@@ -72,10 +75,21 @@ typedef void (*WaftDateChosen)(double ms);
     [path lineToPoint:topLeft];
     [path fill];
 
-    [[NSColor colorWithCalibratedWhite:0 alpha:0.25] setStroke];
-    [path setLineWidth:kWindowBorderSize];
-    [path stroke];
     [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+// WebKit's WKEscapeHandlingDatePicker takes the first responder only when the calendar was
+// opened from the keyboard; opened by a click (the only way here) it never does, so AppKit
+// doesn't make it the first responder as its window comes on screen, and the chosen day is
+// drawn on a grey square rather than in the accent colour.
+@interface WaftCalendarView : NSDatePicker
+@end
+
+@implementation WaftCalendarView
+- (BOOL)acceptsFirstResponder
+{
+    return NO;
 }
 @end
 
@@ -156,7 +170,7 @@ void *waft_date_picker_show(void *ns_view, double x, double y, double w, double 
     [picker placeUnder:NSMakeRect(x, y, w, h)];
 
     NSTimeZone *utc = [NSTimeZone timeZoneWithName:@"UTC"];
-    picker.picker = [[NSDatePicker alloc] initWithFrame:NSMakeRect(0, 0, kCalendarWidth, kCalendarHeight)];
+    picker.picker = [[WaftCalendarView alloc] initWithFrame:NSMakeRect(0, 0, kCalendarWidth, kCalendarHeight)];
     [picker.picker setBezeled:NO];
     [picker.picker setDrawsBackground:NO];
     [picker.picker setDatePickerStyle:NSDatePickerStyleClockAndCalendar];
@@ -164,6 +178,7 @@ void *waft_date_picker_show(void *ns_view, double x, double y, double w, double 
     [picker.picker setTimeZone:utc];
     [picker.picker setTarget:picker];
     [picker.picker setAction:@selector(didChooseDate:)];
+    [picker.picker setFocusRingType:NSFocusRingTypeNone];
 
     WaftDatePickerBackdrop *backdrop = [[WaftDatePickerBackdrop alloc] initWithFrame:NSMakeRect(0, 0, kCalendarWidth, kCalendarHeight)];
     [picker.window setContentView:backdrop];
@@ -200,12 +215,16 @@ void waft_date_picker_click(void *handle, double x, double y)
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
     NSWindow *window = picker.window;
     NSPoint point = NSMakePoint(x, NSHeight(window.frame) - y);
-    NSEventType types[2] = { NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp };
-    for (int i = 0; i < 2; i++) {
-        NSEvent *event = [NSEvent mouseEventWithType:types[i] location:point modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
-                                        windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:i == 0 ? 1 : 0];
-        [window sendEvent:event];
-    }
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now
+                                   windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0 timestamp:now
+                                 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+    // The picker follows the press in a loop of its own that waits for the release, as AppKit
+    // controls do: the release is queued first, for that loop to find, or the press never
+    // returns (where the system reports no button down, as on CI's machines, the loop waits).
+    [NSApp postEvent:up atStart:YES];
+    [window sendEvent:down];
 }
 
 double waft_date_picker_value(void *handle)

@@ -102,4 +102,5 @@ pub const ICONS: &[(&str, &[u8])] = &[
     ("icons/toast-close.svg", include_bytes!("../assets/icons/toast-close.svg")),
     ("icons/languages-han.svg", include_bytes!("../assets/icons/languages-han.svg")),
     ("icons/languages-latin.svg", include_bytes!("../assets/icons/languages-latin.svg")),
+    ("icons/languages-translated.svg", include_bytes!("../assets/icons/languages-translated.svg")),
 ];

@@ -1,23 +1,26 @@
 //! Attachments as ComposeWindow.tsx takes them (`handleAttachFiles`): from the file picker,
-//! pasted images, and files dragged onto the window. A file over 20 MB is refused with a
+//! files pasted into the body (documents as well as pictures: `onPasteCapture`), and files
+//! dropped anywhere on the window (`onDropCapture`). A file over 20 MB is refused with a
 //! toast. The rest are read one at a time, only one file's bytes in memory at once (the
 //! app's `attachmentQueue`), each handed over once to staging (`stage_attachment`) so the
 //! draft only carries its token; if staging fails the bytes travel inline. While files are
 //! being read the window can't be closed, sent, saved or discarded.
 //!
-//! The app's window takes no dropped files (Tauri keeps the drop to itself); dropping a file
-//! here attaches it as the picker would.
+//! A drop on the body, the address fields or anywhere else attaches the files as the picker
+//! would; nothing of them goes into the text.
 
 use std::path::PathBuf;
 
 use base64::Engine as _;
 use gpui::{div, prelude::*, px, Context, ExternalPaths, PathPromptOptions, Window};
 use waftmail_core::models::ComposeAttachment;
-use waftmail_rich_text::PastedImage;
+use waftmail_rich_text::PastedFile;
 
 use super::super::reply::ui_text;
 use super::super::toast::ToastKind;
+use super::super::tooltip::{self, tip};
 use super::{mime_for, ComposeWindow, MAX_ATTACHMENT};
+use crate::scrollbar::{self, gutter_px};
 use crate::theme::Theme;
 use crate::widgets::icon;
 
@@ -61,18 +64,18 @@ impl ComposeWindow {
         self.attach(files, cx);
     }
 
-    /// Pasted images (`handlePaste`): image data from the clipboard is named `image.<type>`,
-    /// as WebKit names it; an image file copied in the Finder keeps its name.
-    pub(crate) fn attach_pasted(&mut self, images: Vec<PastedImage>, cx: &mut Context<Self>) {
-        let files = images
+    /// Pasted files (`onPasteCapture`): image data from the clipboard is named `image.<type>`,
+    /// as WebKit names it; a file copied in the Finder or Explorer keeps its name.
+    pub(crate) fn attach_pasted(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
+        let files = files
             .into_iter()
-            .map(|image| match image {
-                PastedImage::File(path) => {
+            .map(|file| match file {
+                PastedFile::File(path) => {
                     let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     (Incoming { filename, mime: mime_for(&path), source: Source::Path(path) }, size)
                 }
-                PastedImage::Data(image) => {
+                PastedFile::Data(image) => {
                     let size = image.bytes.len() as u64;
                     let incoming = Incoming {
                         filename: format!("image.{}", image.format.extension()),
@@ -163,16 +166,33 @@ impl ComposeWindow {
         }
     }
 
-    /// The strip of attachment chips above the toolbar: a paperclip, the file's name and ×.
-    pub(super) fn render_attachments(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// The strip of attachment chips above the toolbar: a paperclip, the file's name (cut short
+    /// with its whole name on hover) and ×. At most a quarter of the window tall (`max-h-[25vh]`);
+    /// more chips scroll, with the app's scrollbar.
+    pub(super) fn render_attachments(&self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if self.attachments.is_empty() {
             return None;
         }
+        let max_height = f32::from(window.viewport_size().height) * 0.25;
+        let gutter = gutter_px(&scrollbar::Source::Div(&self.attachments_scroll));
+        let dark = self.dark;
         Some(
-            div().border_t_1().border_color(t.border_subtle).child(
-                div().px(px(16.)).py(px(6.)).flex().flex_wrap().gap(px(6.)).children(self.attachments.iter().enumerate().map(
-                    |(i, a)| {
+            div().relative().border_t_1().border_color(t.border_subtle).child(
+                div()
+                    .id("attachments")
+                    .max_h(px(max_height))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.attachments_scroll)
+                    .pl(px(16.))
+                    .pr(px(16.) + gutter)
+                    .py(px(6.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(self.attachments.iter().enumerate().map(|(i, a)| {
                         div()
+                            .max_w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(6.))
@@ -184,17 +204,26 @@ impl ComposeWindow {
                             .py(px(4.))
                             .text_size(px(11.5))
                             .line_height(px(17.25))
-                            .child(icon("paperclip", 12., t.ink))
-                            .child(a.filename.clone())
+                            .child(div().flex_none().child(icon("paperclip", 12., t.ink)))
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("attachment-name-{i}")))
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(a.filename.clone())
+                                    .tooltip(tip(a.filename.clone(), t, dark))
+                                    .tooltip_show_delay(tooltip::DELAY),
+                            )
                             .child(
                                 div()
                                     .id(gpui::SharedString::from(format!("attachment-x-{i}")))
+                                    .flex_none()
                                     .child("×")
                                     .on_click(cx.listener(move |view, _, _, cx| view.remove_attachment(i, cx))),
                             )
-                    },
-                )),
-            ),
+                    })),
+            )
+            .children(scrollbar::scrollbar(t, scrollbar::Source::Div(&self.attachments_scroll), 0.)),
         )
     }
 }

@@ -812,7 +812,7 @@ GPUI 的 `Animation` 只提供时长加 easing 函数，没有弹簧。需要自
 
 ### 6.5 减少动态效果
 
-- `App.tsx` 和撰写窗口都包了 `<MotionConfig reducedMotion="user">`：系统开启「减少动态效果」时，motion 跳过位移、缩放、旋转和 `layout` 动画，保留透明度、高度、颜色。
+- `App.tsx` 和撰写窗口都包了 `<MotionConfig reducedMotion="user">`：系统开启「减少动态效果」时，motion 让 `positionalKeys`（motion-dom 14.14 `render/utils/keys-position.mjs`：`width`、`height`、`top`、`left`、`right`、`bottom` 和全部变换，即位移、缩放、旋转）直接跳到终值，`layout` 动画也跳过；透明度、颜色、`margin` 等其他值照常动画。高度也会跳：WebKit 实测批量操作栏在减少动态效果下高度一帧到 36px，`marginTop` 和透明度仍走 160ms（多选助手 2026-12-14，ui-reference `motion-list-reduced`）。
 - 全局 CSS（L723–730）：`*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }`。
 - AI 专用（L638–649）：shimmer 改为纯 `--waftmail-accent-text`，breathe、caret、skeleton 停止。
 - 4 处加载圈有 `motion-reduce:animate-none`。

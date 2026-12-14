@@ -28,6 +28,7 @@ mod test_roots {
             .unwrap_or_else(|e| panic!("SSL_CERT_FILE {}: {e:?}", std::path::Path::new(&file).display()));
         certificates
             .map(|cert| {
+                // scripts/ci/check-release-binary.sh recognizes this feature by this message.
                 let cert = cert.expect("certificate in SSL_CERT_FILE");
                 webpki::anchor_from_trusted_cert(&cert).expect("usable trust anchor").to_owned()
             })

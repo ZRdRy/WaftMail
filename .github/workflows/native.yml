@@ -109,6 +109,13 @@ jobs:
         continue-on-error: true
         run: pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
 
+      # The same on the Apple silicon runner, whose desktop is 1024x768 too (runs 2 to 7). The
+      # script leaves a display that is already large enough alone.
+      - name: Enlarge the screen
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+
       - name: Limit parallel compilers
         if: matrix.jobs
         run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"
@@ -134,6 +141,14 @@ jobs:
       - name: Build the release binary
         id: build
         run: cargo build --release --locked -p waftmail-native
+
+      # The plain release build has none of the test-only features (scripts/ci/
+      # check-release-binary.sh). Checked here, before any `cargo test` below rebuilds
+      # target/release/waftmail-native with its dev-dependencies' features.
+      - name: Check the release binary has no test-only features
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: sh scripts/ci/check-release-binary.sh "target/release/waftmail-native$EXE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -221,4 +221,33 @@ impl ComposeWindow {
     pub(crate) fn toast_list(&self) -> Vec<String> {
         self.toasts.titles()
     }
+
+    /// The account the message is sent from (`accountId`).
+    pub(crate) fn sender_id(&self) -> &str {
+        &self.account_id
+    }
+
+    /// The account picker opened, as a click on the From row opens it.
+    pub(crate) fn open_from_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_from(window, cx);
+    }
+
+    /// The account the open picker's focus is on.
+    pub(crate) fn from_picker_focus(&self) -> Option<String> {
+        self.from_open.then(|| self.env.accounts.get(self.from_key.0).map(|a| a.id.clone())).flatten()
+    }
+
+    /// The subject field focused, as a click in it would.
+    pub(crate) fn focus_subject(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.subject.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// The middles of the To field and of the body as last drawn, in the window: where a file
+    /// dragged from the Finder or Explorer is dropped on them.
+    pub(crate) fn drop_points(&self, cx: &gpui::App) -> Option<[gpui::Point<gpui::Pixels>; 2]> {
+        let to = self.fields[0].input.read(cx).bounds()?;
+        let body = self.editor.read(cx).bounds()?;
+        Some([to.center(), body.center()])
+    }
 }

@@ -515,6 +515,31 @@ pub fn latest_reply_message(messages: &[MessageDetail]) -> Option<&MessageDetail
     messages.iter().rev().find(|m| !m.is_draft).or_else(|| messages.last())
 }
 
+/// What `editAsNewFields` returns: a sent message's fields for a separate new draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditAsNewFields {
+    pub account_id: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub html_body: String,
+}
+
+/// `editAsNewFields` (再次编辑): the sent message's account, recipients (Bcc included), subject
+/// and body, sanitized as a quote is; nothing ties the new draft to the conversation.
+pub fn edit_as_new_fields(msg: &MessageDetail) -> EditAsNewFields {
+    let emails = |people: &[Participant]| people.iter().map(|p| p.email.clone()).collect();
+    EditAsNewFields {
+        account_id: msg.account_id.clone(),
+        to: emails(&msg.to),
+        cc: emails(&msg.cc),
+        bcc: emails(&msg.bcc),
+        subject: msg.subject.clone(),
+        html_body: sanitize_quote_html(&msg.html_body, &msg.text_body).map(|(html, _)| html).unwrap_or_default(),
+    }
+}
+
 /// `replyFields`.
 pub fn reply_fields(
     msg: &MessageDetail,
@@ -605,4 +630,66 @@ pub fn signature_html(signature: &str) -> String {
         return String::new();
     }
     format!("<br/><br/><div style=\"color:#6e6e73;font-size:13px;\">{}</div>", escape_text(signature).replace('\n', "<br/>"))
+}
+
+#[cfg(test)]
+mod edit_as_new_tests {
+    use super::*;
+
+    fn person(name: &str, email: &str) -> Participant {
+        Participant { name: name.into(), email: email.into() }
+    }
+
+    fn sent(html: &str, text: &str) -> MessageDetail {
+        let mut msg: MessageDetail = serde_json::from_value(serde_json::json!({
+            "id": "sent", "threadId": "t-2", "accountId": "unread-fixture", "rfcMessageId": "sent@example.test",
+            "subject": "Project plan", "snippet": "", "from": { "name": "Fixture", "email": "me@example.test" },
+            "to": [], "cc": [], "bcc": [], "date": 1_700_000_000_000_i64, "isUnread": false, "isStarred": false,
+            "isDraft": false, "isSent": true, "htmlBody": "", "textBody": "", "trackerCount": 0,
+            "trackerVendors": [], "attachments": [],
+        }))
+        .expect("MessageDetail");
+        msg.to = vec![person("Sender", "sender@example.test")];
+        msg.cc = vec![person("", "team@example.test")];
+        msg.bcc = vec![person("", "private@example.test")];
+        msg.reply_to = Some(vec![person("", "elsewhere@example.test")]);
+        msg.html_body = html.into();
+        msg.text_body = text.into();
+        msg
+    }
+
+    /// unread-reader.test.mjs: the copy keeps the account, every recipient (Bcc too) and the
+    /// subject, its body without the tracking picture, and nothing of the conversation.
+    #[test]
+    fn a_sent_message_becomes_a_new_draft_with_its_recipients_subject_and_clean_body() {
+        let msg = sent(r#"<p><strong>Original</strong> text</p><img src="https://tracker.example.test/pixel">"#, "");
+        let fields = edit_as_new_fields(&msg);
+        assert_eq!(
+            fields,
+            EditAsNewFields {
+                account_id: "unread-fixture".into(),
+                to: vec!["sender@example.test".into()],
+                cc: vec!["team@example.test".into()],
+                bcc: vec!["private@example.test".into()],
+                subject: "Project plan".into(),
+                html_body: "<p><strong>Original</strong> text</p>".into(),
+            }
+        );
+    }
+
+    /// mail-interactions `openSentCopy`: a plain-text sent message comes back escaped, line by line.
+    #[test]
+    fn a_plain_text_sent_message_comes_back_as_escaped_paragraphs() {
+        assert_eq!(edit_as_new_fields(&sent("", "Title\nA < B")).html_body, "<p>Title<br>A &lt; B</p>");
+        // Nothing to show: an empty body, not a signature or a quote.
+        assert_eq!(edit_as_new_fields(&sent("", "  ")).html_body, "");
+        // Unsafe links go as they do from a quote.
+        let fields = edit_as_new_fields(&sent(r#"<p><a href="javascript:alert(1)">x</a> <a href="https://example.test/">y</a></p>"#, ""));
+        assert!(!fields.html_body.contains("javascript:"), "{}", fields.html_body);
+        assert!(fields.html_body.contains(r#"href="https://example.test/""#), "{}", fields.html_body);
+        // The subject stays as it was sent: no Re: or Fwd:.
+        let mut msg = sent("<p>x</p>", "");
+        msg.subject = "Re: Budget".into();
+        assert_eq!(edit_as_new_fields(&msg).subject, "Re: Budget");
+    }
 }

@@ -620,6 +620,8 @@ impl Mailbox {
             is_unread: thread.unread,
             is_starred: thread.starred,
             is_answered: false,
+            // From its sender to the account, as ui-reference's `detail` has it: never sent
+            // from here, so no 再次编辑 (a seeded database marks the owner's replies itself).
             is_sent: false,
             is_draft: thread.is_draft,
             is_spam: thread.folder == "spam",

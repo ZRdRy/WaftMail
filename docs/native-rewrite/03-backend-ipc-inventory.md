@@ -363,7 +363,7 @@
 | `tauri-plugin-opener` | 全部 | `open_attachment`（`open_path`）、`open_mail_link`、OAuth 打开浏览器、通知和本地网络设置 URL（`open_url`） | `openUrl`（外部链接、发布页）、`revealItemInDir`（保存附件、导出联系人后） | `open` / `opener` crate，加上平台的「在文件管理器中显示」（macOS `NSWorkspace activateFileViewerSelectingURLs`，Windows `SHOpenFolderAndSelectItems`，Linux D-Bus `org.freedesktop.FileManager1`）。GPUI 的 `cx.open_url` / `cx.reveal_path` 可以覆盖一部分 |
 | `tauri-plugin-notification` | 全部 | Linux 发新邮件通知；macOS 仅在 `tauri::is_dev()` 时使用；Windows 改用 `notify-rust` | 不使用（capabilities 也没有授权） | Linux 用 `notify-rust`；macOS 保留 `permission.m` 的 `waft_deliver_notification`（UNUserNotificationCenter，10.14 以下回退到 `NSUserNotification`） |
 | `tauri-plugin-single-instance` | Windows / Linux | 见 3.4 | — | 自己实现单实例：Windows 用命名互斥量加 IPC，Linux 用 Unix socket 或 D-Bus。GPUI 不提供 |
-| `tauri-plugin-updater` `=2.14.1` | macOS / Windows | 读取 `plugins.updater` 配置 | `check / download / install`，minisign 验签，Windows `installMode: passive` | **需要自己实现**：拉取 `latest.json`（包含 `history` 字段，v0.4.5 起），minisign 验签，macOS 替换 `.app` 后用 `REOPEN_WHEN_GONE` 重启，Windows 运行 NSIS `/P`。`UPDATE_GATE` 搬进 core |
+| `tauri-plugin-updater` `=2.14.1` | macOS / Windows | 读取 `plugins.updater` 配置 | `check / download / install`，minisign 验签，Windows `installMode: passive` | **需要自己实现**：拉取 `latest.json`（包含 `history` 字段，v0.4.5 起），minisign 验签，macOS 替换 `.app` 后用 `REOPEN_WHEN_GONE` 重启，Windows 运行 NSIS `/P`。`UPDATE_GATE` 搬进 core。原生已实现：`native/crates/waftmail-core/src/updater.rs`（按插件 2.14.1 的做法），闸门和 `REOPEN_WHEN_GONE` 直接编译桌面端的 `desktop_update.rs` |
 | `tauri-plugin-process` `=2.4.0` | macOS / Windows | 只有 `request_restart` 间接相关 | 未直接 import（capability 允许 `process:allow-restart`） | 不再需要 |
 
 ### 4.2 窗口

@@ -1,7 +1,10 @@
 //! The first run end to end (src/app/tour/e2e.rs): on a new data directory the app shows the
 //! welcome scene, then 添加邮箱账号, then — once a mailbox is added on this test's loopback
 //! servers — the guided tour, which it steps through and finishes, replays from ⌘K and skips.
-//! The app is then started again on the same directory, and shows neither.
+//! The app is then started again on the same directory, and shows neither. The motion setting
+//! is the test's, not the machine's (`WAFT_REDUCE_MOTION`): the first run with motion, where a
+//! key hurries the scene, and on macOS a second one on a new directory with reduced motion, where
+//! the still scene has its button at once.
 //!
 //! Nothing leaves the machine: the servers listen on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`); the password stays in
@@ -42,12 +45,14 @@ fn folders() -> Vec<ImapFolder> {
 }
 
 /// Runs the app until it prints a line starting with one of `ends`; returns its output.
-fn run(data: &Path, demo: &str, ca: &Path, ends: &[&str]) -> Result<Vec<String>, String> {
+/// `reduce_motion` is `WAFT_REDUCE_MOTION` ("0" or "1").
+fn run(data: &Path, demo: &str, ca: &Path, reduce_motion: &str, ends: &[&str]) -> Result<Vec<String>, String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
         .arg("--data-dir")
         .arg(data)
         .args(["--lang", "zh-CN", "--demo", demo])
         .env("SSL_CERT_FILE", ca)
+        .env("WAFT_REDUCE_MOTION", reduce_motion)
         .stdout(Stdio::piped())
         .spawn()
         .expect("start the app");
@@ -96,23 +101,36 @@ fn the_first_run_shows_once() {
     let servers = tokio::runtime::Runtime::new().unwrap();
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders()));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
-    let data = root.join("data");
-
-    let first = run(&data, &format!("first-run-e2e:{}:{}", imap.addr.port(), smtp.addr.port()), &ca, &["[first-run-e2e] PASS", "[first-run-e2e] FAIL"]);
-    let first = first.unwrap_or_else(|e| panic!("the first run: {e}"));
-    assert_eq!(first.last().map(String::as_str), Some("[first-run-e2e] PASS"), "{first:#?}");
+    let demo = format!("first-run-e2e:{}:{}", imap.addr.port(), smtp.addr.port());
+    let ends = ["[first-run-e2e] PASS", "[first-run-e2e] FAIL"];
     // The welcome scene is drawn on macOS only; elsewhere the mailbox is reached at once.
     let welcome: &[&str] = if cfg!(target_os = "macos") { &["welcome shown"] } else { &[] };
-    for step in welcome.iter().chain(&["welcome done, 添加邮箱账号 open", "tour started", "tour finished", "replay skipped"]) {
+    let rest = ["welcome done, 添加邮箱账号 open", "tour started", "tour finished", "replay skipped"];
+
+    let data = root.join("data");
+    let first = run(&data, &demo, &ca, "0", &ends).unwrap_or_else(|e| panic!("the first run: {e}"));
+    assert_eq!(first.last().map(String::as_str), Some("[first-run-e2e] PASS"), "{first:#?}");
+    for step in welcome.iter().chain(&rest) {
         assert!(first.iter().any(|l| l == &format!("[first-run-e2e] {step}")), "missing {step}: {first:#?}");
     }
-
+    if cfg!(target_os = "macos") {
+        assert!(first.iter().any(|l| l.ends_with("s hurried")), "the scene wasn't hurried: {first:#?}");
+    }
     // The same directory again: the welcome and the tour are over for good.
-    let again = run(&data, "first-run-check", &ca, &["[first-run] "]).unwrap_or_else(|e| panic!("the second start: {e}"));
+    let again = run(&data, "first-run-check", &ca, "0", &["[first-run] "]).unwrap_or_else(|e| panic!("the second start: {e}"));
     assert_eq!(
         again.last().map(String::as_str),
         Some("[first-run] phase Done intro false tour false add-account false"),
         "{again:#?}"
     );
+
+    // With reduced motion, on a new directory: the still scene, its button at once.
+    if cfg!(target_os = "macos") {
+        let still = run(&root.join("reduced"), &demo, &ca, "1", &ends).unwrap_or_else(|e| panic!("the run with reduced motion: {e}"));
+        assert_eq!(still.last().map(String::as_str), Some("[first-run-e2e] PASS"), "{still:#?}");
+        for step in welcome.iter().chain(&["reduced motion: button at once"]).chain(&rest) {
+            assert!(still.iter().any(|l| l == &format!("[first-run-e2e] {step}")), "missing {step}: {still:#?}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

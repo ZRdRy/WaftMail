@@ -139,9 +139,10 @@ impl WaftApp {
             .text_color(t.ink)
             .child(icon("arrow-down-to-line", 14., t.accent).flex_none())
             .child(div().min_w_0().break_words().child(title));
-        // `inline-flex min-h-6` in a line of the card's 16px text: the line is a little taller
-        // than the button, which sits on its baseline.
-        let notes_link = div().h(px(25.6)).pt(px(1.6)).ml(px(-6.)).mt(px(2.)).flex().child(
+        // `mt-0.5 inline-flex min-h-6` in a line of the card's 16px text: the line is a little
+        // taller than the button, which sits on its baseline; the button's 2px margin is inside
+        // the line.
+        let notes_link = div().h(px(25.6)).pt(px(1.6)).ml(px(-6.)).flex().child(
             div()
                 .id("update-notes-link")
                 .relative()

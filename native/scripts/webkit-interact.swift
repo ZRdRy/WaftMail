@@ -15,6 +15,8 @@
 //   --click X,Y       click at page coordinates (CSS px from the top left)
 //   --click-top X,Y   click there in whichever of the tool's windows is on top at that point
 //                     (WebKit's own, such as a date field's calendar, or else the page's)
+//   --move X,Y        move the pointer there (what it hovers), without a click
+//   --down X,Y        press the button there and hold it (what is `:active`); --up X,Y lets go
 //   --shot OUT.png    capture the page's window (`screencapture -l`)
 //   --region OUT.png  capture the page's window with WebKit's own windows over it (each
 //                     captured alone and drawn where it is; prints those other windows' frames)
@@ -33,7 +35,7 @@ let input = URL(fileURLWithPath: args[1])
 let dark = args.contains("--dark")
 
 enum Step {
-    case wait(Double), js(String), type(String), key(String), click(Double, Double), clickTop(Double, Double), shot(String), region(String)
+    case wait(Double), js(String), type(String), key(String), click(Double, Double), clickTop(Double, Double), move(Double, Double), down(Double, Double), up(Double, Double), shot(String), region(String)
 }
 var steps: [Step] = []
 var i = 4
@@ -54,6 +56,14 @@ while i < args.count {
         let xy = value.split(separator: ",").compactMap { Double($0) }
         guard xy.count == 2 else { FileHandle.standardError.write("--click-top X,Y\n".data(using: .utf8)!); exit(2) }
         steps.append(.clickTop(xy[0], xy[1]))
+    case "--move":
+        let xy = value.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { FileHandle.standardError.write("--move X,Y\n".data(using: .utf8)!); exit(2) }
+        steps.append(.move(xy[0], xy[1]))
+    case "--down", "--up":
+        let xy = value.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { FileHandle.standardError.write("\(name) X,Y\n".data(using: .utf8)!); exit(2) }
+        steps.append(name == "--down" ? .down(xy[0], xy[1]) : .up(xy[0], xy[1]))
     case "--shot": steps.append(.shot(value))
     case "--region": steps.append(.region(value))
     default: FileHandle.standardError.write("unknown step \(name)\n".data(using: .utf8)!); exit(2)
@@ -164,6 +174,24 @@ final class Driver: NSObject, WKNavigationDelegate {
             }
             print("[click] \(type(of: target)) at \(Int(point.x)),\(Int(target.frame.height - point.y))"); fflush(stdout)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.run(index + 1) }
+        case .move(let x, let y):
+            refocus()
+            let event = NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: x, y: height - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+            // WebKit drops a mouse move handed to `mouseMoved:` that the system didn't send (no
+            // hover, no mousemove); its testing hook delivers it as the system's would.
+            let simulate = NSSelectorFromString("_simulateMouseMove:")
+            if web.responds(to: simulate) { web.perform(simulate, with: event) } else { web.mouseMoved(with: event) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.run(index + 1) }
+        case .down(let x, let y), .up(let x, let y):
+            refocus()
+            let down: Bool
+            if case .down = steps[index] { down = true } else { down = false }
+            let event = NSEvent.mouseEvent(with: down ? .leftMouseDown : .leftMouseUp, location: NSPoint(x: x, y: height - y), modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: down ? 1 : 0)!
+            window.sendEvent(event)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.run(index + 1) }
         case .shot(let out):
             capture(["-x", "-o", "-l", String(window.windowNumber), out])
             next()
@@ -215,6 +243,14 @@ final class Driver: NSObject, WKNavigationDelegate {
             window.makeKeyAndOrderFront(nil)
             next()
         }
+    }
+
+    /// Takes the keyboard back if another app's window took it: WebKit only acts on the
+    /// pointer (hover, presses) in the key window of the active app.
+    func refocus() {
+        guard !window.isKeyWindow || !app.isActive else { return }
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     func press(_ chars: String, keyCode: UInt16, flags: NSEvent.ModifierFlags = []) {

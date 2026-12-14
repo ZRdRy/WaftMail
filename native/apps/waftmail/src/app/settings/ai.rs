@@ -104,6 +104,8 @@ pub struct AiPage {
     pub pill: std::cell::Cell<Option<(crate::motion::Spring, crate::motion::Spring)>>,
     /// `lastTestedKey`.
     last_tested_key: String,
+    /// `aiPageScroll`: where the AI page was left for a feature's page.
+    page_scroll: gpui::Point<gpui::Pixels>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -249,6 +251,7 @@ impl WaftApp {
             test_result: None,
             pill: Default::default(),
             last_tested_key: String::new(),
+            page_scroll: gpui::Point::default(),
             _subscriptions: subscriptions,
         });
     }
@@ -323,7 +326,15 @@ impl WaftApp {
         let arrivals = page.arrived.map_or(0, |a| a.0) + 1;
         page.arrived = Some((arrivals, if detail.is_some() { 1. } else { -1. }));
         page.detail = detail;
-        self.settings.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        // `PageArrival`: a feature's page from its top, the AI page where it was left.
+        let to = match detail {
+            Some(_) => {
+                page.page_scroll = self.settings.scroll.offset();
+                gpui::Point::default()
+            }
+            None => page.page_scroll,
+        };
+        self.settings.scroll.set_offset(to);
         cx.notify();
     }
 

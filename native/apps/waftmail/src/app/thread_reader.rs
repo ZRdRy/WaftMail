@@ -1271,7 +1271,9 @@ impl WaftApp {
             .items_center()
             .gap(px(8.))
             .min_w_0()
-            .when(msg.is_draft, |d| d.flex_wrap().gap_y(px(4.)))
+            // A draft has two chips beside the name, a sent message 再次编辑; in a narrow reader
+            // they move to a line of their own.
+            .when(msg.is_draft || msg.is_sent, |d| d.flex_wrap().gap_y(px(4.)))
             .child(
                 div()
                     .flex_none()

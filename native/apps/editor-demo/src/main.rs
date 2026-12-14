@@ -16,7 +16,7 @@ use gpui::{
     SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use waftmail_rich_text::{EditorTheme, Format, PastedImage, RichTextEditor, RichTextEvent};
+use waftmail_rich_text::{EditorTheme, Format, PastedFile, RichTextEditor, RichTextEvent};
 
 const ICONS: &[(&str, &[u8])] = &[
     ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
@@ -114,16 +114,16 @@ impl Demo {
                         println!("--- send: html ---\n{}\n--- send: text ---\n{}", e.html(), e.text());
                         this.status = "已发送（HTML 和纯文本已打印到 stdout）".into();
                     }
-                    RichTextEvent::PastedImages(images) => {
-                        let names: Vec<String> = images
+                    RichTextEvent::PastedFiles(files) => {
+                        let names: Vec<String> = files
                             .iter()
                             .map(|i| match i {
-                                PastedImage::Data(image) => format!("{:?} {} 字节", image.format, image.bytes.len()),
-                                PastedImage::File(path) => path.display().to_string(),
+                                PastedFile::Data(image) => format!("{:?} {} 字节", image.format, image.bytes.len()),
+                                PastedFile::File(path) => path.display().to_string(),
                             })
                             .collect();
-                        eprintln!("pasted images: {names:?}");
-                        this.status = format!("粘贴的图片会成为附件：{}", names.join("，")).into();
+                        eprintln!("pasted files: {names:?}");
+                        this.status = format!("粘贴的文件会成为附件：{}", names.join("，")).into();
                     }
                     RichTextEvent::Changed => this.status = SharedString::default(),
                     _ => {}

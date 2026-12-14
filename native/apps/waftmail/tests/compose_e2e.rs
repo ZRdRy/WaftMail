@@ -15,7 +15,10 @@
 //! - `reject-next`, then `retried`: this test refuses the next message; sent again from the
 //!   draft (发送 pressed twice), it is delivered exactly once;
 //! - `windows`: closing two windows at once sent nothing and put nothing on the server;
-//! - `saved-and-discarded`: 存草稿 and 舍弃 (and its 撤销) sent nothing either.
+//! - `saved-and-discarded`: 存草稿 and 舍弃 (and its 撤销) sent nothing either;
+//! - `receive-only`: 发送 and ⌘↩ in a window sending from a 仅收信 account sent nothing;
+//! - `documents`: a pasted document and two dropped ones arrive byte for byte, with the text
+//!   as typed.
 //!
 //! Nothing leaves the machine: the servers listen on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`); the password stays
@@ -62,6 +65,13 @@ fn subject_of(message: &SmtpMessage) -> String {
 
 fn titled<'a>(messages: &'a [SmtpMessage], subject: &str) -> Vec<&'a SmtpMessage> {
     messages.iter().filter(|m| subject_of(m) == subject).collect()
+}
+
+/// The documents the run pastes and drops, in that order, and their bytes.
+const DOCUMENTS: [(&str, u32); 3] = [("brief.pdf", 11), ("plan.docx", 12), ("table.xlsx", 13)];
+
+fn document(seed: u32) -> Vec<u8> {
+    scrambled(40_000 + seed as usize * 1000, seed)
 }
 
 /// What the servers should hold after `step`; the problems found, if any.
@@ -166,6 +176,37 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
                 wrong.push(format!("{} messages reached the server, expected 6", sent.len()));
             }
         }
+        "receive-only" => {
+            if sent.len() != 6 || !titled(&sent, "Dropped documents").is_empty() {
+                wrong.push(format!("the 仅收信 account's window sent: {} messages on the server", sent.len()));
+            }
+        }
+        "documents" => {
+            if let Some(m) = once("Dropped documents", &mut wrong) {
+                let parsed = MessageParser::default().parse(&m.data).unwrap();
+                let text = parsed.body_text(0).unwrap_or_default().into_owned();
+                // The text as typed: none of the files' names or paths went into it.
+                let named = DOCUMENTS.iter().any(|(name, _)| text.contains(name.split('.').next().unwrap_or(name)));
+                if m.mail_from != USER || m.rcpt_to != ["kim@example.test"] || !text.contains("Three documents.") || named {
+                    wrong.push(format!("the documents went from {} to {:?} saying {text:?}", m.mail_from, m.rcpt_to));
+                }
+                let files: Vec<(String, Vec<u8>)> = parsed
+                    .attachments()
+                    .map(|a| (a.attachment_name().unwrap_or_default().to_owned(), a.contents().to_vec()))
+                    .collect();
+                let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+                let expected: Vec<&str> = DOCUMENTS.iter().map(|(n, _)| *n).collect();
+                if names != expected {
+                    wrong.push(format!("documents on the server: {names:?}"));
+                } else {
+                    for ((name, bytes), (_, seed)) in files.iter().zip(DOCUMENTS) {
+                        if *bytes != document(seed) {
+                            wrong.push(format!("{name} arrived with {} bytes, not the {} attached", bytes.len(), document(seed).len()));
+                        }
+                    }
+                }
+            }
+        }
         other => wrong.push(format!("unknown step {other}")),
     }
     wrong
@@ -190,6 +231,9 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     let picture = image::RgbaImage::from_fn(24, 16, |x, y| image::Rgba([(x * 10) as u8, (y * 15) as u8, 200, 255]));
     image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     std::fs::write(files.join("pasted.png"), &png).unwrap();
+    for (name, seed) in DOCUMENTS {
+        std::fs::write(files.join(name), document(seed)).unwrap();
+    }
 
     let servers = tokio::runtime::Runtime::new().unwrap();
     let now = chrono::Utc::now().to_rfc2822();
@@ -263,7 +307,20 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     assert!(status.success(), "{status}: {log:#?}");
     assert_eq!(
         checked,
-        ["draft-saved", "draft-sent", "attachments", "lose-reply", "uncertain", "archived", "reject-next", "retried", "windows", "saved-and-discarded"]
+        [
+            "draft-saved",
+            "draft-sent",
+            "attachments",
+            "lose-reply",
+            "uncertain",
+            "archived",
+            "reject-next",
+            "retried",
+            "windows",
+            "saved-and-discarded",
+            "receive-only",
+            "documents"
+        ]
     );
     // Everything the run sent, and nothing more: one per message, plus the unconfirmed one.
     let sent = smtp.state.lock().unwrap().messages.clone();
@@ -271,7 +328,7 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     subjects.sort();
     assert_eq!(
         subjects,
-        ["Attachment bytes", "Draft lifecycle", "Re: Budget question", "Retry after failure", "Unconfirmed send", "Unconfirmed send"],
+        ["Attachment bytes", "Draft lifecycle", "Dropped documents", "Re: Budget question", "Retry after failure", "Unconfirmed send", "Unconfirmed send"],
         "{log:#?}"
     );
 }

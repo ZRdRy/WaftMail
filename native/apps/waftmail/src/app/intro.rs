@@ -90,6 +90,11 @@ impl IntroState {
         self.rate == HURRY_RATE
     }
 
+    /// The still scene of reduced motion (its button at once, a fade at the end).
+    pub(in crate::app) fn reduced(&self) -> bool {
+        self.reduced
+    }
+
     /// The button was pressed.
     pub(in crate::app) fn entered(&self) -> bool {
         self.entered_at.is_some()

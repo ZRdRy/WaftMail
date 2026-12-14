@@ -31,7 +31,10 @@ use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, SaveAiConfi
 use super::text::{self, Look};
 use super::WaftApp;
 
-const USER: &str = "reader@example.test";
+/// On a mail domain of its own (no mail comes from it), so the website icon the sidebar asks
+/// for (src/domain_icon.rs) is told apart from any request about a sender in
+/// tests/security_e2e.rs.
+const USER: &str = "reader@reader-home.example";
 const PASSWORD: &str = "loopback-app-password";
 /// The AI service, reached through the test's proxy (not on this computer, so consent is asked).
 pub(crate) const REVIEW_SERVICE: &str = "https://review.model.example/v1";

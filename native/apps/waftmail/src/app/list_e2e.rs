@@ -100,11 +100,14 @@ fn shown(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Shown>
 /// so it is waited for (up to ten seconds), not assumed to be in. The count it reached, or
 /// the error `stale` names.
 async fn stale_dropped(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, stale: &str, before: usize, got: &Shown) -> Step<usize> {
+    let late = this.update(cx, |app, _| app.list.dropped <= before).map_err(gone)?;
     let waited = wait_until(this, cx, stale, |app| app.list.dropped > before).await;
     let now = this.update(cx, |app, _| app.list.dropped).map_err(gone)?;
     if waited.is_err() {
         return Err(format!("{stale}: dropped {before} → {now}, {} listed", got.ids.len()));
     }
+    let when = if late { "after the list showed the later choice" } else { "before the later choice was shown" };
+    println!("[list-e2e] {stale}: dropped {before} → {now}, the stale read came back {when}");
     let after = shown(this, cx)?;
     if after.ids != got.ids || after.has_more != got.has_more || after.footer != got.footer || after.limit != got.limit {
         return Err(format!("{stale}: the stale read changed the list, {} listed, {} before", after.ids.len(), got.ids.len()));

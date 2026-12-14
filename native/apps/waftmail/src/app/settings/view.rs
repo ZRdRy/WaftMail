@@ -824,14 +824,30 @@ impl WaftApp {
         let current = self.settings.page;
         // While the selection slides to another page it is drawn on its own, under the items
         // (`settings-nav-pill`, nav_pill.rs); at rest the active item draws it.
-        let moving = self.settings.nav_pill.at(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        let moving = self.settings.nav_pill.at(now);
         let resting = moving.is_none();
-        if !resting {
+        // Each label's ink as it fades (`transition-colors`, nav_pill.rs).
+        let inks: Vec<(f32, bool)> = Page::ALL.iter().enumerate().map(|(ix, &page)| self.settings.nav_pill.ink(ix, page == current, now)).collect();
+        if !resting || inks.iter().any(|(_, fading)| *fading) {
             window.request_animation_frame();
         }
+        let ink_of = move |ix: usize| crate::motion::mix_colors(t.ink_2, t.ink, inks.get(ix).map_or(0., |(ink, _)| *ink));
+        if crate::app::mail::controls::motion_trace() {
+            let red = |ix: usize| ink_of(ix).r * 255.;
+            println!("[motion] nav {:.1} {:.2} {:.2} {:.2}", crate::app::mail::controls::motion_clock(), red(0), red(1), red(2));
+        }
+        let pointer = |ix: usize, change: fn(&mut super::super::pointer_motion::Pointer)| {
+            move |app: &mut Self, cx: &mut Context<Self>| {
+                if app.settings.nav_pill.pointer(ix, change) {
+                    cx.notify();
+                }
+            }
+        };
         let items = Page::ALL.iter().enumerate().map(|(ix, &page)| {
             let active = page == current;
             let highlighted = active && resting;
+            let (down, up_in, up_out) = (pointer(ix, |p| p.down()), pointer(ix, |p| p.up(true)), pointer(ix, |p| p.up(false)));
             div()
                 .id(("settings-nav", ix))
                 // A label too long for one line (English "Compose & signatures") wraps and
@@ -846,10 +862,21 @@ impl WaftApp {
                 .text_size(px(13.))
                 .line_height(px(16.25))
                 .when(highlighted, |d| d.bg(p.nav_active))
-                .when(active, |d| d.text_color(t.ink).font_weight(FontWeight::MEDIUM))
-                .when(!active, |d| d.text_color(t.ink_2).hover(|s| s.text_color(t.ink)))
+                // The label's colour fades (`transition-colors`); the weight and the icon's
+                // colour change at once.
+                .text_color(ink_of(ix))
+                .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                 .child(icon(page.icon(), 16., if active { t.ink } else { t.ink_2 }))
                 .child(div().flex_1().min_w_0().child(lang.t(page.label())))
+                .on_hover(cx.listener(move |app, on: &bool, _, cx| {
+                    let on = *on;
+                    if app.settings.nav_pill.pointer(ix, move |p| p.hover(on)) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| down(app, cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(move |app, _, _, cx| up_in(app, cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(move |app, _, _, cx| up_out(app, cx)))
                 .on_click(cx.listener(move |app, _, window, cx| app.select_settings_page(page, window, cx)))
         });
         div()

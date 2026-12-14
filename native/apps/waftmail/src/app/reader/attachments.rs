@@ -31,7 +31,7 @@ use super::super::mail::controls::{press_button, Size, Variant};
 use super::super::thread_reader::format_bytes;
 use super::super::toast::ToastKind;
 use super::super::{MenuAction, WaftApp};
-use super::export::{entrance, FileAction, SCRIM};
+use super::export::{presence, FileAction, SCRIM};
 use crate::theme::shadows;
 use crate::widgets::icon;
 
@@ -44,6 +44,8 @@ pub(crate) struct PreviewView {
     /// The picture, decoded from the preview, and its size in pixels.
     picture: Option<(Arc<gpui::Image>, (f32, f32))>,
     opened: Instant,
+    /// Leaving (its exit playing) since then.
+    closed: Option<Instant>,
 }
 
 impl PreviewView {
@@ -213,11 +215,25 @@ impl WaftApp {
         self.hand_to_system(attachment, confirmed, from_preview, window, cx);
     }
 
+    /// The backdrop clicked or ✕: the preview leaves, and is dropped once its exit has played
+    /// (unless another one was opened meanwhile).
+    pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.reader.files.preview.as_mut().filter(|p| p.closed.is_none()) else { return };
+        let (opened, closed) = (preview.opened, Instant::now());
+        preview.closed = Some(closed);
+        super::export::after_exit(opened, closed, move |app| {
+            if app.reader.files.preview.as_ref().is_some_and(|p| p.closed == Some(closed)) {
+                app.reader.files.preview = None;
+            }
+        }, cx);
+        cx.notify();
+    }
+
     fn show_preview(&mut self, mut attachment: AttachmentInfo, url: String, cx: &mut Context<Self>) {
         let Some(thread_id) = self.selected.clone() else { return };
         let picture = decode_picture(&url);
         attachment.preview_data_url = Some(url);
-        self.reader.files.preview = Some(PreviewView { thread_id, attachment, picture, opened: Instant::now() });
+        self.reader.files.preview = Some(PreviewView { thread_id, attachment, picture, opened: Instant::now(), closed: None });
         cx.notify();
     }
 
@@ -363,7 +379,7 @@ impl WaftApp {
         let preview = self.reader.files.preview.as_ref().filter(|p| Some(&p.thread_id) == self.selected.as_ref())?;
         let t = self.theme();
         let lang = self.lang;
-        let (backdrop, opacity, rise, moving) = entrance(preview.opened, Instant::now());
+        let (backdrop, opacity, rise, moving) = presence(preview.opened, preview.closed, Instant::now());
         if moving {
             window.request_animation_frame();
         }

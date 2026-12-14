@@ -85,14 +85,30 @@ def machine_state() -> dict:
 BUILDERS = ("cargo", "rustc", "ld", "ld64", "clang", "cc", "swift-frontend", "cargo-clippy", "clippy-driver", "rust-analyzer")
 
 
+TEST_LANE_HOLDER = NATIVE / "target" / ".test.lock.holder"
+
+
+def test_lane_holder():
+    """What holds the build lock's test lane (scripts/locked.sh), if anything: `cargo test` runs
+    there beside the build lane, so holding the build lock doesn't keep the machine quiet."""
+    try:
+        line = TEST_LANE_HOLDER.read_text().strip()
+        os.kill(int(line.split()[0]), 0)
+        return line
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class LoadWatch(threading.Thread):
-    """Every 2 s during the run: the load average and the compilers and linkers running (the
-    repository's type checks run outside the build lock, so a locked run can still meet them)."""
+    """Every 2 s during the run: the load average, the compilers and linkers running (the
+    repository's type checks run outside the build lock, so a locked run can still meet them),
+    and whether the test lane is held."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.stop = threading.Event()
         self.samples = []
+        self.test_lane = []
 
     def run(self):
         while not self.stop.wait(2.0):
@@ -106,7 +122,10 @@ class LoadWatch(threading.Thread):
                         cpu += float(parts[0])
                     except ValueError:
                         pass
-            self.samples.append((round(time.time() * 1000), os.getloadavg()[0], count, cpu))
+            holder = test_lane_holder()
+            if holder and holder not in self.test_lane:
+                self.test_lane.append(holder)
+            self.samples.append((round(time.time() * 1000), os.getloadavg()[0], count, cpu, 1 if holder else 0))
 
     def summary(self) -> dict:
         s = self.samples
@@ -114,7 +133,8 @@ class LoadWatch(threading.Thread):
             return {}
         return {"samples": len(s), "load_max": max(x[1] for x in s), "load_mean": round(sum(x[1] for x in s) / len(s), 2),
                 "builders_max": max(x[2] for x in s), "builders_seen": sum(1 for x in s if x[2] > 0),
-                "builders_cpu_max": round(max(x[3] for x in s), 1)}
+                "builders_cpu_max": round(max(x[3] for x in s), 1),
+                "test_lane_busy": sum(x[4] for x in s), "test_lane_holders": [h[:200] for h in self.test_lane]}
 
 
 def footprint(pid: int, out: Path) -> None:
@@ -139,6 +159,8 @@ def main() -> None:
     ap.add_argument("--limit", type=float, default=840, help="give up on the scenario after this many seconds")
     ap.add_argument("--size", default="1280x820", help="native window size (the desktop app's default window is 1280x820)")
     ap.add_argument("--leaks", action="store_true", help="run `leaks` on the main process after the cool-down")
+    ap.add_argument("--print-libraries", action="store_true",
+                    help="dyld prints every library the client loads, as it loads it, to stderr.log (DYLD_PRINT_LIBRARIES)")
     args = ap.parse_args()
 
     name = args.scenario.replace(":", "-")
@@ -163,6 +185,8 @@ def main() -> None:
     mock = None
     env = dict(os.environ, **NO_PROXY, WAFT_BENCH_PLAN=str(plan))
     env.pop("WAFT_BUILD_LOCK_HELD", None)
+    if args.print_libraries:
+        env["DYLD_PRINT_LIBRARIES"] = "1"  # set here: macOS drops DYLD_* on the way through /usr/bin/python3
     if args.scenario.startswith(("translate", "stability")):
         mock = subprocess.Popen([sys.executable, str(NATIVE / "scripts" / "mock-llm-translate.py"), str(out / "mock-requests.log")],
                                 stdout=subprocess.PIPE, text=True)

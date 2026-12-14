@@ -146,7 +146,8 @@ def run_metrics(d: Path, tag: str):
     }
     during = meta.get("during") or {}
     if during:
-        r["during_text"] = f"{during['load_max']:.1f}, {during['builders_cpu_max']:.0f}"
+        r["during_text"] = f"{during['load_max']:.1f}, {during['builders_cpu_max']:.0f}" + (
+            f", test lane held in {during['test_lane_busy']}/{during['samples']} samples" if "test_lane_busy" in during else "")
         r["load_max_during"] = during["load_max"]
         r["builders_cpu_max"] = during["builders_cpu_max"]
     if not ticks or not ev("first-list-frame"):
@@ -468,7 +469,7 @@ def tables(runs, tag):
     out.append(targets(by))
     out.append(reductions(by, scen))
     out.append("\n### Machine state per run (1-min load average before → after; build processes seen)\n")
-    out.append("| Scenario | App | rep | status | locked | load | builds | during the run: load max, compilers' CPU max (%) |")
+    out.append("| Scenario | App | rep | status | locked | load | builds | during the run: load max, compilers' CPU max (%), test lane |")
     out.append("|---|---|---|---|---|---|---|---|")
     for s in scen:
         for app in ("desktop", "native"):

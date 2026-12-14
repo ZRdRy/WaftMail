@@ -175,6 +175,9 @@ pub(crate) struct TranslationState {
     pub panel: Option<super::translation_panel::Panel>,
     /// The toolbar's translate button, which a press on doesn't close the panel.
     pub button: Rc<Cell<Bounds<Pixels>>>,
+    /// Why the panel last closed by itself (the reader scrolled, the window was resized, or a
+    /// press landed outside it), so a run that finds it gone can say why.
+    pub panel_dismissed: Option<String>,
 }
 
 /// One body's run (`runLiveTranslation`): its batches, shared by its lanes.
@@ -223,6 +226,14 @@ impl IconPose {
 }
 
 const ICON_SWAP: Duration = Duration::from_millis(420);
+
+/// How far a glyph's layer (the whole 24-unit icon box, scaled by `s` about the box's centre
+/// (12, 12), as GPUI scales an image) moves, in view box units, so the glyph lands where motion
+/// puts it: moved `x` and scaled by `s` about its own centre (`centre`, `centre`).
+fn glyph_layer_shift(x: f32, s: f32, centre: f32) -> (f32, f32) {
+    let gap = (1. - s) * (centre - 12.);
+    (x + gap, gap)
+}
 
 /// `cubic-bezier(x1, y1, x2, y2)` at `x`.
 pub(crate) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
@@ -618,36 +629,36 @@ impl WaftApp {
         let color = if self.translation_target().is_some() { t.accent } else { rest };
         // `side` px for the 24-unit view box.
         let unit = side / 24.;
-        // The glyphs' boxes (stroke included) around the centres motion scales them about.
-        let glyph = |name: &'static str, left: f32, side: f32| {
-            svg().path(format!("icons/{name}.svg")).absolute().left(px(left * unit)).top(px(left * unit)).size(px(side * unit)).text_color(color)
+        // Every layer is the whole 24-unit icon box, so the strokes land on the pixels WebKit's
+        // one `<svg>` puts them on.
+        let layer = |name: &'static str| svg().path(format!("icons/{name}.svg")).absolute().left_0().top_0().size(px(side)).text_color(color);
+        // x: 0 → 8 (CJK), 0 → -10 (A); scale through 0.62 and 0.86 on the way. Motion scales
+        // each glyph's group about its own centre (its fill box: the CJK mark's (8, 8), the
+        // "A"'s (17, 17)); the layer scales about the icon's (12, 12), so it moves by the gap.
+        let shift = move |x: f32, s: f32, centre: f32| {
+            let (dx, dy) = glyph_layer_shift(x, s, centre);
+            Transformation::scale(size(s, s)).with_translation(point(px(dx * unit), px(dy * unit)))
         };
-        // x: 0 → 8 (CJK), 0 → -10 (A); scale through 0.62 and 0.86 on the way.
-        let shift = move |x: f32, s: f32| Transformation::scale(size(s, s)).with_translation(point(px(x * unit), px(0.)));
-        let han = glyph("languages-han", 1., 14.);
-        let latin = glyph("languages-latin", 11., 12.);
         let turns = tr.icon_turns;
-        let (han, latin): (AnyElement, AnyElement) = match tr.icon_swap {
-            None => {
-                let rest = IconPose::at_rest(translated);
-                (
-                    han.with_transformation(shift(rest.han_x, 1.)).into_any_element(),
-                    latin.with_transformation(shift(rest.latin_x, 1.)).into_any_element(),
-                )
-            }
-            Some((_, from)) => (
-                han.with_animation(("translate-han", turns as usize), Animation::new(ICON_SWAP), move |s, d| {
-                    let p = IconPose::swapping(from, translated, d);
-                    s.with_transformation(shift(p.han_x, p.han_scale))
-                })
-                .into_any_element(),
-                latin
-                    .with_animation(("translate-latin", turns as usize), Animation::new(ICON_SWAP), move |s, d| {
+        let swapping = tr.icon_swap.filter(|(since, _)| since.elapsed() < ICON_SWAP);
+        let glyphs: Vec<AnyElement> = match swapping {
+            // At rest: one icon, as React's `<svg>` with its groups where motion left them.
+            None => vec![layer(if translated { "languages-translated" } else { "languages" }).into_any_element()],
+            // While they swap, each glyph on a layer of its own (GPUI moves whole images).
+            Some((_, from)) => vec![
+                layer("languages-han")
+                    .with_animation(("translate-han", turns as usize), Animation::new(ICON_SWAP), move |s, d| {
                         let p = IconPose::swapping(from, translated, d);
-                        s.with_transformation(shift(p.latin_x, p.latin_scale))
+                        s.with_transformation(shift(p.han_x, p.han_scale, 8.))
                     })
                     .into_any_element(),
-            ),
+                layer("languages-latin")
+                    .with_animation(("translate-latin", turns as usize), Animation::new(ICON_SWAP), move |s, d| {
+                        let p = IconPose::swapping(from, translated, d);
+                        s.with_transformation(shift(p.latin_x, p.latin_scale, 17.))
+                    })
+                    .into_any_element(),
+            ],
         };
         let button = tr.button.clone();
         // The 34 x 31 button around the icon.
@@ -657,7 +668,7 @@ impl WaftApp {
         )
         .absolute()
         .size_full();
-        let icon = div().relative().flex_none().size(px(side)).child(han).child(latin).when(toolbar, |d| d.child(bounds));
+        let icon = div().relative().flex_none().size(px(side)).children(glyphs).when(toolbar, |d| d.child(bounds));
         if self.translation_summary().is_some_and(|s| s.status == Status::Working) {
             // `animate-pulse`: opacity 1 → 0.5 → 1 every 2s.
             icon.with_animation("translate-pulse", Animation::new(Duration::from_secs(2)).repeat(), |d, t| {
@@ -861,6 +872,19 @@ mod tests {
         assert!((ease(1.) - 1.).abs() < 1e-4);
         assert!((ease(0.5) - 0.5).abs() < 1e-3);
         assert!(ease(0.25) < 0.25 && ease(0.75) > 0.75);
+    }
+
+    #[test]
+    fn a_glyph_layer_lands_where_motion_puts_the_glyph() {
+        // Motion: p -> c + s (p - c) + (x, 0). GPUI: p -> 12 + t + s (p - 12).
+        for (x, s, c) in [(0., 1., 8.), (8., 1., 8.), (3.2, 0.62, 8.), (-10., 1., 17.), (-4.5, 0.86, 17.)] {
+            let (tx, ty) = glyph_layer_shift(x, s, c);
+            for (px_, py) in [(2f32, 5f32), (14., 14.), (12., 22.), (22., 12.)] {
+                let motion = (c + s * (px_ - c) + x, c + s * (py - c));
+                let gpui = (12. + tx + s * (px_ - 12.), 12. + ty + s * (py - 12.));
+                assert!((motion.0 - gpui.0).abs() < 1e-4 && (motion.1 - gpui.1).abs() < 1e-4, "{x} {s} {c}: {motion:?} {gpui:?}");
+            }
+        }
     }
 
     #[test]

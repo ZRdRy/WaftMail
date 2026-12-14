@@ -8,26 +8,24 @@
 #
 # These are not skipped tests: every one of them still runs on every push. Each entry says what
 # the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
-# 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6). Results: docs/native-rewrite/06-platform-ci.md.
+# 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7).
+# Results: docs/native-rewrite/06-platform-ci.md.
 #
 # Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
 # (`bin` is a unit test of the package's binary, named with its module path).
 
 # --- Windows ----------------------------------------------------------------------------------
-# Closing the window leaves it on the screen: "close lets the window close false shown true"
-# (runs 2 to 4), where the test expects it hidden, as 关闭窗口后继续在后台收信 is on by default on
-# Windows. The native client has no way to hide its window off macOS yet
-# (apps/waftmail/src/system/window.rs, `on_screen`).
-Windows waftmail-native system_e2e closing_the_window_keeps_waft_running_and_the_dock_brings_it_back
-# The same: "system: background hidden false", then the demo stops talking (runs 2 to 4).
+# Until run 6 the window stayed on the screen after the close ("system: background hidden
+# false") and the demo stopped talking. In run 7 closing hides it (system_e2e's closing test
+# passes on Windows), and the test gets as far as the new mail while hidden: "new mail was not
+# announced" (system_e2e.rs, 60 s after the delivery). Cause not established.
 Windows waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
 
-# --- Windows and macOS: the runner's screen -----------------------------------------------------
-# The test expects the 1280x820 window it opens; the system keeps it inside the hosted runner's
-# 1024x768 screen ("frame windowed 0 0 1024 720" on Windows, "0 31 1024 674" on Apple silicon,
-# runs 2 to 4). On the Intel runner the window is one point taller than asked for ("320 101
-# 1280 821", run 3).
-Windows waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
+# --- macOS: the runner's screen ----------------------------------------------------------------
+# The test expects the 1280x820 window it opens; the system keeps it inside the Apple silicon
+# runner's 1024x768 screen ("frame windowed 0 31 1024 674", runs 2 to 7). On the Intel runner the
+# window is one point taller than asked for ("320 101 1280 821", run 3). On Windows it passes
+# since the workflow sets the screen to 1920x1080 (run 7).
 macOS waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
 
 # --- Linux ------------------------------------------------------------------------------------
@@ -37,18 +35,10 @@ macOS waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_
 # window manager is free to place the window (runs 3 and 4). Under bare Xvfb (run 2) it passed.
 Linux waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
 # The window stayed on the screen after the close ("system: background hidden false") and the
-# demo stopped talking (runs 2 to 4). system_e2e's own closing test expects closing to keep mail
-# running in the background only on the Mac and Windows, and the native client has no way to
-# hide its window off macOS yet.
+# demo stopped talking (runs 2 to 7). system_e2e's own closing test expects closing to keep mail
+# running in the background only on the Mac and Windows, and the native client does not hide
+# its window on Linux yet (on Windows it does from run 7: "background hidden true").
 Linux waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
-# "timed out waiting for the unified Inbox read again" (mark_read_e2e.rs, step 4, after the
-# servers took every change) in runs 4 and 5, on Linux only; it passed on Linux in runs 2 and 3
-# and on Windows and both Macs in runs 4 and 5. Cause: a race in the shared sync code. A sync
-# that started before the mark-read push writes the server's older read flags over the local
-# ones, and they come right only with the next 60 s poll. A fix in the sync code is under way;
-# this line goes once it is pushed and a run shows the test passing. Run 6 passed without the
-# fix, so the race does not hit every time.
-Linux waftmail-native mark_read_e2e mark_all_read_reaches_the_servers_for_exactly_its_scope
 
 # --- macOS ------------------------------------------------------------------------------------
 # The WebKit boxes were recorded on a Mac with other fonts installed (宋体-简, 冬青黑体 and the

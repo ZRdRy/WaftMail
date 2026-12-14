@@ -20,12 +20,13 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, Window};
+use gpui::{div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, MouseButton, SharedString, Window};
 
 use super::{WaftApp, COLLAPSED_SIDEBAR_WIDTH, MIN_DETAIL_WIDTH, MIN_LIST_WIDTH, SIDEBAR_WIDTH};
-use crate::motion::{reduced_motion, EASE_APPLE};
-use crate::theme::Theme;
-use crate::widgets::{icon, liquid_pill};
+use super::pointer_motion::Pointer;
+use crate::motion::{mix_colors, reduced_motion, EASE_APPLE};
+use crate::theme::{shadows, Shadow, Theme};
+use crate::widgets::{icon, liquid_pill, Hairline};
 
 /// `NARROW_BREAKPOINT`: the sidebar, the narrowest list and the narrowest reader side by side.
 pub(crate) const NARROW_BREAKPOINT: f32 = SIDEBAR_WIDTH + MIN_LIST_WIDTH + MIN_DETAIL_WIDTH;
@@ -252,6 +253,8 @@ pub(crate) struct LayoutState {
     /// "已选 N"'s, measured each frame for the container queries (`note_viewport`).
     pub title_width: Cell<f32>,
     pub batch_full_width: Cell<f32>,
+    /// The toolbar's search pill's hover and press (app/pointer_motion.rs).
+    pub search_pill: super::pointer_motion::PressPill,
 }
 
 impl LayoutState {
@@ -263,6 +266,7 @@ impl LayoutState {
             list_seen: Cell::new(false),
             title_width: Cell::new(0.),
             batch_full_width: Cell::new(0.),
+            search_pill: Default::default(),
         }
     }
 }
@@ -361,28 +365,102 @@ impl WaftApp {
     /// magnifier in ink-3, 搜索 in ink-2 turning ink under the pointer (the ghost button's
     /// `hover:text-ink`; its `hover:bg-liquid-hover` loses to `.waftmail-liquid-pill`'s own
     /// background, which is outside Tailwind's layers), ⌘K (Ctrl+K off the Mac) in ink-3, and
-    /// the tooltip 搜索 with the key after 380ms. It opens the command palette.
-    pub(super) fn search_pill(&self, t: &'static Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// the tooltip 搜索 with the key after 380ms. It opens the command palette. The colour
+    /// eases as `.press-scale` transitions it, and the pill shrinks to 97% while it is held
+    /// (app/pointer_motion.rs).
+    pub(super) fn search_pill(&self, t: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
         let shows = search_pill(self.reader_width());
-        let ink = t.ink;
-        liquid_pill(t, t.paper)
-            .id("search")
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
-            .map(|d| if shows == SearchPill::Icon { d.w(px(32.)).justify_center() } else { d.px(px(12.)).gap(px(6.)) })
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .text_color(t.ink_2)
-            .hover(move |s| s.text_color(ink))
-            .tooltip(super::batch_bar::key_tip(self.lang.t("搜索"), Some(SEARCH_KEY), t))
-            .tooltip_show_delay(crate::compose::tooltip::DELAY)
-            .child(icon("search", 14., t.ink_3))
-            .when(shows != SearchPill::Icon, |d| d.child(self.lang.t("搜索")))
-            .when(shows == SearchPill::TextAndKey, |d| {
-                // `kbd font-mono text-[10px] … ml-0.5`: 2px on top of the button's `gap-1.5`.
-                d.child(div().ml(px(2.)).text_size(px(10.)).text_color(t.ink_3).font_family(super::MONO).child(SEARCH_KEY))
+        let label = self.lang.t("搜索");
+        let motion = &self.layout.search_pill;
+        let now = Instant::now();
+        let frame = motion.frame(now);
+        // The pill at `scale` about its centre, as `transform: scale()` draws it.
+        let body = move |ink: f32, scale: f32| {
+            let s = |v: f32| px(v * scale);
+            let shadow: Vec<Shadow> = t.liquid_shadow.iter().map(|l| Shadow(l.0 * scale, l.1 * scale, l.2 * scale, l.3 * scale, l.4, l.5)).collect();
+            liquid_pill(t, t.paper)
+                .h(s(32.))
+                .border_w(0.5 * scale)
+                .shadow(shadows(&shadow))
+                .map(|d| if shows == SearchPill::Icon { d.w(s(32.)).justify_center() } else { d.px(s(12.)).gap(s(6.)) })
+                .text_size(s(12.))
+                .line_height(s(18.))
+                .text_color(mix_colors(t.ink_2, t.ink, ink))
+                .child(icon("search", 14. * scale, t.ink_3))
+                .when(shows != SearchPill::Icon, |d| d.child(label.clone()))
+                .when(shows == SearchPill::TextAndKey, |d| {
+                    // `kbd font-mono text-[10px] … ml-0.5`: 2px on top of the button's `gap-1.5`.
+                    d.child(div().ml(s(2.)).text_size(s(10.)).text_color(t.ink_3).font_family(super::MONO).child(SEARCH_KEY))
+                })
+        };
+        let trace = super::mail::controls::motion_trace();
+        let draw = move |d: gpui::Stateful<gpui::Div>, (ink, scale): (f32, f32)| {
+            if trace {
+                let c = mix_colors(t.ink_2, t.ink, ink);
+                let clock = super::mail::controls::motion_clock();
+                println!("[motion] search-pill {clock:.1} {:.2} {:.2} {:.2} {scale:.6}", c.r * 255., c.g * 255., c.b * 255.);
+            }
+            if scale >= 1. {
+                d.child(body(ink, 1.))
+            } else {
+                // Drawn scaled over a hidden, unscaled copy that keeps the button's size, as a
+                // CSS transform does.
+                d.child(body(ink, 1.).invisible()).child(div().absolute().inset_0().flex().items_center().justify_center().child(body(ink, scale)))
+            }
+        };
+        let pill = div()
+            .on_children_prepainted({
+                let bounds = motion.bounds.clone();
+                move |laid_out, _, _| bounds.set(laid_out.first().copied())
             })
+            .id("search")
+            .relative()
+            .flex_none()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    cx.stop_propagation();
+                    if app.layout.search_pill.pointer(Pointer::down) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    if app.layout.search_pill.pointer(|p| p.up(true)) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    if app.layout.search_pill.pointer(|p| p.up(false)) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_hover(cx.listener(|app, on: &bool, _, cx| {
+                let on = *on;
+                if app.layout.search_pill.pointer(move |p| p.hover(on)) {
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
+            .tooltip(super::batch_bar::key_tip(self.lang.t("搜索"), Some(SEARCH_KEY), t))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY);
+        match frame.moving(now) {
+            None => draw(pill, frame.at(now)).into_any_element(),
+            // Frames until it comes to rest, and one more to draw it there.
+            Some(left) => pill
+                .with_animation(
+                    SharedString::from(format!("search-pill-{}", frame.generation)),
+                    Animation::new(left + Duration::from_millis(8)),
+                    move |d, _| draw(d, frame.at(Instant::now())),
+                )
+                .into_any_element(),
+        }
     }
 
     /// The narrow reader's back button (`isOverlay`): 返回列表, before 写邮件.

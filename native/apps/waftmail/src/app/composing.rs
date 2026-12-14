@@ -1,10 +1,13 @@
 //! The main window's side of the compose window: `openCompose`, `openReply`, editing and
 //! discarding a saved draft (`handleEditDraft`, `discardDraft`) and `finishCompose`, as the
 //! app's store and reader do them. The compose window itself is `crate::compose`. The
-//! compose windows' end-to-end run (`--demo compose-e2e:…`) is in compose_e2e.rs.
+//! compose windows' end-to-end run (`--demo compose-e2e:…`) is in compose_e2e.rs, 再次编辑's
+//! (`--demo compose-edit-e2e:…`) in edit_as_new_e2e.rs.
 
 #[path = "compose_e2e.rs"]
 mod e2e;
+#[path = "edit_as_new_e2e.rs"]
+mod edit_as_new_e2e;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,6 +32,8 @@ pub(crate) enum ComposeAction {
     Reply(String, ReplyMode),
     /// 继续编辑草稿: the draft message.
     EditDraft(String),
+    /// 再次编辑 on a sent message (`openReply(msg, "editAsNew")`): a separate new draft from it.
+    EditAsNew(String),
     /// 舍弃 on a draft in the reader.
     DiscardDraft(String),
     /// The 撤销 of 已舍弃草稿 (`undoDiscard`).
@@ -77,6 +82,7 @@ impl WaftApp {
                     display_name: a.display_name,
                     color: a.color,
                     signature: a.signature,
+                    receive_only: a.server_config.receive_only,
                 })
                 .collect(),
             None => self
@@ -90,6 +96,7 @@ impl WaftApp {
                     provider: a.provider.clone(),
                     color: a.color.clone(),
                     signature: String::new(),
+                    receive_only: false,
                 })
                 .collect(),
         };
@@ -291,6 +298,85 @@ impl WaftApp {
         self.open_reply_compose(&msg, mode, fields, None, window, cx);
     }
 
+    /// `openReply(msg, "editAsNew")` (再次编辑): a sent message, never a draft, copied into a
+    /// separate new draft (`editAsNewFields`): its account, To, Cc and Bcc, subject, body and
+    /// attachments, and nothing tying it to the conversation. The attachments are staged again
+    /// (`prepare_forward_attachments`) with 正在准备原附件… while that runs; the window opens
+    /// once they are ready, unless another conversation was opened meanwhile (`composeIntent`).
+    /// The original stays as it was; each press makes another draft.
+    fn edit_as_new(&mut self, message_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let card = self.reader.thread.as_ref().and_then(|v| v.cards.iter().find(|c| c.msg.id == message_id));
+        let Some(card) = card else {
+            return self.toast(ToastKind::Error, lang.t("找不到要回复或转发的原邮件"), None, cx);
+        };
+        if !card.msg.is_sent || card.msg.is_draft {
+            return;
+        }
+        let (mut msg, html) = (card.msg.clone(), card.html.clone());
+        let own = self
+            .mailbox
+            .account(&msg.account_id)
+            .map(|a| a.email.clone())
+            .or_else(|| self.mailbox.thread(&msg.thread_id).and_then(|t| self.mailbox.account(&t.account_id)).map(|a| a.email.clone()))
+            .unwrap_or_default();
+        if own.is_empty() {
+            return self.toast(ToastKind::Error, lang.t("找不到原邮件的发件账号，请刷新后重试"), None, cx);
+        }
+        // `readMessageBody`: the body is kept apart from the message list.
+        match (&self.mailbox.core, msg.body_version) {
+            (Some(core), Some(version)) => match core.get_message_body(&msg.id, version) {
+                Ok(Some(body)) => {
+                    msg.html_body = body.html_body;
+                    msg.text_body = body.text_body;
+                }
+                Ok(None) => {}
+                Err(e) => return self.toast(ToastKind::Error, lang.diagnostic(e.message()), None, cx),
+            },
+            _ => {
+                if let Some(html) = html {
+                    msg.html_body = html;
+                }
+            }
+        }
+        let fields = reply::edit_as_new_fields(&msg);
+        let partial = move |attachments| ComposePartial {
+            attachments: Some(attachments),
+            mode: Some(compose::ComposeMode::New),
+            account_id: Some(fields.account_id),
+            to: Some(fields.to),
+            cc: Some(fields.cc),
+            bcc: Some(fields.bcc),
+            subject: Some(fields.subject),
+            html_body: Some(fields.html_body),
+            ..ComposePartial::default()
+        };
+        // Without the mail code (the sample mailbox) there are no files to copy.
+        let core = self.mail_running().filter(|_| !msg.attachments.is_empty());
+        let Some(core) = core else {
+            return self.open_compose(partial(Vec::new()), None, window, cx);
+        };
+        let key = format!("edit-as-new-attachments:{}", msg.id);
+        self.toast_keyed(&key, ToastKind::Loading, lang.t("正在准备原附件…"), None, cx);
+        let selected = self.selected.clone();
+        let task = core.prepare_forward_attachments(&msg.id);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.dismiss_toast(&key, cx);
+                match result {
+                    Ok(attachments) if app.selected == selected => app.open_compose(partial(attachments), None, window, cx),
+                    Ok(_) => {}
+                    Err(e) => {
+                        let text = app.lang.diagnostic(e.message());
+                        app.toast(ToastKind::Error, text, None, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// `handleEditDraft`: a saved draft opened again in a compose window. A message whose
     /// last delivery has an unknown outcome (it may have been sent) is edited only after the
     /// user confirms having checked Sent (`window.confirm` in the app).
@@ -468,6 +554,7 @@ impl WaftApp {
             ComposeAction::New => self.open_compose(ComposePartial::default(), None, window, cx),
             ComposeAction::Reply(id, mode) => self.open_reply(&id, mode, None, window, cx),
             ComposeAction::EditDraft(id) => self.edit_draft(&id, window, cx),
+            ComposeAction::EditAsNew(id) => self.edit_as_new(&id, window, cx),
             ComposeAction::DiscardDraft(id) => self.discard_draft(&id, cx),
             ComposeAction::UndoDiscard(done) => {
                 let env = self.compose_env(cx);
@@ -515,6 +602,10 @@ impl WaftApp {
         if demo.starts_with("compose-e2e") {
             return self.compose_e2e(demo, window, cx);
         }
+        // 再次编辑 against loopback servers (edit_as_new_e2e.rs).
+        if demo.starts_with("compose-edit-e2e") {
+            return self.edit_as_new_e2e(demo, window, cx);
+        }
         let (what, part) = demo.split_once(':').map_or((demo, None), |(w, p)| (w, Some(p.to_owned())));
         let mode = match what {
             "compose-reply" => Some(ReplyMode::Reply),
@@ -543,17 +634,19 @@ impl WaftApp {
     }
 
     /// The reader's 继续编辑草稿 and 舍弃 chips beside a draft's sender (`MessageBodyBlock`), on
-    /// whichever message of the conversation is the draft. Each chip keeps the press, so the
-    /// card's header doesn't fold.
+    /// whichever message of the conversation is the draft, and 再次编辑 beside a sent message's.
+    /// Each chip keeps the press, so the card's header doesn't fold.
     pub(super) fn draft_chips(&self, draft: &MessageDetail, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if !draft.is_draft {
+        // A sent message (not a draft) offers 再次编辑 alone (`isSent && !isDraft`).
+        let sent = draft.is_sent && !draft.is_draft;
+        if !draft.is_draft && !sent {
             return None;
         }
         let t = self.theme();
         let lang = self.lang;
         let (edit_id, discard_id) = (draft.id.clone(), draft.id.clone());
         let (wash, red) = (t.wash, t.red);
-        let offers_discard = !matches!(draft.local_state.as_deref(), Some("queued" | "uncertain"));
+        let offers_discard = draft.is_draft && !matches!(draft.local_state.as_deref(), Some("queued" | "uncertain"));
         let chip = |id: &'static str| {
             div()
                 .id(id)
@@ -576,13 +669,16 @@ impl WaftApp {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    chip("edit-draft")
+                    chip(if sent { "edit-as-new" } else { "edit-draft" })
+                        .relative()
                         .bg(t.accent_soft)
                         .text_color(t.accent_text)
                         .child(icon("square-pen", 12., t.accent_text))
-                        .child(lang.t("继续编辑草稿"))
+                        .child(lang.t(if sent { "再次编辑" } else { "继续编辑草稿" }))
+                        .children(sent.then(|| super::mail::probe::probe(format!("edit-as-new-{}", draft.id))).flatten())
                         .on_click(cx.listener(move |app, _, window, cx| {
-                            app.run_compose_action(ComposeAction::EditDraft(edit_id.clone()), window, cx)
+                            let action = if sent { ComposeAction::EditAsNew(edit_id.clone()) } else { ComposeAction::EditDraft(edit_id.clone()) };
+                            app.run_compose_action(action, window, cx)
                         })),
                 )
                 .when(offers_discard, |d| {

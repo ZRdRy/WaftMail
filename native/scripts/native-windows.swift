@@ -37,6 +37,22 @@ func load(_ file: String) -> CGImage? {
     return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }
 
+
+/// Where a window capture with its shadow turns opaque: the window's top left in the image.
+func opaqueOrigin(_ image: CGImage) -> (Int, Int)? {
+    let w = image.width, h = image.height
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let data = ctx.data else { return nil }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let px = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+    // Rows from the top of the image (the context's memory starts at the top row).
+    func alpha(_ x: Int, _ y: Int) -> UInt8 { px[(y * w + x) * 4 + 3] }
+    guard let top = (0..<h).first(where: { alpha(w / 2, $0) == 255 }),
+          let left = (0..<w).first(where: { alpha($0, h / 2) == 255 }) else { return nil }
+    return (left, top)
+}
+
 let mainFile = out + ".main.png"
 capture(["-x", "-o", "-l", String(main.id), mainFile])
 defer { try? FileManager.default.removeItem(atPath: mainFile) }
@@ -51,34 +67,31 @@ context.draw(base, in: CGRect(origin: .zero, size: size))
 for w in windows.reversed() where w.id != main.id && w.bounds.intersects(main.bounds) {
     let file = out + ".window\(w.id).png"
     capture(["-x", "-l", String(w.id), file])
-    defer { try? FileManager.default.removeItem(atPath: file) }
+    defer { if ProcessInfo.processInfo.environment["WAFT_KEEP_WINDOWS"] == nil { try? FileManager.default.removeItem(atPath: file) } }
     guard let image = load(file) else { continue }
     // The window in the main window's pixels, CoreGraphics' origin at the bottom left.
     let r = CGRect(x: (w.bounds.minX - main.bounds.minX) * scale, y: (main.bounds.maxY - w.bounds.maxY) * scale,
                    width: w.bounds.width * scale, height: w.bounds.height * scale)
     var part = image
-    var place: CGRect
-    if image.width == base.width, image.height == base.height {
-        // A child window comes back at its parent's size, drawn with its shadow over the
-        // parent as it was a moment before: its part is taken with the shadow at its sides and
-        // below it (32pt), from its top edge down, as webkit-interact's `--region` takes WebKit's.
+    var place = r
+    // A child window comes back as its parent's window, drawn with its shadow (and the
+    // parent's own shadow round it) over the parent as it was a moment before. The parent's
+    // frame is where the image turns opaque; the child's part is taken with its shadow at its
+    // sides and below it (32pt), from its top edge down, as webkit-interact's `--region` takes
+    // WebKit's.
+    if image.width >= base.width, image.height >= base.height, let (left, top) = opaqueOrigin(image) {
         let margin = 32 * scale
         let wide = CGRect(x: r.minX - margin, y: r.minY - margin, width: r.width + 2 * margin, height: r.height + margin)
             .intersection(CGRect(origin: .zero, size: size))
-        place = wide
-        if let cut = image.cropping(to: CGRect(x: wide.minX, y: size.height - wide.maxY, width: wide.width, height: wide.height)) {
-            part = cut
+        // `wide` in the image's pixels, from its top left.
+        let cut = CGRect(x: CGFloat(left) + wide.minX, y: CGFloat(top) + (size.height - wide.maxY), width: wide.width, height: wide.height)
+        if let piece = image.cropping(to: cut) {
+            part = piece
+            place = wide
         }
-    } else {
-        // The window with its shadow round it: as much shadow on the left as on the right, and
-        // the rest below and above in the proportion macOS draws it.
-        let margin = (CGFloat(image.width) - r.width) / 2
-        let extraH = CGFloat(image.height) - r.height
-        let above = max(0, (extraH - 2 * margin) / 2 + margin * 0.6)
-        place = CGRect(x: r.minX - margin, y: r.maxY + above - CGFloat(image.height), width: CGFloat(image.width), height: CGFloat(image.height))
     }
     context.draw(part, in: place)
-    print("[window] #\(w.id) \(Int(w.bounds.minX - main.bounds.minX)),\(Int(w.bounds.minY - main.bounds.minY)) \(Int(w.bounds.width))x\(Int(w.bounds.height)) image \(image.width)x\(image.height)")
+    print("[window] origin \(String(describing: opaqueOrigin(image))) #\(w.id) \(Int(w.bounds.minX - main.bounds.minX)),\(Int(w.bounds.minY - main.bounds.minY)) \(Int(w.bounds.width))x\(Int(w.bounds.height)) image \(image.width)x\(image.height)")
 }
 guard let image = context.makeImage(),
       let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) else { exit(5) }

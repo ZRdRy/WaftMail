@@ -104,6 +104,8 @@ pub(crate) struct SourceView {
     pub(super) selection: Selectable,
     focus: FocusHandle,
     opened: Instant,
+    /// Leaving (its exit playing) since then.
+    closed: Option<Instant>,
 }
 
 // ---- What would be opened, in end-to-end runs ---------------------------------------------
@@ -223,23 +225,43 @@ fn pre_text(text: &str) -> String {
     text.replace("\r\n", "\n").chars().flat_map(|c| [c, '\u{200B}']).collect()
 }
 
-/// The modals' entrance: the backdrop fades in over `TRANSITION_FAST`, the sheet comes in on
-/// `SPRING_GENTLE` (opacity 0 → 1, 8px up). Whether it is still moving. (The sheet's scale
-/// from 0.96 and the exit are left out.)
-pub(super) fn entrance(opened: Instant, now: Instant) -> (f32, f32, f32, bool) {
+/// The modals in `AnimatePresence`: the backdrop fades in and out over `TRANSITION_FAST`, the
+/// sheet comes in on `SPRING_GENTLE` from opacity 0 and 8px down and leaves to opacity 0 and
+/// 6px down, an exit taking over from wherever the entrance had got to. With Reduce Motion the
+/// offset jumps and the opacities still move (`reducedMotion="user"`). The backdrop's and the
+/// sheet's opacity, the sheet's offset, and whether anything is still moving. (The sheet's
+/// scale, 0.96 ↔ 1, is left out: GPUI can't scale an element with its contents.)
+pub(super) fn presence(opened: Instant, closed: Option<Instant>, now: Instant) -> (f32, f32, f32, bool) {
     let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
     fade.animate(1., opened);
-    let (backdrop, faded) = fade.sample(now);
-    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
     opacity.retarget(1., opened);
     let mut rise = Spring::at_rest(SPRING_GENTLE, 8.);
     rise.retarget(0., opened);
+    if let Some(closed) = closed {
+        fade.animate(0., closed);
+        opacity.retarget(0., closed);
+        rise.retarget(6., closed);
+    }
+    let (backdrop, faded) = fade.sample(now);
     let (o, _, o_done) = opacity.sample(now);
     let (y, _, y_done) = rise.sample(now);
-    if crate::motion::reduced_motion() {
-        return (backdrop, 1., 0., !faded);
-    }
     (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
+}
+
+/// Drops a closed modal once its exit has played (`remove` checks it is still the one that
+/// closed then).
+pub(super) fn after_exit(opened: Instant, closed: Instant, remove: impl FnOnce(&mut WaftApp) + 'static, cx: &mut Context<WaftApp>) {
+    cx.spawn(async move |this, cx| {
+        while presence(opened, Some(closed), Instant::now()).3 {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+        }
+        let _ = this.update(cx, |app, cx| {
+            remove(app);
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// `bg-black/40 backdrop-blur-xs`.
@@ -272,7 +294,14 @@ impl WaftApp {
             FileAction::DownloadEml => self.download_eml(cx),
             FileAction::ViewSource => self.view_source(window, cx),
             FileAction::CloseSource => {
-                self.reader.files.source = None;
+                let Some(source) = self.reader.files.source.as_mut().filter(|s| s.closed.is_none()) else { return };
+                let (opened, closed) = (source.opened, Instant::now());
+                source.closed = Some(closed);
+                after_exit(opened, closed, move |app| {
+                    if app.reader.files.source.as_ref().is_some_and(|s| s.closed == Some(closed)) {
+                        app.reader.files.source = None;
+                    }
+                }, cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -290,10 +319,7 @@ impl WaftApp {
             FileAction::OpenAttachment { attachment, confirmed, from_preview } => {
                 self.open_attachment(attachment, confirmed, from_preview, window, cx)
             }
-            FileAction::ClosePreview => {
-                self.reader.files.preview = None;
-                cx.notify();
-            }
+            FileAction::ClosePreview => self.close_preview(cx),
             FileAction::SaveAttachments { attachments, from_preview } => self.save_attachments(attachments, from_preview, cx),
             FileAction::Reveal(paths) => reveal(&paths, cx),
         }
@@ -350,6 +376,7 @@ impl WaftApp {
                     selection: selectable(),
                     focus,
                     opened: Instant::now(),
+                    closed: None,
                 });
                 cx.notify();
             }
@@ -585,7 +612,7 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let now = Instant::now();
-        let (backdrop, opacity, rise, moving) = entrance(source.opened, now);
+        let (backdrop, opacity, rise, moving) = presence(source.opened, source.closed, now);
         if moving {
             window.request_animation_frame();
         }
@@ -739,6 +766,36 @@ fn print_file() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_modals_come_in_and_leave_as_animate_presence_plays_them() {
+        let at = |ms: u64, from: Instant| from + Duration::from_millis(ms);
+        let t0 = Instant::now();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // In: from nothing and 8px down, settled after a while.
+        let (backdrop, opacity, rise, moving) = presence(t0, None, t0);
+        assert!(near(backdrop, 0.) && near(opacity, 0.) && near(rise, 8.) && moving);
+        let (backdrop, opacity, rise, _) = presence(t0, None, at(70, t0));
+        assert!(backdrop > 0. && backdrop < 1. && opacity > 0. && opacity < 1. && rise > 0. && rise < 8., "{backdrop} {opacity} {rise}");
+        assert_eq!(presence(t0, None, at(2000, t0)), (1., 1., 0., false));
+        // Out: to nothing and 6px down.
+        let closed = at(2000, t0);
+        let (backdrop, opacity, rise, moving) = presence(t0, Some(closed), at(70, closed));
+        assert!(backdrop < 1. && opacity < 1. && rise > 0. && rise < 6. && moving, "{backdrop} {opacity} {rise}");
+        assert_eq!(presence(t0, Some(closed), at(2000, closed)), (0., 0., 6., false));
+        // Closed halfway in: it turns back from where it was, not from the open state.
+        let early = at(40, t0);
+        let (_, was, _, _) = presence(t0, None, early);
+        let (_, opacity, _, _) = presence(t0, Some(early), at(16, early));
+        assert!(opacity < 1. && opacity < was + 0.2, "{was} {opacity}");
+        // Reduce Motion: the offset jumps, the opacities still move.
+        crate::motion::with_reduced_motion(true, || {
+            let (backdrop, opacity, rise, moving) = presence(t0, None, at(40, t0));
+            assert!(near(rise, 0.) && backdrop > 0. && backdrop < 1. && opacity > 0. && opacity < 1. && moving, "{backdrop} {opacity} {rise}");
+            let (_, opacity, rise, _) = presence(t0, Some(closed), at(40, closed));
+            assert!(near(rise, 6.) && opacity > 0. && opacity < 1., "{opacity} {rise}");
+        });
+    }
 
     #[test]
     fn only_https_unsubscribe_pages_are_offered() {

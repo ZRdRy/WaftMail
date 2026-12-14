@@ -1,7 +1,8 @@
 //! The first run end to end, driven by tests/first_run_e2e.rs:
 //!
 //! - `--demo first-run-e2e:<imap>:<smtp>` on a new data directory: the welcome scene shows; a
-//!   key before its button hurries it; Enter on the button ends it (remembered), and 添加邮箱账号
+//!   key before its button hurries it (with reduced motion the button is there at once and a key
+//!   changes nothing); Enter on the button ends it (remembered), and 添加邮箱账号
 //!   is open under the clearing sky. The tour waits while the dialog is open; an account is
 //!   added on the test's loopback servers and the dialog closed, and the tour starts at its
 //!   first step. → and ← step, the last card (a mailbox of one's own) is 可以开始了 with 开始使用,
@@ -127,19 +128,31 @@ async fn welcome(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Ste
     check(phase == Phase::Intro && accounts == 0, || format!("a new directory starts at {phase:?} with {accounts} accounts"))?;
     println!("[first-run-e2e] welcome shown");
 
-    // A key before the button has come hurries the scene; Enter can't enter yet.
-    keys(cx, &["a"]).await?;
-    let (hurried, shown) = this.update(cx, |app, _| app.intro.as_ref().map(|i| (i.hurried(), i.button_shown()))).map_err(gone)?.unwrap_or_default();
-    check(hurried && !shown, || format!("after a key: hurried {hurried}, button {shown}"))?;
-    keys(cx, &["enter"]).await?;
-    let entered = this.update(cx, |app, _| app.intro.as_ref().is_some_and(|i| i.entered())).map_err(gone)?;
-    check(!entered, || "Enter before the button entered".into())?;
-    let started = Instant::now();
-    wait_until(this, cx, "the 开始使用 button", |app| app.intro.as_ref().is_some_and(|i| i.button_shown())).await?;
-    // 2.8s of scene at 3.4 times the pace: a little over 0.8s.
-    let took = started.elapsed();
-    check(took < Duration::from_millis(2400), || format!("the hurried scene took {took:?} to its button"))?;
-    println!("[first-run-e2e] button after {:.2}s hurried", took.as_secs_f32());
+    let reduced = this.update(cx, |app, _| app.intro.as_ref().is_some_and(|i| i.reduced())).map_err(gone)?;
+    if reduced {
+        // Reduced motion: the still scene with its button at once; a key doesn't hurry it.
+        wait_until(this, cx, "the 开始使用 button", |app| app.intro.as_ref().is_some_and(|i| i.button_shown())).await?;
+        keys(cx, &["a"]).await?;
+        let (hurried, entered) =
+            this.update(cx, |app, _| app.intro.as_ref().map(|i| (i.hurried(), i.entered()))).map_err(gone)?.unwrap_or_default();
+        check(!hurried && !entered, || format!("reduced motion, after a key: hurried {hurried}, entered {entered}"))?;
+        println!("[first-run-e2e] reduced motion: button at once");
+    } else {
+        // A key before the button has come hurries the scene; Enter can't enter yet.
+        keys(cx, &["a"]).await?;
+        let (hurried, shown) =
+            this.update(cx, |app, _| app.intro.as_ref().map(|i| (i.hurried(), i.button_shown()))).map_err(gone)?.unwrap_or_default();
+        check(hurried && !shown, || format!("after a key: hurried {hurried}, button {shown}"))?;
+        keys(cx, &["enter"]).await?;
+        let entered = this.update(cx, |app, _| app.intro.as_ref().is_some_and(|i| i.entered())).map_err(gone)?;
+        check(!entered, || "Enter before the button entered".into())?;
+        let started = Instant::now();
+        wait_until(this, cx, "the 开始使用 button", |app| app.intro.as_ref().is_some_and(|i| i.button_shown())).await?;
+        // 2.8s of scene at 3.4 times the pace: a little over 0.8s.
+        let took = started.elapsed();
+        check(took < Duration::from_millis(2400), || format!("the hurried scene took {took:?} to its button"))?;
+        println!("[first-run-e2e] button after {:.2}s hurried", took.as_secs_f32());
+    }
 
     // Enter on the button: the welcome is over and remembered at once; 添加邮箱账号 follows.
     keys(cx, &["enter"]).await?;

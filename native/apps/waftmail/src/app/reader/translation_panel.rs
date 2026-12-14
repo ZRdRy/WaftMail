@@ -130,6 +130,7 @@ impl WaftApp {
         if let Some(id) = self.reader.translation.panel.take().and_then(|p| p.running) {
             ai_ui::stop(&id);
         }
+        self.reader.translation.panel_dismissed = None;
         let source = source.upgrade();
         let message_id = self
             .reader
@@ -391,6 +392,13 @@ impl WaftApp {
     pub(super) fn render_translation_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.reader.translation.panel.as_ref()?;
         if self.reader_scroll.offset() != panel.scroll || window.viewport_size() != panel.viewport {
+            self.reader.translation.panel_dismissed = Some(format!(
+                "the reader moved: scroll {:?} -> {:?}, window {:?} -> {:?}",
+                panel.scroll,
+                self.reader_scroll.offset(),
+                panel.viewport,
+                window.viewport_size()
+            ));
             self.close_translation_panel(false, window, cx);
             return None;
         }
@@ -601,6 +609,7 @@ impl WaftApp {
             // Radix's DismissableLayer, but the toolbar's translate button keeps it open.
             .on_mouse_down_out(cx.listener(move |app, e: &MouseDownEvent, window, cx| {
                 if !button.contains(&e.position) {
+                    app.reader.translation.panel_dismissed = Some(format!("a press outside it at {:?}", e.position));
                     app.close_translation_panel(false, window, cx);
                 }
             }))

@@ -186,7 +186,11 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert!(status.success() && lines.iter().any(|l| l == "[reader-export-e2e] PASS"), "{status}: {lines:#?}");
 
     // Downloads: the stand-in under the data directory, never the real one.
-    let downloads = data.join("reader-export-e2e/downloads");
+    let downloads = data.join("reader-export-e2e").join("downloads");
+    // On Windows the app names its data directory by the canonical (\\?\D:\…) path, as
+    // std::fs::canonicalize gives it (CI run 49219641218).
+    #[cfg(windows)]
+    let downloads = std::fs::canonicalize(&downloads).unwrap();
     assert_eq!(line_after(&lines, "[reader-export-e2e] downloads: "), Some(downloads.to_str().unwrap()));
     if let Some(real) = &real_eml {
         assert_eq!(real.exists(), real_eml_before, "{} was written", real.display());

@@ -234,11 +234,13 @@ pub fn key_page_link(t: &Theme, lang: Lang, id: &'static str, service: &str) -> 
     let text = if han { lang.tf("前往{0}获取密钥", &[&lang.t(name)]) } else { lang.tf("前往 {0} 获取密钥", &[name]) };
     Some(
         div().flex().child(
+            // A `<button>`: text wrapped in a narrow place is centred (`text-align: center`).
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .gap(px(2.))
+                .text_center()
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .font_weight(FontWeight::MEDIUM)
@@ -652,6 +654,8 @@ pub trait QuickSetupHost: AiHost {
             .flex()
             .items_center()
             .gap(px(2.))
+            // A `<button>`: "Address and model" wrapped in the popover is centred.
+            .text_center()
             .text_size(px(11.))
             .line_height(px(16.5))
             .text_color(t.ink_3)

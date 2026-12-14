@@ -10,8 +10,12 @@
 //! HTTPS, `cloudflare-dns.com`) and the AI service (`review.model.example`) are reached
 //! through this test's proxy on 127.0.0.1 (HTTPS_PROXY), which answers for both names with a
 //! certificate from an authority made for this run, trusted by this test build only
-//! (SSL_CERT_FILE); every other CONNECT is refused and listed, and the test fails if there
-//! was one. The window opens on the screen for the length of the run.
+//! (SSL_CERT_FILE). So is the website icon the sidebar asks for the reader's own mail domain
+//! (`loadDomainIcon` for a mailbox on its own domain, src/domain_icon.rs; the backend's
+//! src-tauri/src/providers/domain_icon.rs reads the home page, then its icon): only the home
+//! page and `/favicon.ico`, once each, and never any sender's domain. Every other CONNECT or
+//! request is refused and listed, and the test fails if there was one. The window opens on the
+//! screen for the length of the run.
 
 #[path = "../../../crates/waftmail-core/tests/support/mock_servers.rs"]
 #[allow(dead_code)]
@@ -26,7 +30,14 @@ use std::time::{Duration, Instant};
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader as AsyncBufReader};
 
-const USER: &str = "reader@example.test";
+/// On a mail domain of its own (no mail comes from it): its website icon is the only request
+/// about a domain the app may make besides the senders' DNS lookups.
+const USER: &str = "reader@reader-home.example";
+/// The reader's own domain and its `www.`, where the backend looks for the website icon.
+const ICON_HOSTS: [&str; 2] = ["reader-home.example", "www.reader-home.example"];
+/// The senders' domains (and the bare IP addresses their links lead to): nothing may be
+/// fetched from them, only their DNS records looked up.
+const SENDER_HOSTS: [&str; 6] = ["example.test", "paypa1-security.example", "xn--pple-43d.example", "vendor.example", "45.83.12.7", "203.0.113.8"];
 const PASSWORD: &str = "loopback-app-password";
 const DOH: &str = "cloudflare-dns.com";
 const AI: &str = "review.model.example";
@@ -42,6 +53,8 @@ struct Seen {
     dns: Vec<(String, String)>,
     /// The AI service: (path, Authorization, JSON body).
     ai: Vec<(String, String, serde_json::Value)>,
+    /// The website icon: `scheme://host/path` of each request.
+    icons: Vec<String>,
     /// Requests the stand-ins did not expect.
     problems: Vec<String>,
 }
@@ -93,9 +106,27 @@ fn answer(seen: &Shared, host: &str, method: &str, path: &str, headers: &HashMap
                 }),
             )
         }
+        _ if ICON_HOSTS.contains(&host) => icon_answer(&mut seen, "https", host, method, path),
         _ => {
             seen.problems.push(format!("{host}: {method} {path}"));
             json("404 Not Found", serde_json::json!({ "error": "not here" }))
+        }
+    }
+}
+
+/// The reader's own site: a home page without icon links, and no `/favicon.ico` (the backend
+/// then remembers the domain has no icon). Anything else there is a problem.
+fn icon_answer(seen: &mut Seen, scheme: &str, host: &str, method: &str, path: &str) -> String {
+    seen.icons.push(format!("{scheme}://{host}{path}"));
+    match (method, path) {
+        ("GET", "/") => {
+            let page = "<!doctype html><html><head><title>Reader home</title></head><body></body></html>";
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len())
+        }
+        ("GET", "/favicon.ico") => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+        _ => {
+            seen.problems.push(format!("{scheme}://{host}: {method} {path}"));
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
         }
     }
 }
@@ -133,11 +164,13 @@ async fn reply<S: AsyncWrite + Unpin>(stream: &mut S, text: &str) {
     let _ = stream.flush().await;
 }
 
-/// The proxy: CONNECT to the two names is answered here over TLS; anything else is refused.
+/// The proxy: CONNECT to the two names and the reader's own site is answered here over TLS,
+/// a plain-HTTP request for the reader's own site too (the backend's fallback when HTTPS
+/// fails); anything else is refused.
 async fn proxy(tls: &TestTls, seen: Shared) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let acceptor = tls.acceptor_for(&[DOH, AI]);
+    let acceptor = tls.acceptor_for(&[DOH, AI, ICON_HOSTS[0], ICON_HOSTS[1]]);
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else { return };
@@ -146,8 +179,18 @@ async fn proxy(tls: &TestTls, seen: Shared) -> std::net::SocketAddr {
                 let mut tcp = AsyncBufReader::new(tcp);
                 let Some((method, target, _, _)) = read_request(&mut tcp).await else { return };
                 seen.lock().unwrap().connects.push(format!("{method} {target}"));
+                if let Some(rest) = target.strip_prefix("http://") {
+                    let (host, path) = rest.split_once('/').map(|(h, p)| (h.to_owned(), format!("/{p}"))).unwrap_or((rest.to_owned(), "/".into()));
+                    let text = if ICON_HOSTS.contains(&host.as_str()) {
+                        icon_answer(&mut seen.lock().unwrap(), "http", &host, &method, &path)
+                    } else {
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                    };
+                    reply(tcp.get_mut(), &text).await;
+                    return;
+                }
                 let host = target.strip_suffix(":443").unwrap_or_default().to_owned();
-                if method != "CONNECT" || (host != DOH && host != AI) {
+                if method != "CONNECT" || (host != DOH && host != AI && !ICON_HOSTS.contains(&host.as_str())) {
                     reply(tcp.get_mut(), "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                     return;
                 }
@@ -286,13 +329,33 @@ fn the_security_card_works_as_in_the_app() {
     let seen = seen.lock().unwrap();
     println!("proxy CONNECTs: {:?}", seen.connects);
     println!("DNS over HTTPS: {:?}", seen.dns);
+    println!("website icon: {:?}", seen.icons);
     assert!(status.success() && lines.iter().any(|l| l == "[security-e2e] PASS"), "{status}: {lines:#?}");
 
-    // Only the two names the test answers were asked for; nothing else tried to leave.
+    // Only the names the test answers were asked for; nothing else tried to leave.
     for c in &seen.connects {
-        assert!(c == &format!("CONNECT {DOH}:443") || c == &format!("CONNECT {AI}:443"), "unexpected: {c} ({:?})", seen.connects);
+        let answered = [DOH, AI].iter().chain(ICON_HOSTS.iter()).any(|h| c == &format!("CONNECT {h}:443"))
+            || ICON_HOSTS.iter().any(|h| c == &format!("GET http://{h}/") || c == &format!("GET http://{h}/favicon.ico"));
+        assert!(answered, "unexpected: {c} ({:?})", seen.connects);
     }
     assert!(seen.problems.is_empty(), "{:?}", seen.problems);
+    // No sender's domain (or the addresses their links lead to) was reached, over any scheme.
+    for sender in SENDER_HOSTS {
+        let reached: Vec<&String> = seen.connects.iter().filter(|c| c.split_whitespace().nth(1).is_some_and(|t| {
+            let host = t.trim_start_matches("http://").trim_start_matches("https://");
+            let host = host.split(['/', ':']).next().unwrap_or_default();
+            host == sender || host.ends_with(&format!(".{sender}"))
+        })).collect();
+        assert!(reached.is_empty(), "{sender} was reached: {reached:?}");
+    }
+    // The website icon of the reader's own domain: its home page and its /favicon.ico, each at
+    // most once (an answer is kept for the run, and the backend stops at the first site whose
+    // home page loads).
+    for icon in &seen.icons {
+        let count = seen.icons.iter().filter(|i| *i == icon).count();
+        assert_eq!(count, 1, "asked more than once: {icon} ({:?})", seen.icons);
+        assert!(icon.ends_with('/') || icon.ends_with("/favicon.ico"), "{icon}");
+    }
     // Each suspicious sender's three records asked once (the lookup pressed again in the
     // details is answered from the app's 10-minute cache); never the plain mail's sender.
     let asked = |name: &str| seen.dns.iter().filter(|(n, _)| n == name || n == &format!("_dmarc.{name}")).count();
