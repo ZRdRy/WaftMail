@@ -36,6 +36,8 @@ pub(crate) mod flow;
 pub(crate) mod intro;
 pub(crate) mod tour;
 mod mark_read_e2e;
+// 移到文件夹's IME guard, the row menu's snooze memory and 恢复 against a loopback server.
+mod restore_e2e;
 /// A text field's menu, opened and chosen in (`--demo text-menu-e2e`, macOS).
 #[cfg(target_os = "macos")]
 mod text_menu_e2e;
@@ -386,8 +388,7 @@ impl WaftApp {
             .detach();
         }
         app.rebuild_rows();
-        // The folders and counts after the list, and the list's minute clock (app/list.rs).
-        app.read_folders_at_start(cx);
+        // The list's minute clock (app/list.rs).
         app.start_list_clock(cx);
         // `[list-perf] startup: …` with WAFT_LIST_PERF=1 (app/list_perf.rs).
         list_perf::phase("app state built");
@@ -411,6 +412,9 @@ impl WaftApp {
             app.open_first_at_start();
         }
         list_perf::phase("first conversation asked for");
+        // The folders and counts after the list (app/list.rs), once nothing here reads the
+        // database any more: their read holds it for a few hundred ms on a large mailbox.
+        app.read_folders_at_start(cx);
         // WAFT_PROBE_TEXT="13:500:Lumen Cloud|11:400:18分钟前" prints each text's width as the
         // interface lays it out (size in px, CSS weight), for comparisons with WebKit.
         #[cfg(feature = "e2e-drivers")]
@@ -619,6 +623,7 @@ impl WaftApp {
                 demo if demo.starts_with("bench:") => app.bench_demo(demo, window, cx),
                 // Timings on a large mailbox (app/list_perf.rs).
                 "list-perf" => app.list_perf_demo(window, cx),
+                "list-perf-scroll" => app.list_perf_scroll(window, cx),
                 // Paging, scopes, filters, refreshes and stale reads (app/list_e2e.rs).
                 "list-e2e" => app.list_demo(window, cx),
                 "list-e2e-narrow" => app.list_narrow_demo(window, cx),
@@ -650,6 +655,8 @@ impl WaftApp {
                 "list-compact" => app.change_setting(settings::values::Change::ListDensity("list".into()), cx),
                 // 全部已读 against loopback servers (`mark-read-e2e:…`, app/mark_read_e2e.rs).
                 demo if demo.starts_with("mark-read-e2e") => app.mark_read_demo(demo, window, cx),
+                // 移到文件夹's IME guard, the row menu's 稍后提醒 and 恢复 (`restore-e2e:…`, app/restore_e2e.rs).
+                demo if demo.starts_with("restore-e2e") => app.restore_demo(demo, window, cx),
                 // The list's loading, empty and error states and its filters (app/list_view.rs).
                 demo if demo.starts_with("list-") => app.list_state_demo(demo, window, cx),
                 // 逐封处理: its card, the queue part done, finished, and against a data dir (app/flow.rs).
@@ -1856,6 +1863,7 @@ impl Render for WaftApp {
 
 impl WaftApp {
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rescale_list(window.scale_factor());
         self.detail.painted = true;
         // 逐封处理's card is the reader's conversation while it shows (app/flow.rs).
         self.sync_flow(window, cx);

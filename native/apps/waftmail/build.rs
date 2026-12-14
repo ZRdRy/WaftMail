@@ -55,12 +55,21 @@ fn main() {
     // A text field's menu, as WebKit shows it (src/text_menu.m).
     let text_menu = manifest.join("src/text_menu.m");
     println!("cargo:rerun-if-changed={}", text_menu.display());
-    cc::Build::new().file(&text_menu).flag("-fobjc-arc").flag("-fblocks").compile("waft_native_text_menu");
+    // Its Services submenu, as AppKit adds it to WebKit's (src/text_menu_services.m).
+    let services = manifest.join("src/text_menu_services.m");
+    println!("cargo:rerun-if-changed={}", services.display());
+    cc::Build::new().file(&text_menu).file(&services).flag("-fobjc-arc").flag("-fblocks").compile("waft_native_text_menu");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=QuartzCore");
     // As the desktop links it: UserNotifications arrived in 10.14. `@available` is answered
     // by Rust's standard library, which provides Clang's version check on Apple targets.
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,UserNotifications");
+    // UniformTypeIdentifiers is macOS 11's. gpui_platform_macos uses it (UTType, UTTypeData,
+    // UTTypeFolder) only to draw the icons of files dragged out of a window
+    // (`start_external_drag`), which this app never starts; weak, the app still opens on the
+    // older macOS it's built for (10.14 on Intel, see scripts/package/package.sh). Anything that
+    // starts an external drag must first check for macOS 11.
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,UniformTypeIdentifiers");
 }
 
 /// `"version": "…"` in tauri.conf.json.

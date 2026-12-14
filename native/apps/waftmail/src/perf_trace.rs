@@ -6,7 +6,9 @@
 //! conversation's messages read), `waft:body-read` (a stored body read), `waft:body-make` (a
 //! body sanitized and laid out off the main thread), `waft:sync` (a sync asked for, until it
 //! answered) and `waft:mark` (from `waft:thread-open`, a conversation selected, to its first
-//! body painted, `measure` `waft:thread-open-to-body`). The events: every `waft:*` measure of
+//! body painted, `measure` `waft:thread-open-to-body`), and `waft:sync-round` (one account's
+//! sync, asked for or scheduled, from its status turning `syncing` until it is no longer
+//! syncing or writing; [`sync_status`]). The events: every `waft:*` measure of
 //! crates/mail-html/src/perf.rs (`waft:mail-measure`, `waft:mail-frame-load`, …).
 //!
 //! A line: `{"at":<epoch ms the span began>,"name":"waft:sync","ms":812.4,"fields":{…}}`.
@@ -14,6 +16,7 @@
 //! Unset, no subscriber is installed: `tracing` then skips each span and event at its call site
 //! on one load of a static level, and crates/mail-html's measures aren't even taken.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +29,31 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Metadata, Subscriber};
 
 use waftmail_mail_html::perf::TARGET;
+
+thread_local! {
+    /// The sync round under way for each account.
+    static ROUNDS: RefCell<HashMap<String, tracing::Span>> = RefCell::new(HashMap::new());
+}
+
+/// An account's sync status as the mail code reported it (`waftmail://sync-status`, which
+/// scheduled and asked-for syncs alike report): a `waft:sync-round` span opens as it starts
+/// syncing and closes, with the state it ended in, once it is neither syncing nor writing.
+pub fn sync_status(account_id: &str, state: &str) {
+    if !waftmail_mail_html::perf::enabled() {
+        return;
+    }
+    let busy = state == "syncing" || state == "writing";
+    ROUNDS.with(|rounds| {
+        let mut rounds = rounds.borrow_mut();
+        if busy {
+            rounds.entry(account_id.to_owned()).or_insert_with(|| {
+                tracing::trace_span!(target: "waft_perf", "waft:sync-round", account = account_id, ended = tracing::field::Empty)
+            });
+        } else if let Some(span) = rounds.remove(account_id) {
+            span.record("ended", state);
+        }
+    });
+}
 
 /// Installs the writer when `WAFT_PERF_TRACE` names where to write. Called first in `main`.
 pub fn install() {

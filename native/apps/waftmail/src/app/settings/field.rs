@@ -66,6 +66,9 @@ pub struct Field {
     /// `maxLength`, in UTF-16 units as WebKit counts: what is typed, pasted or composed is cut
     /// to the room left before it goes in.
     pub max_len: Option<usize>,
+    /// A stop of the settings dialog's Tab order (WebKit with full keyboard access off still
+    /// tabs between text fields): drawn, it joins [`tab_order`].
+    pub tab_stop: bool,
     pub style: FieldStyle,
     /// The lines as last laid out (one per paragraph, wrapped), with where each starts.
     lines: Vec<(usize, WrappedLine)>,
@@ -93,6 +96,34 @@ impl EventEmitter<FieldEvent> for Field {}
 impl Focusable for Field {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+thread_local! {
+    /// The Tab stops drawn in the frame being made, in document order.
+    static TAB_ORDER: std::cell::RefCell<Vec<gpui::WeakEntity<Field>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A new frame of the settings dialog: its fields join the Tab order as they are drawn.
+pub fn begin_tab_order() {
+    TAB_ORDER.with(|o| o.borrow_mut().clear());
+}
+
+/// The fields that are Tab stops, in the order the last frame drew them.
+pub fn tab_order() -> Vec<Entity<Field>> {
+    TAB_ORDER.with(|o| o.borrow().iter().filter_map(|f| f.upgrade()).collect())
+}
+
+/// The field Tab (or Shift-Tab, `back`) moves to from `focused`, as WebKit moves between a
+/// modal dialog's text fields: the next in document order, none past either end (the dialog
+/// keeps focus where it was), the first (or last) when none of them has focus.
+pub fn tab_target(count: usize, focused: Option<usize>, back: bool) -> Option<usize> {
+    match (focused, back) {
+        _ if count == 0 => None,
+        (None, false) => Some(0),
+        (None, true) => Some(count - 1),
+        (Some(ix), false) => (ix + 1 < count).then_some(ix + 1),
+        (Some(ix), true) => ix.checked_sub(1),
     }
 }
 
@@ -145,6 +176,7 @@ impl Field {
             multiline,
             secure: false,
             max_len: None,
+            tab_stop: false,
             style,
             lines: Vec::new(),
             last_bounds: None,
@@ -246,6 +278,11 @@ impl Field {
     }
 
     /// Everything selected (`select()`, as `onFocus={(e) => e.currentTarget.select()}` does).
+    /// Where the field was last drawn, in the window.
+    pub fn drawn_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.content.len();
         self.reversed = false;
@@ -1078,6 +1115,9 @@ impl Element for FieldElement {
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_selection();
+        if self.tab_stop {
+            TAB_ORDER.with(|o| o.borrow_mut().push(cx.entity().downgrade()));
+        }
         // One line is as tall as its text, centred by its box; many fill theirs.
         div()
             .w_full()
@@ -1097,12 +1137,23 @@ impl Render for Field {
 
 #[cfg(test)]
 mod tests {
-    use super::{accepted_text, fitting};
+    use super::{accepted_text, fitting, tab_target};
 
     #[test]
     fn line_breaks_stay_only_in_the_signature() {
         assert_eq!(accepted_text("此致\r\nAlex\rChen", true), "此致\nAlex\nChen");
         assert_eq!(accepted_text("Alex\nChen", false), "AlexChen");
+    }
+
+    #[test]
+    fn tab_moves_through_the_fields_and_stops_at_either_end() {
+        assert_eq!(tab_target(3, None, false), Some(0));
+        assert_eq!(tab_target(3, None, true), Some(2));
+        assert_eq!(tab_target(3, Some(0), false), Some(1));
+        assert_eq!(tab_target(3, Some(2), false), None);
+        assert_eq!(tab_target(3, Some(0), true), None);
+        assert_eq!(tab_target(3, Some(2), true), Some(1));
+        assert_eq!(tab_target(0, None, false), None);
     }
 
     #[test]

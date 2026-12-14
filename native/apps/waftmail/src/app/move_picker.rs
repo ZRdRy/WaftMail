@@ -32,7 +32,7 @@ pub struct Moves {
 
 pub struct PickerState {
     ids: Vec<String>,
-    input: Entity<TextInput>,
+    pub(super) input: Entity<TextInput>,
     /// The highlighted row, among the rows shown.
     active: usize,
     /// The recent list as it was when the picker opened (`useState(recentMoveTargets)`).
@@ -244,7 +244,7 @@ impl WaftApp {
     }
 
     /// The options and the two lists the picker shows now.
-    fn picker_rows(&self, picker: &PickerState, cx: &gpui::App) -> (Vec<MoveOption>, Vec<usize>, Vec<usize>) {
+    pub(super) fn picker_rows(&self, picker: &PickerState, cx: &gpui::App) -> (Vec<MoveOption>, Vec<usize>, Vec<usize>) {
         let options = self.move_options(&picker.ids);
         let query = picker.input.read(cx).text().to_owned();
         let (recent, others) = mt::picker_rows(&options, &query, &picker.recent);

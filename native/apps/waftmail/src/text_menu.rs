@@ -43,6 +43,8 @@ use std::ops::Range;
 mod win32;
 #[cfg(target_os = "linux")]
 mod gtk_menu;
+#[cfg(target_os = "macos")]
+mod services;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -729,7 +731,7 @@ pub mod mac {
         pub static CHOSEN: RefCell<Option<UnboundedSender<i32>>> = const { RefCell::new(None) };
     }
 
-    extern "C" fn chosen(tag: i32) {
+    pub(super) extern "C" fn chosen(tag: i32) {
         CHOSEN.with(|sender| {
             if let Some(sender) = sender.borrow_mut().take() {
                 let _ = sender.unbounded_send(tag);
@@ -897,6 +899,7 @@ pub fn open<V: 'static>(
         let entries = entries(&target, &situation);
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let choose = CHOOSE.with(|c| c.borrow_mut().take());
+        services::offer(view, &selection, request.kind, mac::chosen);
         let shown = mac::show(view, f32::from(request.at.x), f32::from(request.at.y), &spec(&entries), &selection, choose.as_deref(), sender);
         if choose.is_some() {
             LAST_MENU.with(|m| *m.borrow_mut() = shown);
@@ -906,6 +909,11 @@ pub fn open<V: 'static>(
         let whole = request.text.clone();
         cx.spawn_in(window, async move |this, cx| {
             let Some(tag) = receiver.next().await else { return };
+            // A service's text in place of the selection (services.rs).
+            if let Some(text) = (tag == services::RETURNED_TAG).then(services::returned).flatten() {
+                let _ = this.update_in(cx, |view, window, cx| apply(view, Choice::Guess(text), window, cx));
+                return;
+            }
             if let Some(guess) = tag.checked_sub(GUESS_TAG).and_then(|i| guesses.as_ref()?.get(i as usize)).cloned() {
                 let _ = this.update_in(cx, |view, window, cx| apply(view, Choice::Guess(guess), window, cx));
                 return;

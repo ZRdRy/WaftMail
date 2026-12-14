@@ -87,7 +87,14 @@ struct AppleTextSystemState {
     /// WAFTMAIL: each weighted variant of the system UI font, with the face it was made from
     /// and its weight, which `sized_font` sets at each size as WebKit does.
     system_ui_weights: FxHashMap<FontId, (FontId, f32)>,
-    font_ids_by_font_key: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
+    /// WAFTMAIL: each family's faces as read from CoreText, by (family name, content
+    /// language), with their PostScript names: read once, not again for each set of features
+    /// and fallbacks asked of the family (each set made every face of the family again, and
+    /// kept them all: thousands of CTFonts after a while).
+    family_faces: FxHashMap<(String, Option<String>), std::sync::Arc<Vec<(FontKitFont, String)>>>,
+    /// WAFTMAIL: by (font key, index of the face in its family), that face with the key's
+    /// features and fallbacks. Only the face a font resolves to is made.
+    featured_faces: FxHashMap<(FontKey, usize), FontId>,
     has_color_glyphs: Vec<bool>,
     tab_paragraph_styles: FxHashMap<(FontId, Pixels), TabParagraphStyle>,
     /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
@@ -197,7 +204,8 @@ impl AppleTextSystem {
             font_ids_by_postscript_name: FxHashMap::default(),
             weighted_variants: FxHashMap::default(),
             system_ui_weights: FxHashMap::default(),
-            font_ids_by_font_key: FxHashMap::default(),
+            family_faces: FxHashMap::default(),
+            featured_faces: FxHashMap::default(),
             has_color_glyphs: Vec::new(),
             tab_paragraph_styles: FxHashMap::default(),
             sized_fonts: FxHashMap::default(),
@@ -255,57 +263,92 @@ impl PlatformTextSystem for AppleTextSystem {
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
+        let font_key = FontKey {
+            font_family: font.family.clone(),
+            font_features: font.features.clone(),
+            font_fallbacks: font.fallbacks.clone(),
+        };
+        let name = gpui::font_name_with_fallbacks(&font.family, ".AppleSystemUIFont");
+        // WAFTMAIL: a system family not loaded yet is read from CoreText before the lock is
+        // taken. Reading its faces asks the font daemon for each, 10–60 ms a family and ~200 ms
+        // for the reader's (`sample` of a start on a loaded machine), and a frame laying out
+        // text meanwhile waited for all of it; only keeping them is done under the lock now.
+        let mut read = None;
+        {
+            let lock = self.0.read();
+            if let Some(font_id) = lock.font_selections.get(font) {
+                return Ok(*font_id);
+            }
+            if !lock.family_faces.contains_key(&(name.to_owned(), lock.language.clone()))
+                && lock.memory_source.select_family_by_name(name).is_err()
+            {
+                let language = lock.language.clone();
+                drop(lock);
+                let family = SystemSource::new().select_family_by_name(name)?;
+                let faces = family_faces(name, &family, language.as_deref())?;
+                read = Some((language, faces));
+            }
+        }
         let lock = self.0.upgradable_read();
         if let Some(font_id) = lock.font_selections.get(font) {
-            Ok(*font_id)
-        } else {
-            let mut lock = RwLockUpgradableReadGuard::upgrade(lock);
-            let font_key = FontKey {
-                font_family: font.family.clone(),
-                font_features: font.features.clone(),
-                font_fallbacks: font.fallbacks.clone(),
-            };
-            let candidates = if let Some(font_ids) = lock.font_ids_by_font_key.get(&font_key) {
-                font_ids.as_slice()
-            } else {
-                let font_ids =
-                    lock.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
-                lock.font_ids_by_font_key.insert(font_key.clone(), font_ids);
-                lock.font_ids_by_font_key[&font_key].as_ref()
-            };
-
-            let candidate_properties = candidates
-                .iter()
-                .map(|font_id| lock.fonts[font_id.0].properties())
-                .collect::<SmallVec<[_; 4]>>();
-
-            let ix = font_kit::matching::find_best_match(
-                &candidate_properties,
-                &font_kit::properties::Properties {
-                    style: fontkit_style(font.style),
-                    weight: fontkit_weight(font.weight),
-                    stretch: Default::default(),
-                },
-            )?;
-
-            let base = candidates[ix];
-            // WAFTMAIL: as WebKit does, a variable font's weight axis is set to the CSS
-            // weight itself rather than the nearest named instance: 500 in the system font
-            // is not Regular (CSS matching skips Medium, whose 510 is above 500) nor Medium.
-            let font_id = lock.weighted_variant(base, font.weight);
-            // WAFTMAIL: a weighted variant of the system UI font is sized as WebKit sizes it
-            // (see `sized_font`). 400 and 700 make no variant (the Regular and Bold faces are
-            // at those weights), so they stay the UI font itself, as in WebKit.
-            if font_id != base
-                && gpui::font_name_with_fallbacks(&font.family, ".AppleSystemUIFont")
-                    == ".AppleSystemUIFont"
-                && let Some(weight) = wght_variation(&lock.fonts[font_id.0].native_font())
-            {
-                lock.system_ui_weights.insert(font_id, (base, weight));
-            }
-            lock.font_selections.insert(font.clone(), font_id);
-            Ok(font_id)
+            return Ok(*font_id);
         }
+        let mut lock = RwLockUpgradableReadGuard::upgrade(lock);
+        let family_key = (name.to_owned(), lock.language.clone());
+        let faces = match lock.family_faces.get(&family_key) {
+            Some(faces) => faces.clone(),
+            None => {
+                let faces = match read {
+                    // Unless the language changed meanwhile (`set_language`).
+                    Some((language, faces)) if language == lock.language => faces,
+                    _ => lock.read_family(name)?,
+                };
+                let faces = std::sync::Arc::new(faces);
+                lock.family_faces.insert(family_key, faces.clone());
+                faces
+            }
+        };
+
+        // Features and fallbacks leave a face's traits as they are: the best match is the
+        // same among the faces as read as among them with the features set.
+        let candidate_properties = faces
+            .iter()
+            .map(|(face, _)| face.properties())
+            .collect::<SmallVec<[_; 4]>>();
+        let ix = font_kit::matching::find_best_match(
+            &candidate_properties,
+            &font_kit::properties::Properties {
+                style: fontkit_style(font.style),
+                weight: fontkit_weight(font.weight),
+                stretch: Default::default(),
+            },
+        )?;
+        let base = match lock.featured_faces.get(&(font_key.clone(), ix)) {
+            Some(font_id) => *font_id,
+            None => {
+                let (face, postscript_name) = &faces[ix];
+                let mut face = face.clone();
+                apply_features_and_fallbacks(&mut face, &font.features, font.fallbacks.as_ref())?;
+                let font_id = lock.register_face(name, face, postscript_name.clone());
+                lock.featured_faces.insert((font_key, ix), font_id);
+                font_id
+            }
+        };
+        // WAFTMAIL: as WebKit does, a variable font's weight axis is set to the CSS
+        // weight itself rather than the nearest named instance: 500 in the system font
+        // is not Regular (CSS matching skips Medium, whose 510 is above 500) nor Medium.
+        let font_id = lock.weighted_variant(base, font.weight);
+        // WAFTMAIL: a weighted variant of the system UI font is sized as WebKit sizes it
+        // (see `sized_font`). 400 and 700 make no variant (the Regular and Bold faces are
+        // at those weights), so they stay the UI font itself, as in WebKit.
+        if font_id != base
+            && name == ".AppleSystemUIFont"
+            && let Some(weight) = wght_variation(&lock.fonts[font_id.0].native_font())
+        {
+            lock.system_ui_weights.insert(font_id, (base, weight));
+        }
+        lock.font_selections.insert(font.clone(), font_id);
+        Ok(font_id)
     }
 
     /// WAFTMAIL: the system UI font made for `language` from now on (see
@@ -318,7 +361,8 @@ impl PlatformTextSystem for AppleTextSystem {
         }
         lock.language = language.map(str::to_owned);
         lock.font_selections.clear();
-        lock.font_ids_by_font_key.clear();
+        lock.family_faces.clear();
+        lock.featured_faces.clear();
         lock.kana_fallbacks.clear();
         lock.cjk_fallbacks.clear();
     }
@@ -425,122 +469,38 @@ impl AppleTextSystemState {
         Ok(())
     }
 
-    fn load_family(
-        &mut self,
-        name: &str,
-        features: &FontFeatures,
-        fallbacks: Option<&FontFallbacks>,
-    ) -> Result<SmallVec<[FontId; 4]>> {
-        let name = gpui::font_name_with_fallbacks(name, ".AppleSystemUIFont");
-
-        let mut font_ids = SmallVec::new();
-        let mut postscript_names_seen = FxHashSet::default();
+    /// WAFTMAIL: a family's faces, from the fonts registered in memory or the system's
+    /// (`load_family` before the faces were kept apart from their features).
+    fn read_family(&self, name: &str) -> Result<Vec<(FontKitFont, String)>> {
         let family = self
             .memory_source
             .select_family_by_name(name)
             .or_else(|_| self.system_source.select_family_by_name(name))?;
-        for font in family.fonts() {
-            let mut font = font.load()?;
-            // WAFTMAIL: the system UI font made for the content language, as WebKit makes
-            // `-apple-system` for the element's `lang`.
-            if let Some(language) = &self.language
-                && name.starts_with(".AppleSystemUIFont")
-            {
-                font = font_for_language(&font, language);
-            }
+        family_faces(name, &family, self.language.as_deref())
+    }
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks)?;
-            // This block contains a precautionary fix to guard against loading fonts
-            // that might cause panics due to `.unwrap()`s up the chain.
-            {
-                // We use the 'm' character for text measurements in various spots
-                // (e.g., the editor). However, at time of writing some of those usages
-                // will panic if the font has no 'm' glyph.
-                //
-                // Therefore, we check up front that the font has the necessary glyph.
-                let has_m_glyph = font.glyph_for_char('m').is_some();
-
-                // HACK: The 'Segoe Fluent Icons' font does not have an 'm' glyph,
-                // but we need to be able to load it for rendering Windows icons in
-                // the Storybook (on macOS).
-                let is_segoe_fluent_icons = font.full_name() == "Segoe Fluent Icons";
-
-                if !has_m_glyph && !is_segoe_fluent_icons {
-                    // I spent far too long trying to track down why a font missing the 'm'
-                    // character wasn't loading. This log statement will hopefully save
-                    // someone else from suffering the same fate.
-                    log::warn!(
-                        "font '{}' has no 'm' character and was not loaded",
-                        font.full_name()
-                    );
-                    continue;
-                }
-            }
-
-            // We've seen a number of panics in production caused by calling font.properties()
-            // which unwraps a downcast to CFNumber. This is an attempt to avoid the panic,
-            // and to try and identify the incalcitrant font.
-            let traits = font.native_font().all_traits();
-            if unsafe {
-                !(traits
-                    .get(kCTFontSymbolicTrait)
-                    .downcast::<CFNumber>()
-                    .is_some()
-                    && traits
-                        .get(kCTFontWidthTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontWeightTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontSlantTrait)
-                        .downcast::<CFNumber>()
-                        .is_some())
-            } {
-                log::error!(
-                    "Failed to read traits for font {:?} (PostScript name {:?})",
-                    font.full_name(),
-                    font.postscript_name(),
-                );
-                continue;
-            }
-
-            let Some(postscript_name) = font.postscript_name() else {
-                log::warn!(
-                    "font {:?} in family {:?} has no PostScript name; skipping",
-                    font.full_name(),
-                    name,
-                );
-                continue;
-            };
-            // Dedup is scoped to this single `load_family` call (issue #55472).
-            // The same family can be reloaded later under a different `FontKey`
-            // (different features/fallbacks); a global check against
-            // `font_ids_by_postscript_name` would skip every already-registered
-            // font and leave the second call's `font_ids` empty.
-            if !postscript_names_seen.insert(postscript_name.clone()) {
-                log::warn!(
-                    "skipping duplicate font {:?} with PostScript name {:?} \
-                     in family {:?}",
-                    font.full_name(),
-                    postscript_name,
-                    name,
-                );
-                continue;
-            }
-            let font_id = FontId(self.fonts.len());
-            font_ids.push(font_id);
-            if name.starts_with(".AppleSystemUIFont") {
-                self.system_ui_faces.insert(font_id);
-            }
-            self.font_ids_by_postscript_name
-                .insert(native_font_key(&font.native_font(), postscript_name), font_id);
-            self.has_color_glyphs.push(has_color_glyphs(&font));
-            self.fonts.push(font);
+    /// WAFTMAIL: a face with its features set, given an id (`register_faces` for one face).
+    fn register_face(&mut self, name: &str, font: FontKitFont, postscript_name: String) -> FontId {
+        let font_id = FontId(self.fonts.len());
+        if name.starts_with(".AppleSystemUIFont") {
+            self.system_ui_faces.insert(font_id);
         }
-        Ok(font_ids)
+        self.font_ids_by_postscript_name
+            .insert(native_font_key(&font.native_font(), postscript_name), font_id);
+        self.has_color_glyphs.push(has_color_glyphs(&font));
+        self.fonts.push(font);
+        font_id
+    }
+
+    /// WAFTMAIL: the face of a family already read whose `native_font_key` is `key`, with
+    /// its family's name.
+    fn read_face(&self, key: &str) -> Option<(String, FontKitFont, String)> {
+        self.family_faces.iter().find_map(|((name, _), faces)| {
+            faces.iter().find_map(|(face, postscript_name)| {
+                (native_font_key(&face.native_font(), postscript_name.clone()) == key)
+                    .then(|| (name.clone(), face.clone(), postscript_name.clone()))
+            })
+        })
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
@@ -561,6 +521,12 @@ impl AppleTextSystemState {
         let key = native_font_key(&requested_font, requested_font.postscript_name());
         if let Some(font_id) = self.font_ids_by_postscript_name.get(&key) {
             *font_id
+        } else if let Some((name, face, postscript_name)) = self.read_face(&key) {
+            // WAFTMAIL: a face of a family already read (a CoreText fallback such as the
+            // reader's PingFang SC Semibold) is drawn from that face, as when every face of
+            // a read family was registered, rather than from a Core Graphics copy of the run's
+            // font, whose glyphs rasterise differently.
+            self.register_face(&name, face, postscript_name)
         } else {
             let font_id = FontId(self.fonts.len());
             self.font_ids_by_postscript_name.insert(key, font_id);
@@ -629,17 +595,6 @@ impl AppleTextSystemState {
         // 95 at 29pt. The stem's first column (1.44 device px further left at 29px on a 2x
         // display) fell outside the bitmap, so the h1 of a mail drew "r", "m", "n", "p", "l"
         // and "’" with their left edge cut off.
-        // TEMPORARY-RASTER-AB: the old bounds for the before/after comparison; removed after it.
-        if std::env::var_os("WAFTMAIL_RASTER_AB_OFF").is_some() {
-            let bounds = bounds_from_rect_i(self.fonts[params.font_id.0].raster_bounds(
-                params.glyph_id.0,
-                params.font_size.into(),
-                Transform2F::from_scale(params.scale_factor),
-                font_kit::hinting::HintingOptions::None,
-                font_kit::canvas::RasterizationOptions::GrayscaleAa,
-            )?);
-            return Ok(bounds.dilate(DevicePixels(1)));
-        }
         let sized = self.fonts[params.font_id.0]
             .native_font()
             .clone_with_font_size(f32::from(params.font_size) as CGFloat);
@@ -912,10 +867,6 @@ impl AppleTextSystemState {
                 .any(|(&(base, _), &id)| id == font_id && self.system_ui_faces.contains(&base));
         // For Japanese CoreText's fallback is the Japanese UI font already.
         if !system_ui || self.language.as_deref().is_some_and(|l| l == "ja" || l.starts_with("ja-")) {
-            return None;
-        }
-        // TEMPORARY-KANA-AB: off for the before/after comparison; removed after it.
-        if std::env::var_os("WAFTMAIL_KANA_AB_OFF").is_some() {
             return None;
         }
         let font = self.sized_font(font_id, size);
@@ -1357,6 +1308,108 @@ fn system_ui_font_at(font: &CTFont, weight: f32, size: f32) -> CTFont {
 /// `en`, `fr` or `es` San Francisco draws `[ ] · “ ”` itself, as WebKit does, where the UI font
 /// made for Chinese takes them from the CJK Symbols Fallback face. Copies of the face (sizes,
 /// weights) keep the language.
+/// WAFTMAIL: the faces of `family` (named `name`) made for the content language and with the
+/// features and fallbacks, those that can be drawn with, each with its PostScript name (the
+/// start of `load_family`). Only CoreText is asked, so it runs without the lock (`font_id`).
+/// WAFTMAIL: a family's faces as read, without features or fallbacks (those are set on the
+/// face a font resolves to, `font_id`), skipping a face whose PostScript name came before in
+/// the family (issue #55472) as `register_faces` skipped it.
+fn family_faces(
+    name: &str,
+    family: &font_kit::family_handle::FamilyHandle,
+    language: Option<&str>,
+) -> Result<Vec<(FontKitFont, String)>> {
+    let mut faces: Vec<(FontKitFont, String)> = Vec::new();
+    let mut postscript_names_seen = FxHashSet::default();
+    for font in family.fonts() {
+        let mut font = font.load()?;
+        // WAFTMAIL: the system UI font made for the content language, as WebKit makes
+        // `-apple-system` for the element's `lang`.
+        if let Some(language) = language
+            && name.starts_with(".AppleSystemUIFont")
+        {
+            font = font_for_language(&font, language);
+        }
+
+        // This block contains a precautionary fix to guard against loading fonts
+        // that might cause panics due to `.unwrap()`s up the chain.
+        {
+            // We use the 'm' character for text measurements in various spots
+            // (e.g., the editor). However, at time of writing some of those usages
+            // will panic if the font has no 'm' glyph.
+            //
+            // Therefore, we check up front that the font has the necessary glyph.
+            let has_m_glyph = font.glyph_for_char('m').is_some();
+
+            // HACK: The 'Segoe Fluent Icons' font does not have an 'm' glyph,
+            // but we need to be able to load it for rendering Windows icons in
+            // the Storybook (on macOS).
+            let is_segoe_fluent_icons = font.full_name() == "Segoe Fluent Icons";
+
+            if !has_m_glyph && !is_segoe_fluent_icons {
+                // I spent far too long trying to track down why a font missing the 'm'
+                // character wasn't loading. This log statement will hopefully save
+                // someone else from suffering the same fate.
+                log::warn!(
+                    "font '{}' has no 'm' character and was not loaded",
+                    font.full_name()
+                );
+                continue;
+            }
+        }
+
+        // We've seen a number of panics in production caused by calling font.properties()
+        // which unwraps a downcast to CFNumber. This is an attempt to avoid the panic,
+        // and to try and identify the incalcitrant font.
+        let traits = font.native_font().all_traits();
+        if unsafe {
+            !(traits
+                .get(kCTFontSymbolicTrait)
+                .downcast::<CFNumber>()
+                .is_some()
+                && traits
+                    .get(kCTFontWidthTrait)
+                    .downcast::<CFNumber>()
+                    .is_some()
+                && traits
+                    .get(kCTFontWeightTrait)
+                    .downcast::<CFNumber>()
+                    .is_some()
+                && traits
+                    .get(kCTFontSlantTrait)
+                    .downcast::<CFNumber>()
+                    .is_some())
+        } {
+            log::error!(
+                "Failed to read traits for font {:?} (PostScript name {:?})",
+                font.full_name(),
+                font.postscript_name(),
+            );
+            continue;
+        }
+
+        let Some(postscript_name) = font.postscript_name() else {
+            log::warn!(
+                "font {:?} in family {:?} has no PostScript name; skipping",
+                font.full_name(),
+                name,
+            );
+            continue;
+        };
+        if !postscript_names_seen.insert(postscript_name.clone()) {
+            log::warn!(
+                "skipping duplicate font {:?} with PostScript name {:?} in family {:?}",
+                font.full_name(),
+                postscript_name,
+                name,
+            );
+            continue;
+        }
+        faces.push((font, postscript_name));
+    }
+    Ok(faces)
+}
+
 fn font_for_language(font: &FontKitFont, language: &str) -> FontKitFont {
     let native = font.native_font();
     let attributes = core_foundation::dictionary::CFDictionary::from_CFType_pairs(&[(

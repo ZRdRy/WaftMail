@@ -5,11 +5,20 @@
 //! and 4px 8px padding. Everything else is as Tailwind's preflight leaves it: headings are
 //! plain text, block margins zero. Vertical margins collapse between siblings and through
 //! blocks without padding, as CSS does. Approximate: table columns are equal-width (no
-//! auto table layout), `code` keeps the body size, text can't be selected.
+//! auto table layout), `code` keeps the body size. The reply quote's text can't be selected;
+//! [`render_selectable_quote`] (the AI preview, `.waftmail-ai-preview` being
+//! `waftmail-selectable`) lets a drag select across its blocks, a double click a word, a
+//! triple click a block, Shift extend, and [`QuoteSelection::selected`] give the text for ⌘C.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, FontStyle, FontWeight, Rgba, StrikethroughStyle, StyledText, TextRun, UnderlineStyle};
+use gpui::{
+    div, prelude::*, px, AnyElement, FocusHandle, FontStyle, FontWeight, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Rgba, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle, Window,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::exact::exact_gap;
 use super::purify::{Data, Dom, NodeId};
@@ -306,8 +315,8 @@ fn runs_for(inline: &Inline, color: Rgba, link: Rgba, mono: bool) -> Vec<TextRun
         .collect()
 }
 
-fn build_children(nodes: &[QuoteNode], colors: &QuoteColors, ink: Rgba, mono: bool) -> (Vec<AnyElement>, f32, f32) {
-    let built: Vec<Built> = nodes.iter().map(|n| build(n, colors, ink, mono)).collect();
+fn build_children(nodes: &[QuoteNode], colors: &QuoteColors, ink: Rgba, mono: bool, sel: Option<&Sel>) -> (Vec<AnyElement>, f32, f32) {
+    let built: Vec<Built> = nodes.iter().map(|n| build(n, colors, ink, mono, sel)).collect();
     let mut out = Vec::new();
     let first_mt = built.first().map_or(0., |b| b.mt);
     let last_mb = built.last().map_or(0., |b| b.mb);
@@ -326,11 +335,21 @@ fn build_children(nodes: &[QuoteNode], colors: &QuoteColors, ink: Rgba, mono: bo
     (out, first_mt, last_mb)
 }
 
-fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool) -> Built {
+fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool, sel: Option<&Sel>) -> Built {
     match node {
         QuoteNode::Text(inline) => {
             let runs = runs_for(inline, ink, colors.accent_text, mono);
-            let text = StyledText::new(inline.text.clone()).with_runs(runs);
+            let mut text = StyledText::new(inline.text.clone()).with_runs(runs);
+            if let Some(sel) = sel {
+                // Each text block in document order, with its part of the selection drawn.
+                let mut state = sel.state.borrow_mut();
+                let ix = state.blocks.len();
+                let range = state.range_in(ix, inline.text.len());
+                if !range.is_empty() {
+                    text = text.with_highlights([(range, HighlightStyle { background_color: Some(sel.color), ..Default::default() })]);
+                }
+                state.blocks.push((inline.text.clone(), Some(text.layout().clone())));
+            }
             let mut d = div().text_color(ink);
             if mono {
                 d = d.text_size(px(12.)).whitespace_nowrap();
@@ -340,7 +359,7 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool) -> Built
         QuoteNode::Block { kind, children } => {
             let child_ink = if *kind == Kind::Quote { colors.nested_ink } else { ink };
             let child_mono = mono || *kind == Kind::Pre;
-            let (els, first_mt, last_mb) = build_children(children, colors, child_ink, child_mono);
+            let (els, first_mt, last_mb) = build_children(children, colors, child_ink, child_mono, sel);
             let column = || div().flex().flex_col().min_w_0();
             match kind {
                 Kind::Paragraph => Built {
@@ -426,7 +445,11 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool) -> Built
 /// The preview's content: the blocks with their margins applied inside the box (the box's
 /// padding keeps the first and last margins in).
 pub fn render_quote(nodes: &[QuoteNode], colors: &QuoteColors) -> impl IntoElement {
-    let (els, first_mt, last_mb) = build_children(nodes, colors, colors.ink, false);
+    quote_column(nodes, colors, None)
+}
+
+fn quote_column(nodes: &[QuoteNode], colors: &QuoteColors, sel: Option<&Sel>) -> gpui::Div {
+    let (els, first_mt, last_mb) = build_children(nodes, colors, colors.ink, false, sel);
     div()
         .flex()
         .flex_col()
@@ -435,6 +458,223 @@ pub fn render_quote(nodes: &[QuoteNode], colors: &QuoteColors) -> impl IntoEleme
         .child(exact_gap(first_mt))
         .children(els)
         .child(exact_gap(last_mb))
+}
+
+/// Where in the quote's text: a text block (in document order) and a byte offset in it.
+type Spot = (usize, usize);
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Unit {
+    #[default]
+    Char,
+    Word,
+    Block,
+}
+
+/// The selection in a selectable quote, and its text blocks as last drawn.
+#[derive(Default)]
+pub struct QuoteSelection {
+    blocks: Vec<(String, Option<TextLayout>)>,
+    anchor: Spot,
+    head: Spot,
+    dragging: bool,
+    unit: Unit,
+    /// The word or block a double or triple click took, which a drag keeps.
+    origin: (Spot, Spot),
+}
+
+pub type QuoteSelect = Rc<RefCell<QuoteSelection>>;
+
+struct Sel {
+    state: QuoteSelect,
+    color: Hsla,
+}
+
+impl QuoteSelection {
+    fn ordered(&self) -> (Spot, Spot) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// The selected part of block `ix`, `len` bytes long.
+    fn range_in(&self, ix: usize, len: usize) -> Range<usize> {
+        let (start, end) = self.ordered();
+        if start == end || ix < start.0 || ix > end.0 {
+            return 0..0;
+        }
+        let from = if ix == start.0 { start.1.min(len) } else { 0 };
+        let to = if ix == end.0 { end.1.min(len) } else { len };
+        from..to.max(from)
+    }
+
+    /// The selected text, blocks on lines of their own, if any.
+    pub fn selected(&self) -> Option<String> {
+        let (start, end) = self.ordered();
+        if start == end {
+            return None;
+        }
+        let parts: Vec<&str> = (start.0..=end.0.min(self.blocks.len().saturating_sub(1)))
+            .filter_map(|ix| {
+                let text = &self.blocks.get(ix)?.0;
+                text.get(self.range_in(ix, text.len()))
+            })
+            .collect();
+        let text = parts.join("\n");
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Where character `offset` of text block `block` was drawn (its top left, in the window),
+    /// and the block's line height, as last drawn.
+    pub fn point_at(&self, block: usize, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
+        let layout = self.blocks.get(block)?.1.as_ref()?;
+        Some((layout.position_for_index(offset)?, layout.line_height()))
+    }
+
+    /// How many text blocks were drawn, with each one's length.
+    pub fn block_lengths(&self) -> Vec<usize> {
+        self.blocks.iter().map(|b| b.0.len()).collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.anchor = (0, 0);
+        self.head = (0, 0);
+        self.dragging = false;
+    }
+
+    /// The spot nearest `position`: in the block under it, else the one below it starts,
+    /// else the last ends.
+    fn spot_at(&self, position: Point<Pixels>) -> Option<Spot> {
+        let mut last = None;
+        let mut below: Option<(usize, Pixels)> = None;
+        for (ix, (text, layout)) in self.blocks.iter().enumerate() {
+            let Some(layout) = layout else { continue };
+            let bounds = layout.bounds();
+            if bounds.size.width <= px(0.) {
+                continue;
+            }
+            last = Some((ix, text.len()));
+            let (top, bottom) = (bounds.top(), bounds.bottom());
+            if position.y >= top && position.y < bottom {
+                if position.x >= bounds.left() && position.x < bounds.right() || below.is_none() {
+                    return Some((ix, offset_in(text, layout, position)));
+                }
+            } else if position.y < top && below.is_none_or(|(_, t)| top < t) {
+                below = Some((ix, top));
+            }
+        }
+        below.map(|(ix, _)| (ix, 0)).or(last)
+    }
+
+    fn word_at(&self, (ix, offset): Spot) -> (Spot, Spot) {
+        let Some((text, _)) = self.blocks.get(ix) else { return ((ix, offset), (ix, offset)) };
+        let mut found = offset..offset;
+        for (start, word) in text.split_word_bound_indices() {
+            let end = start + word.len();
+            if start <= offset && offset < end || end == offset && end == text.len() {
+                found = start..end;
+                break;
+            }
+        }
+        ((ix, found.start), (ix, found.end))
+    }
+
+    fn block_at(&self, (ix, _): Spot) -> (Spot, Spot) {
+        ((ix, 0), (ix, self.blocks.get(ix).map_or(0, |b| b.0.len())))
+    }
+
+    fn press(&mut self, spot: Spot, clicks: usize, shift: bool) {
+        self.dragging = true;
+        if shift && clicks == 1 {
+            self.head = spot;
+            return;
+        }
+        let (unit, taken) = match clicks {
+            0 | 1 => (Unit::Char, (spot, spot)),
+            2 => (Unit::Word, self.word_at(spot)),
+            _ => (Unit::Block, self.block_at(spot)),
+        };
+        self.unit = unit;
+        self.origin = taken;
+        (self.anchor, self.head) = taken;
+    }
+
+    fn drag(&mut self, spot: Spot) {
+        let taken = match self.unit {
+            Unit::Char => return self.head = spot,
+            Unit::Word => self.word_at(spot),
+            Unit::Block => self.block_at(spot),
+        };
+        if taken.0 < self.origin.0 {
+            (self.anchor, self.head) = (self.origin.1, taken.0);
+        } else {
+            (self.anchor, self.head) = (self.origin.0, taken.1.max(self.origin.1));
+        }
+    }
+}
+
+/// The character boundary in `text` nearest `position`.
+fn offset_in(text: &str, layout: &TextLayout, position: Point<Pixels>) -> usize {
+    let floor = |mut ix: usize| {
+        ix = ix.min(text.len());
+        while ix > 0 && !text.is_char_boundary(ix) {
+            ix -= 1;
+        }
+        ix
+    };
+    match layout.index_for_position(position) {
+        Err(ix) => floor(ix),
+        Ok(ix) => {
+            let ix = floor(ix);
+            let next = text[ix..].chars().next().map_or(ix, |c| ix + c.len_utf8());
+            match (layout.position_for_index(ix), layout.position_for_index(next)) {
+                (Some(a), Some(b)) if (a.y - b.y).abs() < px(1.) && position.x > (a.x + b.x) / 2. => next,
+                _ => ix,
+            }
+        }
+    }
+}
+
+/// The quote with its text selectable (`waftmail-selectable`): `focus` is what a press focuses
+/// and whose focus draws the selection in `colors.0` (else the inactive `colors.1`).
+pub fn render_selectable_quote(
+    id: impl Into<gpui::ElementId>,
+    nodes: &[QuoteNode],
+    colors: &QuoteColors,
+    state: &QuoteSelect,
+    focus: &FocusHandle,
+    selection: (Hsla, Hsla),
+    window: &Window,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if focus.is_focused(window) && window.is_window_active() { selection.0 } else { selection.1 };
+    state.borrow_mut().blocks.clear();
+    let column = quote_column(nodes, colors, Some(&Sel { state: state.clone(), color }));
+    let (down, moved, up, out, focus) = (state.clone(), state.clone(), state.clone(), state.clone(), focus.clone());
+    column
+        .id(id)
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+            let mut st = down.borrow_mut();
+            if let Some(spot) = st.spot_at(e.position) {
+                st.press(spot, e.click_count, e.modifiers.shift);
+                window.focus(&focus, cx);
+                window.refresh();
+            }
+        })
+        .on_mouse_move(move |e: &MouseMoveEvent, window, _| {
+            let mut st = moved.borrow_mut();
+            if !st.dragging {
+                return;
+            }
+            if e.pressed_button != Some(MouseButton::Left) {
+                st.dragging = false;
+                return;
+            }
+            if let Some(spot) = st.spot_at(e.position) {
+                st.drag(spot);
+                window.refresh();
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, _| up.borrow_mut().dragging = false)
+        .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, _| out.borrow_mut().dragging = false)
 }
 
 #[cfg(test)]
@@ -448,6 +688,37 @@ mod tests {
                 QuoteNode::Block { children, .. } => texts(children, out),
             }
         }
+    }
+
+    fn selection(blocks: &[&str]) -> QuoteSelection {
+        QuoteSelection { blocks: blocks.iter().map(|b| (b.to_string(), None)).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_drag_selects_across_blocks_and_copies_them_on_lines_of_their_own() {
+        let mut s = selection(&["Hello brave world", "第二段", "third"]);
+        s.press((0, 6), 1, false);
+        s.drag((2, 3));
+        assert_eq!(s.selected().as_deref(), Some("brave world\n第二段\nthi"));
+        assert_eq!(s.range_in(1, "第二段".len()), 0.."第二段".len());
+        // Backwards from where it began, then Shift extends the head.
+        s.drag((0, 0));
+        assert_eq!(s.selected().as_deref(), Some("Hello "));
+        s.press((1, 3), 1, true);
+        assert_eq!(s.selected().as_deref(), Some("brave world\n第"));
+    }
+
+    #[test]
+    fn double_and_triple_clicks_take_words_and_blocks() {
+        let mut s = selection(&["Hello brave world", "next block"]);
+        s.press((0, 8), 2, false);
+        assert_eq!(s.selected().as_deref(), Some("brave"));
+        s.drag((1, 1));
+        assert_eq!(s.selected().as_deref(), Some("brave world\nnext"));
+        s.press((1, 2), 3, false);
+        assert_eq!(s.selected().as_deref(), Some("next block"));
+        s.press((0, 3), 1, false);
+        assert_eq!(s.selected(), None);
     }
 
     #[test]

@@ -194,6 +194,7 @@ impl WaftApp {
         let mut field = |text: &str, placeholder: &str, secure: bool| {
             cx.new(|cx| {
                 let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
+                f.tab_stop = true;
                 f.secure = secure;
                 // The address and model are MACHINE_TEXT, the key a password.
                 f.spellcheck = false;

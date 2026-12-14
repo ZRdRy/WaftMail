@@ -18,6 +18,8 @@ fn the_palette_opens_finds_and_runs_like_the_app() {
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--seed", "--lang", "zh-CN", "--demo", "palette-check"])
+        // The entrance's scale is checked as it plays, whatever this Mac's 减弱动态效果 says.
+        .env("WAFT_REDUCE_MOTION", "0")
         .stdout(Stdio::piped())
         .spawn()
         .expect("start the app");

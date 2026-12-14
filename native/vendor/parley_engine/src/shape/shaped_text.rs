@@ -467,11 +467,6 @@ pub(crate) fn advance_fractions(
     if font_instance.normalized_coords().iter().all(|coord| coord.to_bits() == 0) {
         return;
     }
-    // TEMPORARY-FRACTIONS-AB: off for the before/after comparison; removed after it.
-    #[cfg(feature = "std")]
-    if std::env::var_os("WAFTMAIL_FRACTIONS_AB_OFF").is_some() {
-        return;
-    }
     let metrics = font_instance.glyph_metrics();
     let mut any = false;
     fractions.extend(

@@ -4,8 +4,8 @@ use gpui::{ForegroundExecutor, PowerMode, Task, ThermalState};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol, NSProcessInfo,
-    NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalState,
-    NSProcessInfoThermalStateDidChangeNotification,
+    NSOperatingSystemVersion, NSProcessInfoThermalState, NSProcessInfoThermalStateDidChangeNotification,
+    NSString,
 };
 
 pub fn thermal_state() -> ThermalState {
@@ -18,7 +18,14 @@ pub fn thermal_state() -> ThermalState {
 }
 
 pub fn power_mode() -> PowerMode {
-    if NSProcessInfo::processInfo().isLowPowerModeEnabled() {
+    // WAFTMAIL: Low Power Mode is macOS 12's; older macOS doesn't answer the selector.
+    let process_info = NSProcessInfo::processInfo();
+    let monterey = NSOperatingSystemVersion {
+        majorVersion: 12,
+        minorVersion: 0,
+        patchVersion: 0,
+    };
+    if process_info.isOperatingSystemAtLeastVersion(monterey) && process_info.isLowPowerModeEnabled() {
         PowerMode::LowPower
     } else {
         // This API does not distinguish Automatic from High Power Mode on macOS.
@@ -44,8 +51,11 @@ pub fn observe_power_mode(
     executor: &ForegroundExecutor,
     callback: Box<dyn FnMut()>,
 ) -> ProcessInfoObserver {
+    // WAFTMAIL: the notification by its name, not Foundation's constant, which is macOS 12's: a
+    // strong reference to it keeps the app from launching on older macOS (where the
+    // notification is never posted). The constant's value is its name.
     ProcessInfoObserver::new(
-        unsafe { NSProcessInfoPowerStateDidChangeNotification },
+        &NSString::from_str("NSProcessInfoPowerStateDidChangeNotification"),
         executor,
         callback,
     )
@@ -117,6 +127,7 @@ impl Drop for ProcessInfoObserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_foundation::NSProcessInfoPowerStateDidChangeNotification;
     use std::{cell::Cell, rc::Rc};
 
     fn post_notification(center: &NSNotificationCenter, name: &NSNotificationName) {

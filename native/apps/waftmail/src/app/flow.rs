@@ -1002,10 +1002,12 @@ impl WaftApp {
                     .py(px(8.))
                     .text_size(px(12.))
                     // WebKit lays these 16px lines out 1/64px short (the span and the button
-                    // measure 15.984375). Below the 1.5px progress bar the notice starts at
-                    // y + .5, so that 1/64 decides where its bottom and the body below are
-                    // drawn: a pixel higher than a whole 16px would put them.
-                    .line_height(px(16. - 1. / 64.))
+                    // measure 15.984375), so below the 1.5px progress bar the notice spans
+                    // y + .5 to y + 32.484, which WebKit snaps edge by edge to 31 rows (243 to
+                    // 274 in flow-long). GPUI rounds a box's origin and size apart (243 and 32
+                    // rows), which put the notice's bottom and the whole mail below a pixel
+                    // lower; half a pixel less line keeps both where WebKit draws them.
+                    .line_height(px(16. - 1. / 64. - 0.5))
                     .text_color(t.ink)
                     .child(div().child(lang.tf("已屏蔽 {0} 张远程图片", &[&c.blocked_images.to_string()])))
                     .child(

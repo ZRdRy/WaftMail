@@ -416,11 +416,13 @@ impl WaftApp {
         let style = view::field_style(t);
         let name = cx.new(|cx| {
             let mut f = Field::new("", false, style, window, cx);
+            f.tab_stop = true;
             f.set_text(&profile.display_name, cx);
             f
         });
         let body = cx.new(|cx| {
             let mut f = Field::new(lang.t("此致\nAlex Chen"), true, style, window, cx);
+            f.tab_stop = true;
             f.set_text(&profile.signature, cx);
             f
         });

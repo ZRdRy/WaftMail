@@ -120,17 +120,24 @@ if [ "$target" != "$host" ]; then
   build+=(--target "$target")
   built="$target_dir/$target/release"
 fi
-# The lowest macOS the app runs on, for both architectures: GPUI's Metal shaders are compiled
-# for macOS 12 (vendor/gpui_platform_apple/build.rs, -mmacosx-version-min=12.0), and a Metal
-# library built for 12 doesn't load on 11. The binary is built for the same version, so its
-# `minos` and the bundle's LSMinimumSystemVersion agree and the system refuses to open the app on
-# an older macOS instead of it failing at the first frame. (The desktop's floor is 10.13.)
-macos_min=12.0
+# The lowest macOS each package is built for, as low as the desktop really goes: Apple silicon
+# starts at macOS 11; on Intel the desktop's binary says 10.13 but calls SecTrustEvaluateWithError
+# (macOS 10.14) to check every TLS certificate, so 10.14 is where it works. The binary, its C and
+# Objective-C code and GPUI's Metal shaders (vendor/gpui_platform_apple/build.rs) are built for
+# this version, LSMinimumSystemVersion says it, and check-macos-imports.py fails the package if
+# it needs anything newer without a weak reference. Built for, not run on: CI's Macs run 26.
+case "$target" in
+  aarch64-apple-darwin) macos_min=11.0 ;;
+  x86_64-apple-darwin) macos_min=10.14 ;;
+  *) macos_min= ;;
+esac
 if [ "$os" = macos ]; then
   export MACOSX_DEPLOYMENT_TARGET=$macos_min
-  grep -q -- "-mmacosx-version-min=$macos_min\"" "$native/vendor/gpui_platform_apple/build.rs" \
-    || fail "GPUI's Metal shaders are no longer built for macOS $macos_min: update macos_min"
 fi
+# Stripped, as the desktop's release profile strips it (src-tauri/Cargo.toml `strip = true`):
+# the workspace's release profile keeps line tables for the tests' backtraces, which would make
+# every package several times larger. What the checks look for is data, not symbols.
+export CARGO_PROFILE_RELEASE_STRIP=true
 note "$flavour: $cargo ${build[*]}"
 # Package the executable this build reports, not whatever is at the usual path: a cargo that
 # builds elsewhere (one that ignores CARGO_TARGET_DIR) would leave an older binary there, perhaps
@@ -295,8 +302,11 @@ case "$os" in
       test -s "$app/Contents/Resources/icon.icns" || fail "no icon.icns"
       [ "$(lipo -archs "$app/Contents/MacOS/$bin")" = "$arch" ] || fail "$bin is not $arch"
       want LSMinimumSystemVersion "$macos_min"
-      minos=$(vtool -show-build "$app/Contents/MacOS/$bin" | awk '$1 == "minos" { print $2 }')
+      # LC_BUILD_VERSION's minos, or LC_VERSION_MIN_MACOSX's version on older targets.
+      minos=$(otool -l "$app/Contents/MacOS/$bin" | awk '/cmd LC_BUILD_VERSION/ { b = 1 } /cmd LC_VERSION_MIN_MACOSX/ { v = 1 }
+        b && $1 == "minos" { print $2; exit } v && $1 == "version" { print $2; exit }')
       [ "$minos" = "$macos_min" ] || fail "$bin is built for macOS $minos, not $macos_min"
+      python3 -I "$native/scripts/package/check-macos-imports.py" "$app/Contents/MacOS/$bin"
       # Signing rewrote the binary's signature; what it runs is still the checked build.
       sh "$native/scripts/ci/check-release-binary.sh" --packaged --identity "$identity" "$app/Contents/MacOS/$bin"
       codesign --verify --deep --strict "$app"
@@ -329,8 +339,9 @@ case "$os" in
       # tray-icon crate loads, and the fonts and drivers the desktop's package recommends.
       work="$stage/deb-rewrite"
       rm -rf "$work"
-      dpkg-deb -R "$deb" "$work/root"
+      # dpkg-deb -R makes only the last directory of its target.
       mkdir -p "$work/debian"
+      dpkg-deb -R "$deb" "$work/root"
       printf 'Source: waftmail-native\n\nPackage: waftmail-native\nArchitecture: any\n' > "$work/debian/control"
       linked=$(cd "$work" && dpkg-shlibdeps -O "root/usr/bin/$bin" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
       [ -n "$linked" ] || fail "dpkg-shlibdeps found nothing for $bin"

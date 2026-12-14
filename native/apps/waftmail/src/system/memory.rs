@@ -15,10 +15,12 @@ pub fn after_release(cx: &mut App) {
     // The reader's darkened bodies (`clearDarkHtmlCache`, which the reloaded page starts
     // without).
     waftmail_mail_html::dark::clear_dark_html_cache();
-    if cx.windows().is_empty() {
+    let no_window = cx.windows().is_empty();
+    if no_window {
         cx.forget_loaded_assets();
         cx.text_system().forget_layout_caches();
     }
+    eprintln!("[waftmail-native] caches given back after the release (images and glyphs too: {no_window})");
     let core = cx.try_global::<super::System>().and_then(|s| s.core.clone());
     cx.background_executor()
         .spawn(async move {

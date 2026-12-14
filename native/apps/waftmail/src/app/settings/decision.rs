@@ -305,6 +305,7 @@ impl WaftApp {
         let mut field = |secure: bool| {
             cx.new(|cx| {
                 let mut f = Field::new("", false, style, window, cx);
+                f.tab_stop = true;
                 f.secure = secure;
                 // DecisionSettings' address and model have `spellCheck={false}`.
                 f.spellcheck = false;
@@ -379,6 +380,7 @@ impl WaftApp {
         let saved = self.settings.values.todo_rules.clone();
         let rules = cx.new(|cx| {
             let mut f = Field::new(placeholder, true, rules_style, window, cx);
+            f.tab_stop = true;
             f.set_text(&saved, cx);
             f
         });

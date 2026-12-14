@@ -100,10 +100,23 @@ fn decode_picture(data_url: &str) -> Option<(gpui::ImageSource, (f32, f32))> {
 }
 
 /// An AVIF data URL's picture (WebKit and WebView2 show them; GPUI doesn't read AVIF), as
-/// straight-alpha RGBA, with its size. `None` when it isn't one or doesn't decode.
-fn decode_avif(data_url: &str) -> Option<waftmail_avif::Picture> {
+/// straight-alpha RGBA, with its size. `None` when it isn't one or doesn't decode. Decoded in
+/// a child process (this executable with `waftmail_avif::CHILD_ARG`, see main.rs): the AV1
+/// decoder can abort its process on a damaged file.
+pub(super) fn decode_avif(data_url: &str) -> Option<waftmail_avif::Picture> {
+    let me = std::env::current_exe().ok()?;
+    decode_avif_with(data_url, |bytes| waftmail_avif::decode_in_child(bytes, &me, &[waftmail_avif::CHILD_ARG]))
+}
+
+fn decode_avif_with(
+    data_url: &str,
+    decode: impl FnOnce(&[u8]) -> Result<waftmail_avif::Picture, waftmail_avif::Error>,
+) -> Option<waftmail_avif::Picture> {
     let (kind, bytes) = picture_bytes(data_url)?;
-    (kind == "avif").then(|| waftmail_avif::decode(&bytes).ok()).flatten()
+    if kind != "avif" {
+        return None;
+    }
+    decode(&bytes).map_err(|e| eprintln!("[preview] {e}")).ok()
 }
 
 /// A decoded AVIF picture, for GPUI.
@@ -567,13 +580,14 @@ mod tests {
         assert!(can_preview_image(&url));
         // Not one GPUI draws from its bytes: decoded here, with its transparency.
         assert!(decode_picture(&url).is_none());
-        let picture = decode_avif(&url).expect("the AVIF decodes");
+        // In this process: the unit tests' executable isn't the app's, which serves the child.
+        let picture = decode_avif_with(&url, waftmail_avif::decode).expect("the AVIF decodes");
         assert_eq!((picture.width, picture.height), (96, 64));
         assert!(picture.rgba.chunks_exact(4).any(|p| p[3] == 0) && picture.rgba.chunks_exact(4).any(|p| p[3] == 255));
         let (_, size) = avif_image(picture).expect("a picture for GPUI");
         assert_eq!(size, (96., 64.));
-        assert!(decode_avif("data:image/avif;base64,AAAA").is_none());
-        assert!(decode_avif("data:image/png;base64,AAAA").is_none());
+        assert!(decode_avif_with("data:image/avif;base64,AAAA", waftmail_avif::decode).is_none());
+        assert!(decode_avif_with("data:image/png;base64,AAAA", |_| unreachable!("not an AVIF")).is_none());
     }
 
     #[test]

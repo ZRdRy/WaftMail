@@ -197,8 +197,13 @@ fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> boo
 const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput && !UpdateNotes";
 
 fn main() {
+    identity::keep_mark();
     // `Waft agent …` before anything else starts, as the desktop's `run()` does.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // The reader's AVIF preview decodes in a child: this executable, serving one picture.
+    if args.len() == 1 && args[0] == waftmail_avif::CHILD_ARG {
+        std::process::exit(waftmail_avif::serve());
+    }
     if let Some(code) = waftmail_core::run_agent_cli_if_requested(&args) {
         std::process::exit(code);
     }

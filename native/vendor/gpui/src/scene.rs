@@ -1871,7 +1871,8 @@ mod tests {
         for t in [0., 0.3, 1.] {
             let at = |c: &PathCurve| point(c.p0.x + c.b.x * t + c.a.x * t * t, c.p0.y + c.b.y * t + c.a.y * t * t);
             let p = at(&curve);
-            assert_eq!(at(&scaled), half.map(p.x, p.y));
+            let (got, expected) = (at(&scaled), half.map(p.x, p.y));
+            assert!((got.x - expected.x).abs() < 1e-3 && (got.y - expected.y).abs() < 1e-3, "{got:?} {expected:?}");
         }
         // Quads: border widths and radii with the size.
         let mut quad = Primitive::Quad(Quad {

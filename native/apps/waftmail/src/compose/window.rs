@@ -1396,7 +1396,7 @@ impl ComposeWindow {
                     .children(self.render_quote(t, window, cx)),
             )
             .children(scrollbar(t, Source::Div(&self.body_scroll), 0.))
-            .children(self.render_ai_draft_bar(self.theme(), cx))
+            .children(self.render_ai_draft_bar(self.theme(), window, cx))
     }
 
     fn render_toolbar(&self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

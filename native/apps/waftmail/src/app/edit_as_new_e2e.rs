@@ -203,32 +203,20 @@ async fn open_in_reader(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext,
     card.ok_or_else(|| "no card".to_owned())
 }
 
-/// 再次编辑 clicked with the pointer once the reader has settled, and 正在准备原附件… shown in
-/// that click's frame. The reader may still be swapping in the conversation it read again
-/// (after the sync marks it, say) as the pointer lands, and a press on a frame that is going
-/// away reaches nothing; then nothing is staged and no window opens, and the press is made
-/// again, as a person would (at most three times).
-async fn press_chip(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, chip: &str, before: &[WindowHandle<ComposeWindow>]) -> Step<()> {
-    for attempt in 1..=3 {
-        let st = |app: &WaftApp| format!("waits {} pending {} settled {} sel {:?} view {:?} x {}", app.reader_waits(), app.reader.pending.is_some(), app.list_settled(), app.selected, app.reader.thread.as_ref().map(|v| (v.thread_id.clone(), v.cards.iter().map(|c| (c.building, c.body.is_some())).collect::<Vec<_>>())), 0);
-        let pre = this.update(cx, |app, _| st(app)).map_err(gone)?;
-        eprintln!("[DBG] before press {attempt}: {pre}");
-        probe::click(cx, chip).await?;
-        let post = this.update(cx, |app, _| st(app)).map_err(gone)?;
-        eprintln!("[DBG] after press {attempt}: {post}");
-        let loading = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
-        if loading.iter().any(|t| t == "正在准备原附件…") {
-            return Ok(());
-        }
-        // Nothing staged: a window must not have opened either (that would be a copy without
-        // its file, or without the notice).
-        pause(cx, 500).await;
-        if windows(cx)?.len() != before.len() {
-            return Err(format!("再次编辑 opened a window without 正在准备原附件…: {loading:?}"));
-        }
-        println!("[edit-as-new-e2e] press {attempt} on 再次编辑 reached nothing; pressing again");
+/// 再次编辑 clicked once with the pointer, after the reader has settled, and 正在准备原附件…
+/// shown in that click's frame (the file is being staged again). One press must do it: a
+/// press that reaches nothing fails the run.
+async fn press_chip(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, chip: &str) -> Step<()> {
+    wait_until(cx, "the reader has settled", 20, |cx| {
+        this.update(cx, |app, _| !app.reader_waits() && app.reader.pending.is_none() && app.list_settled()).map_err(gone)
+    })
+    .await?;
+    probe::click(cx, chip).await?;
+    let loading = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
+    if !loading.iter().any(|t| t == "正在准备原附件…") {
+        return Err(format!("no 正在准备原附件… after one press on 再次编辑: {loading:?}"));
     }
-    Err("no 正在准备原附件… after three presses on 再次编辑".into())
+    Ok(())
 }
 
 /// What a new copy of the sent message must hold; the problems found.
@@ -323,7 +311,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let chip = format!("edit-as-new-{original}");
     let before = windows(cx)?;
     // The click's own frame: the file is being staged again, and the window says so.
-    press_chip(this, cx, &chip, &before).await?;
+    press_chip(this, cx, &chip).await?;
     let first = new_window(cx, &before, "再次编辑 opened a compose window").await?;
     let after = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
     if after.iter().any(|t| t == "正在准备原附件…") {
@@ -349,7 +337,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
 
     // 3. Again: another window, another draft.
     let before = windows(cx)?;
-    press_chip(this, cx, &chip, &before).await?;
+    press_chip(this, cx, &chip).await?;
     let second = new_window(cx, &before, "再次编辑 again opened a second window").await?;
     wait_until(cx, "the second copy's file is attached", 20, |cx| with(cx, second, |view, _, _| !view.attachment_list().is_empty())).await?;
     let (second_id, second_request) = with(cx, second, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;
@@ -419,66 +407,3 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     Ok(())
 }
 
-
-#[cfg(all(test, feature = "ui-snapshot"))]
-#[path = "../../../../crates/waftmail-core/tests/support/mock_servers.rs"]
-#[allow(dead_code)]
-mod mock_servers;
-
-#[cfg(all(test, feature = "ui-snapshot"))]
-mod headless_flow {
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use gpui::{px, size, AppContext as _, HeadlessAppContext};
-    use gpui_platform_apple::AppleTextSystem;
-
-    use super::mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
-    use crate::app::{Options, ThemeChoice, WaftApp};
-
-    #[test]
-    fn edit_as_new_flow_headless() {
-        let received = "From: Owner <owner@example.test>\r\nTo: sender@example.test\r\nSubject: Budget question\r\nDate: Mon, 14 Dec 2026 08:00:00 +0000\r\nMessage-ID: <budget@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nCan we go ahead?\r\n";
-        let sent = "From: Sender <sender@example.test>\r\nTo: Lin <lin@example.test>\r\nCc: cc@example.test\r\nBcc: bcc@example.test\r\nSubject: Quarterly plan\r\nDate: Mon, 14 Dec 2026 07:00:00 +0000\r\nMessage-ID: <plan@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p><strong>Original</strong> plan</p>\r\n--b1\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQKJcfsj6IK\r\n--b1--\r\n";
-        let root = std::env::temp_dir().join(format!("edit-as-new-headless-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let tls = TestTls::new();
-        let ca = root.join("ca.pem");
-        std::fs::write(&ca, &tls.ca_pem).unwrap();
-        std::env::set_var("SSL_CERT_FILE", &ca);
-        let servers = tokio::runtime::Runtime::new().unwrap();
-        let mut folders = vec![
-            ImapFolder::new("INBOX", "", 41),
-            ImapFolder::new("Sent", r"\Sent", 42),
-            ImapFolder::new("Drafts", r"\Drafts", 43),
-            ImapFolder::new("Trash", r"\Trash", 44),
-            ImapFolder::new("Junk", r"\Junk", 45),
-            ImapFolder::new("Archive", r"\Archive", 46),
-        ];
-        folders[0].add(received.as_bytes().to_vec(), &[]);
-        folders[1].add(sent.as_bytes().to_vec(), &[r"\Seen"]);
-        let imap = servers.block_on(MockImap::start(&tls, "sender@example.test", "loopback-app-password", folders));
-        let smtp = servers.block_on(MockSmtp::start(&tls, "sender@example.test", "loopback-app-password"));
-        let data = root.join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        let core = waftmail_core::Core::open_at_startup(&data.canonicalize().unwrap()).unwrap();
-        let mailbox = crate::model::Mailbox::open(core).unwrap();
-        let demo = format!("compose-edit-e2e:{}:{}", imap.addr.port(), smtp.addr.port());
-        let mut cx = HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(crate::Assets), || Ok(None));
-        cx.allow_parking();
-        let options = Options { lang: crate::i18n::Lang::ZhCn, theme: ThemeChoice::Light, backdrop: false, select: None, demo: Some(demo), mail: Some(waftmail_core::CredentialStore::Memory) };
-        let window = cx.open_window(size(px(1280.), px(820.)), move |window, cx| cx.new(|cx| WaftApp::new(mailbox, options, window, cx))).unwrap();
-        let any = window.into();
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(40) {
-            cx.advance_clock(Duration::from_millis(16));
-            cx.run_until_parked();
-            let _ = cx.update_window(any, |_, w, cx| {
-                w.refresh();
-                w.draw(cx).clear(cx);
-            });
-            std::thread::sleep(Duration::from_millis(16));
-        }
-        drop(smtp);
-    }
-}

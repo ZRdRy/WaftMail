@@ -170,8 +170,20 @@ mod apple_build {
             .expect("Cargo sets CARGO_CFG_TARGET_OS for build scripts");
         let target_env = env::var("CARGO_CFG_TARGET_ENV")
             .expect("Cargo sets CARGO_CFG_TARGET_ENV for build scripts");
+        // WAFTMAIL: on macOS the shaders build for MACOSX_DEPLOYMENT_TARGET when it is set (as
+        // rustc and cc do), so a package built for an older macOS gets a Metal library that
+        // macOS loads; unset, for 12.0 as upstream. They compile for 10.13 and later (MSL 2.0);
+        // see WAFTMAIL-PATCHES.md.
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let macos_minimum = format!(
+            "-mmacosx-version-min={}",
+            env::var("MACOSX_DEPLOYMENT_TARGET")
+                .ok()
+                .filter(|version| !version.is_empty())
+                .unwrap_or_else(|| "12.0".to_string())
+        );
         let (sdk, minimum_version_argument) = match (target_os.as_str(), target_env.as_str()) {
-            ("macos", _) => ("macosx", "-mmacosx-version-min=12.0"),
+            ("macos", _) => ("macosx", macos_minimum.as_str()),
             ("ios", "sim") => ("iphonesimulator", "-mios-simulator-version-min=15.0"),
             ("ios", "") => ("iphoneos", "-mios-version-min=15.0"),
             _ => {

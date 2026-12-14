@@ -76,6 +76,12 @@ pub fn mark(name: &'static str) {
 }
 
 fn record(name: &'static str, spent: Duration) {
+    record_as(name, spent, true);
+}
+
+/// `event`: the measure also goes to `tracing` as an event (not when the mark's span, closed
+/// with it, already stands for it).
+fn record_as(name: &'static str, spent: Duration, event: bool) {
     if let Ok(mut t) = TIMELINE.lock() {
         let kept = t.measures.entry(name).or_default();
         if kept.len() == MAX_MEASURES_PER_NAME {
@@ -84,7 +90,9 @@ fn record(name: &'static str, spent: Duration) {
         kept.push_back(spent);
     }
     let ms = spent.as_secs_f64() * 1000.0;
-    tracing::trace!(target: TARGET, measure = name, ms);
+    if event {
+        tracing::trace!(target: TARGET, measure = name, ms);
+    }
     if *PRINTED {
         eprintln!("[perf] {name} {ms:.2}ms");
     }
@@ -105,11 +113,24 @@ pub fn measure_from_mark(name: &'static str, mark: &'static str) {
     }
     let (start, span) = TIMELINE.lock().map(|mut t| (t.marks.remove(mark), t.spans.remove(mark))).unwrap_or_default();
     if let Some(start) = start {
-        record(name, start.elapsed());
+        record_as(name, start.elapsed(), span.is_none());
     }
     // The mark's span ends here, named for what it measured.
     if let Some(span) = span {
         span.record("measure", name);
+    }
+}
+
+/// A measure from the mark until now that leaves the mark in place, for a native step on the
+/// way to the mark's own measure (`waft:thread-open-to-body-made` before the desktop's
+/// `waft:thread-open-to-body`, which [`measure_from_mark`] takes). Nothing without the mark.
+pub fn measure_to_here(name: &'static str, mark: &'static str) {
+    if !enabled() {
+        return;
+    }
+    let start = TIMELINE.lock().ok().and_then(|t| t.marks.get(mark).copied());
+    if let Some(start) = start {
+        record(name, start.elapsed());
     }
 }
 
@@ -142,6 +163,8 @@ mod tests {
         measure_from_mark("waft:test-open-to", "waft:test-open");
         assert!(measures("waft:test-step").is_empty());
         assert!(measures("waft:test-open-to").is_empty());
+        measure_to_here("waft:test-open-on", "waft:test-open");
+        assert!(measures("waft:test-open-on").is_empty());
         assert!(now().is_none());
     }
 

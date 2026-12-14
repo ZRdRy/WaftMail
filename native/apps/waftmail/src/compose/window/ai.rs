@@ -14,11 +14,12 @@
 //!
 //! Approximate: the preview is drawn with the reply quote's blocks (`quote_view`), its
 //! paragraphs without margins as `.waftmail-ai-preview` has them, but its quotes with the reply
-//! quote's 2px bar, 10px indent and 6px margins (2.5px, 12px and 8px in the app), and its text
-//! can't be selected; the shimmer of "正在换一版…" is a band of the accent colour moving over the
-//! letters; the bar's layout animation (its width easing between states) and the 0.97 scale
-//! of its entry and exit are not drawn (it fades and moves); the
-//! instruction field isn't greyed out while a rewrite runs (it takes no submission then).
+//! quote's 2px bar, 10px indent and 6px margins (2.5px, 12px and 8px in the app); its text
+//! is selected and copied with ⌘C, but a right click shows no menu; the shimmer of "正在换一版…"
+//! is a band of the accent colour moving over the letters; the bar's `layout` animation springs
+//! its width only (its content's own `layout="position"` moves and the busy/idle cross-fade are
+//! not drawn); the instruction field isn't greyed out while a rewrite runs (it takes no
+//! submission then).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -36,7 +37,7 @@ use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::{AiConfig, AiPolishRequest, AiPolishResponse, AiReplyRequest, AiReplyResponse, AiTestResult, SaveAiConfigRequest};
 
 use super::super::purify::{self, js_trim, Config, Dom};
-use super::super::quote_view::{parse_quote, render_quote, Kind, QuoteColors, QuoteNode};
+use super::super::quote_view::{parse_quote, render_selectable_quote, Kind, QuoteColors, QuoteNode};
 use super::super::reply::signature_html;
 use super::super::toast::ToastKind;
 use super::super::DraftStore;
@@ -107,6 +108,10 @@ pub(super) struct ComposeAi {
     written_scroll: ScrollHandle,
     preview: Option<Preview>,
     preview_scroll: ScrollHandle,
+    /// The preview's text selected (`.waftmail-ai-preview` is `waftmail-selectable`), and what
+    /// a press on it focuses, so ⌘C copies the selection.
+    preview_selection: super::super::quote_view::QuoteSelect,
+    preview_focus: Option<gpui::FocusHandle>,
     failure: Option<AiFailure>,
     /// `aiFixing`: the failure is being fixed in the quick setup.
     fixing: bool,
@@ -127,13 +132,15 @@ pub(super) struct ComposeAi {
     drawer_motion: Option<crate::motion::Transition>,
     drawer_height: Rc<Cell<f32>>,
     /// AiDraftBar coming (true) or going, since when (its `initial`/`exit`).
-    bar_motion: Cell<Option<(bool, Instant, usize)>>,
+    bar_motion: Cell<Option<(bool, Instant)>>,
+    /// AiDraftBar's `layout`: its content's width as last drawn, and the bar's width springing
+    /// (SPRING_GENTLE) to it when the content changes.
+    bar_content_width: Rc<Cell<Option<f32>>>,
+    bar_width: Cell<Option<crate::motion::Spring>>,
 }
 
 /// The drawer's `transition`.
 const DRAWER: crate::motion::Tween = crate::motion::Tween { duration: Duration::from_millis(160), ease: crate::motion::EASE_APPLE };
-/// How long AiDraftBar's entry spring (SPRING_GENTLE) is followed; it is at rest well before.
-const BAR_IN: Duration = Duration::from_millis(900);
 /// Its exit: 150ms EASE_APPLE.
 const BAR_OUT: Duration = Duration::from_millis(150);
 
@@ -428,6 +435,7 @@ impl ComposeWindow {
                         let html = clean_revised_html(&res.revised_html);
                         let nodes = without_paragraph_margins(parse_quote(&html));
                         view.ai.preview = Some(Preview { res: AiPolishResponse { revised_html: html, ..res }, nodes });
+                        view.ai.preview_selection.borrow_mut().clear();
                     }
                     Err(failure) if failure.kind != AiFailureKind::Cancelled => view.ai.failure = Some(failure),
                     Err(_) => {}
@@ -577,7 +585,7 @@ impl ComposeWindow {
             if self.ai.busy {
                 content = content.child(self.render_ai_written(t, cx));
             }
-            content = content.children(self.render_ai_preview(t, cx));
+            content = content.children(self.render_ai_preview(t, window, cx));
             None
         };
         let measured = self.ai.drawer_height.clone();
@@ -724,7 +732,8 @@ impl ComposeWindow {
     }
 
     /// The preview of the rewrite.
-    fn render_ai_preview(&self, t: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_ai_preview(&mut self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let focus = self.ai.preview_focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let preview = self.ai.preview.as_ref()?;
         let lang = self.lang();
         let busy = self.ai.busy;
@@ -807,7 +816,31 @@ impl ComposeWindow {
                         .max_h(px(144.))
                         .overflow_y_scroll()
                         .track_scroll(&self.ai.preview_scroll)
-                        .child(render_quote(&preview.nodes, &colors)),
+                        .track_focus(&focus)
+                        // ⌘C copies what is selected in it; a press elsewhere ends the selection.
+                        .on_action(cx.listener(|view, _: &crate::app::Copy, _, cx| {
+                            if let Some(text) = view.ai.preview_selection.borrow().selected() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            }
+                        }))
+                        .on_mouse_down_out({
+                            let selection = self.ai.preview_selection.clone();
+                            move |_, window, _| {
+                                if selection.borrow().selected().is_some() {
+                                    selection.borrow_mut().clear();
+                                    window.refresh();
+                                }
+                            }
+                        })
+                        .child(render_selectable_quote(
+                            "compose-ai-preview-text",
+                            &preview.nodes,
+                            &colors,
+                            &self.ai.preview_selection,
+                            &focus,
+                            crate::app::selectable::selection_colors(t),
+                            window,
+                        )),
                 )
                 .child(div().flex().items_center().justify_end().gap(px(6.)).pt(px(4.)).child(redo).child(append).child(replace)),
         )
@@ -1002,20 +1035,22 @@ impl ComposeWindow {
     }
 
     /// `AiDraftBar`, centred 12px above the bottom of the body.
-    pub(super) fn render_ai_draft_bar(&self, t: &'static Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_ai_draft_bar(&self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // `AnimatePresence`: it comes in on a spring and goes in 150ms.
         let shown = self.ai_draft_bar_shown();
         let now = Instant::now();
-        let (since, turn) = match self.ai.bar_motion.get() {
-            Some((was, since, turn)) if was == shown => (since, turn),
+        let since = match self.ai.bar_motion.get() {
+            Some((was, since)) if was == shown => since,
             None if !shown => return None,
-            last => {
-                let turn = last.map_or(0, |l| l.2 + 1);
-                self.ai.bar_motion.set(Some((shown, now, turn)));
-                (now, turn)
+            _ => {
+                self.ai.bar_motion.set(Some((shown, now)));
+                now
             }
         };
         if !shown && now.duration_since(since) >= BAR_OUT {
+            // The next bar comes at its own width.
+            self.ai.bar_width.set(None);
+            self.ai.bar_content_width.set(None);
             return None;
         }
         let lang = self.lang();
@@ -1181,6 +1216,50 @@ impl ComposeWindow {
                 )
                 .into_any_element()
         };
+        // `layout`: the bar's width follows its content's on a spring. The content is measured
+        // where it is drawn (at its own width, the bar clipping it), so the bar starts from the
+        // width it had and moves to the new one from the next frame.
+        let content_width = self.ai.bar_content_width.clone();
+        let inner = div()
+            .flex_none()
+            .relative()
+            .child(inner)
+            .child(
+                gpui::canvas(
+                    move |b, window, _| {
+                        let w = f32::from(b.size.width);
+                        if content_width.get().is_none_or(|was| (was - w).abs() > 0.25) {
+                            content_width.set(Some(w));
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        // `pl-2.5 pr-1` and the 1px border on each side.
+        let chrome = 10. + 4. + 2.;
+        let width = self.ai.bar_content_width.get().map(|content| {
+            let mut spring = self.ai.bar_width.get().unwrap_or_else(|| crate::motion::Spring::at_rest(crate::motion::SPRING_GENTLE, content));
+            if spring.target() != content {
+                if crate::motion::reduced_motion() {
+                    spring = crate::motion::Spring::at_rest(crate::motion::SPRING_GENTLE, content);
+                } else {
+                    spring.retarget(content, now);
+                }
+            }
+            self.ai.bar_width.set(Some(spring));
+            let (w, _, rest) = spring.sample(now);
+            if !rest {
+                window.request_animation_frame();
+            }
+            w + chrome
+        });
+        let (pose, moving) = bar_pose(shown, since, now);
+        if moving {
+            window.request_animation_frame();
+        }
         Some(
             div()
                 .absolute()
@@ -1190,11 +1269,10 @@ impl ComposeWindow {
                 .flex()
                 .justify_center()
                 .child(bar_motion(
-                    shown,
-                    since,
-                    turn,
+                    pose,
                     div()
                         .id("compose-ai-draft-bar")
+                        .when_some(width, |d, w| d.w(px(w)))
                         .when(shown, |d| d.occlude())
                         .h(px(32.))
                         .flex()
@@ -1215,30 +1293,33 @@ impl ComposeWindow {
 }
 
 /// AiDraftBar's `initial={{ opacity: 0, y: 10, scale: 0.97 }}` sprung (SPRING_GENTLE) to rest
-/// from `since`, or its `exit` (opacity 0, y 8, scale 0.97 in 150ms EASE_APPLE).
-fn bar_motion(shown: bool, since: Instant, turn: usize, bar: gpui::Stateful<gpui::Div>) -> AnyElement {
-    use crate::motion::{Spring, Transition, Tween, EASE_APPLE, SPRING_GENTLE};
-    let pose = move |now: Instant| -> (f32, f32) {
-        if shown {
-            // Opacity still moves under Reduce Motion; y goes at once.
-            let mut fade = Spring::at_rest(SPRING_GENTLE, 0.).fading();
-            fade.retarget(1., since);
-            let mut rise = Spring::at_rest(SPRING_GENTLE, 10.);
-            rise.retarget(0., since);
-            (fade.sample(now).0.clamp(0., 1.), rise.sample(now).0)
-        } else {
-            let mut out = Transition::at_rest(Tween { duration: BAR_OUT, ease: EASE_APPLE }, 1.);
-            out.animate(0., since);
-            let k = out.sample(now).0;
-            (k, 8. * (1. - k))
-        }
-    };
-    let total = if shown { BAR_IN } else { BAR_OUT };
-    bar.with_animation(("compose-ai-draft-bar-motion", turn), Animation::new(total), move |el, d| {
-        let (opacity, y) = pose(since + total.mul_f32(d));
-        el.opacity(opacity).relative().top(px(y))
-    })
-    .into_any_element()
+/// from `since`, or its `exit` (opacity 0, y 8, scale 0.97 in 150ms EASE_APPLE): its opacity,
+/// y and scale now, and whether it is still moving. Under Reduce Motion y and scale jump.
+fn bar_pose(shown: bool, since: Instant, now: Instant) -> ((f32, f32, f32), bool) {
+    use crate::motion::{reduced_motion, Spring, Transition, Tween, EASE_APPLE, SPRING_GENTLE};
+    let still = reduced_motion();
+    if shown {
+        let mut fade = Spring::at_rest(SPRING_GENTLE, 0.).fading();
+        fade.retarget(1., since);
+        let mut rise = Spring::at_rest(SPRING_GENTLE, 10.);
+        rise.retarget(0., since);
+        let mut grow = Spring::at_rest(SPRING_GENTLE, 0.97);
+        grow.retarget(1., since);
+        let ((o, _, a), (y, _, b), (s, _, c)) = (fade.sample(now), rise.sample(now), grow.sample(now));
+        let (y, s) = if still { (0., 1.) } else { (y, s) };
+        ((o.clamp(0., 1.), y, s), !(a && (still || b && c)))
+    } else {
+        let mut out = Transition::at_rest(Tween { duration: BAR_OUT, ease: EASE_APPLE }, 1.);
+        out.animate(0., since);
+        let (k, done) = out.sample(now);
+        let (y, s) = if still { (0., 1.) } else { (8. * (1. - k), 0.97 + 0.03 * k) };
+        ((k, y, s), !done)
+    }
+}
+
+/// The bar drawn at `pose` (opacity, y, scale about its centre; its layout place unchanged).
+fn bar_motion((opacity, y, scale): (f32, f32, f32), bar: gpui::Stateful<gpui::Div>) -> AnyElement {
+    gpui::scaled(scale, bar.opacity(opacity).relative().top(px(y))).into_any_element()
 }
 
 /// `--waftmail-shadow-md` (index.css).
@@ -1354,6 +1435,11 @@ impl ComposeWindow {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The preview's selection, for the end-to-end test.
+    pub(crate) fn ai_preview_selection(&self) -> super::super::quote_view::QuoteSelect {
+        self.ai.preview_selection.clone()
     }
 
     pub(crate) fn ai_shown(&self, cx: &App) -> AiShown {

@@ -307,6 +307,7 @@ impl WaftApp {
         let make = |text: &str, placeholder: String, multiline: bool, style: FieldStyle, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut f = Field::new(placeholder, multiline, style, window, cx);
+                f.tab_stop = true;
                 f.set_text(text, cx);
                 f
             })

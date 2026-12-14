@@ -82,7 +82,7 @@ fn modifiers(shift: bool, platform: bool) -> Modifiers {
 }
 
 /// A click as the system sends it: the pointer moved there, pressed and released.
-async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Point<Pixels>, m: Modifiers) -> Step<()> {
+pub(super) async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Point<Pixels>, m: Modifiers) -> Step<()> {
     // Through the window, not inside an update of the app (whose handlers update it).
     let _ = this;
     cx.update(|window, cx| {
@@ -99,7 +99,7 @@ async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Poin
 }
 
 /// Keys pressed through the window's key bindings.
-async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
+pub(super) async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
     for key in keys {
         let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
         let _ = this;
@@ -125,7 +125,7 @@ async fn press(cx: &mut AsyncWindowContext, at: Point<Pixels>, down: bool) -> St
 }
 
 /// A right click there, as the system sends it.
-async fn right_click(cx: &mut AsyncWindowContext, at: Point<Pixels>) -> Step<()> {
+pub(super) async fn right_click(cx: &mut AsyncWindowContext, at: Point<Pixels>) -> Step<()> {
     let m = Modifiers::default();
     cx.update(|window, cx| {
         window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: m }), cx);
@@ -174,13 +174,13 @@ fn stop(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<(Option
 }
 
 /// Where a row is drawn: its bounds in the window.
-fn row_bounds(app: &WaftApp, id: &str) -> Option<gpui::Bounds<Pixels>> {
+pub(super) fn row_bounds(app: &WaftApp, id: &str) -> Option<gpui::Bounds<Pixels>> {
     let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)))?;
     app.list_state.bounds_for_item(ix)
 }
 
 /// The row scrolled into view (as a person scrolls to it), and its bounds once drawn there.
-async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<gpui::Bounds<Pixels>> {
+pub(super) async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<gpui::Bounds<Pixels>> {
     let ix = this
         .update(cx, |app, cx| {
             let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)));
@@ -198,7 +198,7 @@ async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: 
 }
 
 /// A point in the row's text, clear of its avatar and its hover actions.
-async fn row_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
+pub(super) async fn row_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
     let b = shown_row(this, cx, id).await?;
     Ok(gpui::point(b.left() + px(120.), b.top() + b.size.height / 2.))
 }
@@ -210,7 +210,7 @@ async fn avatar_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, i
     Ok(gpui::point(b.left() + px(6. + 10. + 8. + 14.), b.top() + px(1.5 + 8. + 2. + 14.)))
 }
 
-async fn bar_button(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &'static str) -> Step<Point<Pixels>> {
+pub(super) async fn bar_button(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &'static str) -> Step<Point<Pixels>> {
     wait_until(this, cx, "the batch bar to finish coming in", |app| !app.multi.bar.moving(Instant::now())).await?;
     let b = this.update(cx, |app, _| app.multi.bar.buttons.borrow().get(id).copied()).map_err(gone)?.ok_or_else(|| format!("{id} isn't drawn"))?;
     Ok(b.center())
@@ -419,6 +419,15 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("撤销 runs 标为未读 on every one", stored(&core, cx, &ids).await?, undone.clone())?;
     before_all = undone;
     say!("undone: stored as before");
+
+    // A corner of the avatar's square is the row's (WebKit hit-tests the round button): a click
+    // there, 17px from the centre, opens the conversation rather than ticking it.
+    settle(this, cx, "before the avatar's corner").await?;
+    let at = avatar_point(this, cx, &ids[0]).await?;
+    click(this, cx, gpui::point(at.x - gpui::px(12.), at.y - gpui::px(12.)), Modifiers::default()).await?;
+    opened(this, &core, cx, &ids[0], &ids, &mut before_all).await?;
+    let open = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    expect("a click on the avatar's corner opens the row, unticked", (open, ticked(this, cx)?), (Some(ids[0].clone()), vec![]))?;
 
     // ---------------------------------------------------------------- keyboard range, 归档, undone
     settle(this, cx, "after the undo").await?;
@@ -631,10 +640,15 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("with its ring", this.update(cx, |app, _| app.multi.focus.as_ref().map(|f| f.visible)).map_err(gone)?, Some(true))?;
     let back: Vec<&str> = std::iter::repeat("shift-tab").take(summaries.len() + 2).collect();
     keys(this, cx, &back).await?;
-    expect("Shift+Tab past the start: the letter (its frame)", stop(this, cx)?, (Some(TabStop::Body(body)), false))?;
+    // After the frame, its links (the link buttons over it, app/link_focus.rs): Shift+Tab from
+    // nothing reaches the last of them.
+    let links = this.update(cx, |app, _| app.body_links(body).len()).map_err(gone)?;
+    let last_in_letter = if links > 0 { TabStop::Link(body, links - 1) } else { TabStop::Body(body) };
+    expect("Shift+Tab past the start: the letter's last stop", stop(this, cx)?, (Some(last_in_letter), false))?;
     keys(this, cx, &["tab"]).await?;
     expect("Tab past the letter: out of the page", stop(this, cx)?, (None, true))?;
-    keys(this, cx, &["shift-tab", "shift-tab"]).await?;
+    let back: Vec<&str> = std::iter::repeat("shift-tab").take(links + 2).collect();
+    keys(this, cx, &back).await?;
     // Back from the letter: the last row the virtualizer has drawn, 8 below those in view.
     let drawn_last = this
         .update(cx, |app, _| {
@@ -682,13 +696,17 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         keys(this, cx, &on).await?;
     }
     let narrow_body = stop(this, cx)?;
-    if !matches!(narrow_body, (Some(TabStop::Body(_)), false)) {
+    let Some(TabStop::Body(card)) = narrow_body.0.clone().filter(|_| !narrow_body.1) else {
         return Err(format!("963: Tab from nothing should reach the letter, not {narrow_body:?}"));
-    }
-    keys(this, cx, &["tab"]).await?;
+    };
+    // Then its links, then out of the page; Shift+Tab comes back to the last of them.
+    let links = this.update(cx, |app, _| app.body_links(card).len()).map_err(gone)?;
+    let on: Vec<&str> = std::iter::repeat("tab").take(links + 1).collect();
+    keys(this, cx, &on).await?;
     expect("963: Tab past the letter", stop(this, cx)?, (None, true))?;
     keys(this, cx, &["shift-tab"]).await?;
-    expect("963: Shift+Tab back to it", stop(this, cx)?, narrow_body)?;
+    let last_in_letter = if links > 0 { TabStop::Link(card, links - 1) } else { TabStop::Body(card) };
+    expect("963: Shift+Tab back to its last stop", stop(this, cx)?, (Some(last_in_letter), false))?;
     // 返回列表: the 32px pill at the reader's left, 16px in, in the 52px toolbar.
     let back = back_point(this, cx)?;
     click(this, cx, back, Modifiers::default()).await?;

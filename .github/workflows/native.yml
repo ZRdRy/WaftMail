@@ -173,8 +173,10 @@ jobs:
 
       # Every test of these packages except the window tests (next step) and the tests listed in
       # scripts/ci/known-failures.txt for this system (the step after). The step prints what it
-      # leaves out; the three steps together run every test.
+      # leaves out; the three steps together run every test. It runs even when the release-binary
+      # check failed (run 49266508162 lost the Windows test results to that).
       - name: Test the mail core, reader, editor and app
+        if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
           skip="$(scripts/ci/test-lists.sh skip "$RUNNER_OS")"
           echo "Left to the next two steps: $skip"

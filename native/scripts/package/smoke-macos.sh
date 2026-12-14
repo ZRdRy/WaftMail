@@ -58,11 +58,16 @@ exe="$app/Contents/MacOS/$bin"
 [[ -x "$exe" && -L "$mount_dir/Applications" && "$(readlink "$mount_dir/Applications")" == /Applications ]] ||
   fail "the disk image must hold $product.app and the Applications link"
 [ "$(lipo -archs "$exe")" = "$arch" ] || fail "$product.app must hold the $arch binary"
-# The bundle claims no older macOS than the binary (and its Metal shaders) need: 12.0, see package.sh.
+# The bundle claims the macOS the binary is built for (11.0 on Apple silicon, 10.14 on Intel; see
+# package.sh), and the binary needs nothing newer without a weak reference.
+want_min=10.14
+[ "$arch" = arm64 ] && want_min=11.0
 min=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$plist")
-minos=$(vtool -show-build "$exe" | awk '$1 == "minos" { print $2 }')
-[ "$min" = 12.0 ] && [ "$minos" = 12.0 ] \
-  || fail "LSMinimumSystemVersion is $min and the binary's minos is $minos; both must be 12.0"
+minos=$(otool -l "$exe" | awk '/cmd LC_BUILD_VERSION/ { b = 1 } /cmd LC_VERSION_MIN_MACOSX/ { v = 1 }
+  b && $1 == "minos" { print $2; exit } v && $1 == "version" { print $2; exit }')
+[ "$min" = "$want_min" ] && [ "$minos" = "$want_min" ] \
+  || fail "LSMinimumSystemVersion is $min and the binary's minos is $minos; both must be $want_min"
+python3 -I "$(dirname "$0")/check-macos-imports.py" "$exe"
 [[ -s "$app/Contents/Resources/Assets.car" && -s "$app/Contents/Resources/icon.icns" ]] ||
   fail "$product.app must have the system app icon and the ICNS fallback"
 [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIconName' "$plist")" = Icon ] || fail "CFBundleIconName is not Icon"
@@ -84,9 +89,16 @@ if [ "$branded" = 1 ]; then
   echo "Verified the Finder layout and artwork."
 fi
 
-help=$("$exe" agent --help 2>&1 || true)
-[[ "$help" == *'Usage: Waft agent'* && "$help" == *'draft reply'* ]] || fail "the Agent command line did not answer: $help"
-echo "Verified the Agent command line in the app's binary."
+# An Intel binary on Apple silicon needs Rosetta; without it (a development Mac) the inspection
+# above stands and the Agent check is left to the Intel runner.
+if [ "$(uname -m)" = "$arch" ] || arch -x86_64 /usr/bin/true 2> /dev/null; then
+  help=$("$exe" agent --help 2>&1 || true)
+  [[ "$help" == *'Usage: Waft agent'* && "$help" == *'draft reply'* ]] || fail "the Agent command line did not answer: $help"
+  echo "Verified the Agent command line in the app's binary."
+else
+  [ -z "$install_out" ] || fail "an $arch app can't be started on this $(uname -m) Mac"
+  echo "Skipped the Agent command line: no Rosetta to run the $arch binary on this $(uname -m) Mac."
+fi
 
 [ -n "$install_out" ] || exit 0
 [ "$flavour" = test ] || fail "only the test flavour is installed and started on a runner"

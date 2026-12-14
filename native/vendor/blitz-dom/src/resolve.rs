@@ -47,6 +47,24 @@ impl BaseDocument {
         self.resolve_at_frame_time();
     }
 
+    /// WAFTMAIL: the style part of [`resolve_frame`](Self::resolve_frame) at `now` (messages,
+    /// device changes such as a new viewport, then the style traversal) without building boxes
+    /// or laying out, for an embedder that reads and edits computed styles before the first
+    /// layout.
+    pub fn resolve_style_at(&mut self, now: Timestamp) {
+        self.set_frame_time(now);
+        if self.root_node().first_element_child().is_none() {
+            return;
+        }
+        self.handle_messages();
+        if self.has_pending_critical_resources() {
+            return;
+        }
+        self.flush_pending_device_changes();
+        let current_time_for_animations = self.animation_time();
+        self.resolve_stylist(current_time_for_animations);
+    }
+
     /// Resolve the document's first frame, at its [`time_origin`](Self::time_origin).
     ///
     /// For embedders without a running clock (e.g. rendering a single screenshot). Must not

@@ -532,7 +532,10 @@ impl WaftApp {
         let reduce = reduced_motion();
         let trace = super::mail::controls::motion_trace();
         if !self.layout.fonts_warmed.replace(true) {
-            warm_reader_fonts(cx);
+            // Once the first frame is drawn, so the first frame's text has the CPU and the font
+            // daemon to itself (the faces are made outside the text system's lock, see
+            // `prepare_faces` in gpui_platform_apple).
+            window.on_next_frame(|_, cx| warm_reader_fonts(cx));
         }
         if trace {
             // `[motion] reader-scroll <ms> <offset y> <width>` whenever either changes.

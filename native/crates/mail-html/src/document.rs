@@ -290,15 +290,24 @@ impl MailDocument {
         let perf_start = crate::perf::now();
 
         // 1. Natural width at zoom 1.
-        self.resolve_autosized(column, 1.0);
-        if let Some(declares_dark_scheme) = self.dark_layer2.take() {
-            let has_content = self.doc.find_body_node().is_some_and(|body| !body.children.is_empty());
-            if has_content {
+        let has_content = self.doc.find_body_node().is_some_and(|body| !body.children.is_empty());
+        match self.dark_layer2.take().filter(|_| has_content) {
+            Some(declares_dark_scheme) => {
+                // Dark layer 2 reads and edits computed colours only. When no style sheet can
+                // style the body differently at another viewport height, styles alone are
+                // resolved before it (at the viewport the layout starts from) and the body is
+                // laid out once, after it, instead of before and again after.
+                if self.styles_may_depend_on_height() {
+                    self.resolve_autosized(column, 1.0);
+                } else {
+                    self.resolve_styles_only(column);
+                }
                 crate::perf::time("waft:dark-layer2", || {
                     crate::dark::apply_dark_luminance_inversion(&mut self.doc, declares_dark_scheme, false)
                 });
                 self.resolve_autosized(column, 1.0);
             }
+            None => self.resolve_autosized(column, 1.0),
         }
         // `keepWideTablesReachable`: a wide table is not cut off by an ancestor, nor pushed
         // past the start of the scroll area by a centring flex parent.
@@ -352,14 +361,45 @@ impl MailDocument {
         self.layout
     }
 
-    /// Resolves style and layout for a column width and zoom, growing the viewport to the
-    /// document height like the auto-sized iframe (so `vh` and `height:100%` behave the same).
-    fn resolve_autosized(&mut self, column: f32, zoom: f32) {
-        let mut height = if (column - self.viewport.0).abs() < 0.5 && zoom == self.viewport.2 && self.viewport.1 > 1.0 {
+    /// The viewport height [`resolve_autosized`](Self::resolve_autosized) starts from: the
+    /// last one at the same column and zoom, otherwise 1px.
+    fn start_height(&self, column: f32, zoom: f32) -> f32 {
+        if (column - self.viewport.0).abs() < 0.5 && zoom == self.viewport.2 && self.viewport.1 > 1.0 {
             self.viewport.1
         } else {
             1.0
-        };
+        }
+    }
+
+    /// Resolves styles only, at the viewport the next [`resolve_autosized`](Self::resolve_autosized)
+    /// at zoom 1 starts from, so that it changes nothing for the device.
+    fn resolve_styles_only(&mut self, column: f32) {
+        let height = self.start_height(column, 1.0);
+        self.doc.set_viewport(viewport(column, height, 1.0, self.appearance));
+        let now = self.now();
+        self.doc.resolve_style_at(now);
+    }
+
+    /// Whether a style sheet may style the body differently at another viewport height: a
+    /// media query on the height, orientation or aspect ratio, a container query, an import, or
+    /// an escape (which could spell any of them). Only a guess on the safe side.
+    fn styles_may_depend_on_height(&self) -> bool {
+        // TEMPORARY A/B switch (WAFTMAIL_DARKEARLY_AB_OFF), removed after use.
+        if std::env::var_os("WAFTMAIL_DARKEARLY_AB_OFF").is_some() {
+            return true;
+        }
+        let root = self.doc.root_element().id;
+        crate::dark::descendant_elements(&self.doc, root).into_iter().any(|id| {
+            self.doc.get_node(id).is_some_and(|node| {
+                node.element_data().is_some_and(|e| &*e.name.local == "style") && css_may_depend_on_height(&node.text_content())
+            })
+        })
+    }
+
+    /// Resolves style and layout for a column width and zoom, growing the viewport to the
+    /// document height like the auto-sized iframe (so `vh` and `height:100%` behave the same).
+    fn resolve_autosized(&mut self, column: f32, zoom: f32) {
+        let mut height = self.start_height(column, zoom);
         for _ in 0..MAX_AUTOSIZE_PASSES {
             self.doc.set_viewport(viewport(column, height, zoom, self.appearance));
             let now = self.now();
@@ -1006,6 +1046,41 @@ fn viewport(width: f32, height: f32, zoom: f32, appearance: Appearance) -> Viewp
     );
     v.zoom = zoom;
     v
+}
+
+/// See [`MailDocument::styles_may_depend_on_height`].
+fn css_may_depend_on_height(css: &str) -> bool {
+    let lower = css.to_ascii_lowercase();
+    if lower.contains('\\') || lower.contains("@container") || lower.contains("@import") {
+        return true;
+    }
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("@media") {
+        let prelude = &rest[at + "@media".len()..];
+        let end = prelude.find('{').unwrap_or(prelude.len());
+        let query = &prelude[..end];
+        if query.contains("height") || query.contains("orientation") || query.contains("aspect-ratio") {
+            return true;
+        }
+        rest = &prelude[end..];
+    }
+    false
+}
+
+#[cfg(test)]
+mod height_query_tests {
+    use super::css_may_depend_on_height as depends;
+
+    #[test]
+    fn only_queries_that_can_see_the_height_count() {
+        assert!(!depends("p { line-height: 20px; height: 10vh } @media screen and (max-width: 600px) { td { display: block } }"));
+        assert!(depends("@media (max-height: 400px) { p { color: red } }"));
+        assert!(depends("@MEDIA screen and (Orientation: portrait) { p { color: red } }"));
+        assert!(depends("@media (min-aspect-ratio: 16/9) { p { color: red } }"));
+        assert!(depends("@container (min-width: 1px) { p { color: red } }"));
+        assert!(depends("@import url(a.css) screen;"));
+        assert!(depends("@\\6d edia (max-height: 1px) { p { color: red } }"));
+    }
 }
 
 /// Does, once and on the calling thread, what the first body opened would otherwise pay for

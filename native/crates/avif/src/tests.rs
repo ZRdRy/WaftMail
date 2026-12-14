@@ -88,18 +88,32 @@ fn grid_tiles_are_put_together_row_by_row_and_cut_to_the_grid() {
 
 #[test]
 fn anything_else_is_refused_without_a_panic() {
+    // What the container already refuses. Damaged and cut AV1 data can make rav1d abort the
+    // process; those are decoded in a child (tests/child.rs).
     assert!(matches!(decode(b""), Err(Error::Container(_))));
     assert!(matches!(decode(b"\x89PNG\r\n\x1a\nnot an avif"), Err(Error::Container(_))));
     let real = include_bytes!("../tests/fixtures/gradient-8bit-420.avif");
-    for cut in [12, 40, real.len() / 2, real.len() - 20] {
-        assert!(decode(&real[..cut]).is_err(), "{cut} bytes decoded");
+    for cut in [12, 40] {
+        assert!(matches!(decode(&real[..cut]), Err(Error::Container(_))), "{cut} bytes decoded");
     }
-    // The picture's data damaged: an error or some picture, never a panic.
-    let mut damaged = real.to_vec();
-    let n = damaged.len();
-    for b in &mut damaged[n - 200..n - 100] {
-        *b ^= 0x5a;
-    }
-    let _ = decode(&damaged);
     assert!(is_avif(real) && !is_avif(b"\x89PNG\r\n\x1a\n") && !is_avif(b""));
+}
+
+#[test]
+fn halved_chroma_is_brought_to_full_size_between_its_neighbours() {
+    // 4:2:0, a 2 × 2 chroma plane for a 4 × 4 picture.
+    let plane: [u8; 4] = [0, 160, 80, 240];
+    let full = upsample(&plane, 2, 4, 4, 1, 1);
+    // The corners are their sample's own value (edges repeated); between two samples ¾ / ¼.
+    assert_eq!(full[0], 0);
+    assert_eq!(full[3], 160);
+    assert_eq!(full[12], 80);
+    assert_eq!(full[15], 240);
+    // Row 0, x 1: ¾ of 0 and ¼ of 160 across, the same sample above and below.
+    assert_eq!(full[1], 40);
+    // (1, 1): 9/16 of 0, 3/16 of 160 and of 80, 1/16 of 240.
+    assert_eq!(full[5], (3 * 160 + 3 * 80 + 240 + 8) / 16);
+    // 4:2:2 halves only across; 16 bits too.
+    let wide: [u16; 2] = [100, 500];
+    assert_eq!(upsample(&wide, 2, 4, 1, 1, 0), vec![100, 200, 400, 500]);
 }

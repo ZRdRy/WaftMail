@@ -342,6 +342,8 @@ impl WaftApp {
         match event {
             MailEvent::SyncStatus(status) => {
                 // `setSyncStatus`.
+                // A sync round's timing for WAFT_PERF_TRACE (src/perf_trace.rs).
+                crate::perf_trace::sync_status(&status.account_id, &status.state);
                 match self.mail.statuses.iter_mut().find(|s| s.account_id == status.account_id) {
                     Some(slot) => *slot = status,
                     None => self.mail.statuses.push(status),

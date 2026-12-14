@@ -38,7 +38,8 @@ machine-state record, are in [`perf/tables.md`](perf/tables.md).
 > built at 08:47 on 14 December 2026. The branch has moved on since (the 0.4.8 merge `c166337`
 > and later native work); these figures describe that earlier build. The compose-stall
 > reproduction and the section "Current tree" used a frozen build of a later tree, named
-> where it appears.
+> where it appears. "Memory on the current tree" is a one-run check of both clients built
+> from commit `8b7ba00` and the working tree at 17:12 the same day.
 
 ## Summary (interim)
 
@@ -64,6 +65,123 @@ the locked and quiet runs. ² Only events during which the client was the frontm
 desktop / native after dropping the others (see "Start-up and latency"). ³ The client was in
 front for 42–71 % of these runs (desktop 34–87 %). Behind another app, the native client draws
 at most every 33 ms, so its CPU here may be low (see "CPU, GPU and disk").
+
+## Memory on the current tree (one run each, a trimmed check)
+
+How much memory the native client saves, measured again on the current tree.
+
+**Builds.** Both clients come from the same tree state, built outside the lanes on 14 December
+2026:
+
+- **Native client:** commit `8b7ba00` plus the working tree's uncommitted changes. That is 86
+  files, diff hash `6b5a12fc684b2490` (the tracked diff plus untracked files under `native/`,
+  `src/`, `src-tauri/` and `tests/`), recorded at 17:12. It was built at 17:13–17:15 by
+  `scripts/prebuilt.sh`'s compile step: the release profile and its own target directory.
+- **Desktop app:** the same commit `8b7ba00`, the 0.4.8 sources, with no uncommitted changes
+  under `src/` or `src-tauri/`. It is copied and built as before (`desktop/prepare.sh`: the
+  WaftBench copy with its own identifier, keychain service and data directory, and no updater).
+
+**How it was run.**
+- One run per scenario and client. Each run was a job in the build lane, two scenarios to a
+  job at most, at 17:47–19:07.
+- The client was the frontmost app for 100 % of every run's activity.
+- The machine was **not** quiet: see the load table below.
+- The full three-run set, with compose and settings, is left for the final pass on a quiet
+  machine.
+
+The 08:47 column is the median (range) of the three unlocked runs earlier in this report.
+
+| Memory, all processes (MB) | Native, 08:47 build | Native, current | Desktop, current | Native vs desktop, current |
+|---|---|---|---|---|
+| Idle, 10–60 s after the first list frame | 80 (79–83) | 78 | 198 (162 without the shader compiler¹) | 61 % lower (52 %¹) |
+| Idle, the last minute of 5 | 80 (79–81) | 75 | 189 (155¹) | 60 % lower (52 %¹) |
+| Reading 1,000 mails, steady (last 20 %) | 231 (230–231) | 226 | 847 (830¹) | 73 % lower |
+| Reading 1,000 mails, peak | 244 (238–245) | 237 | 933 (916¹) | 75 % lower |
+| 2 min after the last mail | 138 (137–141) | 134 | 654 (636¹) | 79 % lower |
+| Complex HTML ×20, steady (last 20 %) | 194 (194–194) | 201 | 367 | 45 % lower |
+| 90 s after the last complex mail | 95 (95–105) | 102 | 258 | 60 % lower |
+| Minimised (60 s) | 80 (80–93) | 78 | 160 | 51 % lower |
+| Closed to the background, first 2 min | 81 (78–91) | 76 | 157 | 52 % lower |
+| **Closed to the background, after 2 min** | 74 (73–86) | **65** | **62** | **5 % higher** |
+| Shown again | 80 (77–87) | 83 | 151 | 45 % lower |
+| Compose ×20, settings ×30 | see "Memory" below | not rerun | not rerun | moved to the final pass |
+
+¹ **The shader compiler.** Apple's Metal shader compiler service (`MTLCompilerService`) was
+attributed to the desktop app by its responsible pid in the first two desktop runs after the
+build: idle, where it held 33 MB to the end, and reading, up to 24 MB. It did not appear in the
+later two runs. It is counted in the main figures, as every process of the client is. The
+figure in brackets is the same run without it.
+
+| Run (start time) | Load average, mean / max during the run | Compilers' CPU, max (% of one core) | Test lane |
+|---|---|---|---|
+| Native idle (17:47) | 33.1 / 46.4 | 1,304 | held throughout |
+| Desktop idle (18:12) | 33.2 / 39.0 | 1,283 | held throughout |
+| Native complex (18:17) | 27.9 / 32.7 | 1,261 | held throughout |
+| Desktop complex (18:34) | 24.6 / 32.5 | 1,181 | held throughout |
+| Native reading (18:36) | 28.1 / 35.1 | 1,301 | held throughout |
+| Desktop reading (18:51) | 32.6 / 39.7 | 1,330 | held in 150 of 152 samples |
+| Native background (19:00) | 30.1 / 66.9 | 1,486 | held in 164 of 165 samples |
+| Desktop background (19:07) | 8.8 / 11.7 | 1,441 | held throughout |
+
+The morning's unlocked runs had a load average of 2–15. A first native idle attempt was set
+aside: on the new binary's first launch, at a load of 40, the process used 21 ms of CPU in
+120 s and drew no frame. The retry started normally.
+
+**What changed, and what didn't.**
+
+- **The native client is where it was.**
+  - Idle 75–78 MB against 80.
+  - Reading 226 MB against 231, and 134 MB against 138 after it.
+  - Complex HTML 201 MB against 194 while reading, 102 against 95 after: slightly higher, from
+    one run.
+- **The desktop app measured higher than in the morning, mostly while reading.** Its
+  WebContent process held 639 MB at the steady state of the reading run against 431 MB this
+  morning. After the 200th mail it grew 30.7 MB per 100 mails, against 9.6. The steady state
+  was 847 MB against 622 (613–650).
+  - That is one run, at a load average around 30. Whether the 0.4.8 sources or the load caused
+    it was not established; the three-run pass will show.
+  - So the larger saving while reading (73 % against 63 %) comes from the desktop figure, not
+    from the native one.
+- **Idle on the desktop** is 155 MB without the shader compiler, against 159 this morning.
+
+**Where the native client is not lower.**
+
+- **Closed to the background for more than two minutes: 65 MB against the desktop's 62 MB.**
+  - The current tree now gives up its main window after 120 s hidden. The client logged
+    `main window released in the background`, and showing it again rebuilt the window
+    (`rebuilt=1`) in 62.6 ms, against 11 ms when the window was kept. That brought this phase
+    from 74 MB to 65 MB.
+  - The desktop app ends its web page at the same point. Its WebContent process exits and
+    leaves the main process (36 MB), WebKit's GPU (16 MB) and Networking (5 MB) processes and
+    the audio helper (5.5 MB). Showing it again costs it 587 ms.
+  - What remains on the native side is its main process, 53 MB (the heap it keeps, see "The
+    heap at start and after reading"), and `com.apple.SafariPlatformSupport.Helper`, 12 MB.
+    That is the Apple text-input service named in the no-browser section.
+- **Settings** was not rerun. On the 08:47 build the native client was lower there, but only
+  32 % at the steady state (253 MB against 372). The cause: about 76 MB more GPU memory, which
+  is likely the pooled textures of the settings sheet's full-window backdrop blur (see "About
+  90 MB of GPU memory while it draws").
+- **Complex HTML** stays under 50 % while the mails are being read: 45 % lower here, 42 % on the
+  08:47 build. That is the roughly 90 MB of GPU memory the native client holds while it draws.
+
+**Latency in this set is not comparable with the morning.** The load average averaged 9–33
+during these runs (up to 67), against 2–15 in the morning. Both clients opened mail more slowly than in the morning:
+
+| Median latency | Native, current | Native, 08:47 | Desktop, current | Desktop, morning |
+|---|---|---|---|---|
+| Next mail (J) | 47.8 ms | 28.7 ms | 42 ms | 30 ms |
+| Complex HTML mail | 102.8 ms | 46.3 ms | 36 ms | 28 ms |
+
+The native client slowed more than the desktop. So these runs can't tell whether the current
+tree's off-thread layout (the reader's `BodyJob` / `ReadyBody`, new since the 08:47 build)
+shortens the opening of the complex mail. That waits for the locked and quiet runs.
+
+Tables and charts for this set: [`perf/current-tree/tables.md`](perf/current-tree/tables.md)
+and `perf/current-tree/current/`.
+
+![Memory against mails read, current tree](perf/current-tree/current/read-memory-vs-mails.png)
+
+![Background, current tree](perf/current-tree/current/memory-background.png)
 
 ## Memory (unlocked series, three repetitions, median and range)
 

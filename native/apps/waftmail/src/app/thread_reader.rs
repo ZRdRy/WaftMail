@@ -311,6 +311,10 @@ fn chevron_icon(card: &Card, ix: usize, ink_2: gpui::Rgba, ink: gpui::Rgba, grou
             Animation::new(left + FRAME),
             move |svg, _| {
                 let (angle, _, done) = spring.sample(Instant::now());
+                // WAFT_MOTION_TRACE=1: each frame's angle, for the frame-by-frame check.
+                if super::mail::controls::motion_trace() {
+                    println!("[motion] card-chevron {ix} {:.1} {angle:.3}", super::mail::controls::motion_clock());
+                }
                 if done && angle != 0. {
                     svg.path("icons/chevron-right.svg")
                 } else {
@@ -794,7 +798,9 @@ impl WaftApp {
                 ms(done - making),
                 ms(started - done)
             );
-            waftmail_mail_html::perf::measure_from_mark("waft:thread-open-to-body-made", "waft:thread-open");
+            // The mark stays for the desktop's own measure, `waft:thread-open-to-body`, at the
+            // body's first paint (crates/mail-html/src/document.rs).
+            waftmail_mail_html::perf::measure_to_here("waft:thread-open-to-body-made", "waft:thread-open");
         }
         let mut made = Some(made);
         for pending in [true, false] {
@@ -1011,6 +1017,9 @@ impl WaftApp {
                 card.chevron_turns += 1;
                 card.fade.animate(if card.expanded { 1. } else { 0. }, now);
                 card.fades += 1;
+                if super::mail::controls::motion_trace() {
+                    println!("[motion] card-toggle {ix} {:.1} {}", super::mail::controls::motion_clock(), card.expanded);
+                }
                 if card.expanded {
                     // Opened again while it fades out: the body still shown comes back.
                     if card.body.is_none() {
@@ -1325,11 +1334,19 @@ impl WaftApp {
             return Some(body.opacity(opacity).into_any_element());
         }
         let fade = card.fade;
+        let laid_out = card.body.is_some();
         Some(
             body.with_animation(
                 SharedString::from(format!("card-body-{ix}-{}", card.fades)),
                 Animation::new(fade.remaining(now) + FRAME),
-                move |d, _| d.opacity(fade.sample(Instant::now()).0),
+                move |d, _| {
+                    let opacity = fade.sample(Instant::now()).0;
+                    // WAFT_MOTION_TRACE=1: each frame's opacity, for the frame-by-frame check.
+                    if super::mail::controls::motion_trace() {
+                        println!("[motion] card-body {ix} {:.1} {opacity:.4} {laid_out}", super::mail::controls::motion_clock());
+                    }
+                    d.opacity(opacity)
+                },
             )
             .into_any_element(),
         )

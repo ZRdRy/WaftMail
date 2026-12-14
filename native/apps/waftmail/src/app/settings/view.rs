@@ -1003,6 +1003,34 @@ impl WaftApp {
             cx.stop_propagation();
             self.close_settings(window, cx);
         }
+        let m = event.keystroke.modifiers;
+        if key == "tab" && !m.platform && !m.control && !m.alt {
+            cx.stop_propagation();
+            self.settings_tab(m.shift, window, cx);
+        }
+    }
+
+    /// Tab / Shift-Tab: WebKit with full keyboard access off moves between the dialog's text
+    /// fields only, in document order, selecting the text of the one it moves to and scrolling
+    /// it into view; past either end focus stays (Radix's FocusScope keeps it in the dialog).
+    fn settings_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = super::field::tab_order();
+        let focused = fields.iter().position(|f| f.read(cx).is_focused(window));
+        let Some(next) = super::field::tab_target(fields.len(), focused, back).and_then(|ix| fields.get(ix).cloned()) else { return };
+        let handle = gpui::Focusable::focus_handle(next.read(cx), cx);
+        window.focus(&handle, cx);
+        next.update(cx, |f, cx| f.select_all(cx));
+        // Into view, as little as it takes, with the field's own height.
+        if let (Some(field), Some(view)) = (next.read(cx).drawn_bounds(), Some(self.settings.scroll.bounds())) {
+            let mut offset = self.settings.scroll.offset();
+            if field.top() < view.top() {
+                offset.y += view.top() - field.top();
+            } else if field.bottom() > view.bottom() {
+                offset.y -= (field.bottom() - view.bottom()).min(field.top() - view.top());
+            }
+            self.settings.scroll.set_offset(offset);
+        }
+        cx.notify();
     }
 
     /// The open select's list: the system's pop-up menu, its chosen item over the select.
@@ -1107,6 +1135,8 @@ impl WaftApp {
         if !self.settings.open {
             return None;
         }
+        // The fields drawn in this frame make the Tab order (`settings_tab`).
+        super::field::begin_tab_order();
         let t = self.theme();
         let p = self.settings_palette();
         // Theme changes reach the fields' colours.

@@ -158,6 +158,7 @@ impl WaftApp {
                 let text = prefs.guidance.clone();
                 let guidance = cx.new(|cx| {
                     let mut f = Field::new(placeholder, true, area_style(t), window, cx);
+                    f.tab_stop = true;
                     f.max_len = Some(GUIDANCE_LIMIT);
                     f.set_text(&text, cx);
                     f
@@ -320,6 +321,7 @@ impl WaftApp {
         let Some(found) = list.of(&page.prefs).iter().find(|p| p.id == id).cloned() else { return };
         let label = cx.new(|cx| {
             let mut f = Field::new(lang.t("名称"), false, field_style(t), window, cx);
+            f.tab_stop = true;
             f.max_len = Some(LABEL_LIMIT);
             f.set_text(&found.label, cx);
             f
@@ -330,6 +332,7 @@ impl WaftApp {
         });
         let prompt = cx.new(|cx| {
             let mut f = Field::new(placeholder, true, area_style(t), window, cx);
+            f.tab_stop = true;
             f.max_len = Some(PROMPT_LIMIT);
             f.set_text(&found.prompt, cx);
             f
@@ -504,6 +507,32 @@ impl WaftApp {
                 let Some((guidance, _)) = app.ai_reply_page_fields() else { return };
                 type_in(&guidance, "落款写「Alex」", cx);
             });
+            // Tab and Shift-Tab between the page's fields: from the open tone's name to its
+            // prompt, the 长期要求 box, no further, and back.
+            executor.timer(step(150)).await;
+            let mut order = Vec::new();
+            for (ix, key) in ["", "tab", "tab", "tab", "shift-tab"].into_iter().enumerate() {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if ix == 0 {
+                        if let Some((_, Some((label, _)))) = app.ai_reply_page_fields() {
+                            window.focus(&gpui::Focusable::focus_handle(label.read(cx), cx), cx);
+                        }
+                    } else if let Ok(keystroke) = gpui::Keystroke::parse(key) {
+                        window.dispatch_keystroke(keystroke, cx);
+                    }
+                    let Some((guidance, editing)) = app.ai_reply_page_fields() else { return };
+                    let focused = |f: &Entity<Field>| f.read(cx).is_focused(window);
+                    let name = match editing {
+                        Some((label, _)) if focused(&label) => "name",
+                        Some((_, prompt)) if focused(&prompt) => "prompt",
+                        _ if focused(&guidance) => "guidance",
+                        _ => "none",
+                    };
+                    order.push(name);
+                });
+                executor.timer(step(60)).await;
+            }
+            println!("settings-ai-reply-e2e: tab order {}", order.join(" "));
             let _ = this.update_in(cx, |app, window, cx| app.close_settings(window, cx));
             executor.timer(step(300)).await;
             let _ = this.update_in(cx, |app, window, cx| {

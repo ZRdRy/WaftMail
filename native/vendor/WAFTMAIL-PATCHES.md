@@ -489,6 +489,17 @@ blitz-paint draws it (`render/broken_image.rs`).
   `selection-snapshot` in `apps/reader-snapshot`, and the cases are the recorded selections
   in `crates/mail-html/tests/webkit-selection/`.
 
+### Styles before the first layout (`resolve.rs`)
+- `BaseDocument::resolve_style_at(now)` does the style part of `resolve_frame`: messages,
+  pending device changes (a new viewport), then the style traversal. It builds no boxes and
+  lays nothing out. The mail reader's dark layer 2 reads and edits computed colours only, so
+  when no style sheet can tell the viewport's height apart, it runs on these styles and the
+  body is laid out once, after it, instead of once before and once after
+  (`MailDocument::layout`). This saves about 10 ms of the complex mail's 44 ms in dark mode.
+- WaftMail also turns on blitz-dom's own `parallel-construct` feature (in `crates/mail-html`).
+  It builds the inline layouts (text shaping) on rayon's threads, each with its thread-local
+  Parley `LayoutContext`, and its shaper caches then carry over from one body to the next.
+
 ## stylo_taffy
 - `TaffyStyloStyle::border_override` holds the collapsed-border halves of table cells.
 - A table cell's `height` is its minimum height, and its `min-height` and `max-height` are
@@ -794,6 +805,10 @@ blitz-paint draws it (`render/broken_image.rs`).
     their space glyph.
   - Positions are counted in visual item order, which is the logical order except in
     right-to-left lines.
+  - Measured against WebKit on the tab-aligned plain-text fixture (27, a bare `<pre>`): the
+    diff went from 0.41–0.52% to 0.000% at 1x and 2x, light and dark. Text without preserved
+    tabs takes none of the new paths.
+  - Test: `tests/test_layout.rs` `preserved_tabs_reach_tab_stops`.
 - **Emoji after the system UI font** (`shape/mod.rs`). The system font cascades emoji to its
   hidden Apple Color Emoji variant, which WebKit takes for emoji after `system-ui` in the
   stack; it goes right after the UI family. Other stacks get Apple Color Emoji.
@@ -1318,9 +1333,35 @@ blitz-paint draws it (`render/broken_image.rs`).
     device pixels, masks, rotations, path curves, quads); `window.rs`
     `test_paint_scale_moves_what_is_painted` (at 1, 1.25, 1.5, 2 and 3x) and
     `test_scaled_elements_are_hit_where_they_are_drawn` (a click beside the drawn box misses,
-    one inside it hits; at rest the layout box is hit).
+    one inside it hits; at rest the layout box is hit). GPUI isn't a workspace member, so
+    these run in a standalone copy (`[workspace]` plus `[patch.crates-io]` for the vendored
+    parley_engine, parley, fontique, harfrust and taffy; empty stand-ins for the Zed-repo files
+    `include_bytes!` reads), with `cargo test --release --lib --features test-support --
+    paint_scale scaled_elements`. In that copy the `line_layout.rs` tests also need the
+    `WrapOptions` argument added to their `layout_wrapped_line` calls; they predate it.
+- **Files dropped right after typing land** (`window.rs` `dispatch_event`). A file drag from
+  the system entering, moving over or released on the window makes the input modality the
+  mouse's, as a mouse move does. Upstream left it on the keyboard after a key press, so no
+  hitbox counted as hovered and the drop handler under the pointer never ran: a document
+  dragged into a compose window after typing in it was lost. Tests: `window.rs`
+  `files_dropped_after_typing_reach_the_drop_target`; in the app, the compose end-to-end
+  run's `documents` step drops files after the From picker's keystrokes.
 
 ## gpui_platform_apple
+- **Shaders for older macOS** (`shaders.metal`, `build.rs`). `QuadFragmentInput` and
+  `PathTileFragmentInput` carry the prepared background as three flat fields
+  (`background_color0`, `background_color1`, `background_tag`) instead of a nested
+  `PreparedBackground`; `prepared_background(input)` rebuilds it in the fragment shaders. A
+  struct inside a vertex output / `stage_in` struct needs MSL 2.3 (macOS 11), which was the only
+  thing keeping the shaders from compiling for 10.13 (MSL 2.0). The values and their flat
+  interpolation are unchanged. `build.rs` compiles the shaders for `MACOSX_DEPLOYMENT_TARGET`
+  when it is set (packaging, `scripts/package/package.sh`), and for 12.0 as upstream when it
+  isn't, so development and test builds compile them as before.
+- **Power mode on macOS before 12** (`process_info.rs`). The power-state observer names
+  `NSProcessInfoPowerStateDidChangeNotification` by its string instead of linking Foundation's
+  constant (macOS 12), and `power_mode` asks `isLowPowerModeEnabled` (macOS 12) only on 12 and
+  later. A strong reference to the constant kept the app from launching on macOS 11; the
+  selector would raise there.
 - **Font smoothing off** (`text_system.rs` `rasterize_glyph`). A glyph asked for with
   dilation `NO_FONT_SMOOTHING` is drawn with `CGContextSetShouldSmoothFonts(false)`, as
   WebKit draws `-webkit-font-smoothing: antialiased` text (see "Font smoothing switch" under

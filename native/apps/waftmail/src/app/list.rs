@@ -178,6 +178,11 @@ pub(crate) struct ListData {
     /// Where the last of those frames left the list: scrolled from there by anything else
     /// (the user, a page loaded at the end), it stops, as `scrollToIndex` runs only once.
     reveal_at: std::cell::Cell<Option<ListOffset>>,
+    /// The window's scale factor at the last frame (`reveal_shift` lands rows on its pixels).
+    scale: std::cell::Cell<f32>,
+    /// Where the last reveal scrolled the list to (pixels from its top), where WebKit's whole
+    /// pixel `scrollTop` would be, and where the row's top was there (`rescale_list`).
+    revealed: std::cell::Cell<Option<(f32, f32, f32)>>,
     /// The filter chips' width with their gaps and 全部已读's with its words, measured each
     /// frame (`note_filter_widths`) for `useTooNarrow`.
     pub filter_widths: std::cell::Cell<(f32, f32)>,
@@ -220,6 +225,8 @@ impl ListData {
             reveal: std::cell::Cell::new(0),
             reveal_last: std::cell::Cell::new(None),
             reveal_at: std::cell::Cell::new(None),
+            scale: std::cell::Cell::new(1.),
+            revealed: std::cell::Cell::new(None),
             filter_widths: std::cell::Cell::new((0., 0.)),
             count_drop: std::cell::Cell::new(0.),
             otp_copied: false,
@@ -524,6 +531,12 @@ fn has_changed_threads(c: &DataChange) -> bool {
     c.thread_ids.as_ref().is_none_or(|ids| !ids.is_empty())
 }
 
+/// `y` on the display's pixels, a half pixel rounded down the screen, as WebKit paints a box.
+fn snap_to_device(y: f32, scale: f32) -> f32 {
+    let scale = scale.max(1.);
+    (y * scale + 0.5).floor() / scale
+}
+
 impl WaftApp {
     /// `threadListQuery`: what the list shows (mailbox, folder or label, the 未读 / 有附件
     /// filters), as every read of the list asks `list_threads` for it. None in 待办事项, which
@@ -687,23 +700,52 @@ impl WaftApp {
     /// `scrollPaddingStart: 6` and `scrollPaddingEnd: 14` inside the scroller's `py-1.5`): a
     /// row reaching into the last 8px ends 8px above the bottom, one in the first 12px starts
     /// 12px below the top, any other stays. None while the row isn't drawn.
-    fn reveal_shift(&self, row: usize) -> Option<f32> {
+    ///
+    /// As in WebKit: the scroller's size is its snapped height (`offsetHeight`, whole CSS
+    /// pixels from its rounded edges), so with the list starting at y 141.5 the 678.5px list
+    /// counts as 678; and the rows land on device pixels, a half pixel rounded down the
+    /// screen as WebKit paints them. At 1x that is where the list stopped before; at 2x the
+    /// rows of a revealed row's list now sit where WebKit's do (they were a device pixel
+    /// lower, t16).
+    ///
+    /// Returns the scroll, the scroll before landing on device pixels, and where the row's top
+    /// is after that one.
+    fn reveal_shift(&self, row: usize) -> Option<(f32, f32, f32)> {
         let view = self.list_state.viewport_bounds();
         let item = self.list_state.bounds_for_item(row)?;
         if view.size.height <= px(0.) || item.size.height <= px(0.) {
             return None;
         }
-        let size = f32::from(view.size.height);
+        let size = f32::from(view.bottom()).round() - f32::from(view.top()).round();
         // `bounds_for_item` leaves out the list's top padding, which the rows are drawn below.
         let top = f32::from(item.top() - view.top()) + LIST_PAD_TOP;
         let bottom = top + f32::from(item.size.height);
-        Some(if bottom >= size - 8. {
+        let shift = if bottom >= size - 8. {
             bottom - (size - 8.)
         } else if top <= 12. {
             top - 12.
         } else {
-            0.
-        })
+            return Some((0., 0., 0.));
+        };
+        let landed = f32::from(view.top()) + top - shift;
+        Some((shift + landed - snap_to_device(landed, self.list.scale.get()), shift, landed))
+    }
+
+    /// The window moved to a display of another scale factor (`render_window`): a list a reveal
+    /// left alone since lands its rows on the new display's pixels, as WebKit paints its whole
+    /// pixel `scrollTop` there.
+    pub(super) fn rescale_list(&self, scale: f32) {
+        if self.list.scale.replace(scale) == scale {
+            return;
+        }
+        let Some((left_at, webkit, landed)) = self.list.revealed.get() else { return };
+        let now = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
+        if (now - left_at).abs() > 0.01 {
+            return;
+        }
+        let target = webkit - (snap_to_device(landed, scale) - landed);
+        self.list.revealed.set(Some((target, webkit, landed)));
+        self.list_state.scroll_by(px(target - now));
     }
 
     /// One step toward the row: exactly when it is drawn, else toward where it would be.
@@ -715,11 +757,14 @@ impl WaftApp {
             return false;
         }
         match self.reveal_shift(row) {
-            Some(shift) if shift.abs() < 0.5 => true,
-            Some(shift) if self.list.reveal_last.get().is_some_and(|last| (last - shift).abs() < 0.5) => true,
-            Some(shift) => {
+            Some((shift, ..)) if shift.abs() < 0.5 => true,
+            Some((shift, ..)) if self.list.reveal_last.get().is_some_and(|last| (last - shift).abs() < 0.5) => true,
+            Some((shift, raw, landed)) => {
                 self.list.reveal_last.set(Some(shift));
+                let now = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
                 self.list_state.scroll_by(px(shift));
+                let left_at = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
+                self.list.revealed.set(Some((left_at, now + raw, landed)));
                 false
             }
             None => {
@@ -1391,6 +1436,17 @@ mod tests {
     fn opened() -> (ListData, Vec<Thread>) {
         let threads = page(0, PAGE_SIZE);
         (ListData::new(&threads, true), threads)
+    }
+
+    /// t16: the list starts at y 141.5, so WebKit's whole pixel `scrollTop` leaves the rows
+    /// at half pixels, drawn a half pixel lower at 1x and where they are at 2x.
+    #[test]
+    fn revealed_rows_land_on_device_pixels_as_webkit_paints_them() {
+        assert_eq!(snap_to_device(727.5, 1.), 728.);
+        assert_eq!(snap_to_device(727.5, 2.), 727.5);
+        assert_eq!(snap_to_device(727.25, 2.), 727.5);
+        assert_eq!(snap_to_device(727.2, 1.), 727.);
+        assert_eq!(snap_to_device(727.5, 0.), 728.);
     }
 
     #[test]

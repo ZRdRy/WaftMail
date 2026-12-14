@@ -18,6 +18,8 @@ thread_local! {
     /// What is being timed, since when, and the rows the list had then.
     static MARK: RefCell<Option<(String, Instant, usize)>> = const { RefCell::new(None) };
     static FIRST_FRAME: RefCell<bool> = const { RefCell::new(false) };
+    /// `--demo list-perf-scroll`: when each list frame was drawn while the list scrolls.
+    static SCROLL_FRAMES: RefCell<Option<Vec<Instant>>> = const { RefCell::new(None) };
 }
 
 /// Called first thing in `main`.
@@ -49,6 +51,11 @@ impl WaftApp {
             let ms = STARTED.get().map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
             eprintln!("[list-perf] first list frame {ms:.1} ms ({} rows)", self.rows.len());
         }
+        SCROLL_FRAMES.with(|f| {
+            if let Some(frames) = f.borrow_mut().as_mut() {
+                frames.push(Instant::now());
+            }
+        });
         let settled = self.perf_list_settled();
         MARK.with(|m| {
             let mut m = m.borrow_mut();
@@ -58,6 +65,45 @@ impl WaftApp {
                 eprintln!("[list-perf] {name} {:.1} ms ({} rows)", at.elapsed().as_secs_f64() * 1000., self.rows.len());
             }
         });
+    }
+
+    /// `--demo list-perf-scroll` (with `WAFT_LIST_PERF=1`): from the first list frame on, the
+    /// list scrolls 12 px every 4 ms for 2 s, down and then back up, and the longest gaps
+    /// between two list frames are printed: how long the UI thread was held (by a lock, a
+    /// read, a layout) while the app starts.
+    pub(super) fn list_perf_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let tick = |ms: u64, cx: &mut gpui::AsyncWindowContext| cx.background_executor().timer(Duration::from_millis(ms));
+            while !FIRST_FRAME.with(|f| *f.borrow()) {
+                tick(1, cx).await;
+            }
+            let start = Instant::now();
+            SCROLL_FRAMES.with(|f| *f.borrow_mut() = Some(vec![start]));
+            while start.elapsed() < Duration::from_secs(2) {
+                let dy = if start.elapsed() < Duration::from_secs(1) { 12. } else { -12. };
+                this.update(cx, |app, cx| {
+                    app.list_state.scroll_by(gpui::px(dy));
+                    cx.notify();
+                })?;
+                tick(4, cx).await;
+            }
+            let frames = SCROLL_FRAMES.with(|f| f.borrow_mut().take()).unwrap_or_default();
+            let since_main = |at: Instant| STARTED.get().map_or(0., |t| at.duration_since(*t).as_secs_f64() * 1000.);
+            let mut gaps: Vec<(f64, f64)> =
+                frames.windows(2).map(|w| ((w[1] - w[0]).as_secs_f64() * 1000., since_main(w[0]))).collect();
+            gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let longest: Vec<String> = gaps.iter().take(5).map(|(gap, at)| format!("{gap:.1} ms after {at:.0} ms")).collect();
+            eprintln!(
+                "[list-perf] scroll for 2 s from {:.0} ms: {} list frames, {} gaps over 50 ms, longest {}",
+                since_main(start),
+                frames.len().saturating_sub(1),
+                gaps.iter().filter(|g| g.0 > 50.).count(),
+                longest.join(", "),
+            );
+            eprintln!("[list-perf] done");
+            anyhow::Ok(())
+        })
+        .detach();
     }
 
     fn perf_mark(&self, name: String) {

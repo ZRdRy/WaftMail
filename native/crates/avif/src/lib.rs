@@ -9,6 +9,12 @@
 //! crop, the `irot` rotation and the `imir` mirror, in that order (HEIF's, as browsers apply
 //! them). Left out: ICC profiles (the picture is taken as sRGB), animations (the first frame is
 //! not picked out; a sequence is refused) and a grid with transparency.
+//!
+//! rav1d can abort the process on a damaged file (see [`child`]): a program decoding files it
+//! didn't make calls [`decode_in_child`], not [`decode`].
+
+mod child;
+pub use child::{decode_in_child, serve, CHILD_ARG, MAX_FILE, TIME_LIMIT};
 
 use std::fmt;
 use std::mem::MaybeUninit;
@@ -52,6 +58,8 @@ pub enum Error {
     Decode(i32),
     /// A valid picture of a kind this crate doesn't decode.
     Unsupported(&'static str),
+    /// [`decode_in_child`]: the child failed (its error, or why there was none).
+    Child(String),
 }
 
 impl fmt::Display for Error {
@@ -60,6 +68,7 @@ impl fmt::Display for Error {
             Error::Container(e) => write!(f, "AVIF container: {e}"),
             Error::Decode(code) => write!(f, "AV1 decoder error {code}"),
             Error::Unsupported(what) => write!(f, "AVIF: {what} is not supported"),
+            Error::Child(why) => write!(f, "AVIF decoding process: {why}"),
         }
     }
 }
@@ -76,7 +85,8 @@ pub fn is_avif(bytes: &[u8]) -> bool {
     bytes.get(4..8) == Some(b"ftyp") && matches!(bytes.get(8..12), Some(b"avif" | b"avis"))
 }
 
-/// Decodes an AVIF still picture.
+/// Decodes an AVIF still picture, in this process. A damaged file can abort the process
+/// (rav1d's panics can't unwind out of it); see [`decode_in_child`].
 pub fn decode(bytes: &[u8]) -> Result<Picture, Error> {
     let avif = AvifParser::from_bytes(bytes).map_err(container)?;
     let matrix = match avif.nclx_color_info() {
@@ -248,6 +258,38 @@ fn subsampling(picture: &Dav1dPicture, index: usize) -> (usize, usize) {
     }
 }
 
+/// A chroma plane subsampled by `sx` / `sy` (1: halved) brought to `width × height`, each
+/// sample bilinear between its centred neighbours (¾ the nearer, ¼ the other, edges repeated),
+/// as libavif's default upsampling (libyuv's bilinear filter) does.
+fn upsample<T: Copy + Into<u32> + TryFrom<u32>>(plane: &[T], stride: usize, width: usize, height: usize, sx: usize, sy: usize) -> Vec<T> {
+    let (cw, ch) = ((width + sx) >> sx, (height + sy) >> sy);
+    let at = |x: usize, y: usize| -> u32 { plane[y.min(ch - 1) * stride + x.min(cw - 1)].into() };
+    // The two chroma samples around a full-size position, the nearer first.
+    let pair = |i: usize, shift: usize, len: usize| -> (usize, usize) {
+        if shift == 0 {
+            return (i, i);
+        }
+        let c = i >> 1;
+        let other = if i & 1 == 0 { c.saturating_sub(1) } else { (c + 1).min(len - 1) };
+        (c, other)
+    };
+    let mut out = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let (y0, y1) = pair(y, sy, ch);
+        for x in 0..width {
+            let (x0, x1) = pair(x, sx, cw);
+            // Weights in sixteenths: 9 3 3 1 (both halved), 12 4 (one halved).
+            let value = match (sx, sy) {
+                (0, _) => (3 * at(x0, y0) + at(x0, y1) + 2) / 4,
+                (_, 0) => (3 * at(x0, y0) + at(x1, y0) + 2) / 4,
+                _ => (9 * at(x0, y0) + 3 * at(x1, y0) + 3 * at(x0, y1) + at(x1, y1) + 8) / 16,
+            };
+            out.push(T::try_from(value).unwrap_or_else(|_| plane[0]));
+        }
+    }
+    out
+}
+
 /// H.273's matrix coefficients, as browsers read them (unspecified and unknown ones as BT.601).
 fn matrix(coefficients: u16) -> YuvStandardMatrix {
     match coefficients {
@@ -295,18 +337,26 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
             }
             return Ok(Picture { width, height, rgba });
         }
+        let (sx, sy) = subsampling(picture, 1);
+        if (sx, sy) != (0, 0) && coefficients == 0 {
+            return Err(Error::Unsupported("a subsampled picture with the identity matrix"));
+        }
         if bits == 8 {
             let ((y, ys), (u, us), (v, vs)) = (plane::<u8>(picture, 0)?, plane::<u8>(picture, 1)?, plane::<u8>(picture, 2)?);
+            // Subsampled chroma brought to full size first (`upsample`), then 4:4:4.
+            let (u_full, v_full);
+            let ((u, us), (v, vs)) = if (sx, sy) == (0, 0) {
+                ((u, us), (v, vs))
+            } else {
+                u_full = upsample(u, us, width as usize, height as usize, sx, sy);
+                v_full = upsample(v, vs, width as usize, height as usize, sx, sy);
+                ((&u_full[..], width as usize), (&v_full[..], width as usize))
+            };
             let image = YuvPlanarImage { y_plane: y, y_stride: ys as u32, u_plane: u, u_stride: us as u32, v_plane: v, v_stride: vs as u32, width, height };
-            match (coefficients, picture.p.layout) {
+            match coefficients {
                 // Identity (lossless pictures): the planes are G, B and R.
-                (0, layout) if layout != DAV1D_PIXEL_LAYOUT_I420 && layout != DAV1D_PIXEL_LAYOUT_I422 => {
-                    yuv::gbr_to_rgba(&image, &mut rgba, stride, range)
-                }
-                (0, _) => return Err(Error::Unsupported("a subsampled picture with the identity matrix")),
-                (c, DAV1D_PIXEL_LAYOUT_I420) => yuv::yuv420_to_rgba(&image, &mut rgba, stride, range, matrix(c)),
-                (c, DAV1D_PIXEL_LAYOUT_I422) => yuv::yuv422_to_rgba(&image, &mut rgba, stride, range, matrix(c)),
-                (c, _) => yuv::yuv444_to_rgba(&image, &mut rgba, stride, range, matrix(c)),
+                0 => yuv::gbr_to_rgba(&image, &mut rgba, stride, range),
+                c => yuv::yuv444_to_rgba(&image, &mut rgba, stride, range, matrix(c)),
             }
             .map_err(failed)?;
         } else {
@@ -314,15 +364,19 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
                 return Err(Error::Unsupported("a 10- or 12-bit picture with the identity matrix"));
             }
             let ((y, ys), (u, us), (v, vs)) = (plane::<u16>(picture, 0)?, plane::<u16>(picture, 1)?, plane::<u16>(picture, 2)?);
+            let (u_full, v_full);
+            let ((u, us), (v, vs)) = if (sx, sy) == (0, 0) {
+                ((u, us), (v, vs))
+            } else {
+                u_full = upsample(u, us, width as usize, height as usize, sx, sy);
+                v_full = upsample(v, vs, width as usize, height as usize, sx, sy);
+                ((&u_full[..], width as usize), (&v_full[..], width as usize))
+            };
             let image = YuvPlanarImage { y_plane: y, y_stride: ys as u32, u_plane: u, u_stride: us as u32, v_plane: v, v_stride: vs as u32, width, height };
             let m = matrix(coefficients);
-            match (bits, picture.p.layout) {
-                (10, DAV1D_PIXEL_LAYOUT_I420) => yuv::i010_to_rgba(&image, &mut rgba, stride, range, m),
-                (10, DAV1D_PIXEL_LAYOUT_I422) => yuv::i210_to_rgba(&image, &mut rgba, stride, range, m),
-                (10, _) => yuv::i410_to_rgba(&image, &mut rgba, stride, range, m),
-                (12, DAV1D_PIXEL_LAYOUT_I420) => yuv::i012_to_rgba(&image, &mut rgba, stride, range, m),
-                (12, DAV1D_PIXEL_LAYOUT_I422) => yuv::i212_to_rgba(&image, &mut rgba, stride, range, m),
-                (12, _) => yuv::i412_to_rgba(&image, &mut rgba, stride, range, m),
+            match bits {
+                10 => yuv::i410_to_rgba(&image, &mut rgba, stride, range, m),
+                12 => yuv::i412_to_rgba(&image, &mut rgba, stride, range, m),
                 _ => return Err(Error::Unsupported("this bit depth")),
             }
             .map_err(failed)?;

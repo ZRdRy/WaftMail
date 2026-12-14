@@ -368,6 +368,14 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert_eq!(remote_asks, reader_asks, "{:?}", seen.iter().map(|s| &s.path).collect::<Vec<_>>());
     assert!(reader_asks <= 1, "the reader asked {reader_asks} times");
 
+    // AVIF previews decode in a child process: the picture comes back, and the damaged file the
+    // decoder aborts on ends only the child (this run went on to the end).
+    assert!(
+        lines.iter().any(|l| l == "[reader-export-e2e] avif in a child: 96x64, damaged one refused: true"),
+        "{}",
+        lines.iter().filter(|l| l.contains("avif")).cloned().collect::<Vec<_>>().join("\n")
+    );
+
     // The PDF: one page. Elsewhere than macOS its page is one picture (crates/mail-print's
     // raster pages), whose text can't be read back.
     let pdf = data.join("reader-export-e2e/print.pdf");

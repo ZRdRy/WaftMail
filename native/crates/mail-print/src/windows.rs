@@ -106,7 +106,7 @@ impl Printer {
     /// as laying the mail out plus drawing and spooling its pages; call it off the main thread.
     pub fn print(self, html: &str, title: &str) -> Result<Printed, String> {
         let setup = self.page_setup();
-        let paged = Paged::new(html, &setup)?;
+        let paged = Paged::new(html, &setup, crate::Rendering::WEBKIT)?;
         let dpi = (self.caps(LOGPIXELSX).max(72) as f32).min(PRINT_DPI);
         let name: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let doc = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: PCWSTR(name.as_ptr()), ..Default::default() };

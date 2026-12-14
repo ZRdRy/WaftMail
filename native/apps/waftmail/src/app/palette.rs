@@ -8,7 +8,8 @@
 //! list at most 400px tall and a 32px footer. The backdrop blurs what is behind it by 4px
 //! (`backdrop-blur-xs`) and the glass panel by 22px with 165% saturation (`.waftmail-glass`).
 //! It comes and goes as `AnimatePresence` plays it: the backdrop fades over `TRANSITION_FAST`,
-//! the panel springs (`SPRING_GENTLE`) in from 8px up and out to 6px up as it fades (`presence`).
+//! the panel springs (`SPRING_GENTLE`) in from 8px up and 0.97 of its size, and out to 6px up
+//! and 0.97 as it fades (`presence`).
 
 mod e2e;
 
@@ -228,28 +229,45 @@ pub struct PaletteState {
     _events: Subscription,
 }
 
+/// What `presence` gives for a moment of the palette's entrance or exit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Presence {
+    /// The backdrop's opacity (its contents' too).
+    backdrop: f32,
+    /// The panel's own opacity, its offset from where it rests and its scale (drawn with
+    /// `gpui::scaled` about the panel's centre).
+    opacity: f32,
+    offset: f32,
+    scale: f32,
+    moving: bool,
+}
+
 /// `AnimatePresence` over the palette: the backdrop's opacity (`TRANSITION_FAST` both ways),
-/// the panel's opacity and its offset from where it rests (`SPRING_GENTLE`: -8px → 0 coming in,
-/// → -6px going out, an exit taking over from wherever the entrance got to), and whether
-/// anything still moves. With Reduce Motion the offset jumps and the opacities still move
-/// (`reducedMotion="user"`). The panel's scale, 0.97 ↔ 1, is left out: GPUI can't scale an
-/// element with its contents.
-fn presence(opened: Instant, closed: Option<Instant>, now: Instant) -> (f32, f32, f32, bool) {
+/// the panel's opacity, offset and scale (`SPRING_GENTLE`: -8px and 0.97 → 0 and 1 coming in,
+/// → -6px and 0.97 going out, an exit taking over from wherever the entrance got to), and
+/// whether anything still moves. With Reduce Motion the offset and scale jump and the
+/// opacities still move (`reducedMotion="user"`). At rest the scale is exactly 1, which
+/// draws the panel as without the transform.
+fn presence(opened: Instant, closed: Option<Instant>, now: Instant) -> Presence {
     let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
     fade.animate(1., opened);
     let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
     opacity.retarget(1., opened);
     let mut offset = Spring::at_rest(SPRING_GENTLE, -8.);
     offset.retarget(0., opened);
+    let mut scale = Spring::at_rest(SPRING_GENTLE, 0.97);
+    scale.retarget(1., opened);
     if let Some(closed) = closed {
         fade.animate(0., closed);
         opacity.retarget(0., closed);
         offset.retarget(-6., closed);
+        scale.retarget(0.97, closed);
     }
     let (backdrop, faded) = fade.sample(now);
     let (o, _, o_done) = opacity.sample(now);
     let (y, _, y_done) = offset.sample(now);
-    (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
+    let (s, _, s_done) = scale.sample(now);
+    Presence { backdrop, opacity: o.clamp(0., 1.), offset: y, scale: s, moving: !(faded && o_done && y_done && s_done) }
 }
 
 /// A row that can be highlighted and chosen.
@@ -512,7 +530,7 @@ impl WaftApp {
         p.pending_enter = None;
         window.focus(&self.focus, cx);
         cx.spawn(async move |this, cx| {
-            while presence(opened, Some(closed), Instant::now()).3 {
+            while presence(opened, Some(closed), Instant::now()).moving {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
             }
             let _ = this.update(cx, |app, cx| {
@@ -1111,7 +1129,7 @@ impl WaftApp {
         let p = self.palette.as_ref()?;
         let t = self.theme();
         let lang = self.lang;
-        let (backdrop, opacity, rise, moving) = presence(p.opened, p.closed, Instant::now());
+        let Presence { backdrop, opacity, offset: rise, scale, moving } = presence(p.opened, p.closed, Instant::now());
         if moving {
             window.request_animation_frame();
         }
@@ -1364,7 +1382,7 @@ impl WaftApp {
                     .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, window, cx| app.palette_key(e, window, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.close_palette(window, cx)))
                     .child(exact_box(0., top))
-                    .child(panel),
+                    .child(gpui::scaled(scale, panel)),
             )
             .with_priority(4),
         )
@@ -1719,19 +1737,21 @@ mod tests {
     fn it_comes_and_goes_as_the_app_animates_it() {
         let t0 = Instant::now();
         let at = |ms: u64, from: Instant| from + Duration::from_millis(ms);
-        let (backdrop, opacity, offset, moving) = presence(t0, None, t0);
-        assert!(backdrop == 0. && opacity == 0. && offset == -8. && moving);
-        let (backdrop, opacity, offset, moving) = presence(t0, None, at(70, t0));
-        assert!(backdrop > 0. && backdrop < 1. && opacity > 0. && offset > -8. && offset < 0. && moving, "{backdrop} {opacity} {offset}");
-        assert_eq!(presence(t0, None, at(2000, t0)), (1., 1., 0., false));
+        let rest = |backdrop, opacity, offset, scale| Presence { backdrop, opacity, offset, scale, moving: false };
+        let p = presence(t0, None, t0);
+        assert!(p.backdrop == 0. && p.opacity == 0. && p.offset == -8. && p.scale == 0.97 && p.moving);
+        let p = presence(t0, None, at(70, t0));
+        assert!(p.backdrop > 0. && p.backdrop < 1. && p.opacity > 0. && p.offset > -8. && p.offset < 0. && p.scale > 0.97 && p.scale < 1. && p.moving, "{p:?}");
+        // At rest: exactly 1, so the panel is drawn as without the transform.
+        assert_eq!(presence(t0, None, at(2000, t0)), rest(1., 1., 0., 1.));
         let closed = at(2000, t0);
-        let (backdrop, opacity, offset, moving) = presence(t0, Some(closed), at(70, closed));
-        assert!(backdrop < 1. && opacity < 1. && offset < 0. && offset > -6. && moving, "{backdrop} {opacity} {offset}");
-        assert_eq!(presence(t0, Some(closed), at(2000, closed)), (0., 0., -6., false));
-        // Reduce Motion: the offset jumps, the opacities still move.
+        let p = presence(t0, Some(closed), at(70, closed));
+        assert!(p.backdrop < 1. && p.opacity < 1. && p.offset < 0. && p.offset > -6. && p.scale < 1. && p.scale > 0.97 && p.moving, "{p:?}");
+        assert_eq!(presence(t0, Some(closed), at(2000, closed)), rest(0., 0., -6., 0.97));
+        // Reduce Motion: the offset and the scale jump, the opacities still move.
         crate::motion::with_reduced_motion(true, || {
-            let (backdrop, opacity, offset, moving) = presence(t0, None, at(40, t0));
-            assert!(offset == 0. && backdrop > 0. && backdrop < 1. && opacity > 0. && opacity < 1. && moving, "{backdrop} {opacity} {offset}");
+            let p = presence(t0, None, at(40, t0));
+            assert!(p.offset == 0. && p.scale == 1. && p.backdrop > 0. && p.backdrop < 1. && p.opacity > 0. && p.opacity < 1. && p.moving, "{p:?}");
         });
     }
 

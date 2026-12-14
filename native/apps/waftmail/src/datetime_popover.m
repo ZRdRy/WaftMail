@@ -139,7 +139,13 @@ typedef void (*WaftDateChosen)(double ms);
 {
     self.minimum = minimum;
     self.maximum = maximum;
-    [self.window setAppearance:[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
+    // Dark Aqua is macOS 10.14's; 10.13 has only the light appearance.
+    NSAppearanceName name = NSAppearanceNameAqua;
+    if (@available(macOS 10.14, *)) {
+        if (dark)
+            name = NSAppearanceNameDarkAqua;
+    }
+    [self.window setAppearance:[NSAppearance appearanceNamed:name]];
     if (isnan(value))
         [self.picker setDateValue:[self initialDateForEmptyValue]];
     else

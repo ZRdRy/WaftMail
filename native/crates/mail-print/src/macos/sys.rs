@@ -12,7 +12,7 @@ use core_foundation::string::CFStringRef;
 use core_foundation::url::CFURLRef;
 use core_graphics::base::CGFloat;
 use core_graphics::geometry::{CGPoint, CGRect};
-use core_graphics::sys::{CGColorRef, CGContextRef};
+use core_graphics::sys::{CGColorRef, CGColorSpaceRef, CGContextRef};
 use core_text::font::CTFontRef;
 
 /// `CGPDFDocumentRef`.
@@ -36,7 +36,8 @@ extern "C" {
     pub fn CGContextSetFillColorWithColor(context: CGContextRef, color: CGColorRef);
     pub fn CGContextSetStrokeColorWithColor(context: CGContextRef, color: CGColorRef);
 
-    pub fn CGColorCreateSRGB(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> CGColorRef;
+    /// Not `CGColorCreateSRGB`, which is macOS 10.15's: with the sRGB space it makes the same colour.
+    pub fn CGColorCreate(space: CGColorSpaceRef, components: *const CGFloat) -> CGColorRef;
 }
 
 #[link(name = "CoreText", kind = "framework")]

@@ -130,9 +130,32 @@ impl PageSetup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Printed {
     pub pages: usize,
-    /// The scale the document was printed at: 1, or less when its body is wider than the page
-    /// (it is then scaled down to fit).
+    /// The scale the document was printed at (document px to points): [`Rendering::shrink`]'s,
+    /// or less when its body is wider than that (it is then scaled down to fit).
     pub scale: f32,
+}
+
+/// How the mail is put on paper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rendering {
+    /// Backgrounds (colours and pictures) printed, and text in its own colour. Without them
+    /// the text too light to read on white paper is darkened, as WebKit does
+    /// (`adjustColorForVisibilityOnBackground` in its economy print mode).
+    pub backgrounds: bool,
+    /// The document is laid out this many times as wide as the margin box and printed scaled
+    /// down by as much (WebKit's `printingMinimumShrinkFactor`, 1.25: a mail prints at 80%).
+    pub shrink: f64,
+    /// A wider body is scaled down until this many times (WebKit's
+    /// `printingMaximumShrinkFactor`, 2); what is wider still is cut at the margin.
+    pub max_shrink: f64,
+}
+
+impl Rendering {
+    /// What WebKit prints when a page calls `print()` (React's 打印 / PDF): at 80%, without
+    /// backgrounds, light text darkened. What [`write_pdf`] prints.
+    pub const WEBKIT: Rendering = Rendering { backgrounds: false, shrink: 1.25, max_shrink: 2.0 };
+    /// As the reader shows the mail: at 100% (scaled down only to fit), backgrounds and all.
+    pub const AS_SHOWN: Rendering = Rendering { backgrounds: true, shrink: 1.0, max_shrink: f64::INFINITY };
 }
 
 /// Lays `html` out on `setup`'s pages and writes them to a PDF at `out` (replacing any file
@@ -143,23 +166,34 @@ pub struct Printed {
 /// reader plus writing the pages; call it off the main thread.
 ///
 /// macOS writes a vector PDF; elsewhere it is a PDF of page pictures at [`PRINT_DPI`]
-/// ([`write_image_pdf`]).
+/// ([`write_image_pdf`]). Printed as [`Rendering::WEBKIT`].
 pub fn write_pdf(html: &str, setup: &PageSetup, title: &str, out: &Path) -> Result<Printed, String> {
+    write_pdf_as(html, setup, Rendering::WEBKIT, title, out)
+}
+
+/// [`write_pdf`], put on paper as `rendering` says.
+pub fn write_pdf_as(html: &str, setup: &PageSetup, rendering: Rendering, title: &str, out: &Path) -> Result<Printed, String> {
     #[cfg(target_os = "macos")]
     {
-        let paged = Paged::new(html, setup)?;
+        let paged = Paged::new(html, setup, rendering)?;
         macos::write_pdf(&paged.laid.scene, &paged.extents, &paged.ends, paged.fit, setup, title, out)?;
         Ok(paged.printed())
     }
     #[cfg(not(target_os = "macos"))]
-    write_image_pdf(html, setup, title, out, PRINT_DPI)
+    write_image_pdf_as(html, setup, rendering, title, out, PRINT_DPI)
 }
 
 /// Lays `html` out on `setup`'s pages and writes them to a PDF at `out` as pictures drawn at
 /// `dpi` dots per inch (`raster.rs`), with `title` as the document's title. What Linux hands
-/// to the print portal, and [`write_pdf`] elsewhere than macOS.
+/// to the print portal, and [`write_pdf`] elsewhere than macOS. Printed as
+/// [`Rendering::WEBKIT`].
 pub fn write_image_pdf(html: &str, setup: &PageSetup, title: &str, out: &Path, dpi: f32) -> Result<Printed, String> {
-    let paged = Paged::new(html, setup)?;
+    write_image_pdf_as(html, setup, Rendering::WEBKIT, title, out, dpi)
+}
+
+/// [`write_image_pdf`], put on paper as `rendering` says.
+pub fn write_image_pdf_as(html: &str, setup: &PageSetup, rendering: Rendering, title: &str, out: &Path, dpi: f32) -> Result<Printed, String> {
+    let paged = Paged::new(html, setup, rendering)?;
     let pages = paged.pictures(setup, dpi).map(|page| page.map(|picture| (setup.width, setup.height, picture)));
     image_pdf::write(pages, title, out)?;
     Ok(paged.printed())
@@ -176,14 +210,16 @@ struct Paged {
 }
 
 impl Paged {
-    fn new(html: &str, setup: &PageSetup) -> Result<Paged, String> {
+    fn new(html: &str, setup: &PageSetup, rendering: Rendering) -> Result<Paged, String> {
         let (width, height) = setup.content_size();
         if !(width >= 1.0 && height >= 1.0 && setup.width.is_finite() && setup.height.is_finite()) {
             return Err(format!("the page {setup:?} leaves no room inside its margins"));
         }
-        let laid = lay_out(html, width);
-        // A body wider than the page is scaled down to fit it.
-        let fit = if laid.width > width as f64 + 0.5 { width as f64 / laid.width } else { 1.0 };
+        let column = width as f64 * rendering.shrink.max(1.0);
+        let laid = lay_out(html, column as f32, rendering.backgrounds);
+        // A body wider than the column is scaled down to fit the page, up to the limit.
+        let widest = if laid.width > column + 0.5 { laid.width.min(width as f64 * rendering.max_shrink.max(1.0)) } else { column };
+        let fit = width as f64 / widest;
         let extents = paginate::extents(&laid.scene);
         let ends = paginate::page_ends(&paginate::bands(&extents), laid.height, height as f64 / fit);
         Ok(Paged { laid, extents, ends, fit })
@@ -235,8 +271,11 @@ struct Laid {
     height: f64,
 }
 
-/// Lays `html` out in a column `width` px wide, light, without remote content.
-fn lay_out(html: &str, width: f32) -> Laid {
+/// Lays `html` out in a column `width` px wide, light, without remote content; without
+/// `backgrounds`, none are drawn and text too light for white paper is darkened.
+fn lay_out(html: &str, width: f32, backgrounds: bool) -> Laid {
+    let html = if backgrounds { std::borrow::Cow::Borrowed(html) } else { std::borrow::Cow::Owned(without_backgrounds(html)) };
+    let html = html.as_ref();
     let policy = ResourcePolicy {
         allow_remote: false,
         column_width: width,
@@ -258,7 +297,89 @@ fn lay_out(html: &str, width: f32) -> Laid {
         }
         layout = document.layout(width);
     }
-    Laid { scene: document.scene(), width: layout.content_width as f64, height: layout.content_height as f64 }
+    let mut scene = document.scene();
+    if !backgrounds {
+        let mut legible = (*scene).clone();
+        for command in &mut legible.commands {
+            if let waftmail_mail_html::RenderCommand::GlyphRun(run) = command {
+                if let waftmail_mail_html::Paint::Solid(colour) = &mut run.brush {
+                    *colour = legible_on_paper(*colour);
+                }
+            }
+        }
+        scene = Arc::new(legible);
+    }
+    Laid { scene, width: layout.content_width as f64, height: layout.content_height as f64 }
+}
+
+/// WebKit's print without backgrounds: a stylesheet that takes every element's background
+/// colour and pictures away (put first in the document's head, `!important` over the mail's
+/// own and inline styles).
+fn without_backgrounds(html: &str) -> String {
+    const STYLE: &str = "<style>*,*::before,*::after{background-color:transparent!important;background-image:none!important}</style>";
+    let lower = html.to_ascii_lowercase();
+    let at = lower
+        .find("<head")
+        .and_then(|head| lower[head..].find('>').map(|end| head + end + 1))
+        .or_else(|| lower.find("<body"))
+        .or_else(|| lower.find("<!doctype").and_then(|d| lower[d..].find('>').map(|end| d + end + 1)))
+        .unwrap_or(0);
+    format!("{}{STYLE}{}", &html[..at], &html[at..])
+}
+
+/// WebKit's `adjustColorForVisibilityOnBackground` against white paper: a text colour within
+/// 255 (the squared distance of its sRGB bytes, 65025) of white is darkened (`Color::darkened`:
+/// each channel times (v - 0.33) / v, v the largest).
+fn legible_on_paper(colour: waftmail_mail_html::peniko::Color) -> waftmail_mail_html::peniko::Color {
+    let [r, g, b, a] = colour.components;
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as i32;
+    let distance = |x: i32, y: i32, z: i32| x * x + y * y + z * z;
+    let (rb, gb, bb) = (byte(r), byte(g), byte(b));
+    let from_white = distance(255 - rb, 255 - gb, 255 - bb);
+    if from_white > 65025 || from_white >= distance(rb, gb, bb) {
+        return colour;
+    }
+    let v = r.max(g).max(b);
+    let multiplier = if v > 0.0 { ((v - 0.33) / v).max(0.0) } else { 0.0 };
+    // As WebKit stores the result: sRGB bytes.
+    let quantised = |c: f32| (c * multiplier * 255.0).round() / 255.0;
+    waftmail_mail_html::peniko::Color::new([quantised(r), quantised(g), quantised(b), a])
+}
+
+#[cfg(test)]
+mod print_like_webkit {
+    use super::*;
+    use waftmail_mail_html::peniko::Color;
+
+    fn bytes(c: Color) -> [u8; 3] {
+        let [r, g, b, _] = c.components;
+        [(r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8]
+    }
+
+    #[test]
+    fn text_too_light_for_paper_is_darkened_as_webkit_does() {
+        let rgb = |r: u8, g: u8, b: u8| Color::from_rgb8(r, g, b);
+        // #8a8f98 (within 255 of white): times (0.596 - 0.33) / 0.596.
+        assert_eq!(bytes(legible_on_paper(rgb(0x8a, 0x8f, 0x98))), [62, 64, 68]);
+        assert_eq!(bytes(legible_on_paper(rgb(255, 255, 255))), [171, 171, 171]);
+        // Dark enough already: as it is.
+        for c in [rgb(0x55, 0x58, 0x63), rgb(0x18, 0x18, 0x1c), rgb(0, 0, 238), rgb(255, 0, 0)] {
+            assert_eq!(legible_on_paper(c), c);
+        }
+        // Its alpha kept.
+        assert_eq!(legible_on_paper(Color::new([1.0, 1.0, 1.0, 0.5])).components[3], 0.5);
+    }
+
+    #[test]
+    fn the_backgrounds_rule_goes_first_in_the_head() {
+        let rule = "<style>*,*::before,*::after{background-color:transparent!important;background-image:none!important}</style>";
+        assert_eq!(
+            without_backgrounds("<!doctype html><html lang=\"en\"><HEAD><title>x</title></HEAD><body>y</body></html>"),
+            format!("<!doctype html><html lang=\"en\"><HEAD>{rule}<title>x</title></HEAD><body>y</body></html>")
+        );
+        assert_eq!(without_backgrounds("<!doctype html><body>y</body>"), format!("<!doctype html>{rule}<body>y</body>"));
+        assert_eq!(without_backgrounds("<p>y</p>"), format!("{rule}<p>y</p>"));
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -272,7 +393,7 @@ mod tests {
         let html = long_mail();
         let setup = PageSetup::a4();
         let (width, height) = setup.content_size();
-        let laid = lay_out(&html, width);
+        let laid = lay_out(&html, width, true);
         assert!(laid.height > 3.0 * height as f64, "{}", laid.height);
         let extents = paginate::extents(&laid.scene);
         let bands = paginate::bands(&extents);

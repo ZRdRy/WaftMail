@@ -87,7 +87,15 @@ fn the_production_identity_opens_the_desktop_mailbox_and_leaves_it_for_the_deskt
 
     // The desktop app, run twice: its demo mailbox, a setting, a file of its own.
     testing::desktop_launch(&data).unwrap();
-    testing::desktop_change_settings(&data, |s| s.theme = "dark".into()).unwrap();
+    // The desktop's window saves the language it first opened in (`adoptSettings`,
+    // src/store/useWaftmailStore.ts), so a desktop mailbox has one; then a setting changed by
+    // hand. (With no language saved, the native client adopts one as the desktop's window
+    // would: the only row this test would then see changed.)
+    testing::desktop_change_settings(&data, |s| {
+        s.language = "zh-CN".into();
+        s.theme = "dark".into();
+    })
+    .unwrap();
     std::fs::create_dir_all(data.join("attachments/demo")).unwrap();
     std::fs::write(data.join("attachments/demo/kept.txt"), "synthetic").unwrap();
     testing::desktop_launch(&data).unwrap();
@@ -123,8 +131,15 @@ fn the_production_identity_opens_the_desktop_mailbox_and_leaves_it_for_the_deskt
     let native = testing::snapshot(&data).unwrap();
     assert_eq!(native.user_version, desktop.user_version);
     assert_eq!(testing::missing(&desktop, &native), Vec::<String>::new());
+    // What it added: its own `ui.*` values (the desktop never reads them), and the security
+    // checks of the messages its window showed, which the desktop's own code (db/mod.rs, shared)
+    // stores as the desktop's window does when it shows them. Nothing else.
     let added = testing::added(&desktop, &native);
-    assert!(added.iter().all(|row| row.starts_with("kv_settings: \"ui.")), "{added:#?}");
+    assert!(
+        added.iter().all(|row| row.starts_with("kv_settings: \"ui.") || row.starts_with("security_analyses: ")),
+        "{added:#?}"
+    );
+    assert!(added.iter().any(|row| row.starts_with("kv_settings: \"ui.webStorage.imported\"")), "{added:#?}");
 
     // The user goes back to the desktop app: it launches on the same directory and keeps it all.
     testing::desktop_launch(&data).unwrap();

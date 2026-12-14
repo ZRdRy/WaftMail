@@ -159,11 +159,15 @@ mod tests {
         assert_eq!(text.matches("/Type /Page ").count(), 2);
         assert!(text.contains("/MediaBox [0 0 300 400]") && text.contains("/Count 2") && text.contains("/Width 30 /Height 40"));
         // The cross-reference table points at each object.
-        let xref: usize = text.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
-        assert!(text[xref..].starts_with("xref\n0 10\n"), "{}", &text[xref..xref + 20]);
-        for line in text[xref..].lines().skip(3).take(9) {
+        // (Read from the bytes: the compressed pictures aren't text.)
+        let tail = String::from_utf8_lossy(&bytes[bytes.len() - 40..]).into_owned();
+        let xref: usize = tail.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
+        let table = std::str::from_utf8(&bytes[xref..]).unwrap();
+        assert!(table.starts_with("xref\n0 10\n0000000000 65535 f \n"), "{table}");
+        for (number, line) in table.lines().skip(3).take(9).enumerate() {
             let offset: usize = line[..10].parse().unwrap();
-            assert!(bytes[offset..].starts_with(format!("{} 0 obj", text[xref..].lines().skip(3).position(|l| l == line).unwrap() + 1).as_bytes()));
+            let object = format!("{} 0 obj", number + 1);
+            assert!(bytes[offset..].starts_with(object.as_bytes()), "{object} at {offset}");
         }
         assert_eq!(page_count(&out), Some(2));
         std::fs::write(dir.join("other.pdf"), b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj").unwrap();

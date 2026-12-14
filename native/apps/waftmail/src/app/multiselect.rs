@@ -29,8 +29,10 @@ actions!(
     [ClearSelection, SelectAllRows, ExtendSelectionDown, ExtendSelectionUp, ToggleChecked, FocusNextRow, FocusPreviousRow, OpenFocusedRow]
 );
 
-/// Where Tab and Shift+Tab go on from a mail body that has the focus.
-const BODY_TAB: &str = "MailWindow && MailBody && !Menu";
+/// Where Tab and Shift+Tab go on from a mail body that has the focus: a `MailBody` inside the
+/// main window. (`MailWindow && MailBody` would ask for one context with both, which the window's
+/// and the body's separate contexts never are; `>` looks down from the window to the body.)
+const BODY_TAB: &str = "MailWindow > MailBody && !Menu";
 
 /// A stop of Tab in the main window. In the React DOM's order, WebKit stops (with the Mac's
 /// default keyboard settings, full keyboard access off) on elements with a `tabIndex` of 0 or
@@ -689,6 +691,10 @@ impl WaftApp {
             }
         };
         let pressed = th.id.clone();
+        // Where the button is drawn: WebKit hit-tests it as the circle `rounded-full` makes
+        // it, so its corners are the row's (a press there opens or drags the row).
+        let drawn: std::rc::Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = Default::default();
+        let (down_drawn, click_drawn) = (drawn.clone(), drawn.clone());
         div()
             .id(gpui::SharedString::from(format!("avatar-{}", th.id)))
             .mt(px(2.))
@@ -698,10 +704,14 @@ impl WaftApp {
             .justify_center()
             .size(px(28.))
             .child(circle)
+            .child(gpui::canvas(move |b, _, _| drawn.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             // A button: the row's press doesn't start a drag from it (`closest("button")`).
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |app, _: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |app, e: &gpui::MouseDownEvent, _, cx| {
+                    if !on_circle(down_drawn.get(), e.position) {
+                        return;
+                    }
                     cx.stop_propagation();
                     if app.multi.press_avatar(&pressed, true) {
                         cx.notify();
@@ -711,6 +721,9 @@ impl WaftApp {
             .on_mouse_up(MouseButton::Left, cx.listener(held(false)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(held(false)))
             .on_click(cx.listener(move |app, e: &gpui::ClickEvent, window, cx| {
+                if !on_circle(click_drawn.get(), e.position()) {
+                    return;
+                }
                 cx.stop_propagation();
                 // Let go here too: the bubble phase runs this before the `on_mouse_up` above
                 // (GPUI walks the listeners backwards), and stopping it hides the release.
@@ -724,9 +737,34 @@ impl WaftApp {
     }
 }
 
+/// Whether `at` is on the avatar's 28px circle drawn in `drawn` (anywhere before it is drawn).
+fn on_circle(drawn: Option<gpui::Bounds<gpui::Pixels>>, at: gpui::Point<gpui::Pixels>) -> bool {
+    drawn.is_none_or(|b| {
+        let (c, r) = (b.center(), f32::from(b.size.width.min(b.size.height)) / 2.);
+        let (dx, dy) = (f32::from(at.x - c.x), f32::from(at.y - c.y));
+        dx * dx + dy * dy <= r * r
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_avatars_corners_are_the_rows() {
+        let b = gpui::Bounds::new(gpui::point(px(100.), px(50.)), size(px(28.), px(28.)));
+        // The centre, and the edge midpoints, are the avatar's.
+        assert!(on_circle(Some(b), gpui::point(px(114.), px(64.))));
+        assert!(on_circle(Some(b), gpui::point(px(100.5), px(64.))));
+        assert!(on_circle(Some(b), gpui::point(px(114.), px(77.5))));
+        // The square's corners (14√2 ≈ 19.8px out) are not, nor 1px inside them.
+        assert!(!on_circle(Some(b), gpui::point(px(100.), px(50.))));
+        assert!(!on_circle(Some(b), gpui::point(px(127.), px(77.))));
+        assert!(!on_circle(Some(b), gpui::point(px(102.), px(52.))));
+        // 14px along the diagonal is just on it.
+        assert!(on_circle(Some(b), gpui::point(px(114. + 9.8), px(64. + 9.8))));
+        assert!(on_circle(None, gpui::point(px(0.), px(0.))));
+    }
 
     fn at(m: Morph, ms: u64) -> Option<AvatarFace> {
         face(m, m.at + Duration::from_millis(ms), false)

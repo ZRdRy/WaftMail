@@ -422,6 +422,21 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     act(this, cx, FileAction::OpenAttachment { attachment: photo.clone(), confirmed: false, from_preview: false })?;
     let size = wait_for(this, cx, "the image preview", 20, |app, _, _| app.reader.files.preview.as_ref().and_then(|p| p.picture_size())).await?;
     println!("[reader-export-e2e] preview: {} {}x{}", photo.filename, size.0, size.1);
+    // AVIF previews decode in a child of this executable (attachments.rs): a picture comes
+    // back, and a damaged one (on which the decoder aborts its process) ends only the child.
+    {
+        use base64::Engine as _;
+        let avif = include_bytes!("../../../../../crates/avif/tests/fixtures/gradient-8bit-420.avif");
+        let url = |bytes: &[u8]| format!("data:image/avif;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+        let picture = super::attachments::decode_avif(&url(avif)).ok_or("the AVIF didn't decode in the child")?;
+        let mut damaged = avif.to_vec();
+        let n = damaged.len();
+        for b in &mut damaged[n - 200..n - 100] {
+            *b ^= 0x5a;
+        }
+        let survived = super::attachments::decode_avif(&url(&damaged)).is_none();
+        println!("[reader-export-e2e] avif in a child: {}x{}, damaged one refused: {survived}", picture.width, picture.height);
+    }
     if count("open-file:") != 0 {
         return Err(format!("a picture was handed to the system: {:?}", captured_opens()));
     }

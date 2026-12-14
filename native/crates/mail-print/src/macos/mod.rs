@@ -747,9 +747,9 @@ fn add_path(ctx: &CGContext, path: &BezPath) -> bool {
 
 fn srgb_color(color: Color, alpha: f32) -> CGColor {
     let [r, g, b, a] = color.components;
-    unsafe {
-        CGColor::wrap_under_create_rule(sys::CGColorCreateSRGB(r as CGFloat, g as CGFloat, b as CGFloat, (a * alpha).clamp(0.0, 1.0) as CGFloat))
-    }
+    let components = [r as CGFloat, g as CGFloat, b as CGFloat, (a * alpha).clamp(0.0, 1.0) as CGFloat];
+    let srgb = unsafe { CGColorSpace::create_with_name(kCGColorSpaceSRGB) }.unwrap_or_else(CGColorSpace::create_device_rgb);
+    unsafe { CGColor::wrap_under_create_rule(sys::CGColorCreate(srgb.as_ptr(), components.as_ptr())) }
 }
 
 /// A picture's pixels as a Quartz image (without copying them).

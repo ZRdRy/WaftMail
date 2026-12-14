@@ -24,6 +24,7 @@
 | 7 | `44b191c` | https://github.com/peng2132/WaftMail/actions/runs/49219641218 | 新增的桌面端 Rust 测试在三个平台全部通过；Windows 屏幕调到 1920x1080 后两项已知失败通过；原生任务仍因其他模块新加的测试失败（第 3 节） |
 | 8 | `17ba2fa` | https://github.com/peng2132/WaftMail/actions/runs/49231525414 | 四个平台的发布二进制都通过检查；Linux、Windows 的非窗口测试全部通过；macOS 屏幕调到 1920x1080；桌面端测试全部通过；窗口测试的失败来自合并移植和其他模块的半成品（第 3 节） |
 | 9 | `8b7ba00` | https://github.com/peng2132/WaftMail/actions/runs/49243933301 | 桌面端测试（凭据测试改用测试专用的服务名）全部通过；四个平台的发布二进制都通过检查；恢复窗口位置在两台 Mac 上通过；窗口测试的失败多数是四个平台都有的其他模块半成品（第 3 节） |
+| 10 | `4f47d78` | https://github.com/peng2132/WaftMail/actions/runs/49266508162 | 第一次带“All jobs”汇总和安装包任务；后台同步在 Windows、Linux 上都通过（已移出已知失败清单）；Windows 发布二进制缺少身份标记（MSVC 链接器丢掉了 `#[used]` 的静态量，已修）；桌面端测试全部通过；窗口测试的失败多数是四个平台都有的其他模块半成品（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
@@ -61,6 +62,43 @@
   - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
 
 ## 3. 各平台结果
+
+### 第 10 次运行（`4f47d78`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49266508162
+
+这次起运行最后有“All jobs”任务（第 2 节），下表的数字与它写进运行摘要的总表一致。安装包任务（第 9 节）也是第一次运行，它不拿任何密钥。
+
+| 平台 | 任务 | 用时 | 构建 | 发布二进制检查 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573530219) | 24 分 44 秒 | 通过（7 分 36 秒） | 通过 | 918 通过，1 失败，13 忽略 | 40 通过，4 失败 | 1 个仍失败，1 个通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573529966) | 34 分 22 秒 | 通过（14 分 45 秒） | **失败**：没有身份标记 | 没有运行（检查失败后被跳过） | 41 通过，4 失败 | 1 个通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573529850) | 62 分 59 秒 | 通过（11 分 19 秒） | 通过 | 951 通过，1 失败，12 忽略 | 52 通过，4 失败 | 2 个仍失败 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573529864) | 105 分 33 秒 | 通过（34 分 43 秒） | 通过 | 951 通过，1 失败，12 忽略 | 49 通过，7 失败 | 1 个仍失败，1 个通过 |
+
+桌面端 Rust 测试（数目与第 9 次相同）：
+
+| 平台 | 任务 | 用时 | 全部测试 | 凭据库测试（`--ignored`） |
+| --- | --- | --- | --- | --- |
+| Linux x64（`ubuntu-22.04`） | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573530221) | 2 分 22 秒 | **372 通过，0 失败**，16 忽略 | gnome-keyring：3 通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573529914) | 3 分 39 秒 | **374 通过，0 失败**，15 忽略 | Windows 凭据库：2 通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49266508162/job/151573530279) | 3 分 41 秒 | **382 通过，0 失败**，15 忽略 | 隔离的钥匙串：2 通过 |
+
+安装包任务（第 9 节）：Apple 芯片（29 分 43 秒）和 Intel（42 分 25 秒）两种安装包都构建、检查并通过了安装、启动、卸载的冒烟测试；Linux 在 `dpkg-deb -R` 失败（父目录不存在，已修）；Windows 在身份标记检查失败（同上一表）。
+
+- **后台同步**：`mail_keeps_syncing…` 在 Windows 上通过（第 9 次的修正：隐藏的主窗口不再算作“正在使用”，第 4 节），在 Linux 上也通过。两条都已移出已知失败清单。
+- **Windows 发布二进制没有身份标记**：`IDENTITY_MARK` 只靠 `#[used]` 留在目标文件里，MSVC 链接器的 `/OPT:REF` 仍把它丢掉了；Linux、macOS 的链接器留下了它。改为启动时用 `black_box` 读一次（第 4 节），下一次运行验证。检查失败后同一任务的非窗口测试步骤被跳过，现在它在检查失败后也照常运行。
+- 四个平台（或三个平台）都失败、与平台无关的（其他模块的半成品，已转给负责人）：`multiselect_e2e`（Shift+Tab 越过开头后焦点停在链接上）、`reader_link_tab_e2e`（第一个链接没有焦点环）、新测试 `takeover_e2e` 的生产身份一项（桌面端的 `kv_settings` 里 `app_settings` 被改了）、非窗口测试里误提交的草稿测试 `zz_scratch_layout_time`（已从工作区删除）。
+- Linux、Windows 失败的：新测试 `system_e2e starting_minimized_from_settings…`（Linux：窗口还在屏幕上；Windows：第二次启动的 “show” 没有在 10 秒内听到）。
+- 只在 Mac 上失败的：`calendar_e2e`（点 22 日得到 10 日）；Intel 上还有 `layout_e2e`、`settings_prefs_e2e`、`text_menu_e2e`。Intel 上 `reader_ai_e2e` 在已知失败里通过。
+- **阅读器样本比较**（Apple 芯片）：
+
+  | 主题 | 样本 | 比较了 | 差异 < 1% | 最大 % | 平均 % | 没比较 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 浅色 | 85 | 84 | 4 | 35.190 | 7.872 | 1 |
+  | 深色 | 85 | 84 | 4 | 22.109 | 6.978 | 1 |
+
+  新加了 3 个样本，平均值因此与第 9 次不可直接比较。没比较的是新样本 `corpus-beyond-4000-elements`：页面高 18759 像素，超过 Metal 纹理的上限 16384，快照程序中止。
 
 ### 第 9 次运行（`8b7ba00`）【VM】
 
@@ -376,8 +414,10 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **Windows 托管机装上 `sqlite3`**【VM】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它；第 6 次运行里 `todos_e2e`、`triage_e2e` 在 Windows 上通过。
 - **Windows 托管机的屏幕调到 1920x1080**【VM】：托管机桌面是 1024x768，放不下几个窗口测试要的 1280 点宽窗口。工作流在 Windows 上先用 `ChangeDisplaySettings` 调大（`scripts/ci/windows-display.ps1`）。第 7 次运行：调整后 1920x1080，`multiselect_e2e` 和恢复窗口位置的测试在 Windows 上通过。
 - **Apple 芯片托管机的屏幕**【VM】：同样是 1024x768。工作流在 macOS 上用 `CGConfigureDisplayWithDisplayMode` 把主显示器调到至少 1920x1080（`scripts/ci/macos-display.swift`，只对本次登录会话有效；已经够大的显示器不动）。没有在开发机上运行过。第 8 次运行：显示器提供 640x480 到 1920x1080，调整前 1024x768，调整后 1920x1080。
-- **Windows 上 `native/` 以外文件的换行**【VM 待第 10 次运行】：`native/` 用 `.gitattributes` 固定为 LF，仓库其他目录在 Windows 托管机上检出为 CRLF。读 `src/styles/index.css` 的 `widgets` 测试先把 CRLF 换成 LF 再找规则（`apps/waftmail/src/widgets.rs`）。用 `lines()` 读同一文件的 `rich-text` 测试本来就不受影响。
+- **Windows 上 `native/` 以外文件的换行**【VM 待第 11 次运行：第 10 次的 Windows 非窗口测试没有运行】：`native/` 用 `.gitattributes` 固定为 LF，仓库其他目录在 Windows 托管机上检出为 CRLF。读 `src/styles/index.css` 的 `widgets` 测试先把 CRLF 换成 LF 再找规则（`apps/waftmail/src/widgets.rs`）。用 `lines()` 读同一文件的 `rich-text` 测试本来就不受影响。
 - **Windows 上导出测试的路径比较**【VM】：应用在 Windows 上用 `canonicalize` 得到的 `\\?\` 规范路径报告下载目录，`reader_export_e2e` 在 Windows 上也先规范化再比较。第 8 次运行里 `reader_export_e2e` 在 Windows 上通过。
+- **Windows 上隐藏的主窗口不算“正在使用”**【VM】：GPUI 的 Windows 后端用 `GetActiveWindow` 报告活动窗口，`SW_HIDE` 隐藏的主窗口仍可能被报告为活动，应用因此认为自己在前台，不提示后台来的新邮件（第 7、9 次运行 “new mail was not announced”）。新增 `system::window::main_hidden`，`app/mail.rs` 设置 `set_window_in_use` 和 `system/notify.rs` 判断应用是否在前台时都把隐藏的主窗口排除在外，与桌面端的 `in_use` 规则一致。`system_e2e` 在 Windows 上改用 PowerShell 读进程的 CPU 时间（以前用 `ps`，Windows 上没有，空闲 CPU 的检查等于没做），并在没有提示时打印应用输出和收到的 IMAP 命令。第 10 次运行在 Windows 上通过。
+- **发布二进制的身份标记在 Windows 上被链接器丢掉**【交叉编译检查；VM 待第 11 次运行】：`apps/waftmail/src/identity.rs` 的 `IDENTITY_MARK` 只有 `#[used]`，MSVC 链接器的 `/OPT:REF` 仍把它去掉了（第 10 次运行）。`main()` 一开始调用 `identity::keep_mark()`，用 `std::hint::black_box` 读一次标记，所有链接器都得留下它。macOS 上二进制只多一次读取，行为不变。
 - **Windows 剪贴板的换行**【VM】：gpui 在 Windows 上写剪贴板时把 LF 换成 CRLF，读回时再换回 LF。`reader_export_e2e` 在 Windows 上与换成 LF 的导出正文比较（`apps/waftmail/src/app/reader/export_demo.rs`）。第 7 次运行里这一步在 Windows 上通过。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
 
@@ -401,7 +441,7 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 | 方面 | Windows | Linux | 依据 |
 | --- | --- | --- | --- |
 | 构建和启动 | 能构建、能开窗、能同步收发（回环服务器） | 同左 | 【VM】第 3 次运行 |
-| 关窗后在后台继续收信 | 关窗后隐藏可以了：第 7 次运行 `closing_the_window…` 在 Windows 上通过（“background hidden true”）。第 7 次运行隐藏后来的新邮件 60 秒内没有提示（“new mail was not announced”）；第 8 次运行 `mail_keeps_syncing…` 第一次通过，还需要再看几次运行是否稳定 | 桌面端在 Linux 上默认不开这个选项；打开后同样不行 | 【VM】`closing_the_window…`、`mail_keeps_syncing…` |
+| 关窗后在后台继续收信 | 关窗后隐藏可以了：第 7 次运行 `closing_the_window…` 在 Windows 上通过（“background hidden true”）。第 7 次运行隐藏后来的新邮件 60 秒内没有提示（“new mail was not announced”）；第 8 次运行 `mail_keeps_syncing…` 第一次通过，第 9 次又失败。原因：GPUI 用 `GetActiveWindow` 报告活动窗口，`SW_HIDE` 隐藏的主窗口仍可能被报告为活动，应用以为自己正在被使用，于是不提示新邮件。隐藏的主窗口不再算作正在使用（与桌面端的 `in_use` 规则一致）后，第 10 次运行通过；还要再看几次运行是否稳定 | 第 10 次运行 `mail_keeps_syncing…` 在 Linux 上也通过了；桌面端在 Linux 上默认不开这个选项 | 【VM】`closing_the_window…`、`mail_keeps_syncing…` |
 | 托盘图标 | 代码在 `system/shell.rs`（`tray-icon`），CI 上没有检查托盘是否出现 | 同左（AppIndicator） | 【未运行】 |
 | 系统通知 | 没有：非 macOS 上 `notify.rs` 返回 `Unsupported`。桌面端用 `tauri-plugin-notification`（Windows toast，Linux 走 D-Bus）。测试只检查 `WAFT_NOTIFY_LOG` 文件 | 同左 | 【VM】只验证了日志文件 |
 | 输入法（IME） | GPUI 的 Windows 后端有 IMM 支持，没有测试过 | GPUI 的 X11（XIM）和 Wayland（text-input）支持，没有测试过 | 【未运行】 |
@@ -472,7 +512,7 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 
   测试版的安装目录、卸载项（`HKCU\…\Uninstall\Waft Native`）、开始菜单快捷方式、通知身份（`AppUserModelId\app.waft.native`）、`.deb` 包名（`waft-native`）、`.desktop` 文件、自启动项都和桌面端不同，可以与已安装的桌面端并存，不会覆盖或读取它。
 - **各平台的内容**（与桌面端的文件名规则相同）：
-  - macOS：`<产品名>.app`（`Contents/MacOS/<可执行文件>`、`Info.plist`、`Resources/icon.icns`、由 `Waft.icon` 生成的 `Assets.car`、`_CodeSignature`），`Info.plist` 合并了 `native/scripts/package/Info.plist`（`NSLocalNetworkUsageDescription`，与桌面端相同）。桌面端不设 `LSUIElement`、不注册 URL scheme 或文档类型，原生版也不设。`LSMinimumSystemVersion` 是 12.0，两种架构相同，二进制也按 12.0 构建（`MACOSX_DEPLOYMENT_TARGET`，`minos` 12.0），打包和 `smoke-macos.sh` 都检查两者一致，原因见下面的“最低系统版本”。`<产品名>_<版本>_<架构>.dmg`（`.app` 和 Applications 链接；CI 上与桌面端一样设 `TAURI_BUNDLER_DMG_IGNORE_CI=true`，带 Finder 布局和背景图）。更新包 `<产品名>.app.tar.gz`（Intel：`<产品名>_x64.app.tar.gz`），里面是 `<产品名>.app/…`，是 `tauri-plugin-updater` 和 `waftmail-core` 的更新器解开的格式。
+  - macOS：`<产品名>.app`（`Contents/MacOS/<可执行文件>`、`Info.plist`、`Resources/icon.icns`、由 `Waft.icon` 生成的 `Assets.car`、`_CodeSignature`），`Info.plist` 合并了 `native/scripts/package/Info.plist`（`NSLocalNetworkUsageDescription`，与桌面端相同）。桌面端不设 `LSUIElement`、不注册 URL scheme 或文档类型，原生版也不设。`LSMinimumSystemVersion` 在 Apple 芯片上是 11.0，在 Intel 上是 10.14，二进制按同一版本构建（`MACOSX_DEPLOYMENT_TARGET`），打包和 `smoke-macos.sh` 都检查两者一致，并用 `check-macos-imports.py` 检查导入，见下面的“最低系统版本”。二进制像桌面端一样去掉符号（`CARGO_PROFILE_RELEASE_STRIP=true`，对应 `src-tauri/Cargo.toml` 的 `strip = true`）。`<产品名>_<版本>_<架构>.dmg`（`.app` 和 Applications 链接；CI 上与桌面端一样设 `TAURI_BUNDLER_DMG_IGNORE_CI=true`，带 Finder 布局和背景图）。更新包 `<产品名>.app.tar.gz`（Intel：`<产品名>_x64.app.tar.gz`），里面是 `<产品名>.app/…`，是 `tauri-plugin-updater` 和 `waftmail-core` 的更新器解开的格式。
   - Windows：`<产品名>_<版本>_x64-setup.exe`，Tauri 的 NSIS 模板，按用户安装，`webviewInstallMode: skip`（不带 WebView2）。同一个文件也是更新包，更新器以 `/P /UPDATE /R /ARGS …` 运行它。
   - Linux：`<包名>_<版本>_amd64.deb`（`/usr/bin/<可执行文件>`、`/usr/share/applications/<产品名>.desktop`、hicolor 图标）和 `<产品名>_<版本>_amd64.AppImage`。`.desktop` 用 `native/scripts/package/main.desktop`：`Categories=Network;Email;`，`StartupWMClass` 是窗口的 app id（`app.waft.native`）而不是可执行文件名。Tauri 会把 `libwebkit2gtk-4.1-0` 写进 `Depends`，`package.sh` 用 `dpkg-shlibdeps` 按二进制实际链接的库重写 `Depends`，再加上 `libvulkan1`、`libgtk-3-0`、`libxkbcommon-x11-0`，`Recommends` 为 AppIndicator、Mesa 的 Vulkan 驱动和 `fonts-noto-cjk`。桌面端和原生版都不处理 `mailto:`，所以没有 MIME 或 URL 处理程序。Linux 没有应用内更新（与桌面端一样）。与桌面端的发布一样在 `ubuntu-22.04` 上构建，所以包对 glibc 的要求（2.35）不比桌面端高；在 22.04 上构建还没有运行过，需要 24.04 的地方会在第一次 CI 运行时出现。
   - 每个输出目录另有 `SHA256SUMS.txt`。
@@ -491,15 +531,23 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **还没有做的**：
   - Linux 包改在 `ubuntu-22.04` 上构建后，还没有在 CI 上运行过。
   - 从已安装的桌面端升级到正式版的测试只有计划（见下）。
+  - 打包时 Tauri 提示二进制里没有 `__TAURI_BUNDLE_TYPE`（Tauri 应用在里面记录自己是哪种包，`tauri-plugin-updater` 据此选择更新包）。原生版的更新器不读它，按平台选更新包；但已安装的桌面端更新到原生正式版之后，这个标记就没有了，以后如果再换回 Tauri 的更新器要注意。
+  - CI 运行 10（`4f47d78`）的 Linux 打包失败在改写 `.deb` 的 `dpkg-deb -R`（目标目录的上一级被删掉了），已修正，等下一轮。`.deb` 当时有 134 MB，是因为二进制没有去掉符号，现在去掉了。
   - 测试版没有 Authenticode 签名（桌面端也没有）。
   - 正式版只构建和检查，没有在任何机器上安装或启动过。正式版接替桌面端的流程（同一安装目录、更新包被桌面端的更新器接受）没有测试。
-- **最低系统版本（macOS）：12.0，比桌面端高，是已知的平台退步**：
-  - 桌面端（Tauri）的 `LSMinimumSystemVersion` 是 10.13。
-  - 原生版的下限由 GPUI 决定：`vendor/gpui_platform_apple/build.rs` 用 `-mmacosx-version-min=12.0` 编译 Metal 着色器，这个着色器库在 macOS 11 上加载不了，窗口画不出来。此外二进制直接链接 `UniformTypeIdentifiers.framework`（macOS 11 起才有，不是弱链接）。没有找到需要高于 12.0 的调用：应用自己的 Objective-C 只在 `@available(macOS 10.14, *)` 后面用通知，唯一的弱链接是 `UserNotifications`。
-  - 打包前，Apple 芯片的二进制 `minos` 是 11.0（Rust 的默认值），Intel 的是 10.12（同上）；两者都低于着色器的要求，所以不能作为下限。现在 `package.sh` 两种架构都按 12.0 构建，并把 `LSMinimumSystemVersion` 设为 12.0；着色器的版本一变，`package.sh` 就会报错，提醒同时修改。
-  - 不再支持的系统：macOS 10.13 High Sierra、10.14 Mojave、10.15 Catalina（只有 Intel Mac）和 macOS 11 Big Sur（Intel 和 Apple 芯片）。这些系统上的用户不能从桌面端升级到原生版；正式发布前需要决定怎么处理（例如更新清单里按系统版本区分，或继续给它们发桌面端）。
-  - 12.0 只是根据构建设置得出的下限，没有在 macOS 12 上运行过；CI 的 macOS 托管机都是 26。
-  - 【本机】按 12.0 重新打的测试版：`Info.plist` 的 `LSMinimumSystemVersion` 是 12.0，`vtool` 显示 `minos 12.0`，`smoke-macos.sh` 通过。
+- **最低系统版本（macOS）：Apple 芯片 11.0，Intel 10.14，与桌面端实际能用的版本相同（按这些版本构建，没有在这些系统上运行过）**：
+  - 桌面端的 `Info.plist` 写的是 10.13，但它实际在 10.13 上不能用：检查了 0.4.8 正式发布的 Intel 二进制（`Waft_x64.app.tar.gz`，只读下载到草稿目录，没有运行），它强引用 `SecTrustEvaluateWithError`（macOS 10.14，来自 `rustls-platform-verifier` 0.7.1 用的 `security-framework` 3.7.0，桌面端直接依赖它）。这个函数是懒绑定的，所以在 10.13 上桌面端能启动，但第一次校验 TLS 证书（连接任何邮件服务器）时 dyld 会终止进程。`check-macos-imports.py` 对它的结论也是这样。所以桌面端实际的下限是 Intel 10.14；Apple 芯片的 Mac 最低就是 11.0。原生版的目标就是这两个版本，没有比桌面端少支持任何实际能用的系统。
+  - 10.13 也做不到原生版“比桌面端更好”：要去掉 `SecTrustEvaluateWithError` 就得修改 `security-framework`（TLS 校验路径），另外 `gpui_platform_macos` 强引用 `NSAppearanceNameDarkAqua`，启动时还对 `NSApplication` 发 `effectiveAppearance`（都是 10.14 才有）。这些都没有做。
+  - 为了降到这两个版本所做的改动：
+    - **GPUI 的 Metal 着色器**（`vendor/gpui_platform_apple/shaders.metal`）：上游按 12.0 编译。唯一需要更新的 MSL 功能是 `stage_in`/顶点输出结构里嵌套的结构体（MSL 2.3，macOS 11）；把 `QuadFragmentInput`、`PathTileFragmentInput` 里的 `PreparedBackground` 拆成三个 `[[flat]]` 字段后，着色器在 10.13、10.14、10.15、11.0、12.0 下都能编译（`xcrun metal -mmacosx-version-min=…`，【本机】）。值和插值方式不变。`build.rs` 在设置了 `MACOSX_DEPLOYMENT_TARGET` 时按它编译着色器，没设置时仍按 12.0，所以开发和测试构建的着色器编译方式不变（截图对比不受影响）。
+    - **电源模式**（`vendor/gpui_platform_apple/process_info.rs`）：`NSProcessInfoPowerStateDidChangeNotification` 是 macOS 12 的常量，强引用它会让应用在 11 上无法启动；改为按名字（常量的值就是它的名字，【本机】用一个小程序打印确认）。`isLowPowerModeEnabled` 也是 12 的，现在只在 12 及以上调用。
+    - **`CGColorCreateSRGB`**（macOS 10.15）：`crates/mail-print`、`crates/launch-intro` 改用 `CGColorCreate` 加 sRGB 色彩空间，得到的颜色相同。
+    - **UniformTypeIdentifiers**（macOS 11）：`apps/waftmail/build.rs` 弱链接它。`gpui_platform_macos` 只在把文件拖出窗口（`start_external_drag`）时用 `UTType`、`UTTypeData`、`UTTypeFolder` 和 `iconForContentType:`，本应用从不发起这种拖动（不设置 `external_payload_source`）。如果以后要用，必须先判断 macOS 11，或者把 `gpui_platform_macos` 放进 `vendor/` 加上回退（`iconForFileType:`）。这一点没有做，因为现在用不到。
+    - **`datetime_popover.m`**：`NSAppearanceNameDarkAqua`（10.14）放进 `@available` 检查。
+    - Network、UserNotifications 两个框架在 Intel 10.14 下本来就有；应用自己的和桌面端的 Objective-C 代码里所有更新的接口（`imageWithSystemSymbolName:`、`performAsCurrentDrawingAppearance:`、`auxiliaryTopLeftArea` 等）都在 `@available` 检查里，`clang -Wunguarded-availability` 在 10.14 下对所有 `.m` 文件都没有警告【本机】。
+  - **检查**：`native/scripts/package/check-macos-imports.py` 把二进制里所有非弱引用的框架导入（函数、常量、Objective-C 类）放进一个临时 `.m` 文件，按二进制自己的 `minos` 对 SDK 编译，用 SDK 的可用性标注判断；有更新的就失败。`package.sh` 和 `smoke-macos.sh` 都运行它。运行时才发送的选择器不在导入里，用草稿目录里的审计脚本（按 SDK 头文件里的 `API_AVAILABLE` 对照二进制的 `__objc_methname`）逐个查过：只在 Intel 10.14 构建里剩下 11 和 12 的选择器，都来自上面那些 `@available` 检查里的代码；其余的匹配是同名的旧方法（`isEqual:`、`close`、`setTitle:` 等）。`iconForContentType:` 不在审计结果里（审计脚本没有解析出这个声明），是按源码查到的。
+  - 【本机】0.4.8 桌面端：`check-macos-imports.py` 失败在 `SecTrustEvaluateWithError`（10.14）。原生版只按 10.13 构建的 Intel 二进制：失败在 `NSAppearanceNameDarkAqua`、`SecTrustEvaluateWithError`（10.14），`CGColorCreateSRGB`（10.15），`UTTypeData`、`UTTypeFolder`（11.0），`NSProcessInfoPowerStateDidChangeNotification`（12.0）。改动后用 `package.sh --flavour test --target …` 打的两个测试版（去掉符号）：Intel 版按 10.14（`minos 10.14`，`LSMinimumSystemVersion` 10.14），Apple 芯片版按 11.0，`check-macos-imports.py` 对两者的 512 个强引用导入都通过，`check-release-binary.sh --packaged --identity development` 通过，`smoke-macos.sh` 通过（Intel 版的 Agent 命令行检查在这台没有 Rosetta 的 Mac 上跳过，留给 Intel 托管机）。DMG 分别是 35.7 MB 和 33.6 MB。
+  - 没有在 macOS 10.14、10.15、11 上运行过，CI 的 macOS 托管机都是 26。
 - **升级测试（计划，还没有做）**：在 macOS 和 Windows 托管机上，从当前公开发布的桌面端升级到正式版的原生安装包。只在 CI 上做，不在开发用的 Mac 上做。
   1. 用 `gh release download --repo <仓库>`（只读，`GITHUB_TOKEN` 的 `contents: read`）下载最新正式发布里的 `Waft_<版本>_<架构>.dmg` 或 `Waft_<版本>_x64-setup.exe`，核对发布里的 `latest.json` 版本号，并记录到摘要。不下载、不使用任何签名私钥。
   2. 安装桌面端：macOS 把 `Waft.app` 复制到 `$RUNNER_TEMP/Applications`（不是 `/Applications`）；Windows 用 `/S` 按用户安装。启动一次，让桌面端自己建好数据目录和数据库（迁移由桌面端完成），等窗口出现后退出。
@@ -528,12 +576,12 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **数据兼容**：
   - 数据库的打开、迁移和启动步骤就是桌面端的代码（`src-tauri/src/db`，原生版原地编译），所以同一个提交的两边 schema 版本相同，原生版不会把数据库升到桌面端不认识的版本。
   - 设置里的界面语言为空时（桌面端只跑过 Rust 一侧、窗口从没打开过），原生版第一次打开会存下当前语言，和桌面端窗口的 `adoptSettings` 一样；桌面端窗口打开过的数据都已经有语言，不会再改。端到端测试第一次就是因为夹具没有语言而看到 `app_settings` 这一行变了，这是桌面端自己也会做的事，所以夹具改成了窗口打开过的样子，比对仍然要求一行不少、一行不改。
-  - 原生版没有自己的表，也不删桌面端的任何东西；它只在 `kv_settings` 里多写 `ui.*` 行（原本放在 WebView `localStorage` 里的东西），桌面端只按自己的键读 `kv_settings`，不会读到这些行。
+  - 原生版没有自己的表，也不删、不改桌面端的任何东西。它新写的只有两类：`kv_settings` 里的 `ui.*` 行（原本放在 WebView `localStorage` 里的东西，桌面端只按自己的键读 `kv_settings`，不会读到这些行）；窗口显示过的邮件的安全检查结果（`security_analyses`，由共用的桌面端代码写入，桌面端窗口显示邮件时也一样写）。
   - **退回桌面端**：用户换回同版本的桌面端时，桌面端照常启动并保留两边写的全部数据（下面的测试验证了）。换回更旧的桌面端时的规则跟桌面端自己的降级一样：迁移只在 `user_version` 小于目标时执行，更新的数据库会被原样打开。
 - **测试**（全部用临时目录里的合成数据，不碰本机真实数据）：
   - 测试构建（只有 test-support）可以用 `WAFT_TEST_PRODUCTION_HOME=<临时目录>` 走正式身份的代码路径：数据目录、WebView 存储都按真实布局放在这个目录里，密钥只在内存里；目录如果是家目录或在 `~/Library`、`~/.local/share`、`~/.config`、`AppData`、`%APPDATA%` 等真实目录里面，程序直接退出。发布用的二进制里没有这个变量名（check-release-binary.sh 认它）。
   - 单元测试 `identity::tests::a_desktop_mailbox_survives_the_native_client_and_opens_in_the_desktop_again`：用桌面端自己的启动代码（`identity::testing::desktop_launch`，即 `open_startup_database`、`retire_demo_mailbox`、`seed_demo_if_empty`、`ensure_demo_phishing_sample`）建出带示例邮箱、改过设置、带附件文件的数据目录；桌面端再启动一次数据不变；原生版的 `Core::open_at_startup` 打开并写入自己的值之后，schema 版本不变，桌面端的行和文件一行不少，新增的只有 `kv_settings` 的 `ui.*`；桌面端再启动成功，所有数据都在，设置还是改过的值。【本机】通过。
-  - 端到端测试 `takeover_e2e`：同样建出桌面端的数据目录和 WebView `localStorage`，然后不带 `--data-dir` 启动应用（`WAFT_TEST_PRODUCTION_HOME`），检查它打开的就是桌面端的目录、密钥在内存里、单实例锁在那个目录里、首次运行的记忆从 WebView 搬了过来；退出后同样比对数据，再让桌面端启动一次。
+  - 端到端测试 `takeover_e2e`：同样建出桌面端的数据目录和 WebView `localStorage`，然后不带 `--data-dir` 启动应用（`WAFT_TEST_PRODUCTION_HOME`），检查它打开的就是桌面端的目录、密钥在内存里、单实例锁在那个目录里、首次运行的记忆从 WebView 搬了过来；退出后同样比对数据，再让桌面端启动一次。【本机】通过（第三次运行；前两次失败分别发现了上面说的语言和 `security_analyses` 两件事）。在 Windows 和 Linux 上只做了类型检查（check-cross），由 CI 运行。
   - 正式版没有在任何机器上启动过（它会打开那台机器的真实数据）。打包助手只构建并检查了它：`Waft.app` 的 `CFBundleIdentifier` 是 `app.waftmail.desktop`，`check-release-binary.sh` 打印 `identity: production`。
 - **还没有做的**：
   - Windows 和 Linux 上 tauri-plugin-single-instance 用的是命名互斥体或 D-Bus 名，原生版没有实现同一套协议，只用数据目录里的锁。桌面端和原生版同时运行在同一份数据上的情况不会发生在一次正常的更新里（更新会替换掉桌面端），但没有专门防护。

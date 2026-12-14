@@ -9,6 +9,7 @@
 #include <stdio.h>
 
 typedef void (*WaftTextMenuChosen)(int tag);
+void waft_text_menu_services_open(bool open);
 
 @interface WaftTextMenuTarget : NSObject
 @property (nonatomic) WaftTextMenuChosen chosen;
@@ -248,7 +249,10 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                                          eventNumber:0
                                           clickCount:1
                                             pressure:1];
+        // AppKit's Services for the selection (text_menu_services.m).
+        waft_text_menu_services_open(true);
         [NSMenu popUpContextMenu:menu withEvent:event forView:view];
+        waft_text_menu_services_open(false);
     });
     return NULL;
 }

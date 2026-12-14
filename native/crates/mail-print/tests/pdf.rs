@@ -10,14 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use waftmail_mail_print::{pdf_page_count, write_image_pdf, write_pdf, PageSetup};
+use waftmail_mail_print::{pdf_page_count, write_image_pdf, write_image_pdf_as, write_pdf, write_pdf_as, PageSetup, Rendering};
 
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn elsewhere_the_pdf_is_a_picture_of_each_page() {
     let out = scratch("pictures.pdf");
     let printed = write_pdf(&page(&format!("<p>{LATIN}</p><p>{CJK}</p>")), &PageSetup::a4(), "x", &out).unwrap();
-    assert_eq!((printed.pages, printed.scale), (1, 1.0));
+    // WebKit's 80% (Rendering::WEBKIT).
+    assert_eq!((printed.pages, printed.scale), (1, 0.8));
     assert_eq!(pdf_page_count(&out), Some(1));
     assert_eq!(image_objects(&out), 1);
     // A4 at 300 dpi.
@@ -124,7 +125,8 @@ fn a_short_mail_is_one_page_with_its_text() {
     let printed = write_pdf(&html, &PageSetup::a4(), "Quarterly report", &out).unwrap();
     eprintln!("short mail: {} page(s) in {:?}", printed.pages, started.elapsed());
     assert_eq!(printed.pages, 1);
-    assert_eq!(printed.scale, 1.0);
+    // Laid out 1.25 times as wide as the margin box and printed at 80%, as WebKit prints.
+    assert_eq!(printed.scale, 0.8);
     let bytes = std::fs::read(&out).unwrap();
     assert!(bytes.starts_with(b"%PDF"), "{:?}", &bytes[..8.min(bytes.len())]);
     assert_eq!(pdf_page_count(&out), Some(1));
@@ -336,7 +338,8 @@ fn translucent_paint_and_pictures_print_as_the_reader_paints_them() {
          </body></html>"
     );
     let setup = PageSetup::a4();
-    write_pdf(&html, &setup, "Paint", &out).unwrap();
+    // The painting itself: as the reader shows it (backgrounds, 100%).
+    write_pdf_as(&html, &setup, Rendering::AS_SHOWN, "Paint", &out).unwrap();
     // Document px to page points: the margin box's top-left corner is (72, 90).
     let at = |x: f64, y: f64| (setup.left as f64 + x, setup.top as f64 + y);
     let points = [
@@ -463,13 +466,15 @@ fn pictures_of_pages_look_like_the_vector_pdf() {
     // What Windows and Linux print, drawn at 144 dpi, against the macOS PDF of the same mail, both
     // drawn by PDFKit at 2 pixels a point: text (Latin, CJK, bold, italic, a link's underline),
     // backgrounds, a gradient, a shadow, opacity, a dashed rule, rounded corners, a picture,
-    // two pages.
+    // two pages. CJK in Heiti SC: PingFang, the system's CJK fallback, has only `hvgl` outlines
+    // (macOS 26 on), which the picture writer can't draw - it runs on Windows and Linux, which
+    // have no such fonts.
     let picture = png_data_url(64, 48);
     let mut body = format!(
-        "<div style=\"padding:12px;border-radius:8px;background:linear-gradient(90deg,#fde,#def);box-shadow:0 2px 8px rgba(0,0,0,.2)\">\
+        "<div style=\"font-family:'Heiti SC',sans-serif\"><div style=\"padding:12px;border-radius:8px;background:linear-gradient(90deg,#fde,#def);box-shadow:0 2px 8px rgba(0,0,0,.2)\">\
          <h1>Quarterly report</h1><p style=\"opacity:.6\">{LATIN}</p><hr style=\"border:0;border-top:2px dashed #999\">\
          <p><a href=\"https://example.com/\">A link</a> and <i>italic</i> and <b>bold</b> text.</p>\
-         <p style=\"font-family:'PingFang SC';font-weight:600\">{CJK}</p></div>\
+         <p style=\"font-family:'Heiti SC';font-weight:600\">{CJK}</p></div>\
          <div style=\"width:80px;height:80px;border-radius:40px;background:radial-gradient(circle,#ff0,#f00)\"></div>\
          <p><img src=\"{picture}\" width=\"128\" height=\"96\"></p>\
          <table style=\"border-collapse:collapse\"><tr><td style=\"border:1px solid #88a;padding:4px\">Cell</td><td style=\"border:1px solid #88a;padding:4px;background:#eef\">单元格</td></tr></table>"
@@ -477,10 +482,12 @@ fn pictures_of_pages_look_like_the_vector_pdf() {
     for p in 0..40 {
         body.push_str(&format!("<p>Paragraph {p}: {LATIN} {CJK}</p>"));
     }
+    body.push_str("</div>");
     let html = page(&body);
     let (vector, pictures) = (scratch("look-vector.pdf"), scratch("look-pictures.pdf"));
-    let printed = write_pdf(&html, &PageSetup::a4(), "Look", &vector).unwrap();
-    assert_eq!(write_image_pdf(&html, &PageSetup::a4(), "Look", &pictures, 144.0).unwrap(), printed);
+    // Backgrounds and all, so both writers paint them (Rendering::WEBKIT leaves them out).
+    let printed = write_pdf_as(&html, &PageSetup::a4(), Rendering::AS_SHOWN, "Look", &vector).unwrap();
+    assert_eq!(write_image_pdf_as(&html, &PageSetup::a4(), Rendering::AS_SHOWN, "Look", &pictures, 144.0).unwrap(), printed);
     assert!(printed.pages >= 2, "{printed:?}");
     for index in 0..printed.pages {
         let (Some(a), Some(b)) = (pdf_page_pixels(&vector, index, 2.0), pdf_page_pixels(&pictures, index, 2.0)) else { return };
@@ -489,4 +496,33 @@ fn pictures_of_pages_look_like_the_vector_pdf() {
         assert!(mean < 1.5, "page {}: the pictures differ from the vector page by {mean:.3} on average", index + 1);
         assert!(worst < 24.0, "page {}: the 12 px block at {at:?} differs by {worst:.1}", index + 1);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mail_prints_as_webkit_prints_it() {
+    // React's print is WebKit's: at 80%, without backgrounds, text too light for paper darkened
+    // (checked against WKWebView's print of the same document, tests/webkit_print.swift).
+    let html = "<!doctype html><html><head></head><body style=\"margin:0\">\
+         <div style=\"width:200px;height:100px;background:rgb(0,0,255)\"></div>\
+         <div style=\"width:200px;height:100px;border-top:4px solid rgb(255,0,0)\"></div>\
+         <table style=\"background:#f3f5f9\" bgcolor=\"#ffcc00\"><tr><td style=\"width:200px;height:60px\"></td></tr></table>\
+         </body></html>";
+    let setup = PageSetup::a4();
+    let (webkit, shown) = (scratch("webkit-look.pdf"), scratch("shown-look.pdf"));
+    assert_eq!(write_pdf(html, &setup, "", &webkit).unwrap().scale, 0.8);
+    assert_eq!(write_pdf_as(html, &setup, Rendering::AS_SHOWN, "", &shown).unwrap().scale, 1.0);
+    let at = |x: f64, y: f64| (setup.left as f64 + x, setup.top as f64 + y);
+    // Page points: the border 100 px down is at 80 pt at 80%, 100 pt at 100%.
+    let points = [at(50.0, 50.0), at(50.0, 81.0), at(50.0, 101.0), at(170.0, 81.0), at(50.0, 230.0), at(50.0, 180.0)];
+    let (Some(webkit), Some(shown)) = (pdf_pixels(&webkit, &points), pdf_pixels(&shown, &points)) else { return };
+    let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 16);
+    // WebKit: no blue box, the border at 80 pt (and 160 pt wide), no table background.
+    assert!(near(webkit[0], [255, 255, 255]), "{webkit:?}");
+    assert!(near(webkit[1], [255, 0, 0]) && near(webkit[2], [255, 255, 255]), "{webkit:?}");
+    assert!(near(webkit[3], [255, 255, 255]), "{webkit:?}");
+    assert!(near(webkit[5], [255, 255, 255]), "{webkit:?}");
+    // As shown: the blue box, the border at 100 pt, the table's own background.
+    assert!(near(shown[0], [0, 0, 255]) && near(shown[2], [255, 0, 0]), "{shown:?}");
+    assert!(near(shown[4], [243, 245, 249]), "{shown:?}");
 }

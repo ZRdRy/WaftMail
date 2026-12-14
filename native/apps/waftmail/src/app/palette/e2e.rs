@@ -170,8 +170,21 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         this.update(cx, |app, _| app.mailbox.accounts.iter().map(|a| (a.id.clone(), a.email.clone())).collect()).map_err(gone)?;
     println!("[palette-check] accounts {accounts:?}");
 
-    // ⌘K: every command, in its group, with its key hint.
+    // ⌘K: every command, in its group, with its key hint. The panel comes in scaled from 0.97
+    // and rests at exactly 1 (drawn as without the transform).
     open(this, cx).await?;
+    let scale = |this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext| {
+        this.update(cx, |app, _| app.palette.as_ref().map(|p| super::presence(p.opened, p.closed, Instant::now()).scale)).map_err(gone)
+    };
+    let entering = scale(this, cx)?;
+    pause(cx, 1000).await;
+    let resting = scale(this, cx)?;
+    // With Reduce Motion the scale is at 1 at once (positional, as motion's reducedMotion="user").
+    let reduced = crate::motion::reduced_motion();
+    println!("[palette-check] scale entering {entering:?}, at rest {resting:?}; Reduce Motion {reduced}");
+    if !entering.is_some_and(|s| if reduced { s == 1. } else { s < 1. }) || resting != Some(1.) {
+        return Err(format!("the panel's scale: entering {entering:?}, at rest {resting:?}"));
+    }
     let shown = lines(this, cx)?;
     for line in &shown {
         println!("[palette-check]   {line}");

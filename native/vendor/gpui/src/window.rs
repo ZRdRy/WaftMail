@@ -11764,7 +11764,7 @@ mod tests {
                 window.paint_quad(crate::fill(bounds, crate::red()))
             });
             let f = window.scale_factor();
-            let expected = PaintScale::about(point(100. * f, 100. * f), 0.5).bounds(plain.0);
+            let expected = crate::PaintScale::about(point(100. * f, 100. * f), 0.5).bounds(plain.0);
             assert_eq!(last(window).0, expected, "scale={f}");
         });
     }

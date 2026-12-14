@@ -584,16 +584,22 @@ mod tests {
 
     #[test]
     fn a_box_blur_spreads_a_line_and_keeps_its_ink() {
-        let (w, h) = (41, 1);
+        // A vertical line down a square: blurred across, its middle row is the line's profile
+        // (outside the picture counts as nothing).
+        let (w, h) = (41, 41);
         let mut data = vec![0u8; w * h];
-        data[20] = 255;
-        let before: u32 = data.iter().map(|v| *v as u32).sum();
+        for y in 0..h {
+            data[y * w + 20] = 255;
+        }
+        let row = |d: &[u8]| d[20 * w..21 * w].to_vec();
+        let before: u32 = row(&data).iter().map(|v| *v as u32).sum();
         blur(&mut data, w, h, 3.0);
-        let after: u32 = data.iter().map(|v| *v as u32).sum();
-        assert!(data[20] < 100 && data[17] > 0 && data[23] > 0 && data[0] == 0, "{data:?}");
+        let middle = row(&data);
+        let after: u32 = middle.iter().map(|v| *v as u32).sum();
+        assert!(middle[20] < 100 && middle[17] > 0 && middle[23] > 0 && middle[0] == 0, "{middle:?}");
         assert!((after as i64 - before as i64).abs() < 40, "{before} {after}");
         // Symmetric around the line.
-        assert_eq!(data[15], data[25]);
+        assert_eq!(middle[15], middle[25]);
     }
 
     /// A PNG of `w` x `h` pixels, red and blue 8 px squares (red at the top left), as a
@@ -623,12 +629,12 @@ mod tests {
              <div style=\"width:100px;height:50px;background:rgba(0,0,255,.5)\"></div>\
              <img src=\"{}\" width=\"64\" height=\"48\" style=\"display:block\">\
              <p style=\"margin:0;font:40px/50px sans-serif;color:#000\">HHHH</p>\
-             <div style=\"width:600px;height:20px;background:#0a0\"></div></body></html>",
+             <div style=\"width:300px;height:20px;background:#0a0\"></div></body></html>",
             checkerboard(64, 48)
         );
         let setup = PageSetup::a4();
         let (width, _) = setup.content_size();
-        let laid = crate::lay_out(&html, width);
+        let laid = crate::lay_out(&html, width, true);
         let extents = crate::paginate::extents(&laid.scene);
         let page = draw_page(&laid.scene, &extents, 0.0, laid.height, 1.0, &setup, 2.0, &mut Cache::default()).unwrap();
         assert_eq!((page.width(), page.height()), (1191, 1684));
@@ -640,7 +646,25 @@ mod tests {
         // The paper outside the margin box, and the boxes.
         assert_eq!(at(-30.0, -30.0), [255, 255, 255]);
         assert!(near(at(50.0, 25.0), [255, 0, 0]), "{:?}", at(50.0, 25.0));
-        assert!(near(at(50.0, 75.0), [127, 127, 255]), "{:?}", at(50.0, 75.0));
+        let commands = || {
+            laid.scene
+                .commands
+                .iter()
+                .map(|c| match c {
+                    RenderCommand::PushLayer(l) => format!("layer alpha {} {:?}", l.alpha, l.blend.mix),
+                    RenderCommand::PushClipLayer(_) => "clip".into(),
+                    RenderCommand::PushMaskLayer(_) => "mask".into(),
+                    RenderCommand::PopLayer => "pop".into(),
+                    RenderCommand::Fill(f) => format!("fill {:?} {:?}", f.shape.bounding_box(), match &f.brush { Paint::Solid(c) => format!("{:?}", c.components), _ => "other".into() }),
+                    RenderCommand::Stroke(_) => "stroke".into(),
+                    RenderCommand::GlyphRun(_) => "glyphs".into(),
+                    RenderCommand::BoxShadow(_) => "shadow".into(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let column: Vec<[u8; 3]> = (0..44).map(|i| at(50.0, i as f64 * 5.0)).collect();
+        assert!(near(at(50.0, 75.0), [127, 127, 255]), "{:?}\ncolumn {column:?}\n{}", at(50.0, 75.0), commands());
         assert_eq!(at(150.0, 25.0), [255, 255, 255]);
         // The picture at its place, the right way round: red at the top left, blue beside it
         // and under it.
@@ -661,9 +685,9 @@ mod tests {
         };
         assert!(ink(148.0, 198.0) > 1000, "{}", ink(148.0, 198.0));
         assert_eq!(ink(140.0, 148.0), 0);
-        // Wider than the margin box: cut at its right edge.
-        assert!(near(at(300.0, 205.0), [0, 170, 0]), "{:?}", at(300.0, 205.0));
-        assert_eq!(at(452.0, 205.0), [255, 255, 255]);
+        // (Nothing wider than the column: the reader's layout scales a wider body down to it.)
+        assert!(near(at(150.0, 205.0), [0, 170, 0]), "{:?}", at(150.0, 205.0));
+        assert_eq!(at(310.0, 205.0), [255, 255, 255]);
     }
 
     #[test]

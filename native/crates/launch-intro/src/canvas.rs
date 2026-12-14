@@ -35,7 +35,8 @@ unsafe extern "C" {
     fn CGContextGetCTM(c: Ref) -> CGAffineTransform;
     fn CGContextSetAlpha(c: Ref, alpha: f64);
     fn CGContextSetBlendMode(c: Ref, mode: i32);
-    fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> Ref;
+    // Not `CGColorCreateSRGB`, which is macOS 10.15's: with the sRGB space it makes the same colour.
+    fn CGColorCreate(space: Ref, components: *const f64) -> Ref;
     fn CGColorRelease(color: Ref);
     fn CGContextSetFillColorWithColor(c: Ref, color: Ref);
     fn CGContextSetStrokeColorWithColor(c: Ref, color: Ref);
@@ -154,8 +155,13 @@ impl Color {
     }
 
     fn cg(self) -> Owned {
-        let [r, g, b, a] = self.components();
-        Owned(unsafe { CGColorCreateSRGB(r, g, b, a) }, CGColorRelease)
+        let components = self.components();
+        unsafe {
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            let color = CGColorCreate(space, components.as_ptr());
+            CGColorSpaceRelease(space);
+            Owned(color, CGColorRelease)
+        }
     }
 }
 

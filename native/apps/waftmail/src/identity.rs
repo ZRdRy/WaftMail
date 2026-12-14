@@ -26,13 +26,20 @@ compile_error!("waftmail-native: `production-identity` cannot be built with a te
 pub const PRODUCT_NAME: &str = if PRODUCTION_BUILD { "Waft" } else { "Waft Native" };
 
 /// What scripts/ci/check-release-binary.sh reads to tell which identity a binary has. Kept in
-/// the binary by `#[used]`; change both together.
+/// the binary by `#[used]` and [`keep_mark`]; change both together.
 #[used]
 static IDENTITY_MARK: &[u8] = if PRODUCTION_BUILD {
     b"WAFT-IDENTITY:production:app.waftmail.desktop;"
 } else {
     b"WAFT-IDENTITY:development:app.waft.native;"
 };
+
+/// Reads [`IDENTITY_MARK`] once at start. `#[used]` keeps it only as far as the object file:
+/// the MSVC linker's `/OPT:REF` still dropped it, and Windows release binaries carried no mark
+/// (CI run 49266508162).
+pub fn keep_mark() {
+    std::hint::black_box(IDENTITY_MARK);
+}
 
 /// Where a run with no `--data-dir` keeps its mail, and how.
 #[derive(Debug, Clone, PartialEq)]

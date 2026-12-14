@@ -69,7 +69,7 @@ native/scripts/try-native.sh
 
 ## 不碰正式版
 
-- **数据目录分开**：预览的数据目录路径里没有 `app.waftmail`。程序本身也会拒绝任何经过 `app.waftmail*` 的数据目录，正式版的数据所以不会被读写。
+- **数据目录分开**：预览的数据目录路径里没有 `app.waftmail`。程序本身也会拒绝任何经过 `app.waftmail*` 的数据目录，正式版的数据所以不会被读写。（只有打包时用 `production-identity` 构建的正式版才会打开桌面端的数据目录，见 `06-platform-ci.md` 第 10 节；预览不是这种构建。）
 - **钥匙串分开**：
   - 只有示例账号时，预览版完全不访问钥匙串。
   - 启动参数指定了开发用的服务名 `app.waftmail.native-dev`，不会用正式版的 `app.waftmail.desktop`。

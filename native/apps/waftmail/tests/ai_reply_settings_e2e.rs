@@ -55,6 +55,9 @@ fn ai_reply_choices_are_edited_saved_and_undone_as_the_app_does() {
     assert!(opened.contains(DEFAULT_REPLIES), "{opened}");
     assert!(opened.contains("reply popover tone Some(\"专业得体\")"), "{opened}");
     assert!(lines.contains(&"name focused true".to_owned()), "{lines:#?}");
+    // Tab moves between the page's text fields in document order and stops at the last;
+    // Shift-Tab goes back.
+    assert!(lines.contains(&"tab order name prompt guidance guidance prompt".to_owned()), "{lines:#?}");
 
     // Typing shows at once and is saved 400 ms after the last change.
     let typed = at("typed");
