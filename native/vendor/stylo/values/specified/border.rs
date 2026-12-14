@@ -242,17 +242,19 @@ fn snap_as_border_width(len: Au, context: &Context) -> Au {
     }
 
     let au_per_dev_px = context.device().app_units_per_device_pixel();
-    // WAFTMAIL: the macOS 26 reader keeps a one-pixel border at one CSS
-    // pixel under document zoom. A half-pixel loss per row adds up in tables.
+    // WAFTMAIL: only the minimum changes when fitting mail on macOS 26.
+    // At 80% zoom on a 2x display WebKit measures 1px and 2px borders as
+    // 1 and 1.5 CSS pixels. Thicker borders still snap to device pixels.
+    let minimum = au_per_dev_px;
     #[cfg(feature = "servo")]
-    let au_per_dev_px = if context.device().media_data().whole_css_borders_when_shrinking
+    let minimum = if context.device().media_data().css_pixel_border_minimum_when_shrinking
         && context.builder.effective_zoom.value() < 1.0
     {
-        app_units::AU_PER_PX
+        minimum.max(app_units::AU_PER_PX)
     } else {
-        au_per_dev_px
+        minimum
     };
-    std::cmp::max(Au(au_per_dev_px), Au(len.0 / au_per_dev_px * au_per_dev_px))
+    std::cmp::max(Au(minimum), Au(len.0 / au_per_dev_px * au_per_dev_px))
 }
 
 impl ToComputedValue for BorderSideWidth {

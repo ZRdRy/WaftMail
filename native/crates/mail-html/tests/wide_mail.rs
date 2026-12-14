@@ -6,10 +6,16 @@ use std::sync::Arc;
 
 use waftmail_mail_html::{Appearance, MailDocument, MailDocumentOptions, ResourcePolicy};
 
+#[cfg(target_os = "macos")]
+mod reader_reference;
+
+fn page(body: &str) -> String {
+    format!("<!doctype html><html><head><style>html,body{{margin:0}}</style></head><body>{body}</body></html>")
+}
+
 fn document(body: &str) -> MailDocument {
-    let html = format!("<!doctype html><html><head><style>html,body{{margin:0}}</style></head><body>{body}</body></html>");
     MailDocument::new(
-        &html,
+        &page(body),
         MailDocumentOptions { appearance: Appearance::Light, policy: ResourcePolicy::default(), fetcher: None, on_resource: Arc::new(|| {}) },
     )
 }
@@ -94,15 +100,20 @@ fn a_picture_with_auto_height_keeps_its_ratio_and_respects_a_minimum_width() {
 #[cfg(target_os = "macos")]
 #[test]
 fn fitting_a_wide_mail_preserves_webkits_minimum_logical_font_size() {
-    let mut doc = document(
+    reader_reference::compare(check_font_sizes);
+}
+
+#[cfg(target_os = "macos")]
+fn check_font_sizes(recorded: Option<&std::path::Path>) {
+    let body =
         r#"<main style="width:668px;font-family:-apple-system;line-height:1.7">
              <div style="font-size:0">hidden</div>
              <div style="font-size:8px">small</div>
              <div style="font-size:9px">threshold</div>
              <div style="font-size:14.5px">reader</div>
              <div style="font-size:18px">large</div>
-           </main>"#,
-    );
+           </main>"#;
+    let mut doc = document(body);
     // WKWebView measurements with the desktop reader's documentElement.style.zoom.
     // Authored sizes below 9px still shrink, including a zero-sized preheader.
     for (column, expected) in [
@@ -110,6 +121,13 @@ fn fitting_a_wide_mail_preserves_webkits_minimum_logical_font_size() {
         (521.0, [0.0, 10.59, 15.30, 19.20, 23.84]),
         (716.0, [0.0, 13.59, 15.30, 24.64, 30.59]),
     ] {
+        let expected: [f64; 5] = if let Some(dir) = recorded {
+            let (_, boxes) = reader_reference::snapshot(dir, &format!("fonts-{column}"), &page(body), column);
+            boxes.iter().filter(|b| b[0] == "div").map(|b| b[4].as_f64().unwrap())
+                .collect::<Vec<_>>().try_into().expect("five WebKit font sizes")
+        } else {
+            expected
+        };
         let scale = f64::from(doc.layout(column).scale);
         let heights: Vec<_> = doc.element_boxes().into_iter()
             .filter(|item| item.tag == "div")
@@ -125,19 +143,33 @@ fn fitting_a_wide_mail_preserves_webkits_minimum_logical_font_size() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_fitted_body_reflows_before_drawing_and_keeps_its_interactive_coordinates() {
-    let mut doc = document(
+    reader_reference::compare(check_pitch);
+}
+
+#[cfg(target_os = "macos")]
+fn check_pitch(recorded: Option<&std::path::Path>) {
+    let body =
         r#"<main style="width:624px;font:14.5px/1.7 -apple-system;padding:1px 0">
              <p>Order</p>
              <p><a data-waftmail-link="https://example.test/order">Tracking</a></p>
-           </main>"#,
-    );
+           </main>"#;
+    let mut doc = document(body);
     // CSS zoom applies before line layout. With the 9px minimum, a single
     // line and a collapsed 1em paragraph margin occupy 15.296875 + 9px.
-    for column in [375.0, 716.0, 375.0] {
+    for (index, column) in [375.0, 716.0, 375.0].into_iter().enumerate() {
         let scale = doc.layout(column).scale;
         let paragraphs: Vec<_> = doc.element_boxes().into_iter().filter(|item| item.tag == "p").collect();
         let pitch = (paragraphs[1].y - paragraphs[0].y) * f64::from(scale);
-        let expected = if column == 375.0 { 24.296875 } else { 39.140625 };
+        let expected = if let Some(dir) = recorded {
+            let (_, boxes) = reader_reference::snapshot(dir, &format!("pitch-{index}"), &page(body), column);
+            let tops: Vec<_> = boxes.iter().filter(|b| b[0] == "p").map(|b| b[2].as_f64().unwrap()).collect();
+            assert_eq!(tops.len(), 2);
+            tops[1] - tops[0]
+        } else if column == 375.0 {
+            24.296875
+        } else {
+            39.140625
+        };
         assert!((pitch - expected).abs() < 0.04, "{column}: {pitch}");
 
         let rect = doc.focusable_links()[0].rect;

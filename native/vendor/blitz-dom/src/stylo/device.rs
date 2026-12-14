@@ -96,7 +96,7 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
         viewport_size,
         device_size: viewport_size * device_pixel_ratio,
         device_pixel_ratio,
-        whole_css_borders_when_shrinking: super::whole_css_metrics(),
+        css_pixel_border_minimum_when_shrinking: super::whole_css_metrics(),
         quirks_mode: QuirksMode::NoQuirks,
         prefers_color_scheme: match viewport.color_scheme {
             ColorScheme::Light => PrefersColorScheme::Light,

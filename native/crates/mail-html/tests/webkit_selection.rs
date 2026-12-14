@@ -11,6 +11,8 @@
 
 use std::{fs, path::Path, sync::Arc};
 
+mod reader_reference;
+
 use serde_json::Value;
 use waftmail_mail_html::{Appearance, Granularity, MailDocument, MailDocumentOptions, ResourcePolicy, TextFlavor};
 
@@ -128,6 +130,10 @@ fn check_case(page: &str, name: &str, doc: &mut MailDocument, steps: &[Value], w
 
 #[test]
 fn selections_match_webkit() {
+    reader_reference::compare(check_selections);
+}
+
+fn check_selections(recorded: Option<&Path>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/webkit-selection");
     let mut pages: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -143,7 +149,8 @@ fn selections_match_webkit() {
     for page in &pages {
         let html = fs::read_to_string(dir.join(format!("{page}.html"))).unwrap();
         let cases: serde_json::Map<String, Value> = serde_json::from_str(&fs::read_to_string(dir.join(format!("{page}.cases.json"))).unwrap()).unwrap();
-        let webkit: Value = serde_json::from_str(&fs::read_to_string(dir.join(format!("{page}.webkit.json"))).unwrap()).unwrap();
+        let webkit: Value = serde_json::from_slice(&fs::read(recorded.unwrap_or(&dir).join(format!("{page}.webkit.json"))).unwrap()).unwrap();
+        assert_eq!(webkit.as_object().unwrap().len(), cases.len());
         for (name, steps) in &cases {
             count += 1;
             let mut doc = document(&html);
@@ -161,5 +168,6 @@ fn selections_match_webkit() {
             failures.push(format!("{page}/{name} matches WebKit now: remove it from KNOWN"));
         }
     }
-    assert!(failures.is_empty(), "{} of {count} cases differ from WebKit:\n{}", failures.len(), failures.join("\n"));
+    println!("WebKit selection compared {count} cases on {} pages", pages.len());
+    assert!(failures.is_empty(), "{} differences across {count} WebKit selection cases:\n{}", failures.len(), failures.join("\n"));
 }

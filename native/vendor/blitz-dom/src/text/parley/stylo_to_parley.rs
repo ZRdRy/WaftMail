@@ -410,10 +410,12 @@ pub(crate) fn white_space_collapse(input: stylo::WhiteSpaceCollapse) -> parley::
 // WAFTMAIL: on macOS 26 the system reader (WebKit 21624) truncates each
 // explicit line advance to CSS pixels, even on Retina. On macOS 27 (22625)
 // it keeps fractions. Apply this after inheritance and zoom, before Parley
-// scales the text. Normal line spacing still comes from the font.
+// scales the text. Normal spacing stays font-derived with a whole-pixel
+// baseline for both the first available font and fonts used for fallback.
 fn line_style(font_size: f32, height: parley::LineHeight, whole: bool) -> parley::LineHeight {
     use parley::LineHeight::{Absolute, FontSizeRelative, WholeCssPixels};
     match height {
+        parley::LineHeight::MetricsRelative(1.0) if whole => parley::LineHeight::WholeCssNormal,
         FontSizeRelative(factor) if whole => WholeCssPixels((font_size * factor).floor()),
         Absolute(px) if whole => WholeCssPixels(px.floor()),
         _ => height,
@@ -684,7 +686,8 @@ mod tests {
                     assert_eq!(line_style(size, input, false), input);
                 }
             }
-            assert_eq!(line_style(size, LineHeight::NORMAL, true), LineHeight::NORMAL);
+            assert_eq!(line_style(size, LineHeight::NORMAL, true), LineHeight::WholeCssNormal);
+            assert_eq!(line_style(size, LineHeight::NORMAL, false), LineHeight::NORMAL);
         }
     }
     use style::values::generics::font::{FeatureTagValue, FontSettings, FontTag};

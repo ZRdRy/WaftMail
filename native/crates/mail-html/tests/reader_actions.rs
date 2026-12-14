@@ -7,6 +7,8 @@
 
 use std::{fs, path::Path, sync::Arc};
 
+mod reader_reference;
+
 use serde_json::Value;
 use waftmail_mail_html::{
     mail_frame_document, sanitize_email_html, Appearance, FrameTheme, Granularity, MailDocument, MailDocumentOptions,
@@ -17,10 +19,10 @@ fn options() -> MailDocumentOptions {
     MailDocumentOptions { appearance: Appearance::Light, policy: ResourcePolicy::default(), fetcher: None, on_resource: Arc::new(|| {}) }
 }
 
-fn selection_page(name: &str) -> (MailDocument, Value) {
+fn selection_page(name: &str, recorded: Option<&Path>) -> (MailDocument, Value) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/webkit-selection");
     let html = fs::read_to_string(dir.join(format!("{name}.html"))).unwrap();
-    let webkit: Value = serde_json::from_str(&fs::read_to_string(dir.join(format!("{name}.webkit.json"))).unwrap()).unwrap();
+    let webkit: Value = serde_json::from_slice(&fs::read(recorded.unwrap_or(&dir).join(format!("{name}.webkit.json"))).unwrap()).unwrap();
     let mut doc = MailDocument::new(&html, options());
     doc.layout(716.0);
     (doc, webkit)
@@ -47,7 +49,11 @@ fn dragged(doc: &mut MailDocument, webkit: &Value) -> Value {
 
 #[test]
 fn text_menu_anchors_like_read_mail_text_selection() {
-    let (mut doc, webkit) = selection_page("paragraphs");
+    reader_reference::compare(check_menu);
+}
+
+fn check_menu(recorded: Option<&Path>) {
+    let (mut doc, webkit) = selection_page("paragraphs", recorded);
     let case = dragged(&mut doc, &webkit);
     let rects = case["rects"].as_array().unwrap();
     let rect = |i: usize, j: usize| rects[i][j].as_f64().unwrap();
@@ -103,15 +109,29 @@ fn text_menu_needs_more_than_white_space() {
 /// (`html.waftmail-quotes-open`), measured in the React reader.
 #[test]
 fn quoted_history_toggle_matches_webkit() {
+    reader_reference::compare(check_quotes);
+}
+
+fn check_quotes(recorded: Option<&Path>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mail/14-long-reply-thread.html");
     let raw = fs::read_to_string(path).unwrap();
     let sanitized = sanitize_email_html(&raw, &SanitizeOptions { allow_remote_images: false, block_trackers: true, attachments: &[] });
     let html = mail_frame_document(&sanitized, FrameTheme::Light, 1.0, false);
+    let (collapsed, expanded) = if let Some(dir) = recorded {
+        let shown = html.replacen("<html ", r#"<html class="waftmail-quotes-open" "#, 1);
+        let collapsed = reader_reference::snapshot(dir, "collapsed", &html, 618.0).0;
+        let expanded = reader_reference::snapshot(dir, "expanded", &shown, 618.0).0;
+        assert!(expanded > collapsed);
+        println!("WebKit frame heights: collapsed {collapsed}, expanded {expanded}");
+        (collapsed, expanded)
+    } else {
+        (704.0, 7369.0)
+    };
     let mut doc = MailDocument::new(&html, options());
     assert!(doc.has_quote_marker());
     assert!(!doc.quotes_open());
     let closed = doc.layout(618.0).frame_height;
-    assert!((closed - 704.0).abs() <= 1.0, "collapsed frame {closed}px, WebKit 704px");
+    assert!((closed - collapsed).abs() <= 1.0, "collapsed frame {closed}px, WebKit {collapsed}px");
 
     // A selection in the visible text survives the toggle.
     doc.select_at(40.0, 40.0, Granularity::Word);
@@ -121,7 +141,7 @@ fn quoted_history_toggle_matches_webkit() {
     doc.set_quotes_open(true);
     assert!(doc.quotes_open());
     let open = doc.layout(618.0).frame_height;
-    assert!((open - 7369.0).abs() <= 1.0, "expanded frame {open}px, WebKit 7369px");
+    assert!((open - expanded).abs() <= 1.0, "expanded frame {open}px, WebKit {expanded}px");
     assert_eq!(doc.selection_string(), selected);
 
     doc.set_quotes_open(false);

@@ -29,6 +29,8 @@ repository = "https://github.com/dioxuslabs/blitz"
 resolver = "2"
 
 [features]
+# Only mail-html's integration tests select historical WebKit measurements.
+webkit-reference = []
 accessibility = ["accesskit"]
 autofocus = []
 complex-scripts = ["parley/complex-scripts"]

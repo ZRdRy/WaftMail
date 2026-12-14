@@ -318,8 +318,11 @@ three named unit tests that check the changed behaviour directly. Any other fail
 - **Explicit line height on macOS 26** (`text/parley/stylo_to_parley.rs`). The
   system reader on 26.7.3 advances each line by a whole number of CSS pixels
   at both display scales. Round down after resolving the element's font size
-  and inherited line height. Keep fractional advances on macOS 27 and leave
-  font-derived normal spacing alone. Recheck with `scripts/ci/line-metrics.py`
+  and inherited line height. Normal spacing stays font-derived, with a
+  whole-pixel baseline on 26. Keep fractional advances on macOS 27.
+  The `webkit-reference` dev dependency scopes historical comparisons to
+  their recording version on the test thread. Production and live captures
+  use the host version. Recheck with `scripts/ci/line-metrics.py`
   when the hosted system image changes.
 - **`ui-*` generic families** (`text/parley/stylo_to_parley.rs`). `ui-sans-serif`,
   `ui-serif`, `ui-monospace` and `ui-rounded` map to Parley's generic families. Stylo
@@ -530,8 +533,9 @@ blitz-paint draws it (`render/broken_image.rs`).
 
 - **Zoomed borders on macOS 26** (`device/servo.rs`, `values/specified/border.rs`).
   The Mac reader on that system keeps the thin borders of fitted tables a
-  CSS pixel wide. The device carries a separate flag for snapping borders
-  under zoom below 1. Resolution queries, image selection and painting keep
+  CSS pixel wide. Only the minimum changes under zoom below 1. Wider borders
+  snap to the device pixel, so a 2px border at 80% on a 2× screen measures
+  1.5 CSS pixels. Resolution queries, image selection and painting keep
   the actual display density. Compare the nested-table fixture at both scales.
 - **Bounded scratch buffers** (`traversal_buffer.rs`, `sharing/mod.rs`, `bloom.rs`).
   GCD workers may exit after a single message. Each traversal owns its buffers
@@ -756,7 +760,9 @@ blitz-paint draws it (`render/broken_image.rs`).
   `LineHeight::WholeCssPixels` for the explicit CSS advances from blitz-dom.
   Round ascent and descent before dividing the extra space around the glyphs.
   On the anonymous table fixture the first line then measures 95 CSS pixels
-  at both scales. Keep the fractional baseline for other line-height modes.
+  at both scales. For normal spacing, `WholeCssNormal` applies the same
+  rule per font before combining fallback metrics. Other systems retain
+  fractional baseline placement.
 - **`InlineBox::glue`** passes the above through, for edges pushed by parley_web.
 - **`word-break: break-all` as WebKit** (`layout/line_break.rs`
   `mark_break_all_opportunity`, `layout/data.rs`, `layout/mod.rs` `Style::word_break`). A

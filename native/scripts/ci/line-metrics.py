@@ -122,7 +122,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "target/line-metrics.json")
     parser.add_argument("--reader", type=Path, default=ROOT / "target/release/waftmail-reader-snapshot")
-    parser.add_argument("--check", action="store_true", help="fail on any mismatch over 0.05 CSS px")
+    parser.add_argument("--check", action="store_true", help="require heights, baselines and borders within 0.05 CSS px")
     args = parser.parse_args()
     if platform.system() != "Darwin" or not args.reader.is_file():
         parser.error("requires macOS and a built waftmail-reader-snapshot (--reader PATH)")
@@ -153,8 +153,10 @@ def main():
     info = Path("/System/Library/Frameworks/WebKit.framework/Resources/Info.plist")
     version = plistlib.loads(info.read_bytes()).get("CFBundleVersion") if info.is_file() else None
     failed = [r for r in rows if abs(r["delta"]) > TOLERANCE]
+    geometry_failed = [r for r in geometry if abs(r["delta"]) > TOLERANCE]
     report = dict(macos=platform.mac_ver()[0], architecture=platform.machine(), webkitBuild=version,
-                  tolerance=TOLERANCE, mismatches=len(failed), measurements=rows, geometry=geometry)
+                  tolerance=TOLERANCE, mismatches=len(failed), measurements=rows, geometry=geometry,
+                  geometryMismatches=len(geometry_failed))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"macOS {report['macos']} {report['architecture']} WebKit {version}")
@@ -165,8 +167,8 @@ def main():
     for kind in ("baseline", "border"):
         probes = [r for r in geometry if r["probe"] == kind]
         different = sum(abs(r["delta"]) > TOLERANCE for r in probes)
-        print(f"Diagnostic {kind}: {different}/{len(probes)} differ by more than {TOLERANCE} CSS px")
-    return int(args.check and bool(failed))
+        print(f"{kind}: {different}/{len(probes)} differ by more than {TOLERANCE} CSS px")
+    return int(args.check and bool(failed or geometry_failed))
 
 
 if __name__ == "__main__":

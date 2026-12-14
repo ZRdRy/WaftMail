@@ -91,7 +91,7 @@ mod mac {
             dark: bool,
         );
         pub fn waft_date_picker_close(handle: *mut std::ffi::c_void);
-        pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64) -> i32;
+        pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64);
         pub fn waft_date_picker_hit(handle: *mut std::ffi::c_void, x: f64, y: f64, out: *mut std::ffi::c_char, size: std::ffi::c_ulong);
         pub fn waft_date_picker_value(handle: *mut std::ffi::c_void) -> f64;
         pub fn waft_date_picker_day_point(handle: *mut std::ffi::c_void, year: i32, month: i32, day: i32, x: *mut f64, y: *mut f64) -> bool;
@@ -202,9 +202,7 @@ impl Calendar {
 /// For tests/calendar_e2e.rs (app/custom_snooze/calendar_e2e.rs).
 #[cfg(target_os = "macos")]
 impl Calendar {
-    /// A click at `x`, `y` points from the calendar's top left, as AppKit gets a person's; for
-    /// the log, the view under it and who took the release (its press's own loop, or the
-    /// window after it).
+    /// Queue a click through AppKit and return the name of the view under the point.
     pub fn click(&self, x: f64, y: f64) -> String {
         let mut out = [0 as std::ffi::c_char; 128];
         // SAFETY: the picker made by `open`, not yet closed; on the main thread. `out` is 128
@@ -212,11 +210,8 @@ impl Calendar {
         unsafe {
             mac::waft_date_picker_hit(self.handle, x, y, out.as_mut_ptr(), out.len() as std::ffi::c_ulong);
             let hit = std::ffi::CStr::from_ptr(out.as_ptr()).to_string_lossy().into_owned();
-            let release = match mac::waft_date_picker_click(self.handle, x, y) {
-                1 => "its loop",
-                _ => "the window",
-            };
-            format!("on {hit}, release taken by {release}")
+            mac::waft_date_picker_click(self.handle, x, y);
+            hit
         }
     }
 

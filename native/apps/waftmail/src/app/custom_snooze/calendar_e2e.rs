@@ -85,19 +85,18 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
         .map_err(gone)?
         .ok_or("the calendar closed")?
         .ok_or_else(|| format!("the calendar doesn't show {day}"))?;
-    let (how, picked) = this
+    let hit = this
         .update(cx, |app, _| {
             calendar(app, |c| {
                 if c.shown_value() != before || value(app) != before {
                     return Err(format!("selection changed while locating {day}"));
                 }
-                let how = c.click(point.0, point.1);
-                Ok((how, c.shown_value()))
+                Ok(c.click(point.0, point.1))
             })
         })
         .map_err(gone)?
         .ok_or("the calendar closed")??;
-    println!("[calendar-e2e] click {how}, picker {picked:?}");
+    println!("[calendar-e2e] queued click on {hit}");
     let started = Instant::now();
     loop {
         cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -107,7 +106,14 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
         })
         .map_err(gone)?;
         if now != before || started.elapsed() > Duration::from_secs(3) {
-            println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}", point.0, point.1);
+            let (picked, state) = this
+                .update(cx, |app, _| calendar(app, |c| (c.shown_value(), c.describe())))
+                .map_err(gone)?
+                .ok_or("the calendar closed during the click")?;
+            println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}, picker {picked:?}, {state}", point.0, point.1);
+            if picked != now {
+                return Err(format!("picker {picked:?} and field {now:?} disagree after clicking {day}"));
+            }
             return Ok(now);
         }
     }

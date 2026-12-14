@@ -66,6 +66,8 @@ pub mod broken_image;
 pub mod selection_paint;
 /// Implementations that interact with servo's style engine
 mod stylo;
+#[cfg(feature = "webkit-reference")]
+pub use stylo::{with_webkit_26_metrics, with_webkit_27_metrics};
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
 pub mod text;

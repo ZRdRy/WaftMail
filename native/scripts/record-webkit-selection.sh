@@ -11,7 +11,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=crates/mail-html/tests/webkit-selection
-mkdir -p target
+out=${WAFT_WEBKIT_ACTION_DIR:-$dir}
+mkdir -p target "$out"
 [[ -x target/webkit-selection && target/webkit-selection -nt scripts/webkit-selection.swift ]] \
   || swiftc -O scripts/webkit-selection.swift -o target/webkit-selection
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/webkit-selection.XXXXXX")
@@ -33,6 +34,6 @@ for case in cases:
     d = json.load(open(os.path.join(tmp, name + "." + case + ".out.json")))
     result[case] = {k: d.get(k) for k in ("string", "copy", "startChar", "endChar", "start", "end", "rects", "points", "height")}
 json.dump(result, open(out, "w"), indent=1, ensure_ascii=False, sort_keys=True)' \
-    "$name" "$dir/$name.cases.json" "$tmp" "$dir/$name.webkit.json"
+    "$name" "$dir/$name.cases.json" "$tmp" "$out/$name.webkit.json"
   echo "recorded $name"
 done

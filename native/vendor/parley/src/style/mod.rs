@@ -84,6 +84,9 @@ pub enum LineHeight {
     /// WAFTMAIL: an explicit CSS line height with an integral text baseline.
     /// Only requested for the system reader on macOS 26.
     WholeCssPixels(f32),
+    /// Font-derived spacing with the integral baseline used by macOS 26 WebKit.
+    /// As with NORMAL, fallback fonts can enlarge the line.
+    WholeCssNormal,
 }
 
 impl Default for LineHeight {
@@ -98,6 +101,7 @@ impl LineHeight {
 
     pub(crate) fn nearly_eq(self, other: Self) -> bool {
         match (self, other) {
+            (Self::WholeCssNormal, Self::WholeCssNormal) => true,
             (Self::MetricsRelative(a), Self::MetricsRelative(b))
             | (Self::FontSizeRelative(a), Self::FontSizeRelative(b))
             | (Self::Absolute(a), Self::Absolute(b))
@@ -129,6 +133,7 @@ impl LineHeight {
     /// 16.965px (an `<h3>` in 14.5px text) is 1.7 × 16.953125, 28.8125px, not 28.828125px.
     pub(crate) fn resolve(self, font_size: f32, metrics: &FontMetrics, quantize: bool) -> f32 {
         match self {
+            Self::WholeCssNormal => Self::NORMAL.resolve(font_size, metrics, quantize),
             Self::Absolute(value) | Self::WholeCssPixels(value) => value,
             Self::FontSizeRelative(value) if quantize => {
                 let font_size = (font_size * 64.).trunc() / 64.;

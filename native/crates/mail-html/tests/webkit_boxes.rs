@@ -141,6 +141,7 @@ fn compare(page: &str, tolerance: f64, webkit: &Boxes, native: &Boxes) -> Vec<St
 #[test]
 fn native_layout_matches_webkit() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/webkit-boxes");
+    let recorded = std::env::var_os("WAFT_WEBKIT_BOX_DIR").map(std::path::PathBuf::from);
     let mut pages: Vec<_> = fs::read_dir(&dir)
         .expect("tests/webkit-boxes")
         .map(|entry| entry.unwrap().path())
@@ -153,11 +154,39 @@ fn native_layout_matches_webkit() {
     for path in &pages {
         let page = path.file_stem().unwrap().to_str().unwrap();
         let html = fs::read_to_string(path).unwrap();
-        let json = fs::read_to_string(dir.join(format!("{page}.webkit.json")))
+        let json = fs::read_to_string(recorded.as_ref().unwrap_or(&dir).join(format!("{page}.webkit.json")))
             .unwrap_or_else(|_| panic!("{page}.webkit.json: run scripts/record-webkit-boxes.sh {page}"));
-        failures.extend(compare(page, page_tolerance(&html), &webkit_boxes(&json), &native_boxes(&html)));
+        let native = if recorded.is_some() {
+            native_boxes(&html)
+        } else {
+            blitz_dom::with_webkit_27_metrics(|| native_boxes(&html))
+        };
+        failures.extend(compare(page, page_tolerance(&html), &webkit_boxes(&json), &native));
     }
     assert!(failures.is_empty(), "layout differs from WebKit:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn macos_26_keeps_normal_baselines_and_zoomed_borders_at_the_measured_positions() {
+    // WebKit 21624.5.1.11.3 on macOS 26.7.3, run 49358931028.
+    // The inline block's bottom is the baseline. At 16px Arial this is 14px
+    // from the line top. The fractional policy places it over half a pixel lower.
+    let normal = r#"<html><body style="margin:0"><div style="font-family:Arial;font-size:16px"><span>x<div style="display:inline-block;width:3px;height:3px"></div></span></div></body></html>"#;
+    let table = include_str!("webkit-boxes/anonymous-tables.html");
+    let border = r#"<meta name="device-scale" content="2"><body style="margin:0"><article style="zoom:0.8;border-top:2px solid"></article></body>"#;
+    blitz_dom::with_webkit_26_metrics(|| {
+        let line = native_boxes(&format!("<!doctype html>{normal}"));
+        assert_eq!(line[3].0, "div");
+        assert_eq!(line[3].1[1] + line[3].1[3] - line[1].1[1], 14.);
+        assert_eq!(native_boxes(table)[0].1[3], 299.5);
+        blitz_dom::with_webkit_27_metrics(|| {
+            assert_eq!(native_boxes(table)[0].1[3], 306.296875);
+        });
+        assert_eq!(native_boxes(table)[0].1[3], 299.5);
+        let article = native_boxes(&format!("<!doctype html>{border}"));
+        assert_eq!(article[1].0, "article");
+        assert_eq!(article[1].1[3], 1.5);
+    });
 }
 
 #[test]

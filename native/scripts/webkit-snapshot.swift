@@ -82,6 +82,14 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
     override init() {
         let config = WKWebViewConfiguration()
         config.suppressesIncrementalRendering = true
+        if args.contains("--box-reference") {
+            // The native reader scrolls outside the mail frame. A non-overlay
+            // vertical scrollbar in this standalone view can steal 17px from
+            // the 716px comparison, even if only the final margin overflows.
+            let script = "document.documentElement.style.setProperty('scrollbar-width','none','important')"
+            config.userContentController.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: cssWidth, height: 300), configuration: config)
         web.setValue(false, forKey: "drawsBackground")
         if hidpi {

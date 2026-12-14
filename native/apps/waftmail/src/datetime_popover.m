@@ -21,6 +21,8 @@ typedef void (*WaftDateChosen)(double ms);
 @interface WaftDatePickerWindow : NSWindow
 #ifdef WAFT_CALENDAR_TEST
 @property (nonatomic, strong) NSEvent *testPress;
+@property (nonatomic) BOOL testDown;
+@property (nonatomic) BOOL testAction;
 #endif
 @end
 
@@ -100,6 +102,22 @@ typedef void (*WaftDateChosen)(double ms);
 @end
 
 @implementation WaftCalendarView
+#ifdef WAFT_CALENDAR_TEST
+- (void)mouseDown:(NSEvent *)event
+{
+    WaftDatePickerWindow *window = (WaftDatePickerWindow *)self.window;
+    if (!window.testPress || event.eventNumber != window.testPress.eventNumber) {
+        [super mouseDown:event];
+        return;
+    }
+    window.testDown = YES;
+    @try {
+        [super mouseDown:event];
+    } @finally {
+        window.testPress = nil;
+    }
+}
+#endif
 - (BOOL)acceptsFirstResponder
 {
     return NO;
@@ -171,6 +189,10 @@ typedef void (*WaftDateChosen)(double ms);
 {
     if (sender != self.picker || !self.chosen)
         return;
+#ifdef WAFT_CALENDAR_TEST
+    if (self.window.testDown)
+        self.window.testAction = YES;
+#endif
     self.chosen([[self.picker dateValue] timeIntervalSince1970] * 1000.0);
 }
 @end
@@ -229,52 +251,34 @@ void waft_date_picker_close(void *handle)
 
 // For tests/calendar_e2e.rs: a click at (x, y) points from the calendar's top left, sent to its
 // window as a person's would arrive; the picker's date; whether the window is on screen.
-int waft_date_picker_click(void *handle, double x, double y)
+void waft_date_picker_click(void *handle, double x, double y)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
-    NSWindow *window = picker.window;
+    WaftDatePickerWindow *window = picker.window;
     NSPoint point = NSMakePoint(x, NSHeight(window.frame) - y);
-#ifdef WAFT_CALENDAR_TEST
-    // The older AppKit tracker can also read the *screen* pointer directly.
-    // Align only this test child window for the duration of sendEvent: so a
-    // poll of either coordinate system sees the very same cell. No cursor
-    // warping, global event injection or accessibility permission required.
-    NSPoint original = window.frame.origin;
-    NSPoint pointer = NSEvent.mouseLocation;
-#endif
+    [window displayIfNeeded];
     NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
     static NSInteger pressNumber = 0;
     NSInteger number = ++pressNumber;
     NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now - 0.04
                                    windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:1];
+    NSEvent *held = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:point modifierFlags:0 timestamp:now - 0.02
+                                   windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:1];
     NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0 timestamp:now
                                  windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:0];
-    // The picker follows the press in a loop of its own that waits for the release, as AppKit
-    // controls do: the release is queued first, for that loop to find, or the press never
-    // returns (where the system reports no button down, as on CI's machines, the loop waits).
-    @try {
 #ifdef WAFT_CALENDAR_TEST
-        [window setFrameOrigin:NSMakePoint(pointer.x - point.x, pointer.y - point.y)];
-        picker.window.testPress = down;
-        NSEvent *hover = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:point modifierFlags:0 timestamp:now - 0.05
-                                        windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
-        [window sendEvent:hover];
+    window.testDown = NO;
+    window.testAction = NO;
+    window.testPress = down;
 #endif
-        [NSApp postEvent:up atStart:YES];
-        [window sendEvent:down];
-        // If the press didn't start a tracking loop, dispatch our release through
-        // the window. Never dequeue a different window's or a user's mouse-up.
-        NSEvent *left = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:NO];
-        if (left != up)
-            return 1;
-        [window sendEvent:[NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]];
-        return 2;
-    } @finally {
-#ifdef WAFT_CALENDAR_TEST
-        picker.window.testPress = nil;
-        [window setFrameOrigin:original];
-#endif
-    }
+    // Let NSApplication dispatch the press after the GPUI update returns.
+    // Sending it directly to NSWindow leaves NSApp.currentEvent unrelated
+    // to the press. Queue in reverse order so the cell's tracking loop has
+    // both a held sample at the same point and its release. Only this app's
+    // event queue is involved. Never move the pointer or the child window.
+    [NSApp postEvent:up atStart:YES];
+    [NSApp postEvent:held atStart:YES];
+    [NSApp postEvent:down atStart:YES];
 }
 
 // The class of the view under `x`, `y` (from the calendar's top left), for the test's log.
@@ -395,6 +399,9 @@ void waft_date_picker_describe(void *handle, char *out, unsigned long size)
     NSString *text = [NSString stringWithFormat:@"locale %@, first weekday %lu, app active %d, window %.0fx%.0f, scale %.0f",
                                                 locale.localeIdentifier, (unsigned long)calendar.firstWeekday, (int)NSApp.isActive,
                                                 NSWidth(frame), NSHeight(frame), picker.window.backingScaleFactor];
+#ifdef WAFT_CALENDAR_TEST
+    text = [text stringByAppendingFormat:@", picker down %d, action %d", (int)picker.window.testDown, (int)picker.window.testAction];
+#endif
     strlcpy(out, text.UTF8String, size);
 }
 

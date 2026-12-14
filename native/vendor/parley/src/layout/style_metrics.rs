@@ -143,19 +143,10 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
         // with a set line height out from the font's exact ascent and descent (half-leading
         // unrounded, in 1/64px layout units): a 14.5px span in the system font inside a
         // Helvetica block with `line-height: 1.7` makes a 25.2px line, not 24.65px.
-        let whole_pixels = quantize && matches!(style.line_height, LineHeight::MetricsRelative(_));
+        let whole_pixels = quantize
+            && matches!(style.line_height, LineHeight::MetricsRelative(_) | LineHeight::WholeCssNormal);
         let mut metrics =
-            StyleMetrics::from_font(&font_metrics, line_height, whole_pixels, quantize);
-        if matches!(style.line_height, LineHeight::WholeCssPixels(_)) {
-            // WAFTMAIL: WebKit 21624 places the baseline on a whole CSS pixel.
-            // Give any odd pixel of leading to the bottom. Using the fractional
-            // descent here makes a line with an 88px inline table 95.078125px
-            // tall instead of 95px (anonymous-tables, both display scales).
-            let ascent = font_metrics.ascent.round();
-            let descent = font_metrics.content_descent.round();
-            metrics.over = ascent + ((line_height - ascent - descent) * 0.5).floor();
-            metrics.under = line_height - metrics.over;
-        }
+            StyleMetrics::from_font(&font_metrics, line_height, whole_pixels, style.line_height);
         metrics.font_size = style.font_size;
 
         if index == 0 {
@@ -235,7 +226,7 @@ impl BoxMetrics {
     /// 14px, and text (drawn at the baseline rounded to a pixel) sits a pixel lower. Measured on
     /// macOS 27 with inline-blocks on the baseline: Arial, Helvetica, Georgia, the system font
     /// and PingFang SC at 14.5, 16 and 20px, alone and with fallback fonts on the line.
-    pub(crate) fn from_font(font: &FontMetrics, line_height: f32, quantize: bool) -> Self {
+    pub(crate) fn from_font(font: &FontMetrics, line_height: f32, quantize: bool, mode: LineHeight) -> Self {
         // WAFTMAIL: the content area reaches down to the text box descent WebKit uses, which is
         // lower than the line spacing descent for Hiragino, and the leading is shared around
         // it: a 15px Hiragino text box is 16.2px tall and sits 4.65px down a 25.5px line, not
@@ -246,8 +237,15 @@ impl BoxMetrics {
         } else {
             (font.ascent, font.content_descent)
         };
-        let half_leading = (line_height - (font.ascent + font.content_descent)) / 2.;
-        let over = font.ascent + half_leading;
+        let over = if matches!(mode, LineHeight::WholeCssPixels(_) | LineHeight::WholeCssNormal) {
+            // WAFTMAIL: WebKit 21624 gives odd leading to the bottom, including
+            // when fallback text enlarges a normal line. Round the baseline
+            // for each font before taking the maximum above and below it.
+            let top = font.ascent.round();
+            top + ((line_height - top - font.content_descent.round()) * 0.5).floor()
+        } else {
+            font.ascent + (line_height - (font.ascent + font.content_descent)) / 2.
+        };
         Self {
             ascent,
             descent,
@@ -274,8 +272,8 @@ impl StyleMetrics {
     /// `whole_pixels` rounds the box (see [`BoxMetrics::from_font`]). WAFTMAIL: the x-height
     /// stays exact whether or not the layout is quantized, as WebKit centres
     /// `vertical-align: middle` boxes on half of it unrounded.
-    fn from_font(font: &FontMetrics, line_height: f32, whole_pixels: bool, _quantize: bool) -> Self {
-        let box_metrics = BoxMetrics::from_font(font, line_height, whole_pixels);
+    fn from_font(font: &FontMetrics, line_height: f32, whole_pixels: bool, mode: LineHeight) -> Self {
+        let box_metrics = BoxMetrics::from_font(font, line_height, whole_pixels, mode);
         // Fonts without an `OS/2.sxHeight` get the same estimate Gecko and Blink use
         // (`DEFAULT_XHEIGHT_FACTOR`); css-inline-3 §A.2 suggests measuring the `x` glyph or
         // `0.5em` instead, but this keeps us in line with browsers.

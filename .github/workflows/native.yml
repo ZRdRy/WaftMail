@@ -238,15 +238,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        run: bash scripts/ci/check-reader-actions.sh
+
       # crates/mail-html's WebKit boxes were recorded on another Mac (its fonts, its macOS); see
       # known-failures.txt. Here they are recorded again with this runner's WebKit, in this
-      # checkout only, and the native layout is compared against those.
+      # fresh directory, and the native layout is compared against those.
       - name: WebKit boxes recorded on this runner
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
         continue-on-error: true
         run: |
+          WAFT_WEBKIT_BOX_DIR="$(mktemp -d "$RUNNER_TEMP/waft-boxes.XXXXXX")"
+          export WAFT_WEBKIT_BOX_DIR
           scripts/record-webkit-boxes.sh > /dev/null
-          git diff --stat -- crates/mail-html/tests/webkit-boxes | tail -n 1
           cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
 
       # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
@@ -308,7 +313,7 @@ jobs:
           PY
       # Keep the runner's actual WebKit metrics with the comparisons. The
       # hosted macOS 26 and local macOS 27 engines can differ in line height.
-      - name: Measure WebKit and native line heights at both display scales
+      - name: Check WebKit line heights, baselines and borders at both display scales
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         run: |
           python3 scripts/ci/line-metrics.py --check --out target/compare/line-metrics.json
@@ -364,6 +369,10 @@ jobs:
             native/target/compare/each/corpus-text-only/*.boxes.json
             native/target/compare/each/corpus-plain-paragraphs/*.boxes.json
             native/target/compare/each/corpus-declares-a-dark-scheme/*.boxes.json
+            native/target/compare/columns/*/fixture-05-*.boxes.json
+            native/target/compare/columns/*/fixture-09-*.boxes.json
+            native/target/compare/columns/*/fixture-10-*.boxes.json
+            native/target/compare/columns/*/fixture-15-*.boxes.json
           if-no-files-found: ignore
           retention-days: 7
 
