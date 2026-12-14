@@ -289,7 +289,7 @@ fn the_security_card_works_as_in_the_app() {
     let proxy_addr = servers.block_on(proxy(&tls, seen.clone()));
     let proxy_url = format!("http://{proxy_addr}");
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command
         .arg("--data-dir")
         .arg(root.join("data"))

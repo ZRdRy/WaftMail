@@ -98,6 +98,21 @@ pub fn paste_parts(item: &ClipboardItem, system_html: impl FnOnce() -> Option<St
     (files, text, html)
 }
 
+/// A stretch of a spelling (or grammar) mark on one row, for the host's painter: the text's
+/// left and right edges, the top of its glyph box and its ascent (window coordinates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpellRun {
+    pub x0: Pixels,
+    pub x1: Pixels,
+    pub text_top: Pixels,
+    pub ascent: Pixels,
+    pub font_size: Pixels,
+    pub grammar: bool,
+}
+
+/// Draws a [`SpellRun`] (the host's marker: WebKit's dots on the Mac).
+pub type SpellPainter = Rc<dyn Fn(&mut Window, SpellRun)>;
+
 /// What the editor tells its host.
 #[derive(Clone, Debug)]
 pub enum RichTextEvent {
@@ -132,6 +147,9 @@ pub struct SecondaryClick {
     pub selection_bounds: Bounds<Pixels>,
     /// Bold, italic and underline at the selection.
     pub marks: [bool; 3],
+    /// Whether there is something to undo and to redo.
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -183,6 +201,15 @@ pub struct RichTextEditor {
     seen_version: u64,
     seen_selection: Selection,
     seen_stored_marks: Option<Vec<crate::Mark>>,
+    /// Text typed (or committed by an input method) since the host last asked
+    /// ([`RichTextEditor::take_typed`]).
+    typed: Option<String>,
+    /// The host's spelling marks, in document positions, and how it draws them.
+    spelling: Vec<(Range<usize>, bool)>,
+    spell_painter: Option<SpellPainter>,
+    /// Whether a secondary click selects the word under it (WebKit on the Mac) or only moves
+    /// the caret there (WebView2, WebKitGTK).
+    secondary_click_selects_word: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -325,6 +352,10 @@ impl RichTextEditor {
             seen_version,
             seen_selection,
             seen_stored_marks,
+            typed: None,
+            spelling: Vec::new(),
+            spell_painter: None,
+            secondary_click_selects_word: cfg!(target_os = "macos"),
             _subscriptions: subscriptions,
         }
     }
@@ -783,11 +814,78 @@ impl RichTextEditor {
         self.paste(false, window, cx);
     }
 
+    /// Whether a secondary click selects the word under it (on by default on the Mac only).
+    pub fn set_secondary_click_selects_word(&mut self, on: bool) {
+        self.secondary_click_selects_word = on;
+    }
+
+    /// Paste as plain text (WebView2's and WebKitGTK's menu item), as Shift-Command-V pastes.
+    pub fn paste_clipboard_as_plain_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(true, window, cx);
+    }
+
     /// Make Upper Case, Make Lower Case or Capitalize (`change`) over the selection
     /// (`Editor::change_selected_text`).
     pub fn transform_selection(&mut self, change: impl Fn(&str) -> String, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.change_selected_text(change);
         self.sync(window, cx);
+    }
+
+    /// The text typed (or committed by an input method) since the last call, for the host's
+    /// spelling checks, which run on typing and not on pasting.
+    pub fn take_typed(&mut self) -> Option<String> {
+        self.typed.take()
+    }
+
+    /// The document as the platform's text input sees it (blocks on lines of their own), and
+    /// the selection in it (byte offsets).
+    pub fn input_text(&mut self) -> (String, Range<usize>) {
+        let doc = self.editor.doc().clone();
+        let (from, to) = (self.editor.selection().from(&doc), self.editor.selection().to(&doc));
+        let flat = self.flat();
+        let byte = |pos: usize| flat.byte_for_utf16(flat.utf16_for_pos(pos));
+        (flat.text.clone(), byte(from)..byte(to))
+    }
+
+    fn pos_for_input_byte(flat: &FlatText, byte: usize) -> usize {
+        let byte = layout::floor_char_boundary(&flat.text, byte.min(flat.text.len()));
+        flat.pos_for_utf16(flat.text[..byte].encode_utf16().count())
+    }
+
+    /// Puts `text` over `range` (byte offsets in [`Self::input_text`]) as one plain edit, with
+    /// a caret at its end staying after it: a spelling guess or a substitution.
+    pub fn replace_input_range(&mut self, range: Range<usize>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let flat = self.flat();
+        let (from, to) = (Self::pos_for_input_byte(&flat, range.start), Self::pos_for_input_byte(&flat, range.end));
+        let mut tr = self.editor.tr();
+        tr.insert_text(text, Some((from, to)));
+        self.editor.dispatch(tr);
+        self.sync(window, cx);
+    }
+
+    /// Selects `range` (byte offsets in [`Self::input_text`]): Check Document Now's word.
+    pub fn select_input_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let flat = self.flat();
+        let (from, to) = (Self::pos_for_input_byte(&flat, range.start), Self::pos_for_input_byte(&flat, range.end));
+        let sel = self.text_selection(from, to);
+        self.set_selection(sel, false);
+        self.sync(window, cx);
+    }
+
+    /// The host's spelling marks (byte ranges in [`Self::input_text`], each with whether it
+    /// marks grammar) and what draws them; no painter draws none.
+    pub fn set_spelling(&mut self, marks: &[(Range<usize>, bool)], painter: Option<SpellPainter>, cx: &mut Context<Self>) {
+        let flat = self.flat();
+        let spelling: Vec<(Range<usize>, bool)> = marks
+            .iter()
+            .map(|(r, grammar)| (Self::pos_for_input_byte(&flat, r.start)..Self::pos_for_input_byte(&flat, r.end), *grammar))
+            .filter(|(r, _)| r.start < r.end)
+            .collect();
+        if spelling != self.spelling || painter.is_some() != self.spell_painter.is_some() {
+            cx.notify();
+        }
+        self.spelling = spelling;
+        self.spell_painter = painter;
     }
 
     /// A secondary click at `position` (window coordinates), as WebKit takes one in a
@@ -804,7 +902,10 @@ impl RichTextEditor {
         if !(from < to && at.is_some_and(|at| at >= from && at < to)) {
             self.drag = None;
             self.goal_x = None;
-            match (at, layout.hit(local)) {
+            // WebKit on the Mac selects the word under the pointer; WebView2 and WebKitGTK
+            // only move the caret there.
+            let word = if self.secondary_click_selects_word { at } else { None };
+            match (word, layout.hit(local)) {
                 (Some(at), _) => {
                     let (a, b) = word_range(&layout, at);
                     let sel = self.text_selection(a, b);
@@ -832,6 +933,8 @@ impl RichTextEditor {
             selected: byte(from)..byte(to),
             selection_bounds,
             marks: [self.is_active(Format::Bold), self.is_active(Format::Italic), self.is_active(Format::Underline)],
+            can_undo: self.editor.can_undo(),
+            can_redo: self.editor.can_redo(),
         })
     }
 
@@ -1151,6 +1254,7 @@ impl EntityInputHandler for RichTextEditor {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         ime_log!("replace_text_in_range({range:?}, {text:?}) marked={:?}", self.marked);
         let (from, to) = self.input_range(range);
+        self.typed.get_or_insert_with(String::new).push_str(text);
         if self.marked.take().is_some() || self.editor.is_composing() {
             // The composition is committed: its text replaces the marked text, then the input
             // rules get their chance (`compositionend`).

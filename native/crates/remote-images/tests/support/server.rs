@@ -3,7 +3,8 @@
 //! HTTP listener that only records what reaches it. Nothing leaves the machine.
 //!
 //! Paths (any query string is ignored unless named):
-//! - `/png/<w>x<h>[/<anything>]` a PNG of that size (`?delay=<ms>` waits first; `?cache=<v>`
+//! - `/png/<w>x<h>[/<anything>]` a PNG of that size (`?hold=<key>` waits until the test calls
+//!   `release(<key>)`; `?delay=<ms>` waits first; `?cache=<v>`
 //!   sends `Cache-Control: <v>`, percent-decoded; `?etag=<t>` sends `ETag: "<t>"` and answers
 //!   `304 Not Modified` to a request whose `If-None-Match` is that tag)
 //! - `/status/<code>` that status, with a PNG body
@@ -16,6 +17,7 @@
 //! - `/cookie` a PNG with `Set-Cookie`
 //! - `/bomb` a PNG header claiming 20000×20000 pixels
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,6 +25,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 
 /// One request the server saw.
@@ -48,6 +51,14 @@ pub struct ImageServer {
     pub plain_hits: Arc<Mutex<usize>>,
     /// The most requests being answered at the same time.
     pub peak: Arc<AtomicUsize>,
+    holds: Arc<Holds>,
+}
+
+/// The `?hold=` keys released so far, and a wake-up for the answers waiting on one.
+#[derive(Default)]
+struct Holds {
+    released: Mutex<HashSet<String>>,
+    changed: Notify,
 }
 
 impl ImageServer {
@@ -59,17 +70,19 @@ impl ImageServer {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let peak = Arc::new(AtomicUsize::new(0));
         let in_flight = Arc::new(AtomicUsize::new(0));
+        let holds = Arc::new(Holds::default());
         {
-            let (seen, peak) = (seen.clone(), peak.clone());
+            let (seen, peak, holds) = (seen.clone(), peak.clone(), holds.clone());
             tokio::spawn(async move {
                 loop {
                     let Ok((socket, _)) = listener.accept().await else { return };
-                    let (acceptor, seen, peak, in_flight) = (acceptor.clone(), seen.clone(), peak.clone(), in_flight.clone());
+                    let (acceptor, seen, peak, in_flight, holds) =
+                        (acceptor.clone(), seen.clone(), peak.clone(), in_flight.clone(), holds.clone());
                     tokio::spawn(async move {
                         if let Ok(stream) = acceptor.accept(socket).await {
                             let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                             peak.fetch_max(now, Ordering::SeqCst);
-                            serve(stream, addr, seen).await;
+                            serve(stream, addr, seen, holds).await;
                             in_flight.fetch_sub(1, Ordering::SeqCst);
                         }
                     });
@@ -91,7 +104,14 @@ impl ImageServer {
                 }
             });
         }
-        ImageServer { addr, plain_addr, ca_pem, seen, plain_hits, peak }
+        ImageServer { addr, plain_addr, ca_pem, seen, plain_hits, peak, holds }
+    }
+
+    /// Lets the answers held by `?hold=<key>` go, and any asked for later.
+    #[allow(dead_code)]
+    pub fn release(&self, key: &str) {
+        self.holds.released.lock().unwrap().insert(key.to_owned());
+        self.holds.changed.notify_waiters();
     }
 
     pub fn url(&self, path: &str) -> url::Url {
@@ -193,7 +213,7 @@ async fn respond<S: AsyncWrite + Unpin>(stream: &mut S, status: &str, extra: &st
     let _ = stream.flush().await;
 }
 
-async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, addr: SocketAddr, seen: Arc<Mutex<Vec<Seen>>>) {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, addr: SocketAddr, seen: Arc<Mutex<Vec<Seen>>>, holds: Arc<Holds>) {
     let Some(request) = read_request(&mut stream).await else { return };
     seen.lock().unwrap().push(request.clone());
     let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
@@ -203,6 +223,16 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, addr: SocketAdd
     if let Some(size) = path.strip_prefix("/png/") {
         let size = size.split('/').next().unwrap_or("");
         let (w, h) = size.split_once('x').map(|(w, h)| (w.parse().unwrap_or(1), h.parse().unwrap_or(1))).unwrap_or((1, 1));
+        if let Some(key) = param("hold") {
+            loop {
+                // Made before the check, so a release between the two still wakes it.
+                let changed = holds.changed.notified();
+                if holds.released.lock().unwrap().contains(&key) {
+                    break;
+                }
+                changed.await;
+            }
+        }
         if let Some(ms) = param("delay").and_then(|d| d.parse::<u64>().ok()) {
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }

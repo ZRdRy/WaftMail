@@ -38,6 +38,8 @@ mod motion;
 mod move_targets;
 mod scrollbar;
 mod snooze;
+/// Spelling and substitutions in the text fields, as WebKit does them.
+mod spelling;
 // The startup card for mail data that can't be opened, and the card for a window that failed
 // to draw (src/main.tsx's StartupGate and AppErrorBoundary).
 mod startup;
@@ -269,11 +271,15 @@ fn main() {
     // which shows most on light text in dark mode. Mail bodies are drawn with smoothing, as the
     // reader's frame sets `auto` (see widgets::Smoothed).
     gpui::set_font_smoothing(false);
+    // `font-feature-settings: "cv02", "cv03", "cv04", "cv11"` on the interface (index.css);
+    // mail is drawn without them (widgets::Smoothed).
+    gpui::set_default_font_features(widgets::interface_font_features());
     #[cfg(feature = "ui-snapshot")]
     if let Some(out) = snapshot {
         let (lang, theme) = app::settings::startup_look(mailbox.core.as_ref(), lang, theme);
         let opts = Options { lang, theme, backdrop, select, demo, mail };
         if let Err(e) = ui_snapshot::run(&out, scale, window_size, mailbox, opts) {
+            // scripts/ci/check-release-binary.sh recognizes this feature by this message.
             eprintln!("could not draw the window: {e:#}");
             std::process::exit(1);
         }
@@ -336,10 +342,15 @@ fn main() {
         // where it was last time unless --size asks for a size.
         let open_main: Rc<dyn Fn(model::Mailbox, Options, Option<WindowBounds>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>> =
             Rc::new(move |mailbox: model::Mailbox, opts: Options, at: Option<WindowBounds>, show: bool, cx: &mut App| {
-                let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+                let mut bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+                // At a whole point, as tao centres the desktop window: from a half point AppKit
+                // widens the window by a pixel on a 1x screen (--size 963x820 came out 964 wide,
+                // past the one-column breakpoint).
+                bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
                 let restored = at.or_else(|| if sized { None } else { system::window::restored_bounds(mailbox.core.as_ref(), cx) });
+                let asked = restored.unwrap_or(WindowBounds::Windowed(bounds));
                 let options = WindowOptions {
-                    window_bounds: Some(restored.unwrap_or(WindowBounds::Windowed(bounds))),
+                    window_bounds: Some(asked),
                     show,
                     focus: show,
                     // On macOS the content runs under a transparent title bar, the window buttons over
@@ -359,6 +370,7 @@ fn main() {
                     let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
                     window.focus(&view.read(cx).focus.clone(), cx);
                     system::attach_main_window(window, &view, cx);
+                    system::window::keep_asked_size(window, &asked);
                     view
                 })
             });

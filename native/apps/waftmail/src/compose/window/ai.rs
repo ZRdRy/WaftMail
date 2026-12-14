@@ -307,7 +307,7 @@ impl AiHost for ComposeWindow {
     fn host_ai_save(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>> {
         match (ai_ui::main_app(cx), self.ai_core()) {
             (Some(main), _) => main.update(cx, |app, cx| app.host_ai_save(req, cx)),
-            (None, Some(core)) => cx.background_spawn(async move { core.save_ai_config(req).map_err(|e| e.to_string()) }),
+            (None, Some(core)) => cx.background_spawn(crate::app::saves::guarded(async move { core.save_ai_config(req).map_err(|e| e.to_string()) })),
             (None, None) => Task::ready(Err("AI 服务未配置".to_owned())),
         }
     }

@@ -10,7 +10,7 @@
 //   --wait S          let S seconds pass
 //   --js EXPR         evaluate EXPR; prints `[js] <result>` (JSON.stringify it for objects)
 //   --type TEXT       type TEXT into the focused element, a key press per character
-//   --key NAME        press down, up, enter, escape, tab or backspace (⌘ keys need a menu this
+//   --key NAME        press down, up, enter, escape, tab, shift-tab or backspace (⌘ keys need a menu this
 //                     tool hasn't; select text with --js "….select()")
 //   --click X,Y       click at page coordinates (CSS px from the top left)
 //   --click-top X,Y   click there in whichever of the tool's windows is on top at that point
@@ -145,6 +145,8 @@ final class Driver: NSObject, WKNavigationDelegate {
                 "enter": ("\r", 36, []),
                 "escape": ("\u{1b}", 53, []),
                 "tab": ("\t", 48, []),
+                // AppKit's Shift+Tab: the back-tab character with Shift down.
+                "shift-tab": ("\u{19}", 48, [.shift]),
                 "backspace": ("\u{7f}", 51, []),
             ]
             guard let (chars, code, flags) = keys[name] else { FileHandle.standardError.write("unknown key \(name)\n".data(using: .utf8)!); exit(2) }

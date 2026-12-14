@@ -12,7 +12,7 @@ use std::time::Duration;
 
 #[test]
 fn the_calendar_chooses_days_within_the_limit_and_follows_the_field() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .args(["--lang", "zh-CN", "--select", "t01", "--demo", "custom-snooze-calendar-e2e"])
         .stdout(Stdio::piped())
         .spawn()

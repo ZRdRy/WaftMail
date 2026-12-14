@@ -1,6 +1,8 @@
 mod background;
 mod border;
 mod box_shadow;
+// WAFTMAIL: an `<img>` with no picture, drawn as WebKit draws it.
+mod broken_image;
 mod clip_path;
 mod form_controls;
 mod inline_box;
@@ -849,7 +851,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 );
             }
         }
-        let (top, bottom) = (top.round(), bottom.round().max(top.round()));
+        // Snapped as layout snaps box edges (to device pixels, `layout_device_scale`)
+        let snap = self.dom.layout_device_scale();
+        let round = |v: f32| (v * snap).round() / snap;
+        let (top, bottom) = (round(top), round(bottom).max(round(top)));
         let mut grid = *layout;
         grid.size.height = bottom - top;
         let mut frame = create_css_rect(style, &grid, self.scale);
@@ -1531,6 +1536,11 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_image(&self, scene: &mut impl PaintScene) {
+        // WAFTMAIL: an `<img>` with no picture shows its alt text (`render/broken_image.rs`).
+        if let Some(broken) = self.element.broken_image.as_deref() {
+            self.draw_broken_image(scene, broken);
+            return;
+        }
         if let Some(image) = self.element.raster_image_data() {
             let content_box = self.frame.content_box();
             let width = content_box.width() as u32;

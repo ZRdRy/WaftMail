@@ -416,10 +416,10 @@ impl WaftApp {
             let result = self.sample_mark_read(&scope);
             return self.marked_read(Ok(result), cx);
         };
-        let task = cx.background_spawn(async move {
+        let task = cx.background_spawn(crate::app::saves::guarded(async move {
             core.mark_folder_read(scope.account_id.as_deref(), &scope.folder_role, scope.folder_id.as_deref(), scope.has_attachment)
                 .map_err(|e| e.message().to_owned())
-        });
+        }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| app.marked_read(result, cx));
@@ -466,7 +466,7 @@ impl WaftApp {
             let _ = self.mailbox.apply(&ids, ThreadAction::Unread, self.folder);
             return self.refresh_all(None, cx);
         };
-        let task = cx.background_spawn(async move { core.restore_unread(&ids).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(crate::app::saves::guarded(async move { core.restore_unread(&ids).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {

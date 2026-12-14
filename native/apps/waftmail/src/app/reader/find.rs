@@ -115,7 +115,12 @@ impl WaftApp {
             selection: t.accent_soft,
             selection_inactive: t.wash_strong,
         };
-        let input = cx.new(|cx| TextInput::new(words(self.lang).field, style, window, cx));
+        // The palette's search field, spellcheck off as cmdk's.
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(words(self.lang).field, style, window, cx);
+            input.spellcheck = false;
+            input
+        });
         let events = cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| match event {
             InputEvent::Changed => app.find_changed(window, cx),
             InputEvent::Enter => app.find_step(true, window, cx),

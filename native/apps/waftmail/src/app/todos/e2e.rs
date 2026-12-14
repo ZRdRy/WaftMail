@@ -334,5 +334,28 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         })
         .await?;
     d.step("jump", report, cx).await?;
+
+    // Several writes asked for in one moment, and the app quit in that same moment, nothing
+    // awaited in between: a to-do ticked (its 280 ms not run out), one renamed, one added,
+    // the planning mail filed under 账单与订单 as 待回复, every unread mail in the inbox
+    // marked read, and a setting changed. The test reads the database once the app has gone
+    // (app/saves.rs); it counted the unread mail when this step before was reported.
+    let offsite = d.act(cx, |app, _, _| app.todo_titled("Book flights for the offsite"))?.ok_or("no offsite to-do")?;
+    let slides = d.act(cx, |app, _, _| app.todo_titled("Send Bob the slides"))?.ok_or("no slides to-do")?;
+    let planning = room.thread_id.clone().ok_or("the meeting room to-do has no conversation")?;
+    d.act(cx, |app, window, cx| {
+        app.tick_todo(&offsite, cx);
+        app.edit_todo(slides.id.clone(), cx);
+        app.finish_rename(&slides.id, Some("Send Bob the final slides".into()), window, cx);
+        if let Some(input) = app.todos.add.clone() {
+            input.update(cx, |i, cx| i.set_text("Pack the charger", cx));
+            app.add_todo(input, cx);
+        }
+        app.file_threads(vec![planning], Some("receipt".into()), Some(true), cx);
+        app.select_folder("inbox", None, cx);
+        app.mark_all_read(cx);
+        app.change_setting(Change::TodoScanHours(168), cx);
+    })?;
+    println!("[todos-e2e] queued, quitting");
     Ok(())
 }

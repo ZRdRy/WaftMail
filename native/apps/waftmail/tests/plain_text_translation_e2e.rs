@@ -172,7 +172,7 @@ fn a_plain_text_mail_is_translated_paragraph_by_paragraph_and_comes_back() {
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
     let model = Model::start();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &format!("translate-plain-e2e:{}:{}:{}", imap.addr.port(), smtp.addr.port(), model.port)])

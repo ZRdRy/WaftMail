@@ -299,12 +299,16 @@ of fixed hosts.
   and the new one entered in 更新密码, a reply and a forward with the original's attachment
   (bytes checked at the SMTP server), the account removed.
 - The native app's `tests/accounts_app_e2e.rs` (`--demo mail-accounts-e2e`,
-  `mail-review-retry-e2e`, `apps/waftmail/src/app/mail/accounts_e2e.rs`), pressed with real
+  `mail-review-retry-e2e`, `mail-receive-only-e2e`, `apps/waftmail/src/app/mail/accounts_e2e.rs`), pressed with real
   clicks and keys through the window's own event dispatch (`app/mail/probe.rs`): the mailbox
   added with Return in the password field (its last word composed in an input method first,
   and Return while composing adds nothing), every way in to 添加邮箱账号, 本地存储's cleanups
   and their three outcomes, an archive whose confirmation was lost settled with 采用服务器状态,
-  and a star refused five times sent again with 重新提交. On `--seed`'s sample mailboxes
+  and a star refused five times sent again with 重新提交. A mailbox added with 仅收信，不配置
+  SMTP ticked (the SMTP fields hidden, 测试收信连接 passing on the IMAP server alone) is stored
+  by the desktop's `add_password_account` with `receiveOnly` and no outgoing server, syncs, and
+  is tagged 仅收信 in Settings › 账号; one added with the box clear keeps its SMTP server, and the
+  mock SMTP server sees no login before it. On `--seed`'s sample mailboxes
   (`--demo mail-groups-e2e`, no servers), 编辑邮箱's 邮箱分组 suggests the groups saved
   through core and takes one with Return and another with a click. The test
   answers the run's requests for changes on the servers with files in `WAFT_E2E_ACK_DIR`. A click

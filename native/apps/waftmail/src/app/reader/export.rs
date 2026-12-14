@@ -621,9 +621,11 @@ impl WaftApp {
         let width = (f32::from(viewport.width) - 48.).min(740.);
         let max_height = f32::from(viewport.height) * 0.82;
         let copied = source.copied.is_some();
-        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) }.flex_none();
+        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) }.flex_shrink_1();
         // The two buttons give way to the title as flex items do in WebKit: a long title (English)
-        // squeezes them until their labels wrap, centered as a <button> centers its text.
+        // squeezes them until their labels wrap, centered as a <button> centers its text. Every
+        // item shrinks with them, the icons and ✕ too (WebKit draws the title's icon 15.3px wide
+        // and ✕'s button 26.4px in English).
         let give_way = |b: gpui::Stateful<gpui::Div>| b.flex_shrink_1().whitespace_normal().text_center();
         let header = div()
             .h(px(48.))
@@ -643,7 +645,7 @@ impl WaftApp {
                     .line_height(px(19.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
-                    .child(icon("file-code2", 16., t.accent))
+                    .child(icon("file-code2", 16., t.accent).flex_shrink_1())
                     .child(lang.t("邮件正文导出预览（不含附件和原始投递头）")),
             )
             .child(
@@ -656,14 +658,14 @@ impl WaftApp {
                             .on_click(cx.listener(|app, _, _, cx| app.copy_source(cx))),
                     )
                     .child(
-                        give_way(press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).flex_none().into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
+                        give_way(press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).flex_shrink_1().into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
                             .on_click(cx.listener(|app, _, _, cx| app.download_eml(cx))),
                     )
                     .child(
                         // `PressButton size="icon"` (ghost) with X.
                         div()
                             .id("source-close")
-                            .flex_none()
+                            .flex_shrink_1()
                             .size(px(28.))
                             .flex()
                             .items_center()
@@ -698,7 +700,10 @@ impl WaftApp {
                     .pr(px(16.))
                     .font_family(MONO)
                     .text_size(px(11.5))
-                    .line_height(px(18.4))
+                    // `leading-[1.6]`: 18.4px as WebKit keeps it, in 1/64 px units rounded down
+                    // (LayoutUnit), 18.390625. With 18.4 every line sat 0.009px lower than
+                    // WebKit's, and from the ninth line on some rounded to the next pixel row.
+                    .line_height(px((11.5 * 1.6 * 64f32).floor() / 64.))
                     .text_color(t.ink_2)
                     .child(selectable_text("source-selectable", &source.selection, source.shown.clone(), &source.focus, t, window)),
             )

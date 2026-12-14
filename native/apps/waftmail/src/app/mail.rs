@@ -84,11 +84,21 @@ pub(crate) struct AccountDetails {
     pub incoming_host: String,
     pub smtp_host: String,
     pub pop3: bool,
+    /// 仅收信 (`serverConfig.receiveOnly`): it has no outgoing server.
+    pub receive_only: bool,
 }
 
 /// `ProviderKind` as the app writes it.
 pub(crate) fn provider_id(kind: &ProviderKind) -> String {
     serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The sample mailboxes' servers as a demo set them (the reference window's `serverConfig`
+/// and `lastSyncedAt`): 仅收信 ones, and ones that have never synced.
+#[derive(Default)]
+pub(crate) struct SampleServers {
+    pub receive_only: HashSet<String>,
+    pub never_synced: HashSet<String>,
 }
 
 /// What the strip under the list says, kept to draw it while it closes.
@@ -134,6 +144,8 @@ pub(crate) struct MailState {
     pub(crate) presets: Vec<ProviderPreset>,
     /// The mailboxes as the account dialogs show them, read with the window's lists.
     pub(crate) details: Vec<AccountDetails>,
+    /// In sample mode, what the demos changed of the sample mailboxes' servers.
+    pub(crate) sample_servers: SampleServers,
     /// 添加邮箱账号, while open.
     pub(crate) add_account: Option<add_account::AddAccount>,
     /// 更新密码 under the strip and in Settings › 账号.
@@ -188,6 +200,7 @@ impl MailState {
             e2e: false,
             presets: waftmail_core::Core::provider_presets(),
             details: Vec::new(),
+            sample_servers: SampleServers::default(),
             add_account: None,
             strip_password: None,
             settings_password: None,
@@ -234,6 +247,7 @@ fn details_of(a: waftmail_core::models::Account) -> AccountDetails {
         incoming_host: a.server_config.pop3.as_ref().map_or_else(|| a.server_config.imap_host.clone(), |p| p.host.clone()),
         smtp_host: a.server_config.smtp_host.clone(),
         pop3: a.server_config.pop3.is_some(),
+        receive_only: a.server_config.receive_only,
         needs_reauth: a.needs_reauth,
         last_synced_at: a.last_synced_at,
         signature: a.signature,
@@ -247,6 +261,7 @@ fn details_of(a: waftmail_core::models::Account) -> AccountDetails {
 fn account_details(
     mailbox: &Mailbox,
     sample_profiles: &std::collections::HashMap<String, waftmail_core::AccountProfile>,
+    sample_servers: &SampleServers,
 ) -> Vec<AccountDetails> {
     match &mailbox.core {
         Some(core) => match core.list_accounts() {
@@ -261,6 +276,7 @@ fn account_details(
             .iter()
             .map(|a| {
                 let profile = sample_profiles.get(&a.id);
+                let receive_only = sample_servers.receive_only.contains(&a.id);
                 AccountDetails {
                     id: a.id.clone(),
                     email: a.email.clone(),
@@ -270,10 +286,11 @@ fn account_details(
                     color: a.color.clone(),
                     signature: profile.map(|p| p.signature.clone()).unwrap_or_default(),
                     needs_reauth: a.needs_reauth,
-                    last_synced_at: Some(mailbox.now_ms - 60_000),
+                    last_synced_at: (!sample_servers.never_synced.contains(&a.id)).then_some(mailbox.now_ms - 60_000),
                     incoming_host: "imap.example.test".into(),
-                    smtp_host: "smtp.example.test".into(),
+                    smtp_host: if receive_only { String::new() } else { "smtp.example.test".into() },
                     pop3: a.pop3,
+                    receive_only,
                 }
             })
             .collect(),
@@ -401,7 +418,7 @@ impl WaftApp {
     /// `list_accounts` for the account dialogs; in sample mode, the sample mailboxes as the
     /// reference window serves them (synced a minute ago from example.test's servers).
     pub(crate) fn load_account_details(&mut self) {
-        self.mail.details = account_details(&self.mailbox, &self.settings.sample_profiles);
+        self.mail.details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
     }
 
     /// The accounts as the account page and the strip show them, read again in the
@@ -878,12 +895,15 @@ impl WaftApp {
             return;
         }
         match demo {
-            "reauth" | "password" => {
+            "reauth" | "password" | "password-receive-only" => {
                 let Some(account) = self.mailbox.accounts.iter_mut().find(|a| a.auth_method == "password") else { return };
                 account.needs_reauth = true;
                 let id = account.id.clone();
+                if demo == "password-receive-only" {
+                    self.receive_only_sample(&id, true);
+                }
                 self.load_account_details();
-                if demo == "password" {
+                if demo != "reauth" {
                     self.toggle_password_form(password_form::FormPlace::Strip, &id, window, cx);
                     self.mail.strip_password_reveal.settle();
                 }
@@ -905,6 +925,19 @@ impl WaftApp {
         cx.notify();
     }
 
+    /// The demos' 仅收信 sample mailbox (ui-reference's `RECEIVE_ONLY`): `id` keeps no
+    /// outgoing server and, when `refused`, has never synced and lost its password.
+    pub(crate) fn receive_only_sample(&mut self, id: &str, refused: bool) {
+        self.mail.sample_servers.receive_only.insert(id.to_owned());
+        if refused {
+            self.mail.sample_servers.never_synced.insert(id.to_owned());
+            if let Some(account) = self.mailbox.accounts.iter_mut().find(|a| a.id == id) {
+                account.needs_reauth = true;
+            }
+        }
+        self.load_account_details();
+    }
+
     // ------------------------------------------------------------------ end-to-end run
 
     /// `--demo mail-e2e:<IMAP port>:<SMTP port>`, with a new `--data-dir`, in a build that
@@ -923,7 +956,7 @@ impl WaftApp {
             return self.oauth_demo(window, cx);
         }
         // The ways in to 添加邮箱账号, 本地存储 and the changes to review (app/mail/accounts_e2e.rs).
-        if demo.starts_with("mail-accounts-e2e") || demo.starts_with("mail-review-retry-e2e") {
+        if demo.starts_with("mail-accounts-e2e") || demo.starts_with("mail-review-retry-e2e") || demo.starts_with("mail-receive-only-e2e") {
             return self.accounts_e2e_demo(demo, window, cx);
         }
         // 邮箱分组's suggestions, on the sample mailboxes (app/mail/accounts_e2e.rs).

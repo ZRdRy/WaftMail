@@ -126,6 +126,15 @@ pub(crate) fn valid_port(value: &str) -> bool {
     !trimmed.is_empty() && trimmed.parse::<f64>().is_ok_and(|n| n.fract() == 0. && (1. ..=65535.).contains(&n))
 }
 
+/// `passwordServerConfig` with 仅收信 ticked: `receiveOnly`, and no outgoing server (the
+/// desktop's `valid_outgoing_server` takes nothing else for such a mailbox).
+fn receiving_only(on: bool, config: ServerConfig) -> ServerConfig {
+    if !on {
+        return config;
+    }
+    ServerConfig { receive_only: true, smtp_host: String::new(), smtp_port: 0, smtp_tls: String::new(), ..config }
+}
+
 fn port_number(value: &str) -> u16 {
     value.trim().parse::<f64>().ok().filter(|n| n.fract() == 0. && (0. ..=65535.).contains(n)).map_or(0, |n| n as u16)
 }
@@ -180,6 +189,8 @@ pub(crate) struct AddAccount {
     pop3_security: Pop3Security,
     smtp_tls: String,
     needs_imap_id: bool,
+    /// 仅收信，不配置 SMTP (`receiveOnly`): the mailbox is added without an outgoing server.
+    receive_only: bool,
     advanced: Reveal,
     color: String,
     testing: bool,
@@ -310,21 +321,20 @@ impl AddAccount {
     /// `passwordServerConfig`: Gmail's preset servers, or what the fields hold.
     fn server_config(&self, cx: &gpui::App) -> ServerConfig {
         if let Some(p) = self.preset.as_ref().filter(|_| self.is("gmail")) {
-            return ServerConfig {
+            return receiving_only(self.receive_only, ServerConfig {
                 imap_host: p.imap_host.clone(),
                 imap_port: p.imap_port,
                 imap_tls: p.imap_tls,
                 pop3: None,
-                // The desktop's 仅收信 (`receiveOnly`) has no switch in this form yet.
                 receive_only: false,
                 smtp_host: p.smtp_host.clone(),
                 smtp_port: p.smtp_port,
                 smtp_tls: p.smtp_tls.clone(),
                 needs_imap_id: p.needs_imap_id,
                 oauth_client_id: None,
-            };
+            });
         }
-        ServerConfig {
+        receiving_only(self.receive_only, ServerConfig {
             imap_host: self.text(Field::ImapHost, cx).trim().to_owned(),
             imap_port: port_number(&self.text(Field::ImapPort, cx)),
             imap_tls: self.imap_tls,
@@ -339,7 +349,7 @@ impl AddAccount {
             smtp_tls: self.smtp_tls.clone(),
             needs_imap_id: self.needs_imap_id,
             oauth_client_id: None,
-        }
+        })
     }
 
     fn valid_email(&self) -> bool {
@@ -347,7 +357,7 @@ impl AddAccount {
     }
 
     fn ports_valid(&self, cx: &gpui::App) -> bool {
-        self.is("gmail") || (valid_port(&self.incoming_port(cx)) && valid_port(&self.text(Field::SmtpPort, cx)))
+        self.is("gmail") || (valid_port(&self.incoming_port(cx)) && (self.receive_only || valid_port(&self.text(Field::SmtpPort, cx))))
     }
 
     /// `canAddPassword`.
@@ -361,7 +371,7 @@ impl AddAccount {
             && self.ports_valid(cx)
             && !self.connection_password(cx).is_empty()
             && !incoming.is_empty()
-            && !config.smtp_host.is_empty()
+            && (self.receive_only || !config.smtp_host.is_empty())
     }
 
     /// `detected`: the detection, while the fields still hold what it filled in.
@@ -408,6 +418,7 @@ impl AddAccount {
                     &[&format!("{}:{}", detected.pop3_host.clone().unwrap_or_default(), detected.pop3_port.unwrap_or_default())],
                 ),
             ),
+            _ if self.receive_only && detected.imap_verified => (Tone::Success, lang.tf("已确认收信服务器 {0}", &[&imap])),
             _ if detected.imap_verified && detected.smtp_verified => (
                 Tone::Success,
                 if detected.source == "hint" {
@@ -427,6 +438,34 @@ impl AddAccount {
         })
     }
 
+    /// 服务器高级设置's button: the servers as filled in (only the incoming one for 仅收信).
+    fn advanced_summary(&self, lang: crate::i18n::Lang, cx: &gpui::App) -> String {
+        let pop3 = self.is_pop3();
+        let unfilled = lang.t("未填");
+        let incoming_host = self.incoming_host(cx);
+        let incoming_host = if incoming_host.is_empty() { unfilled.clone() } else { incoming_host };
+        let incoming_port = self.incoming_port(cx);
+        if self.receive_only {
+            return lang.tf("服务器高级设置（{0} {1}:{2}）", &[if pop3 { "POP3" } else { "IMAP" }, &incoming_host, &incoming_port]);
+        }
+        let smtp_host = self.text(Field::SmtpHost, cx);
+        lang.tf(
+            if pop3 { "服务器高级设置（POP3 {0}:{1} · SMTP {2}:{3}）" } else { "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）" },
+            &[&incoming_host, &incoming_port, if smtp_host.is_empty() { &unfilled } else { &smtp_host }, &self.text(Field::SmtpPort, cx)],
+        )
+    }
+
+    /// 测试收发连接's text (测试收信连接 for 仅收信), and while it runs.
+    fn test_label(&self, lang: crate::i18n::Lang) -> String {
+        if self.receive_only {
+            lang.t(if self.testing { "正在检测收信连接…" } else { "测试收信连接" })
+        } else if self.testing {
+            lang.t("正在检测收发连接…")
+        } else {
+            lang.t(if self.is_pop3() { "测试收发连接 (POP3 + SMTP)" } else { "测试收发连接 (IMAP + SMTP)" })
+        }
+    }
+
     /// The fields on screen, in the order Tab moves through them.
     fn visible_fields(&self) -> Vec<Field> {
         if self.preset.is_none() || self.is("outlook") {
@@ -439,7 +478,9 @@ impl AddAccount {
             } else {
                 fields.extend([Field::ImapHost, Field::ImapPort]);
             }
-            fields.extend([Field::SmtpHost, Field::SmtpPort]);
+            if !self.receive_only {
+                fields.extend([Field::SmtpHost, Field::SmtpPort]);
+            }
         }
         fields
     }
@@ -473,6 +514,9 @@ impl WaftApp {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(placeholder, style, window, cx);
                 input.secret = field == Field::Password;
+                // The address is `type="email"` with `spellCheck={false}`, the servers
+                // MACHINE_TEXT, the ports `type="number"`: WebKit checks none of them.
+                input.spellcheck = false;
                 input
             });
             events.push(cx.subscribe_in(&input, window, move |app, _, event: &InputEvent, window, cx| {
@@ -493,6 +537,7 @@ impl WaftApp {
             local_part: String::new(),
             email_touched: false,
             show_password: false,
+            receive_only: false,
             zoho_server: "standard".into(),
             imap_tls: true,
             pop3: false,
@@ -611,6 +656,7 @@ impl WaftApp {
             state.local_part = local;
         }
         state.show_password = false;
+        state.receive_only = false;
         state.zoho_server = "standard".into();
         state.imap_tls = preset.imap_tls;
         state.pop3 = false;
@@ -1524,6 +1570,61 @@ impl WaftApp {
             .child(div().flex_1().min_w_0().child(state.input(field).clone()))
     }
 
+    /// 仅收信，不配置 SMTP: a checkbox in its label (`text-[12px]`, `ink-2`, `gap-2`), taken
+    /// with a click anywhere on it; it can't change while the servers are being tried
+    /// (`disabled={testing || submitting}`), and changing it drops the last test's answer.
+    fn receive_only_box(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let t = self.theme();
+        let state = self.mail.add_account.as_ref().expect("open");
+        let disabled = state.testing || state.submitting;
+        div()
+            .id("add-account-receive-only")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(t.ink_2)
+            .child(crate::app::ai_ui::check_box(t, state.receive_only).when(disabled, |d| d.opacity(0.5)))
+            .child(self.lang.t("仅收信，不配置 SMTP"))
+            .children(probe("add-account-receive-only"))
+            // A press on it takes the keyboard from the field that had it, as in WebKit (a
+            // checkbox doesn't take the focus on macOS): the address field's blur still runs.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = app.mail.add_account.as_ref().map(|s| s.focus.clone()) {
+                        window.focus(&focus, cx);
+                    }
+                }),
+            )
+            .when(!disabled, |d| {
+                d.on_click(cx.listener(|app, _, _, cx| {
+                    app.set_add_account_receive_only(None, cx);
+                }))
+            })
+    }
+
+    /// Ticks or clears 仅收信 (`None`: the other way round), as a click on it does: the last
+    /// test's answer goes (`setTestResult(null)`).
+    pub(crate) fn set_add_account_receive_only(&mut self, on: Option<bool>, cx: &mut Context<Self>) {
+        let Some(state) = self.mail.add_account.as_mut() else { return };
+        if state.testing || state.submitting {
+            return;
+        }
+        state.receive_only = on.unwrap_or(!state.receive_only);
+        state.test_result = None;
+        state.test_reveal.set(false);
+        cx.notify();
+    }
+
+    /// Whether 仅收信 is ticked, 服务器高级设置's text and the test button's, for the
+    /// end-to-end run.
+    pub(crate) fn add_account_receive_only(&self, cx: &gpui::App) -> Option<(bool, String, String)> {
+        let state = self.mail.add_account.as_ref()?;
+        Some((state.receive_only, state.advanced_summary(self.lang, cx), state.test_label(self.lang)))
+    }
+
     /// The arrows WebKit draws in a `type="number"` field on macOS (a light box 11 × 14,
     /// 10px from the right): the upper half adds one, the lower half takes one away, within
     /// 1–65535 (the field's `min` and `max`).
@@ -1881,22 +1982,11 @@ impl WaftApp {
                         })),
                     ),
             );
+            column = column.child(self.receive_only_box(cx));
             // The servers.
             if !gmail {
-                let incoming_host = state.incoming_host(cx);
-                let incoming_port = state.incoming_port(cx);
-                let smtp_host = state.text(Field::SmtpHost, cx);
-                let smtp_port = state.text(Field::SmtpPort, cx);
-                let unfilled = lang.t("未填");
-                let summary = lang.tf(
-                    if pop3 { "服务器高级设置（POP3 {0}:{1} · SMTP {2}:{3}）" } else { "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）" },
-                    &[
-                        if incoming_host.is_empty() { &unfilled } else { &incoming_host },
-                        &incoming_port,
-                        if smtp_host.is_empty() { &unfilled } else { &smtp_host },
-                        &smtp_port,
-                    ],
-                );
+                let receive_only = state.receive_only;
+                let summary = state.advanced_summary(lang, cx);
                 let open = state.advanced.shown;
                 let ports_valid = state.ports_valid(cx);
                 let incoming_security = if pop3 {
@@ -1950,15 +2040,22 @@ impl WaftApp {
                             )))
                             .child(cell(div().child(small_label(lang.t(if pop3 { "POP3 加密" } else { "IMAP 加密" }))).child(incoming_security))),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(8.))
-                            .child(cell(div().child(small_label(lang.t("SMTP 主机"))).child(self.form_box(Field::SmtpHost, 32., 10., 10., false))))
-                            .child(cell(port_field(Field::SmtpPort, lang.t("SMTP 端口"))))
-                            .child(cell(div().child(small_label(lang.t("SMTP 加密"))).child(smtp_security))),
-                    );
+                    // 仅收信: no outgoing server to fill in.
+                    .when(!receive_only, |grid| {
+                        grid.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(8.))
+                                .child(cell(
+                                    div()
+                                        .child(small_label(lang.t("SMTP 主机")))
+                                        .child(self.form_box(Field::SmtpHost, 32., 10., 10., false).children(probe("add-account-smtp-host"))),
+                                ))
+                                .child(cell(port_field(Field::SmtpPort, lang.t("SMTP 端口"))))
+                                .child(cell(div().child(small_label(lang.t("SMTP 加密"))).child(smtp_security))),
+                        )
+                    });
                 let protocol = custom.then(|| {
                     let choices = vec![("imap".to_owned(), "IMAP".to_owned()), ("pop3".to_owned(), "POP3".to_owned())];
                     div()
@@ -2042,11 +2139,7 @@ impl WaftApp {
                         press_button(
                             t,
                             "add-account-test",
-                            if state.testing {
-                                lang.t("正在检测收发连接…")
-                            } else {
-                                lang.t(if pop3 { "测试收发连接 (POP3 + SMTP)" } else { "测试收发连接 (IMAP + SMTP)" })
-                            },
+                            state.test_label(lang),
                             test_leading,
                             Variant::Subtle,
                             Size::Md,
@@ -2054,6 +2147,7 @@ impl WaftApp {
                             None,
                             !ready,
                         )
+                        .children(probe("add-account-test"))
                         .when(ready, |d| d.on_click(cx.listener(|app, _, window, cx| app.test_add_account(window, cx)))),
                     )
                     .child(
@@ -2072,6 +2166,7 @@ impl WaftApp {
                             Some(20.),
                             !ready,
                         )
+                        .children(probe("add-account-submit"))
                         .when(ready, |d| d.on_click(cx.listener(|app, _, window, cx| app.add_password_account(window, cx)))),
                     ),
             );
@@ -2288,8 +2383,10 @@ impl WaftApp {
     /// motion over: the providers; a provider's form (`add-account-qq`, `-customImap`,
     /// `-outlook`, `-gmail`, `-zoho`); 自定义邮箱 typed in and refused by 测试收发连接
     /// (`-result`, the sample mailbox's answer shown as the server's); QQ 邮箱's domain menu
-    /// (`-domains`). The strip: Lumen's password refused (`strip-reauth`), with 更新密码
-    /// open (`strip-password`), Alex Chen's sync under way (`strip-syncing`).
+    /// (`-domains`); 自定义邮箱 typed in with 仅收信 ticked (`-receive-only`). The strip:
+    /// Lumen's password refused (`strip-reauth`), with 更新密码 open (`strip-password`, and
+    /// `strip-password-receive-only` for a 仅收信 Lumen that never synced), Alex Chen's sync
+    /// under way (`strip-syncing`).
     pub(crate) fn account_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(rest) = demo.strip_prefix("strip-") {
             return self.strip_demo(rest, window, cx);
@@ -2300,7 +2397,7 @@ impl WaftApp {
         }
         let preset = match demo {
             "add-account" => return,
-            "add-account-result" => "customImap",
+            "add-account-result" | "add-account-receive-only" => "customImap",
             "add-account-domains" => "qq",
             other => other.trim_start_matches("add-account-"),
         };
@@ -2315,6 +2412,11 @@ impl WaftApp {
                     state.test_result = Some((false, "邮箱服务器拒绝了密码或授权码: AUTHENTICATIONFAILED".into()));
                     state.test_reveal = Reveal::new(true);
                 }
+            }
+            "add-account-receive-only" => {
+                self.fill_add_account("alex@lumen.example", "lumen-app-password", None, cx);
+                self.set_field(Field::ImapHost, "imap.lumen.example", cx);
+                self.set_add_account_receive_only(Some(true), cx);
             }
             // The menu opens under its button once the form has been drawn.
             "add-account-domains" => {
@@ -2383,6 +2485,33 @@ fn relative_width(share: f32) -> gpui::Length {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 仅收信 sends the servers as AddAccountModal's `passwordServerConfig` does:
+    /// `receiveOnly` and an empty outgoing server; clear, the config as filled in.
+    #[test]
+    fn receive_only_drops_the_outgoing_server() {
+        let filled = ServerConfig {
+            imap_host: "imap.lumen.example".into(),
+            imap_port: 993,
+            imap_tls: true,
+            pop3: None,
+            receive_only: false,
+            smtp_host: "smtp.lumen.example".into(),
+            smtp_port: 465,
+            smtp_tls: "tls".into(),
+            needs_imap_id: false,
+            oauth_client_id: None,
+        };
+        assert_eq!(receiving_only(false, filled.clone()), filled);
+        let sent = serde_json::to_value(receiving_only(true, filled)).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "imapHost": "imap.lumen.example", "imapPort": 993, "imapTls": true, "receiveOnly": true,
+                "smtpHost": "", "smtpPort": 0, "smtpTls": "", "needsImapId": false, "oauthClientId": null,
+            })
+        );
+    }
 
     #[test]
     fn addresses_split_at_the_providers_own_domains() {

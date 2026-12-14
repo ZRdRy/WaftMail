@@ -227,7 +227,7 @@ fn the_update_is_found_verified_held_back_and_installed_like_the_app() {
     // it) and the install is tried.
     dav.state().held = true;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--seed", "--lang", "zh-CN", "--demo", "update-e2e"])

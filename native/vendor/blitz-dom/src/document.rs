@@ -291,6 +291,10 @@ pub struct BaseDocument {
     pub(crate) subdocument_depth: usize,
     /// WAFTMAIL: the display density `srcset` candidates are chosen for (`srcset.rs`).
     pub(crate) image_pixel_density: f32,
+    /// WAFTMAIL: device pixels per CSS px that layout snaps box edges to
+    /// (`layout/writing_mode.rs`) and floors collapsed border halves to (`layout/table.rs`),
+    /// as WebKit snaps its 1/64px layout to its device scale factor. 1 is whole CSS px.
+    pub(crate) layout_device_scale: f32,
 
     // Events
     pub(crate) tx: Sender<DocumentEvent>,
@@ -569,6 +573,7 @@ impl BaseDocument {
             frame_time: config.time_origin,
             subdocument_depth: config.subdocument_depth,
             image_pixel_density: config.image_pixel_density.filter(|d| d.is_finite() && *d > 0.).unwrap_or(1.0),
+            layout_device_scale: 1.0,
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
@@ -1638,6 +1643,22 @@ impl BaseDocument {
             Err(err) => {
                 if let Some(url) = res.resolved_url.as_ref() {
                     let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
+                    // WAFTMAIL: an `<img>` whose picture didn't come shows its alt text, and
+                    // WebKit's broken-image icon unless it was refused without a request.
+                    let kind = crate::broken_image::kind_of_error(&err);
+                    for &(node_id, image_type) in &waiting_nodes {
+                        if image_type != ImageType::Image {
+                            continue;
+                        }
+                        if let Some(element) =
+                            self.nodes.get_mut(node_id).and_then(|node| node.element_data_mut())
+                        {
+                            if let SpecialElementData::Image(image) = &mut element.special_data {
+                                **image = ImageData::None;
+                            }
+                        }
+                        crate::broken_image::set(self, node_id, Some(kind));
+                    }
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
                         url = url.as_str(),
@@ -1763,6 +1784,10 @@ impl BaseDocument {
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
+            // WAFTMAIL: it has its picture (`broken_image`).
+            if image_type == ImageType::Image {
+                crate::broken_image::set(self, node_id, None);
+            }
             let Some(node) = self.get_node_mut(node_id) else {
                 continue;
             };
@@ -2590,6 +2615,42 @@ impl BaseDocument {
 
     pub fn viewport(&self) -> &Viewport {
         &self.viewport
+    }
+
+    /// WAFTMAIL: the device pixels per CSS px that box edges snap to (see
+    /// [`set_layout_device_scale`](Self::set_layout_device_scale)).
+    pub fn layout_device_scale(&self) -> f32 {
+        self.layout_device_scale
+    }
+
+    /// WAFTMAIL: how far `node_id`'s box lies from where layout rounded it to device pixels:
+    /// its unrounded position minus its rounded one, in CSS px, summed up the containing
+    /// blocks. For painting that depends on the fraction of a device pixel at which an edge
+    /// falls before rounding, as WebKit's does (the halves of a collapsed `ridge` border).
+    pub fn layout_rounding_offset(&self, node_id: NodeId) -> (f32, f32) {
+        let (mut dx, mut dy) = (0.0, 0.0);
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let node = &self.nodes[id];
+            let (unrounded, rounded) = (node.unrounded_layout(), node.final_layout());
+            dx += unrounded.location.x - rounded.location.x;
+            dy += unrounded.location.y - rounded.location.y;
+            current = node.containing_block();
+        }
+        (dx, dy)
+    }
+
+    /// WAFTMAIL: snap box edges to 1/`scale` CSS px (device pixels at that scale factor), and
+    /// floor collapsed border halves to it, as WebKit does at its device scale factor; 1 (the
+    /// default) snaps to whole CSS px. A change damages every node, so the next resolve lays
+    /// the whole document out again.
+    pub fn set_layout_device_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale >= 1.0 { scale } else { 1.0 };
+        if scale != self.layout_device_scale {
+            self.layout_device_scale = scale;
+            self.mark_all_damaged();
+            self.shell_provider.request_redraw();
+        }
     }
 
     pub fn viewport_mut(&mut self) -> ViewportMut<'_> {

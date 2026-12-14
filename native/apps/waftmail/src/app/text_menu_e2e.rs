@@ -46,6 +46,8 @@ async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
 /// A secondary click at `at`, choosing `choose` (a title path) in the menu it opens; the menu
 /// as made comes back.
 async fn menu(cx: &mut AsyncWindowContext, at: Point<Pixels>, choose: &str) -> Step<String> {
+    // How far a run got, when one stalls in a menu.
+    println!("[text-menu] opening a menu to choose {choose}");
     crate::text_menu::CHOOSE.with(|c| *c.borrow_mut() = Some(choose.to_owned()));
     crate::text_menu::LAST_MENU.with(|m| *m.borrow_mut() = None);
     cx.update(|window, cx| {
@@ -85,6 +87,7 @@ async fn expect(cx: &mut AsyncWindowContext, input: &Entity<TextInput>, step: &s
 
 /// A secondary click at `at` in the compose window `handle`, as `menu` in the main window.
 async fn menu_in(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, at: Point<Pixels>, choose: &str) -> Step<String> {
+    println!("[text-menu] opening a compose menu to choose {choose}");
     crate::text_menu::CHOOSE.with(|c| *c.borrow_mut() = Some(choose.to_owned()));
     crate::text_menu::LAST_MENU.with(|m| *m.borrow_mut() = None);
     handle

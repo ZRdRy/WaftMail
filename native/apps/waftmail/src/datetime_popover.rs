@@ -80,6 +80,8 @@ mod mac {
         pub fn waft_date_picker_close(handle: *mut std::ffi::c_void);
         pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64);
         pub fn waft_date_picker_value(handle: *mut std::ffi::c_void) -> f64;
+        pub fn waft_date_picker_day_point(handle: *mut std::ffi::c_void, year: i32, month: i32, day: i32, x: *mut f64, y: *mut f64) -> bool;
+        pub fn waft_date_picker_describe(handle: *mut std::ffi::c_void, out: *mut std::ffi::c_char, size: std::ffi::c_ulong);
         pub fn waft_date_picker_shown(handle: *mut std::ffi::c_void) -> bool;
     }
 
@@ -188,6 +190,26 @@ impl Calendar {
     pub fn shown_value(&self) -> Option<NaiveDateTime> {
         // SAFETY: as above.
         from_wall_ms(unsafe { mac::waft_date_picker_value(self.handle) })
+    }
+
+    /// Where `day` of the month the calendar shows is drawn, from its top left; `None` when it
+    /// shows another month.
+    pub fn day_point(&self, date: chrono::NaiveDate) -> Option<(f64, f64)> {
+        use chrono::Datelike;
+        let (mut x, mut y) = (0., 0.);
+        // SAFETY: as above; the out pointers are this frame's.
+        let found = unsafe { mac::waft_date_picker_day_point(self.handle, date.year(), date.month() as i32, date.day() as i32, &mut x, &mut y) };
+        found.then_some((x, y))
+    }
+
+    /// The calendar's region, first weekday, the app's activation and the window, for a log.
+    pub fn describe(&self) -> String {
+        let mut out = [0 as std::ffi::c_char; 256];
+        // SAFETY: as above; `out` is 256 bytes and comes back NUL-terminated.
+        unsafe {
+            mac::waft_date_picker_describe(self.handle, out.as_mut_ptr(), out.len() as std::ffi::c_ulong);
+            std::ffi::CStr::from_ptr(out.as_ptr()).to_string_lossy().into_owned()
+        }
     }
 
     /// The calendar's window is on screen, over the field's window.

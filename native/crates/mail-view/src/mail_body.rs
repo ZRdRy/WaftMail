@@ -352,8 +352,10 @@ impl Element for MailBody {
         let state = self.state.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let layout_id = window.request_measured_layout(style, move |known, available, _, _| {
+        let layout_id = window.request_measured_layout(style, move |known, available, window, _| {
             let mut st = state.borrow_mut();
+            // Box edges snap to the display's device pixels, as WebKit's do.
+            st.doc.set_device_scale(window.scale_factor());
             let width = known
                 .width
                 .map(f32::from)
@@ -399,8 +401,13 @@ impl Element for MailBody {
         let slider_row;
         {
             let mut st = self.state.borrow_mut();
-            // The highlight's edges snap to device pixels, as WebKit's do.
+            // Box and highlight edges snap to device pixels, as WebKit's do; the body is laid
+            // out for the window's scale factor before it is painted, and again on the next
+            // frame if that changed since.
             st.doc.set_device_scale(window.scale_factor());
+            if st.doc.needs_layout() {
+                window.refresh();
+            }
             LAST_DISPLAY.set(Some((st.doc.reader_layout().column_width, window.scale_factor())));
             let started = Instant::now();
             let scene = st.doc.scene();

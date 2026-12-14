@@ -400,6 +400,8 @@ pub trait QuickSetupHost: AiHost {
             cx.new(|cx| {
                 let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
                 f.secure = secure;
+                // AiQuickSetup's address and model are MACHINE_TEXT, its key a password.
+                f.spellcheck = false;
                 f.set_text(text, cx);
                 f
             })

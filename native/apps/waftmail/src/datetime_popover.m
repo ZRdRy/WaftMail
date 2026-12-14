@@ -227,6 +227,42 @@ void waft_date_picker_click(void *handle, double x, double y)
     [window sendEvent:down];
 }
 
+// Where a day of the month the calendar shows is drawn, from its top left: the grid starts
+// with the week of the 1st, on the calendar's first weekday (Sunday or Monday by the region),
+// in cells 18pt square from 15, 47 (measured on AppKit's calendar). False for another month.
+bool waft_date_picker_day_point(void *handle, int year, int month, int day, double *x, double *y)
+{
+    WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
+    NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    calendar.timeZone = picker.picker.timeZone;
+    calendar.firstWeekday = (picker.picker.calendar ?: [NSCalendar currentCalendar]).firstWeekday;
+    NSDateComponents *shown = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:picker.picker.dateValue];
+    if (shown.year != year || shown.month != month)
+        return false;
+    NSDateComponents *first = [[NSDateComponents alloc] init];
+    first.year = year;
+    first.month = month;
+    first.day = 1;
+    NSInteger weekday = [calendar component:NSCalendarUnitWeekday fromDate:[calendar dateFromComponents:first]];
+    NSInteger index = (weekday - (NSInteger)calendar.firstWeekday + 7) % 7 + day - 1;
+    *x = 15 + 18 * (index % 7);
+    *y = 47 + 18 * (index / 7);
+    return true;
+}
+
+// The calendar's region and first weekday, and whether the app is active, for the test's log.
+void waft_date_picker_describe(void *handle, char *out, unsigned long size)
+{
+    WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
+    NSCalendar *calendar = picker.picker.calendar ?: [NSCalendar currentCalendar];
+    NSLocale *locale = picker.picker.locale ?: [NSLocale currentLocale];
+    NSRect frame = picker.window.frame;
+    NSString *text = [NSString stringWithFormat:@"locale %@, first weekday %lu, app active %d, window %.0fx%.0f, scale %.0f",
+                                                locale.localeIdentifier, (unsigned long)calendar.firstWeekday, (int)NSApp.isActive,
+                                                NSWidth(frame), NSHeight(frame), picker.window.backingScaleFactor];
+    strlcpy(out, text.UTF8String, size);
+}
+
 double waft_date_picker_value(void *handle)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;

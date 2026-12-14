@@ -1476,13 +1476,17 @@ impl<'doc> DocumentMutator<'doc> {
             // WAFTMAIL: `srcset`, `sizes` and `<picture>`'s sources, as WebKit chooses (srcset.rs).
             self.doc.select_image_source(target_id)
         };
+        // WAFTMAIL: an `<img>` with nothing to load shows its alt text (`broken_image`).
+        let unavailable = Some(crate::broken_image::BrokenKind::Refused);
         let Some((raw_src, density)) = raw_src.filter(|(src, _)| !src.is_empty()) else {
+            crate::broken_image::set(self.doc, target_id, unavailable);
             return;
         };
         if let Some(element) = self.doc.nodes[target_id].element_data_mut() {
             element.image_density = density;
         }
         let Some(src) = self.doc.resolve_url(&raw_src) else {
+            crate::broken_image::set(self.doc, target_id, unavailable);
             return;
         };
 
@@ -1490,6 +1494,8 @@ impl<'doc> DocumentMutator<'doc> {
         if let Some(cached_image) = self.doc.image_cache.get(src.as_str()) {
             #[cfg(feature = "tracing")]
             tracing::info!("Loading image {src} from cache");
+            let cached_image = cached_image.clone();
+            crate::broken_image::set(self.doc, target_id, None);
             let node = &mut self.doc.nodes[target_id];
             node.element_data_mut().unwrap().special_data =
                 SpecialElementData::Image(Box::new(cached_image.clone()));
@@ -1498,6 +1504,8 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         }
 
+        // WAFTMAIL: nothing is shown while it loads, as in WebKit (`broken_image`).
+        crate::broken_image::set(self.doc, target_id, None);
         self.doc.fetch_image(src, target_id, ImageType::Image);
     }
 

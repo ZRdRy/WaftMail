@@ -131,7 +131,7 @@ pub fn px_f(v: f32) -> Pixels {
     px(v)
 }
 
-/// The interface's `font-feature-settings` (index.css, on `html, body, #root`), which every
+/// The interface's `font-feature-settings` (src/styles/index.css, `html, body, #root`), which every
 /// element of the document inherits, form controls too (Tailwind's preflight). In San
 /// Francisco: the open "4", another "J", ":" and "+". `main` makes them every font's default
 /// (`gpui::set_default_font_features`); mail is drawn without them (`Smoothed`). Preflight
@@ -198,5 +198,22 @@ impl gpui::Element for Smoothed {
         cx: &mut gpui::App,
     ) {
         gpui::without_default_font_features(|| gpui::with_font_smoothing(true, || self.0.paint(window, cx)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `interface_font_features` is the stylesheet's list, which is set once, on the document.
+    #[test]
+    fn interface_font_features_are_the_stylesheets() {
+        let css = include_str!("../../../../src/styles/index.css");
+        assert_eq!(css.matches("font-feature-settings").count(), 1, "the stylesheet sets features in more places");
+        let document = css.split("html,\nbody,\n#root {").nth(1).expect("the html, body, #root rule");
+        let rule = &document[..document.find('}').expect("the rule's end")];
+        let line = rule.lines().find(|line| line.contains("font-feature-settings:")).expect("font-feature-settings on the document");
+        let tags: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        let ours = super::interface_font_features();
+        let ours: Vec<(&str, u32)> = ours.tag_value_list().iter().map(|(tag, value)| (tag.as_str(), *value)).collect();
+        assert_eq!(ours, tags.iter().map(|tag| (*tag, 1)).collect::<Vec<_>>());
     }
 }

@@ -93,4 +93,8 @@ function Save-Shot([string]$Name, [string[]]$Arguments) {
 Save-Shot 'main-window' @()
 Save-Shot 'palette' @('--demo', 'palette-command')
 Save-Shot 'dark-en' @('--theme', 'dark', '--lang', 'en')
+# A text field's and the compose body's menu (WebView2's items, src/text_menu.rs), left open;
+# the menu is a window of its own, so it shows in the .screen.png.
+Save-Shot 'text-menu' @('--demo', 'text-menu-show')
+Save-Shot 'text-menu-rich' @('--theme', 'dark', '--demo', 'text-menu-show-rich')
 if ($failed) { exit 1 }

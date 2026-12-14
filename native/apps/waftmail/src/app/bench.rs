@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
-use gpui::{px, App, AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{px, App, AsyncApp, AsyncWindowContext, Context, WeakEntity, Window, WindowId};
 
 use super::WaftApp;
 
@@ -103,6 +103,38 @@ async fn frame_when(
             return Err(format!("{what}: not after {} s", limit.as_secs()));
         }
         pause(cx, 1).await;
+    }
+}
+
+/// The first frame at which `probe` answers in the app's main window, whichever window that is
+/// by then (it may have been let go and built again), and that window.
+async fn main_frame_when(
+    app: &mut AsyncApp,
+    what: &str,
+    probe: impl Fn(&WaftApp, &Window, f64) -> Option<f64> + 'static,
+) -> Step<(f64, WindowId)> {
+    let probe: Probe = Rc::new(probe);
+    let (tx, mut rx) = oneshot::channel();
+    let mut tx = Some(tx);
+    let mut watched = None;
+    let executor = app.background_executor().clone();
+    let started = Instant::now();
+    loop {
+        if watched.is_none() {
+            if let Some(main) = app.update(|cx| cx.windows().into_iter().find_map(|w| w.downcast::<WaftApp>())) {
+                let (probe, tx) = (probe.clone(), tx.take().ok_or("watched twice")?);
+                main.update(app, |_, window, cx| watch(window, cx.entity().downgrade(), probe, tx))
+                    .map_err(|_| "the window closed".to_owned())?;
+                watched = Some(main.window_id());
+            }
+        }
+        if let (Ok(Some(at)), Some(id)) = (rx.try_recv(), watched) {
+            return Ok((at, id));
+        }
+        if started.elapsed() > LIMIT {
+            return Err(format!("{what}: not after {} s", LIMIT.as_secs()));
+        }
+        executor.timer(Duration::from_millis(1)).await;
     }
 }
 
@@ -492,12 +524,18 @@ impl Driver {
         })
         .map_err(|_| "closed")?;
         log("hide", "");
-        pause(cx, hidden * 1000).await;
+        // Hidden longer than system/release.rs's wait, the window is let go, and this context
+        // with it: the show comes from the app, and the frame from whichever main window is
+        // there then (`rebuilt=1` when it is a new one).
+        let hidden_window = cx.window_handle().window_id();
+        let mut app = cx.update(|_, cx| cx.to_async()).map_err(|_| "closed")?;
+        let executor = cx.background_executor().clone();
+        executor.timer(Duration::from_secs(hidden)).await;
         let t0 = epoch_ms();
-        cx.update(|_, cx| crate::system::show_main(cx)).map_err(|_| "closed")?;
-        let t1 = frame_when(&self.this, cx, "the shown window", LIMIT, listed).await?;
-        log_at(t1, "show", &format!("ms={:.1}", t1 - t0));
-        pause(cx, after * 1000).await;
+        app.update(crate::system::show_main);
+        let (t1, shown) = main_frame_when(&mut app, "the shown window", listed).await?;
+        log_at(t1, "show", &format!("ms={:.1} rebuilt={}", t1 - t0, u8::from(shown != hidden_window)));
+        executor.timer(Duration::from_secs(after)).await;
         Ok(())
     }
 

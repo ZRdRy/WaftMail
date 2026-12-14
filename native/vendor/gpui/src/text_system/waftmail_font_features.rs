@@ -7,12 +7,15 @@
 //! every font is resolved instead: measuring and painting agree.
 //!
 //! WaftMail's stylesheet asks for `"cv02", "cv03", "cv04", "cv11"`. In San Francisco they are
-//! the open "4" (0.04em narrower), another "J", another ":" and another "+": without them every
-//! time, count and code in the interface had a different "4" and ":" than WebKit's, and text
-//! after a "4" sat 0.43px further right at 13px.
+//! the open "4", another "J", another ":" and another "+": without them every time, count and
+//! code in the interface had a different "4" and ":" than WebKit's, and text after a "4" sat
+//! half a pixel further right (a 13px "4" is 7.79px wide with cv02, 8.29px without).
 //!
 //! Content that doesn't inherit the interface's stylesheet (mail, which WebKit draws in a frame
 //! of its own) is laid out and painted inside [`without_default_font_features`].
+//!
+//! GPUI isn't a member of WaftMail's workspace, so this is tested through the public API in
+//! apps/waftmail/tests/interface_font_features.rs.
 
 use std::{borrow::Cow, cell::Cell, sync::Arc, sync::RwLock};
 
@@ -36,10 +39,15 @@ pub fn set_default_font_features(features: FontFeatures) {
 /// Runs `f` with fonts resolved without the default features, for content that doesn't
 /// inherit the interface's stylesheet (see [`set_default_font_features`]).
 pub fn without_default_font_features<R>(f: impl FnOnce() -> R) -> R {
-    let previous = OFF.with(|off| off.replace(true));
-    let result = f();
-    OFF.with(|off| off.set(previous));
-    result
+    /// Puts the previous state back however `f` ends.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF.with(|off| off.set(self.0));
+        }
+    }
+    let _restore = Restore(OFF.with(|off| off.replace(true)));
+    f()
 }
 
 /// Whether fonts are being resolved without the default features right now.
@@ -72,53 +80,4 @@ fn merge<'a>(font: &'a Font, defaults: Option<&FontFeatures>) -> Cow<'a, Font> {
     let mut font = font.clone();
     font.features = FontFeatures(Arc::new(features));
     Cow::Owned(font)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn features(list: &[(&str, u32)]) -> FontFeatures {
-        FontFeatures(Arc::new(list.iter().map(|(tag, value)| (tag.to_string(), *value)).collect()))
-    }
-
-    #[test]
-    fn defaults_add_to_a_fonts_own_features() {
-        let defaults = features(&[("cv02", 1), ("cv04", 1)]);
-        let plain = crate::font(".SystemUIFont");
-        assert!(matches!(merge(&plain, None), Cow::Borrowed(_)));
-        assert_eq!(merge(&plain, Some(&defaults)).features.tag_value_list(), defaults.tag_value_list());
-
-        // `tabular-nums` adds to the inherited features.
-        let mut numbers = plain.clone();
-        numbers.features = features(&[("tnum", 1)]);
-        assert_eq!(
-            merge(&numbers, Some(&defaults)).features.tag_value_list(),
-            features(&[("tnum", 1), ("cv02", 1), ("cv04", 1)]).tag_value_list()
-        );
-
-        // A font's own value wins, so 0 turns a default off.
-        let mut closed_four = plain.clone();
-        closed_four.features = features(&[("cv02", 0)]);
-        assert_eq!(
-            merge(&closed_four, Some(&defaults)).features.tag_value_list(),
-            features(&[("cv02", 0), ("cv04", 1)]).tag_value_list()
-        );
-
-        // Nothing to add: the font itself.
-        let mut both = plain.clone();
-        both.features = features(&[("cv04", 1), ("cv02", 1)]);
-        assert!(matches!(merge(&both, Some(&defaults)), Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn mail_is_resolved_without_the_defaults() {
-        assert!(!default_font_features_off());
-        without_default_font_features(|| {
-            assert!(default_font_features_off());
-            let plain = crate::font(".SystemUIFont");
-            assert!(matches!(with_default_font_features(&plain), Cow::Borrowed(_)));
-        });
-        assert!(!default_font_features_off());
-    }
 }

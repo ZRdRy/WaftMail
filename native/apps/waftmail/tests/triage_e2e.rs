@@ -140,7 +140,7 @@ fn the_decision_model_sorts_the_inbox_as_the_app_does() {
         })
     };
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args([
@@ -361,6 +361,19 @@ fn the_decision_model_sorts_the_inbox_as_the_app_does() {
     assert!(report.starts_with(&format!("saved custom {base} mock-decision chat enabled false key true")), "{report}");
     assert!(report.contains("offered (false, false)") && report.contains("filter None rows "), "{report}");
     assert_eq!(asked.len(), step("draft check").4, "nothing asked once off");
+
+    // Filed in the moment the app quit: the filing was saved all the same (read once the app
+    // had gone).
+    assert!(lines.iter().any(|l| l == "[triage-e2e] filed, quitting"), "{lines:#?}");
+    let after = decided(&db);
+    assert!(after.iter().any(|r| r.starts_with(&format!("{LUNCH}|user|receipt|"))), "{after:?}");
+    let threads = filed(&db);
+    assert!(threads.iter().any(|r| r.starts_with(&format!("{LUNCH}|receipt|"))), "{threads:?}");
+    // And both switches: the second save, queued behind the first, landed too.
+    let switched = lines.iter().find_map(|l| l.strip_prefix("[triage-e2e] switched: ")).expect("the switches turned");
+    let stored = query(&db, "SELECT 'sendCheck ' || json_extract(value_json,'$.sendCheck') || ' phishing ' || json_extract(value_json,'$.phishing') FROM kv_settings WHERE key='decision_config'");
+    let switched = switched.replace("true", "1").replace("false", "0");
+    assert_eq!(stored, [switched], "both decision saves stored");
 
     // The decision model's events: the pass that stopped, 重试's pass over earlier mail
     // (started, then over), and each pass's status.

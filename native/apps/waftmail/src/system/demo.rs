@@ -173,6 +173,12 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 cx.update(|cx| {
                     let Some(main) = super::main_window(cx) else { return };
                     let _ = main.handle.update(cx, |_, w, cx| {
+                        // What was asked, what AppKit gave, and the screen (for a machine where
+                        // the frame differs).
+                        if let Some((asked, got)) = window::last_opening() {
+                            let display = w.display(cx).map(|d| (d.bounds(), d.visible_bounds()));
+                            println!("system: place asked {asked:?} opened {got:?} screen {display:?} scale {}", w.scale_factor());
+                        }
                         if let Some(frame) = window::current_frame(w) {
                             println!("system: frame {}", frame.encode());
                         }

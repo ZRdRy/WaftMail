@@ -18,6 +18,13 @@
 //! `mail-review-retry-e2e`: a star the server refuses five times waits for review; once the
 //! server takes flags again, 重新提交 sends it.
 //!
+//! `mail-receive-only-e2e`: 仅收信，不配置 SMTP ticked with a click hides the SMTP fields and
+//! turns the test into 测试收信连接, which passes on the IMAP server alone; a click clears it
+//! (the test's answer goes, the fields come back) and another ticks it again. 添加邮箱 stores
+//! the mailbox receiving only, without an outgoing server, and it syncs. A second mailbox added
+//! with the box left clear keeps its SMTP server. Settings › 账号 tags the first 仅收信, not the
+//! second. The test checks that the SMTP server saw no login until the second mailbox.
+//!
 //! `mail-groups-e2e` (on `--seed`'s sample mailboxes, no servers): 邮箱分组's suggestions taken
 //! with Return and with a click (`groups_e2e_demo`).
 //!
@@ -38,6 +45,7 @@ use crate::app::WaftApp;
 impl WaftApp {
     pub(super) fn accounts_e2e_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         let retry = demo.starts_with("mail-review-retry-e2e");
+        let receive_only = demo.starts_with("mail-receive-only-e2e");
         let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
         let (Some(Some(imap)), Some(Some(smtp))) = (ports.next(), ports.next()) else {
             println!("[accounts-e2e] FAIL: usage --demo mail-accounts-e2e:<imap port>:<smtp port>");
@@ -66,10 +74,14 @@ impl WaftApp {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let run = Run { this: this.clone(), acks, added: Cell::new(None) };
-            let result = match run.add_account(imap, smtp, cx).await {
-                Ok(account) if retry => run.review_retry(&account, cx).await,
-                Ok(account) => run.accounts(&account, cx).await,
-                Err(e) => Err(e),
+            let result = if receive_only {
+                run.receive_only(imap, smtp, cx).await
+            } else {
+                match run.add_account(imap, smtp, cx).await {
+                    Ok(account) if retry => run.review_retry(&account, cx).await,
+                    Ok(account) => run.accounts(&account, cx).await,
+                    Err(e) => Err(e),
+                }
             };
             match result {
                 Ok(()) => {
@@ -217,6 +229,111 @@ impl Run {
             return Err(format!("committing the word: sent {sent}, {} characters, composing {composing:?}", text.chars().count()));
         }
         println!("[accounts-e2e] Return while composing left the password as it was and added nothing");
+        Ok(())
+    }
+
+    /// The form's 仅收信 state: (ticked, 服务器高级设置's text, the test button's).
+    fn receive_only_form(&self, cx: &mut AsyncWindowContext) -> Result<(bool, String, String), String> {
+        self.update(cx, |app, _, cx| app.add_account_receive_only(cx))?.ok_or_else(|| "添加邮箱账号 closed".to_owned())
+    }
+
+    /// Whether `name` is drawn now (the window drawn again, a second to show it).
+    async fn drawn(&self, cx: &mut AsyncWindowContext, name: &str) -> bool {
+        probe::bounds(cx, name, 1).await.is_ok()
+    }
+
+    /// The stored mailbox `id` (`list_accounts`).
+    fn stored(&self, cx: &mut AsyncWindowContext, id: &str) -> Result<waftmail_core::models::Account, String> {
+        let core = self.update(cx, |app, _, _| app.mail_running())?.ok_or("mail is not running")?;
+        let list = core.list_accounts().map_err(|e| e.to_string())?;
+        list.into_iter().find(|a| a.id == id).ok_or_else(|| format!("{id} is not stored"))
+    }
+
+    /// `mail-receive-only-e2e` (see the top of this file).
+    async fn receive_only(&self, imap: u16, smtp: u16, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        self.wait(cx, "添加邮箱账号 opened by itself on the empty data folder", 10, |app| app.add_account_open()).await?;
+        let fill = |app: &mut WaftApp, window: &mut Window, cx: &mut Context<WaftApp>| {
+            app.choose_preset("customImap", window, cx);
+            app.fill_add_account(E2E_USER, E2E_PASSWORD, Some(("127.0.0.1", imap, "127.0.0.1", smtp)), cx);
+        };
+        self.update(cx, fill)?;
+        let both = (
+            false,
+            format!("服务器高级设置（IMAP 127.0.0.1:{imap} · SMTP 127.0.0.1:{smtp}）"),
+            "测试收发连接 (IMAP + SMTP)".to_owned(),
+        );
+        let incoming = (true, format!("服务器高级设置（IMAP 127.0.0.1:{imap}）"), "测试收信连接".to_owned());
+        let form = self.receive_only_form(cx)?;
+        if form != both || !self.drawn(cx, "add-account-smtp-host").await {
+            return Err(format!("自定义邮箱 opened with (仅收信, servers, test) {form:?}, SMTP fields drawn: {}", self.drawn(cx, "add-account-smtp-host").await));
+        }
+        probe::click(cx, "add-account-receive-only").await?;
+        let form = self.receive_only_form(cx)?;
+        if form != incoming || self.drawn(cx, "add-account-smtp-host").await {
+            return Err(format!("a click on 仅收信 left (仅收信, servers, test) {form:?}, SMTP fields drawn: {}", self.drawn(cx, "add-account-smtp-host").await));
+        }
+        println!("[accounts-e2e] 仅收信 ticked: the SMTP fields hidden, 测试收信连接");
+        probe::click(cx, "add-account-test").await?;
+        self.wait(cx, "测试收信连接 answered", 30, |app| app.add_account_result().is_some() && !app.add_account_busy()).await?;
+        match self.update(cx, |app, _, _| app.add_account_result())? {
+            Some((true, message)) => println!("[accounts-e2e] 测试收信连接 passed: {message}"),
+            other => return Err(format!("测试收信连接 answered {other:?}")),
+        }
+        probe::click(cx, "add-account-receive-only").await?;
+        let (form, result) = (self.receive_only_form(cx)?, self.update(cx, |app, _, _| app.add_account_result())?);
+        if form != both || result.is_some() || !self.drawn(cx, "add-account-smtp-host").await {
+            return Err(format!("clearing 仅收信 left (仅收信, servers, test) {form:?} and the answer {result:?}"));
+        }
+        probe::click(cx, "add-account-receive-only").await?;
+        let form = self.receive_only_form(cx)?;
+        if form != incoming {
+            return Err(format!("ticking 仅收信 again left {form:?}"));
+        }
+        println!("[accounts-e2e] clearing 仅收信 brought the SMTP fields back and dropped the answer; ticked again");
+        probe::click(cx, "add-account-submit").await?;
+        self.wait(cx, "添加邮箱 added the 仅收信 mailbox", 60, |app| !app.add_account_open() && !app.mailbox.accounts.is_empty()).await?;
+        let first = self.update(cx, |app, _, _| app.mailbox.accounts.first().map(|a| a.id.clone()))?.ok_or("no mailbox")?;
+        let stored = self.stored(cx, &first)?.server_config;
+        if !stored.receive_only || !stored.smtp_host.is_empty() || stored.smtp_port != 0 || !stored.smtp_tls.is_empty() || stored.imap_port != imap {
+            return Err(format!("the 仅收信 mailbox was stored as {stored:?}"));
+        }
+        self.ask(cx, "the 仅收信 mailbox is added", "receive-only").await?;
+        self.wait(cx, "the 仅收信 mailbox synced and its mail is listed", 60, |app| {
+            app.mail.statuses.iter().any(|s| s.account_id == first && s.state == "idle") && thread_by_subject(app, "Quarterly plan").is_some()
+        })
+        .await?;
+        println!("[accounts-e2e] the 仅收信 mailbox was stored without an outgoing server and synced");
+        // A second mailbox, the box left clear, from the sidebar's 添加邮箱.
+        probe::click(cx, "add-account").await?;
+        self.wait(cx, "the sidebar's 添加邮箱 opened 添加邮箱账号", 10, |app| app.add_account_open()).await?;
+        self.update(cx, fill)?;
+        let form = self.receive_only_form(cx)?;
+        if form != both {
+            return Err(format!("添加邮箱账号 opened again with {form:?}"));
+        }
+        probe::click(cx, "add-account-submit").await?;
+        self.wait(cx, "添加邮箱 added the second mailbox", 60, |app| !app.add_account_open() && app.mailbox.accounts.len() == 2).await?;
+        let second = self.update(cx, |app, _, _| app.mailbox.accounts.iter().find(|a| a.id != first).map(|a| a.id.clone()))?.ok_or("no second mailbox")?;
+        let stored = self.stored(cx, &second)?.server_config;
+        if stored.receive_only || stored.smtp_host != "127.0.0.1" || stored.smtp_port != smtp {
+            return Err(format!("the second mailbox was stored as {stored:?}"));
+        }
+        self.ask(cx, "the mailbox that sends is added", "sending").await?;
+        println!("[accounts-e2e] the mailbox added with 仅收信 clear kept its SMTP server");
+        // Settings › 账号: the tag on the first only.
+        self.open_accounts_page(cx).await?;
+        probe::bounds(cx, &format!("account-edit-{second}"), 10).await?;
+        probe::bounds(cx, &format!("account-receive-only-{first}"), 10).await?;
+        if self.drawn(cx, &format!("account-receive-only-{second}")).await {
+            return Err("Settings › 账号 tagged the mailbox that sends 仅收信".into());
+        }
+        let tagged = self.update(cx, |app, _, _| {
+            app.mail.details.iter().map(|d| (d.id == first, d.receive_only, d.smtp_host.clone())).collect::<Vec<_>>()
+        })?;
+        if !tagged.contains(&(true, true, String::new())) || !tagged.contains(&(false, false, "127.0.0.1".into())) {
+            return Err(format!("the account page read {tagged:?}"));
+        }
+        println!("[accounts-e2e] Settings › 账号 tagged the 仅收信 mailbox and not the other");
         Ok(())
     }
 

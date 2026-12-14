@@ -68,6 +68,8 @@ pub(crate) struct PressPill {
     press: Cell<Transition>,
     /// Counts the times either set off, to name each run's animation afresh.
     generation: Cell<u32>,
+    /// When they last set off.
+    since: Cell<Instant>,
     /// Where the pill was last laid out (window coordinates), for the frame trace's pointer.
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -79,6 +81,7 @@ impl Default for PressPill {
             ink: Cell::new(Transition::at_rest(PILL_INK, 0.)),
             press: Cell::new(Transition::at_rest(PILL_PRESS, 0.)),
             generation: Cell::new(0),
+            since: Cell::new(Instant::now()),
             bounds: Rc::default(),
         }
     }
@@ -90,6 +93,8 @@ pub(crate) struct PillFrame {
     pub ink: Transition,
     pub press: Transition,
     pub generation: u32,
+    /// When this run set off.
+    pub since: Instant,
 }
 
 impl PillFrame {
@@ -104,6 +109,13 @@ impl PillFrame {
     pub fn moving(&self, now: Instant) -> Option<Duration> {
         let left = self.ink.remaining(now).max(self.press.remaining(now));
         (!left.is_zero()).then_some(left)
+    }
+
+    /// How long this run moves for, from when it set off: an animation named for the run
+    /// counts from its first frame, so a frame drawn again part of the way through must not
+    /// shorten it (it would stop short of the end).
+    pub fn span(&self) -> Duration {
+        self.ink.remaining(self.since).max(self.press.remaining(self.since))
     }
 }
 
@@ -129,8 +141,9 @@ impl PressPill {
             self.ink.set(ink);
             self.press.set(press);
             self.generation.set(self.generation.get().wrapping_add(1));
+            self.since.set(now);
         }
-        PillFrame { ink, press, generation: self.generation.get() }
+        PillFrame { ink, press, generation: self.generation.get(), since: self.since.get() }
     }
 }
 
@@ -308,5 +321,24 @@ mod tests {
         let back = frame.moving(t2).expect("moving back");
         assert!((back.as_secs_f32() - 0.150 * covered).abs() < 1e-3, "{back:?} {covered}");
         assert_eq!(frame.at(t2 + back).1, 1.);
+    }
+
+    // The search pill's animation counts from its first frame, so a frame drawn again part of
+    // the way through (the trace saw one 70 ms into a hover) asks for the whole run, not for
+    // what is left of it, or the label stops short of ink until something else draws.
+    #[test]
+    fn a_frame_drawn_again_part_of_the_way_keeps_the_whole_run() {
+        let pill = PressPill::default();
+        let t0 = Instant::now();
+        pill.pointer(|p| p.hover(true));
+        let first = pill.frame(t0);
+        assert_eq!(first.span(), PILL_INK.duration);
+        let again = pill.frame(t0 + Duration::from_millis(70));
+        assert_eq!(again.generation, first.generation);
+        assert_eq!(again.span(), PILL_INK.duration);
+        pill.pointer(Pointer::down);
+        let pressed = pill.frame(t0 + Duration::from_millis(300));
+        assert_ne!(pressed.generation, first.generation);
+        assert_eq!(pressed.span(), PILL_PRESS.duration);
     }
 }

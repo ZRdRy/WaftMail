@@ -67,6 +67,9 @@ fn answer(sources: &[serde_json::Value]) -> serde_json::Value {
     serde_json::json!({ "sources": found })
 }
 
+/// Unread messages in the inboxes (the app's own count, `unread_inbox_count`).
+const UNREAD: &str = "SELECT COUNT(*) FROM messages WHERE in_inbox=1 AND is_unread=1 AND is_spam=0 AND is_trash=0 AND is_draft=0 AND is_sent=0";
+
 /// Every to-do: `title|the mail's subject|due|done|mailbox`.
 fn todos(db: &Path) -> Vec<String> {
     query(
@@ -110,7 +113,7 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
         None => Reply::text("ok"),
     });
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args([
@@ -130,13 +133,23 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
     // requests the model had had.
     let steps = Arc::new(Mutex::new(Vec::<(String, String, Vec<String>, Vec<String>, usize)>::new()));
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    // The unread mail in the inboxes when the last step was reported (the app waits for the
+    // answer), and how long the app took to end once it had asked for its last writes and
+    // quit (until its output closed, as the process ended).
+    let unread_before = Arc::new(Mutex::new(Vec::<String>::new()));
+    let quit_took = Arc::new(Mutex::new(None::<Duration>));
     let reader = {
         let (stdout, lines, steps) = (child.stdout.take().unwrap(), lines.clone(), steps.clone());
         let (asked, db, acks) = (model.asked.clone(), db.clone(), acks.clone());
+        let (unread_before, quit_took) = (unread_before.clone(), quit_took.clone());
         std::thread::spawn(move || {
+            let mut quitting = None;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
                 lines.lock().unwrap().push(line.clone());
+                if line == "[todos-e2e] queued, quitting" {
+                    quitting = Some(Instant::now());
+                }
                 let Some(rest) = line.strip_prefix("[todos-e2e] step ") else { continue };
                 let (name, report) = rest.split_once(": ").unwrap_or((rest, ""));
                 let n = {
@@ -144,8 +157,12 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
                     steps.push((name.to_owned(), report.to_owned(), todos(&db), scanned(&db), asked.lock().unwrap().len()));
                     steps.len()
                 };
+                if name == "jump" {
+                    *unread_before.lock().unwrap() = query(&db, UNREAD);
+                }
                 std::fs::write(acks.join(format!("{n}.ack")), "").unwrap();
             }
+            *quit_took.lock().unwrap() = quitting.map(|at| at.elapsed());
         })
     };
     let started = Instant::now();
@@ -244,6 +261,23 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
     let (_, report, ..) = step("jump");
     assert_eq!(report, format!("folder todos selected Some(\"{PLANNING}\") source is the to-do's true extract reads it true"));
     assert_eq!(asked.len(), step("auto").4, "nothing more asked");
+
+    // Asked for in one moment, the app quitting in it: all of it saved (read once the app had
+    // gone).
+    assert!(lines.iter().any(|l| l == "[todos-e2e] queued, quitting"), "the writes asked for: {lines:#?}");
+    let quit_took = quit_took.lock().unwrap().expect("the app ended after asking for them");
+    println!("[todos-e2e test] quit took {quit_took:?} (writes still running are waited for up to 3 s)");
+    let unread = unread_before.lock().unwrap().clone();
+    assert!(unread.len() == 1 && unread[0] != "0", "there was unread mail to mark read: {unread:?}");
+    let after = todos(&db);
+    assert!(after.contains(&format!("Book flights for the offsite|{OFFSITE}|-|1|-")), "ticked within its 280 ms: {after:?}");
+    assert!(after.contains(&format!("Send Bob the final slides|{PLANNING}|2030-01-04|0|-")), "renamed: {after:?}");
+    assert!(after.iter().any(|r| r.starts_with("Pack the charger|-|-|0|")), "added: {after:?}");
+    let filed = query(&db, "SELECT m.subject, t.source, t.category, t.reply_p FROM message_triage t JOIN messages m ON m.id=t.message_id");
+    assert!(filed.contains(&format!("{PLANNING}|user|receipt|1.0")), "filed: {filed:?}");
+    assert_eq!(query(&db, UNREAD), ["0"], "all marked read");
+    let hours = query(&db, "SELECT json_extract(value_json, '$.todoScanHours') FROM kv_settings WHERE key = 'app_settings'");
+    assert_eq!(hours, ["168"], "the setting");
     drop(imap);
     drop(smtp);
 }

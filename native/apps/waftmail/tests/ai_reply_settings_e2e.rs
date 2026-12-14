@@ -18,7 +18,7 @@ const DEFAULT_REPLIES: &str =
 fn ai_reply_choices_are_edited_saved_and_undone_as_the_app_does() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ai-reply-settings-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", "settings-aiReply-e2e"])

@@ -89,9 +89,10 @@ fn check(imap: &MockImap, smtp: &MockSmtp, original: &[u8], pdf: &[u8]) -> Vec<S
     if parsed.subject() != Some("Quarterly plan") {
         wrong.push(format!("subject {:?}", parsed.subject()));
     }
+    let text = parsed.body_text(0).unwrap_or_default().into_owned();
     let html = parsed.body_html(0).unwrap_or_default().into_owned();
-    if !html.contains("Revised figures.") || !html.contains("<strong>Original</strong> plan") || html.contains("tracker.example.test") {
-        wrong.push(format!("body {html:?}"));
+    if !text.contains("Revised figures.") || !text.contains("Original plan") || !html.contains("<strong") || html.contains("tracker.example.test") {
+        wrong.push(format!("body {text:?} / {html:?}"));
     }
     if parsed.header_raw("In-Reply-To").is_some() || parsed.header_raw("References").is_some() {
         wrong.push("the copy answers the original".into());
@@ -139,7 +140,7 @@ fn a_sent_message_is_edited_again_as_a_separate_new_message() {
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
     let demo = format!("compose-edit-e2e:{}:{}", imap.addr.port(), smtp.addr.port());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &demo])

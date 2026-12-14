@@ -58,7 +58,67 @@ impl Render for Snap {
         div()
             .size_full()
             .bg(rgb(self.background))
-            .child(MailBody { state: self.body.clone(), caches: self.caches.clone() })
+            .child(MailFrame(MailBody { state: self.body.clone(), caches: self.caches.clone() }.into_any_element()))
+    }
+}
+
+/// The interface's `font-feature-settings`, which the app makes every font's default
+/// (apps/waftmail widgets::interface_font_features) and leaves out of mail, as WebKit's
+/// reader frame doesn't inherit them. Set here too, with the body drawn the way the app draws
+/// it (`MailFrame`), so these samples show any interface feature reaching mail.
+fn interface_font_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(["cv02", "cv03", "cv04", "cv11"].map(|tag| (tag.into(), 1)).to_vec()))
+}
+
+/// The body laid out and drawn without the interface's font features, as the app's
+/// `widgets::Smoothed` draws it.
+struct MailFrame(gpui::AnyElement);
+
+impl gpui::Element for MailFrame {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (gpui::without_default_font_features(|| self.0.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        gpui::without_default_font_features(|| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        gpui::without_default_font_features(|| self.0.paint(window, cx));
     }
 }
 
@@ -73,6 +133,7 @@ fn main() {
     let max_height: f32 = flag("--max-height").and_then(|h| h.parse().ok()).unwrap_or(8000.0);
     let scale: Option<f32> = flag("--scale").and_then(|s| s.parse().ok());
     FRAME_ONLY.store(args.iter().any(|a| a == "--frame-only"), Ordering::Relaxed);
+    gpui::set_default_font_features(interface_font_features());
     let raw = args.iter().any(|a| a == "--raw-mail").then_some(match theme.as_str() {
         "dark" => FrameTheme::DarkDimmed,
         "paper" => FrameTheme::DarkPaper,
@@ -129,7 +190,8 @@ fn run_next(
         cx.quit();
         return;
     };
-    let Prepared { body, height, record } = prepare(&job, width, max_height, appearance);
+    // Laid out for 1x here; the window's scale factor applies from its first frame.
+    let Prepared { body, height, record } = prepare(&job, width, max_height, appearance, 1.0);
     let bounds = Bounds { origin: gpui::point(px(0.), px(0.)), size: size(px(width), px(height)) };
     let window = cx.open_window(
         WindowOptions {
@@ -182,8 +244,9 @@ struct Prepared {
     record: serde_json::Value,
 }
 
-/// Parses and lays out `job`'s frame at `width` and writes its element boxes.
-fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance) -> Prepared {
+/// Parses and lays out `job`'s frame at `width` for a display of scale factor `scale` (box
+/// edges snap to its device pixels) and writes its element boxes.
+fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance, scale: f32) -> Prepared {
     let input = std::fs::read_to_string(&job.input).unwrap_or_default();
     let started = Instant::now();
     let (html, dark_layer2) = match job.raw {
@@ -197,6 +260,7 @@ fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance) -> Pr
     if let Some(declares_dark_scheme) = dark_layer2 {
         doc.apply_dark_luminance_inversion(declares_dark_scheme);
     }
+    doc.set_device_scale(scale);
     let parsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     let layout = doc.layout(width);

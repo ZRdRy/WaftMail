@@ -9,6 +9,10 @@
 #
 # Prints the share of differing pixels in the icon's region (the 15px icon with 5px around it)
 # and the toolbar's. Usage: scripts/locked.sh scripts/compare-translate-icon.sh <out-dir>
+#
+# With WAFT_LANE=test everything but the 1x opened capture (compare-ui.sh's capture-native.sh
+# shows a real window) runs in the test lane, from that lane's own build ($WAFT_ARTIFACTS);
+# the numbers to report come from the build lane.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]; then
@@ -23,11 +27,18 @@ scaled() {
   IFS=, read -r x y w h <<<"$r"
   awk -v s="$s" -v x="$x" -v y="$y" -v w="$w" -v h="$h" 'BEGIN { printf "%d,%d,%d,%d", x * s, y * s, w * s, h * s }'
 }
-echo "#### as opened, 1x (compare-ui.sh)"
-scripts/compare-ui.sh "$out/opened-1x" t01 | grep -E "^==|toolbar"
+if [ "${WAFT_LANE:-build}" = test ]; then
+  echo "#### as opened, 1x: skipped in the test lane (compare-ui.sh shows a real window)"
+else
+  echo "#### as opened, 1x (compare-ui.sh)"
+  scripts/compare-ui.sh "$out/opened-1x" t01 | grep -E "^==|toolbar"
+fi
 echo "#### as opened, 2x (compare-ui-2x.sh, which also builds the snapshot binary)"
 scripts/compare-ui-2x.sh "$out/opened-2x" t01 | grep -E "^==|toolbar"
-for scale in 1 2; do
+lane=${WAFT_LANE:-build}
+opened_scales="1 2"
+if [ "$lane" = test ]; then opened_scales=2; fi
+for scale in $opened_scales; do
   for v in light-zh-CN dark-zh-CN; do
     echo "== opened-$v-${scale}x icon"
     ./target/ui-compare "$out/opened-${scale}x/ref-$v.png" "$out/opened-${scale}x/gpui-$v.png" "$out/opened-${scale}x/cmp-icon-$v.png" \
@@ -35,7 +46,8 @@ for scale in 1 2; do
   done
 done
 snapshot=target/hidpi/waftmail-native-snapshot
-refdir=target/ui-reference-translate-icon
+if [ "$lane" = test ]; then snapshot=${WAFT_ARTIFACTS:?}/hidpi/waftmail-native-snapshot; fi
+refdir=$out/reference
 (cd .. && node native/scripts/export-ui-reference.mjs "native/$refdir" t01 reader-translate >/dev/null)
 for scale in 1 2; do
   hidpi=()

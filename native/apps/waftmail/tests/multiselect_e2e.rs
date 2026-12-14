@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 fn ticking_the_batch_bar_and_narrow_windows_work_like_the_app() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("multiselect-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--seed-large", "400", "--lang", "zh-CN", "--size", "1280x820", "--demo", "multiselect-e2e"])

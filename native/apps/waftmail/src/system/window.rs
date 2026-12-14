@@ -205,6 +205,31 @@ pub fn restored_bounds(core: Option<&waftmail_core::Core>, cx: &App) -> Option<W
     Some(if frame.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
+thread_local! {
+    /// The main window's last opening: the place asked for and the one it got (the demo's
+    /// `place` line, for a machine where they differ).
+    static OPENED: std::cell::Cell<Option<(Bounds<Pixels>, Bounds<Pixels>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The main window was just opened at `asked`. AppKit on a 1x screen widens a window whose
+/// edge falls between two pixels to whole pixels, a point wider or taller than asked; the
+/// size asked for is put back, so a kept place comes back the same size each run instead of
+/// growing a point at a time. A window made smaller to fit its screen is left as it is.
+pub fn keep_asked_size(window: &mut Window, asked: &WindowBounds) {
+    let got = window.bounds();
+    OPENED.with(|o| o.set(Some((asked.get_bounds(), got))));
+    let WindowBounds::Windowed(asked) = asked else { return };
+    let off = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs();
+    if cfg!(target_os = "macos") && got.size != asked.size && off(got.size.width, asked.size.width) <= 1. && off(got.size.height, asked.size.height) <= 1. {
+        window.resize(asked.size);
+    }
+}
+
+/// The place asked for at the last opening and the one AppKit gave (the demo).
+pub fn last_opening() -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    OPENED.with(|o| o.get())
+}
+
 pub fn current_frame(window: &Window) -> Option<Frame> {
     let (maximized, b) = match window.window_bounds() {
         WindowBounds::Windowed(b) => (false, b),

@@ -15,7 +15,10 @@
 //!   `line-break: auto` (parley_engine's `webkit_soft_wrap_opportunities`, shared with the
 //!   mail reader). Kinsoku, CJK and punctuation follow from them;
 //! - widths are the shaped line's own glyph positions, kerning, letter spacing and
-//!   `text-autospace` included, so a line wraps exactly where its drawn text overflows;
+//!   `text-autospace` included, so a line wraps exactly where its drawn text overflows. An
+//!   autospace gap goes with the text after it and is dropped at a line break, as WebKit's
+//!   `trimmableTextSpacings` are: "Q a中" whose "Q a" just fits keeps "a" on the line, without the
+//!   1.75px before "中";
 //! - breakable spaces at the end of a line hang (unless `white-space: break-spaces`);
 //! - content fits when it is no wider than the line plus 1/64px, WebKit's
 //!   `LayoutUnit::epsilon()` allowance for the rounding between intrinsic widths and floats:
@@ -25,6 +28,12 @@
 //!   `InlineContentBreaker`'s `AtArbitraryPosition`, with `TextUtil::breakWord`'s search);
 //! - under `word-break: break-all` a word that overflows is broken inside, before any character
 //!   but punctuation (`AtArbitraryPositionWithinWords`): see [`break_all`].
+//!
+//! The rules are those of WebKit 625.1.21 (macOS 27) and later, on every system: an older
+//! WebKit (macOS 26) breaks a line that fits nothing after its first character even before a
+//! character that can't start a line, and breaks around curly and angle quotation marks
+//! otherwise. Both were fixes in WebKit, so the newer behaviour is kept (an accepted
+//! difference on older macOS; text_wrap_webkit.rs reports those cases apart).
 
 use parking_lot::RwLock;
 use schemars::JsonSchema;
@@ -112,10 +121,12 @@ fn without_hanging_spaces(text: &str, start: usize, end: usize) -> usize {
 /// Where each line after the first starts, for `text` laid out in one line whose cluster
 /// starting at (or first after) byte `b` is at `x_at(b)` (the line's width at `text.len()`),
 /// wrapped to `wrap_width` with the soft wrap `opportunities` (sorted byte positions).
-/// At most `max_lines` lines.
+/// A line ending before byte `b` ends at `x_end(b)`: `x_at(b)` less the autospace gap before
+/// `b`, which a line break drops. At most `max_lines` lines.
 pub(crate) fn line_starts(
     text: &str,
     x_at: impl Fn(usize) -> f32,
+    x_end: impl Fn(usize) -> f32,
     opportunities: &[usize],
     wrap_width: f32,
     options: WrapOptions,
@@ -147,7 +158,7 @@ pub(crate) fn line_starts(
             } else {
                 without_hanging_spaces(text, start, end)
             };
-            if x_at(content_end) - x0 <= room {
+            if x_end(content_end) - x0 <= room {
                 if end >= len {
                     return starts;
                 }
@@ -164,6 +175,7 @@ pub(crate) fn line_starts(
             text,
             kind: &kind,
             x_at: &x_at,
+            x_end: &x_end,
             start: piece,
             word_end: if options.break_spaces {
                 overflowing
@@ -234,10 +246,11 @@ fn can_break_before(c: char) -> bool {
 
 /// The piece of text that overflows its line, from `start` (a soft wrap opportunity or the
 /// line's start) to `end` (the next), and the line it overflows.
-struct Overflow<'a, X> {
+struct Overflow<'a, X, E> {
     text: &'a str,
     kind: &'a TextKind,
     x_at: &'a X,
+    x_end: &'a E,
     start: usize,
     /// `end` without its hanging spaces: the word WebKit's `InlineTextItem` holds.
     word_end: usize,
@@ -248,9 +261,10 @@ struct Overflow<'a, X> {
     line_has_content: bool,
 }
 
-impl<X: Fn(usize) -> f32> Overflow<'_, X> {
+impl<X: Fn(usize) -> f32, E: Fn(usize) -> f32> Overflow<'_, X, E> {
+    /// The width of `from..to` on a line that ends at `to`.
     fn width(&self, from: usize, to: usize) -> f32 {
-        (self.x_at)(to) - (self.x_at)(from)
+        (self.x_end)(to) - (self.x_at)(from)
     }
 
     fn char_at(&self, index: usize) -> char {
@@ -373,7 +387,7 @@ impl<X: Fn(usize) -> f32> Overflow<'_, X> {
 /// letter, never before the "." (punctuation doesn't start the piece after a break), and a
 /// word after a space breaks inside only where its longest fitting start ends before
 /// something other than punctuation; otherwise it moves to the next line whole.
-fn break_all<X: Fn(usize) -> f32>(overflow: &Overflow<'_, X>) -> usize {
+fn break_all<X: Fn(usize) -> f32, E: Fn(usize) -> f32>(overflow: &Overflow<'_, X, E>) -> usize {
     if overflow.word_end <= overflow.start {
         return overflow.kept();
     }
@@ -415,7 +429,9 @@ fn break_all<X: Fn(usize) -> f32>(overflow: &Overflow<'_, X>) -> usize {
 /// `overflow-wrap: break-word` or `anywhere` on a line with no soft wrap opportunity before
 /// `overflow` (`AtArbitraryPosition`): the longest start that fits as `breakWord` finds it, or
 /// else the first character.
-fn break_anywhere<X: Fn(usize) -> f32>(overflow: &Overflow<'_, X>) -> usize {
+fn break_anywhere<X: Fn(usize) -> f32, E: Fn(usize) -> f32>(
+    overflow: &Overflow<'_, X, E>,
+) -> usize {
     if overflow.word_end <= overflow.start {
         return overflow.kept();
     }
@@ -432,10 +448,11 @@ fn break_anywhere<X: Fn(usize) -> f32>(overflow: &Overflow<'_, X>) -> usize {
 /// The min-content width of `text` (the widest piece between soft wrap opportunities, its
 /// hanging spaces left out; each grapheme cluster under `overflow-wrap: anywhere` or
 /// `word-break: break-all`), for a
-/// line whose clusters are at `x_at` as in [`line_starts`].
+/// line whose clusters are at `x_at` and whose lines end at `x_end`, as in [`line_starts`].
 pub(crate) fn min_content_width(
     text: &str,
     x_at: impl Fn(usize) -> f32,
+    x_end: impl Fn(usize) -> f32,
     opportunities: &[usize],
     options: WrapOptions,
 ) -> f32 {
@@ -447,7 +464,7 @@ pub(crate) fn min_content_width(
         } else {
             without_hanging_spaces(text, start, end)
         };
-        widest = widest.max(x_at(content_end) - x_at(start));
+        widest = widest.max(x_end(content_end) - x_at(start));
     };
     // `simplifiedMinimumIntrinsicWidthBreak`: each character on a line of its own.
     if options.overflow_wrap == OverflowWrap::Anywhere || options.word_break == WordBreak::BreakAll
@@ -490,7 +507,7 @@ mod tests {
     }
 
     fn wrap(text: &str, width: f32, options: WrapOptions) -> Vec<usize> {
-        line_starts(text, x_at(text), &opportunities(text), width, options, None).to_vec()
+        line_starts(text, x_at(text), x_at(text), &opportunities(text), width, options, None).to_vec()
     }
 
     #[test]
@@ -540,15 +557,56 @@ mod tests {
     fn min_content_is_the_widest_piece() {
         let text = "ab abcd e";
         let options = WrapOptions::default();
-        assert_eq!(min_content_width(text, x_at(text), &opportunities(text), options), 40.0);
+        assert_eq!(min_content_width(text, x_at(text), x_at(text), &opportunities(text), options), 40.0);
         let anywhere = WrapOptions { overflow_wrap: OverflowWrap::Anywhere, ..options };
-        assert_eq!(min_content_width(text, x_at(text), &opportunities(text), anywhere), 10.0);
+        assert_eq!(
+            min_content_width(text, x_at(text), x_at(text), &opportunities(text), anywhere),
+            10.0
+        );
+    }
+
+    /// "abcd", each letter 10px, with a 2px gap before "c" as `text-autospace` puts one between
+    /// a letter and an ideograph.
+    fn gapped_x_at(byte: usize) -> f32 {
+        [0.0, 10.0, 22.0, 32.0, 42.0][byte.min(4)]
+    }
+
+    fn gapped_x_end(byte: usize) -> f32 {
+        gapped_x_at(byte) - if byte == 2 { 2.0 } else { 0.0 }
+    }
+
+    #[test]
+    fn autospace_gaps_drop_at_line_breaks() {
+        let wrap = |opportunities: &[usize], width: f32, options: WrapOptions| {
+            line_starts("abcd", gapped_x_at, gapped_x_end, opportunities, width, options, None)
+                .to_vec()
+        };
+        // "ab" fits 20px without the gap after it, and "cd" starts its line without the one
+        // before it.
+        assert_eq!(wrap(&[2], 20.0, WrapOptions::default()), [2]);
+        let break_all = WrapOptions { word_break: WordBreak::BreakAll, ..Default::default() };
+        assert_eq!(wrap(&[2], 20.0, break_all), [2]);
+        // Inside a line the gap takes room: "abc" is 32px.
+        assert_eq!(wrap(&[2, 3], 31.0, WrapOptions::default()), [2]);
+        assert_eq!(wrap(&[2, 3], 32.0, WrapOptions::default()), [3]);
+        assert_eq!(
+            min_content_width("abcd", gapped_x_at, gapped_x_end, &[2], WrapOptions::default()),
+            20.0
+        );
     }
 
     #[test]
     fn line_starts_respect_max_lines() {
         let text = "ab cd ef gh";
-        let starts = line_starts(text, x_at(text), &opportunities(text), 20.0, WrapOptions::default(), Some(2));
+        let starts = line_starts(
+            text,
+            x_at(text),
+            x_at(text),
+            &opportunities(text),
+            20.0,
+            WrapOptions::default(),
+            Some(2),
+        );
         assert_eq!(starts.as_slice(), [3]);
     }
 }

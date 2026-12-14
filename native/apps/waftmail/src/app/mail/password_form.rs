@@ -115,6 +115,7 @@ impl WaftApp {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(label, style, window, cx);
             input.secret = true;
+            input.spellcheck = false;
             input
         });
         let events = cx.subscribe_in(&input, window, move |app, _, event: &InputEvent, window, cx| app.password_form_event(place, event, window, cx));
@@ -316,8 +317,16 @@ impl WaftApp {
             !ready,
         )
         .when(ready, |d| d.on_click(cx.listener(move |app, _, window, cx| app.submit_password_form(place, window, cx))));
-        let servers = (account.needs_reauth && account.last_synced_at.is_none())
-            .then(|| small(lang.tf("收件服务器 {0} · 发件服务器 {1}", &[&account.incoming_host, &account.smtp_host]), t.ink_3));
+        let servers = (account.needs_reauth && account.last_synced_at.is_none()).then(|| {
+            small(
+                if account.receive_only {
+                    format!("{} · {}", lang.t("仅收信"), account.incoming_host)
+                } else {
+                    lang.tf("收件服务器 {0} · 发件服务器 {1}", &[&account.incoming_host, &account.smtp_host])
+                },
+                t.ink_3,
+            )
+        });
         let hint = hint.map(|hint| {
             div()
                 .flex()

@@ -27,7 +27,7 @@ fn ai_settings_save_test_and_keep_keys_as_the_app_does() {
             Reply::text("ok")
         }
     });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &format!("settings-ai-e2e:{}", model.base_url())])

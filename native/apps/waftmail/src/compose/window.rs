@@ -13,6 +13,7 @@ mod attachments;
 mod demo;
 mod saving;
 mod sending;
+mod spelling;
 
 pub(crate) use demo::demo_partial;
 
@@ -152,6 +153,8 @@ pub struct ComposeWindow {
     attachments_scroll: ScrollHandle,
     focus: FocusHandle,
     dark: bool,
+    /// The body's spelling underlines (window/spelling.rs).
+    body_spelling: spelling::BodySpelling,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -265,6 +268,7 @@ impl ComposeWindow {
             editor.set_theme(Some(if dark { EditorTheme::dark() } else { EditorTheme::light() }), cx);
             editor.set_min_height(px(if quote.is_some() { 140. } else { 240. }), cx);
             editor.set_scroll_handle(Some(body_scroll.clone()));
+            editor.set_secondary_click_selects_word(crate::text_menu::engine() == crate::text_menu::Engine::WebKitMac);
             editor
         });
         let recipient_style = input_style(t, ADDRESS_TEXT, ADDRESS_LINE, FontWeight::NORMAL);
@@ -272,6 +276,8 @@ impl ComposeWindow {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(lang.t("邮箱地址"), recipient_style, window, cx);
                 input.recipients = true;
+                // RecipientField's `spellCheck={false}`.
+                input.spellcheck = false;
                 input
             });
             Field {
@@ -363,6 +369,7 @@ impl ComposeWindow {
             dark,
             env,
             compose: draft,
+            body_spelling: Default::default(),
             _subscriptions: subscriptions,
         };
         view.initial = Some(fingerprint(&view.build_request(cx)));
@@ -682,6 +689,15 @@ impl ComposeWindow {
             RichTextEvent::Changed => {
                 self.revision += 1;
                 self.changed(cx);
+                self.body_spelling_update(window, cx);
+            }
+            RichTextEvent::SelectionChanged => {
+                self.body_spelling_update(window, cx);
+                cx.notify();
+            }
+            RichTextEvent::Blurred => {
+                self.body_spelling_blurred(window, cx);
+                cx.notify();
             }
             RichTextEvent::Send => self.send(window, cx),
             RichTextEvent::PastedFiles(files) => self.attach_pasted(files.clone(), cx),
@@ -693,7 +709,9 @@ impl ComposeWindow {
     /// The body's menu (WebKit's for a contenteditable, src/text_menu.rs): its own commands
     /// go back to the editor.
     fn editor_menu(&mut self, click: waftmail_rich_text::SecondaryClick, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::text_menu::Command;
+        use crate::text_menu::{Choice, Command};
+        let word = click.text.get(click.selected.clone()).unwrap_or("").to_owned();
+        let selected = click.selected.clone();
         let request = crate::text_menu::Request {
             at: click.position,
             text: click.text,
@@ -702,12 +720,49 @@ impl ComposeWindow {
             selection_bounds: click.selection_bounds,
             font_size: waftmail_rich_text::view::FONT_SIZE,
             marks: click.marks,
+            // TipTap's contenteditable keeps WebKit's spellcheck.
+            spellcheck: true,
+            can_undo: click.can_undo,
+            can_redo: click.can_redo,
         };
-        crate::text_menu::open(request, window, cx, |view: &mut Self, command, window, cx| {
+        let window_id = window.window_handle().window_id();
+        crate::text_menu::open(request, window, cx, move |view: &mut Self, choice, window, cx| {
+            let command = match choice {
+                Choice::Command(command) => command,
+                // The guess takes the misspelt word's place.
+                Choice::Guess(guess) => {
+                    view.editor.update(cx, |editor, cx| editor.transform_selection(|_| guess.clone(), window, cx));
+                    return;
+                }
+            };
+            match command {
+                Command::IgnoreSpelling => crate::spelling::ignore(window_id, &word),
+                Command::LearnSpelling => crate::spelling::learn(&word),
+                Command::CheckDocument => return view.body_check_document(window, cx),
+                _ => {}
+            }
+            if matches!(command, Command::IgnoreSpelling | Command::LearnSpelling) {
+                view.body_spelling_forget(selected.clone(), cx);
+            }
             view.editor.update(cx, |editor, cx| match command {
                 Command::Cut => editor.cut_selection(window, cx),
                 Command::Copy => editor.copy_selection(cx),
                 Command::Paste => editor.paste_clipboard(window, cx),
+                Command::PasteAsPlainText => editor.paste_clipboard_as_plain_text(window, cx),
+                Command::Undo => _ = editor.update_editor(window, cx, |e| e.undo()),
+                Command::Redo => _ = editor.update_editor(window, cx, |e| e.redo()),
+                Command::SelectAll => _ = editor.update_editor(window, cx, |e| e.run_command("selectAll", &[])),
+                Command::Delete => {
+                    let selected = editor.input_text().1;
+                    if !selected.is_empty() {
+                        editor.replace_input_range(selected, "", window, cx);
+                    }
+                }
+                _ if command.control_char().is_some() => {
+                    let c = command.control_char().unwrap_or_default();
+                    let selected = editor.input_text().1;
+                    editor.replace_input_range(selected, c.encode_utf8(&mut [0; 4]), window, cx);
+                }
                 Command::UpperCase | Command::LowerCase | Command::Capitalize => editor.transform_selection(
                     |text| crate::text_menu::transform(command, text).unwrap_or_else(|| text.to_owned()),
                     window,

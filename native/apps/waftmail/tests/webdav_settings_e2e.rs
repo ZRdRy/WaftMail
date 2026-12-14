@@ -40,7 +40,7 @@ fn the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons() {
     let server = runtime.block_on(MockWebDav::start(USER, PASSWORD));
 
     let data = root.join("data");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(&data)
         .args(["--seed", "--lang", "zh-CN", "--size", "1280x820", "--demo", "settings-webdav-e2e"])

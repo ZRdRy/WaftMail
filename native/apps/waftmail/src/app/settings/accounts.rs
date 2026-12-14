@@ -10,7 +10,6 @@
 
 use std::time::Duration;
 
-use chrono::TimeZone;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription, Window};
 use waftmail_core::models::SyncReviewItem;
 use waftmail_core::{LocalStorageInfo, MailboxProfile};
@@ -111,11 +110,9 @@ fn bytes(n: u64) -> String {
 
 /// `toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })`.
 fn synced_time(ms: i64, lang: Lang) -> String {
-    let at = chrono::Local.timestamp_millis_opt(ms).single().unwrap_or_else(chrono::Local::now);
-    match lang {
-        Lang::En => at.format("%I:%M %p").to_string(),
-        _ => at.format("%H:%M").to_string(),
-    }
+    // The same options as the decision test's time, so the same text (Traditional Chinese
+    // with its day periods).
+    super::decision::clock(ms, lang)
 }
 
 /// The name of a review item's change (`op.action`).
@@ -547,7 +544,7 @@ impl WaftApp {
         // Saved through the app's own database writer, off the window's thread.
         self.mail.accounts_page.profile_saving = true;
         cx.notify();
-        let task = cx.background_spawn(async move { core.edit_mailbox_profile(&id, &original, &updated).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(crate::app::saves::guarded(async move { core.edit_mailbox_profile(&id, &original, &updated).map_err(|e| e.message().to_owned()) }));
         cx.spawn_in(window, async move |this, cx| {
             let saved = task.await;
             let _ = this.update_in(cx, |app, window, cx| app.profile_saved(saved, window, cx));
@@ -581,9 +578,9 @@ impl WaftApp {
     fn resolve_review(&mut self, op_id: String, account_id: String, retry: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone() else { return };
         let id = op_id.clone();
-        let task = cx.background_spawn(async move {
+        let task = cx.background_spawn(crate::app::saves::guarded(async move {
             if retry { core.retry_review_flag(&id) } else { core.dismiss_review_op(&id) }.map_err(|e| e.message().to_owned())
-        });
+        }));
         cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -607,7 +604,14 @@ impl WaftApp {
 
     /// `--demo settings-accounts-…` (ui-reference's `openAccountDemo`): 账号 with Alex Chen's
     /// 编辑邮箱 or 移除账号, Lumen's 更新密码, or 本地存储's 管理 clicked; the motion over.
+    /// `-receive-only`: Lumen receives only; `-password-receive-only`: it also never synced and
+    /// lost its password, and its 更新密码 is clicked.
     pub(super) fn accounts_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let password = self.mailbox.accounts.iter().find(|a| a.auth_method == "password").map(|a| a.id.clone()).unwrap_or_default();
+        if let Some(rest) = demo.strip_suffix("-receive-only") {
+            self.receive_only_sample(&password, rest == "accounts-password");
+        }
+        let demo = demo.strip_suffix("-receive-only").unwrap_or(demo);
         self.open_settings(Some("accounts"), window, cx);
         let first = self.mail.details.first().map(|a| a.id.clone()).unwrap_or_default();
         let password = self.mail.details.iter().find(|a| a.auth_method == "password").map(|a| a.id.clone()).unwrap_or_default();
@@ -749,6 +753,17 @@ impl WaftApp {
         let group = (!organization.group.is_empty()).then(|| {
             badge(organization.group.clone(), t.wash, t.ink_3, FontWeight::NORMAL).max_w(gpui::relative(0.45)).truncate()
         });
+        // 仅收信: plain text after the group (`shrink-0 text-[11px] text-ink-3`).
+        let receive_only = account.receive_only.then(|| {
+            div()
+                .relative()
+                .flex_none()
+                .text_size(px(11.))
+                .line_height(px(16.5))
+                .text_color(t.ink_3)
+                .child(lang.t("仅收信"))
+                .children(probe(format!("account-receive-only-{}", account.id)))
+        });
         let reauth = account.needs_reauth.then(|| {
             badge(
                 lang.t(if account.auth_method == "password" { "需更新密码" } else { "需重新授权" }),
@@ -843,6 +858,7 @@ impl WaftApp {
                                             .child(name),
                                     )
                                     .children(group)
+                                    .children(receive_only)
                                     .children(reauth),
                             )
                             .child(

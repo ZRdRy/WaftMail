@@ -8,8 +8,9 @@
 //! 4. ↑ on the year: the field reads 2027 and the calendar follows it;
 //! 5. Tab out of the field to 取消: the calendar closes.
 //!
-//! The days are where AppKit puts them for December 2026 with weeks starting on Sunday (as on
-//! the machines this runs on); prints `[calendar-e2e] PASS` and quits.
+//! Each day is clicked where AppKit draws it, found from the month the calendar shows and its
+//! first weekday (Sunday or Monday by the machine's region); a click that chooses another day
+//! says which. Prints `[calendar-e2e] PASS` and quits.
 
 use std::time::{Duration, Instant};
 
@@ -26,12 +27,6 @@ fn gone<E>(_: E) -> String {
 
 fn at(s: &str) -> NaiveDateTime {
     NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap_or_default()
-}
-
-/// Day cells of December 2026 in the calendar, from its top left (columns 18pt apart from
-/// Sunday at 15, rows 18pt apart from the first at 47).
-fn cell(column: f64, row: f64) -> (f64, f64) {
-    (15. + 18. * column, 47. + 18. * row)
 }
 
 impl WaftApp {
@@ -80,10 +75,30 @@ fn calendar<T>(app: &WaftApp, f: impl FnOnce(&crate::datetime_popover::Calendar)
     open.as_ref().map(f)
 }
 
-async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, (x, y): (f64, f64)) -> Step<()> {
-    this.update(cx, |app, _| calendar(app, |c| c.click(x, y))).map_err(gone)?.ok_or("the calendar closed")?;
-    cx.background_executor().timer(Duration::from_millis(150)).await;
-    Ok(())
+/// A click on `day` of the shown month, then the field's value once it has changed (or after
+/// 3s, unchanged).
+async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day: &str) -> Step<Option<NaiveDateTime>> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|e| format!("{day}: {e}"))?;
+    let before = this.update(cx, |app, _| value(app)).map_err(gone)?;
+    let point = this
+        .update(cx, |app, _| calendar(app, |c| c.day_point(date)))
+        .map_err(gone)?
+        .ok_or("the calendar closed")?
+        .ok_or_else(|| format!("the calendar doesn't show {day}"))?;
+    this.update(cx, |app, _| calendar(app, |c| c.click(point.0, point.1))).map_err(gone)?.ok_or("the calendar closed")?;
+    let started = Instant::now();
+    loop {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        let now = this.update(cx, |app, cx| {
+            cx.notify();
+            value(app)
+        })
+        .map_err(gone)?;
+        if now != before || started.elapsed() > Duration::from_secs(3) {
+            println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}", point.0, point.1);
+            return Ok(now);
+        }
+    }
 }
 
 async fn key(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
@@ -105,14 +120,21 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
     println!("[calendar-e2e] open at {start}");
 
-    // Tuesday the 22nd: the fourth row.
-    click(this, cx, cell(2., 3.)).await?;
-    wait_until(this, cx, "the 22nd chosen", |app| value(app) == Some(at("2026-12-22 10:30"))).await?;
+    let described = this.update(cx, |app, _| calendar(app, |c| c.describe())).map_err(gone)?.unwrap_or_default();
+    println!("[calendar-e2e] calendar: {described}");
+
+    // The 22nd: chosen, with the field's time.
+    let got = click_day(this, cx, "2026-12-22").await?;
+    if got != Some(at("2026-12-22 10:30")) {
+        return Err(format!("a click on the 22nd gave {got:?}, expected 2026-12-22 10:30"));
+    }
     println!("[calendar-e2e] 22nd chosen");
 
-    // Tuesday the 8th, before the limit: the limit.
-    click(this, cx, cell(2., 1.)).await?;
-    wait_until(this, cx, "the limit chosen", |app| value(app) == Some(at("2026-12-10 09:30"))).await?;
+    // The 8th, before the limit: the limit.
+    let got = click_day(this, cx, "2026-12-08").await?;
+    if got != Some(at("2026-12-10 09:30")) {
+        return Err(format!("a click on the 8th gave {got:?}, expected the limit 2026-12-10 09:30"));
+    }
     println!("[calendar-e2e] 8th gives the limit");
 
     // ↑ on the year (the field's first number has the focus): the calendar follows.

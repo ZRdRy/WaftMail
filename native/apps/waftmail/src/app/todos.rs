@@ -102,14 +102,16 @@ pub(crate) struct TodosState {
     _subscriptions: Vec<Subscription>,
 }
 
-/// `new Date(dueOn + "T12:00:00").toLocaleDateString(language)`.
+/// `new Date(dueOn + "T12:00:00").toLocaleDateString(language)`, as WebKit writes it on macOS
+/// (the system's `jsc`): French pads the day and month, Spanish doesn't.
 pub fn due_date(due_on: &str, lang: crate::i18n::Lang) -> String {
     use crate::i18n::Lang;
     let mut parts = due_on.split('-').map(|p| p.parse::<u32>().unwrap_or(0));
     let (y, m, d) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     match lang {
         Lang::En => format!("{m}/{d}/{y}"),
-        Lang::Fr | Lang::Es => format!("{d:02}/{m:02}/{y}"),
+        Lang::Fr => format!("{d:02}/{m:02}/{y}"),
+        Lang::Es => format!("{d}/{m}/{y}"),
         Lang::ZhCn | Lang::ZhHant | Lang::Ja => format!("{y}/{m}/{d}"),
     }
 }
@@ -304,7 +306,7 @@ impl WaftApp {
             self.reload_todos(cx);
             return;
         };
-        let task = cx.background_spawn(async move { core.add_mail_todo(&text, account.as_deref(), None).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(super::saves::guarded(async move { core.add_mail_todo(&text, account.as_deref(), None).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -347,7 +349,7 @@ impl WaftApp {
             self.reload_todos(cx);
             return;
         };
-        let task = cx.background_spawn(async move { core.update_mail_todo(&id, status).map(|_| id).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(super::saves::guarded(async move { core.update_mail_todo(&id, status).map(|_| id).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -383,6 +385,19 @@ impl WaftApp {
             });
         })
         .detach();
+    }
+
+    /// At quit: a to-do ticked whose 280 ms had not run out is saved done now, as the person
+    /// meant (MailTodos.tsx's timer would go with the window; this keeps the tick). Saving it
+    /// done again after its own save started changes nothing; a save already running is
+    /// waited for with the other writes (app/saves.rs).
+    pub(super) fn finish_todo_at_quit(&mut self) {
+        let Some(id) = self.todos.finishing.take() else { return };
+        if let Some(core) = &self.mailbox.core {
+            if let Err(e) = core.update_mail_todo(&id, Some(true)) {
+                eprintln!("[waftmail-native] could not save a to-do as done at quit: {}", e.message());
+            }
+        }
     }
 
     fn on_rename_event(&mut self, id: &str, input: Entity<TextInput>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,7 +442,7 @@ impl WaftApp {
             }
             return;
         };
-        let task = cx.background_spawn(async move { core.rename_mail_todo(&id, &next).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(super::saves::guarded(async move { core.rename_mail_todo(&id, &next).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 let _ = this.update(cx, |app, cx| {
@@ -1126,6 +1141,10 @@ mod tests {
         assert_eq!(due_date("2026-01-05", Lang::En), "1/5/2026");
         assert_eq!(due_date("2026-01-05", Lang::Fr), "05/01/2026");
         assert_eq!(due_date("2026-01-05", Lang::Ja), "2026/1/5");
+        // WebKit (`jsc`, macOS 27): `toLocaleDateString("es")` doesn't pad, "zh-Hant" as "zh-CN".
+        assert_eq!(due_date("2026-01-05", Lang::Es), "5/1/2026");
+        assert_eq!(due_date("2026-09-30", Lang::Es), "30/9/2026");
+        assert_eq!(due_date("2026-12-05", Lang::ZhHant), "2026/12/5");
     }
 
     #[test]

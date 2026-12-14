@@ -363,7 +363,12 @@ impl WaftApp {
             selection_inactive,
         };
         let placeholder = self.lang.t("搜索邮件全文（支持中/英文）或执行快捷命令…");
-        let input = cx.new(|cx| TextInput::new(placeholder, style, window, cx));
+        // cmdk's `Command.Input` turns spellcheck off.
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(placeholder, style, window, cx);
+            input.spellcheck = false;
+            input
+        });
         let events = cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| app.palette_event(event, window, cx));
         window.focus(&input.read(cx).focus_handle(cx), cx);
         self.palette = Some(PaletteState {

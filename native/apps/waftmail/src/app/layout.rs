@@ -255,6 +255,8 @@ pub(crate) struct LayoutState {
     pub batch_full_width: Cell<f32>,
     /// The toolbar's search pill's hover and press (app/pointer_motion.rs).
     pub search_pill: super::pointer_motion::PressPill,
+    /// `WAFT_MOTION_TRACE`: the reader's scroll offset and the window width last printed.
+    traced: Cell<Option<(f32, f32)>>,
 }
 
 impl LayoutState {
@@ -267,6 +269,7 @@ impl LayoutState {
             title_width: Cell::new(0.),
             batch_full_width: Cell::new(0.),
             search_pill: Default::default(),
+            traced: Cell::new(None),
         }
     }
 }
@@ -452,11 +455,12 @@ impl WaftApp {
             .tooltip_show_delay(crate::compose::tooltip::DELAY);
         match frame.moving(now) {
             None => draw(pill, frame.at(now)).into_any_element(),
-            // Frames until it comes to rest, and one more to draw it there.
-            Some(left) => pill
+            // Frames until it comes to rest, and one more to draw it there (timed from when
+            // the run set off, as the animation is, however often it is drawn again).
+            Some(_) => pill
                 .with_animation(
                     SharedString::from(format!("search-pill-{}", frame.generation)),
-                    Animation::new(left + Duration::from_millis(8)),
+                    Animation::new(frame.span() + Duration::from_millis(8)),
                     move |d, _| draw(d, frame.at(Instant::now())),
                 )
                 .into_any_element(),
@@ -489,6 +493,15 @@ impl WaftApp {
     pub(super) fn render_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
         let reduce = reduced_motion();
+        let trace = super::mail::controls::motion_trace();
+        if trace {
+            // `[motion] reader-scroll <ms> <offset y> <width>` whenever either changes.
+            let seen = (f32::from(self.reader_scroll.offset().y), self.layout.viewport.width);
+            if self.layout.traced.replace(Some(seen)) != Some(seen) {
+                let thread = self.selected.clone().unwrap_or_default();
+                super::multiselect::trace_frame("reader-scroll", format_args!("{:.1} {:.0} {thread}", seen.0, seen.1));
+            }
+        }
         let wanted = if self.selected.is_some() { Pane::Reader } else { Pane::List };
         if !self.narrow() {
             // Narrowed, the single column starts as it is, without motion.
@@ -511,10 +524,38 @@ impl WaftApp {
             }
             Pane::Reader => {
                 self.list_mount(None);
-                self.render_reader(cx).into_any_element()
+                let built = Instant::now();
+                let reader = self.render_reader(cx).into_any_element();
+                if trace && moving {
+                    super::multiselect::trace_frame("reader-build", format_args!("{:.1}", built.elapsed().as_secs_f64() * 1000.));
+                }
+                reader
             }
         };
-        div().relative().flex_1().min_w_0().h_full().flex().left(px(pose.offset)).opacity(pose.opacity).child(content).into_any_element()
+        let pane = div().relative().flex_1().min_w_0().h_full().flex().left(px(pose.offset)).opacity(pose.opacity).when(trace, |d| {
+            // `[motion] wheel <ms> <dy>`: scrolling that reaches the pane (the pointer's own).
+            d.on_scroll_wheel(|e: &gpui::ScrollWheelEvent, _, _| {
+                let dy = match e.delta {
+                    gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
+                    gpui::ScrollDelta::Lines(l) => l.y * 20.,
+                };
+                super::multiselect::trace_frame("wheel", format_args!("{dy:.1}"));
+            })
+        });
+        if !(trace && moving) {
+            return pane.child(content).into_any_element();
+        }
+        // `[motion] phase <ms> <name> <ms since this render began>`: when the frame's layout,
+        // prepaint and paint reach the pane and leave it, to find a slow frame's time.
+        let stamp = move |name: &'static str| {
+            gpui::canvas(
+                move |_, _, _| super::multiselect::trace_frame("phase", format_args!("{name}-prepaint {:.1}", now.elapsed().as_secs_f64() * 1000.)),
+                move |_, _, _, _| super::multiselect::trace_frame("phase", format_args!("{name}-paint {:.1}", now.elapsed().as_secs_f64() * 1000.)),
+            )
+            .absolute()
+            .size_0()
+        };
+        pane.child(stamp("in")).child(content).child(stamp("out")).into_any_element()
     }
 
     /// MessageList mounts afresh where React builds it again (the narrow list after the

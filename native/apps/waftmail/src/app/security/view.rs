@@ -466,7 +466,10 @@ impl WaftApp {
                             .child(lang.t("决策模型提示")),
                     )
                     .child(div().flex().flex_col().gap(px(4.)).pl(px(20.)).text_color(t.ink_2).children(m.hints.iter().map(|hint| {
-                        div().relative().child(div().absolute().left(px(-12.5)).top_0().child("•")).child(lang.t(hint))
+                        // `list-disc`'s marker as WebKit draws it at 12px: a 4.32px disc
+                        // centred 12.81px before the text and 8.91px below the item's top.
+                        let disc = div().absolute().left(px(-14.97)).top(px(6.75)).size(px(4.32)).rounded_full().bg(t.ink_2);
+                        div().relative().child(disc).child(lang.t(hint))
                     })))
                     // `text-xs`'s line height is a ratio (Tailwind 4: 1rem / 0.75rem), so this
                     // 11px note is 14.67px tall in the app, not 16.

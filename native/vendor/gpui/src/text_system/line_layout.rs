@@ -285,63 +285,73 @@ fn apply_letter_spacing(layout: &mut LineLayout, text: &str, runs: &[FontRun]) {
     layout.width += px(total);
 }
 
-/// WAFTMAIL: moves glyphs right at each ideograph/letter boundary and widens the line to
-/// match (`text-autospace: normal`). The space is 1/8 of the ideographic advance of the font
-/// the character after the boundary is drawn in, as WebKit's is (see waftmail_autospace.rs).
-///
-/// The platform's own spacing at these boundaries (CoreText's CJK composition) is off, as in
-/// WebKit, so nothing is taken out first (gpui_platform_apple's `layout_line`).
-fn apply_text_autospace(layout: &mut LineLayout, text: &str, platform: &dyn PlatformTextSystem) {
-    let boundaries = crate::text_system::autospace_boundaries(text);
-    if boundaries.is_empty() {
-        return;
-    }
-    let font_size = layout.font_size;
-    // The ideographic advance of each font met, at this size.
-    let mut advances: SmallVec<[(FontId, f32); 2]> = SmallVec::new();
-    let mut ideographic_advance = |font_id: FontId| -> f32 {
-        if let Some(&(_, advance)) = advances.iter().find(|(id, _)| *id == font_id) {
-            return advance;
-        }
-        // WebKit's `ic`: the advance of "水" (U+6C34) in the font, or the font size when the
-        // font has no glyph for it.
-        let advance = match platform.glyph_for_char(font_id, '\u{6C34}') {
-            Some(_) => {
-                let water = "\u{6C34}";
-                let line = platform.layout_line(
-                    water,
-                    font_size,
-                    &[crate::FontRun { len: water.len(), font_id, letter_spacing: Pixels::ZERO }],
-                );
-                f32::from(line.width)
-            }
-            None => f32::from(font_size),
-        };
-        advances.push((font_id, advance));
-        advance
-    };
-    let gaps: Vec<f32> = boundaries
-        .iter()
-        .map(|&b| {
+/// WAFTMAIL: the `text-autospace: normal` gaps of `text` laid out in `layout`, as (byte index of
+/// the character after the gap, width): 1/8 of the ideographic advance (`ideographic_advance`)
+/// of the font the character after the boundary is drawn in, as WebKit's is (see
+/// waftmail_autospace.rs). The same for the line before and after [`apply_text_autospace`].
+fn autospace_gaps(
+    layout: &LineLayout,
+    text: &str,
+    mut ideographic_advance: impl FnMut(FontId) -> f32,
+) -> SmallVec<[(usize, f32); 2]> {
+    crate::text_system::autospace_boundaries(text)
+        .into_iter()
+        .map(|b| {
             let font_id = layout
                 .runs
                 .iter()
                 .find(|run| run.glyphs.iter().any(|g| g.index == b))
                 .map(|run| run.font_id);
-            0.125 * font_id.map_or(f32::from(font_size), &mut ideographic_advance)
+            let advance = font_id.map_or(f32::from(layout.font_size), &mut ideographic_advance);
+            (b, 0.125 * advance)
         })
-        .collect();
+        .collect()
+}
+
+/// WAFTMAIL: WebKit's `ic` for `text-autospace`: the advance of "水" (U+6C34) in the font at
+/// `font_size`, or the font size when the font has no "水".
+fn ideographic_advance(platform: &dyn PlatformTextSystem, font_id: FontId, font_size: Pixels) -> f32 {
+    match platform.glyph_for_char(font_id, '\u{6C34}') {
+        Some(_) => {
+            let water = "\u{6C34}";
+            let line = platform.layout_line(
+                water,
+                font_size,
+                &[crate::FontRun { len: water.len(), font_id, letter_spacing: Pixels::ZERO }],
+            );
+            f32::from(line.width)
+        }
+        None => f32::from(font_size),
+    }
+}
+
+/// WAFTMAIL: the `text-autospace` gap before the character at `byte` (see [`autospace_gaps`]).
+fn gap_before(gaps: &[(usize, f32)], byte: usize) -> f32 {
+    gaps.binary_search_by_key(&byte, |(b, _)| *b).map_or(0.0, |ix| gaps[ix].1)
+}
+
+/// WAFTMAIL: moves glyphs right at each ideograph/letter boundary by its gap (see
+/// [`autospace_gaps`]) and widens the line to match (`text-autospace: normal`).
+///
+/// The platform's own spacing at these boundaries (CoreText's CJK composition) is off, as in
+/// WebKit, so nothing is taken out first (gpui_platform_apple's `layout_line`).
+fn apply_text_autospace(layout: &mut LineLayout, gaps: &[(usize, f32)]) {
+    if gaps.is_empty() {
+        return;
+    }
+    let boundaries: SmallVec<[usize; 2]> = gaps.iter().map(|(b, _)| *b).collect();
+    let widths: SmallVec<[f32; 2]> = gaps.iter().map(|(_, gap)| *gap).collect();
     for run in &mut layout.runs {
         let shifts: Vec<f32> = run
             .glyphs
             .iter()
-            .map(|g| crate::text_system::autospace_shift(&boundaries, &gaps, g.index))
+            .map(|g| crate::text_system::autospace_shift(&boundaries, &widths, g.index))
             .collect();
         for (position, shift) in run.glyphs.positions_mut().zip(shifts) {
             position.x += px(shift);
         }
     }
-    layout.width += px(gaps.iter().sum::<f32>());
+    layout.width += px(widths.iter().sum::<f32>());
 }
 
 impl LineLayout {
@@ -471,42 +481,96 @@ impl LineLayout {
 
     /// WAFTMAIL: where the line wraps at `wrap_width`, as WebKit wraps it (see
     /// waftmail_line_break.rs): its soft wrap opportunities, the shaped glyph positions,
-    /// hanging spaces, and `overflow-wrap`. Lines whose glyphs aren't in text order (right to
-    /// left) keep upstream's wrapping (`upstream_compute_wrap_boundaries`).
+    /// hanging spaces, `overflow-wrap`, and the line's `text-autospace` gaps (`autospace_gaps`,
+    /// dropped at line breaks). Lines whose glyphs aren't in text order (right to left) keep
+    /// upstream's wrapping (`upstream_compute_wrap_boundaries`).
+    ///
+    /// A line that starts inside a shaped cluster (a ligature such as SF's "——", broken by
+    /// `word-break: break-all`) starts at the cluster after; [`LineLayoutCache`] lays such a line
+    /// out in pieces first (see `wrap_line_starts`).
     fn compute_wrap_boundaries(
         &self,
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
         options: WrapOptions,
+        autospace_gaps: &[(usize, f32)],
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
+        match self.wrap_line_starts(text, wrap_width, max_lines, options, autospace_gaps, scratch) {
+            Some(starts) => self.wrap_boundaries_at(&starts),
+            None => self.upstream_compute_wrap_boundaries(text, wrap_width, max_lines, scratch),
+        }
+    }
+
+    /// WAFTMAIL: the byte index where each line after the first starts when the line wraps at
+    /// `wrap_width` (see `compute_wrap_boundaries`), or `None` for a line whose glyphs aren't in
+    /// text order. A start inside a shaped cluster is where WebKit, which lays each line's text
+    /// out on its own, breaks it, measured as if the cluster's advance were shared evenly by its
+    /// characters (as CoreText places a caret inside a ligature).
+    fn wrap_line_starts(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        options: WrapOptions,
+        autospace_gaps: &[(usize, f32)],
+        scratch: &mut WrapScratch,
+    ) -> Option<SmallVec<[usize; 1]>> {
         let clusters = self.clusters();
         if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
-            return self.upstream_compute_wrap_boundaries(text, wrap_width, max_lines, scratch);
+            return None;
         }
         let break_indices = &mut scratch.break_indices;
         Self::opportunities(text, options, &clusters, break_indices);
-        let starts = crate::text_system::line_starts(
+        Some(crate::text_system::line_starts(
             text,
-            |byte| self.cluster_x(&clusters, byte),
+            |byte| self.cluster_x(text, &clusters, byte),
+            |byte| self.cluster_x(text, &clusters, byte) - gap_before(autospace_gaps, byte),
             break_indices,
             f32::from(wrap_width),
             options,
             max_lines,
-        );
-        starts
-            .into_iter()
-            .filter_map(|start| {
+        ))
+    }
+
+    /// WAFTMAIL: the wrap boundaries of lines starting at `starts`: each start's cluster, or the
+    /// first cluster after a start inside one.
+    fn wrap_boundaries_at(&self, starts: &[usize]) -> SmallVec<[WrapBoundary; 1]> {
+        let clusters = self.clusters();
+        let mut boundaries: SmallVec<[WrapBoundary; 1]> = starts
+            .iter()
+            .filter_map(|&start| {
                 let ix = clusters.partition_point(|(_, index, _)| *index < start);
                 clusters.get(ix).map(|(boundary, ..)| *boundary)
+            })
+            .collect();
+        boundaries.dedup();
+        boundaries
+    }
+
+    /// WAFTMAIL: the line starts in `starts` (sorted) that fall inside a shaped cluster.
+    fn starts_inside_clusters(&self, starts: &[usize]) -> SmallVec<[usize; 2]> {
+        let clusters = self.clusters();
+        starts
+            .iter()
+            .copied()
+            .filter(|&start| {
+                start < self.len
+                    && clusters.binary_search_by_key(&start, |(_, index, _)| *index).is_err()
             })
             .collect()
     }
 
     /// WAFTMAIL: the min-content width of this line (CSS): its widest piece between soft wrap
-    /// opportunities, without hanging spaces (see waftmail_line_break.rs).
-    pub(crate) fn min_content_width(&self, text: &str, options: WrapOptions) -> Pixels {
+    /// opportunities, without hanging spaces or the `text-autospace` gaps a line break drops
+    /// (see waftmail_line_break.rs).
+    pub(crate) fn min_content_width(
+        &self,
+        text: &str,
+        options: WrapOptions,
+        autospace_gaps: &[(usize, f32)],
+    ) -> Pixels {
         let clusters = self.clusters();
         if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
             return self.width;
@@ -515,7 +579,8 @@ impl LineLayout {
         Self::opportunities(text, options, &clusters, &mut opportunities);
         px(crate::text_system::min_content_width(
             text,
-            |byte| self.cluster_x(&clusters, byte),
+            |byte| self.cluster_x(text, &clusters, byte),
+            |byte| self.cluster_x(text, &clusters, byte) - gap_before(autospace_gaps, byte),
             &opportunities,
             options,
         ))
@@ -558,11 +623,23 @@ impl LineLayout {
             .collect()
     }
 
-    /// WAFTMAIL: the x of the cluster starting at `byte`, or of the first one after it (the
-    /// line's width past the last).
-    fn cluster_x(&self, clusters: &[(WrapBoundary, usize, Pixels)], byte: usize) -> f32 {
+    /// WAFTMAIL: the x of the cluster starting at `byte` (the line's width past the last). Inside
+    /// a cluster of several characters (a ligature), the cluster's advance is shared evenly by
+    /// its characters.
+    fn cluster_x(&self, text: &str, clusters: &[(WrapBoundary, usize, Pixels)], byte: usize) -> f32 {
         let ix = clusters.partition_point(|(_, index, _)| *index < byte);
-        f32::from(clusters.get(ix).map_or(self.width, |(_, _, x)| *x))
+        let x_at = |ix: usize| f32::from(clusters.get(ix).map_or(self.width, |(_, _, x)| *x));
+        if ix == 0 || clusters.get(ix).is_some_and(|(_, index, _)| *index == byte) || byte >= text.len()
+        {
+            return x_at(ix);
+        }
+        let start = clusters[ix - 1].1;
+        let end = clusters.get(ix).map_or(text.len(), |(_, index, _)| *index);
+        let (Some(before), Some(cluster)) = (text.get(start..byte), text.get(start..end)) else {
+            return x_at(ix);
+        };
+        let share = before.chars().count() as f32 / cluster.chars().count().max(1) as f32;
+        x_at(ix - 1) + (x_at(ix) - x_at(ix - 1)) * share
     }
 
     /// Upstream GPUI's wrapping: UAX #14 opportunities, a line's trailing spaces counted
@@ -681,6 +758,10 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// WAFTMAIL: the line's `text-autospace` gaps, as (byte index of the character after the
+    /// gap, width), which a line break drops.
+    pub(crate) autospace_gaps: SmallVec<[(usize, f32); 2]>,
 }
 
 /// A boundary at which a line was wrapped
@@ -696,6 +777,11 @@ impl WrappedLineLayout {
     /// The length of the underlying text, in utf8 bytes.
     pub fn len(&self) -> usize {
         self.unwrapped_layout.len
+    }
+
+    /// WAFTMAIL: the min-content width of the line (CSS), as `LineLayout::min_content_width`.
+    pub(crate) fn min_content_width(&self, text: &str, options: WrapOptions) -> Pixels {
+        self.unwrapped_layout.min_content_width(text, options, &self.autospace_gaps)
     }
 
     /// The width of this line, in pixels, whether or not it was wrapped.
@@ -868,6 +954,8 @@ fn keep_held_layouts<V>(
 pub(crate) struct LineLayoutCache {
     state: RefCell<LineLayoutCacheState>,
     wrap_scratch: RefCell<WrapScratch>,
+    /// WAFTMAIL: [`ideographic_advance`] of the fonts met at each size.
+    ideographic_advances: RefCell<SmallVec<[(FontId, Pixels, f32); 4]>>,
     platform_text_system: Arc<dyn PlatformTextSystem>,
     /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
     font_generation: Arc<AtomicUsize>,
@@ -911,6 +999,7 @@ impl LineLayoutCache {
         Self {
             state: RefCell::default(),
             wrap_scratch: RefCell::default(),
+            ideographic_advances: RefCell::default(),
             platform_text_system,
             font_generation,
             cached_font_generation: AtomicUsize::new(cached_font_generation),
@@ -1036,15 +1125,46 @@ impl LineLayoutCache {
         } else {
             drop(state);
             let text = SharedString::from(text);
-            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
+            let mut unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
+            let mut autospace_gaps = if crate::text_system::text_autospace_enabled() {
+                self.autospace_gaps(&unwrapped_layout, &text)
+            } else {
+                SmallVec::new()
+            };
             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(
-                    text.as_ref(),
-                    wrap_width,
-                    max_lines,
-                    wrap_options,
-                    &mut self.wrap_scratch.borrow_mut(),
-                )
+                // WAFTMAIL: a line that starts inside a shaped cluster (a ligature broken by
+                // `word-break: break-all`) is laid out in pieces split there, each on its own as
+                // WebKit lays out each line, and wrapped again (twice at most, then such a line
+                // starts at the cluster after).
+                let mut splits: SmallVec<[usize; 2]> = SmallVec::new();
+                let mut attempts = 0;
+                loop {
+                    let Some(starts) = unwrapped_layout.wrap_line_starts(
+                        text.as_ref(),
+                        wrap_width,
+                        max_lines,
+                        wrap_options,
+                        &autospace_gaps,
+                        &mut self.wrap_scratch.borrow_mut(),
+                    ) else {
+                        break unwrapped_layout.upstream_compute_wrap_boundaries(
+                            text.as_ref(),
+                            wrap_width,
+                            max_lines,
+                            &mut self.wrap_scratch.borrow_mut(),
+                        );
+                    };
+                    let mut inside = unwrapped_layout.starts_inside_clusters(&starts);
+                    inside.retain(|start| !splits.contains(start));
+                    if inside.is_empty() || attempts == 2 {
+                        break unwrapped_layout.wrap_boundaries_at(&starts);
+                    }
+                    attempts += 1;
+                    splits.extend(inside);
+                    splits.sort_unstable();
+                    (unwrapped_layout, autospace_gaps) =
+                        self.layout_line_in_pieces(&text, font_size, runs, &splits);
+                }
             } else {
                 SmallVec::new()
             };
@@ -1052,6 +1172,7 @@ impl LineLayoutCache {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width,
+                autospace_gaps,
             });
             let key = Arc::new(CacheKey {
                 text,
@@ -1072,6 +1193,77 @@ impl LineLayoutCache {
 
             layout
         }
+    }
+
+    /// WAFTMAIL: the `text-autospace` gaps of `text` laid out in `layout` (see
+    /// [`autospace_gaps`]), with the ideographic advances of its fonts remembered.
+    fn autospace_gaps(&self, layout: &LineLayout, text: &str) -> SmallVec<[(usize, f32); 2]> {
+        let font_size = layout.font_size;
+        autospace_gaps(layout, text, |font_id| {
+            let known = self
+                .ideographic_advances
+                .borrow()
+                .iter()
+                .find(|(id, size, _)| *id == font_id && *size == font_size)
+                .map(|(.., advance)| *advance);
+            known.unwrap_or_else(|| {
+                let advance =
+                    ideographic_advance(self.platform_text_system.as_ref(), font_id, font_size);
+                self.ideographic_advances.borrow_mut().push((font_id, font_size, advance));
+                advance
+            })
+        })
+    }
+
+    /// WAFTMAIL: `text` laid out in pieces split at the byte indices `splits` (sorted), each
+    /// piece on its own (as WebKit lays out the text of each line) and placed after the one
+    /// before; and its `text-autospace` gaps, none at a split.
+    fn layout_line_in_pieces(
+        &self,
+        text: &SharedString,
+        font_size: Pixels,
+        runs: &[FontRun],
+        splits: &[usize],
+    ) -> (Arc<LineLayout>, SmallVec<[(usize, f32); 2]>) {
+        let mut layout = LineLayout { font_size, len: text.len(), ..Default::default() };
+        let mut gaps = SmallVec::new();
+        let ends = splits.iter().copied().filter(|&split| split > 0 && split < text.len());
+        let mut start = 0;
+        for end in ends.chain(std::iter::once(text.len())) {
+            if end <= start {
+                continue;
+            }
+            // The runs over `start..end`.
+            let mut piece_runs: SmallVec<[FontRun; 2]> = SmallVec::new();
+            let mut run_start = 0;
+            for run in runs {
+                let run_end = run_start + run.len;
+                let (from, to) = (run_start.max(start), run_end.min(end));
+                if from < to {
+                    piece_runs.push(FontRun { len: to - from, ..*run });
+                }
+                run_start = run_end;
+            }
+            let piece_text = SharedString::from(text[start..end].to_owned());
+            let piece = self.layout_line::<&SharedString>(&piece_text, font_size, &piece_runs, None);
+            if crate::text_system::text_autospace_enabled() {
+                gaps.extend(
+                    self.autospace_gaps(&piece, &piece_text)
+                        .into_iter()
+                        .map(|(index, gap)| (index + start, gap)),
+                );
+            }
+            for run in &piece.runs {
+                let mut glyphs = run.glyphs.clone();
+                glyphs.translate(start, layout.width);
+                layout.runs.push(ShapedRun { font_id: run.font_id, glyphs });
+            }
+            layout.width += piece.width;
+            layout.ascent = layout.ascent.max(piece.ascent);
+            layout.descent = layout.descent.max(piece.descent);
+            start = end;
+        }
+        (Arc::new(layout), gaps)
     }
 
     pub fn layout_line<Text>(
@@ -1118,7 +1310,8 @@ impl LineLayoutCache {
                 .layout_line(&text, font_size, runs);
             // WAFTMAIL: interface text-autospace (see waftmail_autospace.rs).
             if crate::text_system::text_autospace_enabled() {
-                apply_text_autospace(&mut layout, &text, self.platform_text_system.as_ref());
+                let gaps = self.autospace_gaps(&layout, &text);
+                apply_text_autospace(&mut layout, &gaps);
             }
             apply_letter_spacing(&mut layout, &text, runs);
 
@@ -1418,7 +1611,7 @@ mod tests {
         layout.len = "你好".len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries("你好", px(15.), None, WrapOptions::default(), &mut WrapScratch::default())
+                .compute_wrap_boundaries("你好", px(15.), None, WrapOptions::default(), &[], &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,
@@ -1431,7 +1624,7 @@ mod tests {
         layout.len = 1;
         assert!(
             layout
-                .compute_wrap_boundaries("a", px(10.), None, WrapOptions::default(), &mut WrapScratch::default())
+                .compute_wrap_boundaries("a", px(10.), None, WrapOptions::default(), &[], &mut WrapScratch::default())
                 .is_empty()
         );
     }
@@ -1452,7 +1645,7 @@ mod tests {
             layout.width = px(indices.len() as f32 * 10.);
             layout.len = text.len();
             assert_eq!(
-                layout.compute_wrap_boundaries(text, px(40.), None, WrapOptions::default(), &mut WrapScratch::default()),
+                layout.compute_wrap_boundaries(text, px(40.), None, WrapOptions::default(), &[], &mut WrapScratch::default()),
                 expected_boundaries
                     .into_iter()
                     .map(|glyph_ix| WrapBoundary {
@@ -1478,7 +1671,7 @@ mod tests {
         layout.len = text.len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries(text, px(60.), None, WrapOptions::default(), &mut WrapScratch::default())
+                .compute_wrap_boundaries(text, px(60.), None, WrapOptions::default(), &[], &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,

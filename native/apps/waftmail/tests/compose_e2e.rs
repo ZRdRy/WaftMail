@@ -250,7 +250,7 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
     let demo = format!("compose-e2e:{}:{}", imap.addr.port(), smtp.addr.port());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &demo])

@@ -112,7 +112,7 @@ fn mark_all_read_reaches_the_servers_for_exactly_its_scope() {
         smtp_b.addr.port()
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &demo])

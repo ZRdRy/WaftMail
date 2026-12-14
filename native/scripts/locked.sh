@@ -68,6 +68,9 @@ if [ -z "$lane" ]; then
     set -- "$cmd" test "$@"
   fi
 fi
+# Both lanes: scripts/tool-bin/swiftc builds the Swift comparison tools one at a time and
+# atomically, since a run in each lane may rebuild the same tool after a .swift edit.
+export PATH="$root/scripts/tool-bin:$PATH"
 case "$lane" in
   build)
     lock="$root/target/.build.lock"
@@ -78,6 +81,13 @@ case "$lane" in
     queue="$root/target/.test.queue"
     export CARGO_TARGET_DIR="$HOME/.cargo/targets/WaftMail-native-test-lane"
     export PATH="$root/scripts/lane-bin:$PATH"
+    # Where this lane's binaries are (scripts: "${WAFT_ARTIFACTS:-target/release}/waftmail-reader-snapshot").
+    # A capture that opens no window may run here: headless snapshots (reader-snapshot --scale,
+    # the app's --snapshot), and the WebKit tools (webkit-snapshot, ui-snapshot), whose
+    # activation policy is .prohibited. Never capture-native.sh / capture-compose.sh, which
+    # screenshot a real window, and never a binary from target/release, which the build lane
+    # rebuilds.
+    export WAFT_ARTIFACTS="$CARGO_TARGET_DIR/release"
     if [ "$(basename "$1")" = cargo ]; then
       shift
       set -- cargo "$@"
@@ -92,7 +102,15 @@ mkdir -p "$queue"
 # A ticket one higher than any handed out before, and a place in the line named by it and
 # by this process, which stays the same through the exec below until the command is done.
 ticket=$(lockf -k "$queue/.counter.lock" sh -c 'n=$(cat "$0" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$0"; echo "$n"' "$queue/.counter")
-place="$queue/$(printf '%010d' "$ticket").$$"
+# WAFT_QUEUE_AHEAD=N (at most 20): a short job that only runs binaries built beforehand
+# (scripts/e2e.sh) takes its place N tickets earlier, so a few minutes of running don't wait
+# behind jobs that compile first. Nobody waits more than N such jobs longer.
+ahead_by=${WAFT_QUEUE_AHEAD:-0}
+case "$ahead_by" in '' | *[!0-9]*) ahead_by=0 ;; esac
+[ "$ahead_by" -gt 20 ] && ahead_by=20
+named=$((ticket - ahead_by))
+[ "$named" -lt 1 ] && named=1
+place="$queue/$(printf '%010d' "$named").$$"
 : > "$place"
 told=0
 while :; do

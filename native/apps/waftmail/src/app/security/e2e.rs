@@ -445,7 +445,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
             break at;
         }
         if at > Duration::from_secs(8) {
-            return Err(format!("the Junk toast was still shown after {at:?}"));
+            let timing = this.update(cx, |app, _| app.toast_timing("已将这封邮件移入垃圾邮件")).map_err(gone)?;
+            return Err(format!("the Junk toast was still shown after {at:?} ({timing})"));
         }
         pause(cx, 25).await;
     };

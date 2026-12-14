@@ -28,7 +28,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn app() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
 }
 
 fn data_dir(name: &str) -> PathBuf {
@@ -399,7 +399,7 @@ fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     let d = dir.to_str().unwrap();
     let first = run(&["--data-dir", d, "--seed", "--demo", "system-frame"], &[], Duration::from_secs(60));
     let centred = line(&first, "frame ").to_owned();
-    assert!(centred.starts_with("frame windowed ") && centred.ends_with(" 1280 820"), "{centred}");
+    assert!(centred.starts_with("frame windowed ") && centred.ends_with(" 1280 820"), "{centred}; {}", line(&first, "place "));
     // Kept, and opened there again.
     let again = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
     assert_eq!(line(&again, "frame "), centred);
@@ -407,6 +407,12 @@ fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     set_ui_value(&dir, "native.window.main.frame", "windowed 100 200 1000 700");
     let moved = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
     assert_eq!(line(&moved, "frame "), "frame windowed 100 200 1000 700");
+    // A place between two pixels (kept from a 2x screen): on a 1x screen AppKit widens such a
+    // window to whole pixels; it still comes back the size it was kept at.
+    set_ui_value(&dir, "native.window.main.frame", "windowed 100.5 200.5 1000 700");
+    let between = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
+    let got = line(&between, "frame ").to_owned();
+    assert!(got.ends_with(" 1000 700"), "{got}; {}", line(&between, "place "));
     // A place on a screen that is gone: centred again.
     set_ui_value(&dir, "native.window.main.frame", "windowed 20000 200 1000 700");
     let gone = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));

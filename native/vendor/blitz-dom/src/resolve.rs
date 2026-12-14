@@ -295,6 +295,15 @@ impl BaseDocument {
             let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
             let _flags = doc.nodes[node_id].flags;
 
+            // WAFTMAIL: a broken `<img>`'s alt text, laid out in its current style.
+            if !damage.is_empty()
+                && doc.nodes[node_id]
+                    .element_data()
+                    .is_some_and(|el| el.broken_image.is_some())
+            {
+                crate::broken_image::lay_out_alt(doc, node_id);
+            }
+
             if damage.intersects(CONSTRUCT_FC | CONSTRUCT_BOX) {
                 //} || flags.contains(NodeFlags::IS_INLINE_ROOT) {
 

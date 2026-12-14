@@ -142,11 +142,11 @@ def xpc_services(pid: int, start: float, end: float) -> list:
     return sorted({m.group(1) for m in re.finditer(r"name=(\S+)", out)} - {"(anonymous)"})
 
 
-def load_trace(stderr: Path) -> dict:
+def load_trace(stderr: Path, start_label: str = "during start-up, before the first frame") -> dict:
     """From DYLD_PRINT_LIBRARIES: when each web-engine library was first loaded (the last benchmark
     or control event before it) and, for WebKit, the first loaded library whose own links lead
     to it (dyld_info), with the links on the way."""
-    loaded, last_event, first = [], "start-up, before the first frame", {}
+    loaded, last_event, first = [], start_label, {}
     for line in stderr.read_text(errors="replace").splitlines():
         if line.startswith("dyld[") and "> /" in line:
             path = line.split("> ", 1)[1].strip()
@@ -156,7 +156,7 @@ def load_trace(stderr: Path) -> dict:
         elif line.startswith("[bench]"):
             last_event = "after " + line.split()[2]
         elif line.startswith("[control]"):
-            last_event = "after " + line[len("[control] "):]
+            last_event = "after " + line[len("[control] "):].split(" at=")[0]
     chain = None
     if WEBKIT_LIB in loaded:
         deps = {}
@@ -165,6 +165,10 @@ def load_trace(stderr: Path) -> dict:
             if img not in deps:
                 out = sh(["dyld_info", "-dependents", img]).stdout
                 deps[img] = re.findall(r"^\s+((?:weak-link|delay-init|upward|re-export|\s)*?)\s*(/\S+)\s*$", out, re.M)
+                if not deps[img] and Path(img).is_file():
+                    # dyld_info refuses some stripped binaries (the desktop app's); otool reads them.
+                    out = sh(["otool", "-L", img]).stdout.splitlines()[1:]
+                    deps[img] = [("weak-link" if ", weak)" in l else "", l.strip().split(" (")[0]) for l in out if l.strip().startswith("/")]
             return deps[img]
 
         for root in loaded[:loaded.index(WEBKIT_LIB)]:
@@ -186,16 +190,35 @@ def load_trace(stderr: Path) -> dict:
     return {"libraries": len(loaded), "first_loaded_after": first, "webkit_chain": chain}
 
 
-def watch(proc, name: str, every: float, parent: bool = True):
-    """Every `every` s while `proc` runs: the processes its client is responsible for, and vmmap of each."""
-    pid, seen = None, {}
+def descendant(root: int, name: str):
+    """The first process under `root` (at any depth) whose program is called `name`."""
+    rows = [l.split(None, 2) for l in sh(["ps", "-axo", "pid=,ppid=,comm="]).stdout.splitlines()]
+    children = defaultdict(list)
+    for pid, ppid, comm in (r for r in rows if len(r) == 3):
+        children[int(ppid)].append((int(pid), Path(comm).name))
+    todo = [root]
+    while todo:
+        for pid, comm in children.get(todo.pop(), []):
+            if comm == name:
+                return pid
+            todo.append(pid)
+    return None
+
+
+def in_build_lane(cmd: list) -> list:
+    """`cmd` as a job in the build lane of scripts/locked.sh, which everything that opens a
+    window has to hold (it waits its turn there)."""
+    return ["env", "WAFT_LANE=build", NATIVE / "scripts" / "locked.sh", *cmd]
+
+
+def watch(proc, name: str, every: float):
+    """Every `every` s while `proc` runs: the processes its client (the process called `name`
+    under it; disclaim execs into the client, keeping the pid) is responsible for, and vmmap of each."""
+    pid, seen, found = None, {}, time.time()
     while proc.poll() is None:
         if pid is None:
-            if parent:  # run.py's child (disclaim execs into it, keeping the pid)
-                found = sh(["pgrep", "-P", str(proc.pid), "-x", name]).stdout.split()
-                pid = int(found[0]) if found else None
-            else:
-                pid = proc.pid
+            pid = descendant(proc.pid, name)
+            found = time.time() - 2
         if pid:
             for p, pname in responsible(pid).items():
                 entry = seen.setdefault(p, {"name": pname, "snapshots": 0, "refused": 0, "images": set(), "regions": set()})
@@ -210,7 +233,7 @@ def watch(proc, name: str, every: float, parent: bool = True):
                     entry["images"] |= images
                     entry["regions"] |= regions
         time.sleep(every if pid else 0.5)
-    return pid, seen
+    return pid, seen, found
 
 
 def table_rows(label: str, scenario: str, seen: dict, slug: str) -> list:
@@ -234,11 +257,13 @@ def runtime(lines: list) -> bool:
         for scenario, cooldown in (("stability:3", "10"), ("background", "10")):
             results = OUT / "runs"
             start = time.time()
-            run = subprocess.Popen([sys.executable, HERE / "run.py", app, scenario, "1", "--out", results, "--golden", WORK / "golden",
-                                    "--work", WORK / "runs", "--tools", WORK / "tools", "--native-bin", BIN,
-                                    "--desktop-bin", DESKTOP_BIN, "--cooldown", cooldown, "--print-libraries"])
+            # Each run is a job of its own in the build lane (under 10 minutes each).
+            run = subprocess.Popen(in_build_lane([sys.executable, HERE / "run.py", app, scenario, "1", "--out", results,
+                                                  "--golden", WORK / "golden", "--work", WORK / "runs", "--tools", WORK / "tools",
+                                                  "--native-bin", BIN, "--desktop-bin", DESKTOP_BIN, "--cooldown", cooldown,
+                                                  "--print-libraries"]))
             name = "waftmail-native" if app == "native" else "WaftBench"
-            pid, seen = watch(run, name, 20)
+            pid, seen, start = watch(run, name, 20)
             slug = f"{app}-{scenario.replace(':', '-')}"
             rows += table_rows(app, scenario, seen, slug)
             for p, e in seen.items():
@@ -264,15 +289,17 @@ def runtime(lines: list) -> bool:
         log = OUT / f"control{'-text-field' if variant else ''}.log"
         start = time.time()
         with open(log, "w") as err:
-            proc = subprocess.Popen([WORK / "tools" / "disclaim", control, *variant, "15"], stderr=err,
-                                    env=dict(os.environ, DYLD_PRINT_LIBRARIES="1"))
-            pid, seen = watch(proc, control.name, 5, parent=False)
+            # DYLD_PRINT_LIBRARIES set by the last step: macOS drops DYLD_* on the way through the
+            # lane's system programs (sh, lockf).
+            proc = subprocess.Popen(in_build_lane(["/usr/bin/env", "DYLD_PRINT_LIBRARIES=1", WORK / "tools" / "disclaim",
+                                                   control, *variant, "15"]), stderr=err)
+            pid, seen, start = watch(proc, control.name, 5)
         rows += table_rows(label, "window shown 15 s", seen, label.replace(" ", "-").replace("+", "").lower())
         names = xpc_services(pid, start, time.time())
         services.append(f"| {label} | window shown 15 s | {len(names)} | "
                         f"{', '.join(n for n in names if n.startswith('com.apple.WebKit')) or 'none'} | "
                         f"{', '.join(n for n in names if 'Safari' in n) or 'none'} |")
-        traces.append((label, "window shown 15 s", load_trace(log)))
+        traces.append((label, "window shown 15 s", load_trace(log, "before the window was shown")))
 
     lines.append("## At run time\n")
     lines.append("Each client run through `stability:3` (start, reading, complex HTML, accounts, compose, settings, "

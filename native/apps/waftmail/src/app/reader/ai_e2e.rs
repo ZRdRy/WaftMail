@@ -24,7 +24,13 @@
 //! 10. with AI turned off, the panel sets AI up first;
 //! 11. the panel opened on a long mail as soon as its text is there, while its body is still
 //!     being laid out and its frame grows to it, at the top and scrolled: it stays open, as
-//!     React's closes only on a scroll or a resize (what it watches is logged as it changes).
+//!     React's closes only on a scroll or a resize (what it watches is logged as it changes);
+//! 12. the panel opened through the text menu's 问 AI on a word under a picture the test's
+//!     picture server holds until then (remote pictures allowed), at the top and scrolled 150px:
+//!     once it comes, the body grows by all of it with nothing cut off, the reader stays where
+//!     it was, and the panel stays open where it opened, as React's (anchored where the
+//!     selection was, closed only by a scroll event or a resize; WebKit doesn't move scrollTop
+//!     when the frame grows).
 //!
 //! Each step prints `[ai-e2e] mark <step>` once done and what the panel shows as
 //! `[ai-e2e] panel …` lines.
@@ -44,6 +50,8 @@ const PASSWORD: &str = "loopback-app-password";
 pub(super) const SUBJECT: &str = "Quarterly plan";
 /// Long mails (tests/reader_ai_e2e.rs), opened in step 11 while their bodies are laid out.
 const LONG_SUBJECTS: [&str; 2] = ["Layout check", "Layout check, scrolled"];
+/// Step 12's mails, the key their picture is held by, and whether the reader is scrolled first.
+const GROW: [(&str, &str, bool); 2] = [("Pictures arrive", "grow-top", false), ("Pictures arrive, scrolled", "grow-scrolled", true)];
 
 fn thread_by_subject(app: &WaftApp, subject: &str) -> Option<String> {
     app.mailbox.threads.iter().find(|t| t.subject == subject).map(|t| t.id.clone())
@@ -381,6 +389,14 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
         layout_step(this, subject, scrolled, cx).await?;
     }
     println!("[ai-e2e] mark layout");
+
+    // 12. A picture coming after the panel opened: the body grows under it.
+    this.update(cx, |app, cx| app.change_setting(crate::app::settings::values::Change::BlockRemoteImages(false), cx))
+        .map_err(|_| "the window closed".to_owned())?;
+    for (subject, hold, scrolled) in GROW {
+        grow_step(this, subject, hold, scrolled, cx).await?;
+    }
+    println!("[ai-e2e] mark grow");
     cx.background_executor().timer(Duration::from_millis(1500)).await;
     Ok(())
 }
@@ -464,6 +480,163 @@ async fn layout_step(this: &WeakEntity<WaftApp>, subject: &str, scrolled: bool, 
         cx.background_executor().timer(Duration::from_millis(10)).await;
     }
     println!("[ai-e2e] layout {}: open through {} states: {log:?}", if scrolled { "scrolled" } else { "top" }, log.len());
+    this.update_in(cx, |app, window, cx| app.close_translation_panel(true, window, cx)).map_err(gone)?;
+    Ok(())
+}
+
+/// The panel's anchor and the corner it is drawn at (as render_translation_panel places it).
+fn panel_place(app: &WaftApp, window: &Window) -> Option<((f32, f32, f32), (f32, f32))> {
+    let panel = app.reader.translation.panel.as_ref()?;
+    let viewport = window.viewport_size();
+    let reader = (app.reader_left(), 0., f32::from(viewport.width), f32::from(viewport.height));
+    let (x, top, bottom) = panel.anchor;
+    let size = (super::WIDTH.min(reader.2 - reader.0 - 16.), panel.height.get());
+    Some((panel.anchor, super::place(x, top, bottom, size, reader, window.scale_factor())))
+}
+
+/// Step 12's view of the reader, the mail's body and the panel.
+#[derive(Clone, Debug, PartialEq)]
+struct Grown {
+    window: (f32, f32),
+    scroll: f32,
+    max: f32,
+    frame: f32,
+    content: f32,
+    requests: usize,
+    answers: usize,
+    panel: Option<((f32, f32, f32), (f32, f32))>,
+}
+
+fn grown(app: &WaftApp, window: &Window, subject: &str) -> Option<Grown> {
+    let body = app.reader.thread.as_ref()?.cards.first().filter(|c| c.msg.subject == subject)?.body.clone()?;
+    let body = body.borrow();
+    let layout = body.doc.reader_layout();
+    let viewport = window.viewport_size();
+    Some(Grown {
+        window: (f32::from(viewport.width), f32::from(viewport.height)),
+        scroll: f32::from(app.reader_scroll.offset().y),
+        max: f32::from(app.reader_scroll.max_offset().y),
+        frame: layout.frame_height,
+        content: layout.content_height,
+        requests: body.doc.remote_image_requests(),
+        answers: body.doc.remote_image_answers(),
+        panel: panel_place(app, window),
+    })
+}
+
+/// Step 12 for one mail: laid out with its picture asked for (and held), scrolled 150px if
+/// `scrolled`, a word on a line in the middle of the window selected and 问 AI chosen from the
+/// text menu there; then `[ai-e2e] hold <key>: panel open` lets the test release the picture,
+/// and the reader is watched until nothing has changed for 600 ms.
+async fn grow_step(this: &WeakEntity<WaftApp>, subject: &str, hold: &str, scrolled: bool, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let name = if scrolled { "scrolled" } else { "top" };
+    let id = wait_for(this, cx, "the picture mail is listed", 30, |app| thread_by_subject(app, subject)).await?;
+    this.update(cx, |app, cx| {
+        app.select_thread(&id);
+        cx.notify();
+    })
+    .map_err(gone)?;
+    // Settled, with the picture asked for.
+    let (mut last, mut since, started) = (None, Instant::now(), Instant::now());
+    loop {
+        let now = this.update_in(cx, |app, window, cx| {
+            cx.notify();
+            grown(app, window, subject)
+        });
+        let now = now.map_err(gone)?.filter(|g| g.requests >= 1 && g.frame > 0.);
+        if now.is_some() && now == last {
+            if since.elapsed() > Duration::from_millis(400) {
+                break;
+            }
+        } else {
+            (last, since) = (now, Instant::now());
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err(format!("{subject}: never laid out with its picture asked for: {last:?}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+    if scrolled {
+        this.update(cx, |app, cx| {
+            app.reader_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-150.)));
+            cx.notify();
+        })
+        .map_err(gone)?;
+        // Drawn there, so the body's place in the window is where it is now.
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+    }
+    let before = this
+        .update_in(cx, |app, window, cx| -> Result<Grown, String> {
+            let card = app.reader.thread.as_ref().and_then(|v| v.cards.first()).filter(|c| c.msg.subject == subject).ok_or("the card is gone")?;
+            let (body, focus) = (card.body.clone().ok_or("no body")?, card.focus.clone().ok_or("no focus")?);
+            let at = {
+                let mut b = body.borrow_mut();
+                b.doc.select_all();
+                let line = b.doc.selection_rects().into_iter().filter(|r| r.width() > 0. && r.height() > 0.).find_map(|r| {
+                    let (x, y) = (r.x0 + 3., (r.y0 + r.y1) / 2.);
+                    let at = b.to_window(x, y)?;
+                    (420. ..=560.).contains(&f32::from(at.y)).then_some((x, y, at))
+                });
+                let (x, y, at) = line.ok_or("no line in the middle of the window")?;
+                b.doc.select_at(x, y, waftmail_mail_html::Granularity::Word);
+                at
+            };
+            window.focus(&focus, cx);
+            if !app.open_text_menu(Some(at), false, window, cx) {
+                return Err(format!("the text menu didn't open on the word at {at:?}"));
+            }
+            app.run_text_action(2, window, cx);
+            grown(app, window, subject).ok_or_else(|| "the card is gone".to_owned())
+        })
+        .map_err(gone)??;
+    if before.panel.is_none() || before.answers != 0 || before.scroll != if scrolled { -150. } else { 0. } {
+        return Err(format!("{subject}: the panel should be open with the picture still held, at the place scrolled to: {before:?}"));
+    }
+    println!("[ai-e2e] hold {hold}: panel open");
+    let (mut log, mut since, started) = (vec![format!("{before:?}")], Instant::now(), Instant::now());
+    let mut now = before.clone();
+    loop {
+        let (seen, dismissed) = this
+            .update_in(cx, |app, window, cx| {
+                cx.notify();
+                (grown(app, window, subject), app.reader.translation.panel_dismissed.clone())
+            })
+            .map_err(gone)?;
+        let seen = seen.ok_or("the card is gone")?;
+        if seen.panel.is_none() {
+            return Err(format!("{subject}: the panel closed as the picture came: {}; seen {log:?}", dismissed.unwrap_or_else(|| "closed, not by itself".into())));
+        }
+        if seen != now {
+            log.push(format!("{seen:?}"));
+            (now, since) = (seen, Instant::now());
+        } else if now.answers >= 1 && now.frame > before.frame && since.elapsed() > Duration::from_millis(600) {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err(format!("{subject}: the picture never settled in: {log:?}"));
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    let grew = now.frame - before.frame;
+    let line = format!(
+        "body {} -> {} (content {}), reader max {} -> {}, scroll {} -> {}, panel {:?} -> {:?}, through {} states",
+        before.frame,
+        now.frame,
+        now.content,
+        before.max,
+        now.max,
+        before.scroll,
+        now.scroll,
+        before.panel,
+        now.panel,
+        log.len()
+    );
+    // The 300px picture in place of its line; the frame holds all the content and the reader
+    // all the frame; the panel where it opened; the reader where it was.
+    if grew < 250. || now.frame + 0.5 < now.content || (now.max - before.max - grew).abs() > 1. || now.panel != before.panel || now.scroll != before.scroll || now.window != before.window {
+        return Err(format!("{subject}: {line}; seen {log:?}"));
+    }
+    println!("[ai-e2e] grow {name}: {line}");
     this.update_in(cx, |app, window, cx| app.close_translation_panel(true, window, cx)).map_err(gone)?;
     Ok(())
 }

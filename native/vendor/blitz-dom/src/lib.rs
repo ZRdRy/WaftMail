@@ -60,6 +60,8 @@ mod scrolling;
 mod selection;
 // WAFTMAIL: `srcset`, `sizes` and `<picture>` (choosing an `<img>`'s source as WebKit does).
 mod srcset;
+/// WAFTMAIL: an `<img>` with no picture, sized and drawn as WebKit does (alt text, outline).
+pub mod broken_image;
 /// WAFTMAIL: a selection highlight computed by the embedder (see `selection_paint`).
 pub mod selection_paint;
 /// Implementations that interact with servo's style engine

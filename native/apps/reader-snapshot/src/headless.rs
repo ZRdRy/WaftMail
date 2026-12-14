@@ -28,7 +28,7 @@ pub(crate) fn run(jobs: Vec<Job>, width: f32, max_height: f32, appearance: Appea
     let caches = Rc::new(RefCell::new(PaintCaches { fonts: FontMap::default(), images: ImageMap::default() }));
     let mut results = Vec::new();
     for job in jobs {
-        let Prepared { body, height, record } = prepare(&job, width, max_height, appearance);
+        let Prepared { body, height, record } = prepare(&job, width, max_height, appearance, scale);
         let window = match cx.open_window(size(px(width), px(height)), {
             let caches = caches.clone();
             move |_, cx| cx.new(|_| Snap { body, caches, background })

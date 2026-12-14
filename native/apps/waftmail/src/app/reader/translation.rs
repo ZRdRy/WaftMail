@@ -685,6 +685,11 @@ impl WaftApp {
     /// translator in the sample mailbox).
     pub(crate) fn translation_demo(&mut self, cx: &mut Context<Self>) {
         self.toggle_mail_translation(cx);
+        // WebKit's reference is captured once the click's swap has finished. The app's
+        // `--snapshot` (ui_snapshot.rs) runs this demo's timer on a test clock that falls
+        // behind the real one the swap runs on, firing it moments before the capture, so the
+        // still shows where the swap ends (the swap itself: the icon's unit tests).
+        self.reader.translation.icon_swap = None;
     }
 
     /// `--demo reader-translate-auto`: 自动翻译外语邮件 chosen (in memory), then the open
@@ -728,7 +733,7 @@ impl WaftApp {
             custom_model: "mock-translate".into(),
             api_key: None,
         };
-        let save = cx.background_spawn(async move { core.save_translation_config(request) });
+        let save = cx.background_spawn(crate::app::saves::guarded(async move { core.save_translation_config(request) }));
         cx.spawn_in(window, async move |this, cx| {
             let saved = save.await;
             let _ = this.update_in(cx, |app, window, cx| match saved {

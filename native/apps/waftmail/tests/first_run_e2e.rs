@@ -47,7 +47,7 @@ fn folders() -> Vec<ImapFolder> {
 /// Runs the app until it prints a line starting with one of `ends`; returns its output.
 /// `reduce_motion` is `WAFT_REDUCE_MOTION` ("0" or "1").
 fn run(data: &Path, demo: &str, ca: &Path, reduce_motion: &str, ends: &[&str]) -> Result<Vec<String>, String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(data)
         .args(["--lang", "zh-CN", "--demo", demo])

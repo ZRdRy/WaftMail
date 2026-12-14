@@ -37,6 +37,11 @@ mod mark_read_e2e;
 /// A text field's menu, opened and chosen in (`--demo text-menu-e2e`, macOS).
 #[cfg(target_os = "macos")]
 mod text_menu_e2e;
+/// Spelling and substitutions in a compose window (`--demo spelling-e2e`, macOS).
+#[cfg(target_os = "macos")]
+mod spelling_e2e;
+/// WebView2's and WebKitGTK's field menus, chosen in (`--demo text-menu-engine-e2e`).
+mod text_menu_engine_e2e;
 mod list_e2e;
 mod list_perf;
 // `--demo bench:<scenario>`: the benchmark driver (scripts/bench/PROTOCOL.md).
@@ -65,6 +70,8 @@ mod updater;
 // The decision model's filters, badges and tags (app/triage.rs) and 待办事项 (app/todos.rs).
 mod triage;
 mod todos;
+// Writes still running waited for at quit (app/saves.rs).
+pub(crate) mod saves;
 
 pub use list_perf::started as list_perf_started;
 pub use multiselect::bind_keys as multiselect_keys;
@@ -625,6 +632,15 @@ impl WaftApp {
                 // A text field's menu (src/text_menu.rs), for tests/text_menu_e2e.rs.
                 #[cfg(target_os = "macos")]
                 "text-menu-e2e" => app.text_menu_demo(window, cx),
+                // Spelling and substitutions (src/spelling.rs), for tests/spelling_e2e.rs.
+                #[cfg(target_os = "macos")]
+                "spelling-e2e" => app.spelling_demo(window, cx),
+                // WebView2's and WebKitGTK's field menus, for tests/text_menu_engine_e2e.rs.
+                "text-menu-engine-e2e" => app.text_menu_engine_demo(window, cx),
+                // The field's and the body's menu left open, for the Windows and Linux CI
+                // screenshots.
+                "text-menu-show" => app.text_menu_show_demo(false, window, cx),
+                "text-menu-show-rich" => app.text_menu_show_demo(true, window, cx),
                 // Ticking, the batch bar, row focus and the window's widths (app/multiselect_e2e.rs).
                 "multiselect-e2e" => app.multiselect_demo(window, cx),
                 demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
@@ -1415,6 +1431,8 @@ impl WaftApp {
                 .text_size(px(10.5))
                 .line_height(px(15.75))
                 .font_weight(FontWeight::SEMIBOLD)
+                // `tracking-wide`: 0.025em.
+                .letter_spacing(px(0.025 * 10.5))
                 .text_color(t.ink_3)
                 .child(label)
                 .into_any_element(),

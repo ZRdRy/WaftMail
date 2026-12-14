@@ -21,8 +21,12 @@
 #   adds no differences of its own. The on-screen window has rounded corners and traffic lights
 #   that a drawing of the window's content doesn't.
 #
-# WAFT_NO_BUILD=1 uses the binaries as they are. The whole run holds scripts/locked.sh's build
-# lock, so no other build replaces target/release/waftmail-native while it runs.
+# WAFT_NO_BUILD=1 uses the binaries as they are; WAFT_SNAPSHOT_BIN=<path> uses that --snapshot
+# build instead (and builds nothing). The whole run holds a scripts/locked.sh lane: the build lane
+# by default, so no other build replaces target/release/waftmail-native while it runs. Without
+# --onscreen it opens no window (the app draws off screen and target/ui-snapshot's activation
+# policy is .prohibited), so it may run in the test lane (WAFT_LANE=test): there the
+# ui-snapshot build goes to that lane's own directory ($WAFT_ARTIFACTS/hidpi), not target/hidpi.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]; then
@@ -40,10 +44,16 @@ while [ $# -gt 0 ]; do
     *) select=$1; shift ;;
   esac
 done
-mkdir -p "$out" target/hidpi
-snapshot=target/hidpi/waftmail-native-snapshot
+if [ "$onscreen" = 1 ] && [ "${WAFT_LANE:-build}" = test ]; then
+  echo "--onscreen captures a real window: run it in the build lane" >&2
+  exit 2
+fi
+hidpi=target/hidpi
+if [ "${WAFT_LANE:-build}" = test ]; then hidpi=${WAFT_ARTIFACTS:?}/hidpi; fi
+mkdir -p "$out" "$hidpi"
+snapshot=${WAFT_SNAPSHOT_BIN:-$hidpi/waftmail-native-snapshot}
 marker="could not draw the window"
-if [ "${WAFT_NO_BUILD:-0}" != 1 ]; then
+if [ "${WAFT_NO_BUILD:-0}" != 1 ] && [ -z "${WAFT_SNAPSHOT_BIN:-}" ]; then
   log=$(mktemp)
   # Compiler errors arrive as JSON messages; they are printed if no executable came out.
   exe=$(cargo build --release -p waftmail-native --features ui-snapshot --message-format=json 2>"$log" \

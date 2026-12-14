@@ -6,6 +6,11 @@
 //! Upstream GPUI summed each character's advance on its own and counted a line's last space,
 //! so it wrapped Latin text with kerning pairs, and lines that end just before a space, a word
 //! early. WebKit's line starts are measured on the machine the test runs on (webkit_live).
+//!
+//! The native client follows WebKit 625.1.21 (macOS 27) and later. On an older system WebKit
+//! (macOS 26), the cases where one of two later WebKit fixes accounts for the difference are
+//! listed apart, as an accepted difference (see [`older_webkit_difference`]); any other
+//! difference fails there too.
 #![cfg(target_os = "macos")]
 
 mod webkit_live;
@@ -14,6 +19,7 @@ use std::sync::Arc;
 
 use gpui::{font, px, FontWeight, TextRun, TextSystem, WindowTextSystem, WordBreak, WrapOptions};
 use gpui_platform_apple::AppleTextSystem;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The texts, each at 14px in a block of its own `width` with `lang` set, at the weight, in
 /// the interface's font list for the language, `line-height: 20px`, `text-autospace: normal`
@@ -166,6 +172,94 @@ fn webkit_line_starts(blocks: &[Block]) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The WebKit whose line breaking the native client follows: 625.1.21, which has both changes
+/// [`older_webkit_difference`] knows.
+const NEWEST_RULES: (u32, u32, u32) = (625, 1, 21);
+
+/// The system WebKit's version, `major.minor.tiny`, from WebKit.framework's `CFBundleVersion`
+/// ("22625.1.29.11.28" is 625.1.29: the digits before the last three count macOS releases).
+fn system_webkit_version() -> Option<(u32, u32, u32)> {
+    [
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/Info.plist",
+        "/System/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/Info.plist",
+    ]
+    .iter()
+    .filter_map(|path| std::fs::read_to_string(path).ok())
+    .filter_map(|plist| {
+        let after_key = &plist[plist.find("<key>CFBundleVersion</key>")? + 26..];
+        let value = &after_key[after_key.find("<string>")? + 8..];
+        let value = &value[..value.find('<')?];
+        let mut parts = value.trim().split('.').map(|part| part.parse::<u32>().ok());
+        let build = parts.next()??;
+        Some((build % 1000, parts.next()??, parts.next().flatten().unwrap_or(0)))
+    })
+    .max()
+}
+
+/// The curly and angle quotation marks whose line breaking WebKit 625.1.21 changed.
+const CHANGED_QUOTES: [char; 6] = ['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{AB}', '\u{BB}'];
+
+/// On a WebKit older than [`NEWEST_RULES`], which of its two line breaking fixes accounts for
+/// WebKit's line starts `webkit` differing from the native client's `native`, if one does:
+/// - "first character": since 625.1.14 (311088@main, "word-break: break-all allows CJK close
+///   punctuation to start a line"), a line that fits nothing keeps the characters that can't
+///   start a line (`canBreakBefore`) with its first one; before, it broke after its first
+///   character. It accounts for the case when WebKit's starts are the native ones with a start
+///   after each grapheme of every native line made of graphemes none of which fits the block,
+///   all but the first characters that can't start a line;
+/// - "quotation marks": since 625.1.21 ("Line break should not appear after U+201D"), ‘ “ «
+///   are initial and ’ ” » final quotation marks, broken before an initial one or after a
+///   final one next to an ideograph and never otherwise; before, ‘ ’ « » never broke and “ ”
+///   were left to ICU. It accounts for the case when the text holds one of them and every
+///   position where the two differ is in a word (between spaces) that holds one.
+fn older_webkit_difference(
+    block: &Block,
+    native: &[usize],
+    webkit: &[usize],
+    width: impl Fn(&str) -> f32,
+) -> Option<&'static str> {
+    let text = block.text.as_str();
+    let mut bounds = vec![0];
+    bounds.extend_from_slice(native);
+    bounds.push(text.len());
+    let mut first_character = native.to_vec();
+    for line in bounds.windows(2) {
+        let graphemes: Vec<(usize, &str)> = text[line[0]..line[1]].grapheme_indices(true).collect();
+        let held = graphemes.len() > 1
+            && graphemes.iter().all(|(_, g)| width(g) > block.width)
+            && graphemes[1..]
+                .iter()
+                .flat_map(|(_, g)| g.chars())
+                .all(|c| !parley_engine::webkit_can_break_before(c));
+        if held {
+            first_character.extend(graphemes[1..].iter().map(|(offset, _)| line[0] + offset));
+        }
+    }
+    first_character.sort_unstable();
+    if first_character != native && first_character == webkit {
+        return Some("first character");
+    }
+    let mut words = Vec::new();
+    let mut start = 0;
+    for (index, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if c == ' ' {
+            if text[start..index].contains(CHANGED_QUOTES) {
+                words.push(start..=index);
+            }
+            start = index + c.len_utf8();
+        }
+    }
+    let differing = native.iter().filter(|p| !webkit.contains(p)).chain(webkit.iter().filter(|p| !native.contains(p)));
+    let mut differing = differing.peekable();
+    if !words.is_empty()
+        && differing.peek().is_some()
+        && differing.all(|p| words.iter().any(|word| word.contains(p)))
+    {
+        return Some("quotation marks");
+    }
+    None
+}
+
 #[test]
 fn interface_text_wraps_where_webkit_wraps_it() {
     let mut blocks = Vec::new();
@@ -200,7 +294,10 @@ fn interface_text_wraps_where_webkit_wraps_it() {
 
     // The interface's `text-autospace: normal`, as the app turns it on.
     gpui::set_text_autospace(true);
+    let webkit_version = system_webkit_version();
+    let older_webkit = webkit_version.is_some_and(|version| version < NEWEST_RULES);
     let mut failures = Vec::new();
+    let mut version_differences = Vec::new();
     // One language at a time: the language line breaking follows is the process's.
     let mut current: Option<(&str, WindowTextSystem)> = None;
     for (block, webkit) in blocks.iter().zip(&webkit) {
@@ -214,15 +311,32 @@ fn interface_text_wraps_where_webkit_wraps_it() {
         };
         let gpui = line_starts(text_system, &block.text, block.weight, block.width, options);
         if &gpui != webkit {
-            failures.push(format!(
+            let case = format!(
                 "{} {:?} at {}px, weight {}{}: lines start at {gpui:?} (WebKit {webkit:?})",
                 block.lang,
                 block.text,
                 block.width,
                 block.weight,
                 if block.break_all { ", break-all" } else { "" }
-            ));
+            );
+            let width = |s: &str| {
+                let layout = text_system.layout_line(s.to_owned(), px(14.), &[run(s, block.weight)], None);
+                f32::from(layout.width)
+            };
+            match older_webkit.then(|| older_webkit_difference(block, &gpui, webkit, width)).flatten() {
+                Some(rule) => version_differences.push(format!("{rule}: {case}")),
+                None => failures.push(case),
+            }
         }
+    }
+    if !version_differences.is_empty() {
+        println!(
+            "{} wraps differ as the system WebKit {:?} predates fixes the native client follows \
+             (WebKit {NEWEST_RULES:?}), an accepted difference:\n{}",
+            version_differences.len(),
+            webkit_version,
+            version_differences.join("\n")
+        );
     }
     assert!(blocks.len() > 8900);
     assert!(

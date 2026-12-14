@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 fn run_demo(demo: &str, extra: &[&str]) -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("list-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--seed-large", "2000", "--lang", "zh-CN", "--demo", demo])

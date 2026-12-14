@@ -12,7 +12,12 @@ use windows_store::{
     load_secret as backend_load_secret, save_secret as backend_save_secret,
 };
 
+#[cfg(not(test))]
 const SERVICE_NAME: &str = "app.waftmail.desktop";
+// Tests keep to their own service name, so a test run can never read, overwrite or delete a
+// real user's saved passwords and keys.
+#[cfg(test)]
+const SERVICE_NAME: &str = "app.waftmail.desktop.tests";
 pub fn ai_endpoint(base: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(base.trim()).map_err(|_| "AI 服务地址无效")?;
     if !url.username().is_empty()

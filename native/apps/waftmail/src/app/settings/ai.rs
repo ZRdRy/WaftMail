@@ -181,6 +181,8 @@ impl WaftApp {
             cx.new(|cx| {
                 let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
                 f.secure = secure;
+                // The address and model are MACHINE_TEXT, the key a password.
+                f.spellcheck = false;
                 f.set_text(text, cx);
                 f
             })
@@ -424,7 +426,7 @@ impl WaftApp {
     /// `saveAiConfig` (in memory without a core).
     pub(crate) fn ai_save_request(&mut self, req: SaveAiConfigRequest, cx: &mut Context<Self>) -> Task<Result<AiConfig, String>> {
         match self.mailbox.core.clone() {
-            Some(core) => cx.background_spawn(async move { core.save_ai_config(req).map_err(|e| e.to_string()) }),
+            Some(core) => cx.background_spawn(crate::app::saves::guarded(async move { core.save_ai_config(req).map_err(|e| e.to_string()) })),
             None => {
                 if let Some(e) = endpoint_error(&req.base_url) {
                     return Task::ready(Err(e.to_owned()));

@@ -2,16 +2,21 @@
 //! the test's IMAP server, and a stand-in OpenAI-compatible model (support/ai_model.rs). The app
 //! (`--demo reader-ai-e2e`, src/app/reader/ai_e2e.rs) asks about the mail's text in the 问 AI
 //! panel: an answer streamed, a question with the mail attached, a failure retried, a refused
-//! key replaced in place, 停止, the panel closed mid-answer, and AI turned off.
+//! key replaced in place, 停止, the panel closed mid-answer, and AI turned off. Then the panel is
+//! opened on mails whose picture the test's loopback picture server
+//! (crates/remote-images/tests/support/server.rs) holds until then, so the body grows under it.
 //!
-//! The test checks what the model was sent and when the app hung up on a stream; the app checks
-//! what the panel shows.
+//! The test checks what the model was sent and when the app hung up on a stream, and lets the
+//! held pictures go; the app checks what the panel and the body show.
 
 #[path = "../../../crates/waftmail-core/tests/support/mock_servers.rs"]
 #[allow(dead_code)]
 mod mock_servers;
 #[path = "support/ai_model.rs"]
 mod ai_model;
+#[path = "../../../crates/remote-images/tests/support/server.rs"]
+#[allow(dead_code)]
+mod server;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -21,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use ai_model::{AiModel, Asked, Reply};
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
+use server::ImageServer;
 
 const USER: &str = "reader@example.test";
 const PASSWORD: &str = "loopback-app-password";
@@ -59,9 +65,10 @@ fn the_reader_asks_ai_about_selected_text() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("reader-ai-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let tls = TestTls::new();
-    let ca = root.join("loopback-ca.pem");
-    std::fs::write(&ca, &tls.ca_pem).unwrap();
     let servers = tokio::runtime::Runtime::new().unwrap();
+    let pictures = Arc::new(servers.block_on(ImageServer::start()));
+    let ca = root.join("loopback-ca.pem");
+    std::fs::write(&ca, format!("{}\n{}", tls.ca_pem, pictures.ca_pem)).unwrap();
     let now = chrono::Utc::now().to_rfc2822();
     let mut folders = vec![
         ImapFolder::new("INBOX", "", 31),
@@ -76,6 +83,13 @@ fn the_reader_asks_ai_about_selected_text() {
     let long: String = (1..=240).map(|n| format!("<p>Paragraph {n}: the layout check goes on so the body takes a while to lay out.</p>\r\n")).collect();
     for (id, subject) in [("layout@example.test", "Layout check"), ("layout-scrolled@example.test", "Layout check, scrolled")] {
         folders[0].add(mail(id, subject, &now, &long), &[]);
+    }
+    // Step 12's: a 400×300 picture (no size given, so it takes a line until it comes) that the
+    // picture server holds until the panel is open, above 60 paragraphs.
+    let paragraphs: String = (1..=60).map(|n| format!("<p>Paragraph {n}: the words under the panel move down when the picture comes.</p>\r\n")).collect();
+    for (id, subject, hold) in [("grow@example.test", "Pictures arrive", "grow-top"), ("grow-scrolled@example.test", "Pictures arrive, scrolled", "grow-scrolled")] {
+        let picture = pictures.url(&format!("/png/400x300/{hold}?hold={hold}"));
+        folders[0].add(mail(id, subject, &now, &format!("<p>The chart for the quarter:</p>\r\n<p><img src=\"{picture}\" alt=\"chart\"></p>\r\n{paragraphs}")), &[]);
     }
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
@@ -136,7 +150,7 @@ fn the_reader_asks_ai_about_selected_text() {
         Reply::Text { content: ANSWER.into(), chunk: 4, pause: Duration::from_millis(60) }
     });
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &format!("reader-ai-e2e:{}:{}:{}", imap.addr.port(), smtp.addr.port(), model.port)])
@@ -151,12 +165,16 @@ fn the_reader_asks_ai_about_selected_text() {
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let reader = {
         let (stdout, lines, marks) = (child.stdout.take().unwrap(), lines.clone(), marks.clone());
-        let (asked, hung) = (model.asked.clone(), model.hung_up.clone());
+        let (asked, hung, pictures) = (model.asked.clone(), model.hung_up.clone(), pictures.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
                 if let Some(mark) = line.strip_prefix("[ai-e2e] mark ") {
                     marks.lock().unwrap().push((mark.to_owned(), asked.lock().unwrap().len(), *hung.lock().unwrap()));
+                }
+                // Step 12: the panel is open on the mail, so its picture may come.
+                if let Some(hold) = line.strip_prefix("[ai-e2e] hold ").and_then(|l| l.strip_suffix(": panel open")) {
+                    pictures.release(hold);
                 }
                 lines.lock().unwrap().push(line);
             }
@@ -317,6 +335,16 @@ fn the_reader_asks_ai_about_selected_text() {
     assert_eq!(at("layout").1, at("off").1);
     for which in ["top", "scrolled"] {
         assert!(lines.iter().any(|l| l.starts_with(&format!("[ai-e2e] layout {which}: open through "))), "{lines:#?}");
+    }
+
+    // 12. The held pictures came after the panel opened on their mails (the app checks it was
+    // open with none come yet, stayed where it was, and the body grew by all of it), each
+    // asked for once, and nothing was asked of the model.
+    assert_eq!(at("grow").1, at("off").1);
+    for (which, hold) in [("top", "grow-top"), ("scrolled", "grow-scrolled")] {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("[ai-e2e] grow {which}: "))), "{lines:#?}");
+        let asked_for = pictures.seen().iter().filter(|s| s.path.starts_with(&format!("/png/400x300/{hold}"))).count();
+        assert_eq!(asked_for, 1, "{hold}: {:?}", pictures.seen());
     }
     drop(imap);
     drop(smtp);

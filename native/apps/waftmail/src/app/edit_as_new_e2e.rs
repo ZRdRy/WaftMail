@@ -394,3 +394,84 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     println!("[edit-as-new-e2e] the original sent message is unchanged");
     Ok(())
 }
+
+// TEMPORARY headless experiment (removed before handing back): does a pointer click reach
+// 再次编辑 in the flat reader header?
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod headless_click {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use gpui::{px, size, AppContext as _, HeadlessAppContext};
+    use gpui_platform_apple::AppleTextSystem;
+
+    use crate::app::mail::probe;
+    use crate::app::{Options, ThemeChoice, WaftApp};
+
+    #[test]
+    fn edit_as_new_chip_click_headless() {
+        let mut cx = HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(crate::Assets), || Ok(None));
+        cx.allow_parking();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mailbox = crate::model::Mailbox::sample(&root).unwrap();
+        let thread = mailbox.threads.iter().find(|t| t.message_count == 1).unwrap().id.clone();
+        probe::start();
+        let options = Options { lang: crate::i18n::Lang::ZhCn, theme: ThemeChoice::Light, backdrop: false, select: Some(thread), demo: None, mail: None };
+        let window = cx.open_window(size(px(1280.), px(800.)), move |window, cx| cx.new(|cx| WaftApp::new(mailbox, options, window, cx))).unwrap();
+        let any = window.into();
+        let frames = |cx: &mut HeadlessAppContext, n: usize| {
+            for _ in 0..n {
+                cx.advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+                cx.update_window(any, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            }
+        };
+        frames(&mut cx, 60);
+        let id = cx
+            .update_window(any, |root, _, cx| {
+                let app = root.downcast::<WaftApp>().unwrap();
+                app.update(cx, |app, cx| {
+                    let v = app.reader.thread.as_mut().expect("a conversation is open");
+                    let card = &mut v.cards[0];
+                    card.msg.is_sent = true;
+                    card.msg.is_draft = false;
+                    cx.notify();
+                    card.msg.id.clone()
+                })
+            })
+            .unwrap();
+        frames(&mut cx, 10);
+        let done: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
+        let name = format!("edit-as-new-{id}");
+        let d = done.clone();
+        let task = cx
+            .update_window(any, |_, w, cx| {
+                w.spawn(cx, async move |cx| {
+                    let r = probe::click(cx, &name).await;
+                    *d.borrow_mut() = Some(r);
+                })
+            })
+            .unwrap();
+        task.detach();
+        for _ in 0..600 {
+            if done.borrow().is_some() {
+                break;
+            }
+            frames(&mut cx, 1);
+        }
+        println!("click: {:?}", done.borrow());
+        let toasts = cx.update_window(any, |root, _, cx| root.downcast::<WaftApp>().unwrap().read(cx).toast_titles()).unwrap();
+        let composes = cx.update(|cx| crate::compose::open_windows(cx).len());
+        println!("toasts after the click: {toasts:?}; compose windows: {composes}");
+        frames(&mut cx, 30);
+        let composes = cx.update(|cx| crate::compose::open_windows(cx).len());
+        println!("compose windows later: {composes}");
+        assert!(composes > 0, "the click did not reach 再次编辑");
+    }
+}

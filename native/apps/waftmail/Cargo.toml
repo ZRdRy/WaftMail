@@ -105,3 +105,5 @@ core-foundation-sys = "0.8"
 # package and features gpui_platform already builds).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }
+# tests/text_wrap_webkit.rs: WebKit's `canBreakBefore`, to tell an older system WebKit's rules.
+parley_engine = { version = "0.14.0", default-features = false, features = ["std"] }

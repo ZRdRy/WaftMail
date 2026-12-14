@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{actions, div, prelude::*, px, size, App, Context, Div, KeyBinding, Modifiers, MouseButton, Rgba, Stateful, Transformation, Window};
 
-use super::selection::{avatar_click, row_click, tab_target, RowClick, RowFocus, Selection};
+use super::selection::{avatar_click, drawn_rows, next_stop, row_click, RowClick, RowFocus, Selection};
 use super::{Row, WaftApp};
 use crate::model::Thread;
 use crate::motion::{reduced_motion, Spring, Transition, Tween, EASE_APPLE, EASE_TAILWIND, SPRING_TACTILE, TRANSITION_FAST};
@@ -28,6 +28,23 @@ actions!(
     multiselect,
     [ClearSelection, SelectAllRows, ExtendSelectionDown, ExtendSelectionUp, ToggleChecked, FocusNextRow, FocusPreviousRow, OpenFocusedRow]
 );
+
+/// Where Tab and Shift+Tab go on from a mail body that has the focus.
+const BODY_TAB: &str = "MailWindow && MailBody && !Menu";
+
+/// A stop of Tab in the main window. In the React DOM's order, WebKit stops (with the Mac's
+/// default keyboard settings, full keyboard access off) on elements with a `tabIndex` of 0 or
+/// more, on text fields and on frames, not on buttons or links. The sidebar and the list's
+/// header have none of these; then come the rows the virtualizer has drawn (`tabIndex={0}`);
+/// then each message body in the reader (its iframe, whose frame WebKit focuses). The link
+/// buttons over a frame (`tabIndex={0}` on each link's first box) would follow it; the native
+/// body has no keyboard focus for its links.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TabStop {
+    Row(String),
+    /// The card at this index of the open conversation.
+    Body(usize),
+}
 
 /// The selection keys, in the list's key context (main.rs `LIST`).
 pub fn bind_keys(cx: &mut App, list: &str) {
@@ -41,6 +58,9 @@ pub fn bind_keys(cx: &mut App, list: &str) {
         KeyBinding::new("x", ToggleChecked, Some(list)),
         KeyBinding::new("tab", FocusNextRow, Some(list)),
         KeyBinding::new("shift-tab", FocusPreviousRow, Some(list)),
+        // From a mail body (the reader's iframe in the app) on to the next stop or back.
+        KeyBinding::new("tab", FocusNextRow, Some(BODY_TAB)),
+        KeyBinding::new("shift-tab", FocusPreviousRow, Some(BODY_TAB)),
         KeyBinding::new("enter", OpenFocusedRow, Some(list)),
         KeyBinding::new("space", OpenFocusedRow, Some(list)),
     ]);
@@ -48,6 +68,19 @@ pub fn bind_keys(cx: &mut App, list: &str) {
 
 /// `transition-colors duration-120` (Tailwind's default curve).
 const TINT: Tween = Tween { duration: Duration::from_millis(120), ease: EASE_TAILWIND };
+/// The avatar's `transition-transform duration-150` (Tailwind's default ease) towards and
+/// away from its `active:scale-95`.
+const AVATAR_PRESS: Tween = Tween { duration: Duration::from_millis(150), ease: EASE_TAILWIND };
+const AVATAR_PRESSED_SCALE: f32 = 0.95;
+
+/// An avatar held down (`:active`, from the press until the button comes up wherever it is),
+/// or shrunk and still easing back. Like a CSS transition it sets off at the frame after the
+/// change ([`MultiState::avatar_scale`]).
+#[derive(Clone, Copy, Debug)]
+struct AvatarPress {
+    held: bool,
+    press: Transition,
+}
 
 /// An avatar turning into the check mark or back (`AnimatePresence mode="wait"`).
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +198,7 @@ pub(crate) struct MultiState {
     pub ring_allowed: Cell<bool>,
     morphs: RefCell<HashMap<String, Morph>>,
     tints: RefCell<HashMap<String, Transition>>,
+    presses: RefCell<HashMap<String, AvatarPress>>,
     /// The bar above the list (app/batch_bar.rs).
     pub bar: super::batch_bar::BarState,
 }
@@ -197,11 +231,38 @@ impl MultiState {
         value
     }
 
+    /// The avatar of `id` held down (`down`) or let go.
+    pub fn press_avatar(&self, id: &str, down: bool) -> bool {
+        let mut presses = self.presses.borrow_mut();
+        match presses.get_mut(id) {
+            Some(p) if p.held != down => p.held = down,
+            None if down => {
+                presses.insert(id.to_owned(), AvatarPress { held: true, press: Transition::at_rest(AVATAR_PRESS, 0.) });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The scale of `id`'s avatar at `now` (`active:scale-95`), its transition set off at
+    /// this frame when it was pressed or let go since the last.
+    pub fn avatar_scale(&self, id: &str, now: Instant) -> f32 {
+        let mut presses = self.presses.borrow_mut();
+        let Some(p) = presses.get_mut(id) else { return 1. };
+        p.press.retarget(if p.held { 1. } else { 0. }, now);
+        let (press, done) = p.press.sample(now);
+        if done && !p.held {
+            presses.remove(id);
+        }
+        1. - (1. - AVATAR_PRESSED_SCALE) * press
+    }
+
     /// Something of the selection still moving at `now` (for frames).
     pub fn moving(&self, now: Instant) -> bool {
         let reduce = reduced_motion();
         self.morphs.borrow().values().any(|m| face(*m, now, reduce).is_some())
             || self.tints.borrow().values().any(|t| !t.sample(now).1)
+            || self.presses.borrow().values().any(|p| !p.press.sample(now).1 || p.press.target() != p.held as u8 as f32)
             || self.bar.moving(now)
     }
 
@@ -209,6 +270,7 @@ impl MultiState {
     pub fn settle_motion(&mut self) {
         self.morphs.borrow_mut().clear();
         self.tints.borrow_mut().clear();
+        self.presses.borrow_mut().clear();
         self.bar.settle(self.selection.len());
     }
 
@@ -390,25 +452,100 @@ impl WaftApp {
         }
     }
 
-    /// Tab / Shift+Tab: the focus to the next or previous row, with its ring.
+    /// The stop with the keyboard focus: a mail body, or a row while the window's own focus
+    /// is there; None when neither (nothing focused, as after Tab past the last stop).
+    pub(super) fn tab_stop(&self, window: &Window) -> Option<TabStop> {
+        let cards = self.reader.thread.as_ref().map_or(&[][..], |v| v.cards.as_slice());
+        if let Some(ix) = cards.iter().position(|c| c.body.is_some() && c.focus.as_ref().is_some_and(|f| f.is_focused(window))) {
+            return Some(TabStop::Body(ix));
+        }
+        let row = self.multi.focus.as_ref().filter(|_| self.list_shown() && self.focus.is_focused(window));
+        row.map(|f| TabStop::Row(f.id.clone()))
+    }
+
+    /// The stops in document order (see [`TabStop`]). From a row, every conversation listed:
+    /// focused, a row is scrolled into view, so the rows on either side are always drawn. Coming
+    /// from elsewhere, the rows drawn now: those in view and 8 either side.
+    fn tab_stops(&self, from_row: bool) -> Vec<TabStop> {
+        let mut stops = Vec::new();
+        if self.list_shown() {
+            let range = if from_row { 0..self.rows.len() } else { self.drawn_row_range() };
+            stops.extend(self.rows[range].iter().filter_map(|r| match r {
+                Row::Thread(i) => self.mailbox.threads.get(*i).map(|t| TabStop::Row(t.id.clone())),
+                _ => None,
+            }));
+        }
+        // The reader with a conversation open: beside the list, or in its place in one column.
+        if self.selected.is_some() {
+            if let Some(view) = self.reader.thread.as_ref() {
+                stops.extend(view.cards.iter().enumerate().filter(|(_, c)| c.body.is_some() && c.focus.is_some()).map(|(ix, _)| TabStop::Body(ix)));
+            }
+        }
+        stops
+    }
+
+    /// The rows (indices of `self.rows`) the virtualizer would have drawn: from the first in
+    /// view to the last whose top is above the list's bottom, and 8 either side.
+    fn drawn_row_range(&self) -> std::ops::Range<usize> {
+        let count = self.rows.len();
+        let first = self.list_state.logical_scroll_top().item_ix.min(count.saturating_sub(1));
+        let bottom = self.list_state.viewport_bounds().bottom();
+        let mut last = first;
+        while last + 1 < count && self.list_state.bounds_for_item(last + 1).is_some_and(|b| b.top() < bottom) {
+            last += 1;
+        }
+        drawn_rows(first, last, count)
+    }
+
+    /// Tab / Shift+Tab: the focus to the next or previous stop (a row, with its ring, or a
+    /// mail body), or out of the window's content past either end.
     fn tab_rows(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.list_shown() || !self.focus.is_focused(window) {
+        if self.flow.active {
             return cx.propagate();
         }
-        let list = self.visible_ids();
-        let current = self.multi.focus.as_ref().map(|f| f.id.clone());
-        self.multi.focus = tab_target(&list, current.as_deref(), forward).map(|id| RowFocus { id, visible: true });
-        if let Some(id) = self.multi.focus.as_ref().map(|f| f.id.clone()) {
-            self.reveal_row(&id);
+        let current = self.tab_stop(window);
+        // Focus on nothing (a body that went with its conversation), or on a card no longer
+        // showing its body, is as none: WebKit's focus went with the element.
+        let cards = self.reader.thread.as_ref().map_or(&[][..], |v| v.cards.as_slice());
+        let lost = window.focused(cx).map_or(true, |f| cards.iter().any(|c| c.focus.as_ref() == Some(&f)));
+        if current.is_none() && !self.focus.is_focused(window) && !lost {
+            return cx.propagate();
+        }
+        let stops = self.tab_stops(matches!(current, Some(TabStop::Row(_))));
+        let next = next_stop(&stops, current.as_ref(), forward);
+        let cards = self.reader.thread.as_ref().map_or(&[][..], |v| v.cards.as_slice());
+        match next.and_then(|n| match n {
+            TabStop::Body(ix) => cards.get(ix).and_then(|c| c.focus.clone()).map(Err),
+            TabStop::Row(id) => Some(Ok(id)),
+        }) {
+            Some(Ok(id)) => {
+                if !self.focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+                self.reveal_row(&id);
+                self.multi.focus = Some(RowFocus { id, visible: true });
+            }
+            Some(Err(body)) => {
+                self.multi.focus = None;
+                window.focus(&body, cx);
+            }
+            None => {
+                self.multi.focus = None;
+                if !self.focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+            }
         }
         cx.notify();
     }
 
     /// Where the window drew last: whether a focused row may show its ring now.
     pub(super) fn note_row_focus(&mut self, window: &Window) {
-        // A row that left the list (archived, another folder) takes its focus with it.
+        // A row that left the list (archived, another folder) takes its focus with it, as do
+        // the rows when the list leaves the window (the narrow reader or the flow in its place:
+        // React unmounts MessageList and the focus goes with it).
         if let Some(focus) = &self.multi.focus {
-            if !self.mailbox.threads.iter().any(|t| t.id == focus.id) {
+            if !self.list_shown() || !self.mailbox.threads.iter().any(|t| t.id == focus.id) {
                 self.multi.focus = None;
             }
         }
@@ -448,23 +585,49 @@ impl WaftApp {
         let t = self.theme();
         let checked = self.multi.selection.contains(&th.id);
         let face = self.multi.face(&th.id, checked, now);
+        // `active:scale-95`: GPUI can't scale a div, so the circle and what is in it are drawn
+        // at the scale about the centre of the button's unchanged 28px box.
+        let press = self.multi.avatar_scale(&th.id, now);
         let seed = if th.sender_email.is_empty() { th.sender_name.as_str() } else { th.sender_email.as_str() };
         let (tone_bg, tone_fg) = avatar_tone(seed, t.dark);
         let letter: String = th.sender_name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
         let id = th.id.clone();
         let content = if face.check {
-            icon("check-w2_5", 14., gpui::rgb(0xffffff))
+            icon("check-w2_5", 14. * press, gpui::rgb(0xffffff))
                 .with_transformation(Transformation::scale(size(face.scale, face.scale)))
                 .opacity(face.opacity)
                 .into_any_element()
         } else {
             div()
-                .text_size(px(11.5 * face.scale))
-                .line_height(px(17.25))
+                .text_size(px(11.5 * face.scale * press))
+                .line_height(px(17.25 * press))
                 .opacity(face.opacity)
                 .child(letter)
                 .into_any_element()
         };
+        let circle = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28. * press))
+            .rounded(px(9999.))
+            .bg(if checked { t.accent } else { tone_bg })
+            .text_color(if checked { gpui::rgb(0xffffff) } else { tone_fg })
+            .text_size(px(11.5 * press))
+            .line_height(px(17.25 * press))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .shadow(shadows(&[Shadow(0., 0., 0., 0.5 * press, Rgba { r: 0., g: 0., b: 0., a: 0.06 }, true)]))
+            .child(content);
+        let held = |down: bool| {
+            let id = th.id.clone();
+            move |app: &mut WaftApp, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<WaftApp>| {
+                if app.multi.press_avatar(&id, down) {
+                    cx.notify();
+                }
+            }
+        };
+        let pressed = th.id.clone();
         div()
             .id(gpui::SharedString::from(format!("avatar-{}", th.id)))
             .mt(px(2.))
@@ -473,21 +636,27 @@ impl WaftApp {
             .items_center()
             .justify_center()
             .size(px(28.))
-            .rounded(px(9999.))
-            .bg(if checked { t.accent } else { tone_bg })
-            .text_color(if checked { gpui::rgb(0xffffff) } else { tone_fg })
-            .text_size(px(11.5))
-            .line_height(px(17.25))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .shadow(shadows(&[Shadow(0., 0., 0., 0.5, Rgba { r: 0., g: 0., b: 0., a: 0.06 }, true)]))
-            .child(content)
+            .child(circle)
             // A button: the row's press doesn't start a drag from it (`closest("button")`).
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if app.multi.press_avatar(&pressed, true) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, cx.listener(held(false)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(held(false)))
             .on_click(cx.listener(move |app, e: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 app.press_row(&id, window, cx);
                 app.click_avatar(&id, e.modifiers().shift, cx);
             }))
+            // `title="多选"`, as the app's other `title`s are drawn (compose/tooltip.rs).
+            .tooltip(crate::compose::tooltip::tip(self.lang.t("多选"), t, t.dark))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
     }
 }
 
@@ -528,6 +697,53 @@ mod tests {
         let f = face(m, m.at + exit, false).unwrap();
         assert_eq!(f, AvatarFace { check: false, scale: 0.8, opacity: 0. });
         assert_eq!(face(m, m.at + exit + TRANSITION_FAST.duration, false), None);
+    }
+
+    #[test]
+    fn a_held_avatar_eases_to_95_percent_and_back_over_150ms() {
+        let m = MultiState::default();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let pressed = |v: f32| (v - 0.95).abs() < 1e-6;
+        assert_eq!(m.avatar_scale("a", t0), 1.);
+        assert!(m.press_avatar("a", true) && !m.press_avatar("a", true));
+        // It sets off at the next frame drawn, as WebKit starts a transition at the next style
+        // update.
+        assert_eq!(m.avatar_scale("a", t0), 1.);
+        assert!(m.moving(ms(1)));
+        let half = 1. - 0.05 * EASE_TAILWIND.at(0.5);
+        assert!((m.avatar_scale("a", ms(75)) - half).abs() < 1e-5);
+        assert!(pressed(m.avatar_scale("a", ms(150))));
+        // Held, it stays; nothing else moves.
+        assert!(pressed(m.avatar_scale("a", ms(400))));
+        assert!(!m.moving(ms(400)));
+        assert_eq!(m.avatar_scale("b", ms(400)), 1.);
+        // Let go (wherever the pointer is): back over the same 150 ms, then forgotten.
+        assert!(m.press_avatar("a", false));
+        assert!(m.moving(ms(400)));
+        assert!(pressed(m.avatar_scale("a", ms(400))));
+        assert!((m.avatar_scale("a", ms(475)) - (0.95 + 0.05 * EASE_TAILWIND.at(0.5))).abs() < 1e-5);
+        assert_eq!(m.avatar_scale("a", ms(550)), 1.);
+        assert!(m.presses.borrow().is_empty() && !m.moving(ms(551)));
+        // Let go halfway in, it returns in the share of the time it had covered (a CSS
+        // transition turned back).
+        m.press_avatar("a", true);
+        m.avatar_scale("a", ms(600));
+        m.press_avatar("a", false);
+        let back = m.avatar_scale("a", ms(675));
+        assert!((back - half).abs() < 1e-5, "{back}");
+        let covered = EASE_TAILWIND.at(0.5);
+        let rest = AVATAR_PRESS.duration.mul_f32(covered);
+        assert!(m.avatar_scale("a", ms(675) + rest - Duration::from_millis(1)) < 1.);
+        assert_eq!(m.avatar_scale("a", ms(675) + rest), 1.);
+        // Under Reduce Motion (index.css's 0.01 ms transitions) it jumps.
+        crate::motion::with_reduced_motion(true, || {
+            let m = MultiState::default();
+            m.press_avatar("a", true);
+            assert!(pressed(m.avatar_scale("a", t0)));
+            m.press_avatar("a", false);
+            assert_eq!(m.avatar_scale("a", t0), 1.);
+        });
     }
 
     #[test]

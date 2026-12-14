@@ -202,16 +202,39 @@ pub(crate) struct RowFocus {
 
 /// Where Tab (`forward`) or Shift+Tab takes the focus among the rows `list`: the next or
 /// previous row, the first or last when no row has focus, and out of the rows (None) past
-/// either end.
+/// either end. (The window's Tab walks [`next_stop`] over the rows and the reader's bodies.)
+#[cfg(test)]
 pub(crate) fn tab_target(list: &[String], current: Option<&str>, forward: bool) -> Option<String> {
-    let at = current.and_then(|c| list.iter().position(|x| x == c));
+    next_stop(list, list.iter().find(|x| Some(x.as_str()) == current), forward)
+}
+
+/// Where Tab (`forward`) or Shift+Tab takes the focus among `stops`, in document order, as
+/// WebKit's focus controller moves it: the next or previous stop; from none (or one no
+/// longer there), the first or the last; past either end, out of the page (None: WebKit
+/// clears the focus and hands it to the window), the next press starting again from the end.
+pub(crate) fn next_stop<T: Clone + PartialEq>(stops: &[T], current: Option<&T>, forward: bool) -> Option<T> {
+    let at = current.and_then(|c| stops.iter().position(|x| x == c));
     let next = match (at, forward) {
         (None, true) => 0,
-        (None, false) => list.len().checked_sub(1)?,
+        (None, false) => stops.len().checked_sub(1)?,
         (Some(i), true) => i + 1,
         (Some(i), false) => i.checked_sub(1)?,
     };
-    list.get(next).cloned()
+    stops.get(next).cloned()
+}
+
+/// MessageList's `overscan: 8`: the virtualizer draws the rows in view and 8 more on either
+/// side, and only those are in the document (Tab reaches the list at one of them).
+pub(crate) const OVERSCAN: usize = 8;
+
+/// The rows the virtualizer has in the document when rows `first` to `last` are in view,
+/// of `count`.
+pub(crate) fn drawn_rows(first: usize, last: usize, count: usize) -> std::ops::Range<usize> {
+    if count == 0 {
+        return 0..0;
+    }
+    let last = last.max(first).min(count - 1);
+    first.min(last).saturating_sub(OVERSCAN)..(last + OVERSCAN + 1).min(count)
 }
 
 #[cfg(test)]
@@ -403,5 +426,29 @@ mod tests {
         // A focused row that left the list: as if none had focus.
         assert_eq!(tab_target(&l, Some("gone"), true).as_deref(), Some("t1"));
         assert_eq!(tab_target(&[], None, true), None);
+    }
+
+    #[test]
+    fn tab_stops_run_in_document_order_and_leave_the_page_past_either_end() {
+        let stops = ["r1", "r2", "r3", "body"];
+        assert_eq!(next_stop(&stops, None, true), Some("r1"));
+        assert_eq!(next_stop(&stops, None, false), Some("body"));
+        assert_eq!(next_stop(&stops, Some(&"r3"), true), Some("body"));
+        assert_eq!(next_stop(&stops, Some(&"body"), false), Some("r3"));
+        assert_eq!(next_stop(&stops, Some(&"body"), true), None);
+        assert_eq!(next_stop(&stops, Some(&"r1"), false), None);
+        assert_eq!(next_stop(&stops, Some(&"gone"), false), Some("body"));
+        assert_eq!(next_stop::<&str>(&[], None, true), None);
+    }
+
+    #[test]
+    fn the_virtualizer_draws_the_rows_in_view_and_8_either_side() {
+        assert_eq!(drawn_rows(0, 9, 400), 0..18);
+        assert_eq!(drawn_rows(30, 39, 400), 22..48);
+        assert_eq!(drawn_rows(395, 399, 400), 387..400);
+        assert_eq!(drawn_rows(0, 3, 4), 0..4);
+        assert_eq!(drawn_rows(0, 0, 0), 0..0);
+        // A last row past the end (the footer measured, the rows not yet) is held to it.
+        assert_eq!(drawn_rows(2, 50, 10), 0..10);
     }
 }

@@ -15,7 +15,7 @@ use core::range::Range;
 use alloc::string::String;
 use alloc::vec::Vec;
 use parlance::BidiLevel;
-use parley_engine::shape::{ReshapedText, Whitespace};
+use parley_engine::shape::{ReshapedText, Reshaper, Whitespace};
 use parley_engine::{ShapedRun, ShapedSlice, ShapedText};
 
 /// `HarfRust`-based run data
@@ -461,6 +461,10 @@ struct ContentWidthsMeasurer {
     /// Indents for lines following a soft/hard wrap.
     soft_indent: f32,
     hard_indent: f32,
+
+    /// WAFTMAIL: shapes the graphemes that are measured alone (see `alone_advance`), made when
+    /// first needed.
+    reshaper: Option<Reshaper>,
 }
 
 impl ContentWidthsMeasurer {
@@ -478,6 +482,7 @@ impl ContentWidthsMeasurer {
             soft_indent: indent_options.indent_following_soft_wrap_break(indent_amount),
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
+            reshaper: None,
         }
     }
 
@@ -496,6 +501,22 @@ impl ContentWidthsMeasurer {
             .min_width
             .max(self.running_min_width - self.running_hanging_whitespace);
         self.running_min_width = self.soft_indent;
+    }
+
+    /// WAFTMAIL: how much wider the characters `chars` are shaped on their own than where they
+    /// stand in the text (kerning or contextual forms against their neighbours undone).
+    #[cold]
+    #[inline(never)]
+    fn alone_advance_delta<B: Brush>(
+        &mut self,
+        layout_data: &LayoutData<B>,
+        chars: core::ops::Range<u32>,
+    ) -> f32 {
+        let reshaper = self.reshaper.get_or_insert_with(Reshaper::default);
+        let (text, shaped) = (&layout_data.text[..], &layout_data.shaped_text);
+        let (start, _) = reshaper.measure_start(text, shaped, chars.start, None);
+        let end = reshaper.measure_end(text, shaped, chars.end, None);
+        reshaper.line(text, shaped, &start, &end).advance_delta()
     }
 
     /// Ends the current line at a forced break.
@@ -526,9 +547,9 @@ impl ContentWidthsMeasurer {
             let run_spacing = run.spacing;
 
             if run_spacing.is_zero() {
-                self.measure_text_run::<B, false>(&layout_data.styles, slice, run_spacing);
+                self.measure_text_run::<B, false>(layout_data, slice, run_spacing);
             } else {
-                self.measure_text_run::<B, true>(&layout_data.styles, slice, run_spacing);
+                self.measure_text_run::<B, true>(layout_data, slice, run_spacing);
             }
         }
 
@@ -563,10 +584,11 @@ impl ContentWidthsMeasurer {
     #[inline(always)]
     fn measure_text_run<B: Brush, const SPACED: bool>(
         &mut self,
-        styles: &[Style<B>],
+        layout_data: &LayoutData<B>,
         slice: ShapedSlice<'_>,
         spacing: Spacing,
     ) {
+        let styles = &layout_data.styles[..];
         let clusters = slice.shaped_clusters();
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
@@ -610,7 +632,26 @@ impl ContentWidthsMeasurer {
                     .gaps(whitespace, cluster.is_default_ignorable())
                     .total();
             }
-            self.running_min_width += advance;
+            // WAFTMAIL: a word broken anywhere (`word-break: break-all`, `overflow-wrap:
+            // anywhere`) is a min-content piece per grapheme, which WebKit measures on its own
+            // (`TextUtil::width` of the first character): without the kerning against its
+            // neighbours, so "W" before "-" in 16px Helvetica is 15.11px wide there, not 14.83.
+            let mut min_advance = advance;
+            if self.text_wrap_mode == TextWrapMode::Wrap
+                && is_atom_start
+                && (style.overflow_wrap == OverflowWrap::Anywhere
+                    || style.word_break == WordBreak::BreakAll)
+            {
+                let next = clusters.get(i + 1);
+                let alone = next.is_none_or(|next| next.is_grapheme_start());
+                if alone
+                    && (!cluster.is_safe_to_break_before()
+                        || next.is_some_and(|next| !next.is_safe_to_break_before()))
+                {
+                    min_advance += self.alone_advance_delta(layout_data, cluster.chars_range());
+                }
+            }
+            self.running_min_width += min_advance;
             self.running_max_width += advance;
 
             // A cluster hangs if all of its characters hang. Its first character is checked via the

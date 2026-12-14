@@ -26,4 +26,4 @@ pub use model::{Fragment, Mark, Node, Slice};
 pub use schema::{MarkType, NodeType};
 pub use state::Selection;
 #[cfg(feature = "view")]
-pub use view::{paste_parts, EditorTheme, PastedFile, RichTextEditor, RichTextEvent, SecondaryClick};
+pub use view::{paste_parts, EditorTheme, PastedFile, RichTextEditor, RichTextEvent, SecondaryClick, SpellPainter, SpellRun};

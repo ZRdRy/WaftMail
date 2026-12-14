@@ -142,7 +142,7 @@ fn proxy(log: Log) -> std::net::SocketAddr {
 }
 
 fn run_app(data: &std::path::Path, proxy_url: &str) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command
         .arg("--data-dir")
         .arg(data)

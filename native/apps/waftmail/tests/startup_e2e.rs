@@ -21,7 +21,7 @@ fn temp_root(name: &str) -> std::path::PathBuf {
 
 /// Runs the client on `data_dir` in `lang` and returns what it printed, once it quit by itself.
 fn run(data_dir: &std::path::Path, lang: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(data_dir)
         .args(["--lang", lang, "--demo", "startup-check"])
@@ -104,7 +104,7 @@ fn a_data_directory_that_cannot_be_made_shows_where_it_failed() {
 /// Runs the sample mailbox (no data directory) with `--demo <demo>` in `lang` and returns what
 /// it printed, once it quit by itself.
 fn run_demo(demo: &str, lang: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .args(["--lang", lang, "--theme", "light", "--demo", demo])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -176,6 +176,11 @@ fn ease(t: f32) -> f32 {
     bez((lo + hi) / 2., y1, y2)
 }
 
+/// How long is left until `due`, or `None` once it has come.
+fn time_left(due: Instant, now: Instant) -> Option<Duration> {
+    (now < due).then(|| due - now)
+}
+
 fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
     (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.)
 }
@@ -292,9 +297,40 @@ impl WaftApp {
         self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.title.clone()).collect()
     }
 
+    /// For the end-to-end runs' failure messages: whether the pointer holds the stack, and how
+    /// far each toast titled `title` is from its deadline.
+    pub(super) fn toast_timing(&self, title: &str) -> String {
+        let now = Instant::now();
+        let toasts: Vec<String> = self
+            .toaster
+            .toasts
+            .iter()
+            .filter(|t| t.title == title)
+            .map(|t| match (t.closing, time_left(t.deadline, now)) {
+                (Some(c), _) => format!("closing for {:?}", now.duration_since(c)),
+                (None, Some(left)) => format!("due in {left:?}"),
+                (None, None) => format!("overdue by {:?}", now.duration_since(t.deadline)),
+            })
+            .collect();
+        format!("hovered {}, {}", self.toaster.hovered, toasts.join("; "))
+    }
+
     fn schedule_toast_check(&mut self, after: Duration, cx: &mut Context<Self>) {
+        // Set after the deadline the check is for, so never before it.
+        let due = Instant::now() + after;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
+            // A timer can go off before its time as `Instant` counts it: Windows' thread-pool
+            // timers run on the system clock tick (15.6 ms), `Instant` on the performance
+            // counter. A check that came early would find its toast not yet due and nothing
+            // would look again, so the toast would stay (sonner's setTimeout just closes it).
+            let mut wait = after;
+            loop {
+                cx.background_executor().timer(wait).await;
+                match time_left(due, Instant::now()) {
+                    Some(left) => wait = left,
+                    None => break,
+                }
+            }
             let _ = this.update(cx, |app, cx| app.check_toasts(cx));
         })
         .detach();
@@ -662,6 +698,15 @@ mod tests {
         for n in 1..=12 {
             assert!((spinner_opacity(n, 0.7) - spinner_opacity(n, 1.9)).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn a_check_that_comes_early_waits_for_the_rest() {
+        let due = Instant::now() + Duration::from_millis(7000);
+        // A Windows thread-pool timer one clock tick early: 15.6 ms still to wait.
+        assert_eq!(time_left(due, due - Duration::from_micros(15_600)), Some(Duration::from_micros(15_600)));
+        assert_eq!(time_left(due, due), None);
+        assert_eq!(time_left(due, due + Duration::from_millis(3)), None);
     }
 
     #[test]

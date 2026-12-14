@@ -67,6 +67,16 @@ pub struct TextInput {
     /// The placeholder's own weight, where it is lighter than the text (the to-do fields'
     /// placeholder is normal, their text medium).
     pub placeholder_weight: Option<FontWeight>,
+    /// Whether WebKit checks the field's spelling and substitutes as you type in it: not where
+    /// React says `spellCheck={false}` (MACHINE_TEXT) or the input is an email or URL one.
+    pub spellcheck: bool,
+    /// The misspelt words underlined (spelling.rs).
+    spelling: crate::spelling::Marks,
+    /// The selection the underlines last followed: words it leaves are checked.
+    spell_selection: Range<usize>,
+    /// `text_menu::typing_flips` when the underlines were last kept.
+    spell_flips: u64,
+    window_id: gpui::WindowId,
     caret_on: bool,
     blink: Option<Task<()>>,
 }
@@ -124,6 +134,8 @@ impl TextInput {
         cx.on_blur(&focus, window, |this, _, cx| {
             this.blink = None;
             this.selecting = false;
+            // Leaving the field leaves the selection's words: WebKit checks them.
+            this.check_words(this.selected.clone());
             cx.emit(InputEvent::Blurred);
             cx.notify();
         })
@@ -143,9 +155,76 @@ impl TextInput {
             recipients: false,
             secret: false,
             placeholder_weight: None,
+            spellcheck: true,
+            spelling: Default::default(),
+            spell_selection: 0..0,
+            spell_flips: crate::text_menu::typing_flips(),
+            window_id: window.window_handle().window_id(),
             caret_on: true,
             blink: None,
         }
+    }
+
+    /// Whether this field's spelling is checked (spellcheck on, not a password).
+    fn checks_spelling(&self) -> bool {
+        self.spellcheck && !self.secret
+    }
+
+    /// The misspelt words underlined now, for the e2e demo.
+    #[allow(dead_code)]
+    pub fn spelling_marks(&self) -> Vec<Range<usize>> {
+        self.spelling.marks.iter().map(|m| m.range.clone()).collect()
+    }
+
+    /// Checks the words `range` covers while checking spelling as you type.
+    fn check_words(&mut self, range: Range<usize>) {
+        let checks = crate::text_menu::checks();
+        if !checks.while_typing || !self.checks_spelling() || range.end > self.content.len() {
+            return;
+        }
+        let check = crate::spelling::checker(self.window_id);
+        self.spelling.check(&self.content, range, checks.grammar, &check);
+    }
+
+    /// Follows the selection: when it leaves a word, the word is checked; with spelling not
+    /// checked as you type, the underlines go.
+    fn follow_selection(&mut self) {
+        // Turning Check Spelling While Typing off removes the underlines; turning it on
+        // marks nothing until a word is left.
+        let flips = crate::text_menu::typing_flips();
+        if !crate::text_menu::checks().while_typing || self.spell_flips != flips {
+            self.spelling.clear();
+            self.spell_flips = flips;
+        }
+        if self.selected == self.spell_selection {
+            return;
+        }
+        let old = std::mem::replace(&mut self.spell_selection, self.selected.clone());
+        if old.end > self.content.len() {
+            return;
+        }
+        let (was, now) = (crate::spelling::words_over(&self.content, &old), crate::spelling::words_over(&self.content, &self.selected));
+        if was != now {
+            self.check_words(old);
+        }
+    }
+
+    /// After typing `typed` bytes that end at the caret: WebKit's substitutions and the word
+    /// left behind checked (spelling.rs).
+    fn after_typing(&mut self, typed: usize) {
+        if self.checks_spelling() {
+            let checks = crate::text_menu::checks();
+            let caret = self.selected.end;
+            let check = crate::spelling::checker(self.window_id);
+            let kinds = crate::spelling::typing_kinds(&checks);
+            if let Some((range, with)) = crate::spelling::after_typing(&mut self.spelling, &self.content, caret, typed, kinds, &check) {
+                self.spelling.edited(range.clone(), &with);
+                self.content.replace_range(range.clone(), &with);
+                let at = (caret + with.len()).saturating_sub(range.len()).min(self.content.len());
+                self.selected = at..at;
+            }
+        }
+        self.spell_selection = self.selected.clone();
     }
 
     /// A new placeholder, as the command palette's move page shows.
@@ -165,7 +244,9 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = text.to_owned();
+        self.spelling.clear();
         self.selected = self.content.len()..self.content.len();
+        self.spell_selection = self.selected.clone();
         self.reversed = false;
         self.marked = None;
         self.scroll_x = px(0.);
@@ -275,9 +356,11 @@ impl TextInput {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.spelling.edited(range.clone(), text);
         self.content.replace_range(range.clone(), text);
         let at = range.start + text.len();
         self.selected = at..at;
+        self.spell_selection = self.selected.clone();
         self.reversed = false;
         self.marked = None;
         self.restart_blink(cx);
@@ -401,7 +484,10 @@ impl TextInput {
             } else {
                 // A text field keeps one line: line breaks are dropped, as WebKit does.
                 let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+                let start = self.selected.start;
                 self.replace(self.selected.clone(), &line, cx);
+                // WebKit checks what was pasted.
+                self.check_words(start..start + line.len());
             }
         }
     }
@@ -427,8 +513,12 @@ impl TextInput {
         use crate::text_menu::{self, FieldKind};
         window.focus(&self.focus, cx);
         let kind = if self.secret { FieldKind::Password } else { FieldKind::Text };
-        let at = self.char_at_x(event.position.x);
-        if let Some(selected) = text_menu::contextual_selection(&self.content, &self.selected, at, kind) {
+        let pressed = if text_menu::engine() == text_menu::Engine::WebKitMac {
+            text_menu::contextual_selection(&self.content, &self.selected, self.char_at_x(event.position.x), kind)
+        } else {
+            text_menu::press_selection(&self.selected, self.char_at_x(event.position.x), self.index_for_x(event.position.x))
+        };
+        if let Some(selected) = pressed {
             self.selected = selected;
             self.reversed = false;
         }
@@ -442,18 +532,66 @@ impl TextInput {
             selection_bounds: self.selection_bounds(),
             font_size: self.style.size,
             marks: [false; 3],
+            spellcheck: self.checks_spelling(),
+            // A text field here keeps no undo history.
+            can_undo: false,
+            can_redo: false,
         };
-        text_menu::open(request, window, cx, |input, command, _, cx| input.menu_command(command, cx));
+        text_menu::open(request, window, cx, |input, choice, _, cx| input.menu_command(choice, cx));
         cx.stop_propagation();
     }
 
-    /// What the menu's Cut, Copy, Paste and transformations do here.
-    fn menu_command(&mut self, command: crate::text_menu::Command, cx: &mut Context<Self>) {
-        use crate::text_menu::Command;
+    /// What the menu's Cut, Copy, Paste, transformations and spelling items do here.
+    fn menu_command(&mut self, choice: crate::text_menu::Choice, cx: &mut Context<Self>) {
+        use crate::text_menu::{Choice, Command};
+        let command = match choice {
+            Choice::Command(command) => command,
+            Choice::Guess(guess) => {
+                // The guess takes the misspelt word's place, as WebKit's replaces the selection.
+                let range = self.selected.clone();
+                self.replace(range, &guess, cx);
+                cx.notify();
+                return;
+            }
+        };
         match command {
+            Command::IgnoreSpelling | Command::LearnSpelling => {
+                let word = self.content[self.selected.clone()].to_owned();
+                if command == Command::IgnoreSpelling {
+                    crate::spelling::ignore(self.window_id, &word);
+                } else {
+                    crate::spelling::learn(&word);
+                }
+                self.spelling.remove(&self.selected.clone());
+            }
+            Command::CheckDocument => {
+                // The next misspelt word after the selection is selected and marked.
+                let check = crate::spelling::checker(self.window_id);
+                if let Some(range) = crate::spelling::next_misspelling(&self.content, self.selected.end, &check) {
+                    self.selected = range.clone();
+                    self.reversed = false;
+                    self.spell_selection = range.clone();
+                    let grammar = crate::text_menu::checks().grammar;
+                    self.spelling.check(&self.content, range, grammar, &check);
+                }
+            }
             Command::Cut => self.cut_selection(cx),
             Command::Copy => self.copy_selection(cx),
-            Command::Paste => self.paste_clipboard(cx),
+            Command::Paste | Command::PasteAsPlainText => self.paste_clipboard(cx),
+            Command::Delete => {
+                if !self.selected.is_empty() {
+                    self.replace(self.selected.clone(), "", cx);
+                }
+            }
+            Command::SelectAll => {
+                self.selected = 0..self.content.len();
+                self.reversed = false;
+            }
+            Command::Undo | Command::Redo => {}
+            _ if command.control_char().is_some() => {
+                let c = command.control_char().unwrap_or_default();
+                self.replace(self.selected.clone(), c.encode_utf8(&mut [0; 4]), cx);
+            }
             _ => {
                 let range = self.selected.clone();
                 if let Some(text) = crate::text_menu::transform(command, &self.content[range.clone()]) {
@@ -565,6 +703,9 @@ impl EntityInputHandler for TextInput {
         }
         let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         self.replace(range, &line, cx);
+        if !composing {
+            self.after_typing(line.len());
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -580,6 +721,7 @@ impl EntityInputHandler for TextInput {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
+        self.spelling.edited(range.clone(), text);
         self.content.replace_range(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
         let start16 = self.offset_to_utf16(range.start);
@@ -628,6 +770,8 @@ struct Prepaint {
     /// A password's dots (`password::dots`): centre and radius.
     dots: Vec<(gpui::Point<Pixels>, Pixels)>,
     dot_color: gpui::Hsla,
+    /// The spelling marks' dots.
+    spell: Vec<(Bounds<Pixels>, Rgba)>,
 }
 
 fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
@@ -854,8 +998,21 @@ impl Element for TextElement {
         } else {
             Vec::new()
         };
+        // The misspelt words' dots, as WebKit draws them under the text box.
+        let mut spell = Vec::new();
+        if crate::text_menu::checks().while_typing && !input.secret && !input.content.is_empty() {
+            let text_top = bounds.top() + (px(style.line_height) - line.ascent - line.descent) / 2.;
+            let dark = crate::spelling::dark_ink(style.color);
+            for mark in &input.spelling.marks {
+                let x = |offset: usize| left + line.x_for_index(offset.min(input.content.len()));
+                let color = crate::spelling::color(mark.grammar, dark);
+                for dot in crate::spelling::dots(x(mark.range.start), x(mark.range.end), text_top, line.ascent, style.size) {
+                    spell.push((dot, color));
+                }
+            }
+        }
         window.with_element_offset(point(-scroll_x, px(0.)), |window| layout.text.prepaint(window, cx));
-        Prepaint { line, scroll_x, caret, selection, dots, dot_color: gpui::Hsla::from(style.color) }
+        Prepaint { line, scroll_x, caret, selection, dots, dot_color: gpui::Hsla::from(style.color), spell }
     }
 
     fn paint(
@@ -875,6 +1032,7 @@ impl Element for TextElement {
                 window.paint_quad(sel);
             }
             layout.text.paint(window, cx);
+            crate::spelling::paint(window, &prepaint.spell);
             password::paint(window, &prepaint.dots, prepaint.dot_color);
             if let Some(caret) = prepaint.caret.take() {
                 window.paint_quad(caret);
@@ -892,6 +1050,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_selection();
         div()
             .w_full()
             .track_focus(&self.focus)

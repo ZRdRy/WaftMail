@@ -790,7 +790,7 @@ impl TextMeasure {
                 .log_err()
                 .map(|lines| {
                     lines.iter().fold(Pixels::ZERO, |widest, line| {
-                        widest.max(line.layout.unwrapped_layout.min_content_width(&line.text, wrap_options))
+                        widest.max(line.layout.min_content_width(&line.text, wrap_options))
                     })
                 })
         } else {

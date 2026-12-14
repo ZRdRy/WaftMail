@@ -261,7 +261,9 @@ fn a_decompression_bomb_is_not_decoded() {
     body.doc.layout(600.0);
     body.wait_for(2);
     let layout = body.doc.layout(600.0);
-    assert_eq!(body.image_sizes(), vec![(0.0, 0.0), (8.0, 8.0)]);
+    // Not decoded: it takes the box WebKit gives a picture that failed to decode (20×20,
+    // its broken-image icon), not the bomb's 20000×20000.
+    assert_eq!(body.image_sizes(), vec![(20.0, 20.0), (8.0, 8.0)]);
     assert!(layout.frame_height < 200.0, "{}", layout.frame_height);
 }
 

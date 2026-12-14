@@ -29,6 +29,10 @@ use parley_engine::shape::{
 use parley_engine::{ShapedSlice, ShapedText};
 use smallvec::SmallVec;
 
+/// WAFTMAIL: WebKit's `LayoutUnit::epsilon()`, the tolerance of its line breaker, in layout
+/// units (the reader lays out in CSS px, zoomed).
+const LAYOUT_UNIT_EPSILON: f32 = 1.0 / 64.0;
+
 #[derive(Default)]
 struct LineLayout {
     lines: Vec<LineData>,
@@ -1407,7 +1411,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let line_indent = self.resolve_indent();
 
         let max_advance = self.state.line_max_advance - line_indent;
-        let fit_max_advance = max_advance.min(self.step_back_max_advance);
+        // WAFTMAIL: content fits a line up to WebKit's `LayoutUnit::epsilon()` (1/64px) wider
+        // than it (`LineBuilder`'s `availableWidth`, outside intrinsic width computation): at a
+        // block's min-content width, "ef" fits a line as wide as its "m" in 16px Helvetica.
+        let fit_advance = max_advance + LAYOUT_UNIT_EPSILON;
+        let fit_max_advance = fit_advance.min(self.step_back_max_advance);
 
         // The text index of the next floated box.
         let floated_box_yield_index = self
@@ -1524,16 +1532,27 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     {
                         // WAFTMAIL: inside a `word-break: break-all` word (see
                         // `mark_break_all_opportunity`), before a character that may start a
-                        // line, or, in 8-bit text, after a line's first character.
+                        // line, or, in 8-bit text, after a line's first character when that
+                        // one may start a line (`firstCharacterBreakRespectingLineStart
+                        // Prohibitions`; a line that starts with punctuation keeps it up to the
+                        // next character that may start one).
                         if self.state.line.x != 0.0 {
                             let text = &self.layout.data.text;
-                            let character = text[first_character.text_byte_range()]
-                                .chars()
-                                .next()
-                                .unwrap_or_default();
+                            let char_at = |character: &Character| {
+                                text[character.text_byte_range()]
+                                    .chars()
+                                    .next()
+                                    .unwrap_or_default()
+                            };
                             let line_chars = self.state.line.chars;
-                            if parley_engine::webkit_can_break_before(character)
-                                || (self.eight_bit_text && line_chars.end - line_chars.start == 1)
+                            let after_first = self.eight_bit_text
+                                && line_chars.end - line_chars.start == 1
+                                && parley_engine::webkit_can_break_before(char_at(
+                                    &self.layout.data.shaped_text.characters()
+                                        [line_chars.start as usize],
+                                ));
+                            if after_first
+                                || parley_engine::webkit_can_break_before(char_at(first_character))
                             {
                                 self.state.mark_break_all_opportunity();
                             }
@@ -1639,7 +1658,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     else if let Some(boundary) = self.state.break_all_boundary.take() {
                         let position = boundary.position;
                         self.state.reset_to(boundary);
-                        if self.overflows_once_reshaped(max_advance, position) {
+                        if self.overflows_once_reshaped(fit_advance, position) {
                             return self.break_line_again(position);
                         }
                         return self.start_new_line(
@@ -1655,7 +1674,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     else if let Some(prev) = self.state.prev_boundary.take() {
                         let position = prev.position;
                         self.state.reset_to(prev);
-                        if self.overflows_once_reshaped(max_advance, position) {
+                        if self.overflows_once_reshaped(fit_advance, position) {
                             return self.break_line_again(position);
                         }
                         return self.start_new_line(BreakReason::Regular, max_advance, line_indent);
@@ -1667,7 +1686,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     else if let Some(prev_emergency) = self.state.emergency_boundary.take() {
                         let position = prev_emergency.position;
                         self.state.reset_to(prev_emergency);
-                        if self.overflows_once_reshaped(max_advance, position) {
+                        if self.overflows_once_reshaped(fit_advance, position) {
                             return self.break_line_again(position);
                         }
                         return self.start_new_line(

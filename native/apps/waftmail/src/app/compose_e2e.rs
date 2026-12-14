@@ -672,7 +672,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     with(cx, w, |view, window, cx| view.press_send(window, cx))?;
     with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
     pause(cx, 150).await;
-    press(cx, w, "secondary-enter")?;
+    press(cx, w, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" })?;
     let mut asked = 2;
     if cfg!(target_os = "macos") {
         with(cx, w, |view, window, cx| view.focus_body(window, cx))?;

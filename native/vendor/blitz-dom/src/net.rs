@@ -626,6 +626,12 @@ impl NetHandler for ResourceHandler<ImageHandler> {
         let result = self.data.parse(bytes);
         self.respond(resolved_url, result)
     }
+
+    /// WAFTMAIL: the document hears of a picture that failed to load, and shows the `<img>` as
+    /// WebKit does (`broken_image`); upstream dropped the error, so it waited for ever.
+    fn error(self: Box<Self>, url: String, error: String) {
+        self.respond(url, Err(error));
+    }
 }
 
 /// WAFTMAIL: the pixels of every picture decoded from the same bytes while one of them is

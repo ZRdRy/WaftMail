@@ -25,6 +25,7 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use blitz_dom::broken_image::refusal;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 
 /// What a mail body is allowed to load, and for which display.
@@ -66,6 +67,16 @@ pub enum Refusal {
     /// A name under a top-level domain reserved never to exist (`.test`, `.example`,
     /// `.invalid`; RFC 2606 and 6761).
     ReservedName,
+}
+
+impl Refusal {
+    /// Whether WebKit refuses such a URL too, without any request (the frame's CSP allows only
+    /// `https:`; a URL without a host is invalid): an `<img>` then shows only its alt text. It
+    /// would request the others and fail, and show its broken-image icon too
+    /// (blitz-dom `broken_image`).
+    fn webkit_refuses(self) -> bool {
+        matches!(self, Refusal::NotHttps | Refusal::NoHost)
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -275,21 +286,29 @@ impl NetProvider for MailNetProvider {
                         handler.bytes(href, bytes.clone());
                         answered();
                     }
-                    None => handler.error(href, "inline part not found".into()),
+                    // The frame's CSP refuses a `cid:` URL React leaves unresolved.
+                    None => handler.error(href, refusal("inline part not found")),
                 }
             }
             "http" | "https" if self.policy.allow_remote => {
                 if !is_image {
                     // `font-src data:` and `default-src 'none'` in the frame's CSP.
-                    handler.error(href, "only images may load from the network".into());
+                    handler.error(href, refusal("only images may load from the network"));
                     return;
                 }
                 if let Err(refusal) = remote_image_allowed(&url) {
-                    handler.error(href, refusal.to_string());
+                    handler.error(
+                        href,
+                        if refusal.webkit_refuses() {
+                            self::refusal(refusal)
+                        } else {
+                            refusal.to_string()
+                        },
+                    );
                     return;
                 }
                 let Some(fetcher) = self.fetcher.clone() else {
-                    handler.error(href, "no remote fetcher".into());
+                    handler.error(href, refusal("no remote fetcher"));
                     return;
                 };
                 self.remote_requests.fetch_add(1, Ordering::AcqRel);
@@ -316,9 +335,9 @@ impl NetProvider for MailNetProvider {
                 if let Ok(mut blocked) = self.blocked.lock() {
                     blocked.push(href.clone());
                 }
-                handler.error(href, "remote content blocked".into());
+                handler.error(href, refusal("remote content blocked"));
             }
-            _ => handler.error(href, "scheme not allowed in mail".into()),
+            _ => handler.error(href, refusal("scheme not allowed in mail")),
         }
     }
 }

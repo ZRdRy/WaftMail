@@ -89,7 +89,7 @@ fn remote_pictures_load_as_in_the_app() {
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(root.join("data"))
         .args(["--lang", "zh-CN", "--demo", &format!("images-e2e:{}:{}", imap.addr.port(), smtp.addr.port())])

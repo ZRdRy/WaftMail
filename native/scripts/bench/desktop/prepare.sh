@@ -52,6 +52,12 @@ rsync -a --delete \
   --include /vite.config.ts --include '/tsconfig*.json' --exclude '*' \
   "$repo/" "$work/"
 ln -sfn "$repo/node_modules" "$work/node_modules"
+# What was copied: the commit and the uncommitted changes to the desktop sources at this moment.
+(cd "$repo" && {
+  git rev-parse HEAD; date
+  echo "uncommitted files under src/ and src-tauri/: $(git status --porcelain -- src src-tauri | wc -l | tr -d ' ')"
+  echo "diff hash: $(git diff HEAD -- src src-tauri | shasum -a 256 | cut -c1-16)"
+}) > "$work/desktop-commit.txt"
 (cd "$work" && patch -p1 --forward --silent < "$here/bench.patch")
 
 export PATH="$toolchain/bin:$PATH"

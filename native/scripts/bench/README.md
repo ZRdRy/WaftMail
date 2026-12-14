@@ -15,16 +15,30 @@ pins, and Python 3.
 cd native
 export WAFT_BENCH_WORK=/some/scratch/dir      # optional; default $TMPDIR/waft-bench
 python3 scripts/bench/bench.py setup          # once: tools, both builds, the sample mailbox
-python3 scripts/bench/bench.py run            # the scenario matrix, 3 repetitions (about 2.5 h)
-python3 scripts/bench/bench.py run --scenarios stability --reps 1     # 30 minutes each
+python3 scripts/bench/bench.py run            # the scenario matrix, 3 repetitions (about 2.5 h of runs)
 python3 scripts/bench/bench.py run --locked --cooldown 30 \
     --scenarios idle-cpu,read-300,complex,images,accounts,compose,settings,translate,scroll
+# only on a quiet machine (an empty queue, no feature work): runs longer than a lane job
+python3 scripts/bench/bench.py run --quiet --scenarios stability --reps 1     # 30 minutes each
+python3 scripts/bench/bench.py run --quiet --scenarios stability-60 --apps native --reps 1
 python3 scripts/bench/bench.py analyze        # tables and charts
 python3 scripts/bench/nobrowser.py all        # the no-browser check
+python3 scripts/bench/stallwatch.py OUT --cover 6,12,6p   # slow compose openings: stacks, cover test
 ```
 
+Both clients open windows, so every run is a job in the **build lane** of `scripts/locked.sh`,
+the lane for anything with a window (another agent's window test takes the front from a client
+as much as the client takes it from the test). The scripts put themselves there: `bench.py` runs
+each batch of runs as one job of at most `--stretch` seconds of expected runs (default 540, so a
+job stays under about 10 minutes), `stallwatch.py` and each `nobrowser.py` run queue the same
+way, and `run.py` refuses to start outside the lane. Runs longer than a job (`stability`,
+`stability-60`) need `--quiet`.
+
 Everything the runs write stays under the work directory; `analyze` writes the charts to
-`docs/native-rewrite/perf/<series>/` and the tables to `<work>/results/tables.md`.
+`docs/native-rewrite/perf/<series>/` and the tables to `<work>/results/tables.md` and
+`docs/native-rewrite/perf/tables.md`. `--apps native` or `--apps desktop` runs one client only;
+`--first-rep N` adds repetitions to a series later; `--native-bin PATH --tag NAME` measures
+another native build (a frozen build of a later tree) as a series of its own.
 
 ## Steps
 
@@ -34,7 +48,9 @@ Everything the runs write stays under the work directory; `analyze` writes the c
 - Builds the native client (`cargo build --release -p waftmail-native`, under
   `scripts/locked.sh`) and copies the binary to `<work>/bin`, so other builds in the shared
   `target` can't swap it during a run. The first launch of a freshly copied unsigned binary
-  waits a minute for the system's assessment; launch each binary once before measuring.
+  waits a minute for the system's assessment; launch each binary once before measuring. The
+  commit and a hash of the uncommitted changes under `native/` at build time go to
+  `<work>/bin/native-commit.txt` (the desktop copy's to `<work>/desktop/desktop-commit.txt`).
 - Builds the benchmark copy of the desktop app with `desktop/prepare.sh`: the working tree's
   `src/` and `src-tauri/` are copied out of the repository, `desktop/bench.patch` is applied to
   the copy, and the copy is built with `tauri build --no-bundle` (the shipped release profile, no
@@ -88,7 +104,12 @@ clients run without mail sync.
    client;
 6. writes `meta.json`: the machine state before and after (load average, the busiest processes,
    the number of compiler and linker processes running), whether the build lock was held,
-   timestamps, data-directory sizes and the run's status.
+   timestamps, data-directory sizes and the run's status;
+7. writes `frontmost.json` (`frontmost.py`): every change of the frontmost app during the run,
+   from WindowServer's log (`log show`, no root needed). The drivers send their keys inside the
+   app, so they keep going while another app is in front; then the native client draws its
+   (inactive) window at most every 33 ms, and a covered window not at all. `analyze` counts a
+   latency only if the client was in front from its input to its frame, for both clients.
 
 ### 4. The drivers (`PROTOCOL.md`)
 
@@ -101,17 +122,20 @@ the desktop one is in `desktop/bench.patch` (`src/bench/`, `WAFT_BENCH=<scenario
 ### 5. `bench.py run`
 
 Runs the scenarios old and new back to back, alternating which client goes first in each
-repetition (A B, B A, A B). `--locked` runs the pairs under the build lane of
-`scripts/locked.sh`, so no build runs during them, as many pairs per turn as fit in 14
-minutes; use it for CPU and latency figures. Holding the build lane doesn't make the machine
-quiet: type checks take no lock, and `cargo test` has a lane of its own. So every run also
-samples, every 2 s, the load average, the CPU the compilers and linkers on the machine use, and
-the test lane's holder (`target/.test.lock.holder`). A turn starts only while the test lane is
-free; a pair during which compilers reached 20 % of a core, the test lane was held, or a run
-failed is moved to `<work>/discarded` and run again later (`--attempts`, default 12 per
-pair). Clean pairs are kept, so the command can simply be run again after an interruption.
-`--tag` names the series; `--cooldown` shortens the cool-downs. The full-length forms measure
-memory; `idle-cpu` (3 minutes idle) and `read-300` are the shorter locked forms.
+repetition (A B, B A, A B), as build-lane jobs of at most `--stretch` seconds of expected runs.
+A run that failed is moved to `<work>/discarded` and run again in a later job (`--attempts`,
+default 12 per run). Clean runs are kept, so the command can simply be run again after an
+interruption.
+
+`--locked` is for CPU and latency figures. Holding the build lane keeps builds from running,
+but it doesn't make the machine quiet: type checks take no lock, and `cargo test` has a lane of
+its own (for tests without windows). So every run also samples, every 2 s, the load average, the
+CPU the compilers and linkers on the machine use, and the test lane's holder
+(`target/.test.lock.holder`). With `--locked`, a job starts only while the test lane is free,
+and a run during which compilers reached 20 % of a core or the test lane was held is set aside
+too and run again. `--tag` names the series (default `lane`, or `locked`); `--cooldown`
+shortens the cool-downs. The full-length forms measure memory; `idle-cpu` (3 minutes idle) and
+`read-300` are the shorter locked forms.
 
 ### 6. `bench.py analyze` (`analyze.py`)
 
@@ -122,16 +146,40 @@ and data-directory growth, idle CPU, every latency event, scrolling frame times,
 categories `footprint` reported, and the malloc zone use `vmmap` reported. Per series and
 scenario: the median and range over repetitions. Charts: memory over time per scenario (every
 repetition), memory against mails read, steady memory by process, the open-latency
-distribution and start-up times.
+distribution and start-up times. Latencies count only while the client was the frontmost app
+(`frontmost.json`; for runs without one, `analyze` reads it from WindowServer's log, which keeps
+a few days); the tables give how many were dropped.
 
 ### 7. `nobrowser.py`
 
 - `static`: `cargo tree` of `waftmail-native` and `waftmail-core` (no tauri, wry, tao, webkit,
   webview, webview2, cef or chromium crates), `otool -L`, `nm -u` and `strings` of the binary;
 - `processes`: every process each client was responsible for in every benchmark run;
-- `runtime`: each client through `stability:3` and `background` while `vmmap` lists the
-  libraries loaded into each of its processes every 20 s; the desktop app is the positive
-  control (it must show WebKit's processes and libraries).
+- `runtime`: each client through `stability:3` and `background`, and the smallest AppKit app
+  (`appkit-control.m`: one window, with and without a focused text field) as a control. For
+  each:
+  - every 20 s (control: 5 s), the processes it is responsible for, and `vmmap -w` of each:
+    the web-engine heaps it holds (`WebKit Malloc`, `JS VM` …, which a WebKit view or a
+    JavaScript context creates) and the web-engine libraries it has loaded (vmmap's "unused"
+    shared-cache entries left out);
+  - the XPC services its main process connected to (unified log, no root needed);
+  - `DYLD_PRINT_LIBRARIES` (`run.py --print-libraries`): when each web-engine library was
+    loaded, and through which links (`dyld_info -dependents`).
+
+  The desktop app is the positive control: it must show WebKit's processes, heaps and services.
+  The AppKit control shows what macOS loads into, and starts for, any app. Each run is a
+  build-lane job of its own.
+
+### 8. `stallwatch.py`
+
+Catches slow compose openings: runs the native client's compose loop (`compose:300` by
+default) as one build-lane job and, when no first frame has come 500 ms after ⌘N, records every
+thread's stack with `sample` and the windows on screen front to back (`windows.swift`), into
+`stalls.json` and `stall-NN.txt`. `--cover 6,12,6p` reproduces the cause found
+(perf-report.md, "Compose windows that took seconds to appear"): after the first opening it
+lays a plain window of another, frontmost app (`appkit-control.m --frame`) over the client's
+windows for each listed number of seconds (`p`: only their left half) and lists, per cover,
+the openings that waited for it and how long after the cover went their frame came.
 
 ## Rules the scripts keep
 
@@ -139,4 +187,5 @@ distribution and start-up times.
   (`~/Library/Application Support/app.waftmail*`), keychain entries or preferences.
 - The repository's own `src/` and `src-tauri/` are never edited; the desktop copy lives in the
   work directory and is never bundled, signed or installed.
-- Native builds go through `scripts/locked.sh`.
+- Native builds go through `scripts/locked.sh`, and so does every run that opens a window (its
+  build lane).

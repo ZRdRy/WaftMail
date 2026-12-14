@@ -168,6 +168,8 @@ impl WaftApp {
             cx.new(|cx| {
                 let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
                 f.secure = secure;
+                // The endpoints, region and model are MACHINE_TEXT, the key `spellCheck: false`.
+                f.spellcheck = false;
                 f.set_text(text, cx);
                 f
             })
@@ -322,12 +324,12 @@ impl WaftApp {
         page.clearing_cache = true;
         cx.notify();
         let core = self.mailbox.core.clone();
-        let work = cx.background_spawn(async move {
+        let work = cx.background_spawn(crate::app::saves::guarded(async move {
             match core {
                 Some(core) => core.clear_translation_cache().map_err(|e| e.to_string()),
                 None => Ok(0),
             }
-        });
+        }));
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |app, cx| {
@@ -371,7 +373,7 @@ impl WaftApp {
     /// `save`: the request saved, the configuration as saved back (in memory without a core).
     fn save_translation_request(&mut self, req: SaveTranslationConfigRequest, cx: &mut Context<Self>) -> Task<Result<TranslationConfig, String>> {
         match self.mailbox.core.clone() {
-            Some(core) => cx.background_spawn(async move { core.save_translation_config(req).map_err(|e| e.to_string()) }),
+            Some(core) => cx.background_spawn(crate::app::saves::guarded(async move { core.save_translation_config(req).map_err(|e| e.to_string()) })),
             None => {
                 let keys = &mut self.settings.translation.sample_keys;
                 if let Some(key) = req.api_key.as_deref().map(str::trim) {

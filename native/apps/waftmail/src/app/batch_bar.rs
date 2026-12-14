@@ -186,7 +186,7 @@ const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
 
 impl WaftApp {
     /// What the bar shows for the ticked conversations listed (`checkedThreads`).
-    fn bar_shown(&self) -> Shown {
+    pub(super) fn bar_shown(&self) -> Shown {
         let ids = self.multi.selection.ids();
         let checked = super::selection::threads_in_list_order(&self.mailbox.threads, ids, |t| t.id.as_str());
         let listed: Vec<String> = checked.iter().map(|t| t.id.clone()).collect();

@@ -6,6 +6,7 @@
 //
 // Called from src/text_menu.rs on the main thread.
 #import <Cocoa/Cocoa.h>
+#include <stdio.h>
 
 typedef void (*WaftTextMenuChosen)(int tag);
 
@@ -147,13 +148,43 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
             NSMenu *owner = item.menu;
             NSInteger index = [owner indexOfItem:item];
             dispatch_async(dispatch_get_main_queue(), ^{
-                NSTimer *timer = [NSTimer timerWithTimeInterval:0.3
-                                                        repeats:NO
+                // The menu's loop holds the main queue, and so the app, until it ends; a
+                // timer that never fires in it leaves the menu open for good. So the timer runs
+                // in the common modes, the event tracking mode and whatever mode the loop
+                // reports when tracking begins. It performs the item 0.3 s after that (or
+                // closes a menu that never reports it after 2 s), and repeats `cancelTracking`
+                // until the loop ends, since a menu still opening may ignore it.
+                __block BOOL tracking = NO, performed = NO;
+                __block CFAbsoluteTime began = 0;
+                CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+                NSTimer *timer = [NSTimer timerWithTimeInterval:0.1
+                                                        repeats:YES
                                                           block:^(NSTimer *_) {
+                                                              CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                                                              if (tracking ? now - began < 0.3 : now - started < 2)
+                                                                  return;
                                                               [menu cancelTracking];
-                                                              [owner performActionForItemAtIndex:index];
+                                                              if (!performed) {
+                                                                  performed = YES;
+                                                                  [owner performActionForItemAtIndex:index];
+                                                              }
                                                           }];
-                [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSEventTrackingRunLoopMode];
+                NSRunLoop *loop = NSRunLoop.mainRunLoop;
+                [loop addTimer:timer forMode:NSRunLoopCommonModes];
+                [loop addTimer:timer forMode:NSEventTrackingRunLoopMode];
+                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+                id observer = [center addObserverForName:NSMenuDidBeginTrackingNotification
+                                                  object:menu
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *_) {
+                                                  tracking = YES;
+                                                  began = CFAbsoluteTimeGetCurrent();
+                                                  NSRunLoopMode mode = NSRunLoop.currentRunLoop.currentMode;
+                                                  if (mode)
+                                                      [loop addTimer:timer forMode:mode];
+                                                  fprintf(stderr, "[text-menu] share menu tracking in %s\n",
+                                                          mode ? mode.UTF8String : "no mode");
+                                              }];
                 NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown
                                                     location:at
                                                modifierFlags:0
@@ -164,6 +195,12 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                                                   clickCount:1
                                                     pressure:1];
                 [NSMenu popUpContextMenu:menu withEvent:event forView:view];
+                [timer invalidate];
+                [center removeObserver:observer];
+                fprintf(stderr, "[text-menu] share menu closed after %.1f s%s\n", CFAbsoluteTimeGetCurrent() - started,
+                        tracking ? "" : ", never tracked");
+                if (!performed)
+                    [owner performActionForItemAtIndex:index];
             });
         } else {
             [out appendFormat:@"(not chosen: %s)\n", choose];
@@ -387,4 +424,113 @@ void waft_text_menu_initial_checks(bool *out)
     out[1] = NSSpellChecker.isAutomaticDashSubstitutionEnabled;
     out[2] = NSSpellChecker.isAutomaticTextReplacementEnabled;
     out[3] = NSSpellChecker.isAutomaticSpellingCorrectionEnabled;
+}
+
+// Spelling and substitutions (src/spelling.rs), through NSSpellChecker as WebKit's
+// TextCheckerMac.mm calls it.
+
+/// A spelling document of its own (one per window, as WebKit keeps one per page).
+long long waft_spell_tag(void)
+{
+    return (long long)[NSSpellChecker uniqueSpellDocumentTag];
+}
+
+/// What NSSpellChecker finds in `text` of the kinds asked for (1 spelling, 2 grammar, 4 quotes,
+/// 8 dashes, 16 text replacement, 32 corrections): `<S|G|Q|D|R|C>\t<start>\t<length>\t<text>`
+/// a line, in UTF-16 units; a grammar finding gives a line per detail.
+char *waft_spell_check(const char *text, unsigned kinds, long long tag)
+{
+    NSString *s = string(text);
+    NSTextCheckingTypes types = 0;
+    if (kinds & 1) types |= NSTextCheckingTypeSpelling;
+    if (kinds & 2) types |= NSTextCheckingTypeGrammar;
+    if (kinds & 4) types |= NSTextCheckingTypeQuote;
+    if (kinds & 8) types |= NSTextCheckingTypeDash;
+    if (kinds & 16) types |= NSTextCheckingTypeReplacement;
+    if (kinds & 32) types |= NSTextCheckingTypeCorrection;
+    NSArray<NSTextCheckingResult *> *results = [[NSSpellChecker sharedSpellChecker] checkString:s
+                                                                                          range:NSMakeRange(0, s.length)
+                                                                                          types:types | NSTextCheckingTypeOrthography
+                                                                                        options:nil
+                                                                         inSpellDocumentWithTag:(NSInteger)tag
+                                                                                    orthography:NULL
+                                                                                      wordCount:NULL];
+    NSMutableString *out = [NSMutableString string];
+    for (NSTextCheckingResult *r in results) {
+        NSString *replacement = [r.replacementString stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @"";
+        switch (r.resultType) {
+        case NSTextCheckingTypeSpelling:
+            [out appendFormat:@"S\t%lu\t%lu\t\n", (unsigned long)r.range.location, (unsigned long)r.range.length];
+            break;
+        case NSTextCheckingTypeGrammar:
+            for (NSDictionary *detail in r.grammarDetails) {
+                NSRange range = [detail[NSGrammarRange] rangeValue];
+                [out appendFormat:@"G\t%lu\t%lu\t\n", (unsigned long)(r.range.location + range.location), (unsigned long)range.length];
+            }
+            break;
+        case NSTextCheckingTypeQuote:
+            [out appendFormat:@"Q\t%lu\t%lu\t%@\n", (unsigned long)r.range.location, (unsigned long)r.range.length, replacement];
+            break;
+        case NSTextCheckingTypeDash:
+            [out appendFormat:@"D\t%lu\t%lu\t%@\n", (unsigned long)r.range.location, (unsigned long)r.range.length, replacement];
+            break;
+        case NSTextCheckingTypeReplacement:
+            [out appendFormat:@"R\t%lu\t%lu\t%@\n", (unsigned long)r.range.location, (unsigned long)r.range.length, replacement];
+            break;
+        case NSTextCheckingTypeCorrection:
+            [out appendFormat:@"C\t%lu\t%lu\t%@\n", (unsigned long)r.range.location, (unsigned long)r.range.length, replacement];
+            break;
+        default:
+            break;
+        }
+    }
+    return strdup(out.UTF8String);
+}
+
+/// Whether `word` is one misspelt word (`TextChecker::checkSpellingOfString`, as WebKit asks
+/// before offering guesses in the menu).
+bool waft_spell_misspelled(const char *word, long long tag)
+{
+    NSString *s = string(word);
+    NSRange range = [[NSSpellChecker sharedSpellChecker] checkSpellingOfString:s startingAt:0 language:nil wrap:NO inSpellDocumentWithTag:(NSInteger)tag wordCount:NULL];
+    return range.location == 0 && range.length == s.length;
+}
+
+/// The guesses for `word`, a line each, in the language of `context` (`getGuessesForWord`).
+char *waft_spell_guesses(const char *word, const char *context, long long tag)
+{
+    NSString *w = string(word), *c = string(context);
+    NSSpellChecker *checker = [NSSpellChecker sharedSpellChecker];
+    NSString *language = nil;
+    if (c.length) {
+        NSOrthography *orthography = nil;
+        [checker checkString:c range:NSMakeRange(0, c.length) types:NSTextCheckingTypeOrthography options:nil inSpellDocumentWithTag:(NSInteger)tag orthography:&orthography wordCount:NULL];
+        language = [checker languageForWordRange:NSMakeRange(0, c.length) inString:c orthography:orthography];
+    }
+    NSArray<NSString *> *guesses = [checker guessesForWordRange:NSMakeRange(0, w.length) inString:w language:language inSpellDocumentWithTag:(NSInteger)tag];
+    return strdup([guesses componentsJoinedByString:@"\n"].UTF8String);
+}
+
+void waft_spell_ignore(const char *word, long long tag)
+{
+    [[NSSpellChecker sharedSpellChecker] ignoreWord:string(word) inSpellDocumentWithTag:(NSInteger)tag];
+}
+
+void waft_spell_learn(const char *word)
+{
+    [[NSSpellChecker sharedSpellChecker] learnWord:string(word)];
+}
+
+/// A check as the app's defaults keep it: 0 or 1, -1 when never set.
+int waft_spell_default(const char *key)
+{
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:string(key)];
+    if (!value)
+        return -1;
+    return [value boolValue] ? 1 : 0;
+}
+
+void waft_spell_set_default(const char *key, bool on)
+{
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:string(key)];
 }

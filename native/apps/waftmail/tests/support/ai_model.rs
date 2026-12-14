@@ -159,10 +159,23 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<Asked>>, hung_up: &Mutex<usize>, ans
             }
             Reply::Hang { pieces } => {
                 if stream_pieces(&mut stream, &pieces, Duration::from_millis(15), false).is_ok() {
-                    // Open until the app hangs up: a write then fails.
+                    // Open until the app hangs up, with a keep-alive every 50ms. The hang-up is
+                    // seen as it happens, by the read ending (or being reset), not only by a
+                    // later write failing: those writes come after sleeps, which a loaded
+                    // machine stretches (CI's ran 12–24 times long), past the moment the test
+                    // reads the count.
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                    let mut byte = [0u8; 1];
                     for _ in 0..1200 {
-                        std::thread::sleep(Duration::from_millis(50));
-                        if stream.write_all(b": keep-alive\n\n").and_then(|_| stream.flush()).is_err() {
+                        let gone = match reader.read(&mut byte) {
+                            Ok(0) => true,
+                            Ok(_) => false,
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                                stream.write_all(b": keep-alive\n\n").and_then(|_| stream.flush()).is_err()
+                            }
+                            Err(_) => true,
+                        };
+                        if gone {
                             *hung_up.lock().unwrap() += 1;
                             return;
                         }

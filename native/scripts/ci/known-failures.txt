@@ -8,34 +8,29 @@
 #
 # These are not skipped tests: every one of them still runs on every push. Each entry says what
 # the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
-# 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7).
+# 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7),
+# 49231525414 (8).
 # Results: docs/native-rewrite/06-platform-ci.md.
 #
 # Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
 # (`bin` is a unit test of the package's binary, named with its module path).
 
-# --- Windows ----------------------------------------------------------------------------------
-# Until run 6 the window stayed on the screen after the close ("system: background hidden
-# false") and the demo stopped talking. In run 7 closing hides it (system_e2e's closing test
-# passes on Windows), and the test gets as far as the new mail while hidden: "new mail was not
-# announced" (system_e2e.rs, 60 s after the delivery). Cause not established.
-Windows waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
-
-# --- macOS: the runner's screen ----------------------------------------------------------------
-# The test expects the 1280x820 window it opens; the system keeps it inside the Apple silicon
-# runner's 1024x768 screen ("frame windowed 0 31 1024 674", runs 2 to 7). On the Intel runner the
-# window is one point taller than asked for ("320 101 1280 821", run 3). On Windows it passes
-# since the workflow sets the screen to 1920x1080 (run 7).
+# --- macOS: the window's size --------------------------------------------------------------------
+# The test expects the 1280x820 window it opens. Until run 7 the system kept it inside the Apple
+# silicon runner's 1024x768 screen ("frame windowed 0 31 1024 674", runs 2 to 7). From run 8 the
+# workflow sets the screen to 1920x1080, and the window opens one point taller than asked for
+# ("frame windowed 320 107 1280 821"), as it did on the Intel runner from run 3 ("320 101 1280
+# 821"). Cause not established. On Windows it passes with the 1920x1080 screen (runs 7 and 8).
 macOS waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
 
 # --- Linux ------------------------------------------------------------------------------------
 # Under the window manager (Openbox, from run 3) the window opens where Openbox places it, not
 # where it was: "frame windowed 220 138 1000 700" for a kept "100 200 1000 700". GPUI's X11
 # backend (gpui_platform_linux 0.3.0, x11/window.rs) sets no position in WM_NORMAL_HINTS, so a
-# window manager is free to place the window (runs 3 and 4). Under bare Xvfb (run 2) it passed.
+# window manager is free to place the window (runs 3 to 8). Under bare Xvfb (run 2) it passed.
 Linux waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
 # The window stayed on the screen after the close ("system: background hidden false") and the
-# demo stopped talking (runs 2 to 7). system_e2e's own closing test expects closing to keep mail
+# demo stopped talking (runs 2 to 8). system_e2e's own closing test expects closing to keep mail
 # running in the background only on the Mac and Windows, and the native client does not hide
 # its window on Linux yet (on Windows it does from run 7: "background hidden true").
 Linux waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
@@ -47,12 +42,8 @@ Linux waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_ap
 # runner's own WebKit and compares against those ("WebKit boxes recorded on this runner"); that
 # differs too (anonymous-tables: 306.3px against WebKit's 299.5, runs 2 to 4).
 macOS waftmail-mail-html webkit_boxes native_layout_matches_webkit
-# The plain-text mail's original comes back taller than it was after the translation is turned
-# off ("the original did not come back as it was"): on Apple silicon in runs 1 to 4; it passed
-# on Intel in runs 2 to 4, and on Linux and Windows in runs 3 and 4. Cause not established.
-macOS waftmail-native plain_text_translation_e2e a_plain_text_mail_is_translated_paragraph_by_paragraph_and_comes_back
-# Fails on Apple silicon in runs 2 to 4, each time at another step: a mark's count lower than
-# expected (0 for 1 at reader_ai_e2e.rs:177 in run 2, 1 for 2 at :178 in run 3), then "timed out
-# waiting for: set up again and answered" (:125, run 4). It passed on Intel, Linux and Windows in
-# runs 3 and 4. Cause not established.
+# Fails on Apple silicon in runs 2 to 8, at different steps: a mark's count lower than expected
+# (0 for 1 at reader_ai_e2e.rs:177 in run 2, 1 for 2 at :178 in run 3, 0 for 1 at :231 in run
+# 8), or "timed out waiting for: set up again and answered" (:125, run 4). It passed on Intel in
+# runs 3, 4 and 6 to 8, and on Linux and Windows. Cause not established.
 macOS waftmail-native reader_ai_e2e the_reader_asks_ai_about_selected_text

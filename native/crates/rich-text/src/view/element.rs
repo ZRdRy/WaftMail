@@ -83,6 +83,10 @@ impl Element for EditorElement {
     ) {
         let Some(layout) = prepaint.clone() else { return };
         let entity = self.editor.clone();
+        let (spelling, spell_painter) = {
+            let this = entity.read(cx);
+            (this.spelling.clone(), this.spell_painter.clone())
+        };
         let (focus, theme, selection, doc, upstream, caret_visible, autoscroll, scroll) = {
             let this = entity.read(cx);
             (
@@ -166,6 +170,39 @@ impl Element for EditorElement {
                     }
                     if let Some((marker, at)) = &t.marker {
                         let _ = marker.paint(origin + *at, lh, TextAlign::Left, None, window, cx);
+                    }
+                }
+            }
+        }
+
+        // The host's spelling marks, over the text (WebKit draws its markers after the text).
+        if let Some(painter) = spell_painter.filter(|_| !spelling.is_empty()) {
+            for block in &layout.blocks {
+                let BlockBox::Text(t) = block else { continue };
+                if !visible(t.origin.y, t.origin.y + t.height) {
+                    continue;
+                }
+                for (range, grammar) in &spelling {
+                    if range.end <= t.content_start || range.start >= t.content_end() {
+                        continue;
+                    }
+                    for row in &t.rows {
+                        let (a, b) = (range.start.max(t.content_start + row.start), range.end.min(t.content_start + row.end));
+                        let Some(line) = t.lines.get(row.seg).filter(|_| a < b) else { continue };
+                        let (x0, x1) = (t.x_for(row, a - t.content_start), t.x_for(row, b - t.content_start));
+                        let unwrapped = &line.unwrapped_layout;
+                        let text_top = origin.y + t.origin.y + row.y + (lh - unwrapped.ascent - unwrapped.descent) / 2.;
+                        painter(
+                            window,
+                            super::SpellRun {
+                                x0: origin.x + x0,
+                                x1: origin.x + x1,
+                                text_top,
+                                ascent: unwrapped.ascent,
+                                font_size: unwrapped.font_size,
+                                grammar: *grammar,
+                            },
+                        );
                     }
                 }
             }

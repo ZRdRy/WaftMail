@@ -87,7 +87,9 @@ if [ "$mode" = fresh ]; then
   echo "已清空预览文件夹，会重新放入示例邮件。"
 fi
 
+already=0
 if running; then
+  already=1
   echo "预览版已经开着；再打开一次只会把它的窗口带到前面。"
 fi
 
@@ -131,22 +133,33 @@ nohup "${launch_env[@]}" "$bin" --data-dir "$data" --seed --keychain native-dev 
 pid=$!
 disown "$pid" 2>/dev/null || true
 
-# 几秒内退出说明没能打开（日志里有原因）。
-for _ in 1 2 3 4 5 6; do
+# 几秒内退出说明没能打开（日志里有原因），或者把窗口交给了已经开着的那一个。
+handed_over=0
+for i in $(seq 1 20); do
   sleep 0.5
   if ! kill -0 "$pid" 2>/dev/null; then
     if running; then
-      break # 交给了已经开着的那一个
+      handed_over=1
+      break
     fi
     echo "预览版没能打开，日志最后几行：" >&2
     tail -n 20 "$log" >&2
     exit 1
   fi
+  # 新打开的：3 秒还在就是开好了；已经开着时，等它把窗口交过去再退出。
+  if [ "$already" = 0 ] && [ "$i" -ge 6 ]; then
+    break
+  fi
 done
+if [ "$handed_over" = 1 ]; then
+  status="已经开着的预览版（进程 $(pgrep -f -- "$bin" | head -1 || true)）已把窗口带到前面。"
+else
+  status="预览版已打开（进程 $pid）。"
+fi
 
 cat <<EOF
 
-预览版已打开（进程 $pid）。
+$status
   数据：    $data
   日志：    $log
   程序：    $bin

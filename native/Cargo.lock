@@ -9017,6 +9017,7 @@ dependencies = [
  "html5ever",
  "image",
  "mail-parser",
+ "parley_engine",
  "png",
  "raw-window-handle",
  "rcgen",

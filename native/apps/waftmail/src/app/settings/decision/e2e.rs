@@ -196,6 +196,20 @@ impl WaftApp {
     }
 }
 
+/// Whether the person's filing of a conversation has been saved: `set_thread_triage` keeps it
+/// on the latest incoming message as a `user` decision. The list shows it at once
+/// (`fileThreads`) and the save lands after, behind whatever else is being written (opening
+/// the conversation marks it read), so a step waits for this before the test reads the
+/// database.
+fn filed_in_database(core: &waftmail_core::Core, thread_id: &str, category: &str, reply: f64) -> bool {
+    let Ok(Some(thread)) = core.get_thread_detail(thread_id, false) else { return false };
+    let Some(latest) = thread.messages.iter().rev().find(|m| !m.is_sent && !m.is_draft) else { return false };
+    matches!(
+        core.message_triage(&latest.id),
+        Ok(Some(t)) if t.source == "user" && t.category.as_deref() == Some(category) && t.reply_p == Some(reply)
+    )
+}
+
 /// The action of the entry labelled `label` (in a submenu too).
 fn action_of(entries: &[Entry], label: &str) -> Option<MenuAction> {
     entries.iter().find_map(|e| match e {
@@ -383,6 +397,7 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
             (t.needs_reply && t.triage_category.as_deref() == Some("promotion")).then(|| app.triage_rows())
         })
         .await?;
+    d.wait("the invoice's filing saved as the person's", 20, cx, |_, _, _| filed_in_database(&core, &invoice, "promotion", 1.0).then_some(())).await?;
     d.step("filed", report, cx).await?;
 
     // The reader's tag: 待回复 taken off the contract.
@@ -410,6 +425,7 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
             (!t.needs_reply).then(|| format!("{} | tag shown {}", app.triage_rows(), app.triage_tag(&id, cx).is_some()))
         })
         .await?;
+    d.wait("the contract's 待回复 saved as the person's", 20, cx, |_, _, _| filed_in_database(&core, &contract, "people", 0.0).then_some(())).await?;
     d.step("tag", report, cx).await?;
 
     // A new mail (the test delivered it before answering): fetched in the background as the
@@ -450,5 +466,18 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         })
         .await?;
     d.step("off", report, cx).await?;
+
+    // Filed under 账单与订单 (as its 分类 menu files it), two switches turned one after the
+    // other (the second save queued behind the first), and the app quit in the same moment,
+    // nothing awaited in between: the test reads the database once the app has gone.
+    let lunch = d.act(cx, |app, _, _| app.thread_with(LUNCH))?.ok_or("no lunch")?;
+    let (send_check, phishing) = d.act(cx, |app, _, _| app.triage.config.as_ref().map(|c| (c.send_check, c.phishing)))?.ok_or("no stored config")?;
+    d.act(cx, |app, window, cx| {
+        app.file_threads(vec![lunch], Some("receipt".into()), None, cx);
+        app.change_decision(|p| p.send_check = !send_check, window, cx);
+        app.change_decision(|p| p.phishing = !phishing, window, cx);
+    })?;
+    println!("[triage-e2e] switched: sendCheck {} phishing {}", !send_check, !phishing);
+    println!("[triage-e2e] filed, quitting");
     Ok(())
 }

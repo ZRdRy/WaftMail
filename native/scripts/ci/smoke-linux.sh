@@ -49,4 +49,8 @@ shoot() {
 shoot main-window
 shoot palette --demo palette-command
 shoot dark-en --theme dark --lang en
+# A text field's and the compose body's menu (WebKitGTK's items, src/text_menu.rs), left open;
+# the menu is a window of its own, so it shows in the .screen.png.
+shoot text-menu --demo text-menu-show
+shoot text-menu-rich --theme dark --demo text-menu-show-rich
 exit "$failed"

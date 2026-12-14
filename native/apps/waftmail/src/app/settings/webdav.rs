@@ -293,6 +293,8 @@ impl WaftApp {
             cx.new(|cx| {
                 let mut input = TextInput::new(placeholder.to_owned(), style, window, cx);
                 input.secret = secret;
+                // MACHINE_TEXT (the address is `type="url"`) and passwords: no spellcheck.
+                input.spellcheck = false;
                 input
             })
         };

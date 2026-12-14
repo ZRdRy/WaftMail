@@ -264,12 +264,36 @@ three named unit tests that check the changed behaviour directly. Any other fail
   seven lines 23.8px tall make 166.59375px, not 166.6, and the inline-block on the fourth is
   at 71.390625px, not 71.4. An inline-block whose lines add up to 19.0078px is 19px tall in
   WebKit, so a row of them is too (see "Line boxes where they fall" under parley).
+- The min- and max-content widths of inline content are rounded up to 1/64px, as WebKit's
+  inline formatting context hands them out (`ceiledLayoutUnit` in
+  `InlineFormattingContext::minimumMaximumContentSize`): a line of "text " in bold italic and
+  "text" in bold system font at 21.75px is 84.7388px, and the shrink-to-fit boxes around it
+  84.75px, not 84.7388 (in `corpus-random-20` that moved a table's right border by a device
+  pixel at 2x).
 
 ### Text positions (feature `writing-mode`, `resolve.rs`)
 - WaftMail turns on blitz-dom's `writing-mode` feature (in `crates/mail-html`), whose
   layout pass keeps text at its unrounded position (`content_box_subpixel_offset`) and
   snaps only box edges to whole pixels, as WebKit does. Without it text sat up to a pixel
   off WebKit's in lines with a fixed `line-height`.
+
+### Device pixels (`document.rs`, `layout/writing_mode.rs`, `layout/table.rs`; blitz-paint `render.rs`)
+- `BaseDocument::set_layout_device_scale(S)` makes the layout pass snap box edges to
+  1/S CSS px rather than whole CSS px (`round(v * S) / S`, so at S = 1 nothing changes).
+  WebKit lays out in 1/64px and snaps each box to device pixels when it paints it, so at
+  2x an edge can fall on a half CSS px: a 24.64px block from y = 4 ends at device pixel 57
+  there, where whole CSS px made it 58. The collapsed border halves are floored to the same
+  device pixels (`adjustedCollapsedBorderWidth` takes WebKit's device scale factor): a 1px
+  collapsed border is split 0 + 1 at 1x and 0.5 + 0.5 at 2x, which moves the cells of a
+  `border="1"` table by half a pixel at 2x, as in WebKit. The box in which a table with
+  captions paints its decorations (blitz-paint) is snapped to the same grid. `crates/mail-html` sets S to the
+  display's scale factor (`MailDocument::set_device_scale`) before laying a body out. The
+  reader's fit-to-column zoom isn't part of S: a zoomed body snaps to 1/S of its unzoomed
+  CSS px, as before. The `taffy::round_layout` path (without `writing-mode`) is unchanged.
+  `BaseDocument::layout_rounding_offset` gives how far a box moved in that rounding, for
+  painting that depends on where an edge fell before it (collapsed `ridge` borders, see
+  blitz-paint). The reader's 81 samples against WebKit at 2x: 19.22% in total, three of
+  them at 1% or more, before; 4.89%, none at 1%, after (1x: 5.42% before, 5.25% after).
 
 ### Styles
 - **Blank legacy colours** (`stylo/presentational_hints.rs` `legacy_color`). A `color`,
@@ -374,6 +398,36 @@ reader's is 1), so `(min-resolution: 2dppx)` doesn't match on a Retina display, 
 would match it. Tests: `srcset::tests::*` and `crates/mail-html/tests/webkit_srcset.rs`, which
 checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
 
+### Pictures that don't load (`broken_image.rs`, `net.rs`, `mutator.rs`, `document.rs`, `resolve.rs`, `layout/mod.rs`, `node/element.rs`)
+Upstream's image handler drops the error a net provider reports (`NetHandler::error` keeps its
+default, which does nothing), so a picture that failed to load stayed pending for ever; it now
+reaches the document (`ResourceHandler<ImageHandler>::error`), which also forgets the request.
+Upstream gives an `<img>` without a picture no box at all. WebKit shows its alt text in an
+outlined box (`RenderImage::setImageSizeForAltText`, `paintReplaced`), and mail is full of
+missing pictures (an unknown `cid:`, an expired tracking image, a server that is down). The
+element keeps a `BrokenImage` (`ElementData::broken_image`) that says which of WebKit's two
+cases it is:
+- **Refused**: nothing was requested. No usable `src` (`<img alt>`, `src=""`, an invalid URL),
+  or the net provider refused the URL before any request, reporting it with
+  `broken_image::refusal` (the mail reader's does for what the frame's CSP refuses: a `cid:`
+  the mail has no part for, `http:` and other schemes, remote pictures while blocked).
+- **Failed**: the load started and failed, or the bytes are not a picture. Any other error.
+
+While a picture is loading nothing changes. Measured in a WKWebView with the reader frame's
+CSP (`crates/mail-html/tests/webkit-boxes/broken-images.html`, 23 cases):
+- The box is the alt text's width, rounded up and at most 1024px, by the primary font's
+  height (rounded ascent plus rounded descent, at most 256px), each plus 4px. The alt text is
+  the `alt` attribute, or the `title` with no `alt` attribute (`alt=""` shows nothing).
+- Refused: that box, with its ratio when only one side is given (`width=200` makes it
+  200×76.36); no room without alt text.
+- Failed: at least 20×20 (the 16px icon and the padding), with a square ratio (`width=200`
+  makes it 200×200).
+- The alt text is laid out (once per restyle of a broken `<img>`, in `resolve.rs`) with the
+  element's style on one line; the primary font's metrics come from an "x" in that style, as a
+  fallback font for some of the text doesn't change them.
+
+blitz-paint draws it (`render/broken_image.rs`).
+
 ### Ruby (`layout/inline/ruby.rs`, `layout/inline/layout.rs`, `stylo/prefs.rs`, `assets/default.css`)
 - **`<ruby>` annotations over their bases, as WebKit lays them out.** Stylo's
   `layout.css.display-ruby.enabled` is on, so `<ruby>` and `<rt>` get their UA displays
@@ -455,7 +509,14 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   don't paint their own borders. As in WebKit, a collapsed `inset` is drawn as `ridge` and
   `outset` as `groove`, every collapsed border shaded as if it were a cell's left or top
   edge, its outer half rounded up to whole device pixels (measured for 1-6px borders in
-  all four styles).
+  all four styles). The halves meet at the first device pixel edge at or after the middle
+  of the border where layout put it before rounding (`BaseDocument::layout_rounding_offset`),
+  clamped to the rounded border: a 1px border is all outer half at 1x, and at 2x one device
+  pixel of each when its cell edge fell on a device pixel's start or past its middle, all
+  outer half otherwise. That is how WebKit draws the 16 edges of the `corpus-zebra-table`
+  sample at 2x (1px `inset` cells in an `outset` table); its 2x difference went from 0.98%
+  (both halves everywhere) to 0.003%, and the wide `border="1"` table of fixture 13 from
+  0.44% to 0.002%.
 - **Inset and outset shading** (`render/border.rs`). WebKit's (`calculateBorderStyleColor`),
   not Chrome's: a colour no darker than `#202020` has both edges moved up a step (black
   draws `#545454` and `#a8a8a8`); otherwise the darker edge is darkened and the lighter
@@ -475,6 +536,25 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   `object-fit` made the image overflow its box, and to a square box. GPUI clips to
   rectangles, so `crates/mail-view` draws a quad or image under a rounded clip with the
   clip's radius at each corner it reaches (the same drawing when it fills the corner).
+- **Pictures that don't load** (`render/broken_image.rs`), as WebKit's
+  `RenderImage::paintReplaced` draws them. A device pixel is the paint scale times the
+  document's `layout_device_scale` (the embedder may paint in CSS px and let the display
+  scale up):
+  - a `#c0c0c0` outline one device pixel wide, just inside the content box, snapped to device
+    pixels, when the box is more than 2px each way. WebKit clips its four strips to the
+    image's rounded box, so they thin out into the frame's 6px `border-radius`; here each
+    strip is a polygon already cut to the corner ellipses (`outline_strips`), because an
+    embedder's painter may clip to rectangles only. A unit test checks the coverage against
+    WebKit's pixels at a corner;
+  - for a failed load, WebKit's broken-image icon (16 CSS px), centred in the box less the
+    outline, when it fits there. Its pixels (`broken_image_1x.rgba`, `broken_image_2x.rgba`,
+    16 and 32 px square, opaque) were captured from a WKWebView at device scales 1 and 2 over
+    white and over black; WebKit takes the 2x icon from a device scale of 2;
+  - the alt text in the element's colour and font, its baseline the font's ascent (rounded up
+    to a 64th of a px, `LayoutUnit::fromFloatCeil`)
+    plus 2px less the outline below the box's top, 2px less the outline in (from the box's
+    unrounded place, as WebKit draws text at fractions of a pixel), when it fits in
+    the box less the outline (above the icon, when there is one).
 - **The embedder's selection highlight** (`render.rs`, `draw_selection_rects`). This is
   blitz-dom's `selection_paint`, drawn in the paint order WebKit uses:
   - An inline root's `under_text` rects are drawn after its inline box decorations and
@@ -604,13 +684,26 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   last position in the word that fits and comes before a character that may start a line
   (parley_engine's `webkit_can_break_before`), even when the line has an earlier soft wrap
   opportunity; without one, at that opportunity; on an empty line, after its first
-  character (in 8-bit text even before punctuation) or at its first character that may
-  start a line. Upstream broke such words only at the opportunities of its line breaker,
+  character when that one may start a line (in 8-bit text even before punctuation), or else
+  at its first character that may start a line ("(((abc" keeps "(((" together). Upstream
+  broke such words only at the opportunities of its line breaker,
   which has none between two Latin-1 letters, so a long token kept its line and overflowed
   (or, with the mail body's `overflow-wrap: break-word`, broke at the last grapheme that
   fit, before punctuation too). Its min-content width is its widest character, as WebKit's
-  (`simplifiedMinimumIntrinsicWidthBreak`). WebKit's `breakWord` search shortcuts aren't
-  reproduced here (the last fitting position is always found).
+  (`simplifiedMinimumIntrinsicWidthBreak`), each character measured on its own as WebKit
+  measures it (`layout/data.rs` `alone_advance_delta`, which reshapes a grapheme whose edges
+  are unsafe to break): "W" before "-" in 16px Helvetica is 15.11px there, not the 14.83px it
+  takes in the line, and the same goes for `overflow-wrap: anywhere`. WebKit's `breakWord`
+  search shortcuts aren't reproduced here (the last fitting position is always found).
+  Checked against WebKit on the `break-all` page of `crates/mail-html/tests/webkit-boxes`
+  (8 texts in blocks 23-120px wide and at min-content, under `break-all`, `anywhere` and
+  `break-word`).
+- **Lines fit to within 1/64px** (`layout/line_break.rs` `LAYOUT_UNIT_EPSILON`). Content fits
+  a line up to WebKit's `LayoutUnit::epsilon()` wider than it, as WebKit's line builder adds
+  that to the available width outside intrinsic width computation: at a block's min-content
+  width (its "m", 13.33px in 16px Helvetica) "ef" (13.34px) fits a line. Upstream wrapped it,
+  so a `break-all` block at min-content had 33 lines where WebKit has 31. Only the fit test
+  changes; lines are still aligned in the line's own width.
 - **Exact metrics for line boxes** (`layout/style_metrics.rs`). WebKit places every inline
   box from the fonts' exact ascent and descent with unrounded half-leading (its
   `FontMetrics::ascent` is a float). With a fixed or numeric `line-height` that is all;
@@ -920,6 +1013,44 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   lie inside it, in image pixels, goes to the shader in units of 1/16384 (left and right in the
   sprite's `pad`, top and bottom in the tile's `padding`, which the Metal atlas leaves at 0).
   Other renderers keep upstream's rounding.
+- **Interface font features** (`text_system/waftmail_font_features.rs`; `text_system.rs`
+  `TextSystem::resolve_font`, `WindowTextSystem::resolve_font`).
+  `set_default_font_features(features)` gives every font it resolves these features after its
+  own, as `font-feature-settings` on a document's root reaches every element in it.
+  - **What WebKit does.** The app's stylesheet (src/styles/index.css, `html, body, #root`) sets
+    `"cv02", "cv03", "cv04", "cv11"`. Everything in the document inherits it: Radix's menus and
+    dialogs, which are portalled into `body`, and form controls, which Tailwind's preflight
+    sets to `inherit`. `tabular-nums` adds `tnum` to it. In San Francisco the four are the open
+    "4", another "J", another ":" and another "+". So every time, count and code in the
+    interface had a different "4" and ":" from WebKit's. A 13px "4" is 7.79px wide with cv02
+    and 8.29px without, so text after a "4" also sat half a pixel further right.
+  - **The patch.** The app sets the four in `main` (`widgets::interface_font_features`).
+    - The merge happens in `resolve_font`, before the font id cache, so shaping, measuring and
+      painting all use one face.
+    - A font's own features come first, and a value it sets wins: `("cv02", 0)` turns one off
+      for one font.
+    - `without_default_font_features(f)` resolves fonts without the defaults while `f` runs on
+      that thread. The window's font cache keeps the two answers apart.
+  - **Mail.** The reader's frame (SandboxedEmailFrame.tsx) is a document of its own and doesn't
+    inherit the features. `widgets::Smoothed` therefore lays out, prepaints and paints the body
+    inside `without_default_font_features`; reader-snapshot does the same.
+    - Mail's glyphs are chosen by Blitz's own shaping. GPUI only rasterizes the glyph ids it is
+      given, and a feature doesn't change how a glyph id is drawn.
+    - So the 82 reader samples came out byte-identical at 2x three ways: without the defaults,
+      with them, and with them reaching mail.
+    - The override still keeps mail's font ids apart from the interface's.
+  - **Left as they are.** Preflight resets the features on `code`, `kbd`, `samp` and `pre`.
+    - Those are SF Mono in the app, which has none of the four (checked glyph by glyph).
+    - The only `kbd` that isn't monospaced is the first-run tour's key cap. Its keys (E, L, R,
+      ⌘K, C, ⌘,) contain none of the changed glyphs.
+    - The welcome scene (crates/launch-intro) draws with Core Text, as WebKit's canvas draws
+      without the document's features.
+  - **Tests.**
+    - apps/waftmail/tests/interface_font_features.rs checks, through the public API, that a 13px
+      "4" is open with the defaults and closed inside the override and with `("cv02", 0)`, that
+      the window's cache keeps the two apart, and that `tnum` adds to the defaults.
+    - `widgets::tests::interface_font_features_are_the_stylesheets` checks the app's list
+      against src/styles/index.css, and that the stylesheet sets features nowhere else.
 
 - **Backdrop filters** (`style.rs` `BackdropFilter`, `Style::paint`; `styled.rs`
   `backdrop_blur`, `backdrop_saturate`, `backdrop_filter`; `window.rs` `paint_backdrop`,

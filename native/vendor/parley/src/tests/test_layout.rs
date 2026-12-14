@@ -68,10 +68,25 @@ fn break_all_breaks_words_inside_but_not_before_punctuation() {
     // The word is broken on the first line, after "ab ".
     assert!(broken_starts.len() >= 2 && broken_starts[0] > 3, "{broken_starts:?}");
     for (line, start) in broken.lines().zip(broken_starts.iter()) {
-        assert!(line.metrics().advance <= width + 0.01, "{broken_starts:?}");
+        // Lines fit to within WebKit's 1/64px.
+        assert!(line.metrics().advance <= width + 1. / 64. + 0.001, "{broken_starts:?}");
         // No line starts with the ".".
         assert_ne!(&text[*start..start + 1], ".", "{broken_starts:?}");
     }
+
+    // On a line that starts with punctuation, the punctuation stays together up to the next
+    // character that may start a line; a letter is followed by a break even before
+    // punctuation (8-bit text).
+    let letter = layout(&mut lcx, &mut fcx, "a", true, None).width();
+    let parens = layout(&mut lcx, &mut fcx, "(((abc)))", true, Some(letter));
+    assert_eq!(starts(&parens), [3, 4, 5, 6]);
+
+    // Content fits a line up to 1/64px wider than it, as in WebKit.
+    let ab = layout(&mut lcx, &mut fcx, "ab", true, None).width();
+    let fits = layout(&mut lcx, &mut fcx, "ab", true, Some(ab - 1. / 64.));
+    assert_eq!(starts(&fits), [] as [usize; 0]);
+    let wraps = layout(&mut lcx, &mut fcx, "ab", true, Some(ab - 1. / 32.));
+    assert_eq!(starts(&wraps), [1]);
 
     // Each character is a piece of the min-content.
     let widest = "abcdefghij"
@@ -80,4 +95,14 @@ fn break_all_breaks_words_inside_but_not_before_punctuation() {
         .fold(0f32, f32::max);
     let widths = layout(&mut lcx, &mut fcx, "abcdefghij", true, None).calculate_content_widths();
     assert!((widths.min - widest).abs() < 0.5, "{} vs {widest}", widths.min);
+
+    // Each measured alone, as WebKit measures them: the kerning between "A" and "V" in the
+    // line doesn't narrow the pieces.
+    let [a, v] = ["A", "V"].map(|c| layout(&mut lcx, &mut fcx, c, true, None).width());
+    let alone = a.max(v);
+    let kerned = layout(&mut lcx, &mut fcx, "AVAVAV", true, None);
+    assert!(kerned.width() < 3. * (a + v) - 1., "the test font kerns \"AV\"");
+    let widths = kerned.calculate_content_widths();
+    assert!((widths.min - alone).abs() < 0.01, "{} vs {alone}", widths.min);
+    assert!(widths.max < kerned.width() + 0.01);
 }

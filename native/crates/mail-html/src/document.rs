@@ -178,6 +178,11 @@ impl MailDocument {
         };
         let mut doc = HtmlDocument::from_html(html, config);
         crate::parity::apply(&mut doc);
+        // Box edges snap to the device pixels of the display the body is expected on (the one
+        // its pictures are chosen for), so a body laid out ahead of time needn't be laid out
+        // again when it is shown (see `set_device_scale`).
+        let device_scale = if density.is_finite() && density > 1.0 { density } else { 1.0 };
+        doc.set_layout_device_scale(device_scale);
         Self {
             doc,
             net,
@@ -191,7 +196,7 @@ impl MailDocument {
             model: RefCell::new(None),
             selection: None,
             selection_color: selection_color(options.appearance),
-            device_scale: 1.0,
+            device_scale,
             quotes_open: false,
             answered_seen: 0,
             translation: Default::default(),
@@ -717,14 +722,19 @@ impl MailDocument {
         }
     }
 
-    /// Device pixels per display px, which the highlight's edges snap to.
+    /// Device pixels per display px, which box edges and the highlight's edges snap to, as
+    /// WebKit snaps its layout to device pixels: at 2x an edge can fall on a half CSS px. A
+    /// change lays the body out again at the next [`layout`](Self::layout) (see
+    /// [`needs_layout`](Self::needs_layout)); set it before laying out, as the window's scale
+    /// factor is known then.
     pub fn set_device_scale(&mut self, scale: f32) {
         let scale = scale.max(1.0);
         if (scale - self.device_scale).abs() > 1e-3 {
             self.device_scale = scale;
-            if self.selection.is_some() {
-                self.scene = None;
-            }
+            self.doc.set_layout_device_scale(scale);
+            self.layout_dirty = true;
+            self.scene = None;
+            self.model.replace(None);
         }
     }
 

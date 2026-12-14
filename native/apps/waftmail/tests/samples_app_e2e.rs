@@ -62,7 +62,7 @@ fn the_samples_leave_with_a_toast_once_a_real_mailbox_is_added() {
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(&data)
         .args(["--lang", "zh-CN", "--demo", &format!("mail-samples-e2e:{}:{}", imap.addr.port(), smtp.addr.port())])

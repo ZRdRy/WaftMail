@@ -169,6 +169,14 @@ impl WaftApp {
         self.triage.config = core.decision_config().ok();
         self.triage.status = Some(core.decision_status());
         self.triage.backfilling = core.decision_backfill(None).unwrap_or(false);
+        // What is still being written as the app quits (a filing, a to-do) is waited for, and
+        // a to-do ticked within its 280 ms is saved done (app/saves.rs, app/todos.rs).
+        super::saves::install(cx);
+        cx.on_app_quit(|app, _| {
+            app.finish_todo_at_quit();
+            async {}
+        })
+        .detach();
         let mut events = core.events();
         self.triage._events = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -281,7 +289,7 @@ impl WaftApp {
             return;
         };
         let change = TriageChange { thread_ids: ids, category, needs_reply };
-        let task = cx.background_spawn(async move { core.set_thread_triage(change).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(super::saves::guarded(async move { core.set_thread_triage(change).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {

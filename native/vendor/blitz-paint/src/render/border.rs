@@ -561,13 +561,22 @@ impl ElementCx<'_, '_> {
             rect: Rect,
             side: CollapsedSide,
             vertical: bool,
+            /// How far the cell edge the border is on lay before layout rounded it to
+            /// device pixels (unrounded minus rounded, across the border)
+            shift: f64,
         }
         let mut segments: Vec<Segment> = Vec::new();
+        let (table_dx, table_dy) = self.context.dom.layout_rounding_offset(self.node.id);
         for (cell, borders) in table.cells.iter().zip(&table.collapsed_borders) {
             let Some(node) = self.context.dom.get_node(cell.node_id) else {
                 continue;
             };
             let layout = node.final_layout();
+            let unrounded = node.unrounded_layout();
+            let shift_left = (table_dx + unrounded.location.x - layout.location.x) as f64;
+            let shift_top = (table_dy + unrounded.location.y - layout.location.y) as f64;
+            let shift_right = shift_left + (unrounded.size.width - layout.size.width) as f64;
+            let shift_bottom = shift_top + (unrounded.size.height - layout.size.height) as f64;
             let x0 = layout.location.x as f64;
             let y0 = layout.location.y as f64;
             let x1 = x0 + layout.size.width as f64;
@@ -585,6 +594,7 @@ impl ElementCx<'_, '_> {
                     rect: Rect::new(x0 - out_left, y0 - out_top, x1 + out_right, y0 + halves.top as f64),
                     side: borders.top,
                     vertical: false,
+                    shift: shift_top,
                 });
             }
             if borders.left.is_visible() {
@@ -592,6 +602,7 @@ impl ElementCx<'_, '_> {
                     rect: Rect::new(x0 - out_left, y0 - out_top, x0 + halves.left as f64, y1 + out_bottom),
                     side: borders.left,
                     vertical: true,
+                    shift: shift_left,
                 });
             }
             if borders.paint_right && borders.right.is_visible() {
@@ -599,6 +610,7 @@ impl ElementCx<'_, '_> {
                     rect: Rect::new(x1 - halves.right as f64, y0 - out_top, x1 + out_right, y1 + out_bottom),
                     side: borders.right,
                     vertical: true,
+                    shift: shift_right,
                 });
             }
             if borders.paint_bottom && borders.bottom.is_visible() {
@@ -606,6 +618,7 @@ impl ElementCx<'_, '_> {
                     rect: Rect::new(x0 - out_left, y1 - halves.bottom as f64, x1 + out_right, y1 + out_bottom),
                     side: borders.bottom,
                     vertical: false,
+                    shift: shift_bottom,
                 });
             }
         }
@@ -677,18 +690,29 @@ impl ElementCx<'_, '_> {
                 // were a cell's left or top edge, the outer half rounded up to whole
                 // device pixels: measured for 1-6px borders in all four styles, a 3px
                 // `inset` reads light, light, dark across every edge of the table, an
-                // `outset` dark, dark, light. A 1px border is all outer half.
+                // `outset` dark, dark, light. The halves meet at the device pixel edge at or
+                // after the border's middle where layout put it before rounding (WebKit
+                // rounds the border to device pixels but not its middle): a 1px border is
+                // all outer half on a 1x display. At 2x it is one device pixel of each when
+                // the cell edge it is centred on fell at or past the middle of a device
+                // pixel or on its start, and all outer half otherwise, as WebKit draws the
+                // 16 edges of `corpus-zebra-table` (1px `inset` cells, `outset` table).
+                // The display's scale is `layout_device_scale`; the scene is drawn in CSS
+                // px times the zoom.
                 BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge => {
                     let ridge = matches!(segment.side.style, BorderStyle::Inset | BorderStyle::Ridge);
                     let edge = if segment.vertical { Edge::Left } else { Edge::Top };
                     let (outer, inner) = grooved_edge_colors(color, edge, ridge);
-                    let split = (thickness * self.scale / 2.0).ceil() / self.scale;
+                    let device = self.scale * self.context.dom.layout_device_scale() as f64;
+                    let (start, end) = if segment.vertical { (rect.x0, rect.x1) } else { (rect.y0, rect.y1) };
+                    let middle = start + segment.shift + thickness / 2.0;
+                    let split = ((middle * device - 1e-3).ceil() / device).clamp(start, end);
                     if segment.vertical {
-                        fill(Rect::new(rect.x0, rect.y0, rect.x0 + split, rect.y1), outer);
-                        fill(Rect::new(rect.x0 + split, rect.y0, rect.x1, rect.y1), inner);
+                        fill(Rect::new(rect.x0, rect.y0, split, rect.y1), outer);
+                        fill(Rect::new(split, rect.y0, rect.x1, rect.y1), inner);
                     } else {
-                        fill(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + split), outer);
-                        fill(Rect::new(rect.x0, rect.y0 + split, rect.x1, rect.y1), inner);
+                        fill(Rect::new(rect.x0, rect.y0, rect.x1, split), outer);
+                        fill(Rect::new(rect.x0, split, rect.x1, rect.y1), inner);
                     }
                 }
                 BorderStyle::Double if thickness >= 3.0 => {

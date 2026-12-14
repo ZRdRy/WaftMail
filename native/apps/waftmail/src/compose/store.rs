@@ -67,12 +67,21 @@ type Job = Box<dyn FnOnce() + Send>;
 /// A thread that runs jobs one after another, in the order they were handed over.
 struct Lane {
     name: &'static str,
+    /// Whether quitting waits for its jobs, from when they are handed over until they have
+    /// run (app/saves.rs): the writes' lane, so a send or a discard asked for just before
+    /// quitting, its window already gone, still reaches the database.
+    waited: bool,
     jobs: OnceLock<Mutex<mpsc::Sender<Job>>>,
 }
 
 impl Lane {
-    const fn new(name: &'static str) -> Self {
-        Lane { name, jobs: OnceLock::new() }
+    const fn new(name: &'static str, waited: bool) -> Self {
+        Lane { name, waited, jobs: OnceLock::new() }
+    }
+
+    /// Held by a job of a waited lane until it has run.
+    fn running(&self) -> Option<crate::app::saves::SaveRunning> {
+        self.waited.then(crate::app::saves::begin)
     }
 
     fn sender(&self) -> mpsc::Sender<Job> {
@@ -96,8 +105,10 @@ impl Lane {
     /// (cancelled if the job could not run).
     fn run<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
         let (tx, rx) = oneshot::channel();
+        let running = self.running();
         let _ = self.sender().send(Box::new(move || {
             let _ = tx.send(f());
+            drop(running);
         }));
         rx
     }
@@ -105,19 +116,21 @@ impl Lane {
     /// Runs `f` as [`Lane::run`] does and waits for it, up to `wait`.
     fn run_blocking<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static, wait: Duration) -> Option<T> {
         let (tx, rx) = mpsc::channel();
+        let running = self.running();
         let _ = self.sender().send(Box::new(move || {
             let _ = tx.send(f());
+            drop(running);
         }));
         rx.recv_timeout(wait).ok()
     }
 }
 
 /// Saves, sends, discards: one at a time, in order.
-static WRITES: Lane = Lane::new("waftmail-compose-writes");
+static WRITES: Lane = Lane::new("waftmail-compose-writes", true);
 /// Contact suggestions.
-static READS: Lane = Lane::new("waftmail-compose-reads");
+static READS: Lane = Lane::new("waftmail-compose-reads", false);
 /// Picked and pasted files written to staging.
-static FILES: Lane = Lane::new("waftmail-compose-files");
+static FILES: Lane = Lane::new("waftmail-compose-files", false);
 
 const GONE: &str = "写信窗口的后台任务已停止";
 

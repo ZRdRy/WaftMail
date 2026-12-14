@@ -12,6 +12,11 @@
 //!   desktop's own retry intervals).
 //! - Both add the mailbox with Return in the password field, its last word composed in an
 //!   input method first (Return while composing adds nothing).
+//! - `receive_only_is_stored_and_tagged`: 仅收信，不配置 SMTP ticked with a click hides the SMTP
+//!   fields, 测试收信连接 passes on the IMAP server alone, clearing the box brings the fields
+//!   back; the mailbox is stored receiving only (no outgoing server) and syncs, one added with
+//!   the box clear keeps its SMTP server, and Settings › 账号 tags only the first. The SMTP
+//!   server sees no login until the second mailbox is added.
 //! - `group_suggestions_take_return_and_click`: on the sample mailboxes (`--seed`, no servers),
 //!   编辑邮箱's 邮箱分组 suggests the groups saved; Return takes the highlighted one, a click
 //!   another, and 保存资料 saves it.
@@ -95,7 +100,7 @@ fn servers(name: &str) -> Servers {
 /// Runs the app with `demo`, doing what it asks on the servers (`answer` gets each
 /// `[accounts-e2e] … now` line and returns the answer's file name), until it quits.
 fn run(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command
         .arg("--data-dir")
         .arg(servers.root.join("data"))
@@ -183,6 +188,33 @@ fn ways_in_storage_and_review() {
 }
 
 #[test]
+fn receive_only_is_stored_and_tagged() {
+    let servers = servers("receive-only-e2e");
+    let smtp = servers._smtp.state.clone();
+    // The SMTP logins when the app asked: after the 仅收信 mailbox, after the other one.
+    let logins = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let seen = logins.clone();
+    let lines = run(&servers, "mail-receive-only-e2e", Duration::from_secs(180), move |what| {
+        seen.lock().unwrap().push((what.to_owned(), smtp.lock().unwrap().logins));
+        match what {
+            "the 仅收信 mailbox is added" => Some("receive-only"),
+            "the mailbox that sends is added" => Some("sending"),
+            _ => None,
+        }
+    });
+    let logins = logins.lock().unwrap().clone();
+    // 测试收信连接 and adding the 仅收信 mailbox never reached the SMTP server; adding the other
+    // one checked its SMTP sign-in.
+    assert_eq!(logins.first(), Some(&("the 仅收信 mailbox is added".to_owned(), 0)), "{logins:?}");
+    assert!(logins.get(1).is_some_and(|(what, n)| what == "the mailbox that sends is added" && *n >= 1), "{logins:?}");
+    for step in ["测试收信连接 passed", "stored without an outgoing server and synced", "kept its SMTP server", "tagged the 仅收信 mailbox and not the other"] {
+        assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
+    }
+    assert!(servers._smtp.state.lock().unwrap().messages.is_empty());
+    let _ = std::fs::remove_dir_all(&servers.root);
+}
+
+#[test]
 fn review_retry_sends_a_refused_star() {
     let servers = servers("review-retry-e2e");
     let state = servers.imap.state.clone();
@@ -214,7 +246,7 @@ fn group_suggestions_take_return_and_click() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("groups-app-e2e-{}", uuid::Uuid::new_v4()));
     let acks = root.join("acks");
     std::fs::create_dir_all(&acks).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command.arg("--data-dir").arg(root.join("data")).args(["--seed", "--lang", "zh-CN", "--demo", "mail-groups-e2e"]);
     let lines = run_app(command, &acks, Duration::from_secs(120), |_| None);
     for step in ["Return took home", "a click took work", "保存资料 put"] {

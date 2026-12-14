@@ -12,6 +12,10 @@ use gpui::{px, size, AsyncWindowContext, Context, Keystroke, Modifiers, MouseBut
 use waftmail_core::Core;
 
 use super::layout::{search_pill, Pane, SearchPill};
+use super::menu::Entry;
+use super::multiselect::TabStop;
+use super::MenuAction;
+use crate::model::ThreadAction;
 use super::list::list_settles;
 use super::{Row, WaftApp};
 
@@ -103,6 +107,70 @@ async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&
         pause(cx, 40).await;
     }
     Ok(())
+}
+
+/// The left button pressed (`down`) or let go there, alone.
+async fn press(cx: &mut AsyncWindowContext, at: Point<Pixels>, down: bool) -> Step<()> {
+    let m = Modifiers::default();
+    cx.update(|window, cx| {
+        if down {
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: m }), cx);
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: m, click_count: 1, first_mouse: false }), cx);
+        } else {
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: m, click_count: 1 }), cx);
+        }
+    })
+    .map_err(gone)?;
+    Ok(())
+}
+
+/// A right click there, as the system sends it.
+async fn right_click(cx: &mut AsyncWindowContext, at: Point<Pixels>) -> Step<()> {
+    let m = Modifiers::default();
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: m }), cx);
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position: at, modifiers: m, click_count: 1, first_mouse: false }), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position: at, modifiers: m, click_count: 1 }), cx);
+    })
+    .map_err(gone)?;
+    pause(cx, 120).await;
+    Ok(())
+}
+
+/// The open menu's first entry (its label, or the first item's) and, for the item doing
+/// `action` to conversations, its index and the conversations it does it to.
+fn menu_item(app: &WaftApp, action: ThreadAction) -> Option<(String, Option<(usize, Vec<String>)>)> {
+    let menu = app.menu.as_ref()?;
+    let first = match menu.entries.first()? {
+        Entry::Label(l) => l.clone(),
+        Entry::Item(i) => i.label.clone(),
+        Entry::Separator => String::new(),
+    };
+    let item = menu.entries.iter().enumerate().find_map(|(ix, e)| match e {
+        Entry::Item(i) => match &i.action {
+            MenuAction::Thread(ids, a) if *a == action => Some((ix, ids.clone())),
+            _ => None,
+        },
+        _ => None,
+    });
+    Some((first, item))
+}
+
+/// The menu's item `ix` chosen from the keyboard: ↓ until it is highlighted, then Return.
+async fn choose(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, ix: usize) -> Step<()> {
+    for _ in 0..24 {
+        if this.update(cx, |app, _| app.menu.as_ref().and_then(|m| m.highlighted)).map_err(gone)? == Some(ix) {
+            return keys(this, cx, &["enter"]).await;
+        }
+        keys(this, cx, &["down"]).await?;
+    }
+    Err(format!("the menu's item {ix} was never highlighted"))
+}
+
+/// Where the keyboard focus is among the window's tab stops (None: nothing focused), and
+/// whether the window's own focus holds it then (a row's, or nothing's).
+fn stop(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<(Option<TabStop>, bool)> {
+    this.update_in(cx, |app, window, _| (app.tab_stop(window), app.focus.is_focused(window))).map_err(gone)
 }
 
 /// Where a row is drawn: its bounds in the window.
@@ -308,8 +376,17 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let at = avatar_point(this, cx, &ids[7]).await?;
     click(this, cx, at, modifiers(true, false)).await?;
     expect("Shift-click on the avatar", ticked(this, cx)?, ids[2..=7].to_vec())?;
+    // The avatar held: 95% (`active:scale-95`, 150 ms); let go over it, back to its size, and
+    // that click ticks.
     let at = avatar_point(this, cx, &ids[9]).await?;
-    click(this, cx, at, Modifiers::default()).await?;
+    press(cx, at, true).await?;
+    pause(cx, 300).await;
+    let held = this.update(cx, |app, _| app.multi.avatar_scale(&ids[9], Instant::now())).map_err(gone)?;
+    press(cx, at, false).await?;
+    pause(cx, 300).await;
+    let let_go = this.update(cx, |app, _| app.multi.avatar_scale(&ids[9], Instant::now())).map_err(gone)?;
+    let round = |v: f32| (v * 1000.).round() / 1000.;
+    expect("the avatar held, then let go (its scale)", (round(held), round(let_go)), (0.95, 1.))?;
     let mut want = ids[2..=7].to_vec();
     want.push(ids[9].clone());
     expect("a click on the avatar ticks", ticked(this, cx)?, want.clone())?;
@@ -393,6 +470,99 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     settle(this, cx, "after the trash's undo").await?;
     say!("undone: restored");
 
+    // ---------------------------------------------------------------- the right-click menu
+    // On a ticked row it acts on every one ticked (`selectedIds.includes(t.id)`).
+    for i in [6usize, 7] {
+        let at = row_point(this, cx, &ids[i]).await?;
+        click(this, cx, at, modifiers(false, true)).await?;
+    }
+    let pair = vec![ids[6].clone(), ids[7].clone()];
+    expect("two ticked for the menu", ticked(this, cx)?, pair.clone())?;
+    let at = row_point(this, cx, &ids[7]).await?;
+    right_click(cx, at).await?;
+    let menu = this.update(cx, |app, _| menu_item(app, ThreadAction::Archive)).map_err(gone)?.ok_or("no menu on the ticked row")?;
+    expect("the menu on a ticked row: its heading", menu.0.as_str(), "已选 2 个会话")?;
+    let (ix, targets) = menu.1.ok_or("no 归档完成 in the menu")?;
+    expect("its 归档完成 acts on both", targets, pair.clone())?;
+    choose(this, cx, ix).await?;
+    let after = stored_when(&core, cx, &pair, |f| !f.1 && f.2).await?;
+    if after.iter().any(|f| f.1 || !f.2) {
+        return Err(format!("the menu's 归档完成: stored {after:?}"));
+    }
+    expect("the menu's action clears the ticks", ticked(this, cx)?, vec![])?;
+    let others: Vec<(bool, bool, bool, bool)> = stored(&core, cx, &ids).await?.into_iter().enumerate().filter(|(i, _)| *i != 6 && *i != 7).map(|(_, f)| f).collect();
+    let others_before: Vec<(bool, bool, bool, bool)> = before_all.iter().enumerate().filter(|(i, _)| *i != 6 && *i != 7).map(|(_, f)| *f).collect();
+    expect("the others untouched", others, others_before)?;
+    say!("menu on the ticks: both archived {:?}", after.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>());
+    undo(this, cx).await?;
+    wait_for_stored(&core, cx, &ids, &before_all).await?;
+    expect("撤销 brings both back", stored(&core, cx, &ids).await?, before_all.clone())?;
+    settle(this, cx, "after the menu's undo").await?;
+
+    // On a row not ticked it acts on that row alone, the ticks left out (and cleared, as
+    // `mutateThreads` clears `selectedIds`).
+    let at = row_point(this, cx, &ids[6]).await?;
+    click(this, cx, at, modifiers(false, true)).await?;
+    let unread = before_all[9].0;
+    let action = if unread { ThreadAction::Read } else { ThreadAction::Unread };
+    let at = row_point(this, cx, &ids[9]).await?;
+    right_click(cx, at).await?;
+    let menu = this.update(cx, |app, _| menu_item(app, action)).map_err(gone)?.ok_or("no menu on the row")?;
+    expect("the menu on a row not ticked: its first item", menu.0.as_str(), "回复邮件")?;
+    let (ix, targets) = menu.1.ok_or("no 标为已读/未读 in the menu")?;
+    expect("it acts on that row alone", targets, vec![ids[9].clone()])?;
+    choose(this, cx, ix).await?;
+    let mut want_stored = before_all.clone();
+    want_stored[9].0 = !unread;
+    wait_for_stored(&core, cx, &ids, &want_stored).await?;
+    expect("only that row changed", stored(&core, cx, &ids).await?, want_stored)?;
+    expect("and the ticks cleared", ticked(this, cx)?, vec![])?;
+    say!("menu on a row not ticked: {} marked {}", ids[9], if unread { "read" } else { "unread" });
+    undo(this, cx).await?;
+    wait_for_stored(&core, cx, &ids, &before_all).await?;
+    expect("撤销 puts it back", stored(&core, cx, &ids).await?, before_all.clone())?;
+    settle(this, cx, "after the second menu's undo").await?;
+
+    // ---------------------------------------------------------------- 恢复 in the Trash
+    for i in [8usize, 10] {
+        let at = row_point(this, cx, &ids[i]).await?;
+        click(this, cx, at, modifiers(false, true)).await?;
+    }
+    let at = bar_button(this, cx, "batch-trash").await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    if this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)? {
+        keys(this, cx, &["enter"]).await?;
+    }
+    let after = stored_when(&core, cx, &trashed, |f| f.3).await?;
+    if after.iter().any(|f| !f.3) {
+        return Err(format!("移至废纸篓 before 恢复: stored {after:?}"));
+    }
+    this.update(cx, |app, cx| app.select_folder("trash", None, cx)).map_err(gone)?;
+    settle(this, cx, "the Trash").await?;
+    for id in &trashed {
+        let at = row_point(this, cx, id).await?;
+        click(this, cx, at, modifiers(false, true)).await?;
+    }
+    expect("two ticked in the Trash", ticked(this, cx)?, trashed.clone())?;
+    let shown = this.update(cx, |app, _| app.bar_shown()).map_err(gone)?;
+    expect("the bar offers 恢复 for mail all in the Trash", shown.restore, true)?;
+    let trash_drawn = this.update(cx, |app, _| app.multi.bar.buttons.borrow().contains_key("batch-trash")).map_err(gone)?;
+    let at = bar_button(this, cx, "batch-restore").await?;
+    expect("恢复 in place of 移至废纸篓", trash_drawn, false)?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let positions: Vec<usize> = [8usize, 10].to_vec();
+    let want_back: Vec<(bool, bool, bool, bool)> = positions.iter().map(|&i| before_all[i]).collect();
+    wait_for_stored(&core, cx, &trashed, &want_back).await?;
+    expect("恢复 puts them back in the Inbox", stored(&core, cx, &trashed).await?, want_back)?;
+    expect("恢复 clears the ticks", ticked(this, cx)?, vec![])?;
+    settle(this, cx, "the Trash after 恢复").await?;
+    let still = this.update(cx, |app, _| trashed.iter().any(|id| app.mailbox.threads.iter().any(|t| &t.id == id))).map_err(gone)?;
+    expect("restored mail leaves the Trash list", still, false)?;
+    this.update(cx, |app, cx| app.select_folder("inbox", None, cx)).map_err(gone)?;
+    settle(this, cx, "the Inbox after 恢复").await?;
+    expect("everything stored as before", stored(&core, cx, &ids).await?, before_all.clone())?;
+    say!("恢复 in the Trash: both back in the Inbox");
+
     // ---------------------------------------------------------------- keys: X, ⌘A, Escape
     let at = row_point(this, cx, &ids[1]).await?;
     click(this, cx, at, Modifiers::default()).await?;
@@ -426,6 +596,45 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     opened(this, &core, cx, &ids[4], &ids, &mut before_all).await?;
     say!("row focus: click, Tab, Shift+Tab, Enter, Space");
 
+    // ---------------------------------------------------------------- Tab past either end
+    // React's DOM, as WebKit tabs through it with full keyboard access off: nothing before
+    // the rows; after them the open letter's frame; past either end, out of the page.
+    let at = row_point(this, cx, &ids[0]).await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    opened(this, &core, cx, &ids[0], &ids, &mut before_all).await?;
+    wait_until(this, cx, "the letter's body", |app| app.primary_card().is_some_and(|c| c.focus.is_some())).await?;
+    let body = this.update(cx, |app, _| app.reader.thread.as_ref().and_then(|v| v.cards.iter().rposition(|c| c.body.is_some() && c.focus.is_some()))).map_err(gone)?.ok_or("no body")?;
+    keys(this, cx, &["shift-tab"]).await?;
+    expect("Shift+Tab before the first row: out of the page", stop(this, cx)?, (None, true))?;
+    keys(this, cx, &["tab"]).await?;
+    expect("Tab from nothing: the first row", stop(this, cx)?, (Some(TabStop::Row(ids[0].clone())), true))?;
+    expect("with its ring", this.update(cx, |app, _| app.multi.focus.as_ref().map(|f| f.visible)).map_err(gone)?, Some(true))?;
+    keys(this, cx, &["shift-tab", "shift-tab"]).await?;
+    expect("Shift+Tab from nothing: the letter (its frame)", stop(this, cx)?, (Some(TabStop::Body(body)), false))?;
+    keys(this, cx, &["tab"]).await?;
+    expect("Tab past the letter: out of the page", stop(this, cx)?, (None, true))?;
+    keys(this, cx, &["shift-tab", "shift-tab"]).await?;
+    // Back from the letter: the last row the virtualizer has drawn, 8 below those in view.
+    let drawn_last = this
+        .update(cx, |app, _| {
+            let first = app.list_state.logical_scroll_top().item_ix;
+            let bottom = app.list_state.viewport_bounds().bottom();
+            let mut last = first;
+            while last + 1 < app.rows.len() && app.list_state.bounds_for_item(last + 1).is_some_and(|b| b.top() < bottom) {
+                last += 1;
+            }
+            let end = (last + 8).min(app.rows.len() - 1);
+            app.rows[..=end].iter().rev().find_map(|r| match r {
+                Row::Thread(i) => app.mailbox.threads.get(*i).map(|t| t.id.clone()),
+                _ => None,
+            })
+        })
+        .map_err(gone)?
+        .ok_or("no rows")?;
+    let loaded = this.update(cx, |app, _| app.mailbox.threads.len()).map_err(gone)?;
+    expect("Shift+Tab from the letter: the last row drawn", stop(this, cx)?, (Some(TabStop::Row(drawn_last.clone())), true))?;
+    say!("Tab past either end: out of the page; Shift+Tab from the letter to {drawn_last} (of {loaded} loaded)");
+
     // ---------------------------------------------------------------- widths
     let wide = resize(this, cx, 1280.).await?;
     // A screen narrower than 1280px (1024×768 on some CI machines) keeps the window narrower;
@@ -442,6 +651,16 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let at963 = resize(this, cx, 963.).await?;
     expect("963: one column, the open conversation", (at963.narrow, at963.sidebar_folded, at963.pane), (true, false, Some(Pane::Reader)))?;
     expect("963: the list hidden", this.update(cx, |app, _| app.list_shown()).map_err(gone)?, false)?;
+    // Only the letter's frame is in the page now: the rows left it, and their focus with them.
+    keys(this, cx, &["tab"]).await?;
+    let narrow_body = stop(this, cx)?;
+    if !matches!(narrow_body, (Some(TabStop::Body(_)), false)) {
+        return Err(format!("963: Tab from nothing should reach the letter, not {narrow_body:?}"));
+    }
+    keys(this, cx, &["tab"]).await?;
+    expect("963: Tab past the letter", stop(this, cx)?, (None, true))?;
+    keys(this, cx, &["shift-tab"]).await?;
+    expect("963: Shift+Tab back to it", stop(this, cx)?, narrow_body)?;
     // 返回列表: the 32px pill at the reader's left, 16px in, in the 52px toolbar.
     let back = back_point(this, cx)?;
     click(this, cx, back, Modifiers::default()).await?;

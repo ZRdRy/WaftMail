@@ -121,28 +121,37 @@ fn system_checks_are_the_defaults() -> bool {
 }
 
 fn run_demo() -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
+    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .args(["--lang", "en", "--theme", "light", "--demo", "text-menu-e2e"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("start the app");
+    // Read as it comes, so a demo that stalls still shows how far it got.
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    };
+    let out = read(Box::new(child.stdout.take().unwrap()));
+    let err = read(Box::new(child.stderr.take().unwrap()));
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
-            break status;
+            break Some(status);
         }
         if started.elapsed() > Duration::from_secs(90) {
             let _ = child.kill();
-            panic!("--demo text-menu-e2e did not finish in 90s");
+            let _ = child.wait();
+            break None;
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-    let mut err = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    let (out, err) = (out.join().unwrap(), err.join().unwrap());
     println!("{out}{err}");
+    let Some(status) = status else { panic!("--demo text-menu-e2e did not finish in 90s; it printed:\n{out}{err}") };
     assert!(status.success(), "the client failed: {status}");
     out
 }

@@ -168,6 +168,9 @@ pub struct ElementData {
     /// WAFTMAIL: the density of the source an `<img>` chose (`srcset.rs`): 2 for a `2x`
     /// candidate, a width descriptor over the slot's size. Its natural size is divided by it.
     pub image_density: f32,
+    /// WAFTMAIL: an `<img>` with no picture to show, drawn as WebKit draws one: a box the
+    /// size of its `alt` text, outlined, holding that text (`crate::broken_image`).
+    pub broken_image: Option<Box<crate::broken_image::BrokenImage>>,
 }
 
 /// WAFTMAIL: an edge of a split inline (an inline holding blocks) in an anonymous block.
@@ -401,6 +404,7 @@ impl Clone for ElementData {
             ruby_annotation_over: 0.0,
             ruby_overhang: 0.0,
             image_density: self.image_density,
+            broken_image: self.broken_image.as_ref().map(|broken| Box::new(broken.cloned_state())),
         }
     }
 }
@@ -525,6 +529,7 @@ impl ElementData {
             ruby_annotation_over: 0.0,
             ruby_overhang: 0.0,
             image_density: 1.0,
+            broken_image: None,
         };
         data.flush_is_focussable();
         data.flush_link_state();

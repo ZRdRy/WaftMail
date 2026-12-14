@@ -17,6 +17,10 @@ app is responsible for at each sample):
 - fall-back: median total over the last 30 s of the cool-down.
 - trend: least-squares slope of the total over the activity, MB per minute.
 - CPU / GPU / disk / energy: the sum over processes of each counter's growth in the window.
+- latencies: the driver's `ms=` for each event, counted only if the client was the frontmost
+  app from the input to the frame (frontmost.json, from WindowServer's log; frontmost.py fills
+  it in for older runs); the others are counted as dropped. `restore` and `show` are exempt:
+  their input is what brings the client to the front.
 """
 import csv
 import json
@@ -27,7 +31,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frontmost  # noqa: E402
+
 MB = 1024 * 1024
+# Latencies whose input brings the client to the front: not filtered by the frontmost app.
+TO_FRONT = ("restore", "show")
 
 
 def kind_of(name: str, app: str) -> str:
@@ -262,8 +271,19 @@ def run_metrics(d: Path, tag: str):
     r["data_growth_mb"] = (meta.get("data_bytes_after", 0) - meta.get("data_bytes_before", 0)) / MB
     if "webkit_bytes_after" in meta:
         r["webkit_dirs_mb"] = sum(meta["webkit_bytes_after"].values()) / MB
-    # Latencies.
-    lat = defaultdict(list)
+    # Latencies, while the client was in front (see the docstring).
+    fm = None
+    if (d / "frontmost.json").exists():
+        fm = json.loads((d / "frontmost.json").read_text())
+        if not fm.get("log_lines"):
+            fm = None
+    r["frontmost_known"] = fm is not None
+    share = frontmost.activity_share(d)
+    if share is not None:
+        r["front_pct"] = 100 * share
+    if fm is not None and ev("first-list-frame"):
+        r["startup_in_front"] = frontmost.frontmost_at(fm, ev("first-list-frame")[0][0]) == fm["client"]
+    lat, dropped = defaultdict(list), defaultdict(int)
     for t, name, f in events:
         if "ms" in f:
             try:
@@ -277,11 +297,20 @@ def run_metrics(d: Path, tag: str):
                 key = f"translate-{f.get('dir', '')}"
                 if f.get("status") == "failed":
                     key += "-failed"
+            if fm is not None and name not in TO_FRONT and not frontmost.client_in_front(fm, t - ms, t):
+                dropped[key] += 1
+                continue
             lat[key].append(ms)
     r["latency"] = dict(lat)
+    r["latency_dropped"] = dict(dropped)
     sc = ev("scroll")
     if sc:
-        r["scroll"] = [{k: float(v) for k, v in f.items()} for _, _, f in sc]
+        # As the latencies: only scrolls during which the client was in front (GPUI draws an
+        # inactive window at most every 33 ms).
+        kept = [(t, f) for t, _, f in sc
+                if fm is None or frontmost.client_in_front(fm, t - float(f.get("seconds", 0)) * 1000, t)]
+        r["scroll"] = [{k: float(v) for k, v in f.items()} for _, f in kept]
+        r["scroll_dropped"] = len(sc) - len(kept)
     # Footprint tool, end of activity and end of cool-down: total and top categories.
     for which in ("footprint-end-activity", "footprint-end"):
         p = d / f"{which}.json"
@@ -382,15 +411,17 @@ def tables(runs, tag):
                 cells.append(fmt(stats([r.get("steady_by_kind", {}).get(k) for r in rs])))
             out.append(f"| {s} | {app} | " + " | ".join(cells) + " |")
     out.append("\n### CPU, GPU, energy during the activity; disk over the whole run (median (min–max))\n")
-    out.append("| Scenario | App | Activity s | CPU s | CPU % of a core | GPU % | Energy J | Disk read MB | Disk written MB | Data dir growth MB | WebKit dirs MB | Start-up CPU s |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    out.append("*In front*: the part of the activity during which the client was the frontmost app. "
+               "Behind another app, the native client draws at most every 33 ms, which lowers its CPU and GPU.\n")
+    out.append("| Scenario | App | Activity s | In front % | CPU s | CPU % of a core | GPU % | Energy J | Disk read MB | Disk written MB | Data dir growth MB | WebKit dirs MB | Start-up CPU s |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for s in scen:
         for app in ("desktop", "native"):
             rs = by.get((s, app), [])
             if not rs:
                 continue
             g = lambda k: stats([r.get(k) for r in rs])
-            out.append(f"| {s} | {app} | {fmt(g('activity_s'))} | {fmt(g('cpu_s_activity'), 1)} | {fmt(g('cpu_pct_activity'), 1)} | {fmt(g('gpu_pct_activity'), 2)} | {fmt(g('energy_j_activity'), 0)} | {fmt(g('disk_read_mb'), 1)} | {fmt(g('disk_written_mb'), 1)} | {fmt(g('data_growth_mb'), 2)} | {fmt(g('webkit_dirs_mb'), 2)} | {fmt(g('cpu_s_startup'), 2)} |")
+            out.append(f"| {s} | {app} | {fmt(g('activity_s'))} | {fmt(g('front_pct'))} | {fmt(g('cpu_s_activity'), 1)} | {fmt(g('cpu_pct_activity'), 1)} | {fmt(g('gpu_pct_activity'), 2)} | {fmt(g('energy_j_activity'), 0)} | {fmt(g('disk_read_mb'), 1)} | {fmt(g('disk_written_mb'), 1)} | {fmt(g('data_growth_mb'), 2)} | {fmt(g('webkit_dirs_mb'), 2)} | {fmt(g('cpu_s_startup'), 2)} |")
     idle = [(app, by.get(("idle", app), [])) for app in ("desktop", "native")]
     if any(rs for _, rs in idle):
         out.append("\n### Idle (after the first minute of the 5-minute idle run)\n")
@@ -400,15 +431,20 @@ def tables(runs, tag):
             g = lambda k: stats([r.get(k) for r in rs])
             out.append(f"| {app} | {len(rs)} | {fmt(g('idle_cpu_pct'), 2)} | {fmt(g('idle_gpu_pct'), 3)} | {fmt(g('idle_cpu_pct_first_min'), 2)} |")
     out.append("\n### Start-up (spawn → first frame with the list), every run of this series\n")
-    out.append("| App | runs | median ms | p90 ms | min ms | max ms |")
-    out.append("|---|---|---|---|---|---|")
+    out.append("| App | runs | median ms | p90 ms | min ms | max ms | client in front at its first frame |")
+    out.append("|---|---|---|---|---|---|---|")
     for app in ("desktop", "native"):
         xs = [r["startup_ms"] for r in runs if r["app"] == app and "startup_ms" in r]
+        front = [r["startup_in_front"] for r in runs if r["app"] == app and "startup_in_front" in r]
         if xs:
-            out.append(f"| {app} | {len(xs)} | {statistics.median(xs):.0f} | {pct(xs, 0.9):.0f} | {min(xs):.0f} | {max(xs):.0f} |")
+            out.append(f"| {app} | {len(xs)} | {statistics.median(xs):.0f} | {pct(xs, 0.9):.0f} | {min(xs):.0f} | {max(xs):.0f} | "
+                       f"{sum(front)} of {len(front)} known |")
     out.append("\n### Latencies (ms): pooled over repetitions — median / p95 / max (n), and the range of per-run medians\n")
-    out.append("| Event | Scenario | App | median | p95 | max | n | per-run medians |")
-    out.append("|---|---|---|---|---|---|---|---|")
+    out.append("Only events during which the client was the frontmost app (WindowServer's log); \"dropped\" counts "
+               "the others, when another app was in front (`restore` and `show` bring the client to the front "
+               "themselves and are all kept).\n")
+    out.append("| Event | Scenario | App | median | p95 | max | n | dropped | per-run medians |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
     for s in scen:
         for key in LAT_KEYS:
             for app in ("desktop", "native"):
@@ -417,18 +453,22 @@ def tables(runs, tag):
                 if not pooled:
                     continue
                 meds = [statistics.median(r["latency"][key]) for r in rs if r.get("latency", {}).get(key)]
-                out.append(f"| {key} | {s} | {app} | {statistics.median(pooled):.1f} | {pct(pooled, 0.95):.1f} | {max(pooled):.1f} | {len(pooled)} | {min(meds):.1f}–{max(meds):.1f} |")
+                gone = sum(r.get("latency_dropped", {}).get(key, 0) for r in rs)
+                out.append(f"| {key} | {s} | {app} | {statistics.median(pooled):.1f} | {pct(pooled, 0.95):.1f} | {max(pooled):.1f} | {len(pooled)} | {gone} | {min(meds):.1f}–{max(meds):.1f} |")
     sc = [(app, [x for r in by.get(("scroll:10", app), []) for x in r.get("scroll", [])]) for app in ("desktop", "native")]
     if any(x for _, x in sc):
         out.append("\n### Scrolling (2000 px/s for 10 s; frame-to-frame intervals)\n")
-        out.append("| App | runs | frames/s | p50 ms | p95 ms | p99 ms | max ms | > 2× median | > 50 ms |")
-        out.append("|---|---|---|---|---|---|---|---|---|")
+        out.append("Only scrolls during which the client was the frontmost app; \"dropped\" counts the others.\n")
+        out.append("| App | runs | dropped | frames/s | p50 ms | p95 ms | p99 ms | max ms | > 2× median | > 50 ms |")
+        out.append("|---|---|---|---|---|---|---|---|---|---|")
         for app, xs in sc:
+            gone = sum(r.get("scroll_dropped", 0) for r in by.get(("scroll:10", app), []))
             if not xs:
+                out.append(f"| {app} | 0 | {gone} | – | – | – | – | – | – | – |")
                 continue
             g = lambda k: stats([x[k] for x in xs])
             fps = stats([x["frames"] / x["seconds"] for x in xs if x.get("seconds")])
-            out.append(f"| {app} | {len(xs)} | {fmt(fps)} | {fmt(g('p50'), 1)} | {fmt(g('p95'), 1)} | {fmt(g('p99'), 1)} | {fmt(g('max'), 1)} | {fmt(g('over2x'))} | {fmt(g('stalls50'))} |")
+            out.append(f"| {app} | {len(xs)} | {gone} | {fmt(fps)} | {fmt(g('p50'), 1)} | {fmt(g('p95'), 1)} | {fmt(g('p99'), 1)} | {fmt(g('max'), 1)} | {fmt(g('over2x'))} | {fmt(g('stalls50'))} |")
     rd = [(app, by.get(("read:1000", app), [])) for app in ("desktop", "native")]
     if any(rs for _, rs in rd):
         out.append("\n### Reading 100 / 500 / 1000 mails in a row: total memory (MB) over the 5 s before each mark\n")
@@ -598,7 +638,10 @@ def charts(root: Path, tag: str, out: Path, runs):
     scen_dirs = defaultdict(dict)
     for app in ("desktop", "native"):
         for d in sorted((base / app).glob("*")) if (base / app).exists() else []:
-            scen_dirs[d.name][app] = sorted(d.glob("rep*"))
+            # Finished runs only (run.py writes meta.json last).
+            reps = sorted(r for r in d.glob("rep*") if (r / "meta.json").exists())
+            if reps:
+                scen_dirs[d.name][app] = reps
     made = []
     for scen, apps in scen_dirs.items():
         fig, ax = plt.subplots(figsize=(8, 4.2))
@@ -776,6 +819,11 @@ def main():
     for tagdir in sorted(p for p in root.iterdir() if p.is_dir()):
         runs = []
         for meta in sorted(tagdir.glob("*/*/rep*/meta.json")):
+            if not (meta.parent / "frontmost.json").exists():
+                try:  # runs from before run.py recorded it: WindowServer's log still has it for days
+                    frontmost.record(meta.parent)
+                except Exception as e:
+                    print(f"frontmost: {meta.parent}: {e}", file=sys.stderr)
             try:
                 runs.append(run_metrics(meta.parent, tagdir.name))
             except Exception as e:  # a broken run is reported, not hidden

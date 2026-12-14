@@ -782,12 +782,12 @@ impl WaftApp {
         }
         let core = self.mailbox.core.clone();
         let task_id = id.clone();
-        let task = cx.background_spawn(async move {
+        let task = cx.background_spawn(crate::app::saves::guarded(async move {
             match core {
                 Some(core) => core.set_message_spam(&task_id, spam).map_err(|e| e.message().to_owned()),
                 None => Ok(()),
             }
-        });
+        }));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -822,7 +822,7 @@ impl WaftApp {
             self.toast(ToastKind::Success, done, None, cx);
             return;
         };
-        let task = cx.background_spawn(async move { core.undo_message_spam(&id).map_err(|e| e.message().to_owned()) });
+        let task = cx.background_spawn(crate::app::saves::guarded(async move { core.undo_message_spam(&id).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {

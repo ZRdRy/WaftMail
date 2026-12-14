@@ -140,6 +140,15 @@ fn floor_to_layout_unit(value: f32) -> f32 {
     (value * 64.).floor() / 64.
 }
 
+/// WAFTMAIL: `value` rounded up to WebKit's 1/64px layout units, as WebKit hands out the min-
+/// and max-content widths of inline content (`ceiledLayoutUnit` in
+/// `InlineFormattingContext::minimumMaximumContentSize`): "text " in bold italic and "text" in
+/// bold system font at 21.75px make a line of 84.7388px, whose shrink-to-fit box is 84.75px wide.
+/// The float noise of a width that is a whole number of 1/64px isn't rounded up.
+fn ceil_to_layout_unit(value: f32) -> f32 {
+    (value * 64. - 1e-3).ceil() / 64.
+}
+
 /// Lay out the next line into `slot` (content-box relative, in CSS px)
 #[cfg(feature = "floats")]
 fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack: f32) {
@@ -717,8 +726,8 @@ impl LayoutPassState<'_> {
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
                 let content_sizes = inline_layout.layout.calculate_content_widths();
-                let min_content_width = content_sizes.min / scale;
-                let max_content_width = content_sizes.max / scale;
+                let min_content_width = ceil_to_layout_unit(content_sizes.min / scale);
+                let max_content_width = ceil_to_layout_unit(content_sizes.max / scale);
 
                 #[cfg(feature = "floats")]
                 let float_width = match available_space.width {

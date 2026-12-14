@@ -658,11 +658,15 @@ function buttonWith(text: string, root: ParentNode = document) {
  * - add-account: 添加邮箱账号 open on its providers; "-<preset id>" (qq, customImap, outlook,
  *   gmail, zoho) with that provider's card clicked; "-result": 自定义邮箱 with an address,
  *   a password and the servers typed, then 测试收发连接 refused (the mocked server says the
- *   password is wrong); "-domains": QQ 邮箱 with its domain menu open.
+ *   password is wrong); "-domains": QQ 邮箱 with its domain menu open; "-receive-only":
+ *   自定义邮箱 with an address, a password and the IMAP server typed, then 仅收信 ticked.
  * - strip-reauth: Lumen's password refused (`needsReauth`), the strip under the list;
  *   "strip-password": its 更新密码 clicked; "strip-syncing": Alex Chen's sync under way.
  * - settings-accounts-edit / -remove / -password / -storage: Settings › 账号 with Alex Chen's
  *   编辑邮箱, Alex Chen's 移除账号, Lumen's 更新密码 or 本地存储's 管理 clicked.
+ * - settings-accounts-receive-only: Settings › 账号 with Lumen receiving only (`RECEIVE_ONLY`);
+ *   "settings-accounts-password-receive-only" and "strip-password-receive-only": Lumen also
+ *   never synced and its password refused, its 更新密码 clicked there.
  */
 async function openAccountDemo(demo: string) {
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -670,12 +674,14 @@ async function openAccountDemo(demo: string) {
   if (demo.startsWith("add-account")) {
     store.setAddAccountOpen(true);
     await pause(700);
-    const preset = demo === "add-account-result" ? "customImap" : demo === "add-account-domains" ? "qq" : demo.slice("add-account-".length);
+    const preset = demo === "add-account-result" || demo === "add-account-receive-only" ? "customImap"
+      : demo === "add-account-domains" ? "qq" : demo.slice("add-account-".length);
     const chosen = providerPresets.find((p) => p.id === preset);
     if (demo === "add-account" || !chosen) return;
     const card = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => {
       const text = b.textContent ?? "";
-      return preset === "customImap" ? text.startsWith(chosen.name) : text.startsWith(SHORT_TITLES[preset] ?? chosen.name);
+      // The card's title as shown, in the page's language.
+      return preset === "customImap" ? text.startsWith(uiText(chosen.name)) : text.startsWith(uiText(SHORT_TITLES[preset] ?? chosen.name));
     });
     card?.click();
     await pause(700);
@@ -689,6 +695,14 @@ async function openAccountDemo(demo: string) {
       buttonWith("测试收发连接")?.click();
       await pause(900);
     }
+    if (demo === "add-account-receive-only") {
+      typeInto(document.querySelector<HTMLInputElement>("#waft-account-email"), "alex@lumen.example");
+      typeInto(document.querySelector<HTMLInputElement>("#waft-account-password"), "lumen-app-password");
+      typeInto(document.querySelector<HTMLInputElement>("#waft-incoming-host"), "imap.lumen.example");
+      await pause(200);
+      document.querySelector<HTMLInputElement>("#waft-receive-only")?.click();
+      await pause(700);
+    }
     if (demo === "add-account-domains") {
       document.querySelector<HTMLElement>("[data-address-domain]")?.dispatchEvent(
         new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }),
@@ -697,9 +711,9 @@ async function openAccountDemo(demo: string) {
     }
     return;
   }
-  if (demo === "strip-password") {
+  if (demo === "strip-password" || demo === "strip-password-receive-only") {
     await pause(300);
-    buttonWith("更新密码")?.click();
+    buttonWith(uiText("更新密码"))?.click();
     await pause(700);
     return;
   }
@@ -718,7 +732,9 @@ async function openAccountDemo(demo: string) {
     const row = (email: string) => rows.find((r) => r.textContent?.includes(email)) ?? document;
     if (demo === "settings-accounts-edit" || demo.startsWith("settings-accounts-groups")) buttonWith("编辑邮箱", row("alex.chen@example.test"))?.click();
     if (demo === "settings-accounts-remove") buttonWith("移除账号", row("alex.chen@example.test"))?.click();
-    if (demo === "settings-accounts-password") buttonWith("更新密码", row("alex@lumen.example"))?.click();
+    if (demo === "settings-accounts-password" || demo === "settings-accounts-password-receive-only") {
+      buttonWith(uiText("更新密码"), row("alex@lumen.example"))?.click();
+    }
     if (demo === "settings-accounts-storage") buttonWith("管理")?.click();
     await pause(900);
   }
@@ -1151,11 +1167,23 @@ function settingsAnswer(command: string, options: MountOptions, args: Record<str
   }
 }
 
+/** The demos with Lumen receiving only (the native client's `SampleServers`). */
+const RECEIVE_ONLY = ["settings-accounts-receive-only", "settings-accounts-password-receive-only", "strip-password-receive-only"];
+
 export function mount(options: MountOptions) {
   fixClock();
   if (options.demo?.startsWith("sidebar-tree")) folders = [...data.folders, ...TREE_FOLDERS].map(toFolder);
   // The strip demos: Lumen's server stopped taking its password.
   if (options.demo === "strip-reauth" || options.demo === "strip-password" || options.demo === "motion-strip-password") accounts[1].needsReauth = true;
+  if (RECEIVE_ONLY.includes(options.demo ?? "")) {
+    // 仅收信 as the app stores it: no outgoing server.
+    accounts[1].serverConfig = { ...accounts[1].serverConfig, receiveOnly: true, smtpHost: "", smtpPort: 0, smtpTls: "" };
+    // Never synced, its password refused: 更新密码 shows the servers it signs in to.
+    if (options.demo !== "settings-accounts-receive-only") {
+      accounts[1].needsReauth = true;
+      accounts[1].lastSyncedAt = null;
+    }
+  }
   // Captures show every motion animation at its end state; the "motion-" demos run them.
   MotionGlobalConfig.skipAnimations = !options.demo?.startsWith("motion-");
   if (options.demo?.startsWith("motion-")) (window as { __waftMotion?: unknown }).__waftMotion = MOTION;

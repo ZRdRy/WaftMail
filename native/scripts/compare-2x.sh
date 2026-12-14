@@ -8,7 +8,10 @@
 # Usage: scripts/compare-2x.sh <theme> [filter] [--scale S]
 # WAFT_COMPARE_OUT=dir writes there instead of target/compare-2x.
 # --scale 1 gives compare.sh's numbers (the off-screen drawing adds no difference of its own).
-# Uses target/release/waftmail-reader-snapshot as built; the run holds scripts/locked.sh's lock.
+# Uses waftmail-reader-snapshot and image-diff as built, from target/release, or from
+# $WAFT_ARTIFACTS when set (the test lane's own build: it opens no window, so it may run there
+# with WAFT_LANE=test); WAFT_READER_BIN=<path> picks another reader-snapshot. The run holds a
+# scripts/locked.sh lane.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "${WAFT_BUILD_LOCK_HELD:-}" != 1 ]]; then
@@ -22,6 +25,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 frames=target/frames; out="${WAFT_COMPARE_OUT:-target/compare-2x}"
+bins=${WAFT_ARTIFACTS:-target/release}
+reader=${WAFT_READER_BIN:-$bins/waftmail-reader-snapshot}
 mkdir -p "$out"
 [[ -x target/webkit-snapshot && target/webkit-snapshot -nt scripts/webkit-snapshot.swift ]] \
   || swiftc -O scripts/webkit-snapshot.swift -o target/webkit-snapshot
@@ -31,7 +36,7 @@ dark=""; [[ "$theme" != light ]] && dark="--dark"
 # a negative heightDelta.
 max_height=$(awk -v s="$scale" 'BEGIN { m = int(32000 / s); print (m < 30000 ? m : 30000) }')
 args=(--width 716 --theme "$theme" --frame-only --max-height "$max_height" --scale "$scale"); [[ -n "$filter" ]] && args+=(--only "$filter")
-./target/release/waftmail-reader-snapshot "$frames" "$out" "${args[@]}" >/dev/null
+"$reader" "$frames" "$out" "${args[@]}" >/dev/null
 summary="$out/summary.$theme.jsonl"; : > "$summary"
 for frame in "$frames"/*."$theme".html; do
   slug="$(basename "$frame" ".$theme.html")"
@@ -39,7 +44,7 @@ for frame in "$frames"/*."$theme".html; do
   base="$out/$slug.$theme.webkit.png"; native="$out/$slug.$theme.native.png"
   ./target/webkit-snapshot "$frame" "$base" 716 "$scale" $dark --hidpi >/dev/null
   [[ -f "$native" ]] || { echo "{\"slug\":\"$slug\",\"error\":\"no native image\"}" >> "$summary"; continue; }
-  result="$(./target/release/image-diff "$base" "$native" "$out/$slug.$theme")"
+  result="$("$bins/image-diff" "$base" "$native" "$out/$slug.$theme")"
   echo "{\"slug\":\"$slug\",${result#\{}" >> "$summary"
 done
 python3 - "$summary" "$out/native-unresolved-fonts.json" <<'PY'

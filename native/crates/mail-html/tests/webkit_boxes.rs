@@ -29,6 +29,18 @@ fn page_tolerance(html: &str) -> f64 {
     value[..end].parse().expect("a tolerance in pixels")
 }
 
+/// The display scale factor a page asks to be laid out for with
+/// `<meta name="device-scale" content="2">` (recorded with WebKit at that device scale
+/// factor), else 1: box edges and collapsed border halves snap to its device pixels.
+fn page_device_scale(html: &str) -> f32 {
+    let Some(start) = html.find(r#"<meta name="device-scale" content=""#) else {
+        return 1.0;
+    };
+    let value = &html[start + r#"<meta name="device-scale" content=""#.len()..];
+    let end = value.find('"').expect("a closed content attribute");
+    value[..end].parse().expect("a scale factor")
+}
+
 /// Inline elements: WebKit reports the font's content area as their top and height, Blitz
 /// the line box, so only their left edge and width are compared (as `scripts/box-diff.py`).
 const INLINE: &[&str] = &[
@@ -62,6 +74,7 @@ fn native_boxes(html: &str) -> Boxes {
             on_resource: Arc::new(|| {}),
         },
     );
+    doc.set_device_scale(page_device_scale(html));
     let layout = doc.layout(COLUMN_WIDTH);
     let mut boxes: Boxes = doc
         .element_boxes()

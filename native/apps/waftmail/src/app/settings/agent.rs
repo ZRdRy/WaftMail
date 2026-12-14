@@ -125,7 +125,7 @@ impl WaftApp {
                 state.saving = true;
                 state.request += 1;
                 let request = state.request;
-                let saved = cx.background_spawn(async move { core.save_agent_status(&access) });
+                let saved = cx.background_spawn(crate::app::saves::guarded(async move { core.save_agent_status(&access) }));
                 cx.spawn(async move |this, cx| {
                     let saved = saved.await;
                     let _ = this.update(cx, |app, cx| {

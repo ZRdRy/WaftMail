@@ -1,0 +1,176 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="1"><title>word-break: break-all and overflow-wrap as WebKit</title></head>
+<!-- Words with letters, digits, punctuation, URLs and CJK under word-break: break-all (a word that
+overflows breaks inside, not before punctuation; its min-content is its widest character) and
+overflow-wrap: anywhere / break-word, in blocks of several widths (their heights count the lines)
+and at min-content. -->
+<body style="margin:0;font:16px Helvetica, 'PingFang SC'"><div style="width:700px">
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:23px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:37px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:50px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:61px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:83px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:120px;word-break:break-all">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:23px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:37px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:50px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:61px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:83px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:120px;word-break:break-all">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:23px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:37px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:50px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:61px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:83px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:120px;word-break:break-all">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:23px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:37px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:50px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:61px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:83px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:120px;word-break:break-all">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:23px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:37px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:50px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:61px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:83px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:120px;word-break:break-all">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:23px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:37px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:50px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:61px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:83px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:120px;word-break:break-all">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:23px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:37px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:50px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:61px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:83px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="width:120px;word-break:break-all">“quoted”—text…with’punctuation</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:23px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:37px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:50px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:61px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:83px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="width:120px;word-break:break-all">中文abc。def、ghi「jkl」</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:23px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:37px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:50px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:61px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:83px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:120px;overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:23px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:37px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:50px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:61px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:83px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:120px;overflow-wrap:anywhere">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:23px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:37px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:50px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:61px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:83px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:120px;overflow-wrap:anywhere">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:23px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:37px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:50px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:61px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:83px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:120px;overflow-wrap:anywhere">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:23px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:37px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:50px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:61px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:83px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:120px;overflow-wrap:anywhere">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:23px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:37px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:50px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:61px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:83px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:120px;overflow-wrap:anywhere">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:23px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:37px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:50px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:61px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:83px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="width:120px;overflow-wrap:anywhere">“quoted”—text…with’punctuation</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:23px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:37px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:50px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:61px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:83px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="width:120px;overflow-wrap:anywhere">中文abc。def、ghi「jkl」</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:23px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:37px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:50px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:61px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:83px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="width:120px;overflow-wrap:break-word">abcdefghijklmnopqrstuvwxyz0123456789</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:23px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:37px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:50px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:61px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:83px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="width:120px;overflow-wrap:break-word">a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:23px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:37px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:50px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:61px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:83px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="width:120px;overflow-wrap:break-word">https://example.com/path/to/file_name.tar.gz?x=1&amp;y=2&amp;z=3</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:23px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:37px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:50px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:61px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:83px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="width:120px;overflow-wrap:break-word">unsubscribe@lumen-cloud.example &lt;mailto:unsubscribe@lumen-cloud.example&gt;</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:23px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:37px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:50px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:61px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:83px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="width:120px;overflow-wrap:break-word">Track LW-2026-0412-AB.CD.EF-998877665544 now</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:23px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:37px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:50px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:61px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:83px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="width:120px;overflow-wrap:break-word">(((abc))) [[[def]]] {{{ghi}}} a!b?c;d:e</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:23px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:37px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:50px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:61px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:83px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="width:120px;overflow-wrap:break-word">“quoted”—text…with’punctuation</div>
+<div style="display:inline-block;vertical-align:top;width:min-content;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:23px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:37px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:50px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:61px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:83px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+<div style="width:120px;overflow-wrap:break-word">中文abc。def、ghi「jkl」</div>
+</div></body></html>

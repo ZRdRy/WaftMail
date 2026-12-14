@@ -337,7 +337,12 @@ impl WaftApp {
                 let points = update_note_points(notice.notes.as_deref());
                 if points.is_empty() {
                     let accent = t.accent;
+                    // `inline-flex min-h-6` on the baseline of a line of the panel's 16px text:
+                    // the line is about a pixel taller than the button, which sits that much
+                    // lower (measured against WebKit's render).
                     vec![div()
+                        .h(px(25.))
+                        .pt(px(1.))
                         .flex()
                         .child(
                             div()

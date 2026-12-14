@@ -805,7 +805,8 @@ fn resolve_collapsed_borders(
     const COLUMN_GROUP: u8 = 1;
     const TABLE: u8 = 0;
 
-    let scale = doc.viewport.scale().max(1.0);
+    // WAFTMAIL: floored to the device pixels layout snaps to (`layout_device_scale`)
+    let scale = (doc.viewport.scale() * doc.layout_device_scale).max(1.0);
     let num_rows = rows.len();
     let num_columns = num_columns.max(1);
     // Which cell occupies each (row, column) slot

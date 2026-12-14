@@ -294,7 +294,7 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     let proxy_addr = runtime.block_on(proxy(&tls, ms.clone()));
     let proxy_url = format!("http://{proxy_addr}");
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command
         .arg("--data-dir")
         .arg(&data)

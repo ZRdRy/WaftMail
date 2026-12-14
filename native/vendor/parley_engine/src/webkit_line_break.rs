@@ -638,5 +638,7 @@ mod tests {
         assert_eq!(breaks("中“"), ["中".len()]);
         assert_eq!(breaks("a“"), Vec::<usize>::new());
         assert_eq!(breaks("中文"), ["中".len()]);
+        // ”中 breaks after the final quote.
+        assert_eq!(breaks("”中"), ["”".len()]);
     }
 }

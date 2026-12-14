@@ -141,14 +141,22 @@ pub fn request_of(draft: &Draft, api_key: Option<String>) -> SaveDecisionConfigR
     }
 }
 
-/// `clock(at)`: `toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" })`.
+/// `clock(at)`: `toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" })`, as
+/// WebKit writes it on macOS (the system's `jsc`): Traditional Chinese with CLDR's day periods.
 pub fn clock(ms: i64, lang: Lang) -> String {
     let at = chrono::Local.timestamp_millis_opt(ms).single().unwrap_or_else(chrono::Local::now);
     match lang {
         Lang::En => at.format("%I:%M %p").to_string(),
         Lang::ZhHant => {
-            let noon = if at.format("%p").to_string() == "AM" { "上午" } else { "下午" };
-            format!("{noon}{}", at.format("%I:%M"))
+            let period = match chrono::Timelike::hour(&at) {
+                0..=4 => "凌晨",
+                5..=7 => "清晨",
+                8..=11 => "上午",
+                12 => "中午",
+                13..=18 => "下午",
+                _ => "晚上",
+            };
+            format!("{period}{}", at.format("%I:%M"))
         }
         _ => at.format("%H:%M").to_string(),
     }
@@ -298,6 +306,8 @@ impl WaftApp {
             cx.new(|cx| {
                 let mut f = Field::new("", false, style, window, cx);
                 f.secure = secure;
+                // DecisionSettings' address and model have `spellCheck={false}`.
+                f.spellcheck = false;
                 f
             })
         };
@@ -774,13 +784,16 @@ impl WaftApp {
             page.saving += 1;
         }
         let req = request_of(&next, api_key);
+        // Written from now, after the saves asked for before it (`decision_save_request`);
+        // what each one comes back with is shown in that same order.
+        let save = self.decision_save_request(req, cx);
         let before = self.settings.decision.writes.take();
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         let task = cx.spawn(async move |this, cx| {
             if let Some(before) = before {
                 before.await;
             }
-            run_save(this, cx, next, req, done, after).await;
+            run_save(this, cx, next, save, done, after).await;
             let _ = tx.send(());
         });
         self.settings.decision.writes = Some(task);
@@ -790,10 +803,22 @@ impl WaftApp {
         })
     }
 
-    /// `saveDecisionConfig` (in memory without a core).
+    /// `saveDecisionConfig` (in memory without a core), started as it is asked for: written on
+    /// a thread of its own after the saves asked for before it (React chains them on
+    /// `queue.current`), and waited for at quit from then on (app/saves.rs), so a save queued
+    /// behind another still lands where React's would be lost.
     fn decision_save_request(&mut self, req: SaveDecisionConfigRequest, cx: &mut Context<Self>) -> Task<Result<DecisionConfig, String>> {
         match self.mailbox.core.clone() {
-            Some(core) => cx.background_spawn(async move { core.save_decision_config(req).map_err(|e| e.message().to_owned()) }),
+            Some(core) => {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let running = crate::app::saves::begin();
+                write_in_order(Box::new(move || {
+                    let _ = tx.send(core.save_decision_config(req).map_err(|e| e.message().to_owned()));
+                    drop(running);
+                }));
+                // A write that panicked (the panic is on stderr) comes back as an empty error.
+                cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err(String::new())) })
+            }
             None => {
                 let mut cfg = match decision_config_preview(&req) {
                     Ok(cfg) => cfg,
@@ -974,8 +999,28 @@ pub fn toggle_rule(rules: &str, example: &str) -> String {
     }
 }
 
-async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, next: Draft, req: SaveDecisionConfigRequest, done: Option<String>, after: After) {
-    let Ok(save) = this.update(cx, |app, cx| app.decision_save_request(req, cx)) else { return };
+/// The decision configuration's writes, one at a time in the order they were asked for (one
+/// that panics takes nothing else with it).
+fn write_in_order(job: Box<dyn FnOnce() + Send>) {
+    type Jobs = std::sync::Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>;
+    static LANE: std::sync::OnceLock<Jobs> = std::sync::OnceLock::new();
+    let lane = LANE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("waftmail-decision-writes".into())
+            .spawn(move || {
+                for job in rx {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })
+            .expect("start the decision settings' writer");
+        std::sync::Mutex::new(tx)
+    });
+    let _ = lane.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+}
+
+/// What a save came back with, shown once the saves before it have been.
+async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, next: Draft, save: Task<Result<DecisionConfig, String>>, done: Option<String>, after: After) {
     let result = save.await;
     let _ = this.update(cx, |app, cx| {
         let lang = app.lang;
@@ -997,6 +1042,7 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, next: Draft, req
                     app.toast(ToastKind::Success, done, None, cx);
                 }
             }
+            Err(e) if e.is_empty() => {}
             Err(e) => app.toast(ToastKind::Error, lang.diagnostic(&e), None, cx),
         }
         if let Some(page) = app.settings.decision.page.as_mut() {
@@ -1016,6 +1062,23 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, next: Draft, req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test's time as WebKit's `toLocaleTimeString(language, { hour: "2-digit", minute:
+    /// "2-digit" })` writes it (the system's `jsc`, macOS 27).
+    #[test]
+    fn the_clock_reads_as_to_locale_time_string() {
+        let at = |h| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, 5, h, 5, 0).unwrap().timestamp_millis();
+        let zh_hant = [(0, "凌晨12:05"), (5, "清晨05:05"), (9, "上午09:05"), (12, "中午12:05"), (13, "下午01:05"), (21, "晚上09:05")];
+        for (h, text) in zh_hant {
+            assert_eq!(clock(at(h), Lang::ZhHant), text);
+        }
+        assert_eq!(clock(at(0), Lang::En), "12:05 AM");
+        assert_eq!(clock(at(13), Lang::En), "01:05 PM");
+        for lang in [Lang::ZhCn, Lang::Ja, Lang::Fr, Lang::Es] {
+            assert_eq!(clock(at(0), lang), "00:05");
+            assert_eq!(clock(at(21), lang), "21:05");
+        }
+    }
 
     fn config(provider: &str, base: &str, model: &str, protocol: &str) -> DecisionConfig {
         DecisionConfig {
@@ -1084,5 +1147,25 @@ mod tests {
         assert_eq!(clock(ms, Lang::ZhCn), "14:05");
         assert_eq!(clock(ms, Lang::En), "02:05 PM");
         assert_eq!(clock(ms, Lang::ZhHant), "下午02:05");
+    }
+
+    #[test]
+    fn saves_are_written_in_the_order_asked_for_and_one_failing_stops_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for n in 0..5 {
+            let tx = tx.clone();
+            write_in_order(Box::new(move || {
+                // The first one takes longest: the ones asked for after it wait.
+                if n == 0 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if n == 2 {
+                    panic!("a write that fails");
+                }
+                tx.send(n).unwrap();
+            }));
+        }
+        let written: Vec<i32> = (0..4).map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+        assert_eq!(written, [0, 1, 3, 4]);
     }
 }

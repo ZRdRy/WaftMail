@@ -957,18 +957,25 @@ pub fn date_group(ms: i64, now_ms: i64, lang: Lang) -> String {
     lang.t(label)
 }
 
-/// The reader header's date: "12月10日 09:12" style (ThreadReader `formatFullDate`).
+/// The reader header's date: ThreadReader's `toLocaleString(locale, { month: "short", day:
+/// "numeric", hour: "2-digit", minute: "2-digit", hour12: false })`, with the year when it is
+/// from another year (`withYearWhenOlder`), as WebKit's ICU writes it on macOS (checked with
+/// the system's `jsc`): `12月10日 09:05`, `Dec 10 at 09:05`, `10 déc. à 09:05`, `10 dic, 09:05`.
 pub fn reader_date(ms: i64, now_ms: i64, lang: Lang) -> String {
+    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const FR: [&str; 12] = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+    const ES: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];
     let (d, now) = (local(ms), local(now_ms));
-    let (m, day, hm) = (d.month(), d.day(), d.format("%H:%M"));
-    let same_year = d.year() == now.year();
+    let (y, m, day, hm) = (d.year(), d.month(), d.day(), d.format("%H:%M"));
+    let same_year = y == now.year();
+    let ix = (m - 1) as usize;
+    let year = |sep: &str| if same_year { String::new() } else { format!("{sep}{y}") };
     match lang {
         Lang::ZhCn | Lang::ZhHant | Lang::Ja if same_year => format!("{m}月{day}日 {hm}"),
-        Lang::ZhCn | Lang::ZhHant | Lang::Ja => format!("{}年{m}月{day}日 {hm}", d.year()),
-        Lang::En if same_year => format!("{} {day}, {hm}", d.format("%b")),
-        Lang::En => format!("{} {day}, {}, {hm}", d.format("%b"), d.year()),
-        _ if same_year => format!("{day}/{m:02} {hm}"),
-        _ => format!("{day}/{m:02}/{} {hm}", d.year()),
+        Lang::ZhCn | Lang::ZhHant | Lang::Ja => format!("{y}年{m}月{day}日 {hm}"),
+        Lang::En => format!("{} {day}{} at {hm}", EN[ix], year(", ")),
+        Lang::Fr => format!("{day} {}{} à {hm}", FR[ix], year(" ")),
+        Lang::Es => format!("{day} {}{}, {hm}", ES[ix], year(" ")),
     }
 }
 

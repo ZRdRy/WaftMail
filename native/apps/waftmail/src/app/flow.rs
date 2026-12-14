@@ -1462,6 +1462,31 @@ mod tests {
         }
     }
 
+    /// The reader header's date (ThreadReader: `hour12: false`) as WebKit's `toLocaleString`
+    /// writes it in each language (the system's `jsc`, macOS 27): "at" in English, "à" in
+    /// French, no day period in Traditional Chinese.
+    #[test]
+    fn the_reader_heads_date_reads_as_to_locale_string() {
+        use crate::model::reader_date;
+        let now = ms(2026, 12, 10, 9, 30);
+        let cases = [
+            (Lang::ZhCn, ["12月10日 09:05", "12月5日 00:05", "12月5日 13:05", "9月30日 21:07", "2025年3月3日 21:07"]),
+            (Lang::ZhHant, ["12月10日 09:05", "12月5日 00:05", "12月5日 13:05", "9月30日 21:07", "2025年3月3日 21:07"]),
+            (Lang::En, ["Dec 10 at 09:05", "Dec 5 at 00:05", "Dec 5 at 13:05", "Sep 30 at 21:07", "Mar 3, 2025 at 21:07"]),
+            (Lang::Ja, ["12月10日 09:05", "12月5日 00:05", "12月5日 13:05", "9月30日 21:07", "2025年3月3日 21:07"]),
+            (Lang::Fr, ["10 déc. à 09:05", "5 déc. à 00:05", "5 déc. à 13:05", "30 sept. à 21:07", "3 mars 2025 à 21:07"]),
+            (Lang::Es, ["10 dic, 09:05", "5 dic, 00:05", "5 dic, 13:05", "30 sept, 21:07", "3 mar 2025, 21:07"]),
+        ];
+        let at = [ms(2026, 12, 10, 9, 5), ms(2026, 12, 5, 0, 5), ms(2026, 12, 5, 13, 5), ms(2026, 9, 30, 21, 7), ms(2025, 3, 3, 21, 7)];
+        for (lang, texts) in cases {
+            for (ms, text) in at.iter().zip(texts) {
+                assert_eq!(reader_date(*ms, now, lang), text, "{lang:?}");
+            }
+        }
+        assert_eq!(reader_date(ms(2025, 9, 30, 0, 7), now, Lang::Es), "30 sept 2025, 00:07");
+        assert_eq!(reader_date(ms(2025, 9, 30, 0, 7), now, Lang::Fr), "30 sept. 2025 à 00:07");
+    }
+
     #[test]
     fn progress_is_the_share_handled_rounded() {
         assert_eq!(progress_pct(0, 0), 100.);

@@ -4,8 +4,10 @@
   run.py <native|desktop> <scenario> <rep> --out RESULTS --golden GOLDEN --work WORK
          [--native-bin PATH] [--desktop-bin PATH] [--cooldown S] [--idle S] [--interval MS]
 
-One run at a time, nothing else of the benchmark beside it; bench.py runs them in order (under
-the build lock, scripts/locked.sh, with --locked).
+One run at a time, nothing else of the benchmark beside it; bench.py runs them in order. Both
+clients open windows, so a run must hold the build lane of scripts/locked.sh, which is the
+lane for everything that opens a window (`WAFT_LANE=build scripts/locked.sh run.py …`; bench.py
+and stallwatch.py do this themselves). run.py refuses to start without it.
 
 What it does:
 1. A fresh copy of the golden data directory (seed.py) for this run; for the desktop copy its
@@ -20,6 +22,7 @@ What it does:
    responsible for, by category) when the activity ends and at the end of the cool-down;
    `vmmap --summary` of the main process at the end (and `leaks` with --leaks).
 6. SIGTERM, then a summary of the machine state, data-directory sizes and the files.
+7. Which app was frontmost during the run, from WindowServer's log (frontmost.py).
 Everything goes to RESULTS/<app>/<scenario>/rep<rep>/.
 """
 import argparse
@@ -35,6 +38,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import frontmost  # noqa: E402
+
 NATIVE = HERE.parent.parent
 WEBKIT_DIRS = [Path.home() / "Library" / d / "WaftBench" for d in ("WebKit", "Caches", "HTTPStorages")]
 NO_PROXY = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
@@ -134,7 +140,9 @@ class LoadWatch(threading.Thread):
         return {"samples": len(s), "load_max": max(x[1] for x in s), "load_mean": round(sum(x[1] for x in s) / len(s), 2),
                 "builders_max": max(x[2] for x in s), "builders_seen": sum(1 for x in s if x[2] > 0),
                 "builders_cpu_max": round(max(x[3] for x in s), 1),
-                "test_lane_busy": sum(x[4] for x in s), "test_lane_holders": [h[:200] for h in self.test_lane]}
+                "test_lane_busy": sum(x[4] for x in s), "test_lane_holders": [h[:200] for h in self.test_lane],
+                # [epoch ms, load, compilers' CPU %, test lane held], to line stalls up with the load
+                "timeline": [[x[0], round(x[1], 1), round(x[3]), x[4]] for x in s]}
 
 
 def footprint(pid: int, out: Path) -> None:
@@ -162,6 +170,8 @@ def main() -> None:
     ap.add_argument("--print-libraries", action="store_true",
                     help="dyld prints every library the client loads, as it loads it, to stderr.log (DYLD_PRINT_LIBRARIES)")
     args = ap.parse_args()
+    if os.environ.get("WAFT_BUILD_LOCK_HELD") != "1" or os.environ.get("WAFT_LANE") != "build":
+        raise SystemExit("run.py opens a window: run it in the build lane (WAFT_LANE=build scripts/locked.sh …)")
 
     name = args.scenario.replace(":", "-")
     out = Path(args.out) / args.app / name / f"rep{args.rep}"
@@ -282,6 +292,10 @@ def main() -> None:
     time.sleep(1)
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     shutil.rmtree(work, ignore_errors=True)
+    try:
+        frontmost.record(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"frontmost: {e}", file=sys.stderr)
     print(f"{args.app} {args.scenario} rep{args.rep}: {status}")
 
 

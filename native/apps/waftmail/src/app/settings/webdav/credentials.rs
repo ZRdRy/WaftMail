@@ -118,6 +118,7 @@ impl WaftApp {
         let key = cx.new(|cx| {
             let mut input = TextInput::new("", style, window, cx);
             input.secret = true;
+            input.spellcheck = false;
             input
         });
         // `maxLength={64}`, `readOnly={busy}`; Return submits the step's form.

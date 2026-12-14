@@ -484,8 +484,24 @@ impl LayoutPassState<'_> {
                                     DEFAULT_OBJECT_SIZE,
                                 )
                             }
-                            ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
+                            // WAFTMAIL: the alt box of an `<img>` with no picture (`broken_image`).
+                            ImageData::None => (
+                                element_data
+                                    .broken_image
+                                    .as_ref()
+                                    .map(|broken| broken.intrinsic_sizes())
+                                    .unwrap_or_default(),
+                                taffy::Size::ZERO,
+                            ),
                         },
+                        SpecialElementData::None if element_data.broken_image.is_some() => (
+                            element_data
+                                .broken_image
+                                .as_ref()
+                                .map(|broken| broken.intrinsic_sizes())
+                                .unwrap_or_default(),
+                            taffy::Size::ZERO,
+                        ),
                         SpecialElementData::Canvas(_)
                         | SpecialElementData::SubDocument(_)
                         | SpecialElementData::None => {
