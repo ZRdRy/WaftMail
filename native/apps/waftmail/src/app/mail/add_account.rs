@@ -315,6 +315,8 @@ impl AddAccount {
                 imap_port: p.imap_port,
                 imap_tls: p.imap_tls,
                 pop3: None,
+                // The desktop's 仅收信 (`receiveOnly`) has no switch in this form yet.
+                receive_only: false,
                 smtp_host: p.smtp_host.clone(),
                 smtp_port: p.smtp_port,
                 smtp_tls: p.smtp_tls.clone(),
@@ -331,6 +333,7 @@ impl AddAccount {
                 port: port_number(&self.text(Field::Pop3Port, cx)),
                 security: self.pop3_security,
             }),
+            receive_only: false,
             smtp_host: self.text(Field::SmtpHost, cx).trim().to_owned(),
             smtp_port: port_number(&self.text(Field::SmtpPort, cx)),
             smtp_tls: self.smtp_tls.clone(),

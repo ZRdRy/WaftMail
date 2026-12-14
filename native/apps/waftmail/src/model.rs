@@ -620,6 +620,7 @@ impl Mailbox {
             is_unread: thread.unread,
             is_starred: thread.starred,
             is_answered: false,
+            is_sent: false,
             is_draft: thread.is_draft,
             is_spam: thread.folder == "spam",
             body_version: Some(1),

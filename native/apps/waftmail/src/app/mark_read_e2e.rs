@@ -174,6 +174,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
                     imap_port: ports[0],
                     imap_tls: true,
                     pop3: None,
+                    receive_only: false,
                     smtp_host: "127.0.0.1".into(),
                     smtp_port: ports[1],
                     smtp_tls: "tls".into(),

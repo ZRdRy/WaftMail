@@ -222,6 +222,7 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
             imap_port: imap,
             imap_tls: true,
             pop3: None,
+            receive_only: false,
             smtp_host: "127.0.0.1".into(),
             smtp_port: smtp,
             smtp_tls: "tls".into(),

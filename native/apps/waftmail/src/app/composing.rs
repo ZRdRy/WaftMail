@@ -163,6 +163,7 @@ impl WaftApp {
                 is_unread: thread.unread,
                 is_starred: thread.starred,
                 is_answered: false,
+                is_sent: false,
                 is_draft: false,
                 is_spam: false,
                 body_version: Some(1),
