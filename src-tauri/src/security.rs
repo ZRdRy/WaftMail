@@ -2257,6 +2257,7 @@ pub(crate) mod tests {
             is_unread: true,
             is_starred: false,
             is_answered: false,
+            is_sent: false,
             is_draft: false,
             is_spam: false,
             body_version: None,

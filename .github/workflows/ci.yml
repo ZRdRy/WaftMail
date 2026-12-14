@@ -75,6 +75,11 @@ jobs:
         run: pnpm test:unit
       - name: Check types and build frontend
         run: pnpm build
+      - name: Verify sign-in code dismissal while hovered
+        if: runner.os == 'macOS'
+        run: |
+          clang -fobjc-arc -framework AppKit -framework QuartzCore tests/macos/sign-in-notch.m -o "$RUNNER_TEMP/test-notch"
+          "$RUNNER_TEMP/test-notch"
       - name: Verify main-window titlebar in Chromium
         if: runner.os == 'macOS'
         env:

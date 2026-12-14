@@ -51,6 +51,7 @@ export interface ServerConfig {
   imapPort: number;
   imapTls: boolean;
   pop3?: Pop3Config;
+  receiveOnly?: boolean;
   smtpHost: string;
   smtpPort: number;
   smtpTls: string;
@@ -186,6 +187,7 @@ export interface MessageDetail {
   isUnread: boolean;
   isStarred: boolean;
   isAnswered?: boolean;
+  isSent?: boolean;
   isDraft: boolean;
   isSpam?: boolean;
   bodyVersion?: number;

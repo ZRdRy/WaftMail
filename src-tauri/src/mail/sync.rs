@@ -874,6 +874,7 @@ pub async fn send_message_now(
     let Some(account) = db.get_account(&req.account_id)? else {
         return Err("找不到发送账号".into());
     };
+    account.server_config.require_sending()?;
 
     let now = chrono::Utc::now().timestamp_millis();
     let send_id = uuid::Uuid::new_v4();

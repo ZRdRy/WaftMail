@@ -292,6 +292,9 @@ fn sent_rows_follow_the_last_outgoing_message_and_keep_the_conversation() {
     assert_eq!(unread.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [first_id.as_str()]);
     assert!(unread[0].is_unread);
     assert_eq!(db.get_thread_detail(&first_id).unwrap().unwrap().messages.len(), 2);
+    let messages = db.get_thread_view(&first_id, false).unwrap().unwrap().messages;
+    assert!(messages[0].is_sent);
+    assert!(!messages[1].is_sent);
 }
 
 #[test]
@@ -817,6 +820,27 @@ fn imap_folders_epochs_and_failed_upsert_keep_independent_messages() {
     assert!(now.summary.is_starred);
     assert!(!now.summary.is_unread);
     assert!(db.get_thread_detail(&t2).unwrap().is_some());
+}
+
+#[test]
+fn receive_only_survives_reopen_and_allows_drafts_but_never_queues_mail() {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
+    let id = account(&db);
+    let mut mailbox = db.get_account(&id).unwrap().unwrap();
+    assert!(serde_json::to_value(&mailbox.server_config).unwrap().get("receiveOnly").is_none());
+    mailbox.server_config.receive_only = true;
+    db.insert_account(&mailbox).unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db.get_account(&id).unwrap().unwrap().server_config.receive_only);
+    let draft = persist_draft(&db, req(&id), None).unwrap();
+    assert!(persist_draft(&db, req(&id), Some(1)).unwrap_err().contains("仅收信"));
+    assert!(db.claim_delivery(2).unwrap().is_none());
+    assert!(db.edit_draft(&draft, false).unwrap().is_some());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

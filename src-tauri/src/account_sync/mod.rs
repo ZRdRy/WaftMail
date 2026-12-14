@@ -183,9 +183,7 @@ impl Profile {
                 }
                 (AuthMethod::Password, Some(server)) => {
                     server.oauth_client_id.is_none()
-                        && valid_host(&server.smtp_host)
-                        && server.smtp_port != 0
-                        && matches!(server.smtp_tls.as_str(), "tls" | "starttls")
+                        && server.valid_outgoing_server()
                         && match &server.pop3 {
                             Some(pop3) => valid_host(&pop3.host) && pop3.port != 0,
                             None => valid_host(&server.imap_host) && server.imap_port != 0,

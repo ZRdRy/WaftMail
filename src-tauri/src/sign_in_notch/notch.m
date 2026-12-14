@@ -15,6 +15,7 @@ static const CGFloat kEar = 12;              // concave corner where the shape m
 static const CGFloat kCorner = 24;           // the open shape's bottom corners
 static const NSTimeInterval kShownFor = 15;  // without the pointer over it
 static const NSTimeInterval kAfterLeave = 4;
+static const NSTimeInterval kCopiedFor = 2.1;
 
 @interface WaftNotchPanel : NSPanel
 @end
@@ -132,6 +133,8 @@ static const CGFloat kIconGap = 6;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic) CGPathRef foldedPath;
 @property (nonatomic) CGPathRef openPath;
+@property (nonatomic) CGPathRef copiedPath;
+@property (nonatomic) NSRect copiedButtonFrame;
 @end
 
 static WaftNotch *current;
@@ -164,6 +167,7 @@ static BOOL reduce_motion(void) {
 - (void)dealloc {
     CGPathRelease(_foldedPath);
     CGPathRelease(_openPath);
+    CGPathRelease(_copiedPath);
 }
 
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
@@ -197,16 +201,40 @@ static BOOL reduce_motion(void) {
         [self fold];
         return;
     }
-    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [self copyCodeTo:NSPasteboard.generalPasteboard];
+}
+
+- (void)copyCodeTo:(NSPasteboard *)board {
     [board clearContents];
     // Clipboard managers leave concealed items out of their history.
     [board declareTypes:@[NSPasteboardTypeString, @"org.nspasteboard.ConcealedType"] owner:nil];
-    [board setString:self.payload forType:NSPasteboardTypeString];
+    if (![board setString:self.payload forType:NSPasteboardTypeString]) return;
     [board setString:@"" forType:@"org.nspasteboard.ConcealedType"];
-    [self.button setWord:self.done symbol:@"checkmark"];
     self.copied = YES;
-    self.hovered = NO;
-    self.hideAt = [NSDate dateWithTimeIntervalSinceNow:1.1];
+    // The confirmation has its own deadline. Hovering or leaving cannot extend it.
+    [self.timer invalidate];
+    self.timer = [NSTimer timerWithTimeInterval:kCopiedFor target:self selector:@selector(fold) userInfo:nil repeats:NO];
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+    self.panel.ignoresMouseEvents = YES;
+    for (NSView *view in self.content.subviews) {
+        if (view != self.button) view.hidden = YES;
+    }
+    [self.button setWord:self.done symbol:@"checkmark"];
+    self.button.layer.backgroundColor = NSColor.clearColor.CGColor;
+    BOOL reduce = reduce_motion();
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = reduce ? 0 : 0.24;
+        context.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1 :0.36 :1];
+        self.button.animator.frame = self.copiedButtonFrame;
+        CABasicAnimation *compact = [CABasicAnimation animationWithKeyPath:@"path"];
+        compact.fromValue = (__bridge id)(self.shape.presentationLayer.path ?: self.shape.path);
+        compact.toValue = (__bridge id)self.copiedPath;
+        compact.duration = context.duration;
+        compact.timingFunction = context.timingFunction;
+        [self.shape removeAnimationForKey:@"grow"];
+        self.shape.path = self.copiedPath;
+        if (!reduce) [self.shape addAnimation:compact forKey:@"compact"];
+    } completionHandler:nil];
 }
 
 - (void)fold {
@@ -234,19 +262,19 @@ static BOOL reduce_motion(void) {
         [self.shape addAnimation:fade forKey:@"fade"];
     } else {
         CABasicAnimation *shrink = [CABasicAnimation animationWithKeyPath:@"path"];
-        shrink.fromValue = (__bridge id)self.openPath;
+        shrink.fromValue = (__bridge id)self.shape.path;
         shrink.toValue = (__bridge id)self.foldedPath;
-        shrink.duration = 0.32;
-        shrink.beginTime = CACurrentMediaTime() + 0.06;
+        shrink.duration = 0.24;
+        shrink.beginTime = CACurrentMediaTime() + 0.04;
         shrink.fillMode = kCAFillModeBackwards;
-        shrink.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.4 :0 :0.7 :0.2];
+        shrink.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.4 :0 :0.2 :1];
         self.shape.path = self.foldedPath;
         [self.shape addAnimation:shrink forKey:@"fold"];
         // The folded shape is the notch itself, or nothing; hide what remains of the shadow.
         CABasicAnimation *shadow = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
         shadow.fromValue = @(self.shape.shadowOpacity);
         shadow.toValue = @0;
-        shadow.duration = 0.38;
+        shadow.duration = 0.28;
         self.shape.shadowOpacity = 0;
         [self.shape addAnimation:shadow forKey:@"shadow"];
     }
@@ -352,6 +380,9 @@ static WaftNotch *make_notch(NSRect frame, CGFloat notchWidth, CGFloat notchHeig
     buttonWidth = MAX(84, MAX(buttonWidth, [button fittingWidth]));
     [button setWord:action symbol:opensLink ? @"arrow.up.right" : @"doc.on.doc"];
     button.frame = NSMakeRect(right - buttonWidth, middle - 15, buttonWidth, 30);
+    CGFloat compactWidth = MAX(notchWidth + 24, buttonWidth + 32);
+    notch.copiedPath = notch_path(centre, top, compactWidth, band + 38, kEar, 18);
+    notch.copiedButtonFrame = NSMakeRect(centre - buttonWidth / 2, top - band - 32, buttonWidth, 30);
     [content addSubview:button];
 
     CGFloat textLeft = left + 34 + 12, textWidth = right - buttonWidth - 14 - textLeft;

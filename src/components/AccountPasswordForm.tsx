@@ -72,11 +72,13 @@ export function AccountPasswordForm({
     >
       {account.needsReauth && !account.lastSyncedAt && (
         <p className="break-words text-[11px] leading-relaxed text-[var(--waftmail-ink-3)]">
-          {uiText(
-            "收件服务器 {0} · 发件服务器 {1}",
-            account.serverConfig.pop3?.host ?? account.serverConfig.imapHost,
-            account.serverConfig.smtpHost,
-          )}
+          {account.serverConfig.receiveOnly
+            ? `${uiText("仅收信")} · ${account.serverConfig.pop3?.host ?? account.serverConfig.imapHost}`
+            : uiText(
+              "收件服务器 {0} · 发件服务器 {1}",
+              account.serverConfig.pop3?.host ?? account.serverConfig.imapHost,
+              account.serverConfig.smtpHost,
+            )}
         </p>
       )}
       {hint && (

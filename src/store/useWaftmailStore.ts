@@ -1,4 +1,4 @@
-import { latestReplyMessage, replyFields, signatureHtml, type ReplyMode } from "@/lib/reply";
+import { editAsNewFields, latestReplyMessage, replyFields, signatureHtml, type ComposeAction } from "@/lib/reply";
 import { readMessageBody, trimMessageBodyCache, warmMessageBody } from "@/lib/messageBody";
 import { senderChecks } from "@/lib/senderChecks";
 import { clearSanitizeCache } from "@/lib/emailSanitizer";
@@ -114,7 +114,7 @@ interface WaftmailState {
   triageFilter: string | null;
   translationConfig: TranslationConfig | null;
   syncStatus: Record<string, SyncStatusPayload>;
-  openReply: (source: MessageDetail | string, mode: ReplyMode) => Promise<void>;
+  openReply: (source: MessageDetail | string, mode: ComposeAction) => Promise<void>;
 
   // Actions
   bootstrap: () => Promise<void>;
@@ -1710,17 +1710,20 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
         : null;
       const msg = typeof source === "string" ? latestReplyMessage(thread?.messages ?? []) : source;
       if (!msg) throw new Error(uiText("找不到要回复或转发的原邮件"));
+      if (mode === "editAsNew" && (!msg.isSent || msg.isDraft)) return;
       const own = start.accounts.find((a) => a.id === msg.accountId)?.email ||
         thread?.summary.accountEmail || start.threads.find((t) => t.id === msg.threadId)?.accountEmail;
       if (mode !== "forward" && !own) throw new Error(uiText("找不到原邮件的发件账号，请刷新后重试"));
       const original = await readMessageBody(msg);
-      if (mode === "forward" && msg.attachments.length) loading = toast.loading(uiText("正在准备转发的原附件…"));
-      const attachments = mode === "forward" ? await api.prepareForwardAttachments(msg.id) : [];
+      const copyFiles = (mode === "forward" || mode === "editAsNew") && msg.attachments.length > 0;
+      if (copyFiles) loading = toast.loading(uiText(mode === "forward" ? "正在准备转发的原附件…" : "正在准备原附件…"));
+      const attachments = copyFiles ? await api.prepareForwardAttachments(msg.id) : [];
       const current = get();
       if (intent !== composeIntent || start.viewMode !== current.viewMode ||
           start.selectedThreadId !== current.selectedThreadId ||
           (start.viewMode === "flow" && start.threads[start.flowIndex]?.id !== current.threads[current.flowIndex]?.id)) return;
-      current.openCompose({ ...replyFields(original, mode, own), attachments });
+      const fields = mode === "editAsNew" ? editAsNewFields(original) : replyFields(original, mode, own);
+      current.openCompose({ ...fields, attachments });
     } catch (e) {
       toast.error(uiDiagnostic(e));
     } finally {

@@ -254,6 +254,25 @@ test("community feedback in the full desktop UI", async (t) => {
     await run("pasteScreenshot");
     await until("document.body.innerText.includes('截图.png') && community.stagedImages().length === 1");
     await screenshot("compose-paste-image");
+    const before = await read("document.querySelector('.tiptap').innerHTML");
+    for (const action of ["paste", "drop"]) {
+      const handled = await read(`(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(["PDF"], "${action} 报告.pdf", {type:"application/pdf"}));
+        data.items.add(new File(["DOCX"], "${action} 计划.docx"));
+        data.setData("text/plain", "C:\\\\chat\\\\private.docx");
+        const options = {bubbles:true, cancelable:true, clipboardData:data, dataTransfer:data};
+        const editor = document.querySelector(".tiptap");
+        return !editor.dispatchEvent("${action}" === "paste"
+          ? new ClipboardEvent("paste", options) : new DragEvent("drop", options));
+      })()`);
+      assert.ok(handled, action + " should attach the files and suppress path text");
+      await until(`document.body.innerText.includes('${action} 计划.docx')`);
+      assert.equal(await read("document.querySelector('.tiptap').innerHTML"), before);
+    }
+    assert.deepEqual(await read("community.stagedImages().slice(1).map(value => atob(value))"), ["PDF", "DOCX", "PDF", "DOCX"]);
+    await page.setViewport(520, 420);
+    await screenshot("compose-documents-narrow");
     assert.deepEqual(page.getApplicationErrors(), []);
   } finally {
     await browser.close();

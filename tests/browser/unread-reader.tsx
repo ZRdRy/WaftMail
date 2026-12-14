@@ -47,6 +47,16 @@ export function mount() {
     localStorage.setItem("waftmail.firstRun.tour", "1");
   } catch {}
   subjects.forEach((_, index) => letters.set(String(index), letter(index)));
+  const thread = letters.get("2")!;
+  thread.summary.isSent = true;
+  thread.summary.messageCount = 2;
+  thread.messages.unshift({
+    ...thread.messages[0], id: "sent", isSent: true, isUnread: false, subject: "Project plan",
+    from: { name: "Fixture", email: account.email }, replyTo: [],
+    to: [sender], cc: [{ name: "", email: "team@example.test" }], bcc: [{ name: "", email: "private@example.test" }],
+    htmlBody: '<p><strong>Original</strong> text</p><img src="https://tracker.example.test/pixel">',
+    attachments: [{ id: "file", messageId: "sent", filename: "plan.pdf", mimeType: "application/pdf", size: 3, isInline: false }],
+  });
   mockWindows("main");
   mockIPC(async (command, args) => {
     switch (command) {
@@ -59,6 +69,9 @@ export function mount() {
           .filter(summary => !(args as { onlyUnread: boolean }).onlyUnread || summary.isUnread);
       case "get_thread_detail":
         return letters.get((args as { threadId: string }).threadId) ?? null;
+      case "prepare_forward_attachments":
+        if ((args as { messageId: string }).messageId !== "sent") throw new Error("Wrong source");
+        return [{ filename: "plan.pdf", mimeType: "application/pdf", stagedId: "original", size: 3, dataBase64: "" }];
       case "open_compose_window":
         drafts.push((args as { draft: ComposeDraft }).draft);
         return null;

@@ -83,6 +83,8 @@ pub async fn open_compose_window(
     crate::menu_bar::window_shown(&app);
     // Shown by the page once it has drawn, so the window never flashes blank.
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        // Let WebView2 deliver dropped files to the editor's HTML5 drop handler.
+        .disable_drag_drop_handler()
         .title(title)
         .inner_size(WIDTH, HEIGHT)
         .min_inner_size(520.0, 420.0)

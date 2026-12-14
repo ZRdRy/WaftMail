@@ -174,6 +174,7 @@ export function AddAccountModal() {
   const [smtpHost, setSmtpHost] = useState("");
   const [smtpPort, setSmtpPort] = useState("465");
   const [smtpTls, setSmtpTls] = useState("tls");
+  const [receiveOnly, setReceiveOnly] = useState(false);
   const [needsImapId, setNeedsImapId] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [color, setColor] = useState("#0088FF");
@@ -234,20 +235,22 @@ export function AddAccountModal() {
   const connectionPassword = isGmail ? password.replace(/\s/g, "") : password.trim();
   const passwordServerConfig = {
     imapHost: isGmail ? selectedPreset.imapHost : imapHost.trim(),
-    imapPort: isGmail ? selectedPreset.imapPort : Number(imapPort),
+    imapPort: isGmail ? selectedPreset.imapPort : validPort(imapPort) ? Number(imapPort) : 0,
     imapTls: isGmail ? selectedPreset.imapTls : imapTls,
     ...(isPop3 ? { pop3: { host: pop3Host.trim(), port: Number(pop3Port), security: pop3Security } } : {}),
-    smtpHost: isGmail ? selectedPreset.smtpHost : smtpHost.trim(),
-    smtpPort: isGmail ? selectedPreset.smtpPort : Number(smtpPort),
-    smtpTls: isGmail ? selectedPreset.smtpTls : smtpTls,
+    ...(receiveOnly ? { receiveOnly, smtpHost: "", smtpPort: 0, smtpTls: "" } : {
+      smtpHost: isGmail ? selectedPreset.smtpHost : smtpHost.trim(),
+      smtpPort: isGmail ? selectedPreset.smtpPort : Number(smtpPort),
+      smtpTls: isGmail ? selectedPreset.smtpTls : smtpTls,
+    }),
     needsImapId: isGmail ? selectedPreset.needsImapId : needsImapId,
     oauthClientId: null,
   };
   const validEmail = /^[^\s@<>]+@[^\s@<>]+$/.test(email.trim());
   const emailError = emailTouched && !!email.trim() && !validEmail;
-  const portsValid = isGmail || (validPort(incomingPort) && validPort(smtpPort));
+  const portsValid = isGmail || (validPort(incomingPort) && (receiveOnly || validPort(smtpPort)));
   const canAddPassword = !submitting && !testing && !detecting && validEmail && portsValid && connectionPassword
-    && (passwordServerConfig.pop3?.host ?? passwordServerConfig.imapHost) && passwordServerConfig.smtpHost;
+    && (passwordServerConfig.pop3?.host ?? passwordServerConfig.imapHost) && (receiveOnly || passwordServerConfig.smtpHost);
 
   const resetPop3Settings = () => {
     setIncomingProtocol("imap");
@@ -280,6 +283,7 @@ export function AddAccountModal() {
     setImapPort(String(p.imapPort));
     setImapTls(p.imapTls);
     resetPop3Settings();
+    setReceiveOnly(false);
     setSmtpHost(p.smtpHost);
     setSmtpPort(String(p.smtpPort));
     setSmtpTls(p.smtpTls);
@@ -470,6 +474,9 @@ export function AddAccountModal() {
       };
     }
     const imap = `${detected.imapHost}:${detected.imapPort}`;
+    if (receiveOnly && detected.imapVerified) {
+      return { tone: "success" as const, text: uiText("已确认收信服务器 {0}", imap) };
+    }
     const smtp = `${detected.smtpHost}:${detected.smtpPort}`;
     if (detected.imapVerified && detected.smtpVerified) {
       return {
@@ -955,6 +962,18 @@ export function AddAccountModal() {
                           </p>
                         </div>
 
+                        <label className="flex items-center gap-2 text-[12px] text-[var(--waftmail-ink-2)]">
+                          <input
+                            id="waft-receive-only"
+                            type="checkbox"
+                            checked={receiveOnly}
+                            disabled={testing || submitting}
+                            onChange={(e) => { setReceiveOnly(e.target.checked); setTestResult(null); }}
+                            className="accent-[var(--waftmail-accent)]"
+                          />
+                          {uiText("仅收信，不配置 SMTP")}
+                        </label>
+
                         <div className={cn("pt-1", isGmail && "hidden")}>
                           <button
                             type="button"
@@ -969,7 +988,9 @@ export function AddAccountModal() {
                               )}
                             />
                             <span>
-                              {uiText(
+                              {receiveOnly ? uiText(
+                                "服务器高级设置（{0} {1}:{2}）", isPop3 ? "POP3" : "IMAP", incomingHost || uiText("未填"), incomingPort,
+                              ) : uiText(
                                 isPop3 ? "服务器高级设置（POP3 {0}:{1} · SMTP {2}:{3}）" : "服务器高级设置（IMAP {0}:{1} · SMTP {2}:{3}）",
                                 incomingHost || uiText("未填"), incomingPort, smtpHost || uiText("未填"), smtpPort,
                               )}
@@ -1038,6 +1059,8 @@ export function AddAccountModal() {
                                       <option value="starttls">{isPop3 ? "STLS" : "STARTTLS"}</option>
                                     </select>
                                   </div>
+                                </div>
+                                {!receiveOnly && <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2.5">
                                   <div>
                                     <label className="block text-[10.5px] text-[var(--waftmail-ink-3)] mb-1">
                                       {uiText("SMTP 主机")}
@@ -1062,7 +1085,7 @@ export function AddAccountModal() {
                                       <option value="starttls">STARTTLS</option>
                                     </select>
                                   </div>
-                                </div>
+                                </div>}
                               </motion.div>
                             )}
                           </AnimatePresence>
@@ -1111,7 +1134,8 @@ export function AddAccountModal() {
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
                             <span>
-                              {testing ? uiText("正在检测收发连接…") : uiText(isPop3 ? "测试收发连接 (POP3 + SMTP)" : "测试收发连接 (IMAP + SMTP)")}
+                              {receiveOnly ? uiText(testing ? "正在检测收信连接…" : "测试收信连接")
+                                : testing ? uiText("正在检测收发连接…") : uiText(isPop3 ? "测试收发连接 (POP3 + SMTP)" : "测试收发连接 (IMAP + SMTP)")}
                             </span>
                           </PressButton>
                           <PressButton

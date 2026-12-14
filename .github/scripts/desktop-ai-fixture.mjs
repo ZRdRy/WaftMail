@@ -208,6 +208,7 @@ export async function checkInstalledAi({ evaluate, waitFor, capture, composeWind
       await page.evaluate("[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '采用替换').click(), true");
       await c(editor + ".includes('如有任何问题')", "Apply the polished draft");
       console.log("REAL_APP_AI_POLISH: polishing in the compose window showed its writing and replaced the draft once applied.");
+      await page.checkDocuments?.();
       await page.evaluate("document.querySelector('[data-discard-draft]').click(), true").catch(() => {});
       await page.done();
     } else {

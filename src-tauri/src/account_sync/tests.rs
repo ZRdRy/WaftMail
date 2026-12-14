@@ -44,6 +44,24 @@ fn initial(profile: Profile) -> Snapshot {
 }
 
 #[test]
+fn receive_only_profiles_skip_only_the_outgoing_server() {
+    let mut mailbox = profile("inbox@example.test", "Inbox");
+    mailbox.server = Some(ServerConfig {
+        imap_host: "imap.example.test".into(),
+        imap_port: 993,
+        receive_only: true,
+        ..Default::default()
+    });
+    assert!(mailbox.validate());
+    assert!(mailbox.disconnected_account().server_config.receive_only);
+    mailbox.server.as_mut().unwrap().receive_only = false;
+    assert!(!mailbox.validate());
+    mailbox.server.as_mut().unwrap().receive_only = true;
+    mailbox.server.as_mut().unwrap().imap_port = 0;
+    assert!(!mailbox.validate());
+}
+
+#[test]
 fn webdav_local_profile_edit_preserves_other_fields_and_refuses_a_same_field_conflict() {
     let db = Database::open_in_memory().unwrap();
     let before = profile("fixture@example.test", "Original");

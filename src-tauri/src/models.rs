@@ -126,6 +126,9 @@ pub struct ServerConfig {
     pub imap_tls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pop3: Option<Pop3Config>,
+    // Omit the default to keep existing WebDAV credential fingerprints stable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receive_only: bool,
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_tls: String,
@@ -149,6 +152,21 @@ pub enum Pop3Security {
 }
 
 impl ServerConfig {
+    pub(crate) fn require_sending(&self) -> Result<(), String> {
+        if self.receive_only {
+            return Err("此账号仅收信，请选择其他发件账号".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn valid_outgoing_server(&self) -> bool {
+        if self.receive_only {
+            return self.smtp_host.is_empty() && self.smtp_port == 0 && self.smtp_tls.is_empty();
+        }
+        !self.smtp_host.is_empty() && self.smtp_host.len() <= 255 && url::Host::parse(&self.smtp_host).is_ok()
+            && self.smtp_port != 0 && matches!(self.smtp_tls.as_str(), "tls" | "starttls")
+    }
+
     pub(crate) fn resolve_mailbox_defaults(&mut self, email: &str) {
         if email.rsplit_once('@').is_some_and(|(_, domain)| domain.eq_ignore_ascii_case("yeah.net"))
             && self.imap_host.eq_ignore_ascii_case("imap.126.com")
@@ -292,6 +310,8 @@ pub struct MessageDetail {
     pub is_starred: bool,
     #[serde(default)]
     pub is_answered: bool,
+    #[serde(default)]
+    pub is_sent: bool,
     pub is_draft: bool,
     #[serde(default)]
     pub is_spam: bool,

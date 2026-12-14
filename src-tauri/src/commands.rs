@@ -74,7 +74,9 @@ async fn verify_password_connection(
     password: &str,
     allow_gmail_fallback: bool,
 ) -> TestConnectionResult {
-    let configuration_error = if server_config.smtp_host.trim().is_empty() || server_config.smtp_port == 0 {
+    let configuration_error = if !server_config.receive_only
+        && (server_config.smtp_host.trim().is_empty() || server_config.smtp_port == 0)
+    {
         Some("请填写有效的 SMTP 发信服务器和端口")
     } else if server_config.pop3.is_none() && server_config.imap_port == 0 {
         Some("请填写有效的 IMAP 收信端口")
@@ -104,6 +106,13 @@ async fn verify_password_connection(
     } else {
         ("IMAP", imap::test_imap_connection(server_config, email, password).await)
     };
+    if server_config.receive_only {
+        // Keep the stored profile unambiguous even if a preset supplied SMTP defaults.
+        server_config.smtp_host.clear();
+        server_config.smtp_port = 0;
+        server_config.smtp_tls.clear();
+        return incoming;
+    }
     if !incoming.ok {
         return incoming;
     }
@@ -1537,8 +1546,11 @@ pub(crate) fn persist_draft_checked(
     write: crate::db::DraftWrite<'_>,
 ) -> Result<String, String> {
     let account = db.get_account(&req.account_id)?.ok_or("找不到发送账号")?;
-    if send_at.is_some() && account.provider == ProviderKind::Outlook && account.auth_method == AuthMethod::Oauth {
-        graph::validate_send_attachments(&req)?;
+    if send_at.is_some() {
+        account.server_config.require_sending()?;
+        if account.provider == ProviderKind::Outlook && account.auth_method == AuthMethod::Oauth {
+            graph::validate_send_attachments(&req)?;
+        }
     }
     let draft_id = match req.draft_id.as_deref() {
         Some(id) if id.starts_with("draft:") => id.to_owned(),
@@ -2340,6 +2352,7 @@ mod tests {
             is_unread: false,
             is_starred: false,
             is_answered: false,
+            is_sent: false,
             is_draft: false,
             is_spam: false,
             body_version: None,

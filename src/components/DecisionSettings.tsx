@@ -77,12 +77,15 @@ export function DecisionSettings() {
 
   useEffect(() => {
     let active = true;
+    const initialDraft = latest.current;
+    const initialQueue = queue.current;
     void api
       .getDecisionConfig()
       .then((config) => {
-        if (!active) return;
+        // A service choice saves immediately, but typed fields can still be uncommitted.
+        if (!active || queue.current !== initialQueue) return;
         setDecisionConfig(config);
-        setDraft(decisionDraftOf(config));
+        setDraft((current) => current === initialDraft ? decisionDraftOf(config) : current);
       })
       .catch(() => {});
     return () => {

@@ -79,6 +79,19 @@ for (const engine of availableEngines()) {
         assert.equal(await read("fixture.state().selected"), "2");
         await until("fixture.state().rendered.includes('Unread sample Charlie')");
         await until("!" + replied);
+        await until("document.querySelectorAll('[data-edit-as-new]').length === 1");
+        await capture("edit-as-new");
+        await read("document.querySelector('[data-edit-as-new]').click()");
+        await until("fixture.latestDraft()?.mode === 'new'");
+        const copy = await read("fixture.latestDraft()");
+        assert.equal(copy.accountId, "unread-fixture");
+        assert.equal(copy.subject, "Project plan");
+        assert.deepEqual([copy.to, copy.cc, copy.bcc], [["sender@example.test"], ["team@example.test"], ["private@example.test"]]);
+        assert.deepEqual([copy.inReplyTo, copy.references, copy.threadId, copy.quotedReply], [null, null, null, null]);
+        assert.equal(copy.htmlBody, "<p><strong>Original</strong> text</p>");
+        assert.equal(copy.attachments[0].stagedId, "original");
+        await read("document.querySelector('[data-edit-as-new]').click()");
+        await until("fixture.latestDraft().draftId !== " + JSON.stringify(copy.draftId));
         if (width === 1250) {
           await read("fixture.clickButton('All'); void 0");
           await until("!fixture.state().unread && fixture.state().rows.length === 3");

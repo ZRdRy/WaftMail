@@ -79,9 +79,7 @@ impl Binding {
                 .chars()
                 .any(|ch| ch.is_control() || ch.is_whitespace())
             && self.server.oauth_client_id.is_none()
-            && host(&self.server.smtp_host)
-            && self.server.smtp_port != 0
-            && matches!(self.server.smtp_tls.as_str(), "tls" | "starttls")
+            && self.server.valid_outgoing_server()
             && match &self.server.pop3 {
                 Some(pop3) => host(&pop3.host) && pop3.port != 0,
                 None => host(&self.server.imap_host) && self.server.imap_port != 0,

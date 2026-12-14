@@ -4,6 +4,7 @@ import type { ComposeDraft, MessageDetail, QuotedReply } from "@/types/mail";
 import { formatQuotedSender, plainTextToQuoteHtml } from "./replyQuote";
 
 export type ReplyMode = "reply" | "replyAll" | "forward";
+export type ComposeAction = ReplyMode | "editAsNew";
 
 const QUOTE_ALLOWED_TAGS = [
   "div", "span", "p", "br", "hr", "strong", "em", "u", "b", "i", "s", "del",
@@ -176,6 +177,18 @@ export function quoteToInlineEditorHtml(quote: QuotedReply): string {
 
 export function latestReplyMessage(messages: MessageDetail[]) {
   return [...messages].reverse().find((m) => !m.isDraft) ?? messages[messages.length - 1];
+}
+
+export function editAsNewFields(msg: MessageDetail) {
+  return {
+    mode: "new" as const,
+    accountId: msg.accountId,
+    to: msg.to.map((p) => p.email),
+    cc: msg.cc.map((p) => p.email),
+    bcc: msg.bcc.map((p) => p.email),
+    subject: msg.subject,
+    htmlBody: sanitizeQuoteHtml(msg.htmlBody, msg.textBody)?.html ?? "",
+  };
 }
 
 export function replyFields(
