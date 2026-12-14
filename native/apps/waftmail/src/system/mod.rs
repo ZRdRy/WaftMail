@@ -16,6 +16,7 @@ pub mod demo;
 pub mod macos;
 pub mod menu;
 pub mod notify;
+pub mod release;
 pub mod shell;
 pub mod single_instance;
 pub mod window;
@@ -91,8 +92,8 @@ pub struct System {
     pub front_window: Option<gpui::AnyWindowHandle>,
     pub notifier: std::sync::Arc<dyn notify::Notifier>,
     pub autostart: autostart::Backend,
-    /// The main window was let go while Waft waits in the background (release.rs); the app
-    /// runs on without a window until it is asked for.
+    /// The main window was closed for good by the memory probe (demo.rs
+    /// `system-release-probe`); the app runs on without a window.
     pub released: bool,
     _subscription: Option<waftmail_core::Subscription>,
 }
@@ -222,6 +223,7 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
     window.on_window_should_close(cx, |window, cx| window::should_close_main(window, cx));
     window::keep_frame(window, view, cx);
     notify::follow_activation(window, view, cx);
+    release::follow_visibility(window);
 }
 
 /// 退出 Waft (the menu bar item's and the tray's menus, ⌘Q, the app menu): each compose

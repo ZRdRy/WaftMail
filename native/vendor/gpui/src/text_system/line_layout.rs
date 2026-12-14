@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use super::LineWrapper;
+use super::{LineWrapper, WrapOptions};
 
 /// A laid out and styled line of text
 #[derive(Default, Debug)]
@@ -469,7 +469,95 @@ impl LineLayout {
         (left, right)
     }
 
+    /// WAFTMAIL: where the line wraps at `wrap_width`, as WebKit wraps it (see
+    /// waftmail_line_break.rs): its soft wrap opportunities, the shaped glyph positions,
+    /// hanging spaces, and `overflow-wrap`. Lines whose glyphs aren't in text order (right to
+    /// left) keep upstream's wrapping (`upstream_compute_wrap_boundaries`).
     fn compute_wrap_boundaries(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        options: WrapOptions,
+        scratch: &mut WrapScratch,
+    ) -> SmallVec<[WrapBoundary; 1]> {
+        let clusters = self.clusters();
+        if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+            return self.upstream_compute_wrap_boundaries(text, wrap_width, max_lines, scratch);
+        }
+        let break_indices = &mut scratch.break_indices;
+        Self::opportunities(text, options, &clusters, break_indices);
+        let starts = crate::text_system::line_starts(
+            text,
+            |byte| self.cluster_x(&clusters, byte),
+            break_indices,
+            f32::from(wrap_width),
+            options,
+            max_lines,
+        );
+        starts
+            .into_iter()
+            .filter_map(|start| {
+                let ix = clusters.partition_point(|(_, index, _)| *index < start);
+                clusters.get(ix).map(|(boundary, ..)| *boundary)
+            })
+            .collect()
+    }
+
+    /// WAFTMAIL: the min-content width of this line (CSS): its widest piece between soft wrap
+    /// opportunities, without hanging spaces (see waftmail_line_break.rs).
+    pub(crate) fn min_content_width(&self, text: &str, options: WrapOptions) -> Pixels {
+        let clusters = self.clusters();
+        if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+            return self.width;
+        }
+        let mut opportunities = Vec::new();
+        Self::opportunities(text, options, &clusters, &mut opportunities);
+        px(crate::text_system::min_content_width(
+            text,
+            |byte| self.cluster_x(&clusters, byte),
+            &opportunities,
+            options,
+        ))
+    }
+
+    /// WAFTMAIL: the soft wrap opportunities of `text` that start a cluster: shaping can
+    /// combine characters across an opportunity, and those aren't taken.
+    fn opportunities(
+        text: &str,
+        options: WrapOptions,
+        clusters: &[(WrapBoundary, usize, Pixels)],
+        out: &mut Vec<usize>,
+    ) {
+        crate::text_system::soft_wrap_opportunities(text, options.word_break, out);
+        out.retain(|&index| clusters.binary_search_by_key(&index, |(_, start, _)| *start).is_ok());
+    }
+
+    /// WAFTMAIL: each cluster's first glyph, in paint order: where it is, its byte index and x.
+    fn clusters(&self) -> Vec<(WrapBoundary, usize, Pixels)> {
+        self.runs
+            .iter()
+            .enumerate()
+            .flat_map(|(run_ix, run)| {
+                run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| {
+                    (WrapBoundary { run_ix, glyph_ix }, glyph.index, glyph.position.x)
+                })
+            })
+            .dedup_by(|(_, previous_index, ..), (_, index, ..)| previous_index == index)
+            .collect()
+    }
+
+    /// WAFTMAIL: the x of the cluster starting at `byte`, or of the first one after it (the
+    /// line's width past the last).
+    fn cluster_x(&self, clusters: &[(WrapBoundary, usize, Pixels)], byte: usize) -> f32 {
+        let ix = clusters.partition_point(|(_, index, _)| *index < byte);
+        f32::from(clusters.get(ix).map_or(self.width, |(_, _, x)| *x))
+    }
+
+    /// Upstream GPUI's wrapping: UAX #14 opportunities, a line's trailing spaces counted
+    /// towards its width, and a word too wide for its line broken where it overflows. Kept for
+    /// lines whose glyphs aren't in text order.
+    fn upstream_compute_wrap_boundaries(
         &self,
         text: &str,
         wrap_width: Pixels,
@@ -498,8 +586,9 @@ impl LineLayout {
                 .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)),
         );
         break_indices.clear();
-        break_indices
-            .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+        break_indices.extend(
+            LineWrapper::upstream_break_indices(text).filter(|index| glyph_indices.contains(index)),
+        );
         let mut glyphs = self
             .runs
             .iter()
@@ -901,6 +990,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
+        wrap_options: WrapOptions,
     ) -> Arc<WrappedLineLayout>
     where
         Text: AsRef<str>,
@@ -914,6 +1004,7 @@ impl LineLayoutCache {
             wrap_width,
             max_lines,
             force_width: None,
+            wrap_options,
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
@@ -940,6 +1031,7 @@ impl LineLayoutCache {
                     text.as_ref(),
                     wrap_width,
                     max_lines,
+                    wrap_options,
                     &mut self.wrap_scratch.borrow_mut(),
                 )
             } else {
@@ -957,6 +1049,7 @@ impl LineLayoutCache {
                 wrap_width,
                 max_lines,
                 force_width: None,
+                wrap_options,
             });
 
             let mut state = self.state.borrow_mut();
@@ -989,6 +1082,7 @@ impl LineLayoutCache {
             wrap_width: None,
             max_lines: None,
             force_width,
+            wrap_options: WrapOptions::default(),
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
@@ -1028,6 +1122,7 @@ impl LineLayoutCache {
                 wrap_width: None,
                 max_lines: None,
                 force_width,
+                wrap_options: WrapOptions::default(),
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -1107,6 +1202,8 @@ struct CacheKey {
     wrap_width: Option<Pixels>,
     max_lines: Option<usize>,
     force_width: Option<Pixels>,
+    /// WAFTMAIL: how the line wraps (waftmail_line_break.rs).
+    wrap_options: WrapOptions,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -1117,6 +1214,7 @@ struct CacheKeyRef<'a> {
     wrap_width: Option<Pixels>,
     max_lines: Option<usize>,
     force_width: Option<Pixels>,
+    wrap_options: WrapOptions,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -1142,6 +1240,7 @@ impl AsCacheKeyRef for CacheKey {
             wrap_width: self.wrap_width,
             max_lines: self.max_lines,
             force_width: self.force_width,
+            wrap_options: self.wrap_options,
         }
     }
 }
@@ -1308,7 +1407,7 @@ mod tests {
         layout.len = "你好".len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries("你好", px(15.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries("你好", px(15.), None, WrapOptions::default(), &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,
@@ -1321,7 +1420,7 @@ mod tests {
         layout.len = 1;
         assert!(
             layout
-                .compute_wrap_boundaries("a", px(10.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries("a", px(10.), None, WrapOptions::default(), &mut WrapScratch::default())
                 .is_empty()
         );
     }
@@ -1342,7 +1441,7 @@ mod tests {
             layout.width = px(indices.len() as f32 * 10.);
             layout.len = text.len();
             assert_eq!(
-                layout.compute_wrap_boundaries(text, px(40.), None, &mut WrapScratch::default()),
+                layout.compute_wrap_boundaries(text, px(40.), None, WrapOptions::default(), &mut WrapScratch::default()),
                 expected_boundaries
                     .into_iter()
                     .map(|glyph_ix| WrapBoundary {
@@ -1368,7 +1467,7 @@ mod tests {
         layout.len = text.len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries(text, px(60.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries(text, px(60.), None, WrapOptions::default(), &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,

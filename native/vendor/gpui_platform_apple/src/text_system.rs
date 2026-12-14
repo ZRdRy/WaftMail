@@ -94,6 +94,8 @@ struct AppleTextSystemState {
     /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
     /// keeps the fonts it sets instead of making a fresh one for each run of each line.
     sized_fonts: FxHashMap<(FontId, u32), CTFont>,
+    /// WAFTMAIL: the content language the system UI font is made for (`set_language`).
+    language: Option<String>,
 }
 
 /// Font sizes can animate, so the cache is cleared rather than left to grow.
@@ -114,6 +116,7 @@ impl AppleTextSystem {
             has_color_glyphs: Vec::new(),
             tab_paragraph_styles: FxHashMap::default(),
             sized_fonts: FxHashMap::default(),
+            language: None,
         }))
     }
 }
@@ -215,6 +218,19 @@ impl PlatformTextSystem for AppleTextSystem {
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
+    }
+
+    /// WAFTMAIL: the system UI font made for `language` from now on (see
+    /// `font_for_language`). Fonts already resolved keep their ids; families are loaded
+    /// again for the new language.
+    fn set_language(&self, language: Option<&str>) {
+        let mut lock = self.0.write();
+        if lock.language.as_deref() == language {
+            return;
+        }
+        lock.language = language.map(str::to_owned);
+        lock.font_selections.clear();
+        lock.font_ids_by_font_key.clear();
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -335,6 +351,13 @@ impl AppleTextSystemState {
             .or_else(|_| self.system_source.select_family_by_name(name))?;
         for font in family.fonts() {
             let mut font = font.load()?;
+            // WAFTMAIL: the system UI font made for the content language, as WebKit makes
+            // `-apple-system` for the element's `lang`.
+            if let Some(language) = &self.language
+                && name.starts_with(".AppleSystemUIFont")
+            {
+                font = font_for_language(&font, language);
+            }
 
             apply_features_and_fallbacks(&mut font, features, fallbacks)?;
             // This block contains a precautionary fix to guard against loading fonts
@@ -1002,6 +1025,35 @@ fn system_ui_font_at(font: &CTFont, weight: f32, size: f32) -> CTFont {
             descriptor.as_concrete_TypeRef(),
         ))
     }
+}
+
+/// WAFTMAIL: `font`, a face of the system UI font, made for `language` (a BCP 47 tag), as
+/// `CTFontCreateUIFontForLanguage` makes the UI font and WebKit makes `-apple-system` for an
+/// element's `lang` (`SystemFontDatabaseCoreText::createSystemUIFont`): the copy's descriptor
+/// carries the language (`CTFontDescriptorLanguageAttribute`, the attribute that function
+/// sets), and CoreText's cascade from it is the language's. Without it the UI font is made for
+/// the user's first language. With `ja`, kana and kanji fall back to Hiragino's interface face
+/// (`.HiraKakuInterface-W4`, 0.923em), as in WebKit, not to PingFang UI (0.992em) and the CJK
+/// Symbols Fallback face (0.949em) of a Chinese system; with `zh-Hant` to PingFang UI TC; with
+/// `en`, `fr` or `es` San Francisco draws `[ ] · “ ”` itself, as WebKit does, where the UI font
+/// made for Chinese takes them from the CJK Symbols Fallback face. Copies of the face (sizes,
+/// weights) keep the language.
+fn font_for_language(font: &FontKitFont, language: &str) -> FontKitFont {
+    let native = font.native_font();
+    let attributes = core_foundation::dictionary::CFDictionary::from_CFType_pairs(&[(
+        CFString::new("CTFontDescriptorLanguageAttribute"),
+        CFString::new(language).as_CFType(),
+    )]);
+    let descriptor = core_text::font_descriptor::new_from_attributes(&attributes);
+    let copy = unsafe {
+        CTFont::wrap_under_create_rule(CTFontCreateCopyWithAttributes(
+            native.as_concrete_TypeRef(),
+            native.pt_size(),
+            std::ptr::null(),
+            descriptor.as_concrete_TypeRef(),
+        ))
+    };
+    unsafe { FontKitFont::from_native_font(&copy) }
 }
 
 /// WAFTMAIL: the weight the font's variation sets, if it sets one.

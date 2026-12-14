@@ -5,14 +5,14 @@
 //! refuses); every step prints a `settings-webdav-e2e:` line the test reads. Secrets are never
 //! printed.
 //!
-//! 连接 → the form filled with the wrong password → 连接并预览 (the home device's certificate
+//! 连接 (the form scrolled into view) → the form filled with the wrong password → 连接并预览 (the home device's certificate
 //! shown) → 信任并连接 (refused) → the right password → 连接并预览 → 开始同步 → 立即同步 →
 //! 加密同步邮箱登录凭据 on with the work mailbox (this run has none of its passwords) → 恢复邮箱登录
 //! with a malformed key → 断开连接 → 确认断开.
 
 use std::time::{Duration, Instant};
 
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{px, AsyncWindowContext, Context, WeakEntity, Window};
 
 use super::credentials::Step;
 use super::super::WaftApp;
@@ -84,8 +84,26 @@ impl WaftApp {
             let idle = |app: &WaftApp| !app.settings.webdav.busy;
             settle(&this, cx, "opened", |app| app.settings.webdav.status.is_some()).await;
 
+            // 连接: the form opens, and its button row scrolls into view (`block: "nearest"`,
+            // with the row's 24 px scroll margin below it).
+            let _ = this.update(cx, |app, _| println!("{LINE} before 连接: offset={:.2}", -f32::from(app.settings.scroll.offset().y)));
+            let _ = this.update_in(cx, |app, window, cx| app.webdav_toggle(window, cx));
+            settle(&this, cx, "连接", |app| app.settings.webdav.show_setup() && app.settings.scroll.offset().y < px(0.)).await;
+            // Drawn where it scrolled to.
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update(cx, |app, _| {
+                let scroll = &app.settings.scroll;
+                let view = scroll.bounds();
+                let gap = app.settings.webdav.setup_actions.get().map(|row| f32::from(view.bottom() - (row.bottom() + px(24.))));
+                println!(
+                    "{LINE} scrolled: offset={:.2} max={:.2} gap={}",
+                    -f32::from(scroll.offset().y),
+                    f32::from(scroll.max_offset().y),
+                    gap.map_or("none".into(), |g| format!("{g:.2}")),
+                );
+            });
+
             let _ = this.update_in(cx, |app, window, cx| {
-                app.webdav_toggle(window, cx);
                 app.webdav_e2e_fill(&env("WAFT_WEBDAV_E2E_WRONG"), cx);
                 app.webdav_connect(false, window, cx);
             });

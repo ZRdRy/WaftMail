@@ -593,6 +593,8 @@ struct TextLayoutInner {
     lines: SmallVec<[WrappedLine; 1]>,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
+    /// WAFTMAIL: whether this is the min-content measurement (see `measure`).
+    min_content: bool,
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
@@ -682,6 +684,18 @@ impl TextMeasure {
         } else {
             None
         };
+        // WAFTMAIL: CSS `word-break` and `overflow-wrap` (waftmail_line_break.rs).
+        let wrap_options = crate::WrapOptions {
+            word_break: text_style.word_break,
+            overflow_wrap: text_style.overflow_wrap,
+            break_spaces: false,
+        };
+        // WAFTMAIL: CSS's min-content width of wrapping text is its widest piece between soft
+        // wrap opportunities, not the whole line (upstream measured it unwrapped), so a flex
+        // item holding text shrinks and wraps as in WebKit.
+        let min_content = text_style.white_space == WhiteSpace::Normal
+            && known_dimensions.width.is_none()
+            && available_space.width == crate::AvailableSpace::MinContent;
 
         let (truncate_width, truncation_affix, truncate_from) =
             if let Some(text_overflow) = text_style.text_overflow.clone() {
@@ -706,6 +720,7 @@ impl TextMeasure {
             && let Some(size) = text_layout.size
             && wrap_width == text_layout.wrap_width
             && truncate_width == text_layout.truncate_width
+            && min_content == text_layout.min_content
         {
             return size;
         }
@@ -740,6 +755,18 @@ impl TextMeasure {
                 // comes from the line layout cache when the same text was
                 // already measured untruncated this frame.
                 (text.clone(), Cow::Borrowed(runs.as_slice()))
+            } else if truncate_from == TruncateFrom::End
+                && let Some(truncated) = truncate_end_shaped(
+                    text,
+                    runs,
+                    text_style,
+                    font_size,
+                    truncate_width,
+                    &truncation_affix,
+                    window,
+                )
+            {
+                truncated
             } else {
                 line_wrapper.truncate_line(
                     text.clone(),
@@ -754,15 +781,31 @@ impl TextMeasure {
         };
         let len = text.len();
 
+        // WAFTMAIL: the min-content width, which the text is then wrapped to.
+        let wrap_width = if min_content {
+            window
+                .text_system()
+                .shape_text_with_options(text.clone(), font_size, &runs, None, None, wrap_options)
+                .log_err()
+                .map(|lines| {
+                    lines.iter().fold(Pixels::ZERO, |widest, line| {
+                        widest.max(line.layout.unwrapped_layout.min_content_width(&line.text, wrap_options))
+                    })
+                })
+        } else {
+            wrap_width
+        };
+
         // Text that fails to shape is measured as empty.
         let (lines, len) = window
             .text_system()
-            .shape_text(
+            .shape_text_with_options(
                 text,
                 font_size,
                 &runs,
                 wrap_width,            // Wrap if we know the width.
                 text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                wrap_options,
             )
             .log_err()
             .map(|lines| (lines, len))
@@ -772,7 +815,14 @@ impl TextMeasure {
         for line in &lines {
             let line_size = line.size(line_height);
             size.height += line_size.height;
-            size.width = size.width.max(line_size.width).ceil();
+            size.width = size.width.max(line_size.width);
+        }
+        // WAFTMAIL: CSS text boxes keep the width exact, up to the 1/64 layout unit it is
+        // rounded to later (waftmail_css_text.rs), as WebKit sizes a text box. Upstream rounds it
+        // up to a whole pixel, so "18分钟前" (48.17px) right-aligned in a list row started at
+        // 510 instead of WebKit's 510.83, and a centred letter sat up to half a pixel left.
+        if !crate::text_system::css_text_boxes() || crate::text_system::tmp_old() {
+            size.width = size.width.ceil();
         }
         if final_layout || element_state.0.borrow().is_none() {
             element_state.0.borrow_mut().replace(TextLayoutInner {
@@ -780,6 +830,7 @@ impl TextMeasure {
                 len,
                 line_height,
                 wrap_width,
+                min_content,
                 truncate_width,
                 size: Some(size),
                 bounds: None,
@@ -788,6 +839,54 @@ impl TextMeasure {
         }
         size
     }
+}
+
+/// WAFTMAIL: `text-overflow: ellipsis` at the end, cut where the shaped text overflows: every
+/// grapheme cluster whose end, as drawn, leaves room for the ellipsis is kept, as WebKit keeps
+/// them. Upstream summed each character's advance on its own (no kerning, no
+/// `letter-spacing` or `text-autospace`), so the cut could fall a character early or late.
+/// `None` for text of more than one line, which keeps upstream's cut.
+fn truncate_end_shaped<'a>(
+    text: &SharedString,
+    runs: &'a [TextRun],
+    text_style: &TextStyle,
+    font_size: Pixels,
+    truncate_width: Pixels,
+    affix: &str,
+    window: &mut Window,
+) -> Option<(SharedString, Cow<'a, [TextRun]>)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if text.contains('\n') {
+        return None;
+    }
+    let text_system = window.text_system();
+    let line = text_system.layout_line(text.as_ref(), font_size, runs, None);
+    let affix_width = if affix.is_empty() {
+        Pixels::ZERO
+    } else {
+        let run = TextRun {
+            len: affix.len(),
+            font: text_style.font(),
+            color: text_style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+            letter_spacing: text_style.letter_spacing,
+        };
+        text_system.layout_line(affix, font_size, &[run], None).width
+    };
+    let room = truncate_width - affix_width;
+    let mut cut = 0;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        let end = index + grapheme.len();
+        if line.x_for_index(end) > room {
+            break;
+        }
+        cut = end;
+    }
+    let truncated = SharedString::from(format!("{}{affix}", &text[..cut]));
+    let runs = crate::text_system::truncate_runs(runs, cut..text.len(), affix, TruncateFrom::End);
+    Some((truncated, Cow::Owned(runs)))
 }
 
 impl TextLayoutInner {
@@ -805,6 +904,7 @@ impl TextLayoutInner {
                 .collect(),
             line_height: self.line_height,
             wrap_width: self.wrap_width,
+            min_content: self.min_content,
             truncate_width: self.truncate_width,
             size: self.size,
             bounds: None,

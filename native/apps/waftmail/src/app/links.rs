@@ -78,7 +78,8 @@ impl WaftApp {
             Err(_) => return self.link_error("链接地址无效", cx),
         };
         let reason = match checked {
-            Ok(None) => return cx.open_url(url.as_str()),
+            // (End-to-end runs record it instead, app/reader/export.rs.)
+            Ok(None) => return super::reader::export::open_url(url.as_str(), cx),
             Ok(Some(reason)) => reason,
             Err(e) => return self.link_error(e.message(), cx),
         };

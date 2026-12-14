@@ -24,7 +24,10 @@ use crate::frame::{FrameTheme, PRESENTATIONAL_SUPPLEMENT};
 use crate::net::{MailNetProvider, RemoteFetcher, ResourcePolicy};
 use crate::selection::{Granularity, Model, Pos, Rect, SelectionState, TextFlavor};
 
+mod find;
 pub mod translation;
+
+pub use find::{count_in_text, text_for_find, FindMatch, MAX_MATCHES as MAX_FIND_MATCHES};
 
 /// Light or dark appearance of the reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +136,8 @@ pub struct MailDocument {
     answered_seen: usize,
     /// The translation in the body, if any (see [`translation`]).
     translation: translation::State,
+    /// What the find bar looks for, and where it is (see `find.rs`).
+    find: find::State,
 }
 
 impl Drop for MailDocument {
@@ -190,6 +195,7 @@ impl MailDocument {
             quotes_open: false,
             answered_seen: 0,
             translation: Default::default(),
+            find: Default::default(),
         }
     }
 

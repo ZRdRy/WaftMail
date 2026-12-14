@@ -21,7 +21,12 @@
 //! - `system-notch-buttons`: the live notch panel's 复制 and 打开链接, clicked.
 //! - `system-edit-menu`: the Edit menu as AppKit validates it, for a mail body's selection, a
 //!   compose field and the compose body.
-//! - `system-release-probe`: the process's memory with the window shown, hidden and let go.
+//! - `system-quit-keeps-drafts`: ⌘Q right after typing in a compose window; `system-draft:<id>`
+//!   says what is stored for that draft.
+//! - `system-slim`: the hidden window lets its GPU surfaces go after the wait and comes back
+//!   whole (release.rs).
+//! - `system-release-probe`: the process's memory with the window shown, hidden, slimmed and
+//!   let go.
 //! - `system-settings-notify-<state>`: 通用 with the permission row in that state (screenshots).
 
 use std::time::{Duration, Instant};
@@ -379,6 +384,14 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 front(cx, Some(main.handle.into()));
                 wait(cx, 300).await;
                 println!("system: edit nothing {}", super::macos::edit_menu_state());
+                // The body is read and laid out after the conversation is chosen: on a slow
+                // machine that can take longer than the pause above.
+                for _ in 0..150 {
+                    if cx.update(|cx| main.handle.update(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)) {
+                        break;
+                    }
+                    wait(cx, 100).await;
+                }
                 let selected = cx.update(|cx| main.handle.update(cx, |app, _, cx| app.select_all_in_first_body(cx)).unwrap_or(false));
                 wait(cx, 300).await;
                 println!("system: edit body selection {selected} {}", super::macos::edit_menu_state());
@@ -425,6 +438,123 @@ pub fn run(name: &str, cx: &mut App) -> bool {
         // (after opening `WAFT_PROBE_OPEN` conversations in turn), hidden, and let go.
         // Prints `system: probe <phase>` and waits `WAFT_PROBE_PAUSE` ms (default 6000) for
         // the caller to measure.
+        // ⌘Q right after typing in a compose window opened from the menu bar item's 写新邮件,
+        // before the window's own autosave: the draft is kept (mod.rs `quit`).
+        #[cfg(target_os = "macos")]
+        "system-quit-keeps-drafts" => {
+            cx.spawn(async |cx| {
+                wait(cx, 1500).await;
+                send(SystemEvent::Compose);
+                let started = Instant::now();
+                let compose = loop {
+                    if let Some(handle) = cx.update(|cx| crate::compose::open_windows(cx).first().copied()) {
+                        break Some(handle);
+                    }
+                    if started.elapsed() > Duration::from_secs(10) {
+                        break None;
+                    }
+                    wait(cx, 100).await;
+                };
+                let Some(compose) = compose else {
+                    println!("system: quit no compose window");
+                    cx.update(|cx| cx.quit());
+                    return;
+                };
+                wait(cx, 800).await;
+                let id = cx.update(|cx| {
+                    compose
+                        .update(cx, |view, window, cx| {
+                            view.type_message(&["quit@example.test"], "Kept on quit", "<p>Typed just now.</p>", window, cx);
+                            view.draft_id().to_owned()
+                        })
+                        .unwrap_or_default()
+                });
+                println!("system: quit draft {id}");
+                // Through the untyped handle, which doesn't hold the compose window: quitting
+                // closes it.
+                let window: gpui::AnyWindowHandle = compose.into();
+                cx.update(|cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(gpui::Keystroke::parse("cmd-q").expect("a keystroke"), cx);
+                    });
+                });
+            })
+            .detach();
+        }
+        // What is stored for draft `<id>` (`draft_request`).
+        name if name.starts_with("system-draft:") => {
+            let id = name["system-draft:".len()..].to_owned();
+            cx.spawn(async move |cx| {
+                wait(cx, 800).await;
+                let core = cx.update(|cx| cx.try_global::<super::System>().and_then(|s| s.core.clone()));
+                let subject = match core {
+                    Some(core) => cx.background_executor().spawn(async move { core.draft_request(&id) }).await.ok().flatten().map(|r| r.subject),
+                    None => None,
+                };
+                println!("system: draft stored {subject:?}");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        // The hidden window lets its surfaces go after the wait (release.rs), and comes back
+        // whole by show_main, by GPUI's own activate, and not at all when shown in time.
+        #[cfg(target_os = "macos")]
+        "system-slim" => {
+            cx.spawn(async |cx| {
+                wait(cx, 2500).await;
+                let before = cx.update(|cx| {
+                    println!("system: slim shown drawable {}", drawable(cx));
+                    window_shot(cx, "before")
+                });
+                for way in ["show", "activate"] {
+                    cx.update(|cx| {
+                        if let Some(main) = super::main_window(cx) {
+                            window::hide(&main, cx);
+                        }
+                    });
+                    wait(cx, 2500).await;
+                    cx.update(|cx| println!("system: slim hidden slim {} drawable {}", super::release::is_slim(), drawable(cx)));
+                    cx.update(|cx| match way {
+                        "show" => super::show_main(cx),
+                        _ => {
+                            if let Some(main) = super::main_window(cx) {
+                                let _ = main.handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                        }
+                    });
+                    wait(cx, 1500).await;
+                    cx.update(|cx| {
+                        let after = window_shot(cx, way);
+                        let changed = match (&before, &after) {
+                            (Some(a), Some(b)) => differs(a, b).map_or("other size".into(), |p| format!("{p:.2}%")),
+                            _ => "no shot".into(),
+                        };
+                        println!("system: slim back by {way} slim {} drawable {} differs {changed}", super::release::is_slim(), drawable(cx));
+                    });
+                }
+                // Shown again before the wait is over: nothing is let go.
+                cx.update(|cx| {
+                    if let Some(main) = super::main_window(cx) {
+                        window::hide(&main, cx);
+                    }
+                });
+                wait(cx, 300).await;
+                cx.update(super::show_main);
+                wait(cx, 2500).await;
+                cx.update(|cx| println!("system: slim shown in time slim {} drawable {}", super::release::is_slim(), drawable(cx)));
+                // 15 s hidden: the database is trimmed too (App.tsx's `trimMemory`), once.
+                let trims = super::release::trims();
+                cx.update(|cx| {
+                    if let Some(main) = super::main_window(cx) {
+                        window::hide(&main, cx);
+                    }
+                });
+                wait(cx, 16_000).await;
+                println!("system: slim trimmed after 15s {}", super::release::trims() - trims);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
         "system-release-probe" => {
             let pause = std::env::var("WAFT_PROBE_PAUSE").ok().and_then(|v| v.parse().ok()).unwrap_or(6000);
             let open = std::env::var("WAFT_PROBE_OPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -451,6 +581,10 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 });
                 wait(cx, 3000).await;
                 println!("system: probe hidden");
+                wait(cx, pause).await;
+                let slimmed = cx.update(|cx| super::main_window(cx).is_some_and(|main| super::release::slim(&main)));
+                wait(cx, 3000).await;
+                println!("system: probe slimmed {slimmed}");
                 wait(cx, pause).await;
                 cx.update(|cx| {
                     let Some(main) = super::main_window(cx) else { return };
@@ -559,7 +693,10 @@ fn click(cx: &mut App, at: gpui::Point<gpui::Pixels>) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     let Some(main) = super::main_window(cx) else { return };
     let modifiers = Modifiers::default();
-    let _ = main.handle.update(cx, |_, window, cx| {
+    // Through the untyped handle: the typed one would hold WaftApp for the whole dispatch,
+    // and the button's listener updates it.
+    let window: gpui::AnyWindowHandle = main.handle.into();
+    let _ = window.update(cx, |_, window, cx| {
         window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false }),
@@ -613,4 +750,41 @@ async fn notch_pins(cx: &mut AsyncApp) {
         }
     }
     cx.update(|_| super::macos::notch_unpin());
+}
+
+#[cfg(target_os = "macos")]
+fn drawable(cx: &App) -> String {
+    super::main_window(cx).map_or("none".into(), |main| super::release::drawable_size(&main))
+}
+
+/// The main window as the window server shows it (`screencapture -l`, as
+/// scripts/capture-native.sh takes it), into `WAFT_SLIM_SHOTS`: its pixels, size and samples
+/// per pixel.
+#[cfg(target_os = "macos")]
+fn window_shot(cx: &App, name: &str) -> Option<(Vec<u8>, u32, u32, usize)> {
+    let dir = std::env::var("WAFT_SLIM_SHOTS").ok()?;
+    let main = super::main_window(cx)?;
+    let number = super::macos::window_number(main.view as *mut _);
+    let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+    let taken = std::process::Command::new("screencapture").args(["-x", "-o", "-l", &number.to_string()]).arg(&path).status();
+    if !taken.is_ok_and(|status| status.success()) {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(std::fs::read(&path).ok()?));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    pixels.truncate(frame.buffer_size());
+    Some((pixels, frame.width, frame.height, frame.color_type.samples()))
+}
+
+/// The share of pixels that changed between two shots of one size, in percent.
+#[cfg(target_os = "macos")]
+fn differs(a: &(Vec<u8>, u32, u32, usize), b: &(Vec<u8>, u32, u32, usize)) -> Option<f64> {
+    if (a.1, a.2, a.3) != (b.1, b.2, b.3) || a.3 == 0 {
+        return None;
+    }
+    let changed = a.0.chunks(a.3).zip(b.0.chunks(b.3)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
+    Some(changed as f64 * 100.0 / (a.1 as f64 * a.2 as f64))
 }

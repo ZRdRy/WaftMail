@@ -20,11 +20,13 @@ pub mod dates;
 pub mod demo;
 mod e2e;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::future::Future;
 
 use futures::StreamExt;
-use gpui::{Focusable, prelude::*, Context, Entity, Subscription, Task, Window};
+use gpui::{Bounds, Focusable, Pixels, prelude::*, px, Context, Entity, Subscription, Task, Window};
 use waftmail_core::webdav::{
     WebDavCertificate, WebDavChoice, WebDavPreview, WebDavSetup, WebDavStatus, ACCOUNT_SYNC_CHANGED, LOCAL_NETWORK_WAITING,
     MAIL_CREDENTIAL_SYNC_CHANGED,
@@ -120,6 +122,11 @@ pub struct WebDavState {
     /// Screenshots (`--demo settings-webdav-…`): the card drawn as the reference shows it,
     /// without asking the core.
     pub frozen: bool,
+    /// Where the setup form's button row (`setupActions`) was last drawn, in window
+    /// coordinates: what scrolls into view when the form appears.
+    pub(super) setup_actions: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Whether the last drawing of the card showed the setup form.
+    pub(super) setup_drawn: Cell<bool>,
 }
 
 impl WebDavState {
@@ -353,11 +360,38 @@ impl WaftApp {
         state.error = None;
         state.certificate = None;
         self.webdav_form(window, cx);
-        // The form's buttons scrolled into view (`scrollIntoView({ block: "nearest" })`): the
-        // card is the page's last.
-        if self.settings.webdav.expanded {
-            self.scroll_settings_to_bottom(window, cx);
+        // The form scrolls into view once drawn (card.rs, `webdav_watch_setup`).
+        cx.notify();
+    }
+
+    /// `setupActions.current?.scrollIntoView({ block: "nearest" })`, the frame after the setup
+    /// form first shows: the settings page (the only scrolling box around it) moves the least
+    /// that brings the button row and its `scroll-mb-6` (24 px) below it into view, at once (the
+    /// page sets no smooth scrolling); nothing moves when they are in view already.
+    pub(crate) fn webdav_scroll_setup_into_view(&mut self, cx: &mut Context<Self>) {
+        let state = &self.settings.webdav;
+        let Some(row) = state.setup_actions.get().filter(|_| state.show_setup()) else { return };
+        let scroll = &self.settings.scroll;
+        let view = scroll.bounds();
+        let (top, bottom) = (row.top(), row.bottom() + px(24.));
+        let (size, room) = (bottom - top, view.size.height);
+        // CSSOM View, "nearest": the edge to align, if any.
+        let delta = if top < view.top() && bottom > view.bottom() {
+            px(0.)
+        } else if (top < view.top() && size < room) || (bottom > view.bottom() && size > room) {
+            top - view.top()
+        } else if (top < view.top() && size > room) || (bottom > view.bottom() && size < room) {
+            bottom - view.bottom()
+        } else {
+            px(0.)
+        };
+        if delta == px(0.) {
+            return;
         }
+        let offset = scroll.offset();
+        let lowest = -scroll.max_offset().y;
+        let y = (offset.y - delta).clamp(lowest, px(0.));
+        scroll.set_offset(gpui::point(offset.x, y));
         cx.notify();
     }
 

@@ -225,6 +225,12 @@ version = "2.0.0"
 [dependencies.parking_lot]
 version = "0.12.1"
 
+# WAFTMAIL: WebKit's soft wrap opportunities for interface text (text_system/waftmail_line_break.rs).
+[dependencies.parley_engine]
+version = "0.14.0"
+features = ["std"]
+default-features = false
+
 [dependencies.pin-project]
 version = "1.1.10"
 

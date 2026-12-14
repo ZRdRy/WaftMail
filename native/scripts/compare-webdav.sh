@@ -16,7 +16,7 @@ shift
 mkdir -p "$out"
 states=("$@")
 if [ ${#states[@]} -eq 0 ]; then
-  states=(base form services busy error certificate waiting denied preview preview-chosen preview-empty connected syncing
+  states=(base opened form services busy error certificate waiting denied preview preview-chosen preview-empty connected syncing
     issue conflict disconnect cred-select cred-key cred-backup cred-update cred-on cred-unlock cred-preview cred-result
     cred-disable cred-pending)
 fi

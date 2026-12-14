@@ -46,6 +46,12 @@ impl WaftApp {
         self.selected_window_text(window, cx).is_some() || self.selected_body_text(window).is_some()
     }
 
+    /// Whether the open conversation's first body has been laid out and painted (it is read
+    /// and laid out after the conversation is chosen, so a run must wait for it).
+    pub(crate) fn first_body_painted(&self) -> bool {
+        self.reader_bodies().next().is_some_and(|body| body.borrow().first_painted().is_some())
+    }
+
     /// Selects all of the open mail's first body, as ⌘A in it does (the Edit menu's test).
     pub(crate) fn select_all_in_first_body(&mut self, cx: &mut Context<Self>) -> bool {
         let selected = self.reader_bodies().next().is_some_and(|body| body.borrow_mut().doc.select_all());

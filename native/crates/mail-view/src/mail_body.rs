@@ -65,6 +65,18 @@ pub struct MailBodyState {
     height: Option<HeightMotion>,
     /// When it was first painted.
     first_painted: Option<Instant>,
+    /// Find in the body: how its matches are highlighted, while the find bar is open.
+    pub find_marks: Option<FindMarks>,
+}
+
+/// The highlights of find's matches (`MailDocument::find_matches`): every match, and the
+/// current one, as rounded boxes over the text 2px wider on each side (the palette's `mark`,
+/// `px-0.5 rounded`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FindMarks {
+    pub current: Option<usize>,
+    pub mark: gpui::Rgba,
+    pub current_mark: gpui::Rgba,
 }
 
 /// SandboxedEmailFrame's height: set at once until the frame has settled (350 ms after it was
@@ -254,7 +266,29 @@ impl MailBodyState {
             created: Instant::now(),
             height: None,
             first_painted: None,
+            find_marks: None,
         }
+    }
+
+    /// Scrolls a body wider than the column sideways so that `x0..x1` (display px from its
+    /// left edge) is in view, with a little room around it. Returns whether it moved.
+    pub fn reveal_x(&mut self, x0: f32, x1: f32) -> bool {
+        const ROOM: f32 = 24.0;
+        let layout = self.doc.reader_layout();
+        if layout.max_scroll_x <= 0.0 {
+            return false;
+        }
+        let mut scroll = self.scroll_x;
+        if x1 > scroll + layout.column_width {
+            scroll = x1 - layout.column_width + ROOM;
+        }
+        if x0 < scroll {
+            scroll = x0 - ROOM;
+        }
+        let scroll = scroll.clamp(0.0, layout.max_scroll_x);
+        let moved = (scroll - self.scroll_x).abs() > 0.5;
+        self.scroll_x = scroll;
+        moved
     }
 
     /// The frame's height at `now` for a body `target` tall, and whether it is still moving.
@@ -393,6 +427,23 @@ impl Element for MailBody {
             if let Some(prepared) = st.prepared.as_ref() {
                 window.with_content_mask(Some(ContentMask { bounds: frame_bounds }), |window| {
                     painter.paint(prepared, visible, window, cx);
+                });
+            }
+            if let Some(marks) = st.find_marks {
+                let matches = st.doc.find_matches();
+                window.with_content_mask(Some(ContentMask { bounds: frame_bounds }), |window| {
+                    for (i, m) in matches.iter().enumerate() {
+                        let color = if marks.current == Some(i) { marks.current_mark } else { marks.mark };
+                        for r in &m.rects {
+                            let mark = Bounds {
+                                origin: point(origin.x + px(r.x0 - 2.0), origin.y + px(r.y0)),
+                                size: size(px(r.width() + 4.0), px(r.height())),
+                            };
+                            if mark.intersects(&visible) {
+                                window.paint_quad(gpui::fill(mark, color).corner_radii(px(4.0)));
+                            }
+                        }
+                    }
                 });
             }
             // Horizontal scroll row above bodies wider than the column (the WebView reader's

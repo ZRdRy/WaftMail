@@ -1,7 +1,8 @@
 //! The mail body's keys in the native window (`--demo reader-keys-e2e`,
-//! src/app/reader/keys_e2e.rs), on the synthetic sample mailbox: ⌘A, Shift+F10 and the
-//! ContextMenu key open the selection menu with the focus ring on its first item, a right click
-//! opens it without the ring, and `t` opens the selection's translation panel. The desktop
+//! src/app/reader/keys_e2e.rs), on the synthetic sample mailbox: ⌘A selects the body; then, on a
+//! word in view (double-clicked), Shift+F10 and the ContextMenu key open the selection menu with
+//! the focus ring on its first item, a right click opens it without the ring, and `t` opens the
+//! selection's translation panel. The desktop
 //! code means all of them; WebKit's frame kept the ContextMenu key and Shift+F10 from it (an
 //! approved fix over the desktop app, see docs/native-rewrite/01-ui-and-feature-inventory.md).
 //!
@@ -46,7 +47,7 @@ fn the_bodys_keys_open_its_menu_and_translate_the_selection() {
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(verdict, "[reader-keys-e2e] PASS", "{lines:#?}");
-    for step in ["select all", "shift-f10", "down", "escape", "context menu key", "right click", "t in the body", "the panel's translation"] {
+    for step in ["select all", "double click", "shift-f10", "down", "escape", "context menu key", "right click", "t in the body", "the panel's translation"] {
         assert!(lines.iter().any(|l| l.starts_with(&format!("[reader-keys-e2e] {step}: ok"))), "{step} not checked: {lines:#?}");
     }
 }

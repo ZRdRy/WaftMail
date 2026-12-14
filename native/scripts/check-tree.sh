@@ -2,12 +2,12 @@
 # Type-checks the native workspace under the build lock and prints, per file,
 # how many errors it has. Run it after every batch of edits: with many people
 # editing one tree, a file left half-edited blocks everyone else's builds.
-#   scripts/check-tree.sh            # waftmail-native (the app)
+#   scripts/check-tree.sh            # the app and the core, with their tests
 #   scripts/check-tree.sh -p waftmail-core
 set -eu
 cd "$(dirname "$0")/.."
 full=0
-if [ "$#" -eq 0 ]; then set -- -p waftmail-native --tests; full=1; fi
+if [ "$#" -eq 0 ]; then set -- -p waftmail-native -p waftmail-core --tests; full=1; fi
 # Only a full check (no arguments) records the tree status the coordinator watches.
 if [ "$full" = 1 ]; then status="target/tree-status.txt"; else status=/dev/null; fi
 out=$(scripts/locked.sh cargo check --release "$@" --message-format short 2>&1 || true)

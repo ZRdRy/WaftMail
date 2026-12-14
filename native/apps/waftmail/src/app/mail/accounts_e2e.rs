@@ -17,9 +17,11 @@
 //! server takes flags again, 重新提交 sends it.
 //!
 //! The test is asked for each change on the servers with a line on stdout and answers with a
-//! file in `WAFT_E2E_ACK_DIR`. Prints `[accounts-e2e] PASS` and quits, or `… FAIL: …` and exits
-//! with status 1.
+//! file in `WAFT_E2E_ACK_DIR`. Every toast shown is printed (`[accounts-e2e] toast: …`). Prints
+//! `[accounts-e2e] PASS` and quits, or `… FAIL: …` with what the window showed and exits with
+//! status 1.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -46,8 +48,19 @@ impl WaftApp {
         }
         self.mail.e2e = true;
         probe::start();
+        cx.spawn(async move |this, cx| {
+            let mut shown: Vec<String> = Vec::new();
+            while let Ok(now) = this.update(cx, |app, _| app.toast_titles()) {
+                for title in now.iter().filter(|t| !shown.contains(t)) {
+                    println!("[accounts-e2e] toast: {title}");
+                }
+                shown = now;
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let run = Run { this: this.clone(), acks };
+            let run = Run { this: this.clone(), acks, added: Cell::new(None) };
             let result = match run.add_account(imap, smtp, cx).await {
                 Ok(account) if retry => run.review_retry(&account, cx).await,
                 Ok(account) => run.accounts(&account, cx).await,
@@ -60,7 +73,8 @@ impl WaftApp {
                 }
                 Err(e) => {
                     let toasts = this.update(cx, |app, _| app.toast_titles()).unwrap_or_default();
-                    println!("[accounts-e2e] FAIL: {e} (toasts: {toasts:?})");
+                    let shown = this.update(cx, |app, _| shown(app)).unwrap_or_default();
+                    println!("[accounts-e2e] FAIL: {e} (toasts: {toasts:?}; {shown})");
                     std::process::exit(1);
                 }
             }
@@ -72,11 +86,40 @@ impl WaftApp {
 struct Run {
     this: WeakEntity<WaftApp>,
     acks: std::path::PathBuf,
+    /// When the mailbox was added.
+    added: Cell<Option<Instant>>,
 }
 
 fn closed<E>(_: E) -> String {
     "the window closed".to_owned()
 }
+
+/// What the window shows that the steps wait for, for a failure's message.
+fn shown(app: &WaftApp) -> String {
+    let storage = &app.mail.accounts_page.storage;
+    let syncs: Vec<String> = app
+        .mail
+        .statuses
+        .iter()
+        .map(|s| format!("{} {}{}{}: {}", s.account_id, s.state, if s.needs_review { " review" } else { "" }, if s.needs_reauth { " reauth" } else { "" }, s.detail))
+        .collect();
+    format!(
+        "settings open {} on {:?}; {} to review; syncs {syncs:?}; strip {:?}; storage open {} busy {} confirm {:?} info {:?}",
+        app.settings.open,
+        app.settings.page,
+        app.mail.accounts_page.review.len(),
+        app.strip_view(),
+        storage.open,
+        storage.busy,
+        storage.confirm,
+        storage.info,
+    )
+}
+
+/// How long after a mailbox is added the background sync has certainly picked it up: the
+/// desktop's `background_sync` looks for new mailboxes every 5 s and syncs one as it finds it
+/// (then every 60 s), besides the first sync adding it starts.
+const BACKGROUND_PICKUP: Duration = Duration::from_secs(7);
 
 impl Run {
     async fn wait(&self, cx: &mut AsyncWindowContext, what: &str, seconds: u64, check: impl FnMut(&mut WaftApp) -> bool) -> Result<(), String> {
@@ -112,6 +155,7 @@ impl Run {
             app.add_password_account(window, cx);
         })?;
         self.wait(cx, "the mailbox was added", 60, |app| !app.add_account_open() && !app.mailbox.accounts.is_empty()).await?;
+        self.added.set(Some(Instant::now()));
         let account = self.update(cx, |app, _, _| app.mailbox.accounts.first().map(|a| a.id.clone()))?.ok_or("no mailbox")?;
         self.wait(cx, "the first sync finished and the mail is listed", 60, |app| {
             app.mail.statuses.iter().any(|s| s.account_id == account && s.state == "idle") && thread_by_subject(app, "Quarterly plan").is_some()
@@ -125,6 +169,21 @@ impl Run {
         self.wait(cx, &format!("{way} opened 添加邮箱账号"), 10, |app| app.add_account_open()).await?;
         probe::key(cx, "escape").await?;
         self.wait(cx, "Escape closed it", 10, |app| !app.add_account_open()).await
+    }
+
+    /// Waits until the syncs started so far are over: the background sync has picked the
+    /// mailbox up (`BACKGROUND_PICKUP`), then a sync of its own is queued behind those and
+    /// awaited. The next background sync is a minute away, so it doesn't change the mailbox
+    /// (its database pages, or a mail deleted on the server) in the middle of the next steps.
+    async fn settle_syncs(&self, account: &str, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        let since = self.added.get().map_or(Duration::ZERO, |added| added.elapsed());
+        if let Some(left) = BACKGROUND_PICKUP.checked_sub(since) {
+            cx.background_executor().timer(left).await;
+        }
+        let sync = self.update(cx, |app, _, _| app.mail_running().map(|core| core.sync_account(Some(account))))?.ok_or("mail is not running")?;
+        sync.await.map_err(|e| format!("the sync failed: {}", e.message()))?;
+        println!("[accounts-e2e] the syncs so far are over");
+        Ok(())
     }
 
     async fn open_accounts_page(&self, cx: &mut AsyncWindowContext) -> Result<(), String> {
@@ -158,9 +217,11 @@ impl Run {
 
         // 本地存储, with a 30-day range: the old mail's large body is outside it.
         self.open_accounts_page(cx).await?;
-        // (The sync the new range starts takes the mailbox's lock; cleanup waits for it.)
         self.update(cx, |app, window, cx| app.choose_setting("sync-range", "30".into(), window, cx))?;
         self.wait(cx, "the range is 30 days", 10, |app| app.settings.values.sync_window_days == Some(30)).await?;
+        // The cleanups below expect the mailbox as they leave it (no pages freed by a sync, the
+        // budget mail still listed after it leaves the server).
+        self.settle_syncs(account, cx).await?;
         probe::click(cx, "storage-toggle").await?;
         self.wait(cx, "管理 opened 本地存储", 10, |app| app.mail.accounts_page.storage.open).await?;
         // Counted again until the saved range is read (the panel counts as it opens).

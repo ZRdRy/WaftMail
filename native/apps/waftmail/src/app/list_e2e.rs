@@ -18,11 +18,20 @@ type Step<T> = Result<T, String>;
 
 impl WaftApp {
     pub(super) fn list_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_e2e_demo(false, window, cx);
+    }
+
+    /// `--demo list-e2e-narrow`: the window opened narrow (`run_narrow`).
+    pub(super) fn list_narrow_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_e2e_demo(true, window, cx);
+    }
+
+    fn list_e2e_demo(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone() else {
             println!("[list-e2e] FAIL: needs --data-dir with --seed-large");
             std::process::exit(1);
         };
-        cx.spawn_in(window, async move |this, cx| match run(&this, core, cx).await {
+        cx.spawn_in(window, async move |this, cx| match if narrow { run_narrow(&this, core, cx).await } else { run(&this, core, cx).await } {
             Ok(()) => {
                 println!("[list-e2e] PASS");
                 cx.update(|_, cx| cx.quit()).ok();
@@ -153,6 +162,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     if !first.has_more {
         return Err("the synthetic mailbox needs more than one page in the Inbox".into());
     }
+    // Wide, the first conversation opened by itself (`refreshThreads` opens `threads[0]`).
+    opened(this, cx, "unified Inbox at start", first.ids.first().map(String::as_str))?;
     // The scrollbar counts the rows not drawn yet at their estimate (React's `estimateSize`),
     // and the open conversation, already in view, didn't scroll the list.
     let (content, estimate, top, selected) = this
@@ -218,8 +229,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         (false, true, "有附件"),
         (false, false, "全部"),
     ] {
+        let before = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
         update(cx, &mut |app, _, cx| app.set_filters(unread, attachment, cx))?;
-        check(this, &core, cx, &format!("acct-team {what}"), limit).await?;
+        let got = check(this, &core, cx, &format!("acct-team {what}"), limit).await?;
+        // The open conversation stays while the filter keeps it; else the first opens.
+        let want = before.filter(|id| got.ids.contains(id)).or_else(|| got.ids.first().cloned());
+        opened(this, cx, &format!("acct-team {what}"), want.as_deref())?;
         let wrong = this
             .update(cx, |app, _| app.mailbox.threads.iter().filter(|t| (unread && !t.unread) || (attachment && !t.attachments)).count())
             .map_err(gone)?;
@@ -245,10 +260,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
 
     // Every folder of all mailboxes, and labels: from one page each.
     update(cx, &mut |app, window, cx| app.select_account(None, window, cx))?;
-    check(this, &core, cx, "all mailboxes", PAGE_SIZE).await?;
+    let all = check(this, &core, cx, "all mailboxes", PAGE_SIZE).await?;
+    opened(this, cx, "all mailboxes", all.ids.first().map(String::as_str))?;
     for role in ["archive", "sent", "drafts", "trash", "spam", "starred", "snoozed", "inbox"] {
         update(cx, &mut |app, _, cx| app.select_folder(role, None, cx))?;
-        check(this, &core, cx, &format!("all mailboxes, {role}"), PAGE_SIZE).await?;
+        let got = check(this, &core, cx, &format!("all mailboxes, {role}"), PAGE_SIZE).await?;
+        opened(this, cx, &format!("all mailboxes, {role}"), got.ids.first().map(String::as_str))?;
     }
     let labels: Vec<(String, String, String)> = this
         .update(cx, |app, _| {
@@ -265,7 +282,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
             app.select_account(Some(account.clone()), window, cx);
             app.select_folder("label", Some(id.clone()), cx);
         })?;
-        check(this, &core, cx, &format!("{account} label {name}"), PAGE_SIZE).await?;
+        let got = check(this, &core, cx, &format!("{account} label {name}"), PAGE_SIZE).await?;
+        opened(this, cx, &format!("{account} label {name}"), got.ids.first().map(String::as_str))?;
     }
 
     // Refreshes keep the pages loaded, the open conversation and where the list is.
@@ -479,7 +497,70 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         return Err(format!("the search hit was closed by a refresh: {selected:?}"));
     }
     reader_reads(this, &core, cx, &hit).await?;
-    refresh_mid_page(this, &core, cx).await
+    refresh_mid_page(this, &core, cx).await?;
+    narrow(this, &core, cx).await
+}
+
+/// The open conversation is `want`: after a list read, `refreshThreads` keeps the one open
+/// while the list holds it; else, wide, the first opens (not marked read), and narrow none.
+fn opened(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str, want: Option<&str>) -> Step<()> {
+    let selected = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    if selected.as_deref() != want {
+        return Err(format!("{what}: {selected:?} open, expected {want:?}"));
+    }
+    println!("[list-e2e] {what}: opened {}", want.unwrap_or("nothing"));
+    Ok(())
+}
+
+/// Narrow (below 964px, one column) nothing opens by itself, after a switch of mailbox or
+/// folder or a filter change; a conversation picked stays open while the filter keeps it.
+async fn narrow(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    let update = |cx: &mut AsyncWindowContext, f: &mut dyn FnMut(&mut WaftApp, &mut Window, &mut Context<WaftApp>)| {
+        this.update_in(cx, |app, window, cx| f(app, window, cx)).map_err(gone)
+    };
+    update(cx, &mut |app, window, cx| {
+        app.set_filters(false, false, cx);
+        window.resize(gpui::size(px(900.), px(820.)));
+    })?;
+    wait_until(this, cx, "the window narrowed", |app| app.narrow()).await?;
+    update(cx, &mut |app, window, cx| app.select_account(Some("acct-team".into()), window, cx))?;
+    check(this, core, cx, "narrow: acct-team Inbox", PAGE_SIZE).await?;
+    opened(this, cx, "narrow: acct-team Inbox", None)?;
+    update(cx, &mut |app, _, cx| app.select_folder("archive", None, cx))?;
+    check(this, core, cx, "narrow: acct-team Archive", PAGE_SIZE).await?;
+    opened(this, cx, "narrow: acct-team Archive", None)?;
+    update(cx, &mut |app, _, cx| app.select_folder("inbox", None, cx))?;
+    check(this, core, cx, "narrow: acct-team Inbox again", PAGE_SIZE).await?;
+    update(cx, &mut |app, _, cx| app.set_filters(true, false, cx))?;
+    let unread = check(this, core, cx, "narrow: acct-team 未读", PAGE_SIZE).await?;
+    opened(this, cx, "narrow: acct-team 未读", None)?;
+    // Picked (and so marked read), it stays open with the filter off: the list holds it.
+    let pick = unread.ids.get(1).cloned().ok_or("narrow: fewer than two unread conversations")?;
+    update(cx, &mut |app, _, cx| {
+        app.select_thread(&pick);
+        cx.notify();
+    })?;
+    pause(cx, 300).await;
+    update(cx, &mut |app, _, cx| app.set_filters(false, false, cx))?;
+    let all = check(this, core, cx, "narrow: acct-team 全部", PAGE_SIZE).await?;
+    if !all.ids.contains(&pick) {
+        return Err(format!("narrow: {pick} is not in acct-team's first page"));
+    }
+    opened(this, cx, "narrow: acct-team 全部", Some(&pick))
+}
+
+/// `--demo list-e2e-narrow` (the window opened below 964px): nothing opens as the list first
+/// loads, nor after a switch of mailbox.
+async fn run_narrow(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    let narrow = this.update(cx, |app, _| app.narrow()).map_err(gone)?;
+    if !narrow {
+        return Err("list-e2e-narrow needs a window below 964px (--size 900x820)".into());
+    }
+    check(this, &core, cx, "narrow start: unified Inbox", PAGE_SIZE).await?;
+    opened(this, cx, "narrow start: unified Inbox", None)?;
+    this.update_in(cx, |app, window, cx| app.select_account(Some("acct-work".into()), window, cx)).map_err(gone)?;
+    check(this, &core, cx, "narrow start: acct-work Inbox", PAGE_SIZE).await?;
+    opened(this, cx, "narrow start: acct-work Inbox", None)
 }
 
 /// A refresh arriving while a page is being read (the mail code's change after a conversation

@@ -3,8 +3,9 @@
 //! costs nothing). `click("name")` then moves the pointer to the middle of it and presses and
 //! releases the button there, through the window's own event dispatch: its hit test, as for a
 //! real click, decides what is under the pointer, so a covered or missing button is not
-//! pressed. `key` sends a keystroke the same way (the focused element and the key bindings
-//! decide what it does).
+//! pressed. A click waits for its target to stop moving first (a strip or panel that is still
+//! opening would move away from the pointer, as it would from a person's). `key` sends a
+//! keystroke the same way (the focused element and the key bindings decide what it does).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,17 +59,45 @@ pub(crate) async fn bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64
     }
 }
 
-/// A click in the middle of `name`: the pointer moves there, a frame is drawn (hover styles
-/// and hit test), then the button goes down and up.
+/// Where `name` is drawn once it stays put: the same in frames drawn 50 ms apart.
+async fn settled_bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64) -> Result<Bounds<Pixels>, String> {
+    let started = Instant::now();
+    let mut last = bounds(cx, name, seconds).await?;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        let now = bounds(cx, name, seconds).await?;
+        if now == last {
+            return Ok(now);
+        }
+        if started.elapsed() > Duration::from_secs(seconds) {
+            return Err(format!("{name} kept moving"));
+        }
+        last = now;
+    }
+}
+
+/// A click in the middle of `name` once it stays put: the pointer moves there, a frame is
+/// drawn (hover styles and hit test), and if `name` is still where it was the button goes
+/// down and up.
 pub(crate) async fn click(cx: &mut AsyncWindowContext, name: &str) -> Result<(), String> {
-    let at = bounds(cx, name, 10).await?.center();
     let closed = |_| "the window closed".to_owned();
     let modifiers = Modifiers::default();
-    cx.update(|window, cx| {
-        window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx)
-    })
-    .map_err(closed)?;
-    cx.background_executor().timer(Duration::from_millis(60)).await;
+    let started = Instant::now();
+    let at = loop {
+        let target = settled_bounds(cx, name, 10).await?;
+        let at = target.center();
+        cx.update(|window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx)
+        })
+        .map_err(closed)?;
+        cx.background_executor().timer(Duration::from_millis(60)).await;
+        if bounds(cx, name, 10).await? == target {
+            break at;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{name} moved as the pointer reached it"));
+        }
+    };
     cx.update(|window, cx| {
         window.dispatch_event(
             PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false }),

@@ -1678,6 +1678,11 @@ pub trait PlatformTextSystem: Send + Sync {
     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
     /// Prewarm any system font caches needed to shape text.
     fn prewarm_fonts(&self, _font_ids: &[FontId]) {}
+    /// WAFTMAIL: the content language interface text is set in (a BCP 47 tag such as `ja`), as
+    /// HTML's `lang`. The platform makes its system UI font for it, so its fallback for CJK
+    /// text and the symbols it draws itself are that language's; font ids resolved before
+    /// stay valid. `None`: the user's language. See [`crate::TextSystem::set_language`].
+    fn set_language(&self, _language: Option<&str>) {}
     /// Get metrics for a font.
     fn font_metrics(&self, font_id: FontId) -> FontMetrics;
     /// Get typographic bounds for a glyph.

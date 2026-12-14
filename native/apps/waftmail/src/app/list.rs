@@ -911,6 +911,19 @@ impl WaftApp {
 
     /// `selectFolder` / `selectAccount` after the scope was set: nothing is open until the
     /// list is read, then its first conversation opens, without being marked read.
+    /// The first page, read before the window opened, as `refreshThreads` takes its result
+    /// (`list_replaced`): wide, the first conversation opens, not marked read; narrow or in
+    /// the to-dos nothing does, and the list shows until one is picked.
+    pub(super) fn open_first_at_start(&mut self) {
+        if self.selected.is_some() || self.folder == "todos" || self.narrow() {
+            return;
+        }
+        self.selected = self.mailbox.threads.first().map(|t| t.id.clone());
+        if self.selected.is_some() {
+            self.load_thread();
+        }
+    }
+
     pub(super) fn show_new_scope(&mut self, cx: &mut Context<Self>) {
         self.list.new_scope(true);
         // `selectedIds: [], selectionCursor: null` (app/multiselect.rs).

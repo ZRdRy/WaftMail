@@ -43,7 +43,7 @@ fn the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
         .arg("--data-dir")
         .arg(&data)
-        .args(["--seed", "--lang", "zh-CN", "--demo", "settings-webdav-e2e"])
+        .args(["--seed", "--lang", "zh-CN", "--size", "1280x820", "--demo", "settings-webdav-e2e"])
         .env("WAFT_WEBDAV_E2E_URL", &server.url)
         .env("WAFT_WEBDAV_E2E_USER", USER)
         .env("WAFT_WEBDAV_E2E_PASSWORD", PASSWORD)
@@ -92,6 +92,22 @@ fn the_webdav_card_connects_syncs_and_disconnects_through_its_own_buttons() {
     let opened = step("opened");
     assert!(opened.starts_with("connected=false accounts=0 synced=false expanded=false busy=false error=None"), "{opened}");
     assert!(opened.contains("mailboxes=alex.chen@example.test,alex@lumen.example"), "{opened}");
+
+    // 连接 opens the form below the fold; the page scrolls as `scrollIntoView({ block:
+    // "nearest" })` does with the row's `scroll-mb-6`: just far enough that 24 px below the
+    // 连接并预览 row meets the bottom of the page's box. Not to the end of the page (the card's
+    // and the page's padding stay below).
+    assert_eq!(step("before 连接"), "offset=0.00");
+    assert!(step("连接").contains("expanded=true"));
+    let scrolled = step("scrolled");
+    let value = |name: &str| -> f32 {
+        let field = scrolled.split(' ').find_map(|f| f.strip_prefix(&format!("{name}="))).unwrap_or_else(|| panic!("{scrolled}"));
+        field.parse().unwrap_or_else(|_| panic!("{scrolled}"))
+    };
+    let (offset, max, gap) = (value("offset"), value("max"), value("gap"));
+    assert!(offset > 0.0, "{scrolled}");
+    assert!(gap.abs() <= 0.5, "the row's margin doesn't meet the bottom: {scrolled}");
+    assert!(max - offset > 8.0, "scrolled to the end, not to the row: {scrolled}");
 
     // 连接并预览 on the loopback device: its own certificate is shown for review, with the
     // fingerprint the server really has.

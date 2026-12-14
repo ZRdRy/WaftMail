@@ -90,10 +90,14 @@ pub fn hide(main: &MainWindow, cx: &mut App) {
         core.set_window_in_use(false);
     }
     super::shell::window_hidden(cx);
+    // 120 s from now, a window still hidden lets its GPU surfaces go (release.rs).
+    super::release::hidden(cx);
 }
 
 /// Shows, restores and focuses the main window.
 pub fn show(main: &MainWindow, cx: &mut App) {
+    // A window that let its surfaces go has them back before it is on screen (release.rs).
+    let _ = main.handle.update(cx, |_, window, _| super::release::unslim(main, window));
     #[cfg(target_os = "macos")]
     super::macos::window_show(main.view as *mut _);
     #[cfg(target_os = "windows")]

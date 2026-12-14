@@ -10,14 +10,15 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[test]
-fn the_list_pages_scopes_filters_and_refreshes_like_the_app() {
+/// Runs `--demo <demo>` on a new `--seed-large 2000` data directory and returns what it printed.
+fn run_demo(demo: &str, extra: &[&str]) -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("list-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
         .arg("--data-dir")
         .arg(root.join("data"))
-        .args(["--seed-large", "2000", "--lang", "zh-CN", "--demo", "list-e2e"])
+        .args(["--seed-large", "2000", "--lang", "zh-CN", "--demo", demo])
+        .args(extra)
         .stdout(Stdio::piped())
         .spawn()
         .expect("start the app");
@@ -45,9 +46,28 @@ fn the_list_pages_scopes_filters_and_refreshes_like_the_app() {
     };
     reader.join().unwrap();
     let lines = lines.lock().unwrap().clone();
-    assert!(status.success() && lines.iter().any(|l| l == "[list-e2e] PASS"), "{status}: {lines:#?}");
-    // Paging went past the first page by scrolling and by J.
-    assert!(lines.iter().any(|l| l.starts_with("[list-e2e] after scrolling to the end: 300 of")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.starts_with("[list-e2e] after J at the end: 450 of")), "{lines:#?}");
+    assert!(status.success() && lines.iter().any(|l| l == "[list-e2e] PASS"), "{demo}: {status}: {lines:#?}");
     let _ = std::fs::remove_dir_all(&root);
+    lines
+}
+
+#[test]
+fn the_list_pages_scopes_filters_and_refreshes_like_the_app() {
+    let lines = run_demo("list-e2e", &[]);
+    let has = |prefix: &str| lines.iter().any(|l| l.starts_with(prefix));
+    // Paging went past the first page by scrolling and by J.
+    assert!(has("[list-e2e] after scrolling to the end: 300 of"), "{lines:#?}");
+    assert!(has("[list-e2e] after J at the end: 450 of"), "{lines:#?}");
+    // Wide, the first conversation opens as the list loads and after each switch; a filter
+    // keeps the open one while it lists it. Narrow, nothing opens by itself.
+    assert!(has("[list-e2e] unified Inbox at start: opened acct-"), "{lines:#?}");
+    assert!(has("[list-e2e] all mailboxes, archive: opened acct-"), "{lines:#?}");
+    assert!(has("[list-e2e] acct-team 未读: opened acct-team"), "{lines:#?}");
+    assert!(has("[list-e2e] narrow: acct-team Inbox: opened nothing"), "{lines:#?}");
+    assert!(has("[list-e2e] narrow: acct-team 未读: opened nothing"), "{lines:#?}");
+    assert!(has("[list-e2e] narrow: acct-team 全部: opened acct-team"), "{lines:#?}");
+    // Opened narrow, nothing opens as the list first loads.
+    let lines = run_demo("list-e2e-narrow", &["--size", "900x820"]);
+    assert!(lines.iter().any(|l| l == "[list-e2e] narrow start: unified Inbox: opened nothing"), "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "[list-e2e] narrow start: acct-work Inbox: opened nothing"), "{lines:#?}");
 }

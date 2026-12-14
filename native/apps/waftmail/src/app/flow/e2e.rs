@@ -100,11 +100,13 @@ async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
     cx.background_executor().timer(Duration::from_millis(ms)).await;
 }
 
-/// Keys pressed as a person types them, each through the window's key bindings.
-async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
+/// Keys pressed as a person types them, each through the window's key bindings. Dispatched
+/// in the window, not inside an update of the app: a dispatch that draws the window renders
+/// the app, which an update would already hold.
+async fn keys(_: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
     for key in keys {
         let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
-        this.update_in(cx, |_, window, cx| {
+        cx.update(|window, cx| {
             window.dispatch_keystroke(stroke, cx);
         })
         .map_err(gone)?;
@@ -144,9 +146,28 @@ async fn checkpoint(cx: &mut AsyncWindowContext, step: &str) -> Step<()> {
     }
 }
 
-/// What the database says of a conversation, its id and dates aside.
-fn state(core: &waftmail_core::Core, id: &str) -> Step<String> {
-    let detail = core.get_thread_detail(id, false).map_err(|e| e.message().to_owned())?.ok_or_else(|| format!("{id} is gone"))?;
+/// Where the conversation with `subject` is now: a move confirmed by the server files its
+/// message under the folder it went to, as a conversation of its own id. Looked for in each
+/// place a card can go (the Inbox, 稍后处理, the archive, the trash, spam and every label).
+fn find_thread(core: &waftmail_core::Core, subject: &str) -> Step<String> {
+    let err = |e: waftmail_core::Error| e.message().to_owned();
+    let mut queries: Vec<waftmail_core::ThreadQuery> =
+        ["inbox", "snoozed", "archive", "trash", "spam"].into_iter().map(waftmail_core::ThreadQuery::role).collect();
+    for folder in core.list_folders(None).map_err(err)?.into_iter().filter(|f| f.role == "label") {
+        queries.push(waftmail_core::ThreadQuery { folder_id: Some(folder.id), ..waftmail_core::ThreadQuery::role("label") });
+    }
+    for query in queries {
+        if let Some(found) = core.list_threads(&query).map_err(err)?.into_iter().find(|t| t.subject == subject) {
+            return Ok(found.id);
+        }
+    }
+    Err(format!("{subject} is nowhere"))
+}
+
+/// What the database says of the conversation with `subject`, its id and dates aside.
+fn state(core: &waftmail_core::Core, subject: &str) -> Step<String> {
+    let id = find_thread(core, subject)?;
+    let detail = core.get_thread_detail(&id, false).map_err(|e| e.message().to_owned())?.ok_or_else(|| format!("{id} is gone"))?;
     let s = detail.summary;
     let mut labels = s.labels.clone();
     labels.sort();
@@ -335,7 +356,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     // The database: each card as its list twin, none of them read.
     let mut wrong = Vec::new();
     for n in 0..5 {
-        let (a, b) = (state(&core, &ids[n])?, state(&core, &ids[n + 5])?);
+        let (a, b) = (state(&core, &subjects[n])?, state(&core, &subjects[n + 5])?);
         println!("[flow-e2e] db mail {}: {a}", n + 1);
         println!("[flow-e2e] db mail {}: {b}", n + 6);
         if a != b {

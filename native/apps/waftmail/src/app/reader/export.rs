@@ -1,0 +1,782 @@
+//! The reader's file actions (ThreadReader.tsx), on the conversation's newest message
+//! (`lastMessage`), as the 更多操作 menu offers them:
+//!
+//! - 下载邮件正文 (.eml): `export_message_eml` writes it to Downloads; the toast shows the
+//!   desktop's own words for it, as they are (`toast.success(res)`);
+//! - 查看导出正文: `get_message_raw_source` in a modal (`rawSource`), with 复制源码 (已复制 for
+//!   1.5 s), 下载 .eml and ✕; a press on the backdrop closes it. Like the app's, the modal has no
+//!   key of its own (no Escape);
+//! - 导出为 PDF / 打印: the print document (`reader/print.rs`) laid out by the reader's renderer
+//!   and written as a PDF (crates/mail-print), which the system's print panel prints or saves;
+//!   only the newest message, without remote pictures;
+//! - 打开退订页面 (when the List-Unsubscribe header has an https address): through the link
+//!   check (`openMailLink`, app/links.rs);
+//!
+//! and the 退订 chip of a message's header (`handleUnsubscribe`): one RFC 8058 request, then
+//! archived with 撤销; or the page through the link check; or a message to the list prepared.
+//!
+//! Attachments (`AttachmentList`, the image preview, saving and 在访达中显示) are in
+//! `reader/attachments.rs`.
+//!
+//! The end-to-end runs record what would be opened or shown in Finder ([`capture_opens`])
+//! instead of opening it, and write the PDF to a file instead of showing the print panel.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use gpui::{deferred, div, prelude::*, px, ClipboardItem, Context, FocusHandle, FontWeight, MouseButton, ScrollHandle, SharedString, Window};
+use waftmail_core::models::{AttachmentInfo, MessageDetail};
+use waftmail_core::UnsubscribeOutcome;
+use waftmail_mail_html::{sanitize_email_html, InlineAttachment, LinkHit, SanitizeOptions};
+
+use super::super::mail::controls::{press_button, Size, Variant};
+use super::super::menu::{Entry, Item};
+use super::super::toast::ToastKind;
+use super::super::{MenuAction, WaftApp, MONO};
+use super::print;
+use crate::app::selectable::{selectable, selectable_text, Selectable};
+use crate::model::{BodySource, ThreadAction};
+use crate::motion::{Spring, Transition, SPRING_GENTLE, TRANSITION_FAST};
+use crate::scrollbar::{gutter_px, scrollbar, Source};
+use crate::theme::shadows;
+use crate::widgets::icon;
+
+/// What the reader's file actions do (one menu action for all of them).
+#[derive(Clone, Debug)]
+pub(crate) enum FileAction {
+    /// 下载邮件正文 (.eml), and 下载 .eml in the preview.
+    DownloadEml,
+    /// 查看导出正文.
+    ViewSource,
+    /// The preview's ✕ or a press on its backdrop.
+    CloseSource,
+    /// The preview's 复制源码.
+    CopySource,
+    /// 导出为 PDF / 打印.
+    Print,
+    /// 打开退订页面.
+    OpenUnsubscribePage,
+    /// The 退订 chip of this message.
+    Unsubscribe(String),
+    /// A click on an attachment: the image preview for a picture, else open it (`from_preview`:
+    /// the preview's 打开文件). `confirmed` once the risk question was answered.
+    OpenAttachment { attachment: AttachmentInfo, confirmed: bool, from_preview: bool },
+    /// The preview's 关闭, or a press on its backdrop.
+    ClosePreview,
+    /// 保存至下载 / 全部保存 (`from_preview`: the preview's 保存至下载).
+    SaveAttachments { attachments: Vec<AttachmentInfo>, from_preview: bool },
+    /// The saved toast's 在访达中显示: the files selected in the file manager.
+    Reveal(Vec<PathBuf>),
+}
+
+/// The reader's file state.
+#[derive(Default)]
+pub(crate) struct FilesState {
+    /// 查看导出正文's modal (`rawSource`).
+    pub source: Option<SourceView>,
+    /// The image preview (`previewAttachment`, reader/attachments.rs).
+    pub preview: Option<super::attachments::PreviewView>,
+    /// The attachments a list is opening or saving (`busy` in AttachmentList).
+    pub busy: std::collections::HashSet<String>,
+    /// The preview's 保存至下载 or 打开文件 running (`attBusy`).
+    pub preview_busy: bool,
+    /// The message whose 退订 chip is working (`unsubscribingId`).
+    pub unsubscribing: Option<String>,
+    /// End-to-end runs: 打印 writes the PDF here instead of showing the print panel.
+    pub print_to: Option<PathBuf>,
+    /// End-to-end runs: what the last print wrote (pages), or why it failed.
+    pub printed: Option<Result<usize, String>>,
+}
+
+/// 查看导出正文's modal.
+pub(crate) struct SourceView {
+    /// The conversation it was opened in; it closes when another one is opened.
+    pub thread_id: String,
+    pub text: String,
+    /// The text as drawn: a break allowed between any two characters (`break-all`).
+    shown: SharedString,
+    /// 已复制 since then (`rawCopied`, 1.5 s).
+    copied: Option<Instant>,
+    scroll: ScrollHandle,
+    selection: Selectable,
+    focus: FocusHandle,
+    opened: Instant,
+}
+
+// ---- What would be opened, in end-to-end runs ---------------------------------------------
+
+/// While on, links, files and Finder selections are recorded here instead of opened.
+static CAPTURED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// End-to-end runs: record what would be opened from now on (`open: <url>`, `reveal: <paths>`).
+pub(crate) fn capture_opens() {
+    *CAPTURED.lock().unwrap() = Some(Vec::new());
+}
+
+/// What was recorded since [`capture_opens`].
+pub(crate) fn captured_opens() -> Vec<String> {
+    CAPTURED.lock().unwrap().clone().unwrap_or_default()
+}
+
+fn captured(what: String) -> bool {
+    match CAPTURED.lock().unwrap().as_mut() {
+        Some(list) => {
+            println!("[reader-files] would {what}");
+            list.push(what);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Opens a web page or mail link with the system (`openUrl`), unless recording.
+pub(crate) fn open_url(url: &str, cx: &mut gpui::App) {
+    if !captured(format!("open: {url}")) {
+        cx.open_url(url);
+    }
+}
+
+/// `revealItemInDir(paths)`: the files selected in Finder (in Explorer or the file manager: the
+/// first, as GPUI reveals one item), unless recording.
+pub(crate) fn reveal(paths: &[PathBuf], cx: &mut gpui::App) {
+    let list = paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" | ");
+    if paths.is_empty() || captured(format!("reveal: {list}")) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if paths.len() > 1 && macos::select_in_finder(paths) {
+        return;
+    }
+    cx.reveal_path(&paths[0]);
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    //! `[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:]`, as plugin-opener's
+    //! `revealItemInDir` selects several files at once. AppKit is linked by build.rs.
+    use std::ffi::{c_char, c_void, CString};
+    use std::path::PathBuf;
+
+    type Id = *mut c_void;
+
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn sel_registerName(name: *const c_char) -> Id;
+        fn objc_msgSend();
+    }
+
+    fn class(name: &str) -> Id {
+        let name = CString::new(name).unwrap();
+        unsafe { objc_getClass(name.as_ptr()) }
+    }
+
+    fn sel(name: &str) -> Id {
+        let name = CString::new(name).unwrap();
+        unsafe { sel_registerName(name.as_ptr()) }
+    }
+
+    pub(super) fn select_in_finder(paths: &[PathBuf]) -> bool {
+        unsafe {
+            let send_str: unsafe extern "C" fn(Id, Id, *const c_char) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_id: unsafe extern "C" fn(Id, Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send: unsafe extern "C" fn(Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_array: unsafe extern "C" fn(Id, Id, *const Id, usize) -> Id =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let (ns_string, ns_url, ns_array, workspace) = (class("NSString"), class("NSURL"), class("NSArray"), class("NSWorkspace"));
+            if [ns_string, ns_url, ns_array, workspace].iter().any(|c| c.is_null()) {
+                return false;
+            }
+            let mut urls = Vec::new();
+            for path in paths {
+                let Ok(c) = CString::new(path.to_string_lossy().as_bytes()) else { return false };
+                let string = send_str(ns_string, sel("stringWithUTF8String:"), c.as_ptr());
+                let url = send_id(ns_url, sel("fileURLWithPath:"), string);
+                if url.is_null() {
+                    return false;
+                }
+                urls.push(url);
+            }
+            let array = send_array(ns_array, sel("arrayWithObjects:count:"), urls.as_ptr(), urls.len());
+            let shared = send(workspace, sel("sharedWorkspace"));
+            send_id(shared, sel("activateFileViewerSelectingURLs:"), array);
+            true
+        }
+    }
+}
+
+/// `lastMessage.listUnsubscribe.match(/https:\/\/[^\s<>,]+/i)?.[0]`.
+pub(crate) fn unsubscribe_url(message: &MessageDetail) -> Option<String> {
+    use std::sync::LazyLock;
+    static HTTPS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)https://[^\s<>,]+").unwrap());
+    HTTPS.find(message.list_unsubscribe.as_deref()?).map(|m| m.as_str().to_owned())
+}
+
+/// `break-all`: a break allowed after every character (a zero-width space, drawn as nothing).
+/// (The CR of each CRLF is left out: a `<pre>` shows CRLF as one line break.)
+fn break_all(text: &str) -> String {
+    text.chars().filter(|&c| c != '\r').flat_map(|c| [c, '\u{200B}']).collect()
+}
+
+/// The modals' entrance: the backdrop fades in over `TRANSITION_FAST`, the sheet comes in on
+/// `SPRING_GENTLE` (opacity 0 → 1, 8px up). Whether it is still moving. (The sheet's scale
+/// from 0.96 and the exit are left out.)
+pub(super) fn entrance(opened: Instant, now: Instant) -> (f32, f32, f32, bool) {
+    let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
+    fade.animate(1., opened);
+    let (backdrop, faded) = fade.sample(now);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.);
+    opacity.retarget(1., opened);
+    let mut rise = Spring::at_rest(SPRING_GENTLE, 8.);
+    rise.retarget(0., opened);
+    let (o, _, o_done) = opacity.sample(now);
+    let (y, _, y_done) = rise.sample(now);
+    if crate::motion::reduced_motion() {
+        return (backdrop, 1., 0., !faded);
+    }
+    (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
+}
+
+/// `bg-black/40 backdrop-blur-xs`.
+pub(super) const SCRIM: gpui::Rgba = gpui::Rgba { r: 0., g: 0., b: 0., a: 0.4 };
+
+impl WaftApp {
+    /// `lastMessage`: the newest message of the conversation the reader shows.
+    pub(crate) fn last_message(&self) -> Option<&MessageDetail> {
+        let view = self.reader.thread.as_ref().filter(|v| Some(&v.thread_id) == self.selected.as_ref())?;
+        view.cards.last().map(|c| &c.msg)
+    }
+
+    /// The menu's 打开退订页面, after 深色模式下调暗邮件, when the newest message has an https
+    /// unsubscribe address.
+    pub(crate) fn unsubscribe_menu_entry(&self) -> Option<Entry> {
+        unsubscribe_url(self.last_message()?)?;
+        let t = self.theme();
+        Some(Entry::Item(Item {
+            icon: Some(("bell-off", t.ink)),
+            label: self.lang.t("打开退订页面"),
+            hint: None,
+            danger: false,
+            action: MenuAction::ReaderFile(FileAction::OpenUnsubscribePage),
+            submenu: None,
+        }))
+    }
+
+    pub(crate) fn run_file_action(&mut self, action: FileAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            FileAction::DownloadEml => self.download_eml(cx),
+            FileAction::ViewSource => self.view_source(window, cx),
+            FileAction::CloseSource => {
+                self.reader.files.source = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            FileAction::CopySource => self.copy_source(cx),
+            FileAction::Print => self.print_last_message(window, cx),
+            FileAction::OpenUnsubscribePage => {
+                let Some(message) = self.last_message() else { return };
+                let Some(url) = unsubscribe_url(message) else { return };
+                // `openMailLink(lastMessage.id, unsubUrl, uiText("退订"))`.
+                self.reader.link_source = Some(message.id.clone());
+                let label = self.lang.t("退订");
+                self.activate_link(LinkHit { href: url, label }, window, cx);
+            }
+            FileAction::Unsubscribe(message_id) => self.unsubscribe(message_id, window, cx),
+            FileAction::OpenAttachment { attachment, confirmed, from_preview } => {
+                self.open_attachment(attachment, confirmed, from_preview, window, cx)
+            }
+            FileAction::ClosePreview => {
+                self.reader.files.preview = None;
+                cx.notify();
+            }
+            FileAction::SaveAttachments { attachments, from_preview } => self.save_attachments(attachments, from_preview, cx),
+            FileAction::Reveal(paths) => reveal(&paths, cx),
+        }
+    }
+
+    /// `handleDownloadEml`: written to Downloads, and the desktop's words for it shown as they
+    /// are (`toast.success(res)`, in Chinese whatever the interface language, as in the app).
+    fn download_eml(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.last_message().map(|m| m.id.clone()) else { return };
+        let Some(core) = self.mailbox.core.clone() else {
+            // The sample mailbox stores nothing to export (the desktop's answer for that).
+            let text = self.lang.diagnostic("未找到该邮件记录");
+            return self.toast(ToastKind::Error, text, None, cx);
+        };
+        let export = cx.background_executor().spawn(async move { core.export_message_eml(&id).map_err(|e| e.message().to_owned()) });
+        cx.spawn(async move |this, cx| {
+            let result = export.await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(text) => app.toast(ToastKind::Success, text, None, cx),
+                Err(e) => {
+                    let text = app.lang.diagnostic(&e);
+                    app.toast(ToastKind::Error, text, None, cx)
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `handleViewRawSource`.
+    fn view_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.last_message().cloned() else { return };
+        let Some(thread) = self.selected_thread().cloned() else { return };
+        let text = match &self.mailbox.core {
+            Some(core) => core.message_raw_source(&message.id).map_err(|e| e.message().to_owned()),
+            // The sample mailbox: the message as ui-reference serves it (its fixture body).
+            None => {
+                let mut message = message.clone();
+                if let crate::model::BodyRead::Ready(html) = self.mailbox.read_message_body(&thread, &message) {
+                    message.html_body = html;
+                }
+                Ok(waftmail_core::message_eml(&message))
+            }
+        };
+        match text {
+            Ok(text) => {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                self.reader.files.source = Some(SourceView {
+                    thread_id: thread.id.clone(),
+                    shown: break_all(&text).into(),
+                    text,
+                    copied: None,
+                    scroll: ScrollHandle::new(),
+                    selection: selectable(),
+                    focus,
+                    opened: Instant::now(),
+                });
+                cx.notify();
+            }
+            Err(e) => {
+                let text = self.lang.diagnostic(&e);
+                self.toast(ToastKind::Error, text, None, cx);
+            }
+        }
+    }
+
+    /// 复制源码: on the clipboard, 已复制 for 1.5 s, and "已复制导出正文".
+    fn copy_source(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.reader.files.source.as_mut() else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(source.text.clone()));
+        let at = Instant::now();
+        source.copied = Some(at);
+        let title = self.lang.t("已复制导出正文");
+        self.toast(ToastKind::Success, title, None, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(source) = app.reader.files.source.as_mut().filter(|s| s.copied == Some(at)) {
+                    source.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// ⌘C in the preview: the selected source, without the breaks it is drawn with.
+    fn copy_source_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.reader.files.source.as_ref() else { return };
+        if let Some(text) = source.selection.borrow().selected() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.replace('\u{200B}', "")));
+        }
+    }
+
+    /// `handlePrintOrPdf`: the newest message read again (with its pictures' previews), the
+    /// print document made from it, written as a PDF in the background and handed to the print
+    /// panel (in end-to-end runs, written to the file they asked for).
+    fn print_last_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.last_message().cloned() else { return };
+        let Some(thread) = self.selected_thread().cloned() else { return };
+        if !cfg!(target_os = "macos") && self.reader.files.print_to.is_none() {
+            // Printing is the macOS PDF pipeline only, so far.
+            return self.run_menu_action(MenuAction::Pending("print"), window, cx);
+        }
+        let read = self.print_body(&thread, &message);
+        cx.spawn_in(window, async move |this, cx| {
+            let body = read.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                // The conversation changed while its body was read: nothing is printed.
+                if app.selected.as_deref() != Some(thread.id.as_str()) {
+                    return;
+                }
+                match body {
+                    Ok((html, previews)) => app.print_document(&thread.subject, &message, &html, &previews, window, cx),
+                    Err(e) => {
+                        let text = app.lang.diagnostic(&e);
+                        app.toast(ToastKind::Error, text, None, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `readMessageBody(lastMessage)`: the body as stored and the pictures' previews by
+    /// attachment (`inlinePreviews`); a body storage cleanup removed is downloaded again while
+    /// the mail code runs, as the reader does.
+    fn print_body(
+        &self,
+        thread: &crate::model::Thread,
+        message: &MessageDetail,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(String, std::collections::HashMap<String, String>), String>>>> {
+        let shown = |html: String, text: String| if html.is_empty() { text } else { html };
+        let core = match (&thread.body, &self.mailbox.core) {
+            // Sample mode: the conversation's fixture file.
+            (BodySource::File(path), _) => {
+                let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+                return Box::pin(async move { read.map(|html| (html, Default::default())) });
+            }
+            (_, None) => return Box::pin(async { Err("no mail core".to_owned()) }),
+            (_, Some(core)) => core.clone(),
+        };
+        let Some(version) = message.body_version else {
+            let html = shown(message.html_body.clone(), message.text_body.clone());
+            return Box::pin(async move { Ok((html, Default::default())) });
+        };
+        let id = message.id.clone();
+        Box::pin(async move {
+            let body = if core.mail_started() {
+                core.load_message_body(&id, version).await
+            } else {
+                core.get_message_body(&id, version)
+            };
+            match body {
+                Ok(Some(body)) => Ok((shown(body.html_body, body.text_body), body.inline_previews)),
+                Ok(None) => Err("邮件内容已更新，请刷新后重试".to_owned()),
+                Err(e) => Err(e.message().to_owned()),
+            }
+        })
+    }
+
+    /// The print document for `message`, written as a PDF off the main thread, then printed.
+    fn print_document(
+        &mut self,
+        subject: &str,
+        message: &MessageDetail,
+        html: &str,
+        previews: &std::collections::HashMap<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // `sanitizeMessageHtml(withBody, { allowRemoteImages: false, blockTrackers })`, with the
+        // attachments' previews for `cid:` pictures.
+        let attachments: Vec<InlineAttachment> = message
+            .attachments
+            .iter()
+            .map(|a| InlineAttachment {
+                content_id: a.content_id.clone(),
+                preview_data_url: previews.get(&a.id).cloned().or_else(|| a.preview_data_url.clone()),
+            })
+            .collect();
+        let sanitized = sanitize_email_html(
+            html,
+            &SanitizeOptions { allow_remote_images: false, block_trackers: self.settings.values.block_trackers, attachments: &attachments },
+        );
+        let document = print::print_document(self.lang, subject, message, &sanitized.html);
+        let title = print::print_title(subject);
+        // The paper and margins the system prints with (read on the main thread).
+        let setup = waftmail_mail_print::PageSetup::system();
+        let test_out = self.reader.files.print_to.clone();
+        let out = test_out.clone().unwrap_or_else(print_file);
+        let written = {
+            let (out, title) = (out.clone(), title.clone());
+            cx.background_executor().spawn(async move { waftmail_mail_print::write_pdf(&document, &setup, &title, &out) })
+        };
+        let _ = window;
+        cx.spawn(async move |this, cx| {
+            let written = written.await;
+            let _ = this.update(cx, |app, cx| {
+                match (&written, test_out) {
+                    (Ok(printed), Some(_)) => {
+                        println!("[reader-files] printed {} page(s) to {}", printed.pages, out.display());
+                        app.reader.files.printed = Some(Ok(printed.pages));
+                    }
+                    (Err(e), Some(_)) => app.reader.files.printed = Some(Err(e.clone())),
+                    (Ok(_), None) => {
+                        #[cfg(target_os = "macos")]
+                        if let Err(e) = waftmail_mail_print::show_print_panel(&out, &title) {
+                            let text = app.lang.diagnostic(&e);
+                            app.toast(ToastKind::Error, text, None, cx);
+                        }
+                    }
+                    (Err(e), None) => {
+                        let text = app.lang.diagnostic(e);
+                        app.toast(ToastKind::Error, text, None, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `handleUnsubscribe` for the 退订 chip.
+    fn unsubscribe(&mut self, message_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.files.unsubscribing.is_some() {
+            return;
+        }
+        let Some(thread_id) = self.selected.clone() else { return };
+        let message = self.reader.thread.as_ref().and_then(|v| v.cards.iter().find(|c| c.msg.id == message_id)).map(|c| c.msg.clone());
+        let Some(message) = message else { return };
+        let Some(core) = self.mailbox.core.clone() else {
+            let text = self.lang.diagnostic("找不到原邮件");
+            return self.toast(ToastKind::Error, text, None, cx);
+        };
+        self.reader.files.unsubscribing = Some(message_id.clone());
+        cx.notify();
+        let task = core.unsubscribe_message(&message_id);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.reader.files.unsubscribing = None;
+                let lang = app.lang;
+                match outcome {
+                    Ok(UnsubscribeOutcome::Unsubscribed) => {
+                        // `mutateThreads([threadId], "archive", { silent: true })`.
+                        let archived = app.apply_quietly(vec![thread_id.clone()], ThreadAction::Archive, cx);
+                        let title = lang.t(if archived { "已退订，邮件已归档" } else { "已退订" });
+                        let undo = archived.then(|| (lang.t("撤销"), MenuAction::Undo(vec![thread_id], ThreadAction::Unarchive)));
+                        app.toast(ToastKind::Success, title, undo, cx);
+                    }
+                    Ok(UnsubscribeOutcome::OpenPage { url, one_click_failed }) => {
+                        if one_click_failed {
+                            app.toast(ToastKind::Info, lang.t("未能直接退订，已改为打开退订页面"), None, cx);
+                        }
+                        app.reader.link_source = Some(message.id.clone());
+                        app.activate_link(LinkHit { href: url, label: lang.t("退订") }, window, cx);
+                    }
+                    Ok(UnsubscribeOutcome::ComposeMail { to, subject, body }) => {
+                        let partial = crate::compose::ComposePartial {
+                            mode: Some(crate::compose::ComposeMode::New),
+                            account_id: Some(message.account_id.clone()),
+                            to: Some(to),
+                            subject: Some(subject),
+                            html_body: Some(crate::compose::reply::escape_text(&body).replace('\n', "<br/>")),
+                            ..Default::default()
+                        };
+                        app.open_compose(partial, None, window, cx);
+                    }
+                    Err(e) => {
+                        let text = lang.diagnostic(e.message());
+                        app.toast(ToastKind::Error, text, None, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The 退订 chip's icon and words while it works (`unsubscribing`): a spinner and 正在退订….
+    pub(crate) fn unsubscribe_chip_busy(&self, message_id: &str) -> bool {
+        self.reader.files.unsubscribing.as_deref() == Some(message_id)
+    }
+
+    /// 查看导出正文's modal, while its conversation is open.
+    pub(crate) fn render_source_modal(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let source = self.reader.files.source.as_ref().filter(|s| Some(&s.thread_id) == self.selected.as_ref())?;
+        let t = self.theme();
+        let lang = self.lang;
+        let now = Instant::now();
+        let (backdrop, opacity, rise, moving) = entrance(source.opened, now);
+        if moving {
+            window.request_animation_frame();
+        }
+        let viewport = window.viewport_size();
+        // `p-6` around `w-full max-w-[740px] max-h-[82vh]`.
+        let width = (f32::from(viewport.width) - 48.).min(740.);
+        let max_height = f32::from(viewport.height) * 0.82;
+        let copied = source.copied.is_some();
+        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) };
+        let header = div()
+            .h(px(48.))
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(icon("file-code2", 16., t.accent))
+                    .child(lang.t("邮件正文导出预览（不含附件和原始投递头）")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        press_button(t, "source-copy", lang.t(if copied { "已复制" } else { "复制源码" }), Some(copy_icon.into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                            .on_click(cx.listener(|app, _, _, cx| app.copy_source(cx))),
+                    )
+                    .child(
+                        press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                            .on_click(cx.listener(|app, _, _, cx| app.download_eml(cx))),
+                    )
+                    .child(
+                        // `PressButton size="icon"` (ghost) with X.
+                        div()
+                            .id("source-close")
+                            .flex_none()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .hover(|s| s.bg(t.wash))
+                            .child(icon("x", 16., t.ink_2))
+                            .on_click(cx.listener(|app, _, window, cx| app.run_file_action(FileAction::CloseSource, window, cx))),
+                    ),
+            );
+        let scroll = Source::Div(&source.scroll);
+        let gutter = gutter_px(&scroll);
+        let pre = div()
+            .relative()
+            .flex_shrink_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .bg(t.list_bg)
+            .child(
+                div()
+                    .id("source-text")
+                    .flex_shrink_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(&source.scroll)
+                    .pt(px(16.))
+                    .pb(px(16.))
+                    .pl(px(16.))
+                    .pr(px(16.) + gutter)
+                    .font_family(MONO)
+                    .text_size(px(11.5))
+                    .line_height(px(18.4))
+                    .text_color(t.ink_2)
+                    .child(selectable_text("source-selectable", &source.selection, source.shown.clone(), &source.focus, t, window)),
+            )
+            .children(scrollbar(t, scroll, 0.));
+        let sheet = div()
+            .id("source-sheet")
+            .relative()
+            .top(px(rise))
+            .opacity(opacity)
+            .w(px(width))
+            .max_h(px(max_height))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(t.border_strong)
+            .bg(t.surface_elevated)
+            .shadow(shadows(&t.modal_shadow))
+            // `onClick={(e) => e.stopPropagation()}`: presses inside don't reach the backdrop.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(pre);
+        Some(
+            deferred(
+                div()
+                    .id("source-layer")
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.))
+                    .opacity(backdrop)
+                    .bg(SCRIM)
+                    .backdrop_blur(px(4.))
+                    .occlude()
+                    .track_focus(&source.focus)
+                    .on_action(cx.listener(|app, _: &super::super::Copy, _, cx| app.copy_source_selection(cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.run_file_action(FileAction::CloseSource, window, cx)))
+                    .child(sheet),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
+    }
+}
+
+/// Where a print's PDF goes until the print panel is done with it: the system's temporary
+/// folder, the files of earlier prints removed once they are an hour old.
+fn print_file() -> PathBuf {
+    let dir = std::env::temp_dir().join("waftmail-print");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600));
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    dir.join(format!("{}.pdf", uuid::Uuid::new_v4()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_unsubscribe_pages_are_offered() {
+        let mut m = waftmail_core::models::MessageDetail {
+            id: String::new(),
+            thread_id: String::new(),
+            account_id: String::new(),
+            remote_uid: None,
+            rfc_message_id: String::new(),
+            subject: String::new(),
+            snippet: String::new(),
+            from: waftmail_core::models::Participant { name: String::new(), email: String::new() },
+            reply_to: None,
+            security_analysis: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            date: 0,
+            is_unread: false,
+            is_starred: false,
+            is_answered: false,
+            is_draft: false,
+            is_spam: false,
+            body_version: None,
+            html_body: String::new(),
+            text_body: String::new(),
+            tracker_count: 0,
+            tracker_vendors: Vec::new(),
+            otp_code: None,
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
+            attachments: Vec::new(),
+            local_state: None,
+        };
+        let url = |m: &mut waftmail_core::models::MessageDetail, header: &str| {
+            m.list_unsubscribe = Some(header.to_owned());
+            unsubscribe_url(m)
+        };
+        assert_eq!(url(&mut m, "<mailto:leave@x.test>, <HTTPS://x.test/u?a=1>").as_deref(), Some("HTTPS://x.test/u?a=1"));
+        assert_eq!(url(&mut m, "<https://x.test/u>,<https://y.test/>").as_deref(), Some("https://x.test/u"));
+        assert_eq!(url(&mut m, "<http://x.test/u>, <mailto:leave@x.test>"), None);
+        m.list_unsubscribe = None;
+        assert_eq!(unsubscribe_url(&m), None);
+    }
+
+    #[test]
+    fn break_all_text_copies_back_without_its_breaks() {
+        let text = "From: a\r\n中文";
+        assert_eq!(break_all(text).replace('\u{200B}', ""), "From: a\n中文");
+    }
+}

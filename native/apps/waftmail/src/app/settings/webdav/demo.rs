@@ -238,6 +238,17 @@ impl WaftApp {
             }
             _ => {}
         }
+        if demo == "webdav-opened" {
+            // 连接 pressed once the page is drawn, as the reference does: the form scrolls
+            // itself into view.
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                let _ = this.update_in(cx, |app, window, cx| app.webdav_toggle(window, cx));
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         // The page scrolled down to the card, as the reference does.
         self.scroll_settings_to_bottom(window, cx);
         cx.notify();

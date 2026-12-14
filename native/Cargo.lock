@@ -2335,6 +2335,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "filtra_types"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2963,6 +2973,7 @@ dependencies = [
  "objc2-core-video",
  "parking",
  "parking_lot",
+ "parley_engine",
  "pin-project",
  "pollster 0.4.0",
  "postage",
@@ -4813,6 +4824,12 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -7995,6 +8012,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+ "xattr",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8802,6 +8830,7 @@ dependencies = [
  "argon2",
  "async-imap",
  "base64 0.22.1",
+ "blake2",
  "cc",
  "chacha20poly1305",
  "chrono",
@@ -8813,9 +8842,11 @@ dependencies = [
  "idna",
  "imap-proto",
  "lettre",
+ "libc",
  "log",
  "mail-auth",
  "mail-parser",
+ "minisign-verify",
  "once_cell",
  "orion",
  "prettyplease",
@@ -8825,16 +8856,19 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "rust-argon2",
  "rustls",
  "rustls-platform-verifier",
+ "semver",
  "serde",
  "serde_json",
  "serde_regex",
  "sha2 0.10.9",
  "strsim",
  "syn 2.0.119",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-native-tls",
@@ -8920,6 +8954,7 @@ dependencies = [
  "serde_json",
  "skrifa 0.44.0",
  "stylo",
+ "unicode-normalization",
  "unicode-segmentation",
  "url",
 ]
@@ -8961,6 +8996,7 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "core-foundation-sys",
+ "flate2",
  "futures",
  "gpui",
  "gpui_platform",
@@ -8977,6 +9013,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tokio",
  "tokio-rustls",
  "tray-icon",
@@ -8985,6 +9022,7 @@ dependencies = [
  "uuid",
  "waftmail-core",
  "waftmail-mail-html",
+ "waftmail-mail-print",
  "waftmail-mail-view",
  "waftmail-remote-images",
  "waftmail-rich-text",
@@ -10161,6 +10199,16 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xattr"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

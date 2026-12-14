@@ -84,6 +84,30 @@ pub trait Styled: Sized {
         self
     }
 
+    /// WAFTMAIL: CSS `word-break` (inherited).
+    fn word_break(mut self, word_break: crate::WordBreak) -> Self {
+        self.text_style().word_break = Some(word_break);
+        self
+    }
+
+    /// WAFTMAIL: CSS `overflow-wrap` (inherited).
+    fn overflow_wrap(mut self, overflow_wrap: crate::OverflowWrap) -> Self {
+        self.text_style().overflow_wrap = Some(overflow_wrap);
+        self
+    }
+
+    /// WAFTMAIL: Tailwind's `break-words`, `overflow-wrap: break-word`: a word too wide for its
+    /// line is broken where it overflows rather than overflowing.
+    fn break_words(self) -> Self {
+        self.overflow_wrap(crate::OverflowWrap::BreakWord)
+    }
+
+    /// WAFTMAIL: Tailwind's `break-all`, `word-break: break-all`: lines may break between any
+    /// two letters.
+    fn break_all(self) -> Self {
+        self.word_break(crate::WordBreak::BreakAll)
+    }
+
     /// Sets the truncate overflowing text with an ellipsis (…) at the end if needed.
     /// [Docs](https://tailwindcss.com/docs/text-overflow#ellipsis)
     fn text_ellipsis(mut self) -> Self {

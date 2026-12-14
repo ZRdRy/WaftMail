@@ -81,8 +81,9 @@ impl Core {
     }
 
     /// End-to-end runs only (see above): stores what the decision model would have concluded
-    /// about a message's phishing traits, for the current version of its body.
-    pub fn store_phishing_signals_for_test(&self, message_id: &str, signals: PhishingSignals) -> Result<bool> {
+    /// about a message's phishing traits, for this version of its body (the reader's
+    /// `bodyVersion`; nothing is stored for another one).
+    pub fn store_phishing_signals_for_test(&self, message_id: &str, body_version: i64, signals: PhishingSignals) -> Result<bool> {
         if !cfg!(feature = "test-support") {
             return Err(Error::from("test builds only"));
         }
@@ -98,7 +99,7 @@ impl Core {
             html: String::new(),
             otp_code: None,
             list_unsubscribe: None,
-            body_version: detail.body_version.unwrap_or(0),
+            body_version,
             known_correspondent: false,
         };
         let result = crate::db::triage::TriageResult { source: "model", phishing: Some(signals), ..Default::default() };

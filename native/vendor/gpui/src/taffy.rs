@@ -3,7 +3,6 @@ use crate::{
     Point, Size, Style, Window, size,
     util::{
         ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
-        round_to_device_pixel,
     },
 };
 use gpui_util::collections::{FxHashMap, FxHashSet};
@@ -393,11 +392,11 @@ impl TaffyLayoutEngine {
         let mut style = style.clone();
         if stretch_width {
             style.size.width =
-                taffy::style::Dimension::length(round_to_device_pixel(size.width.0, scale_factor));
+                taffy::style::Dimension::length(crate::text_system::layout_length(size.width.0, scale_factor));
         }
         if stretch_height {
             style.size.height =
-                taffy::style::Dimension::length(round_to_device_pixel(size.height.0, scale_factor));
+                taffy::style::Dimension::length(crate::text_system::layout_length(size.height.0, scale_factor));
         }
         self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
     }
@@ -935,7 +934,8 @@ impl LayoutStyle {
 
 impl ToTaffy<f32> for AbsoluteLength {
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
+        // WAFTMAIL: exact (1/64 layout units) with CSS text boxes on (waftmail_css_text.rs).
+        crate::text_system::layout_length(self.to_pixels(rem_size).0, scale_factor)
     }
 }
 

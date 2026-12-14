@@ -7,6 +7,8 @@ mod line_wrapper;
 mod waftmail_glyph_position;
 mod waftmail_autospace;
 mod waftmail_css_text;
+// WAFTMAIL: where interface text wraps, as WebKit wraps it
+mod waftmail_line_break;
 
 pub use font_fallbacks::*;
 pub use font_features::*;
@@ -62,9 +64,14 @@ pub use waftmail_autospace::set_text_autospace;
 pub use waftmail_css_text::{
     NO_FONT_SMOOTHING, set_css_text_boxes, set_font_smoothing, with_font_smoothing,
 };
-pub(crate) use waftmail_css_text::{ceil_to_layout_unit, css_text_boxes, font_smoothing};
+pub(crate) use waftmail_css_text::{ceil_to_layout_unit, css_text_boxes, font_smoothing, layout_length};
+pub use waftmail_css_text::tmp_old; // TMP-AB
 pub(crate) use waftmail_autospace::{autospace_boundaries, autospace_shift, text_autospace_enabled};
 pub(crate) use waftmail_glyph_position::quantize_glyph_x;
+pub use waftmail_line_break::{OverflowWrap, WordBreak, WrapOptions};
+pub(crate) use waftmail_line_break::{
+    line_starts, min_content_width, soft_wrap_opportunities,
+};
 
 /// Number of subpixel glyph variants along the Y axis.
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
@@ -321,6 +328,23 @@ impl TextSystem {
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// WAFTMAIL: sets the content language of interface text (a BCP 47 tag such as `ja` or
+    /// `zh-CN`, `None` for none), as `lang` on an HTML page. Text wraps at the soft wrap
+    /// opportunities WebKit finds for that language (waftmail_line_break.rs), and the platform
+    /// makes its system UI font for it ([`PlatformTextSystem::set_language`]): on macOS Japanese
+    /// falls back to Hiragino's interface face as in WebKit, not to the fonts of the user's
+    /// language. Cached font resolution and line layouts are invalidated when it changes.
+    pub fn set_language(&self, language: Option<&str>) {
+        if !waftmail_line_break::set_text_language(language) {
+            return;
+        }
+        self.platform_text_system.set_language(language);
+        self.font_ids_by_font.write().clear();
+        self.font_metrics.write().clear();
+        self.wrapper_pool.lock().clear();
+        self.font_generation.fetch_add(1, Ordering::Release);
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -848,6 +872,27 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_with_options(
+            text,
+            font_size,
+            runs,
+            wrap_width,
+            line_clamp,
+            WrapOptions::default(),
+        )
+    }
+
+    /// WAFTMAIL: [`Self::shape_text`], wrapping as CSS's `white-space`, `word-break` and
+    /// `overflow-wrap` say (`WrapOptions::default()` is their initial values).
+    pub fn shape_text_with_options(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        wrap_options: WrapOptions,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_buffer.take();
 
@@ -916,6 +961,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
+                wrap_options,
             );
             wrapped_lines += layout.wrap_boundaries.len();
 

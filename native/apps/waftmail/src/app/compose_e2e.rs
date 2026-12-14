@@ -20,7 +20,8 @@
 //!    yes opens it, and sending again delivers it once more, nothing on its own.
 //! 5. `archived`: a reply with 回复后归档 on: delivered, the conversation archived.
 //! 6. `reject-next` / `retried`: the server refuses a message: the send failed; 发送 pressed
-//!    twice on the reopened draft: delivered exactly once.
+//!    again on the reopened draft while the first press is still asking the decision model,
+//!    and once more on its way to the outbox: delivered exactly once.
 //! 7. `windows`: two windows at once, and closing them all (as before an update) keeps the
 //!    one with text as a draft and leaves none for the empty one.
 //! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 takes a saved draft
@@ -201,6 +202,12 @@ async fn wait_delivery(core: &Core, cx: &mut AsyncWindowContext, subject: &str, 
 /// the window has closed (the message is in the outbox).
 async fn send(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) -> Step<()> {
     with(cx, handle, |view, window, cx| view.press_send(window, cx))?;
+    // With the mail code running, Send first asks the decision model (`decision_check_draft`,
+    // no answer while it is off); the confirmation, if any, comes once it has answered.
+    wait_until(cx, "the decision check before sending answered", 20, |cx| {
+        Ok(!is_open(cx, handle)? || !with(cx, handle, |view, _, _| view.is_checking())?)
+    })
+    .await?;
     pause(cx, 50).await;
     if is_open(cx, handle)? {
         if let Ok(Some(title)) = with(cx, handle, |view, _, _| view.confirm_title()) {
@@ -495,14 +502,26 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let id = draft_id.clone();
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
     let w = new_window(cx, &before, "the failed draft opened").await?;
+    // The first press starts the send: the decision check (`checkingDraft`), then the outbox
+    // (`submitting`). A second press while either is under way does nothing.
     let pressed = with(cx, w, |view, window, cx| {
         view.press_send(window, cx);
-        let first = view.is_submitting();
+        let first = view.is_checking() || view.is_submitting();
         view.press_send(window, cx);
-        first
+        (first, view.confirm_title())
     })?;
-    if !pressed {
-        return Err("发送 did not start".into());
+    match pressed {
+        (false, _) => return Err("发送 did not start".into()),
+        (true, Some(title)) => return Err(format!("the second 发送 asked again: {title}")),
+        (true, None) => {}
+    }
+    wait_until(cx, "the retried message went on to the outbox", 20, |cx| {
+        Ok(!is_open(cx, w)? || with(cx, w, |view, _, _| view.is_submitting())?)
+    })
+    .await?;
+    if is_open(cx, w)? {
+        // And once it is on its way to the outbox.
+        with(cx, w, |view, window, cx| view.press_send(window, cx))?;
     }
     wait_until(cx, "the retried message is in the outbox", 20, |cx| Ok(!is_open(cx, w)?)).await?;
     wait_delivery(&core, cx, "Retry after failure", "sent").await?;

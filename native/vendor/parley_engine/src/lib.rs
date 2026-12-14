@@ -144,6 +144,9 @@ pub use linebender_resource_handle::FontData;
 pub use parlance::{BaseDirection, NormalizedCoord, Synthesis};
 
 pub use analysis::{Analysis, AnalysisDataSources, CharInfo, DictionaryProvider};
+// WAFTMAIL: WebKit's soft wrap opportunities for text laid out outside Parley (GPUI).
+pub use analysis::webkit_soft_wrap_opportunities;
+pub use parlance::WordBreak;
 pub use analyzer::{
     AnalysisOptions, Analyzer, InlineGlue, InlineObject, LineBreakConfig, LineBreaking,
 };

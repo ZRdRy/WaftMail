@@ -40,7 +40,7 @@ use waftmail_core::models::AppSettings;
 use waftmail_core::AccountProfile;
 
 use super::toast::ToastKind;
-use super::{MenuAction, WaftApp};
+use super::WaftApp;
 use crate::i18n::Lang;
 use field::{Field, FieldEvent};
 use values::{Change, Page};
@@ -746,11 +746,6 @@ impl WaftApp {
             .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
         eprintln!("settings-contacts-e2e: exported {names:?}");
-    }
-
-    /// The pending-feature toast, for 检查更新 (the native client never checks or downloads).
-    pub(crate) fn settings_pending(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_menu_action(MenuAction::Pending(what), window, cx);
     }
 }
 

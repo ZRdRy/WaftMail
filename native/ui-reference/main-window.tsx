@@ -18,6 +18,10 @@ import nativeCargo from "../apps/waftmail/Cargo.toml?raw";
 import { openWebDavDemo, webdavAnswer } from "./webdav-demos";
 /** The reader's SecurityCard in each of its states and the list's shields (`security-…`). */
 import { openSecurityDemo, prepareSecurityDemo, securityAnswer, securityRiskFor } from "./security-demos";
+/** The decision model's filters, badges, tags and settings, and 待办事项 (`triage-…`, `todos…`). */
+import { isTriageDemo, isTriageSettingsDemo, openTriageDemo, triageIpc } from "./triage-demos";
+/** The in-app update's card, notes and 检查更新 (`update-…`). */
+import { isUpdateDemo, openUpdateDemo, updateAnswer } from "./update-demos";
 
 const bodies = import.meta.glob("../fixtures/mail/*.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const body = (name: string) => bodies[`../fixtures/mail/${name}.html`] ?? "";
@@ -232,7 +236,9 @@ export interface MountOptions {
     /** The list's motion run, for timing it (`LIST_MOTION`, `window.__waftListMotion`). */
     | "motion-list"
     /** The reader's SecurityCard, its dialog, its confirmations and the list's shields (security-demos.ts). */
-    | `security-${string}`;
+    | `security-${string}`
+    /** The in-app update's sidebar card, its notes and Settings › 关于's 检查更新 (update-demos.ts). */
+    | `update-${string}`;
 }
 
 /** `list_threads` fails from now on (the "list-error" demos). */
@@ -694,6 +700,14 @@ const SHORT_TITLES: Record<string, string> = {
 /** Opens what `--demo` opens in the native client, the same way a person would. */
 async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string | undefined) {
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (isTriageDemo(demo)) {
+    await openTriageDemo(demo);
+    return;
+  }
+  if (isUpdateDemo(demo)) {
+    await openUpdateDemo(demo);
+    return;
+  }
   if (demo.startsWith("sidebar-")) {
     await openSidebarDemo(demo);
     return;
@@ -1094,7 +1108,7 @@ export function mount(options: MountOptions) {
   } catch {}
   // Settings as the macOS desktop app draws it (its Agent 访问 page, the notch and
   // lightweight-mode rows, the version and 检查更新 under About), which the native client ports.
-  const settingsDemo = options.demo?.startsWith("settings-") ?? false;
+  const settingsDemo = (options.demo?.startsWith("settings-") ?? false) || isTriageSettingsDemo(options.demo ?? "") || isUpdateDemo(options.demo ?? "");
   if (settingsDemo) (globalThis as { isTauri?: boolean }).isTauri = true;
   // Conversations of several messages are served whole only for the "thread" demos; the
   // others keep the one-message conversations the earlier captures were made with.
@@ -1108,13 +1122,15 @@ export function mount(options: MountOptions) {
       subject: opened.subject, rfcMessageId: opened.id + "@example.test",
     });
   }
-  mockIPC(async (command, args) => {
+  mockIPC(triageIpc(options.demo ?? "", async (command, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     const security = securityAnswer(command, a, (id) => {
       const t = data.threads.find((x) => x.id === id);
       return t ? detail(t) : null;
     });
     if (security !== undefined) return security;
+    const update = updateAnswer(command, options.demo ?? "", NATIVE_VERSION);
+    if (update !== undefined) return update;
     if (settingsDemo) {
       const answer = settingsAnswer(command, options, a);
       if (answer !== undefined) return answer;
@@ -1221,7 +1237,7 @@ export function mount(options: MountOptions) {
       }
       default: return null;
     }
-  }, { shouldMockEvents: true });
+  }), { shouldMockEvents: true });
   const host = document.body.appendChild(document.createElement("div"));
   host.id = "root";
   const root = createRoot(host);

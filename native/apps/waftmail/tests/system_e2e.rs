@@ -38,6 +38,10 @@ fn data_dir(name: &str) -> PathBuf {
 }
 
 /// Runs the app to the end (or kills it after `limit`) and returns its `system:` lines.
+/// The sample mailbox's first conversation as `--seed` writes it (its id in the database is
+/// the account's and the fixture's together; the bare `t01` names it only in sample mode).
+const SEEDED_T01: &str = "acct-personal:th:t01";
+
 fn run(args: &[&str], envs: &[(&str, &Path)], limit: Duration) -> Vec<String> {
     let mut command = app();
     command.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -121,6 +125,61 @@ fn the_main_menu_is_the_shipping_apps() {
     }
 }
 
+/// ⌘Q right after typing in a compose window (opened by the menu bar item's 写新邮件), before
+/// the window's own autosave: the compose window closes as its close button closes it, its
+/// draft is stored, and the app quits. A later launch finds the draft.
+#[cfg(target_os = "macos")]
+#[test]
+fn quitting_keeps_what_was_just_typed_in_a_compose_window() {
+    let _serial = serial();
+    let dir = data_dir("quit-drafts");
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-quit-keeps-drafts"], &[], Duration::from_secs(60));
+    let id = line(&lines, "quit draft ")["quit draft ".len()..].to_owned();
+    assert!(!id.is_empty(), "the compose window has a draft id: {lines:#?}");
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--demo", &format!("system-draft:{id}")], &[], Duration::from_secs(60));
+    assert_eq!(line(&lines, "draft stored "), "draft stored Some(\"Kept on quit\")");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// main_window.rs lets the hidden window go 120 s after it was hidden (1 s here, by the same
+/// variable). Here its GPU surfaces go and the view stays, so it comes back as it was: by
+/// show_main and by GPUI's own activate, the drawable is window-sized again and the window
+/// looks as it did before it was hidden. Shown again within the wait, nothing is let go. 15 s
+/// after hiding, the database is trimmed (App.tsx's `trimMemory`).
+#[cfg(target_os = "macos")]
+#[test]
+fn the_hidden_window_lets_its_surfaces_go_and_comes_back_whole() {
+    let _serial = serial();
+    let dir = data_dir("slim");
+    let shots = dir.with_extension("shots");
+    let _ = std::fs::remove_dir_all(&shots);
+    std::fs::create_dir_all(&shots).unwrap();
+    let lines = run(
+        &["--data-dir", dir.to_str().unwrap(), "--seed", "--select", SEEDED_T01, "--demo", "system-slim"],
+        &[("WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS", Path::new("1")), ("WAFT_SLIM_SHOTS", &shots)],
+        Duration::from_secs(90),
+    );
+    let shown = line(&lines, "slim shown drawable ")["slim shown drawable ".len()..].to_owned();
+    assert!(shown != "1x1" && shown != "none", "the shown window draws into a window-sized drawable: {shown}");
+    let hidden: Vec<&String> = lines.iter().filter(|l| l.starts_with("slim hidden ")).collect();
+    assert_eq!(hidden.len(), 2, "{lines:#?}");
+    for line in hidden {
+        assert_eq!(line, "slim hidden slim true drawable 1x1", "after the wait the hidden window has let go");
+    }
+    for way in ["show", "activate"] {
+        let back = line(&lines, &format!("slim back by {way} "));
+        let start = format!("slim back by {way} slim false drawable {shown} differs ");
+        assert!(back.starts_with(&start), "back by {way}, sized as before: {back}");
+        let changed: f64 = back[start.len()..].trim_end_matches('%').parse().unwrap_or_else(|_| panic!("no window shot to compare: {back}"));
+        assert!(changed < 2.0, "back by {way}, the window looks as it did before it was hidden ({changed}% of pixels changed)");
+    }
+    assert_eq!(line(&lines, "slim shown in time "), format!("slim shown in time slim false drawable {shown}"));
+    // The earlier hidings were shown again within 15 s; this one wasn't.
+    assert_eq!(line(&lines, "slim trimmed after 15s "), "slim trimmed after 15s 1", "the database is trimmed once, 15 s after hiding");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&shots);
+}
+
 /// The Edit menu as AppKit validates it, the way WebKit enables the shipping app's: Select
 /// All only with nothing selected; Copy with a mail body's selection; Paste in a field; Cut,
 /// Copy and Paste with text selected in it; Undo after typing in the compose body and Redo
@@ -130,7 +189,7 @@ fn the_main_menu_is_the_shipping_apps() {
 fn the_edit_menu_is_enabled_as_webkit_enables_it() {
     let _serial = serial();
     let dir = data_dir("edit-menu");
-    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--select", "t01", "--demo", "system-edit-menu"], &[], Duration::from_secs(60));
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--select", SEEDED_T01, "--demo", "system-edit-menu"], &[], Duration::from_secs(60));
     assert_eq!(line(&lines, "edit nothing "), "edit nothing Undo=0 Redo=0 Cut=0 Copy=0 Paste=0 Select All=1");
     assert_eq!(line(&lines, "edit body selection "), "edit body selection true Undo=0 Redo=0 Cut=0 Copy=1 Paste=0 Select All=1");
     assert_eq!(line(&lines, "edit field "), "edit field Undo=0 Redo=0 Cut=0 Copy=0 Paste=1 Select All=1");

@@ -275,6 +275,21 @@ const EXTRACTS: &[Extract] = &[
         ],
         ..NONE
     },
+    // The update guard (`desktop_update.rs`): the activity count that keeps an update waiting
+    // while a send or an account change runs, the restart helper that reopens the installed
+    // app, and their tests; every item but the four Tauri commands, whose native ends are in
+    // src/updater.rs.
+    Extract {
+        out: "desktop_update.rs",
+        source: "desktop_update.rs",
+        items: &["*"],
+        except: &[
+            "fn desktop_update_target",
+            "fn reserve_desktop_update",
+            "fn release_desktop_update",
+            "fn restart_after_update",
+        ],
+    },
     // Helpers the app's own tests use (`crate::perf_tests::…`); only compiled for tests.
     Extract {
         out: "perf_tests.rs",
@@ -305,6 +320,42 @@ fn main() {
         write_if_changed(&out_dir.join(extract.out), &text);
     }
     compile_local_network_probe(&app_src);
+    updater_config(&app_src);
+}
+
+/// The updater's settings as the desktop has them (`plugins.updater` in src-tauri/tauri.conf.json:
+/// the endpoint, the public key, `requireSignedVersion`, the Windows install mode) and the
+/// product name its installer files are named after, for src/updater.rs as
+/// `WAFT_UPDATER_CONFIG` (one line of JSON).
+///
+/// The key in the repository is empty, so a local build has no in-app updates, as the desktop's
+/// local builds have none. A release build sets it the way the desktop's release workflow does
+/// (.github/workflows/release.yml writes `plugins.updater.pubkey` from the
+/// `WAFT_UPDATER_PUBLIC_KEY` variable): with `WAFT_UPDATER_PUBLIC_KEY` in the build's
+/// environment. Nothing else about the updater can be changed from outside the source.
+fn updater_config(app_src: &Path) {
+    let path = app_src.join("../tauri.conf.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-env-changed=WAFT_UPDATER_PUBLIC_KEY");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("waftmail-core: cannot read {}: {e}", path.display()));
+    let conf: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("waftmail-core: cannot parse {}: {e}", path.display()));
+    let mut updater = conf["plugins"]["updater"].clone();
+    if !updater.is_object() {
+        panic!("waftmail-core: {} has no plugins.updater", path.display());
+    }
+    if let Ok(key) = std::env::var("WAFT_UPDATER_PUBLIC_KEY") {
+        if !key.trim().is_empty() {
+            // The test overrides (feature `test-updater`) can point the updater anywhere; a
+            // build that carries the release key must not have them.
+            if std::env::var_os("CARGO_FEATURE_TEST_UPDATER").is_some() {
+                panic!("waftmail-core: the `test-updater` feature cannot be built with WAFT_UPDATER_PUBLIC_KEY");
+            }
+            updater["pubkey"] = serde_json::Value::String(key.trim().to_owned());
+        }
+    }
+    let config = serde_json::json!({ "productName": conf["productName"], "updater": updater });
+    println!("cargo:rustc-env=WAFT_UPDATER_CONFIG={config}");
 }
 
 /// `local_network/probe.m`, which `local_network.rs` calls to have macOS ask for local network

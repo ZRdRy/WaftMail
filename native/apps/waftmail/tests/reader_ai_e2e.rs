@@ -34,6 +34,13 @@ fn mail(id: &str, subject: &str, date: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+const REPLY_JSON: &str = r#"{"subject":"Re: Quarterly plan","textBody":"Thanks Bob, sync first works for us.\n\nWe will plan search for September."}"#;
+
+/// The request's payload, for AI 智能回复 (its system prompt is the desktop's reply writer's).
+fn reply_payload(asked: &Asked) -> Option<serde_json::Value> {
+    asked.system().starts_with("你是 Waft 的邮件代写助手").then(|| serde_json::from_str(&asked.user()).ok()).flatten()
+}
+
 /// The request's question and passage, for asks (none for the connection probe).
 fn ask(asked: &Asked) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(&asked.user()).ok().filter(|v| v.get("question").is_some())
@@ -62,6 +69,17 @@ fn the_reader_asks_ai_about_selected_text() {
 
     let seen: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
     let model = AiModel::start(move |asked| {
+        // 发送前检查附件's question (System One): the draft speaks of a file.
+        if asked.path == "/v1/systemone" {
+            return Reply::Status(200, serde_json::json!({"answers": {"attachment": {"noul": 0.93}}}));
+        }
+        // AI 智能回复: the reply as JSON, its words streamed; "hang" never finishes.
+        if let Some(reply) = reply_payload(asked) {
+            if reply["userInstruction"] == "hang" {
+                return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
+            }
+            return Reply::Text { content: REPLY_JSON.into(), chunk: 6, pause: Duration::from_millis(40) };
+        }
         let Some(request) = ask(asked) else { return Reply::text("ok") };
         let question = request["question"].as_str().unwrap_or_default().to_owned();
         let times = {
@@ -129,7 +147,7 @@ fn the_reader_asks_ai_about_selected_text() {
     println!("marks: {marks:?}");
     let at = |name: &str| marks.iter().find(|(m, _, _)| m == name).cloned().unwrap_or_else(|| panic!("no mark {name}: {marks:?}"));
     let asks: Vec<(serde_json::Value, Option<String>)> = asked.iter().filter_map(|a| ask(a).map(|v| (v, a.key().map(str::to_owned)))).collect();
-    for a in &asked {
+    for a in asked.iter().filter(|a| a.path != "/v1/systemone") {
         assert_eq!(a.path, "/v1/chat/completions");
         assert_eq!(a.model(), "mock-chat");
     }
@@ -176,8 +194,40 @@ fn the_reader_asks_ai_about_selected_text() {
     // 5. and 6. Stopped, then closed, mid-answer: the app hung up on both streams.
     assert_eq!(at("stopped").2, 1, "{marks:?}");
     assert_eq!(at("closed").2, 2, "{marks:?}");
-    // 7. With AI off nothing more was asked.
-    assert_eq!(at("off").1, at("closed").1);
+
+    // 7. AI 智能回复 with 礼貌确认, in the default tone, to the sender only, streamed.
+    let replies: Vec<&Asked> = asked[at("closed").1..at("replied").1].iter().collect();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let reply = reply_payload(replies[0]).expect("a reply request");
+    assert!(replies[0].streamed());
+    assert_eq!(replies[0].key(), Some("sk-e2e-new"));
+    assert_eq!(reply["threadSubject"], "Quarterly plan");
+    assert_eq!(reply["replyToRecipient"]["email"], "bob@example.test");
+    assert_eq!(reply["requestedIntent"], "礼貌确认收到并同意/配合推进");
+    assert_eq!(reply["requestedTone"], "专业、克制、礼貌");
+    assert_eq!(reply["userInstruction"], "");
+    assert!(reply.get("replyAudience").is_none(), "{reply}");
+    assert!(reply["conversationHistory"].to_string().contains("Search lands in September"), "{reply}");
+
+    // 8. The stopped reply: asked once, hung up on.
+    let stopped: Vec<serde_json::Value> = asked[at("replied").1..at("reply-stopped").1].iter().filter_map(reply_payload).collect();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["userInstruction"], "hang");
+    assert_eq!(stopped[0]["requestedIntent"], "custom");
+    assert_eq!(at("reply-stopped").2, 3, "{marks:?}");
+
+    // 9. One closed question about the draft, to the decision model's address, with its key.
+    let checks: Vec<&Asked> = asked[at("reply-stopped").1..at("attachment-check").1].iter().collect();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0].path, "/v1/systemone");
+    assert_eq!(checks[0].key(), Some("sk-e2e-decision"));
+    assert_eq!(checks[0].body["model"], "mock-decision");
+    assert_eq!(checks[0].body["state"]["subject"], "Tuesday's deck");
+    assert!(checks[0].body["state"]["draft"].as_str().is_some_and(|d| d.contains("Here is the deck from Tuesday")), "{:?}", checks[0].body);
+    assert_eq!(checks[0].body["questions"]["attachment"]["type"], "noul");
+
+    // 10. With AI off nothing more was asked.
+    assert_eq!(at("off").1, at("attachment-check").1);
     assert_eq!(asked.len(), at("off").1);
     drop(imap);
     drop(smtp);

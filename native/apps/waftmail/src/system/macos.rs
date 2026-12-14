@@ -58,6 +58,10 @@ unsafe extern "C" {
     fn waft_native_window_minimized(view: *mut c_void) -> bool;
     fn waft_native_window_fullscreen(view: *mut c_void) -> bool;
     fn waft_native_window_leave_fullscreen(view: *mut c_void);
+    fn waft_native_window_slim(view: *mut c_void) -> bool;
+    fn waft_native_window_unslim(view: *mut c_void) -> bool;
+    fn waft_native_window_drawable_size(view: *mut c_void) -> *mut c_char;
+    fn waft_native_window_number(view: *mut c_void) -> std::ffi::c_long;
     fn waft_native_dock_badge(label: *const c_char);
     fn waft_native_dock_badge_label() -> *mut c_char;
     fn waft_native_use_icon(png: *const u8, length: usize);
@@ -238,6 +242,26 @@ pub fn window_fullscreen(view: *mut c_void) -> bool {
 
 pub fn window_leave_fullscreen(view: *mut c_void) {
     unsafe { waft_native_window_leave_fullscreen(view) }
+}
+
+/// A hidden window's drawables let go (shell.m); false when it is on screen.
+pub fn window_slim(view: *mut c_void) -> bool {
+    unsafe { waft_native_window_slim(view) }
+}
+
+/// A slimmed window's drawables sized again before the next frame; false when it wasn't.
+pub fn window_unslim(view: *mut c_void) -> bool {
+    unsafe { waft_native_window_unslim(view) }
+}
+
+/// The window server's number for the window, for `screencapture -l`.
+pub fn window_number(view: *mut c_void) -> i64 {
+    unsafe { waft_native_window_number(view) as i64 }
+}
+
+/// The window layer's drawable size, "WxH".
+pub fn window_drawable_size(view: *mut c_void) -> String {
+    take(unsafe { waft_native_window_drawable_size(view) })
 }
 
 pub fn dock_badge(label: Option<&str>) {

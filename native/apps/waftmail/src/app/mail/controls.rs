@@ -177,6 +177,12 @@ pub(crate) fn motion_clock() -> f64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.
 }
 
+/// How much later than the opacity the height starts to move: framer-motion measures an
+/// `auto` height in the first frame and animates it from the next, one 60 Hz frame later
+/// (the app's reveals traced in WebKit: opacity from 2-7 ms after the change, the height from
+/// 17-23 ms, both over the 0.16 s `EASE_APPLE` curve).
+pub(crate) const HEIGHT_LAG: Duration = Duration::from_micros(16_667);
+
 pub(crate) struct Reveal {
     pub shown: bool,
     since: Option<Instant>,
@@ -204,9 +210,9 @@ impl Reveal {
         self.since = None;
     }
 
-    /// Whether its motion is over.
+    /// Whether its motion is over (its height moves `HEIGHT_LAG` after its opacity).
     pub fn settled(&self, duration: Duration) -> bool {
-        self.since.is_none_or(|s| s.elapsed() >= duration)
+        self.since.is_none_or(|s| s.elapsed() >= duration + HEIGHT_LAG)
     }
 
     /// The panel: `content` (what is shown, or was shown while closing) at its height, or
@@ -223,6 +229,7 @@ impl Reveal {
         }
         let (measured, shown) = (self.measured.clone(), self.shown);
         let trace = motion_trace().then(|| id.to_owned());
+        let (length, lag) = (duration.as_secs_f32(), HEIGHT_LAG.as_secs_f32());
         Some(
             div()
                 .relative()
@@ -230,14 +237,18 @@ impl Reveal {
                 .child(div().absolute().top_0().left_0().right_0().child(content).child(measure))
                 .with_animation(
                     ElementId::Name(SharedString::from(format!("{id}-{}", self.generation))),
-                    Animation::new(duration).with_easing(ease_apple),
+                    Animation::new(duration + HEIGHT_LAG),
                     move |d, delta| {
-                        let factor = if shown { delta } else { 1. - delta };
+                        // Seconds in; the opacity moves from now, the height a frame later.
+                        let t = delta * (length + lag);
+                        let progress = |t: f32| ease_apple((t / length).clamp(0., 1.));
+                        let (opacity, height) = (progress(t), progress(t - lag));
+                        let (opacity, height) = if shown { (opacity, height) } else { (1. - opacity, 1. - height) };
                         if let Some(id) = &trace {
                             // The height and opacity drawn in this frame.
-                            println!("[motion] {id} {:.1} {:.2} {factor:.3}", motion_clock(), measured.get() * factor);
+                            println!("[motion] {id} {:.1} {:.2} {opacity:.3}", motion_clock(), measured.get() * height);
                         }
-                        d.h(px(measured.get() * factor)).opacity(factor)
+                        d.h(px(measured.get() * height)).opacity(opacity)
                     },
                 )
                 .into_any_element(),

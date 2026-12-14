@@ -11,7 +11,13 @@
 //!    key, which is tested and saved, and the question is asked again by itself;
 //! 5. 停止 while the model is writing: what was written stays, no failure, the request ends;
 //! 6. the panel closed while the model is writing: the request ends;
-//! 7. with AI turned off, the panel sets AI up first.
+//! 7. AI 智能回复 (the toolbar's AI button): 礼貌确认 written as it comes, then opened as a
+//!    reply to Bob in a compose window with the model's subject and words;
+//! 8. 停止 while a reply is written: nothing opens, the request ends;
+//! 9. 发送前检查附件: a new message that speaks of a deck without attaching it, the decision
+//!    model (System One, at the same stand-in) asked before sending: sending stops at the
+//!    confirmation that says so;
+//! 10. with AI turned off, the panel sets AI up first.
 //!
 //! Each step prints `[ai-e2e] mark <step>` once done and what the panel shows as
 //! `[ai-e2e] panel …` lines.
@@ -338,7 +344,9 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     cx.background_executor().timer(Duration::from_millis(300)).await;
     println!("[ai-e2e] mark closed");
 
-    // 7. AI off: the panel sets it up first.
+    reply_steps(this, &core, model, cx).await?;
+
+    // 10. AI off: the panel sets it up first.
     let saved = cx.background_executor().spawn(save(ai_settings(&url, None, false))).await?;
     this.update(cx, |app, _| app.settings.ai.config = Some(saved)).map_err(|_| "the window closed".to_owned())?;
     open_panel(cx)?;
@@ -346,5 +354,152 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     println!("[ai-e2e] off: {setup:?}");
     println!("[ai-e2e] mark off");
     cx.background_executor().timer(Duration::from_millis(1500)).await;
+    Ok(())
+}
+
+fn gone<E>(_: E) -> String {
+    "the window closed".to_owned()
+}
+
+/// What the reply popover shows: open, writing, what was written, the failure, setting up.
+fn reply_shown(app: &WaftApp) -> Option<(bool, bool, String, Option<String>, bool)> {
+    let p = app.reader.ai_reply.popover.as_ref()?;
+    Some((p.open, p.generating(), p.written.clone(), p.failure.as_ref().map(|f| format!("{:?}", f.kind)), p.setting_up()))
+}
+
+/// Steps 7 to 9: AI 智能回复, its 停止, and the attachment check before sending.
+async fn reply_steps(this: &WeakEntity<WaftApp>, core: &waftmail_core::Core, model: u16, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    use crate::compose::{self, ComposePartial};
+    let windows = |cx: &mut AsyncWindowContext| cx.update(|_, cx| compose::open_windows(cx)).map_err(gone);
+    let before = windows(cx)?;
+
+    // 7. 礼貌确认.
+    this.update_in(cx, |app, window, cx| app.toggle_ai_reply(window, cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let opened = this.update(cx, |app, _| reply_shown(app)).map_err(gone)?;
+    println!("[ai-e2e] reply popover: {opened:?}");
+    if !opened.as_ref().is_some_and(|o| o.0 && !o.1 && !o.4) {
+        return Err(format!("the reply popover isn't ready: {opened:?}"));
+    }
+    this.update(cx, |app, cx| {
+        let choice = app.ai_reply_prefs().quick_replies.first().cloned();
+        app.run_ai_reply(choice, String::new(), cx);
+    })
+    .map_err(gone)?;
+    let mut seen: Vec<String> = Vec::new();
+    let done = wait_for(this, cx, "the reply was written", 30, |app| {
+        let shown = reply_shown(app)?;
+        if seen.last() != Some(&shown.2) {
+            seen.push(shown.2.clone());
+        }
+        (!shown.1).then_some(shown)
+    })
+    .await?;
+    let growing = seen.iter().filter(|w| !w.is_empty()).count();
+    println!("[ai-e2e] reply written: {growing} steps {seen:?} then {done:?}");
+    if growing < 3 || done.0 || done.3.is_some() {
+        return Err(format!("the reply wasn't written piece by piece and opened: {seen:?} {done:?}"));
+    }
+    let mut opened = None;
+    let started = Instant::now();
+    while opened.is_none() {
+        opened = windows(cx)?.into_iter().find(|h| !before.iter().any(|b| b.window_id() == h.window_id()));
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("no compose window opened for the reply".into());
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+    let handle = opened.ok_or("no window")?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let request = handle.update(cx, |view, _, cx| view.current_request(cx)).map_err(gone)?;
+    println!(
+        "[ai-e2e] reply opened: to {:?} subject {:?} in-reply-to {:?} body {:?}",
+        request.to, request.subject, request.in_reply_to, request.html_body
+    );
+    let toasts = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
+    println!("[ai-e2e] toasts: {toasts:?}");
+    if request.to != ["bob@example.test"] || request.subject != "Re: Quarterly plan" || !request.html_body.contains("Thanks Bob") {
+        return Err(format!("the reply opened wrong: {request:?}"));
+    }
+    if !toasts.iter().any(|t| t == "AI 已生成回复草稿，可继续微调或润色") {
+        return Err(format!("no notice that the reply was drafted: {toasts:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.press_discard(window, cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(500)).await;
+    println!("[ai-e2e] mark replied");
+
+    // 8. 停止 while the reply is written.
+    let before = windows(cx)?;
+    this.update_in(cx, |app, window, cx| app.toggle_ai_reply(window, cx)).map_err(gone)?;
+    this.update(cx, |app, cx| app.run_ai_reply(None, "hang".into(), cx)).map_err(gone)?;
+    wait_for(this, cx, "the reply started", 30, |app| reply_shown(app).filter(|s| s.1 && s.2.starts_with("Partial"))).await?;
+    this.update(cx, |app, cx| app.stop_ai_reply(cx)).map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(400)).await;
+    let stopped = this.update(cx, |app, _| reply_shown(app)).map_err(gone)?;
+    let after = windows(cx)?;
+    println!("[ai-e2e] reply stopped: {stopped:?} windows {} -> {}", before.len(), after.len());
+    if !stopped.as_ref().is_some_and(|s| s.0 && !s.1 && s.2.is_empty() && s.3.is_none()) || after.len() != before.len() {
+        return Err(format!("the stop didn't end the reply: {stopped:?}"));
+    }
+    this.update_in(cx, |app, window, cx| app.toggle_ai_reply(window, cx)).map_err(gone)?;
+    println!("[ai-e2e] mark reply-stopped");
+
+    // 9. The decision model asked before sending a message that speaks of a file.
+    let decision = waftmail_core::decision_model::SaveDecisionConfigRequest {
+        enabled: true,
+        provider: "custom".into(),
+        base_url: format!("http://127.0.0.1:{model}/v1/systemone"),
+        model: "mock-decision".into(),
+        protocol: "systemone".into(),
+        reply: false,
+        categories: false,
+        send_check: true,
+        phishing: false,
+        api_key: Some("sk-e2e-decision".into()),
+    };
+    let saved = core.save_decision_config(decision).map_err(|e| e.to_string())?;
+    println!("[ai-e2e] decision model: enabled {} send-check {} key {}", saved.enabled, saved.send_check, saved.has_api_key);
+    let before = windows(cx)?;
+    this.update_in(cx, |app, window, cx| app.open_compose(ComposePartial::default(), None, window, cx)).map_err(gone)?;
+    let mut opened = None;
+    let started = Instant::now();
+    while opened.is_none() {
+        opened = windows(cx)?.into_iter().find(|h| !before.iter().any(|b| b.window_id() == h.window_id()));
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("no compose window opened".into());
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+    let handle = opened.ok_or("no window")?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    handle
+        .update(cx, |view, window, cx| {
+            view.type_message(&["bob@example.test"], "Tuesday's deck", "<p>Here is the deck from Tuesday, have a look before we meet.</p>", window, cx);
+            view.press_send(window, cx);
+        })
+        .map_err(gone)?;
+    let started = Instant::now();
+    let reason = loop {
+        if let Some(reason) = handle.update(cx, |view, _, _| view.confirm_reason()).map_err(gone)? {
+            break reason;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("sending didn't stop for the attachment".into());
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    };
+    let title = handle.update(cx, |view, _, _| view.confirm_title()).map_err(gone)?;
+    println!("[ai-e2e] before sending: {title:?} {reason:?}");
+    if !reason.contains("正文提到了附件，但还没有添加文件。") {
+        return Err(format!("the confirmation doesn't speak of the attachment: {reason:?}"));
+    }
+    handle
+        .update(cx, |view, window, cx| {
+            view.answer_confirm(false, window, cx);
+            view.press_discard(window, cx);
+        })
+        .map_err(gone)?;
+    cx.background_executor().timer(Duration::from_millis(500)).await;
+    println!("[ai-e2e] mark attachment-check");
     Ok(())
 }

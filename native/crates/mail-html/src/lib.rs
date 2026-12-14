@@ -16,6 +16,7 @@ pub mod selection;
 pub use anyrender::recording::{GlyphRunCommand, RenderCommand, Scene, StrokeCommand};
 pub use anyrender::{BoxShadowKind, Glyph, Paint};
 pub use document::{Appearance, ContentSize, ElementBox, LinkHit, MailDocument, MailDocumentOptions, ReaderLayout, TextActionSelection};
+pub use document::{count_in_text, text_for_find, FindMatch, MAX_FIND_MATCHES};
 pub use document::translation::{detect_needs_translation, is_already_in_target, pseudo_translate};
 pub use dark::{
     clear_dark_html_cache, transform_html_for_dark_mode, transform_html_for_dark_mode_cached, try_transform_html_for_dark_mode,

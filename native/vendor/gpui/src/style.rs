@@ -7,7 +7,8 @@ use std::{
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, OverflowWrap,
+    Pixels, Point, WordBreak,
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
     point, px, quad, rems, size,
 };
@@ -511,6 +512,14 @@ pub struct TextStyle {
 
     /// WAFTMAIL: CSS `letter-spacing`, added after each character. Inherited.
     pub letter_spacing: Pixels,
+
+    /// WAFTMAIL: CSS `word-break`, where words may be broken. Inherited.
+    pub word_break: WordBreak,
+
+    /// WAFTMAIL: CSS `overflow-wrap`, whether a word too wide for its line is broken.
+    /// Inherited. Its initial value, `normal`, lets the word overflow, as in CSS; upstream
+    /// GPUI always broke it.
+    pub overflow_wrap: OverflowWrap,
 }
 
 impl Default for TextStyle {
@@ -533,6 +542,8 @@ impl Default for TextStyle {
             text_align: TextAlign::default(),
             line_clamp: None,
             letter_spacing: Pixels::ZERO,
+            word_break: WordBreak::default(),
+            overflow_wrap: OverflowWrap::default(),
         }
     }
 }

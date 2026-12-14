@@ -107,9 +107,15 @@ impl WaftApp {
                 let _ = me.update(cx, |app, cx| app.compose_finished(finished, cx));
             }),
             demo: None,
-            // The decision model isn't part of this build's core yet: Send asks nothing more
-            // than the checks every message gets (as the app does with no model turned on).
-            decision_check: None,
+            // `decision_check_draft`: the core answers `None` while the decision model or
+            // 发送前检查附件 is off, and when the service doesn't answer in time.
+            decision_check: self.mailbox.core.clone().map(|core| -> compose::DecisionCheck {
+                Rc::new(move |subject: String, text: String| {
+                    use futures::FutureExt;
+                    let asked = core.decision_check_draft(subject, text);
+                    async move { asked.await.ok().flatten() }.boxed_local()
+                })
+            }),
         });
         cx.set_global(ComposeHost { env: env.clone() });
         env

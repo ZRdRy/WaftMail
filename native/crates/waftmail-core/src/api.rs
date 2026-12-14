@@ -511,6 +511,13 @@ impl Core {
         Ok(())
     }
 
+    /// `trim_memory`: SQLite gives back the memory its connections can spare (`PRAGMA
+    /// shrink_memory` on each), as the desktop asks 15 s after its window was hidden. Waits for
+    /// a connection in use, so call it off the UI thread.
+    pub fn trim_memory(&self) {
+        self.db.shrink_memory();
+    }
+
     /// The database layer itself, for code in this crate (the sample seeding).
     pub(crate) fn database(&self) -> &Database {
         &self.db

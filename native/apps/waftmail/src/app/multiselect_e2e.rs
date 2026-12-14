@@ -79,7 +79,9 @@ fn modifiers(shift: bool, platform: bool) -> Modifiers {
 
 /// A click as the system sends it: the pointer moved there, pressed and released.
 async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Point<Pixels>, m: Modifiers) -> Step<()> {
-    this.update_in(cx, |_, window, cx| {
+    // Through the window, not inside an update of the app (whose handlers update it).
+    let _ = this;
+    cx.update(|window, cx| {
         window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: m }), cx);
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: m, click_count: 1, first_mouse: false }),
@@ -96,10 +98,8 @@ async fn click(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, at: Poin
 async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
     for key in keys {
         let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
-        this.update_in(cx, |_, window, cx| {
-            window.dispatch_keystroke(stroke, cx);
-        })
-        .map_err(gone)?;
+        let _ = this;
+        cx.update(|window, cx| window.dispatch_keystroke(stroke, cx)).map_err(gone)?;
         pause(cx, 40).await;
     }
     Ok(())
@@ -111,16 +111,34 @@ fn row_bounds(app: &WaftApp, id: &str) -> Option<gpui::Bounds<Pixels>> {
     app.list_state.bounds_for_item(ix)
 }
 
+/// The row scrolled into view (as a person scrolls to it), and its bounds once drawn there.
+async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<gpui::Bounds<Pixels>> {
+    let ix = this
+        .update(cx, |app, cx| {
+            let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)));
+            if let Some(ix) = ix {
+                app.list_state.scroll_to_reveal_item(ix);
+                cx.notify();
+            }
+            ix
+        })
+        .map_err(gone)?
+        .ok_or_else(|| format!("row {id} isn't listed"))?;
+    pause(cx, 80).await;
+    let _ = ix;
+    this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))
+}
+
 /// A point in the row's text, clear of its avatar and its hover actions.
 async fn row_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
-    let b = this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))?;
+    let b = shown_row(this, cx, id).await?;
     Ok(gpui::point(b.left() + px(120.), b.top() + b.size.height / 2.))
 }
 
 /// The middle of the row's avatar: `pl-1.5`, the 10px dot gutter and the 8px gap, then the
 /// 28px circle 2px below the card's `py-2` (inside the wrapper's 1.5px).
 async fn avatar_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<Point<Pixels>> {
-    let b = this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))?;
+    let b = shown_row(this, cx, id).await?;
     Ok(gpui::point(b.left() + px(6. + 10. + 8. + 14.), b.top() + px(1.5 + 8. + 2. + 14.)))
 }
 
@@ -148,6 +166,47 @@ async fn stored(core: &Core, cx: &mut AsyncWindowContext, ids: &[String]) -> Ste
                 .collect()
         })
         .await
+}
+
+/// Opening a conversation marks it read (标记已读 on opening, on by default): waits for that
+/// write, then reads the baseline the later steps compare with again.
+async fn opened(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWindowContext, id: &str, ids: &[String], baseline: &mut Vec<(bool, bool, bool, bool)>) -> Step<()> {
+    let marks = this.update(cx, |app, _| app.settings.values.mark_read_on_open).map_err(gone)?;
+    let started = Instant::now();
+    while marks && stored(core, cx, &[id.to_owned()]).await?[0].0 {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{id} was opened but not marked read"));
+        }
+        pause(cx, 20).await;
+    }
+    *baseline = stored(core, cx, ids).await?;
+    Ok(())
+}
+
+/// The stored flags once every one passes `done` (or after ten seconds): the action's write
+/// runs in the background after the click.
+async fn stored_when(core: &Core, cx: &mut AsyncWindowContext, ids: &[String], done: impl Fn(&(bool, bool, bool, bool)) -> bool) -> Step<Vec<(bool, bool, bool, bool)>> {
+    let started = Instant::now();
+    loop {
+        let now = stored(core, cx, ids).await?;
+        if now.iter().all(&done) || started.elapsed() > Duration::from_secs(10) {
+            return Ok(now);
+        }
+        pause(cx, 20).await;
+    }
+}
+
+/// Waits (up to ten seconds) for the database to hold `want`: an undo is written after its
+/// toast's button is pressed, in the background.
+async fn wait_for_stored(core: &Core, cx: &mut AsyncWindowContext, ids: &[String], want: &[(bool, bool, bool, bool)]) -> Step<()> {
+    let started = Instant::now();
+    while stored(core, cx, ids).await? != want {
+        if started.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        pause(cx, 20).await;
+    }
+    Ok(())
 }
 
 /// The newest toast's 撤销, pressed.
@@ -193,7 +252,8 @@ fn layout(app: &WaftApp) -> Layout {
 }
 
 async fn resize(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, width: f32) -> Step<Layout> {
-    this.update_in(cx, |_, window, _| window.resize(size(px(width), px(820.)))).map_err(gone)?;
+    let _ = this;
+    cx.update(|window, _| window.resize(size(px(width), px(820.)))).map_err(gone)?;
     // AppKit resizes on the next turn of the run loop; the layout follows as it draws.
     let started = Instant::now();
     loop {
@@ -221,13 +281,14 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     if ids.len() < 12 {
         return Err(format!("only {} conversations in the Inbox", ids.len()));
     }
-    let before_all = stored(&core, cx, &ids).await?;
+    let mut before_all = stored(&core, cx, &ids).await?;
     say!("start: {} conversations listed, first 12 stored as {before_all:?}", ids.len());
 
     // ---------------------------------------------------------------- ticking with the mouse
     let at = row_point(this, cx, &ids[0]).await?;
     click(this, cx, at, Modifiers::default()).await?;
     expect("a plain click opens", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[0].clone()))?;
+    opened(this, &core, cx, &ids[0], &ids, &mut before_all).await?;
     expect("a plain click ticks nothing", ticked(this, cx)?, vec![])?;
 
     let at = row_point(this, cx, &ids[2]).await?;
@@ -261,14 +322,24 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let any_unread = want.iter().any(|id| before_all[ids.iter().position(|x| x == id).unwrap_or(0)].0);
     let at = bar_button(this, cx, "batch-read").await?;
     click(this, cx, at, Modifiers::default()).await?;
-    let after = stored(&core, cx, &want).await?;
+    let after = stored_when(&core, cx, &want, |f| f.0 != any_unread).await?;
     if after.iter().any(|f| f.0 == any_unread) {
         return Err(format!("标为{}: stored {after:?}", if any_unread { "已读" } else { "未读" }));
     }
     expect("an action clears the ticks", ticked(this, cx)?, vec![])?;
     say!("batch {}: stored {:?}", if any_unread { "read" } else { "unread" }, after.iter().map(|f| f.0).collect::<Vec<_>>());
     undo(this, cx).await?;
-    expect("撤销 puts them back", stored(&core, cx, &ids).await?, before_all.clone())?;
+    // 撤销 runs the opposite action on every one (UNDO_ACTION: read → unread), so those that
+    // were read before are unread after it, as in the app; the rest are as they were.
+    let mut undone = before_all.clone();
+    for (i, id) in ids.iter().enumerate() {
+        if want.contains(id) {
+            undone[i].0 = any_unread;
+        }
+    }
+    wait_for_stored(&core, cx, &ids, &undone).await?;
+    expect("撤销 runs 标为未读 on every one", stored(&core, cx, &ids).await?, undone.clone())?;
+    before_all = undone;
     say!("undone: stored as before");
 
     // ---------------------------------------------------------------- keyboard range, 归档, undone
@@ -282,7 +353,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let archived = ids[0..=2].to_vec();
     let at = bar_button(this, cx, "batch-archive").await?;
     click(this, cx, at, Modifiers::default()).await?;
-    let after = stored(&core, cx, &archived).await?;
+    let after = stored_when(&core, cx, &archived, |f| !f.1 && f.2).await?;
     if after.iter().any(|f| f.1 || !f.2) {
         return Err(format!("归档: stored {after:?}"));
     }
@@ -290,6 +361,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("archived conversations leave the Inbox list", listed, false)?;
     say!("batch archive: stored (in inbox, archived) {:?}", after.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>());
     undo(this, cx).await?;
+    wait_for_stored(&core, cx, &ids, &before_all).await?;
     expect("撤销 brings them back", stored(&core, cx, &ids).await?, before_all.clone())?;
     settle(this, cx, "after the archive's undo").await?;
     let listed = this.update(cx, |app, _| archived.iter().all(|id| app.mailbox.threads.iter().any(|t| &t.id == id))).map_err(gone)?;
@@ -310,12 +382,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     if confirming {
         keys(this, cx, &["enter"]).await?;
     }
-    let after = stored(&core, cx, &trashed).await?;
+    let after = stored_when(&core, cx, &trashed, |f| f.3).await?;
     if after.iter().any(|f| !f.3) {
         return Err(format!("移至废纸篓: stored {after:?}"));
     }
     say!("batch trash: stored (trash) {:?}", after.iter().map(|f| f.3).collect::<Vec<_>>());
     undo(this, cx).await?;
+    wait_for_stored(&core, cx, &ids, &before_all).await?;
     expect("撤销 restores them", stored(&core, cx, &ids).await?, before_all.clone())?;
     settle(this, cx, "after the trash's undo").await?;
     say!("undone: restored");
@@ -323,6 +396,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     // ---------------------------------------------------------------- keys: X, ⌘A, Escape
     let at = row_point(this, cx, &ids[1]).await?;
     click(this, cx, at, Modifiers::default()).await?;
+    opened(this, &core, cx, &ids[1], &ids, &mut before_all).await?;
     keys(this, cx, &["x"]).await?;
     expect("X ticks the open one", ticked(this, cx)?, vec![ids[1].clone()])?;
     keys(this, cx, &["cmd-a"]).await?;
@@ -346,8 +420,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("Shift+Tab twice", focus.map(|f| f.id), Some(ids[3].clone()))?;
     keys(this, cx, &["enter"]).await?;
     expect("Enter opens the focused row", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[3].clone()))?;
+    opened(this, &core, cx, &ids[3], &ids, &mut before_all).await?;
     keys(this, cx, &["tab", "space"]).await?;
     expect("Space opens it too", this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, Some(ids[4].clone()))?;
+    opened(this, &core, cx, &ids[4], &ids, &mut before_all).await?;
     say!("row focus: click, Tab, Shift+Tab, Enter, Space");
 
     // ---------------------------------------------------------------- widths
@@ -371,6 +447,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let at = row_point(this, cx, &ids[2]).await?;
     click(this, cx, at, Modifiers::default()).await?;
     wait_until(this, cx, "the reader to come in", |app| app.layout.pane.wanted() == Pane::Reader).await?;
+    opened(this, &core, cx, &ids[2], &ids, &mut before_all).await?;
     let pill = this.update(cx, |app, _| search_pill(app.reader_width())).map_err(gone)?;
     expect("740: the reader's 搜索 (648px wide)", pill, SearchPill::TextAndKey)?;
     let back = back_point(this, cx)?;
@@ -442,7 +519,7 @@ impl WaftApp {
         cx.spawn_in(window, async move |this, cx| {
             pause(cx, 1500).await;
             for step in steps {
-                let _ = this.update_in(cx, |app, window, cx| {
+                let _ = this.update(cx, |app, cx| {
                     println!("[motion] step {step} {:.1}", super::mail::controls::motion_clock());
                     let ids = app.visible_ids();
                     match *step {
@@ -451,9 +528,8 @@ impl WaftApp {
                                 app.click_row(id, modifiers(false, true), cx);
                             }
                         }
-                        "bar-out" => {
-                            window.dispatch_keystroke(Keystroke::parse("escape").expect("a key"), cx);
-                        }
+                        // Escape, sent through the window below.
+                        "bar-out" => {}
                         "narrow-open" => {
                             if let Some(id) = ids.get(1) {
                                 app.click_row(id, Modifiers::default(), cx);
@@ -464,6 +540,9 @@ impl WaftApp {
                     }
                     cx.notify();
                 });
+                if *step == "bar-out" {
+                    let _ = cx.update(|window, cx| window.dispatch_keystroke(Keystroke::parse("escape").expect("a key"), cx));
+                }
                 pause(cx, if *step == "tick" || *step == "untick" { 1200 } else { 1000 }).await;
             }
         })

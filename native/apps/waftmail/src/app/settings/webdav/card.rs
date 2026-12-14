@@ -189,6 +189,9 @@ pub fn fingerprint_pairs(fingerprint: &str) -> String {
 impl WaftApp {
     /// The card (`WebDavSettings`).
     pub(crate) fn webdav_card(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        if !measuring {
+            self.webdav_watch_setup(window, cx);
+        }
         let t = self.theme();
         let p = self.settings_palette();
         let state = &self.settings.webdav;
@@ -492,8 +495,35 @@ impl WaftApp {
                     // The input's `space-y-1` margin, then the hint.
                     .child(div().mt(px(4.)).text_size(px(11.5)).line_height(px(15.8125)).text_color(t.ink_3).child(lang.t("至少 12 个字符。其他设备用同一个同步密码解密。"))),
             )
-            .child(div().flex().justify_end().child(actions))
+            .child(
+                // `ref={setupActions}`: where it is drawn is kept for scrolling it into view.
+                div().relative().flex().justify_end().child(actions).when(!measuring, |d| {
+                    let place = self.settings.webdav.setup_actions.clone();
+                    d.child(
+                        gpui::canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                }),
+            )
             .into_any_element()
+    }
+
+    /// `useEffect(…, [showSetup])`: when the setup form appears, `requestAnimationFrame` scrolls
+    /// its button row into view, in the frame after the one that first draws it (whose layout
+    /// says where the row is).
+    fn webdav_watch_setup(&self, window: &Window, cx: &mut Context<Self>) {
+        let state = &self.settings.webdav;
+        let shown = state.show_setup();
+        if state.setup_drawn.replace(shown) == shown || !shown {
+            return;
+        }
+        let app = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = app.update(cx, |app, cx| app.webdav_scroll_setup_into_view(cx));
+        });
     }
 
     /// `CertificateReview`.

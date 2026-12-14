@@ -1,0 +1,6 @@
+# Checked out with LF line ends on every system. Tests compare files byte for byte: with
+# Windows' default CRLF checkout, fixtures/ui/security.json no longer matched the text it is
+# made from (app::security::demo::tests, run 49167095008).
+* text=auto eol=lf
+# Vendored sources stay exactly as upstream ships them (some harfrust files use CRLF).
+vendor/** -text

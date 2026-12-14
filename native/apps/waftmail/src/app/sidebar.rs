@@ -1106,6 +1106,8 @@ impl WaftApp {
             .overflow_hidden()
             .child(header)
             .child(div().relative().flex_1().min_h_0().child(nav).children(scrollbar(t, Source::Div(&self.sidebar.scroll), 0.)))
+            // DesktopUpdateCard, above the footer (app/updater/view.rs).
+            .children(self.render_update_card(collapsed, cx))
             .child(footer)
     }
 

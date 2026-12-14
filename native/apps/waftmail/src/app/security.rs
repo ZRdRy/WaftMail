@@ -71,7 +71,8 @@ pub(crate) struct Mount {
 }
 
 impl Mount {
-    fn of(msg: &MessageDetail, expanded: bool, trackers: &(usize, Vec<String>)) -> Mount {
+    // pub(crate): 逐封处理 asks which appearance its card's SecurityCard has (app/flow.rs).
+    pub(crate) fn of(msg: &MessageDetail, expanded: bool, trackers: &(usize, Vec<String>)) -> Mount {
         Mount {
             id: msg.id.clone(),
             account_id: msg.account_id.clone(),
@@ -144,7 +145,11 @@ pub(crate) struct Calls {
     pub lookups: Vec<String>,
     pub verifies: Vec<String>,
     pub triage_reads: Vec<String>,
+    /// When each of `triage_reads` was asked for.
+    pub triage_read_at: Vec<Instant>,
     pub reviews: u32,
+    /// When each 已将这封邮件移入垃圾邮件 toast was shown.
+    pub spam_toasts: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -471,6 +476,7 @@ impl WaftApp {
 
     fn read_triage(&mut self, id: String, generation: u64, again: bool, cx: &mut Context<Self>) {
         self.security.calls.triage_reads.push(id.clone());
+        self.security.calls.triage_read_at.push(Instant::now());
         let stub = self.security.stub.clone();
         let core = self.mailbox.core.clone();
         cx.spawn(async move |this, cx| {
@@ -780,6 +786,7 @@ impl WaftApp {
                         app.close_security_modal(Some(window), cx);
                         if spam {
                             let undo = (lang.t("撤销"), MenuAction::Security(SecurityAction::UndoSpam(id.clone())));
+                            app.security.calls.spam_toasts.push(Instant::now());
                             app.toast_for(ToastKind::Success, lang.t("已将这封邮件移入垃圾邮件"), Some(undo), text::SPAM_TOAST, cx);
                         } else {
                             app.toast(ToastKind::Success, lang.t("已移回收件箱"), None, cx);

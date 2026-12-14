@@ -34,6 +34,9 @@ html5ever = "0.40"
 regex = "1"
 serde_json = "1"
 unicode-segmentation = "1"
+# Find in the body (src/document/find.rs): compatibility decomposition, so full-width and
+# half-width forms compare equal (already built for `url`).
+unicode-normalization = "0.1"
 # Text selection (src/selection.rs): the inline layouts Blitz builds, the map from their text
 # to the DOM, and ICU word boundaries (dictionary segmentation for CJK, as WebKit's word
 # selection).

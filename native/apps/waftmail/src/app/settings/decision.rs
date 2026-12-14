@@ -28,6 +28,9 @@ use gpui::{prelude::*, AsyncApp, Context, Entity, Focusable, Subscription, Task,
 use waftmail_core::decision_model::{decision_config_preview, DecisionConfig, SaveDecisionConfigRequest};
 use waftmail_core::models::AiTestResult;
 
+mod demo;
+mod e2e;
+
 use super::field::{Field, FieldEvent};
 use super::values::Change;
 use crate::app::toast::ToastKind;

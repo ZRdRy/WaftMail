@@ -135,8 +135,8 @@ fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> boo
 /// Where single-key shortcuts apply.
 // Not while the mail body has the focus: in the app the frame keeps the keys. Nor while the
 // 移到文件夹 picker, the ⌘K palette, settings or the 自定义提醒时间 dialog is open: what is
-// typed there is a search or a value.
-const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput";
+// typed there is a search or a value. Nor in the update's notes (`data-ignore-keyboard`).
+const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput && !UpdateNotes";
 
 fn main() {
     // `Waft agent …` before anything else starts, as the desktop's `run()` does.

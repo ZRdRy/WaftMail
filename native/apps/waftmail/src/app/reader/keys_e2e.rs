@@ -6,7 +6,9 @@
 //! ContextMenu key and Shift+F10 from it. The native body honours all of them, an approved fix
 //! over the desktop app (2026-12-14):
 //!
-//! - ⌘A selects the whole body;
+//! - ⌘A selects the whole body (the menu steps then use a word near the top, as the menu
+//!   anchors at the end of the selection and only opens while that end is in view, as
+//!   MailTextActions.tsx's `read` requires);
 //! - Shift+F10 and the ContextMenu key open the selection menu with the focus ring on its first
 //!   item; the arrow keys move it; Escape closes the menu;
 //! - a right click on the selection opens the same menu without the ring;
@@ -19,7 +21,7 @@
 use std::time::Duration;
 
 use gpui::{
-    point, px, AsyncWindowContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AsyncWindowContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, Point, Pixels, WeakEntity, Window,
 };
 
@@ -55,6 +57,24 @@ async fn key(cx: &mut AsyncWindowContext, stroke: Keystroke) -> Step<()> {
 
 async fn keys(cx: &mut AsyncWindowContext, stroke: &'static str) -> Step<()> {
     key(cx, Keystroke::parse(stroke).map_err(|e| format!("{stroke}: {e}"))?).await
+}
+
+/// A double click at a window position (selects the word there).
+async fn double_click(cx: &mut AsyncWindowContext, at: Point<Pixels>) -> Step<()> {
+    cx.update(|window, cx| {
+        let modifiers = Modifiers::default();
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
+        for click_count in [1, 2] {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count, first_mouse: false }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count }), cx);
+        }
+    })
+    .map_err(gone)?;
+    pause(cx, 120).await;
+    Ok(())
 }
 
 async fn right_click(cx: &mut AsyncWindowContext, at: Point<Pixels>) -> Step<()> {
@@ -114,9 +134,41 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 
     focus_body(this, cx).await?;
     keys(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }).await?;
+    let all = this
+        .update_in(cx, |app, _, _| app.primary_card().and_then(|c| c.body.clone()).and_then(|b| b.borrow().doc.selection_string()))
+        .map_err(gone)?;
+    let Some(all) = all.filter(|s| !s.trim().is_empty()) else { return Err("⌘A selected nothing".into()) };
+    println!("[reader-keys-e2e] select all: ok ({} characters)", all.chars().count());
+
+    // A word in view: a few pixels into the first line of text the select-all covers (a line
+    // box, not a table or picture selected whole).
+    let at = this
+        .update_in(cx, |app, window, _| {
+            let body = app.primary_card().and_then(|c| c.body.clone())?;
+            let body = body.borrow();
+            let bottom = f32::from(window.viewport_size().height) - 24.;
+            body.doc.selection_rects().into_iter().filter(|r| r.width() > 40. && r.height() > 8. && r.height() < 40.).find_map(|line| {
+                let (x, y) = (line.x0 + 6., (line.y0 + line.y1) / 2.);
+                let at = body.to_window(x, y)?;
+                (body.doc.text_at(x, y) && f32::from(at.y) > 0. && f32::from(at.y) < bottom).then_some(at)
+            })
+        })
+        .map_err(gone)?
+        .ok_or("no text near the top of the body")?;
+    double_click(cx, at).await?;
     let selected = this.update_in(cx, |app, window, _| app.text_selection(None, window).map(|s| s.0)).map_err(gone)?;
-    let Some(selected) = selected.filter(|s| !s.trim().is_empty()) else { return Err("⌘A selected nothing".into()) };
-    println!("[reader-keys-e2e] select all: ok ({} characters)", selected.chars().count());
+    let Some(selected) = selected.filter(|s| !s.trim().is_empty()) else {
+        let state = this
+            .update_in(cx, |app, window, _| {
+                let card = app.primary_card();
+                let focused = card.and_then(|c| c.focus.as_ref()).is_some_and(|f| f.is_focused(window));
+                let selection = card.and_then(|c| c.body.clone()).and_then(|b| b.borrow().doc.selection_string());
+                (focused, selection)
+            })
+            .map_err(gone)?;
+        return Err(format!("a double click selected nothing in view (body focused {}, the body's selection {:?})", state.0, state.1));
+    };
+    println!("[reader-keys-e2e] double click: ok ({selected:?})");
 
     keys(cx, "shift-f10").await?;
     expect("shift-f10", this.update_in(cx, |app, window, _| menu(app, window)).map_err(gone)?, Some((0, true, true)))?;
@@ -130,9 +182,15 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     expect("context menu key", this.update_in(cx, |app, window, _| menu(app, window)).map_err(gone)?, Some((0, true, true)))?;
     keys(cx, "escape").await?;
 
-    // A right click inside the selection's last line: the menu, no ring.
+    // A right click inside the selection's last line: the menu, no ring. (Escape gave the
+    // focus back to the reader, as closeAndFocus does, so the body is read directly.)
     let at = this
-        .update_in(cx, |app, window, _| app.text_selection(None, window).map(|(_, x, top, bottom, _)| point(px(x + 2.), px((top + bottom) / 2.))))
+        .update_in(cx, |app, _, _| {
+            let body = app.primary_card().and_then(|c| c.body.clone())?;
+            let body = body.borrow();
+            let s = body.doc.text_action_selection(None)?;
+            body.to_window(s.x + 2., (s.top + s.bottom) / 2.)
+        })
         .map_err(gone)?
         .ok_or("the selection went")?;
     right_click(cx, at).await?;

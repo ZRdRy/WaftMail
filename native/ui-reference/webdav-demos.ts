@@ -142,7 +142,7 @@ export async function openWebDavDemo(demo: string) {
   await pause(900);
   const state = demo.slice("settings-webdav".length).replace(/^-/, "");
   const typed = ["busy", "error", "certificate", "waiting", "denied"].includes(state);
-  if (typed || state === "form" || state === "services") {
+  if (typed || state === "form" || state === "services" || state === "opened") {
     press("连接");
     await pause(300);
   }
@@ -194,6 +194,7 @@ export async function openWebDavDemo(demo: string) {
   }
   if (state === "cred-disable") toggle();
   await pause(500);
-  scrollDown();
+  // "opened": where 连接 leaves the page by itself (the form's scrollIntoView).
+  if (state !== "opened") scrollDown();
   await pause(300);
 }

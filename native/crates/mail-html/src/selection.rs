@@ -120,6 +120,12 @@ pub(crate) struct SelectionState {
     pub whole: bool,
 }
 
+/// A piece of the selection axis, as [`Model::text_runs`] lists it.
+pub(crate) enum AxisRun {
+    Text { root: NodeId, range: Range<usize> },
+    Atom(NodeId),
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RunKind {
     /// `start..end` of the layout text of `roots[root]`.
@@ -1077,6 +1083,16 @@ impl Model {
                 (new_start, new_end)
             }
         }
+    }
+
+    /// The selection axis in document order, for find in the body (`document/find.rs`): each
+    /// text run as its inline root, the root's index and the run's range of the root's layout
+    /// text, or a block-level replaced element.
+    pub(crate) fn text_runs(&self) -> impl Iterator<Item = AxisRun> + '_ {
+        self.runs.iter().map(|run| match run.kind {
+            RunKind::Text { root, start, end } => AxisRun::Text { root: self.roots[root].id, range: start..end },
+            RunKind::Atom { node } => AxisRun::Atom(node),
+        })
     }
 
     pub(crate) fn cmp(&self, a: Pos, b: Pos) -> std::cmp::Ordering {

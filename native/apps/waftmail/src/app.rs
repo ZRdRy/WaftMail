@@ -32,6 +32,8 @@ pub(crate) mod flow;
 mod mark_read_e2e;
 mod list_e2e;
 mod list_perf;
+// `--demo bench:<scenario>`: the benchmark driver (scripts/bench/PROTOCOL.md).
+mod bench;
 mod mail;
 mod menu;
 mod move_picker;
@@ -47,6 +49,8 @@ mod thread_reader;
 // The reader's mail security: SecurityCard, its dialog, the list's risk shield (app/security.rs).
 mod security;
 mod toast;
+// The in-app update: the sidebar card, its notes, 检查更新 (app/updater.rs).
+mod updater;
 // The decision model's filters, badges and tags (app/triage.rs) and 待办事项 (app/todos.rs).
 mod triage;
 mod todos;
@@ -119,6 +123,8 @@ pub(crate) enum MenuAction {
     Triage(triage::TriageAction),
     /// 提取待办 and the to-do settings' 撤销 (`app/todos.rs`).
     Todos(todos::TodoAction),
+    /// The reader's export, print and unsubscribe actions and attachments (app/reader/export.rs).
+    ReaderFile(reader::export::FileAction),
 }
 
 pub const SIDEBAR_WIDTH: f32 = 220.;
@@ -218,6 +224,8 @@ pub struct WaftApp {
     triage: triage::TriageState,
     /// 待办事项 (`app/todos.rs`).
     todos: todos::TodosState,
+    /// The in-app update: what was found, downloaded, installing (`app/updater.rs`).
+    updater: updater::UpdaterState,
 }
 
 const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
@@ -308,6 +316,7 @@ impl WaftApp {
             layout: layout::LayoutState::new(f32::from(window.viewport_size().width)),
             triage: Default::default(),
             todos: Default::default(),
+            updater: updater::UpdaterState::new(),
         };
         app.load_sidebar();
         // Reduce Motion read again, and the rows' focus ring shown or hidden, as the window
@@ -334,8 +343,13 @@ impl WaftApp {
         app.start_agent_bridge(window, cx);
         // The decision model's configuration and events (app/triage.rs).
         app.start_triage(window, cx);
+        // The update checks, where updates are supported (app/updater.rs).
+        app.start_updater(options.demo.as_deref(), cx);
         if let Some(id) = options.select {
             app.select_thread(&id);
+        } else {
+            // `refreshThreads` as the list first loads: wide, its first conversation opens.
+            app.open_first_at_start();
         }
         // WAFT_PROBE_TEXT="13:500:Lumen Cloud|11:400:18分钟前" prints each text's width as the
         // interface lays it out (size in px, CSS weight), for comparisons with WebKit.
@@ -515,13 +529,22 @@ impl WaftApp {
                 demo if demo.starts_with("move-") => app.move_demo(demo, window, cx),
                 demo if demo.starts_with("palette") => app.palette_demo(demo, window, cx),
                 demo if demo.starts_with("sidebar") => app.sidebar_demo(demo, window, cx),
+                // The benchmark driver (app/bench.rs, scripts/bench/PROTOCOL.md).
+                demo if demo.starts_with("bench:") => app.bench_demo(demo, window, cx),
                 // Timings on a large mailbox (app/list_perf.rs).
                 "list-perf" => app.list_perf_demo(window, cx),
                 // Paging, scopes, filters, refreshes and stale reads (app/list_e2e.rs).
                 "list-e2e" => app.list_demo(window, cx),
+                "list-e2e-narrow" => app.list_narrow_demo(window, cx),
                 // A plain-text mail translated against loopback servers (app/reader/plain_translation_e2e.rs).
                 demo if demo.starts_with("translate-plain-e2e") => app.plain_translation_e2e(demo, window, cx),
                 demo if demo.starts_with("reader-ai-e2e") => app.reader_ai_e2e(demo, window, cx),
+                // The decision model's filters, badges, tags and settings, and 待办事项 (app/triage/demo.rs,
+                // app/todos/demo.rs); `triage-e2e:…` and `todos-e2e:…` against loopback servers.
+                demo if demo.starts_with("triage") => app.triage_demo(demo, window, cx),
+                demo if demo.starts_with("todo") => app.todos_demo(demo, window, cx),
+                // The 更多 menu's export actions and attachments (app/reader/export_demo.rs).
+                demo if demo.starts_with("reader-export") => app.reader_export_demo(demo, window, cx),
                 demo if demo.starts_with("reader-") => app.reader_demo(demo, window, cx),
                 // A conversation's cards: `thread-expand:3`, `thread-focus:2`, … (app/thread_reader.rs).
                 demo if demo.starts_with("thread-") => app.thread_demo(demo, window, cx),
@@ -551,6 +574,8 @@ impl WaftApp {
                 "multiselect-e2e" => app.multiselect_demo(window, cx),
                 demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
                 "motion-list" => app.list_motion_demo(window, cx),
+                // The update card, its notes and 检查更新; `update-e2e` (app/updater/demo.rs).
+                demo if demo.starts_with("update-") => app.update_demo(demo, window, cx),
                 _ => {}
             });
         }
@@ -843,7 +868,7 @@ impl WaftApp {
     fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             MenuAction::OpenLink(hit) => self.activate_link(hit, window, cx),
-            MenuAction::OpenUrl(url) => cx.open_url(&url),
+            MenuAction::OpenUrl(url) => reader::export::open_url(&url, cx),
             MenuAction::CopyLink(href) => self.copy_link(href, cx),
             MenuAction::RevealFile(path) => cx.reveal_path(&path),
             MenuAction::Thread(ids, a) => self.mutate(ids, a, window, cx),
@@ -893,6 +918,7 @@ impl WaftApp {
             MenuAction::Flow(action) => self.run_flow_action(action, window, cx),
             MenuAction::Triage(action) => self.run_triage_action(action, cx),
             MenuAction::Todos(action) => self.run_todo_action(action, window, cx),
+            MenuAction::ReaderFile(action) => self.run_file_action(action, window, cx),
             MenuAction::CopyInfo(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let done = self.lang.t("已复制邮件主题与发件人信息");
@@ -969,9 +995,11 @@ impl WaftApp {
             }));
         }
         entries.push(Entry::Separator);
-        entries.push(item("file-down", "下载邮件正文 (.eml)", None, MenuAction::Pending("export-eml")));
-        entries.push(item("file-code2", "查看导出正文", None, MenuAction::Pending("raw-source")));
-        entries.push(item("printer", "导出为 PDF / 打印", None, MenuAction::Pending("print")));
+        // app/reader/export.rs, on the newest message (`lastMessage`).
+        use reader::export::FileAction;
+        entries.push(item("file-down", "下载邮件正文 (.eml)", None, MenuAction::ReaderFile(FileAction::DownloadEml)));
+        entries.push(item("file-code2", "查看导出正文", None, MenuAction::ReaderFile(FileAction::ViewSource)));
+        entries.push(item("printer", "导出为 PDF / 打印", None, MenuAction::ReaderFile(FileAction::Print)));
         // `lastMessage.from`: the newest message's sender (the conversation's, in sample mode).
         // From the conversation the reader shows (or its copy in memory), not read again here.
         let newest = self
@@ -994,6 +1022,8 @@ impl WaftApp {
             self.darken_messages.then_some(Hint::Check),
             MenuAction::ToggleDarken,
         ));
+        // 打开退订页面, when the newest message has an https unsubscribe address.
+        entries.extend(self.unsubscribe_menu_entry());
         entries
     }
 
@@ -1701,6 +1731,7 @@ impl WaftApp {
         let palette = self.render_palette(window, cx);
         let move_picker = self.render_move_picker(window, cx);
         let sidebar_layers = self.render_sidebar_layers(window, cx);
+        let update_notes = self.render_update_notes(window, cx);
         div()
             .relative()
             .size_full()
@@ -1708,7 +1739,8 @@ impl WaftApp {
             .font_family(".SystemUIFont")
             .text_color(t.ink)
             .when(self.backdrop, |d| d.bg(t.backdrop))
-            .key_context(if self.flow.active { "MailWindow Flow" } else { "MailWindow" })
+            // None of the window's keys while an update installs (app/updater.rs).
+            .key_context(self.updater.key_context().unwrap_or(if self.flow.active { "MailWindow Flow" } else { "MailWindow" }))
             .track_focus(&self.focus)
             // Escape ends a drag before anything else sees it.
             .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
@@ -1746,6 +1778,8 @@ impl WaftApp {
             .child(self.render_panes(window, cx))
             // After the panes, which draw the security cards it belongs to (app/security.rs).
             .children(self.render_security_modal(window, cx))
+            // 查看导出正文 and the attachment preview, under the toasts (app/reader/export.rs).
+            .children(self.render_reader_files(window, cx))
             .children(self.render_link_preview(window))
             .children(self.render_toasts(window, cx))
             .children(menu)
@@ -1758,5 +1792,7 @@ impl WaftApp {
             .children(palette)
             .children(move_picker)
             .children(sidebar_layers)
+            .children(update_notes)
+            .children(self.render_install_shield())
     }
 }

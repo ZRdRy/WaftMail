@@ -43,6 +43,8 @@ pub struct Toast {
     id: u64,
     kind: ToastKind,
     title: String,
+    /// `description`: a second line under the title (regular weight, line height 1.4).
+    description: Option<String>,
     action: Option<(String, MenuAction)>,
     born: Instant,
     deadline: Instant,
@@ -107,9 +109,13 @@ fn spinner(t: f32) -> gpui::AnyElement {
     spinner_canvas(t)
 }
 
-/// The n-th bar's opacity (1 to 12) `t` seconds into `sonner-spin`.
+/// The n-th bar's opacity (1 to 12) `t` seconds into `sonner-spin`: bar n is delayed
+/// −1.3 + 0.1n s and fades from 1 to 0.15 over each 1.2 s turn.
 fn spinner_opacity(n: usize, t: f32) -> f32 {
-    let phase = (t + 1.3 - 0.1 * n as f32).rem_euclid(1.2) / 1.2;
+    // In whole microseconds, so a bar exactly at the start of its turn (bar 4 at 0.3 s) is at
+    // the start (opaque), not 1.2 s along it as floating-point seconds would round it.
+    let us = (f64::from(t) * 1e6).round() as i64 + 1_300_000 - 100_000 * n as i64;
+    let phase = us.rem_euclid(1_200_000) as f32 / 1_200_000.;
     1. - 0.85 * phase
 }
 
@@ -175,7 +181,7 @@ impl WaftApp {
         let id = self.toaster.next_id;
         self.toaster.next_id += 1;
         let deadline = now + LIFETIME;
-        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline, closing: None, key: None });
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline, closing: None, key: None });
         self.schedule_toast_check(LIFETIME, cx);
         cx.notify();
     }
@@ -185,7 +191,7 @@ impl WaftApp {
         let now = Instant::now();
         let id = self.toaster.next_id;
         self.toaster.next_id += 1;
-        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline: now + lifetime, closing: None, key: None });
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline: now + lifetime, closing: None, key: None });
         self.schedule_toast_check(lifetime, cx);
         cx.notify();
     }
@@ -205,7 +211,7 @@ impl WaftApp {
         self.toaster.next_id += 1;
         // `Infinity`: far enough away never to come.
         let deadline = now + Duration::from_secs(60 * 60 * 24 * 365);
-        self.toaster.toasts.push(Toast { id, kind, title, action, born: now, deadline, closing: None, key: Some(key.to_owned()) });
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline, closing: None, key: Some(key.to_owned()) });
         cx.notify();
     }
 
@@ -219,6 +225,37 @@ impl WaftApp {
         t.kind = kind;
         t.title = title;
         t.action = None;
+        t.key = None;
+        t.deadline = Instant::now() + LIFETIME;
+        self.schedule_toast_check(LIFETIME, cx);
+        cx.notify();
+    }
+
+    /// `toast.success(title, { id: key, description, action })` and the like: the toast shown
+    /// under `key` (a `toast.loading`) takes the new kind, title, description and button in place
+    /// and leaves after the usual time; a new toast when none is shown or `key` is `None`.
+    pub(super) fn settle_toast_with(
+        &mut self,
+        key: Option<&str>,
+        kind: ToastKind,
+        title: String,
+        description: Option<String>,
+        action: Option<(String, MenuAction)>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = key.and_then(|key| self.toaster.toasts.iter().position(|t| t.key.as_deref() == Some(key) && t.closing.is_none()));
+        let at = match shown {
+            Some(at) => at,
+            None => {
+                self.toast(kind, String::new(), None, cx);
+                self.toaster.toasts.len() - 1
+            }
+        };
+        let t = &mut self.toaster.toasts[at];
+        t.kind = kind;
+        t.title = title;
+        t.description = description.filter(|d| !d.is_empty());
+        t.action = action;
         t.key = None;
         t.deadline = Instant::now() + LIFETIME;
         self.schedule_toast_check(LIFETIME, cx);
@@ -340,7 +377,28 @@ impl WaftApp {
             .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
             .unwrap_or(1)
             .max(1);
-        let content = (lines as f32 * TITLE_LINE).max(if toast.action.is_some() { 24. } else { 0. }).max(16.);
+        // `[data-content]`: the description 2px under the title, at line height 1.4.
+        let description = toast.description.as_ref().map_or(0., |d| {
+            let mut font = gpui::font(".SystemUIFont");
+            font.weight = FontWeight::NORMAL;
+            let run = gpui::TextRun {
+                len: d.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+                letter_spacing: Default::default(),
+            };
+            let lines = window
+                .text_system()
+                .shape_text(d.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None)
+                .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
+                .unwrap_or(1)
+                .max(1);
+            2. + lines as f32 * TITLE_SIZE * 1.4
+        });
+        let content = (lines as f32 * TITLE_LINE + description).max(if toast.action.is_some() { 24. } else { 0. }).max(16.);
         content + 2. * PADDING + 2.
     }
 
@@ -487,10 +545,14 @@ impl WaftApp {
                     div()
                         .flex_1()
                         .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
                         .text_size(px(TITLE_SIZE))
-                        .line_height(px(TITLE_LINE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(toast.title.clone()),
+                        .child(div().line_height(px(TITLE_LINE)).font_weight(FontWeight::MEDIUM).child(toast.title.clone()))
+                        .children(toast.description.clone().map(|d| {
+                            div().line_height(px(TITLE_SIZE * 1.4)).font_weight(FontWeight::NORMAL).child(d)
+                        })),
                 )
                 .children(toast.action.as_ref().map(|(label, action)| {
                     let action = action.clone();

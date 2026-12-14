@@ -995,6 +995,9 @@ impl WaftApp {
         let (wash, ink) = (t.wash, t.ink);
         let group = SharedString::from(format!("card-{ix}"));
         let unsubscribe = (expanded && offers_unsubscribe(msg) && th.folder != "spam" && !msg.is_spam).then(|| {
+            // While it works: a spinner, 正在退订…, and `disabled:opacity-60` (app/reader/export.rs).
+            let working = self.unsubscribe_chip_busy(&msg.id);
+            let id = msg.id.clone();
             div()
                 .id("unsubscribe")
                 .flex_none()
@@ -1010,13 +1013,21 @@ impl WaftApp {
                 .line_height(px(15.75))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
-                .hover(move |s| s.bg(wash).text_color(ink))
-                .child(icon("bell-off", 12., t.ink_2))
-                .child(lang.t("退订"))
+                .when(!working, |d| d.hover(move |s| s.bg(wash).text_color(ink)))
+                .when(working, |d| d.opacity(0.6))
+                .child(if working {
+                    super::mail::controls::spinner(format!("unsubscribe-{id}"), 12., t.ink_2)
+                } else {
+                    icon("bell-off", 12., t.ink_2).into_any_element()
+                })
+                .child(lang.t(if working { "正在退订…" } else { "退订" }))
                 .on_mouse_down(MouseButton::Left, keep_press)
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.run_menu_action(MenuAction::Pending("one-click unsubscribe (MessageBodyBlock 退订)"), window, cx)
-                }))
+                .when(!working, |d| {
+                    d.on_click(cx.listener(move |app, _, window, cx| {
+                        let action = super::reader::export::FileAction::Unsubscribe(id.clone());
+                        app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
+                    }))
+                })
         });
         let delivery = match msg.local_state.as_deref() {
             Some(state @ ("queued" | "failed")) => Some(
@@ -1396,6 +1407,10 @@ impl WaftApp {
         }
         let total: i64 = files.iter().map(|a| a.size).sum();
         let (soft, wash, strong) = (t.accent_soft, t.wash, t.wash_strong);
+        // What the list is opening or saving (`busy`, app/reader/attachments.rs).
+        use super::reader::export::FileAction;
+        let any_busy = files.iter().any(|a| self.attachment_busy(&a.id));
+        let all: Vec<AttachmentInfo> = files.iter().map(|a| (*a).clone()).collect();
         let header = (files.len() > 1).then(|| {
             div()
                 .flex()
@@ -1423,16 +1438,22 @@ impl WaftApp {
                         .py(px(2.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.accent_text)
-                        .hover(move |s| s.bg(soft))
+                        .when(!any_busy, |d| d.hover(move |s| s.bg(soft)))
+                        .when(any_busy, |d| d.opacity(0.5))
                         .child(icon("download", 12., t.accent_text))
                         .child(lang.t("全部保存"))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.run_menu_action(MenuAction::Pending("save attachments (AttachmentList 全部保存)"), window, cx)
-                        })),
+                        .when(!any_busy, |d| {
+                            d.on_click(cx.listener(move |app, _, window, cx| {
+                                let action = FileAction::SaveAttachments { attachments: all.clone(), from_preview: false };
+                                app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
+                            }))
+                        }),
                 )
         });
         let cards = files.iter().enumerate().map(|(i, a)| {
             let own = SharedString::from(format!("attachment-{}-{i}", card.msg.id));
+            let working = self.attachment_busy(&a.id);
+            let (open_att, save_att) = ((*a).clone(), (*a).clone());
             div()
                 .id(("attachment", i))
                 .group(own.clone())
@@ -1450,7 +1471,8 @@ impl WaftApp {
                         .border_1()
                         .border_color(t.border)
                         .bg(t.list_bg)
-                        .hover(move |s| s.bg(wash))
+                        // `disabled:pointer-events-none` while it works.
+                        .when(!working, |d| d.hover(move |s| s.bg(wash)))
                         .py(px(8.))
                         .pl(px(12.))
                         .pr(px(40.))
@@ -1464,7 +1486,11 @@ impl WaftApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon("paperclip", 16., t.accent_text)),
+                                .child(if working {
+                                    super::mail::controls::spinner(format!("attachment-busy-{}", a.id), 16., t.accent_text)
+                                } else {
+                                    icon("paperclip", 16., t.accent_text).into_any_element()
+                                }),
                         )
                         .child(
                             div()
@@ -1481,9 +1507,12 @@ impl WaftApp {
                                 )
                                 .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(format_bytes(a.size))),
                         )
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.run_menu_action(MenuAction::Pending("open or preview an attachment (AttachmentList)"), window, cx)
-                        })),
+                        .when(!working, |d| {
+                            d.on_click(cx.listener(move |app, _, window, cx| {
+                                let action = FileAction::OpenAttachment { attachment: open_att.clone(), confirmed: false, from_preview: false };
+                                app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
+                            }))
+                        }),
                 )
                 .child(
                     // `absolute right-2 top-1/2 -translate-y-1/2 size-7`, on the 54px card.
@@ -1501,9 +1530,14 @@ impl WaftApp {
                         .group_hover(own, |s| s.opacity(1.))
                         .hover(move |s| s.bg(strong))
                         .child(icon("download", 14., t.ink_2))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.run_menu_action(MenuAction::Pending("save an attachment (AttachmentList 保存至下载)"), window, cx)
-                        })),
+                        // `disabled:hidden` while the card works.
+                        .when(working, |d| d.hidden())
+                        .when(!working, |d| {
+                            d.on_click(cx.listener(move |app, _, window, cx| {
+                                let action = FileAction::SaveAttachments { attachments: vec![save_att.clone()], from_preview: false };
+                                app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
+                            }))
+                        }),
                 )
         });
         Some(

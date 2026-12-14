@@ -303,7 +303,11 @@ of fixed hosts.
   clicks and keys through the window's own event dispatch (`app/mail/probe.rs`): every way in to
   添加邮箱账号, 本地存储's cleanups and their three outcomes, an archive whose confirmation was
   lost settled with 采用服务器状态, and a star refused five times sent again with 重新提交. The test
-  answers the run's requests for changes on the servers with files in `WAFT_E2E_ACK_DIR`.
+  answers the run's requests for changes on the servers with files in `WAFT_E2E_ACK_DIR`. A click
+  waits for its target to stay put (a strip still opening would move away from it), and the
+  cleanups start only once the desktop's background sync has picked the mailbox up and its
+  first syncs are over, so the next one (a minute later) cannot free pages or notice the deleted
+  mail between them. Each toast shown is printed, and a failure prints what the window showed.
 - The native app's `tests/oauth_app_e2e.rs` (`--demo mail-oauth-e2e`,
   `apps/waftmail/src/app/mail/oauth_e2e.rs`): an Outlook mailbox that needs reauthorizing
   (`insert_account_for_test`), declined and then accepted through 重新授权 in the strip under

@@ -112,14 +112,16 @@ async fn wait_for<T>(
     }
 }
 
-async fn keys(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
+/// Keys pressed in the window, as the keyboard would (not inside an update of the app, whose
+/// handlers take it).
+async fn keys(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> Step<()> {
     for key in keys {
         let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
-        this.update_in(cx, |_, window, cx| {
+        cx.update(|window, cx| {
             window.dispatch_keystroke(stroke, cx);
         })
         .map_err(gone)?;
-        pause(cx, 60).await;
+        pause(cx, 80).await;
     }
     Ok(())
 }
@@ -148,6 +150,22 @@ fn count(list: &[String], id: &str) -> usize {
     list.iter().filter(|x| *x == id).count()
 }
 
+/// When a message's hints were read, in order (the app's own clock, not when this run noticed).
+fn reads_of(calls: &super::Calls, id: &str) -> Vec<Instant> {
+    calls.triage_reads.iter().zip(&calls.triage_read_at).filter(|(x, _)| *x == id).map(|(_, at)| *at).collect()
+}
+
+/// The second read came at least 4 s after the first (`setTimeout(…, 4000)`).
+fn retried_after_four_seconds(calls: &super::Calls, id: &str) -> Step<Duration> {
+    let at = reads_of(calls, id);
+    let [first, second] = at[..] else { return Err(format!("{id}: {} reads of its hints", at.len())) };
+    let gap = second.duration_since(first);
+    if gap < text::HINT_RETRY {
+        return Err(format!("{id}: its hints were read again after only {gap:?}"));
+    }
+    Ok(gap)
+}
+
 async fn open(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, subject: &str) -> Step<(String, super::CardModel)> {
     this.update(cx, |app, cx| {
         if let Some(id) = thread_by_subject(app, subject) {
@@ -170,7 +188,7 @@ async fn answer_confirm(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext,
     })
     .await?;
     say!("asked: {} {:?} [{} | {}]", asked.0, asked.1, asked.2, asked.3);
-    keys(this, cx, if accept { &["tab", "enter"] } else { &["escape"] }).await?;
+    keys(cx, if accept { &["tab", "enter"] } else { &["escape"] }).await?;
     let open = this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)?;
     expect("the confirmation closed", open, false)?;
     Ok((asked.0, asked.1))
@@ -178,6 +196,22 @@ async fn answer_confirm(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext,
 
 fn toasts(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Vec<String>> {
     this.update(cx, |app, _| app.toast_titles()).map_err(gone)
+}
+
+/// Waits until no operation waits for the mail server any more (moves are sent after their undo
+/// window).
+async fn settled_on_server(core: &waftmail_core::Core, cx: &mut AsyncWindowContext) -> Step<()> {
+    let started = Instant::now();
+    loop {
+        let pending = core.count_pending_ops(None).map_err(|e| e.message().to_owned())?;
+        if pending == 0 {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err(format!("{pending} operations still wait for the server after 60 s"));
+        }
+        pause(cx, 100).await;
+    }
 }
 
 async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, smtp: u16, cx: &mut AsyncWindowContext) -> Step<()> {
@@ -231,7 +265,6 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
 
     // 2. The plain mail: the quiet pill, nothing looked up, its hints read once and again.
     let (plain, model) = open(this, cx, PLAIN).await?;
-    let opened = Instant::now();
     expect("the plain mail's card", model.look(), Look::Pill)?;
     expect("its verdict", model.analysis.as_ref().map(|a| a.risk_level.as_str()), Some("safe"))?;
     expect("can a password account's sender be verified", model.can_verify, false)?;
@@ -240,10 +273,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
         (count(&app.security.calls.triage_reads, &plain) == 2).then_some(())
     })
     .await?;
-    let again = opened.elapsed();
-    if again < text::HINT_RETRY - Duration::from_millis(300) {
-        return Err(format!("the hints were read again after only {again:?}"));
-    }
+    let calls = this.update(cx, |app, _| app.security.calls.clone()).map_err(gone)?;
+    let again = retried_after_four_seconds(&calls, &plain)?;
     pause(cx, 1_500).await;
     let reads = this.update(cx, |app, _| app.security.calls.triage_reads.clone()).map_err(gone)?;
     expect("the plain mail's hints read in all", count(&reads, &plain), 2)?;
@@ -252,14 +283,20 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     // 3. The spoofed notice. Its hints are read when it opens (none stored yet), then stored,
     //    then read again 4 s later and shown.
     let (spoofed, model) = open(this, cx, SPOOFED).await?;
-    let spoofed_opened = Instant::now();
     say!("spoofed: risk {} score {} findings {:?}", model.analysis.as_ref().unwrap().risk_level, model.analysis.as_ref().unwrap().score, model.analysis.as_ref().unwrap().findings.iter().map(|f| f.id.as_str()).collect::<Vec<_>>());
     expect("the spoofed notice's card", model.look(), Look::Danger)?;
     expect("no hints before the model looked", model.hints.clone(), Vec::<&str>::new())?;
     let reads = this.update(cx, |app, _| app.security.calls.triage_reads.clone()).map_err(gone)?;
     expect("the spoofed notice's hints read when it opened", count(&reads, &spoofed), 1)?;
+    let body_version = this
+        .update(cx, |app, _| {
+            let view = app.reader.thread.as_ref()?;
+            view.cards.iter().find(|c| c.msg.id == spoofed).and_then(|c| c.msg.body_version)
+        })
+        .map_err(gone)?
+        .ok_or("the spoofed notice has no body version")?;
     let stored = core
-        .store_phishing_signals_for_test(&spoofed, PhishingSignals { urgent: 0.9, credentials: 0.8, impersonation: 0.3 })
+        .store_phishing_signals_for_test(&spoofed, body_version, PhishingSignals { urgent: 0.9, credentials: 0.8, impersonation: 0.3 })
         .map_err(|e| e.message().to_owned())?;
     expect("the signals were stored", stored, true)?;
     // Looked up by itself, once, without a toast.
@@ -279,13 +316,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
         card(app, SPOOFED).map(|(_, m)| m.hints).filter(|h| !h.is_empty())
     })
     .await?;
-    let waited = spoofed_opened.elapsed();
-    say!("hints after {waited:?}: {hints:?}");
-    expect("hints, most likely first, from 0.75", hints, vec!["催促你立刻操作", "索要密码、验证码或付款"])?;
-    if waited < text::HINT_RETRY - Duration::from_millis(500) {
-        return Err(format!("the hints came before the retry: {waited:?}"));
-    }
     let calls = this.update(cx, |app, _| app.security.calls.clone()).map_err(gone)?;
+    let waited = retried_after_four_seconds(&calls, &spoofed)?;
+    say!("hints read again after {waited:?}: {hints:?}");
+    expect("hints, most likely first, from 0.75", hints, vec!["催促你立刻操作", "索要密码、验证码或付款"])?;
     expect("lookups of the spoofed sender", count(&calls.lookups, &spoofed), 1)?;
     expect("lookups of the plain mail's sender", count(&calls.lookups, &plain), 0)?;
     expect("sender checks (password account)", calls.verifies.len(), 0)?;
@@ -302,7 +336,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     wait_for(this, cx, "the details are open", 5, |app| app.security.modal.as_ref().filter(|m| m.id == spoofed).map(|_| ())).await?;
     this.update(cx, |app, cx| app.lookup_domain_records(&spoofed, false, cx)).map_err(gone)?;
     wait_for(this, cx, "查询域名记录 answered", 10, |app| app.toast_titles().iter().any(|t| t == "已查询发件域名记录").then_some(())).await?;
-    keys(this, cx, &["escape"]).await?;
+    keys(cx, &["escape"]).await?;
     let open_after = this.update(cx, |app, _| app.security.modal.is_some()).map_err(gone)?;
     expect("Escape closes the details", open_after, false)?;
     let calls = this.update(cx, |app, _| app.security.calls.clone()).map_err(gone)?;
@@ -397,28 +431,42 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     this.update_in(cx, |app, window, cx| app.handle_spam(&mount, true, window, cx)).map_err(gone)?;
     answer_confirm(this, cx, true).await?;
     wait_for(this, cx, "moved to Junk again", 20, |app| app.toast_titles().iter().any(|t| t == "已将这封邮件移入垃圾邮件").then_some(())).await?;
-    let moved = Instant::now();
-    pause(cx, 6_300).await;
-    let shown = toasts(this, cx)?.iter().any(|t| t == "已将这封邮件移入垃圾邮件");
-    expect("the toast is shown at 6.3 s", shown, true)?;
-    wait_for(this, cx, "the toast closed", 3, |app| (!app.toast_titles().iter().any(|t| t == "已将这封邮件移入垃圾邮件")).then_some(())).await?;
-    let closed = moved.elapsed();
+    // From the moment the app showed it: shown for 7 s, gone by 8 s (sonner's `duration: 7000`
+    // and its exit).
+    let shown_at = this.update(cx, |app, _| app.security.calls.spam_toasts.last().copied()).map_err(gone)?.ok_or("no Junk toast was recorded")?;
+    let closed = loop {
+        let shown = toasts(this, cx)?.iter().any(|t| t == "已将这封邮件移入垃圾邮件");
+        let at = shown_at.elapsed();
+        if !shown {
+            break at;
+        }
+        if at > Duration::from_secs(8) {
+            return Err(format!("the Junk toast was still shown after {at:?}"));
+        }
+        pause(cx, 25).await;
+    };
     say!("the Junk toast closed after {closed:?}");
-    if closed > Duration::from_millis(8_000) {
-        return Err(format!("the Junk toast stayed {closed:?}"));
+    if closed < Duration::from_secs(7) {
+        return Err(format!("the Junk toast closed after only {closed:?}"));
     }
-    pause(cx, 8_600u64.saturating_sub(moved.elapsed().as_millis() as u64)).await;
+    // 撤销 pressed after the 8-second undo window (`SPAM_UNDO_MS`, counted from the move, which
+    // came before the toast).
+    pause(cx, 8_600u64.saturating_sub(shown_at.elapsed().as_millis() as u64)).await;
     this.update(cx, |app, cx| app.undo_spam(spoofed.clone(), cx)).map_err(gone)?;
     wait_for(this, cx, "a late 撤销 is refused", 10, |app| {
         app.toast_titles().iter().any(|t| t == "撤销期已结束，可在垃圾邮件中恢复这封邮件。").then_some(())
     })
     .await?;
+    // Once moved on the server, the message is read again from Junk (under another id).
     let spam = core.message_in_junk_for_test(&spoofed).map_err(|e| e.message().to_owned())?;
-    expect("in Junk after the late 撤销", spam, Some(true))?;
-    say!("STEP spam-kept");
-    // 这封移回收件箱, from Junk.
-    // Its move on the server (after the 8-second window) done before it is moved back.
-    pause(cx, 2_000).await;
+    if !matches!(spam, Some(true) | None) {
+        return Err(format!("the late 撤销 should leave the notice in Junk: {spam:?}"));
+    }
+    say!("STEP spam-kept ({})", if spam.is_some() { "same message" } else { "read again from Junk" });
+    // 这封移回收件箱, from Junk, once its move has reached the server (until then the app
+    // refuses: 此邮件正在同步。…).
+    settled_on_server(&core, cx).await?;
+    say!("the move reached the server");
     this.update(cx, |app, cx| app.select_folder("spam", None, cx)).map_err(gone)?;
     wait_for(this, cx, "the notice is listed in Junk", 20, |app| (app.folder == "spam").then(|| thread_by_subject(app, SPOOFED)).flatten()).await?;
     let (_, model) = open(this, cx, SPOOFED).await?;
@@ -428,8 +476,11 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     let asked = this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)?;
     expect("这封移回收件箱 asks nothing", asked, false)?;
     wait_for(this, cx, "已移回收件箱", 20, |app| app.toast_titles().iter().any(|t| t == "已移回收件箱").then_some(())).await?;
-    let spam = core.message_in_junk_for_test(&spoofed).map_err(|e| e.message().to_owned())?;
+    let spam = core.message_in_junk_for_test(&mount.id).map_err(|e| e.message().to_owned())?;
     expect("in Junk after 这封移回收件箱", spam, Some(false))?;
+    // The test checks the server: the move back has to reach it before the window closes.
+    settled_on_server(&core, cx).await?;
+    say!("the move back reached the server");
     this.update(cx, |app, cx| app.select_folder("inbox", None, cx)).map_err(gone)?;
     say!("STEP spam-restored");
 
@@ -454,7 +505,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     expect(
         "its domain cells",
         cells.iter().map(|c| (c.1.clone(), c.2)).collect::<Vec<_>>(),
-        vec![("正常".to_owned(), text::Tone::Ok), ("正常".to_owned(), text::Tone::Ok), ("缺失".to_owned(), text::Tone::Bad)],
+        vec![("正常".to_owned(), text::Tone::Ok), ("已设".to_owned(), text::Tone::Ok), ("缺失".to_owned(), text::Tone::Bad)],
     )?;
     let calls = this.update(cx, |app, _| app.security.calls.clone()).map_err(gone)?;
     expect("lookups of the look-alike sender", count(&calls.lookups, &lookalike), 1)?;

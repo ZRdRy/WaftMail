@@ -5859,6 +5859,8 @@ impl Window {
         // the smoothing CoreGraphics gives dark text by default (`NO_FONT_SMOOTHING`).
         let dilation = if crate::text_system::font_smoothing() {
             self.text_system().glyph_dilation_for_color(color)
+        } else if crate::text_system::tmp_old() {
+            0 // TMP-AB
         } else {
             crate::text_system::NO_FONT_SMOOTHING
         };
@@ -6027,7 +6029,8 @@ impl Window {
         // to a whole tile pixel (a quarter device pixel off at most), and drawn at half its
         // size from the snapped origin.
         let exact_size = exact
-            .filter(|_| crate::text_system::css_text_boxes())
+            // TMP-AB
+            .filter(|_| crate::text_system::css_text_boxes() && !crate::text_system::tmp_old())
             .map(|exact| exact.size.scale(self.scale_factor()));
         let bounds = self.snap_bounds(bounds);
 
@@ -6164,7 +6167,7 @@ impl Window {
         let mut sprite_pad = 0;
         let sub_tile = if visible_bounds == image_bounds {
             tile
-        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        } else if cfg!(any(target_os = "macos", target_os = "ios")) && !crate::text_system::tmp_old() /* TMP-AB */ {
             let (sub_tile, pad) = exact_sub_tile(tile, visible_bounds, image_bounds);
             sprite_pad = pad;
             sub_tile

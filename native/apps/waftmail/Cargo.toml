@@ -30,6 +30,8 @@ waftmail-mail-view = { path = "../../crates/mail-view" }
 waftmail-core = { path = "../../crates/waftmail-core" }
 # Remote pictures in mail bodies (https only, no cookies or Referer; see its lib.rs).
 waftmail-remote-images = { path = "../../crates/remote-images" }
+# 导出为 PDF / 打印: the print document laid out by the reader's renderer as a PDF (app/reader/export.rs).
+waftmail-mail-print = { path = "../../crates/mail-print" }
 url = "2"
 futures = "0.3"
 anyhow = "1"
@@ -55,7 +57,8 @@ raw-window-handle = "0.6"
 # in `cargo build`.
 [dev-dependencies]
 # `test-support`: tests/oauth_app_e2e.rs stores its Outlook mailbox before starting the window.
-waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support"] }
+# `test-updater`: tests/update_e2e.rs points the updater at its own server, key and throwaway app.
+waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support", "test-updater"] }
 # tests/remote_images_e2e.rs: the pictures come from the test's own HTTPS server
 # (crates/remote-images/tests/support), trusted through SSL_CERT_FILE in test builds only.
 waftmail-remote-images = { path = "../../crates/remote-images", features = ["test-roots"] }
@@ -68,6 +71,9 @@ mail-parser = { version = "0.11", features = ["full_encoding"] }
 # tests/oauth_app_e2e.rs checks the PKCE verifier against the challenge (the core's versions).
 sha2 = "0.10"
 base64 = "0.22"
+# tests/update_e2e.rs packs the update as the release does (`Waft.app.tar.gz`).
+tar = "0.4"
+flate2 = "1"
 
 [build-dependencies]
 cc = "1"

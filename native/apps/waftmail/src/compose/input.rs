@@ -522,8 +522,9 @@ struct Prepaint {
     scroll_x: Pixels,
     caret: Option<gpui::PaintQuad>,
     selection: Option<gpui::PaintQuad>,
-    /// A password's dots (see `BULLET`).
-    dots: Vec<gpui::PaintQuad>,
+    /// A password's dots (see `BULLET`): centre and radius.
+    dots: Vec<(gpui::Point<Pixels>, Pixels)>,
+    dot_color: gpui::Hsla,
 }
 
 fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
@@ -546,9 +547,11 @@ fn text_run(len: usize, style: &InputStyle, color: Rgba) -> TextRun {
 /// smaller than WebKit's.
 const BULLET: &str = "\u{2981}";
 /// WebKit's password dot at 13px, measured in the app's capture (add-account-result): its
-/// diameter and how far its centre is above the line's middle, scaled with the text size.
-const DOT: f32 = 5.6 / 13.;
-const DOT_RISE: f32 = 0.6 / 13.;
+/// diameter (from its ink, 23.5 px² a dot) and how far its centre is below the line's middle,
+/// scaled with the text size. Drawn as an antialiased circle where it falls, as WebKit draws
+/// it (a rounded quad would be put on whole pixels).
+const DOT: f32 = 5.5 / 13.;
+const DOT_DROP: f32 = 0.4 / 13.;
 
 /// What the field shows (its text or placeholder) and how.
 fn shown(input: &TextInput) -> (String, Vec<TextRun>) {
@@ -661,19 +664,18 @@ impl Element for TextElement {
             (Some(sel), None)
         };
         let dots = if input.secret && !input.content.is_empty() {
-            let size = px(DOT * style.size);
-            let middle = bounds.top() + bounds.size.height / 2. - px(DOT_RISE * style.size);
+            let middle = bounds.top() + bounds.size.height / 2. + px(DOT_DROP * style.size);
             (0..input.content.chars().count())
                 .map(|i| {
                     let centre = left + (line.x_for_index(i * BULLET.len()) + line.x_for_index((i + 1) * BULLET.len())) / 2.;
-                    fill(Bounds::new(point(centre - size / 2., middle - size / 2.), gpui::size(size, size)), gpui::Hsla::from(style.color)).corner_radii(size / 2.)
+                    (point(centre, middle), px(DOT * style.size / 2.))
                 })
                 .collect()
         } else {
             Vec::new()
         };
         window.with_element_offset(point(-scroll_x, px(0.)), |window| layout.text.prepaint(window, cx));
-        Prepaint { line, scroll_x, caret, selection, dots }
+        Prepaint { line, scroll_x, caret, selection, dots, dot_color: gpui::Hsla::from(style.color) }
     }
 
     fn paint(
@@ -693,8 +695,18 @@ impl Element for TextElement {
                 window.paint_quad(sel);
             }
             layout.text.paint(window, cx);
-            for dot in prepaint.dots.drain(..) {
-                window.paint_quad(dot);
+            for (centre, radius) in prepaint.dots.drain(..) {
+                let points: Vec<_> = (0..32)
+                    .map(|k| {
+                        let a = std::f32::consts::TAU * k as f32 / 32.;
+                        centre + point(radius * a.cos(), radius * a.sin())
+                    })
+                    .collect();
+                let mut path = gpui::PathBuilder::fill();
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, prepaint.dot_color);
+                }
             }
             if let Some(caret) = prepaint.caret.take() {
                 window.paint_quad(caret);

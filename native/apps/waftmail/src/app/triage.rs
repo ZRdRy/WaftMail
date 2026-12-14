@@ -21,7 +21,9 @@ use gpui::{
 use waftmail_core::decision_model::{DecisionConfig, DecisionStatus, TriageChange, TriageCounts, DECISION_BACKFILL, DECISION_STATUS};
 use waftmail_core::MailEvent;
 
-use super::menu::{Entry, Hint, Item, MenuState, MenuStyle};
+pub(crate) mod demo;
+
+use super::menu::{Entry, Item, MenuState, MenuStyle};
 use super::toast::ToastKind;
 use super::{MenuAction, WaftApp};
 use crate::motion::{Spring, EASE_APPLE, SPRING_TACTILE};

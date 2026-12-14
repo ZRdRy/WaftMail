@@ -907,8 +907,17 @@ impl WaftApp {
                 .children(reply.and_then(|(ix, c)| self.recipients(c, ix, cx)))
                 .into_any_element(),
         );
+        // `space-y-5` puts its 20px after each block, which an inline element ignores: the
+        // plain 本封邮件的风险检查暂不可用 is a `<span>`, its line followed by the next block at once.
+        let mut inline = None;
         if let Some((_, c)) = reply {
             blocks.push(self.security_line(c, cx));
+            let model = self.card_model(super::security::Mount::of(&c.msg, true, &c.trackers));
+            let plain = model.look() == super::security::text::Look::Unavailable
+                && super::security::text::blocked_label(lang, model.mount.blocked, &model.mount.vendors).is_none();
+            if plain {
+                inline = Some(blocks.len() - 1);
+            }
         }
         // `earlierRisk`: another message of the conversation was flagged.
         let earlier_risk = reply.is_some_and(|(_, r)| {
@@ -979,7 +988,10 @@ impl WaftApp {
                 .child(reply.and_then(|(_, c)| c.error.clone()).unwrap_or_else(|| thread.snippet.clone()))
                 .into_any_element(),
         });
-        div().flex().flex_col().gap(px(20.)).children(blocks)
+        let last = blocks.len().saturating_sub(1);
+        div().flex().flex_col().children(
+            blocks.into_iter().enumerate().map(|(i, block)| div().when(i < last && inline != Some(i), |d| d.mb(px(20.))).child(block)),
+        )
     }
 
     /// The reply message's body (SandboxedEmailFrame), with its quoted-history button.

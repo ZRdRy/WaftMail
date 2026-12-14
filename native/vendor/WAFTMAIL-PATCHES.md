@@ -40,6 +40,29 @@ script runs in a standalone copy of that crate. Element boxes and the
 frame height of the pages in `crates/mail-html/tests/webkit-boxes/` are checked against
 WebKit's by `cargo test --release -p waftmail-mail-html --test webkit_boxes`.
 
+Retina (2x) comparisons run on a 1x display, with nothing in the system changed:
+- **WebKit.** `scripts/ui-snapshot.swift` and `scripts/webkit-snapshot.swift` take `--hidpi`.
+  It sets the web view's device scale factor with `_setOverrideDeviceScaleFactor:`, as
+  WebKit's own test runner does on 1x screens. The page is then laid out, snapped and its text
+  rasterized as on a Retina screen (`devicePixelRatio` 2, a 0.5px border one device pixel),
+  and the snapshot is taken at that resolution. Without it, a scale of 2 only paints the 1x
+  page larger.
+- **Main window.** A build with the `ui-snapshot` feature takes `--snapshot OUT --scale S`
+  (`apps/waftmail/src/ui_snapshot.rs`). It draws the app's own window (`WaftApp`, with the
+  sample mailbox and the same arguments as `capture-native.sh`) through GPUI's headless
+  platform, with the same Core Text system and the same Metal renderer, off screen, at scale
+  factor S (`simulate_window_scale_factor_change`, `capture_screenshot`). It runs the clock
+  for 2.5s so animations settle. It lacks what AppKit draws: the traffic lights, the window's
+  rounded corners and vibrancy.
+- **Script.** `scripts/compare-ui-2x.sh <out> t01` compares the two at 2560×1640, with
+  `compare-ui.sh`'s regions scaled. `--scale 1 --onscreen` also captures the on-screen window
+  and compares it with the off-screen drawing: they differ only in the traffic lights and the
+  four corners (0.08% light, 0.05% dark of the window), and against WebKit both give the same
+  numbers less those pixels.
+- **Reader.** `scripts/compare-2x.sh <theme> [filter] [--scale S]` does the same for the
+  reader's 81 samples (`waftmail-reader-snapshot --scale S`, `apps/reader-snapshot/src/headless.rs`).
+  At `--scale 1` its native PNGs are byte-identical to `compare.sh`'s.
+
 Two upstream Parley tests check that quantized layout puts baselines on whole pixels, which
 WebKit doesn't do (see "Exact metrics for line boxes" under parley below), so they now check
 what WebKit does: `quantized_shifted_baselines_are_whole_pixels` became
@@ -815,6 +838,54 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     smoothed; the app wraps the body in `widgets::Smoothed`.
   - **Result.** Whole-window difference: dark zh-CN 1.13% → 0.63%, light zh-CN 0.78% →
     0.76%.
+  - **Off means off** (`NO_FONT_SMOOTHING`; see "Font smoothing off" under
+    gpui_platform_apple). Turned off, a glyph was still rasterized with dilation 0, which
+    left Core Graphics' own smoothing on: a bitmap context smooths dark text unless told not
+    to. WebKit tells it not to for `antialiased` (`CGContextSetShouldSmoothFonts(false)`).
+    `paint_glyph` now passes `NO_FONT_SMOOTHING` (255) as the dilation, which the Apple
+    rasterizer reads as "smoothing off". Measured with Core Graphics alone: a 14px San
+    Francisco "l" stem covers 1.353 pixels smoothed and 1.192 not (2.702 and 2.380 at 2x);
+    13px 1.255 and 1.106. So interface text was a sixth of a pixel bolder than WebKit's at 1x
+    and a third of a device pixel at 2x, where it shows on every line. Platforms that don't
+    dilate ignore the value.
+
+- **CSS lengths kept exact in layout** (`text_system/waftmail_css_text.rs` `layout_length`,
+  `taffy.rs` `AbsoluteLength::to_taffy` and stretched sizes). With CSS text boxes on, every
+  length (sizes, padding, margins, gaps, insets) goes to Taffy in 1/64 layout units, as WebKit
+  keeps them; painted edges are still snapped half up (above). Upstream rounds each length to a
+  whole device pixel first, half toward zero, so the list rows' `py-[1.5px]` was 1px at 1x and
+  3 device pixels at 2x: the rows' content sat half a pixel higher than WebKit's at 1x only.
+  The list's snapped origin (below) happened to cancel that at 1x and not at 2x.
+- **Text boxes as wide as their text** (`elements/text.rs` `TextMeasure`). With CSS text
+  boxes on, a text element's measured width is its line's width, rounded up to a 1/64 layout
+  unit with every measured size (above), not up to a whole pixel. Upstream's whole pixel moved
+  right-aligned text left by up to a pixel ("18分钟前", 48.17px, started at 510 instead of
+  WebKit's 510.83 in a list row) and centred text left by up to half a pixel (the list
+  avatars' letters).
+- **List items placed from the list's unsnapped origin** (`elements/list.rs` `prepaint`,
+  `prepaint_items`). With CSS text boxes on, items are prepainted at the list's unsnapped
+  origin plus their offsets, as WebKit places a scroller's children; upstream used the
+  snapped origin, so the mail list (at y = 141.625) put everything in it 0.375px low at 1x and
+  0.125px high at 2x, which moved the senders' names a device pixel up at 2x. The list's own
+  arithmetic (scrolling, autoscroll, hit testing) keeps the snapped bounds.
+- **SVG icons at their exact size** (`elements/svg.rs`, `window.rs` `paint_animated_svg`,
+  `unsnapped_bounds_of`; `taffy.rs` `unsnapped_size`). WebKit snaps an `<svg>`'s origin to a
+  device pixel but scales its view box to the box's exact size; measured by placing a 15,
+  15.25 and 14.6px icon at fractional positions at 2x and fitting the drawing (origin +1.0
+  device pixel, sizes 30, 30.5 and 29.2 device pixels). Upstream GPUI rasterizes the SVG over
+  its snapped bounds, stretching it: the toolbar's 14.5px clock drew 15px wide at 1x. With
+  CSS text boxes on, the Svg element keeps its unsnapped bounds from prepaint, the tile is
+  rendered at twice the exact size (rounded to a whole tile pixel, a quarter of a device
+  pixel at most) and drawn at half its size from the snapped origin.
+- **Cropped images mapped onto their pixels exactly** (`window.rs` `paint_image`,
+  `exact_sub_tile`; Metal only). When only part of an image is visible (`object-fit: cover`,
+  a clipped picture) upstream draws a sub-rectangle of its atlas tile rounded to whole image
+  pixels, which moves a magnified image by up to half of one of its pixels: a 6×6 picture
+  shown 180×135 with `object-fit: cover` lost its top row. The tile now spans every image pixel
+  the visible part samples (bilinear neighbours included), and how far the visible part's edges
+  lie inside it, in image pixels, goes to the shader in units of 1/16384 (left and right in the
+  sprite's `pad`, top and bottom in the tile's `padding`, which the Metal atlas leaves at 0).
+  Other renderers keep upstream's rounding.
 
 - **Backdrop filters** (`style.rs` `BackdropFilter`, `Style::paint`; `styled.rs`
   `backdrop_blur`, `backdrop_saturate`, `backdrop_filter`; `window.rs` `paint_backdrop`,
@@ -902,9 +973,26 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     text input (the handler it registered with `handle_input`) inside an update, `None` when
     the focus is not in such an element.
   - **Result.** The native Edit menu enables its items as WebKit does (the app's
-    `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`).
+    `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`:
+    a compose field with the caret and with a selection, and the compose body after typing
+    and after ⌘Z, match on this Mac; the step with a mail body's selection waits on the
+    reader's select-all, which returned nothing in that run).
 
 ## gpui_platform_apple
+- **Font smoothing off** (`text_system.rs` `rasterize_glyph`). A glyph asked for with
+  dilation `NO_FONT_SMOOTHING` is drawn with `CGContextSetShouldSmoothFonts(false)`, as
+  WebKit draws `-webkit-font-smoothing: antialiased` text (see "Font smoothing switch" under
+  gpui). Dilation 0 keeps upstream's drawing, which Core Graphics smooths.
+- **Images filtered as Core Graphics filters them** (`shaders.metal`
+  `polychrome_sprite_fragment`, `sample_atlas_premultiplied`). A scaled image was sampled from
+  the straight-alpha atlas with the hardware's bilinear filter. That mixed in neighbouring
+  tiles' texels at a tile's edge: a 1×1 background image tiled at 2x came out half its
+  colour. It also interpolated unpremultiplied colours, so a half-transparent green next to a
+  transparent pixel got a dark fringe. The fragment shader now reads the four texels itself,
+  clamped to the first and last texel centres of the tile (as CG clamps to the image's edge),
+  and interpolates them premultiplied. With `exact_sub_tile` (under gpui) it maps the visible
+  part of a cropped image onto the tile from the insets it is given. The reader's 81 samples:
+  5.96 → 5.42 at 1x, 43.61 → 19.22 at 2x (`corpus-links-and-images` 0.445 → 0.101).
 - **Backdrop filters in the Metal renderer** (`metal_renderer.rs`, `shaders.metal`,
   `build.rs`; see "Backdrop filters" under gpui).
   - **Frames without them** are drawn exactly as before, in one pass: the batch loop was

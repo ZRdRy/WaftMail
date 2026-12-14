@@ -136,15 +136,37 @@ pub(crate) mod sign_in_notch;
 /// tray's unread mark, the menu bar bubble and the autostart entries; see shim/shell.rs.
 pub(crate) mod shell;
 
-/// `src-tauri/src/desktop_update.rs`: an update must not be installed in the middle of a
-/// send or an account change. The native client has no updater, so nothing is ever in the
-/// way.
+/// `src-tauri/src/desktop_update.rs`, compiled in place but for its four Tauri commands: an
+/// update must not be installed in the middle of a send or an account change
+/// (`begin_activity`, which the shared mail and account-sync code calls, and the gate it
+/// counts on), and the helper that reopens the installed app after it. The native ends of
+/// the commands are below and in src/updater.rs.
 pub(crate) mod desktop_update {
-    /// Held while a send or an account change runs; the desktop's keeps an update waiting.
-    pub(crate) struct UpdateActivity;
+    shared!("desktop_update.rs");
 
-    pub(crate) fn begin_activity() -> Result<UpdateActivity, String> {
-        Ok(UpdateActivity)
+    /// `reserve_desktop_update` once the caller has checked that updates are supported: false
+    /// while a send or an account change runs, or while another install holds the gate.
+    pub(crate) fn reserve() -> bool {
+        UPDATE_GATE.reserve()
+    }
+
+    /// `release_desktop_update`: the gate opens again and the outbox looks for mail that
+    /// waited.
+    pub(crate) fn release() {
+        UPDATE_GATE.release();
+        crate::DELIVERY_CHANGED.notify_one();
+    }
+
+    /// The `.app` an executable runs from (`app_bundle`).
+    pub(crate) fn bundle_of(executable: &std::path::Path) -> Option<&std::path::Path> {
+        app_bundle(executable)
+    }
+
+    /// The helper `restart_after_update` starts: it opens `bundle` with `opener` once the
+    /// process `pid` has ended.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reopen_helper(pid: u32, bundle: &std::path::Path, opener: &str) -> std::process::Command {
+        reopen_when_gone(pid, bundle, opener, REOPEN_PATIENCE)
     }
 }
 

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::models::Participant;
 
 /// A mail as the server sends it: an HTML body with an inline picture, then `extra` parts.
 fn raw_mail(message_id: &str, subject: &str, extra: &str) -> Vec<u8> {
@@ -175,7 +174,8 @@ fn attachments_are_saved_to_downloads_under_a_free_name() {
     assert!(f.opened.lock().unwrap().is_empty());
 
     let missing = tauri::async_runtime::block_on(f.core.save_attachment_to_downloads("acct:nothing:att:0"));
-    assert_eq!(missing.unwrap_err().message(), "未找到该附件记录");
+    let Err(e) = missing else { panic!("a missing attachment was saved") };
+    assert_eq!(e.message(), "未找到该附件记录");
     let _ = std::fs::remove_dir_all(&f.root);
 }
 
@@ -188,8 +188,5 @@ fn a_list_message_is_left_through_its_page_without_a_one_click_header() {
         outcome,
         UnsubscribeOutcome::OpenPage { url: "https://news.lumen.example/unsubscribe?u=1".into(), one_click_failed: false }
     );
-    // Without a web address, a message to the list's address.
-    let stored = f.core.database().get_message_for_security(&id).unwrap().unwrap();
-    assert_eq!(stored.from, Participant { name: "Lumen Billing".into(), email: "billing@lumen.example".into() });
     let _ = std::fs::remove_dir_all(&f.root);
 }

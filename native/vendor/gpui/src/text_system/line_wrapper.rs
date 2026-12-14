@@ -513,6 +513,11 @@ impl LineWrapper {
 
     /// The byte offsets in `text` at which a line break is allowed.
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
+        Self::upstream_break_indices(text)
+    }
+
+    /// Upstream's UAX #14 (ICU4X) line break offsets, including 0 and `text.len()`.
+    pub(crate) fn upstream_break_indices(text: &str) -> impl Iterator<Item = usize> {
         icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
     }
@@ -583,7 +588,7 @@ fn width_for_char(
     }
 }
 
-fn truncate_runs(
+pub(crate) fn truncate_runs(
     runs: &[TextRun],
     removed: Range<usize>,
     affix: &str,

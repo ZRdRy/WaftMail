@@ -23,6 +23,11 @@ use waftmail_mail_view::{LinkEvent, MailBodyState, TextEvent};
 use super::{toast, WaftApp};
 
 mod keys_e2e;
+// The 更多 menu's export, print and unsubscribe actions, the 退订 chip, and attachments.
+pub(crate) mod attachments;
+mod export_demo;
+pub(crate) mod export;
+mod print;
 pub(crate) mod translation;
 mod translation_panel;
 use crate::theme::shadows;
@@ -75,6 +80,8 @@ pub(crate) struct ReaderState {
     pub toolbar_glass: std::cell::Cell<(crate::motion::Transition, u32)>,
     /// The mail's translation and the selection's translation panel (`reader/translation.rs`).
     pub translation: translation::TranslationState,
+    /// 查看导出正文, the image preview, and the attachments and 退订 at work (`reader/export.rs`).
+    pub files: export::FilesState,
 }
 
 impl ReaderState {
@@ -90,6 +97,7 @@ impl ReaderState {
             copied_code: None,
             code_swap: None,
             translation: Default::default(),
+            files: Default::default(),
             toolbar_glass: std::cell::Cell::new((crate::motion::Transition::at_rest(TOOLBAR_FADE, 0.), 0)),
         }
     }

@@ -756,19 +756,26 @@ impl WaftApp {
                             )
                             .into_any_element(),
                     ),
-                    // 检查更新 says the native client doesn't do it yet: it never checks or
-                    // downloads anything.
-                    Some(
+                    // 检查更新, where updates are supported (app/updater.rs): 正在检查更新… while
+                    // it checks, and not while an update installs.
+                    self.updater.supported().then(|| {
+                        let checking = self.updater.checking;
+                        let disabled = checking || self.updater.installing;
                         div()
                             .px(px(16.))
                             .pb(px(12.))
                             .flex()
                             .child(
-                                self.press_button("check-update", lang.t("检查更新"), false, false, window)
-                                    .on_click(cx.listener(|app, _, window, cx| app.settings_pending("检查更新", window, cx))),
+                                self.press_button("check-update", lang.t(if checking { "正在检查更新…" } else { "检查更新" }), false, disabled, window)
+                                    .children(crate::app::mail::probe::probe("check-update"))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if !(app.updater.checking || app.updater.installing) {
+                                            app.check_for_update(true, cx);
+                                        }
+                                    })),
                             )
-                            .into_any_element(),
-                    ),
+                            .into_any_element()
+                    }),
                     Some(stat(lang.t("本地已索引邮件"), lang.tf("{0} 封", &[&messages.to_string()]))),
                     Some(stat(lang.t("本地正文缓存"), values::format_bytes(bytes))),
                 ],

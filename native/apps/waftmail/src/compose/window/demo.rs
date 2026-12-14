@@ -207,6 +207,12 @@ impl ComposeWindow {
         self.submitting
     }
 
+    /// Send pressed and its decision-model check (`decision_check_draft`) not answered yet;
+    /// the confirmation or the outbox comes after.
+    pub(crate) fn is_checking(&self) -> bool {
+        self.checking
+    }
+
     /// The window's own toasts, oldest first.
     pub(crate) fn toast_list(&self) -> Vec<String> {
         self.toasts.titles()

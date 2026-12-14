@@ -24,6 +24,9 @@ use gpui::{
 use waftmail_core::todo_list::MailTodo;
 use waftmail_core::DataChange;
 
+mod demo;
+mod e2e;
+
 use super::toast::ToastKind;
 use super::WaftApp;
 use crate::compose::input::{InputEvent, InputStyle, TextInput};

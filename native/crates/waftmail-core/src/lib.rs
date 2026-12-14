@@ -89,6 +89,9 @@ mod api;
 mod events;
 pub mod sample;
 mod service;
+// The reader's attachment, export and unsubscribe actions (reader_files.rs).
+mod reader_files;
+pub use reader_files::{attachment_open_warning, message_eml, FileOpener, SavedFile, UnsubscribeOutcome};
 mod settings;
 // Mail translation and the AI assistant (translate.rs, ai.rs).
 pub mod assistant;
@@ -104,6 +107,8 @@ pub mod system;
 // todo_list.rs).
 pub mod decision_model;
 pub mod todo_list;
+// The in-app updater: the desktop's latest.json, signatures and install steps (updater.rs).
+pub mod updater;
 
 pub use settings::{AccountProfile, MailboxProfile};
 pub use api::{AgentAccess, ContactImport};

@@ -17,7 +17,8 @@
 | --- | --- | --- | --- |
 | 1 | `1f28ee4` | https://github.com/peng2132/WaftMail/actions/runs/49114078088 | Linux 通过；Windows、Apple 芯片在测试步骤失败；Intel 构建时托管机失联 |
 | 2 | `99c2b17` | https://github.com/peng2132/WaftMail/actions/runs/49126223163 | 四个平台的非窗口测试全部通过；窗口测试步骤在四个平台都有失败 |
-| 3 | `4fbd8cc` | https://github.com/peng2132/WaftMail/actions/runs/49138425577 | 见第 3 节 |
+| 3 | `4fbd8cc` | https://github.com/peng2132/WaftMail/actions/runs/49138425577 | Windows 回环邮件测试通过；四个平台都因 WebDAV 半成品失败（第 3 节） |
+| 4 | `b59361f` | https://github.com/peng2132/WaftMail/actions/runs/49167095008 | 平台相关的修复全部生效；四个平台都因其他模块新加的、在 macOS 托管机上同样失败的测试而失败（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
@@ -52,6 +53,50 @@
 
 ## 3. 各平台结果
 
+### 第 4 次运行（`b59361f`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49167095008
+
+| 平台 | 任务 | 用时 | 构建 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49167095008/job/151249048741) | 18 分钟 | 通过（4 分 49 秒） | 678 通过，2 失败，11 忽略 | 14 通过，8 失败 | 2 个仍失败 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49167095008/job/151249048499) | 30 分钟 | 通过（10 分 14 秒） | 676 通过，3 失败，10 忽略 | 13 通过，8 失败 | 3 个仍失败，1 个通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49167095008/job/151249048711) | 44 分钟 | 通过（9 分 29 秒） | 697 通过，2 失败，10 忽略 | 18 通过，7 失败 | 4 个仍失败，1 个通过 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49167095008/job/151249048670) | 95 分钟 | 通过（32 分 13 秒，`-j2`） | 696 通过，3 失败，10 忽略 | 18 通过，7 失败 | 2 个仍失败，3 个通过 |
+
+上一轮针对平台的修复，这一轮都确认生效了：
+
+- Windows 的 `mail_e2e` 通过（不受信任的颁发机构已经分开）；
+- Windows 的 `webdav_e2e` 密码备份测试通过（WebDAV 那边改成按桌面端的方式存密码）；
+- `reader_frames_match_the_exported_frames` 在 Apple 芯片上通过（缓存带回的空目录已删除）；
+- `list_paging_e2e` 在两台 Mac 上都通过。
+
+已从已知失败清单里移出的，都是在运行里确认通过的。
+
+失败的测试几乎都是这几个小时里其他模块新加的测试。它们在 macOS 托管机上也失败，所以和平台无关，已经转给各自的负责人：
+
+- `flow_e2e`、`multiselect_e2e`：测试辅助代码在实体更新里派发按键，窗口脏的时候会重入绘制，报“cannot update WaftApp while it is already being updated”；
+- `reader_keys_e2e`：“⌘A selected nothing”；
+- macOS 上的 `the_edit_menu_is_enabled_as_webkit_enables_it`：同样是没有选区；
+- `security_e2e`；
+- `startup_e2e` 的损坏数据库一项：数据目录里多出 `native-instance*`；
+- `the_permission_rows_buttons_ask_and_open_the_settings`；
+- 单元测试 `ai_reply::tests::the_starting_tone_is_the_default_while_it_exists` 和 `toast::tests::spinner_fades_as_sonner_spin`。
+
+只在部分平台出现的失败：
+
+| 测试 | 平台 | 现象 | 原因 |
+| --- | --- | --- | --- |
+| `security::demo::tests::the_fixture_is_the_rules_verdicts` | Windows | 夹具 JSON 带 CRLF | Windows 默认按 CRLF 检出。已加 `native/.gitattributes`（`eol=lf`，`vendor/` 保持原样），待第 5 次运行确认 |
+| `startup_e2e::a_data_directory_that_cannot_be_made_shows_where_it_failed` | Windows | 期望 “Not a directory (os error 20)”，Windows 给的是 “(os error 183)” | 测试写死了 Unix 的错误文字，已告知负责人 |
+| `accounts_app_e2e::ways_in_storage_and_review` | Linux、Windows | 分别在“清理附件缓存”和“去处理”两步超时 | 没查明，已告知负责人 |
+| `mark_read_e2e` | Linux | “timed out waiting for the unified Inbox read again” | 没查明；第 2、3 次运行在 Linux 上通过 |
+| `remote-images` 的 `bodies_asking_for_the_same_picture_at_once_share_one_download` | Intel | 下载了 2 次，应为 1 次 | 没查明 |
+
+阅读器样本比较（Apple 芯片）的结果与第 3 次运行完全相同（表格见下）。Linux 的字体（第 4 次运行新加的输出）：`sans-serif` 是 Noto Sans Regular，600 字重是 Noto Sans **Bold**，中文是 Noto Sans CJK SC，`monospace` 是 DejaVu Sans Mono。
+
+### 第 3 次运行（`4fbd8cc`）
+
 下表是第 3 次运行（`4fbd8cc`，https://github.com/peng2132/WaftMail/actions/runs/49138425577）的结果，全部【VM】。“非窗口测试”“窗口测试”“已知失败”分别是第 2 节的第 5、6、7 步。四个平台的失败里有两项相同，都与平台无关：
 
 - `app::settings::webdav::tests::every_text_of_the_card_is_the_apps_in_six_languages`：报“the native card doesn't show "连接 WebDAV"”；
@@ -59,7 +104,7 @@
 
 这两项是 WebDAV 卡片当时的半成品：React 端 `WebDavSettings.tsx:267` 的 `uiText("连接 WebDAV")` 在原生卡片里还没有，这个测试只比较源码文本，在任何机器上结果都一样。另外 Apple 芯片上的 `reader_frames_match_the_exported_frames` 失败，原因是缓存带回了上次运行的空 `target/frames` 目录，属于工作流问题，见第 4 节。
 
-### Linux x64（`ubuntu-24.04`，Mesa llvmpipe / lavapipe）【VM】
+#### Linux x64（`ubuntu-24.04`，Mesa llvmpipe / lavapipe）【VM】
 
 任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480907 ，用时 12 分钟。
 
@@ -74,7 +119,7 @@
 
 `closing_the_window_keeps_waft_running_and_the_dock_brings_it_back` 在 Linux 上通过，但它在 Linux 上什么也不检查：测试按桌面端的默认值，在 Linux 上直接返回。
 
-### Windows x64（`windows-2025`，镜像 `windows-2025-vs2026` 20261207.335.1）【VM】
+#### Windows x64（`windows-2025`，镜像 `windows-2025-vs2026` 20261207.335.1）【VM】
 
 任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480983 ，用时 29 分钟。
 
@@ -94,7 +139,7 @@
 - `system_e2e::mail_keeps_syncing_in_the_background_and_the_app_idles`：报“background hidden false”，原因同上。
 - `system_e2e::the_window_opens_where_it_was_on_a_screen_that_is_there`：托管机屏幕只有 1024x768，系统把 1280x820 的窗口缩成“0 0 1024 720”。
 
-### macOS Apple 芯片（`macos-26`，Apple Paravirtual device）【VM】
+#### macOS Apple 芯片（`macos-26`，Apple Paravirtual device）【VM】
 
 任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480893 ，用时 45 分钟。
 
@@ -116,9 +161,9 @@
 | dark | 81 | 80 | 4 | 38 | 61 | 5.327% | 6.816% | 22.113%（`corpus-zebra-table`） | 1 |
 
 - 没比较的那个样本是 `corpus-beyond-4000-elements`：它有 18759px 高，超过托管机虚拟 GPU 16384px 的纹理上限，原生截图工具中止。
-- 80 个样本里有 79 个原生绘制得比 WebKit 高（例如 `corpus-declares-a-dark-scheme` 45px 对 44px，`corpus-translucent-ladder` 7181px 对 6996px）。这与元素盒子的差别方向一致：在这台托管机上，原生的行高比系统 WebKit 大。原因还没查明。这台 Mac 的系统和字体与开发机不同，开发机上的比较结果不能用来推断这里的结果。
+- 80 个样本里有 78 个原生绘制得比 WebKit 高，1 个一样高（`corpus-empty`），1 个矮 7px（`corpus-random-2`）（例如 `corpus-declares-a-dark-scheme` 45px 对 44px，`corpus-translucent-ladder` 7181px 对 6996px）。这与元素盒子的差别方向一致：在这台托管机上，原生的行高比系统 WebKit 大。原因还没查明。这台 Mac 的系统和字体与开发机不同，开发机上的比较结果不能用来推断这里的结果。
 
-### macOS Intel（`macos-26-intel`）【VM】
+#### macOS Intel（`macos-26-intel`）【VM】
 
 任务：https://github.com/peng2132/WaftMail/actions/runs/49138425577/job/151157480778 ，用时 45 分钟。
 
@@ -143,14 +188,15 @@
   - macOS 不变：这些改动在 macOS 上编译出的可执行文件与改动前**逐字节相同**【本机】（同一源码树，改动前后各构建一次，sha256 都是 `f1a5f34b…7313`；为排除行号变化，比较时去掉了新增的注释行）。
 - **Windows 上邮件代码可以启动**【VM】：桌面端在 Windows 上把账号密码和 OAuth 令牌存成 DPAPI 加密文件，路径是 `dirs::data_local_dir()\app.waftmail.desktop\account-secrets`（`credentials/windows_store.rs`）。原生版原样编译这份代码，所以以前 `Core::start_mail` 在 Windows 上直接拒绝，而 WebDAV 账号同步那条路径会写进桌面端的目录。新的 `crates/waftmail-dirs` 作为 `dirs` 提供给 core，`data_local_dir()` 按本进程选定的凭据存储回答：
   - 内存存储（默认，测试都用它）：本进程自己的临时目录；
-  - `--keychain native-dev`：`%LOCALAPPDATA%\app.waftmail.native-dev`；
+  - `--keychain native-dev`：`%LOCALAPPDATA%\app.waftmail.native-dev` 下面；
   - 只有显式选择桌面端的服务名时才是 `%LOCALAPPDATA%` 本身（目前没有代码这样用）。
   `start_mail` 的拒绝已去掉。第 2 次运行里 `service::tests::oauth_sign_in_opens_the_page_and_reads_the_loopback_callback` 在 Windows 上通过。
 - **Windows 上拒绝连接报为连接失败**【VM】：Windows 对被拒绝的连接会重试约 2 秒，远程图片的 600 ms 连接超时先到，日志原来写成“timed out”。现在同时是连接错误和超时的报“could not connect in time”。`slow_and_failing_servers_end_in_an_error` 在第 2 次运行的 Windows 上通过。
-- **Windows 测试信任回环证书**【VM，第 3 次运行验证】：Windows 上邮件代码经由系统校验证书（`rustls-platform-verifier`，与桌面端相同），不读 `SSL_CERT_FILE`。第 2 次运行里所有连回环 IMAP 的测试都报“无法验证 IMAP 服务器的证书”。`mock_servers.rs` 现在只在 GitHub 托管的 Windows 虚拟机上、且工作流设置了 `WAFT_TRUST_TEST_CA=machine-root` 时，把本次测试的颁发机构用 `certutil` 加进虚拟机的根证书库，做法与桌面端 CI 的 `test-windows-mail-tls.ps1` 一致；开发者的电脑上不会生效。
+- **Windows 测试信任回环证书**【VM】：Windows 上邮件代码经由系统校验证书（`rustls-platform-verifier`，与桌面端相同），不读 `SSL_CERT_FILE`。第 2 次运行里所有连回环 IMAP 的测试都报“无法验证 IMAP 服务器的证书”。`mock_servers.rs` 现在只在 GitHub 托管的 Windows 虚拟机上、且工作流设置了 `WAFT_TRUST_TEST_CA=machine-root` 时，把本次测试的颁发机构用 `certutil` 加进虚拟机的根证书库，做法与桌面端 CI 的 `test-windows-mail-tls.ps1` 一致；开发者的电脑上不会生效。第 3 次运行里，原来因此失败的 5 个窗口测试在 Windows 上全部通过。
 - **Linux 窗口管理器**【VM】：第 2 次运行的 Xvfb 里没有窗口管理器，没有窗口能成为活动窗口，`new_mail_is_announced_only_in_the_background_and_a_click_opens_it` 因此失败。`scripts/ci/x11-session.sh` 在 Xvfb 里先启动 Openbox。
   第 3 次运行里这个测试在 Linux 上通过。
-- **测试里“不受信任”的颁发机构**【交叉 + 本机；VM 待第 4 次运行】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。
+- **测试里“不受信任”的颁发机构**【VM】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。第 4 次运行里 `mail_e2e` 在 Windows 上通过。
+- **所有平台都按 LF 检出**【VM 待第 5 次运行】：Windows 默认按 CRLF 检出，逐字节比较夹具的测试因此失败（第 4 次运行的 `security::demo` 一项）。`native/.gitattributes` 设为 `* text=auto eol=lf`，`vendor/**` 设为 `-text`，保持上游原样（harfrust 有几个 CRLF 文件）。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
 
 ## 5. 截图
@@ -191,11 +237,11 @@
 ## 7. 需要决定的事
 
 1. **macOS 镜像**：任务要求 `macos-14` 和 `macos-13`。`macos-13` 已经下线，这里用的是桌面端 CI 已经在用的 `macos-26` / `macos-26-intel`。如果一定要 `macos-14`，需要另外决定基准：阅读器测试里记录的 WebKit 数值来自较新的系统。
-2. **Intel 任务的代价**：Intel 托管机在第 1 次运行里构建时失联。现在限制为 2 个编译器、超时 300 分钟，每次推送约 45–55 分钟。可以选择保持现状，或者只在 `workflow_dispatch` 时运行 Intel。
-3. **已知失败清单**：清单里的测试每次推送都会运行，但不让任务失败。这样做是为了让各平台的状态能看出来，代价是这些测试退化了也不会挡住推送。需要确认这个做法可以接受。另外 WebDAV 那两个测试在所有平台都失败，原因是半成品（第 3 节），没有放进清单，它们会继续让四个任务失败，直到 WebDAV 那边补齐。
+2. **Intel 任务的代价**：Intel 托管机在第 1 次运行里构建时失联。现在限制为 2 个编译器、超时 300 分钟。整个任务在第 2、3 次运行里用了 55 分钟和 45 分钟，在第 4 次运行里用了 95 分钟（其中构建 32 分钟）。可以选择保持现状，或者只在 `workflow_dispatch` 时运行 Intel。
+3. **已知失败清单**：清单里的测试每次推送都会运行，但不让任务失败。这样做是为了让各平台的状态能看出来，代价是这些测试退化了也不会挡住推送。需要确认这个做法可以接受。清单只收平台相关的失败。在 macOS 托管机上也失败的测试（其他模块的半成品，第 3 节）不放进清单，它们会让四个任务一直失败，直到负责人修好。第 3 次运行的 WebDAV 两项就是这样修好的。
 4. **Windows 托管机的根证书**：为了让回环邮件测试在 Windows 上跑通，测试会把本次生成的颁发机构加进虚拟机的 LocalMachine\Root。只有在 `GITHUB_ACTIONS=true`、`RUNNER_ENVIRONMENT=github-hosted`、`WAFT_TRUST_TEST_CA=machine-root` 三个条件同时满足时才会这样做，做法与桌面端 CI 一致。自托管的 Windows 机器上不会生效，这一点要知道。
 5. **Windows、Linux 上的毛玻璃**：可以把 Metal 的模糊移植到 D3D11 和 wgpu 渲染器（工作量较大），也可以先在非 macOS 上把玻璃改成不透明。在没有模糊的情况下，不透明更接近桌面端的观感。另外有一处是确定的：阅读器工具栏在 Windows 上按桌面端应该用不透明的窗口表面色。这需要改 `app/reader.rs`，那是阅读器那边的文件，这里没有改。
 6. **Linux 恢复窗口位置**：需要给 `gpui_platform_linux` 打补丁（写 `USPosition`），也就是再放一份 vendor。也可以接受 Linux 上由窗口管理器决定窗口位置。
 7. **`webdav_e2e` 在 Windows 上的写法**：测试把密码存进钥匙串，但 Windows 上桌面端读的是 DPAPI 文件。可以让测试在 Windows 上按 DPAPI 的方式存，也可以接受这一项在 Windows 上不测。
-8. **托管 Mac 上的阅读器基准**：原生在 macOS 26 托管机上比系统 WebKit 高，79/80 个样本如此。可以去查（例如这台机器上的字体），也可以只把这项比较当作参考，以开发机为准。
+8. **托管 Mac 上的阅读器基准**：原生在 macOS 26 托管机上比系统 WebKit 高，80 个样本里有 78 个如此。可以去查（例如这台机器上的字体），也可以只把这项比较当作参考，以开发机为准。
 9. **提交里带着其他人的半成品**：按约定，CI 提交包括了当时 `native/` 下其他人未完成的修改，前提是本机能编译。

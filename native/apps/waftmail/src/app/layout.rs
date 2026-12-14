@@ -354,7 +354,8 @@ impl WaftApp {
             .child(icon("search", 14., t.ink_2))
             .when(shows != SearchPill::Icon, |d| d.child(self.lang.t("搜索")))
             .when(shows == SearchPill::TextAndKey, |d| {
-                d.child(div().text_size(px(10.5)).text_color(t.ink_3).font_family(super::MONO).child("⌘K"))
+                // `kbd … ml-0.5`: 2px on top of the button's `gap-1.5`.
+                d.child(div().ml(px(2.)).text_size(px(10.5)).text_color(t.ink_3).font_family(super::MONO).child("⌘K"))
             })
     }
 

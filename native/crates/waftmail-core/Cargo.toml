@@ -57,6 +57,21 @@ tracing = "0.1"
 argon2 = { version = "0.5", features = ["zeroize"] }
 chacha20poly1305 = "0.10"
 getrandom = "0.4"
+# The in-app updater (src/updater.rs): versions compared and signatures checked with the crates
+# and versions the desktop's tauri-plugin-updater 2.14.1 uses (src-tauri/Cargo.lock).
+semver = "1"
+minisign-verify = "0.3"
+# Test builds only (`test-updater`): a minisign key pair made in the test, to sign packages.
+ring = { version = "0.17", optional = true }
+blake2 = { version = "0.10", optional = true }
+
+# The updater's macOS install (src/updater.rs): the signed `.app.tar.gz` unpacked and swapped in,
+# with the crates tauri-plugin-updater 2.14.1 uses for it.
+[target.'cfg(target_os = "macos")'.dependencies]
+tar = "0.4"
+flate2 = "1"
+libc = "0.2"
+tempfile = "3"
 
 # As src-tauri/Cargo.toml: the Windows credential store (credentials/windows_store.rs) and the
 # platform certificate verifier for mail TLS. `dirs` is a stand-in whose data_local_dir() is
@@ -67,7 +82,7 @@ dirs = { package = "waftmail-dirs", path = "../waftmail-dirs" }
 tempfile = "3"
 rustls-platform-verifier = "0.7.1"
 lettre = { version = "0.11", default-features = false, features = ["rustls-platform-verifier"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Test builds only, for the native app's end-to-end run against loopback mail servers
 # (apps/waftmail/tests): the same as this crate's dev-dependencies below. Never in a shipped build.
@@ -78,6 +93,11 @@ test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs", "reqw
 # Test builds only: `Core::insert_account_for_test` (an account stored as a sign-in would have,
 # without asking a server), for the app's OAuth end-to-end test.
 test-support = []
+# Test builds only: the updater's endpoint, public key, install path and restart can be pointed
+# at a test's own files and loopback server through WAFT_TEST_UPDATER_* (src/updater.rs, `test`),
+# and `updater::testing` signs packages with a key made in the test. Without this feature (any
+# `cargo build`) none of those variables is read.
+test-updater = ["dep:ring", "dep:blake2"]
 
 [build-dependencies]
 # The desktop's local network probe (src-tauri/src/local_network/probe.m), compiled as its
@@ -87,9 +107,14 @@ syn = { version = "2", default-features = false, features = ["full", "parsing", 
 quote = "1"
 proc-macro2 = "1"
 prettyplease = "0.2"
+# The updater's settings, read from src-tauri/tauri.conf.json (build.rs `updater_config`).
+serde_json = "1"
 
 [dev-dependencies]
 flate2 = "1"
+# The updater's tests sign packages with a key made in the test (src/updater.rs `testing`).
+ring = "0.17"
+blake2 = "0.10"
 # Test builds only (dev-dependency features are not part of `cargo build`): mail TLS trusts the
 # certificates in SSL_CERT_FILE when it is set, so tests can run TLS mail servers on loopback.
 # IMAP/POP3 read their roots through waftmail-tls-roots; lettre's SMTP through rustls-native-certs,

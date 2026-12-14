@@ -71,6 +71,11 @@ impl ReplyPopover {
         self.running.is_some()
     }
 
+    /// AiQuickSetup is shown in place of the choices.
+    pub fn setting_up(&self) -> bool {
+        self.setup.is_some()
+    }
+
     fn can_reply_all(&self) -> bool {
         self.everyone.len() > self.reply_to.len()
     }
@@ -356,7 +361,7 @@ impl WaftApp {
     }
 
     /// 停止: the request ends and what was written goes.
-    fn stop_ai_reply(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_ai_reply(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.reader.ai_reply.popover.as_mut() else { return };
         if let Some((_, id)) = p.running.take() {
             ai_ui::stop(&id);
@@ -796,6 +801,6 @@ mod tests {
         assert_eq!(starting_tone(&prefs).map(|t| t.id.as_str()), Some("professional"));
         prefs.default_tone = "friendly".into();
         assert_eq!(starting_tone(&prefs).map(|t| t.label.as_str()), Some("亲切自然"));
-        assert_eq!(default_ai_reply(Lang::En).quick_replies[0].label, "Acknowledge");
+        assert_eq!(default_ai_reply(Lang::En).quick_replies[0].label, "Confirm politely");
     }
 }

@@ -59,6 +59,18 @@ pub(crate) fn font_smoothing() -> bool {
     SMOOTHING_OVERRIDE.with(|o| o.get()).unwrap_or_else(|| SMOOTHING.load(Ordering::Relaxed))
 }
 
+/// A CSS length of `logical` pixels as layout takes it, in device pixels: rounded to a 1/64
+/// layout unit when CSS text boxes are on, as WebKit keeps `py-[1.5px]` at 1.5px at every scale
+/// (upstream rounds every length to a whole device pixel first, half toward zero, so 1.5px
+/// padding was 1px at 1x and every list row's text sat half a pixel higher than WebKit's).
+pub(crate) fn layout_length(logical: f32, scale_factor: f32) -> f32 {
+    if css_text_boxes() && !tmp_old() {
+        (logical * scale_factor * 64.0).round() / 64.0
+    } else {
+        crate::util::round_to_device_pixel(logical, scale_factor)
+    }
+}
+
 /// `value` device pixels rounded up to a 1/64 layout unit (WebKit's `LayoutUnit::fromFloatCeil`).
 pub(crate) fn ceil_to_layout_unit(value: f32) -> f32 {
     // A hair of tolerance so an exact 19.5 doesn't become 19.515625 through float noise.
@@ -77,4 +89,10 @@ mod waftmail_css_text_tests {
         assert_eq!(ceil_to_layout_unit(37.20817), 37.21875);
         assert_eq!(ceil_to_layout_unit(0.0), 0.0);
     }
+}
+
+/// TMP-AB: temporary switch for before/after runs; removed after measuring.
+pub fn tmp_old() -> bool {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLD.get_or_init(|| std::env::var_os("WAFT_TMP_OLD_RENDER").is_some())
 }

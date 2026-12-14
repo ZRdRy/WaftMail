@@ -3,6 +3,11 @@
 //! be created. The client opens the card's window, prints its texts once drawn
 //! (`--demo startup-check`) and quits; the damaged file is left as it was, as the app leaves it
 //! for the user to restore from a backup.
+//!
+//! The desktop writes nothing into its data directory before the database opens. The native
+//! client writes its one-instance-per-data-directory lock there (`native-instance.lock` and
+//! `native-instance`, src/system/single_instance.rs) before it opens anything: those two files,
+//! and nothing else, may appear next to the damaged database.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -68,12 +73,15 @@ fn a_damaged_database_shows_the_startup_card_and_is_left_alone() {
     );
     assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
 
-    // The damaged file is as it was, and nothing was made next to it to replace it.
+    // The damaged file is as it was, and nothing was made next to it (no journal, WAL or a
+    // fresh database to replace it) but the instance lock.
     assert_eq!(std::fs::read(&db).unwrap(), damaged);
     let mut left: Vec<String> = std::fs::read_dir(&data).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
     println!("left in the data directory: {left:?}");
-    assert!(left.iter().all(|name| name.starts_with("waftmail.sqlite")), "{left:?}");
+    let lock = ["native-instance", "native-instance.lock"];
+    let others: Vec<&String> = left.iter().filter(|name| !lock.contains(&name.as_str())).collect();
+    assert_eq!(others, ["waftmail.sqlite"], "{left:?}");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -84,7 +92,11 @@ fn a_data_directory_that_cannot_be_made_shows_where_it_failed() {
     let file = root.join("not-a-directory");
     std::fs::write(&file, b"").unwrap();
     let out = run(&file.join("data"), "zh-CN");
-    let expected = "[startup] card: 本地邮件数据无法打开 | 查找本地邮件数据失败。Not a directory (os error 20) | - | 请完全退出 Waft，检查数据目录权限。如需从备份恢复，请先保留当前数据文件，再重新打开 Waft。";
+    // What this system says (Unix "Not a directory (os error 20)", Windows os error 183).
+    let why = std::fs::create_dir_all(file.join("data")).unwrap_err();
+    let expected = format!(
+        "[startup] card: 本地邮件数据无法打开 | 查找本地邮件数据失败。{why} | - | 请完全退出 Waft，检查数据目录权限。如需从备份恢复，请先保留当前数据文件，再重新打开 Waft。"
+    );
     assert!(out.lines().any(|l| l == expected), "expected {expected:?} in:\n{out}");
     std::fs::remove_dir_all(&root).ok();
 }

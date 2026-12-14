@@ -258,6 +258,35 @@ impl<'a> AnalysisDataSources<'a> {
     }
 }
 
+/// WAFTMAIL: the byte positions of `text`'s soft wrap opportunities (neither 0 nor
+/// `text.len()`), found as WebKit finds them ([`crate::LineBreaking::WebKit`]) for
+/// `line-break: auto`, the given `word-break` and the content language `language` (a BCP 47
+/// tag such as `ja` or `zh-CN`, `None` for none). An opportunity after breakable spaces is
+/// reported after them, as everywhere in Parley: the spaces hang at the end of the line.
+///
+/// For text laid out outside Parley: GPUI's interface text wraps at these positions.
+pub fn webkit_soft_wrap_opportunities(
+    text: &str,
+    language: Option<&str>,
+    word_break: WordBreak,
+    out: &mut Vec<usize>,
+) {
+    let config = LineBreakConfig {
+        word_break,
+        // WebKit's `line-break: auto` is Parley's `Strict` in WebKit mode (see
+        // `webkit_line_break::line_breaks`).
+        line_break: LineBreak::Strict,
+        language: language.and_then(|tag| parlance::Language::parse(tag).ok()),
+    };
+    let icu4x = |substring: &str, config: &LineBreakConfig, out: &mut Vec<usize>| {
+        out.clear();
+        let options = AnalysisDataSources::line_break_options(SegmenterKey::new(config));
+        out.extend(line_segmenter_impl(options).segment_str(substring));
+    };
+    out.clear();
+    crate::webkit_line_break::line_breaks(text, &[(0..text.len(), config)], &icu4x, out);
+}
+
 #[cfg(feature = "complex-scripts")]
 #[inline(always)]
 fn line_segmenter_impl(opt: LineBreakOptions<'_>) -> LineSegmenterBorrowed<'static> {

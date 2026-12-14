@@ -1,0 +1,38 @@
+{
+  "version": "0.3.0",
+  "notes": "- 发件箱在网络恢复后自动重试，不再需要手动重新发送。\n- 修复附件名乱码。",
+  "history": [
+    {
+      "version": "0.3.0",
+      "notes": {
+        "zh": {
+          "new": ["废纸篓里的邮件可以放回原处。"],
+          "fixed": ["修复草稿删不掉的问题。"]
+        },
+        "en": {
+          "new": ["Mail in the Trash can be put back where it came from."],
+          "fixed": ["Fixed drafts that could not be deleted."]
+        }
+      }
+    },
+    {
+      "version": "0.2.0",
+      "notes": {
+        "zh": {
+          "improved": [
+            "打开很长的会话时，阅读区先显示最新一封，其余邮件在后台读取，滚动时不再卡顿。",
+            "搜索更准。"
+          ],
+          "fixed": ["修复附件名乱码。"]
+        },
+        "en": {
+          "improved": [
+            "Long conversations open on their newest message while the others load in the background, so scrolling no longer stalls.",
+            "Search is more accurate."
+          ],
+          "fixed": ["Fixed garbled attachment names."]
+        }
+      }
+    }
+  ]
+}

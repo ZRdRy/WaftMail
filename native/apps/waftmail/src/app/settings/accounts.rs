@@ -426,17 +426,26 @@ impl WaftApp {
                 .overflow_hidden()
                 .text_color(if lit || dark { gpui::white() } else { gpui::black() })
                 .when(lit, |d| d.bg(if dark { gpui::rgb(0x0059d1) } else { gpui::rgb(0x0064e1) }))
-                .child(item.clone())
+                // AppKit's cell puts the text 2.5px above the row's middle.
+                .child(div().relative().top(px(-2.5)).child(item.clone()))
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
                     app.choose_group(value.clone(), window, cx);
                 }))
         });
-        let bg = if dark { gpui::rgba(0x2a2a2cf2) } else { gpui::rgba(0xfafafaf2) };
+        // Measured in WebKit's suggestions window (macOS 27, light): a #FAFAFA menu with a white
+        // hairline inside its top and bottom edges, a darker hairline outside its sides and
+        // bottom (none above), and a soft shadow that falls below it.
+        let bg = if dark { gpui::rgb(0x2a2a2c) } else { gpui::rgb(0xfafafa) };
+        let edge = gpui::hsla(0., 0., 0., if dark { 0.5 } else { 0.24 });
+        let highlight = gpui::hsla(0., 0., 1., if dark { 0.08 } else { 1. });
         let shadow = vec![
-            // The window's hairline edge and its soft shadow, below more than above.
-            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., if dark { 0.6 } else { 0.32 }), offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
-            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.18), offset: gpui::point(px(0.), px(6.)), blur_radius: px(16.), spread_radius: px(0.), inset: false },
+            // The hairline under it, over the shadow (darker than the sides' border).
+            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., if dark { 0.45 } else { 0.2 }), offset: gpui::point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: false },
+            // Pulled in at the top so none of it shows above the list (WebKit's has none there).
+            gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.18), offset: gpui::point(px(0.), px(7.)), blur_radius: px(5.), spread_radius: px(-2.), inset: false },
+            gpui::BoxShadow { color: highlight, offset: gpui::point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+            gpui::BoxShadow { color: highlight, offset: gpui::point(px(0.), px(-1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
         ];
         Some(
             gpui::deferred(
@@ -444,10 +453,13 @@ impl WaftApp {
                     .id("group-suggestions")
                     .absolute()
                     .top(px(GROUP_TOP))
-                    .left(px(-1.))
-                    .right(px(-1.))
+                    .left(px(-2.))
+                    .right(px(-2.))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(edge)
                     .py(px(4.))
-                    .rounded(px(7.))
+                    .rounded(px(8.))
                     .bg(bg)
                     .shadow(shadow)
                     .occlude()
@@ -455,7 +467,8 @@ impl WaftApp {
                     .flex_col()
                     .children(rows),
             )
-            .with_priority(1)
+            // Over the Settings dialog (2), as WebKit's own suggestions window is over the page.
+            .with_priority(3)
             .into_any_element(),
         )
     }
