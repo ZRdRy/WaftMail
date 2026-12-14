@@ -61,6 +61,24 @@
 
 - macOS 上系统字体家族查找复用已有的 Core Text 数组所有权处理。对比原实现，中英文、系统 UI、表情及缺失字体的匹配和顺序相同，224 组阅读对照数据未变。对写信开合 10 次开启分配栈跟踪后，原始记录包含样式缓存、ICU 断行器及字体描述符数组。修正后这几处记录消失，余下 26,352 字节来自系统 NSXPCConnection 引用环。
 
+### 回收修正后的第二次 30 分钟实测
+
+12 月 15 日 00:16 启动冻结的 `font-life` 构建，用 `--tag final-long` 重复相同的合成负载，再静置 120 秒。包含 Stylo、ICU、Metal 和 Core Text 的回收修正，未包含随后完成的 AVIF、日历和非 macOS 工具栏等改动。两次程序各自从冷启动开始，不能等同于一次连续一小时或多天驻留。
+
+| 相同的 89 轮工作量 | 第一次 | 第二次 |
+| --- | ---: | ---: |
+| 前 5 分钟中位数 | 274.76 MiB | 278.17 MiB |
+| 末 5 分钟中位数 | 263.64 MiB | 268.86 MiB |
+| 最高采样 | 374.16 MiB | 375.03 MiB |
+| 后半段趋势 | −1.746 MiB/分钟 | −0.863 MiB/分钟 |
+| 停止后末 30 秒中位数 | 162.55 MiB | 151.94 MiB |
+| `leaks` 标记的块 | 3,846 | 414 |
+| `leaks` 标记的字节 | 7,164,576 | 19,920 |
+
+第二次完成 1,807.991 秒活动，1,796 个有效采样点。实际打开邮件 4,717 次，445 封图片邮件各显示 8 张图片。写信与设置窗口分别开关 178 次，翻译再恢复 178 次。负载监测的 948 个采样点都没有编译或测试通道占用。主进程和归属进程合计的后半段斜率均为 −0.863 MiB/分钟，`python3 -B scripts/bench/check_stability.py <rep1 目录>` 通过。对 28 次原生采样运行 `python3 -B scripts/bench/nobrowser.py processes`，未发现单独的浏览器引擎进程。
+
+系统标记的可疑字节数下降 99.72%，报告里仍有 NSXPCConnection 相关引用环。高峰和末段中位数没有下降，停止活动后的内存回落更多。两次各自的增长趋势都在回归阈值内，仍需更长时间、不同机器和多账号日常负载来评估长期稳定性。
+
 ## 跨平台回归
 
 - Linux CI 中原信移出收件箱至归档生成新 UID 的空档可能出现已发送回复重建会话，导致归档标记缺失。用本地服务器暂缓归档抓取稳定复现。共享数据库层现在会参考被回复邮件的实际文件夹，并保留收件箱优先级。`WAFT_LANE=test scripts/locked.sh cargo test --release --locked -p waftmail-core --test archive_after_reply --test mail_e2e -- --nocapture` 通过，覆盖 15 种时序和移回收件箱。
@@ -70,7 +88,25 @@
 - 同一构建复跑六组窗口测试，出现一次后台验证码提示未收起。系统指针正悬停在面板时会暂停倒计时。仅在这个无人操作的测试中探测悬停并向该面板提交离开事件，不移动系统指针。保留原定时和折叠断言。单项复测命中悬停分支，14.3 秒后自然收起，关闭开关后新邮件正常通知。正式运行的交互不变。
 - `WAFT_LANE=test scripts/locked.sh cargo test --release --locked -p waftmail-core --features test-updater --test windows_package_upgrade` 在 Mac 上合成签名用例通过，使用真实 NSIS 文件的 1 项留给 Windows 打包任务。
 
-## 检查和范围
+### 不同系统的显示差异
+
+- 第二轮 macOS 26 Apple 芯片的 716px 原始样本中，浅色和深色均完成 84/85，各只有 4 组差异低于 1%。两种主题的平均差异分别为 7.872% 和 6.978%。这是另一台机器上的宽栏数据，不能用本机 macOS 27 的窄栏结果代替。超长邮件超过单张纹理的尺寸限制，现已将 1× 截图改走和 2× 相同的分段渲染。
+- 为排查系统排版差异，在 `native/` 构建 `waftmail-reader-snapshot` 后运行 `scripts/locked.sh python3 scripts/ci/line-metrics.py --out target/line-metrics.json`。同机对照 8 个字号、3 个行高系数、3 种 CSS 写法、单行与三行表格，并加入匿名表格，分别测 1× 和 2×。每次保存 290 个盒子高度和系统版本。默认记录差异，缺样本会报错。传入 `--check` 可检查每个盒子相差不超过 0.05 CSS 像素。
+- macOS 原生阅读工具栏保留背景模糊和色彩过渡。Linux 使用无模糊后端时改用不透明底色，以免滚动时正文穿过工具栏。Windows 继续使用窗口表面色。
+- [第三轮跨平台测试](https://github.com/peng2132/WaftMail/actions/runs/49337091070) 针对 `41a775a`。新增窄栏检查会逐项核对每种宽度、主题、倍率的样本集合并报告尺寸和像素差。运行成功表示所有样本都已比较，仍要查阅实际差异值。
+- 本机 macOS 27.0.1 的 WebKit 22625.1.29.11.28 与 GPUI 在上述 290 个高度上完全一致。85 封宽栏样本中此前在托管机上无法截图的 `corpus-beyond-4000-elements`，本机通过 `scripts/compare.sh light corpus-beyond-4000-elements` 及深色复测，双方均为 716×18,759，浅色和深色差异分别为 0.058% 和 0.068%。深色 521px 2× 物流通知再次对照为 0.188%。旧版系统以托管机上的结果为准。
+
+## 统一回归
+
+12 月 15 日 00:48–00:52，本机在第二次内存测试结束后同时启动构建、单元测试、交叉检查与打包。会抢焦点的窗口按顺序运行。以下命令以 `native/` 为工作目录，另行注明的除外。
+
+- `WAFT_LANE=test scripts/locked.sh cargo test --release --locked` 分别选择 `-p waftmail-avif`、`-p waftmail-native --bin waftmail-native`、`-p waftmail-core --features test-updater --test windows_package_upgrade --test archive_after_reply` 和 `-p waftmail-mail-html -p waftmail-mail-view -p blitz-paint`。四组合计 513 项通过，其中应用本身 385 项。Windows 真安装包验签那一项只在 Windows 有实际安装文件时运行。
+- `scripts/e2e.sh --all accounts_app_e2e calendar_e2e takeover_e2e -- --test-threads=4 --nocapture` 共 6 项通过。验证账户建议、只收信、同步失败恢复、日历点击、原数据目录接管和回到桌面端后的内容。
+- `scripts/check-cross.sh` 在本机使用两套目标的 Rust 类型检查，均成功。脚本改为直接检查 Cargo 退出码，工具缺失等故障也会失败。根目录 `cargo test --locked --manifest-path src-tauri/Cargo.toml` 再次通过 382 项、忽略 15 项。前端原文件独立副本的 `pnpm build` 通过，仍有大分块提示。
+- 测试身份执行 `scripts/package/package.sh --flavour test`，DMG 和更新包均通过 SHA-256 校验。运行 `scripts/package/smoke-macos.sh <DMG> arm64 --isolated-install <输出目录>` 和 `python3 -I scripts/package/smoke-macos-upgrade.py <更新包>`，验证旧测试版本到 0.4.8 的替换、窗口和单次重启。重启后 2 个账号、28 封邮件与正文、1 份草稿、5 条附件记录均与替换前一致。
+- 仓库根目录 `python3 -I tests/native/tauri-upgrade/run.py "路径/Waft Native.app.tar.gz"` 另测从桌面端升级到 GPUI。使用原版锁定的 Tauri 2.12.7 和更新插件 2.14.1、模拟运行环境和旧版占位应用包（版本 0.4.6）。真实插件从本机回环服务下载，经一次性测试密钥验签，拒绝损坏下载并保留旧包，重试后将 GPUI 0.4.8 装入原位置。新包通过 macOS 本地签名检查。两次直接启动都出现窗口，首开采用的法语、原数据库文件、完整性和外键检查均通过。全程使用测试身份，未运行公开发行的旧版界面，未通过 Launch Services 进行正式重启，不能代表正式签名、生产安装路径或 Windows 升级通过。
+
+## 此前的检查和范围
 
 - `WAFT_LANE=test scripts/locked.sh cargo test --release --locked -p waftmail-native --bin waftmail-native` 通过 384 项。`WAFT_LANE=test scripts/locked.sh scripts/test-gpui.sh` 通过 GPUI 562 项、忽略 2 项，Apple 平台 45 项通过。修复了带相反符号 NaN 的矩形在绘制树与直接比较之间的排序差异。原始随机用例和缩小后的复现用例都通过。
 - `cargo test --locked --manifest-path src-tauri/Cargo.toml` 通过 382 项、忽略 15 项。`pnpm build` 在原前端文件的独立副本中通过，保留构建工具原有的大分块提示。
