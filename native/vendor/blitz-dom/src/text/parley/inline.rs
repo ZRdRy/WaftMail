@@ -319,8 +319,9 @@ pub fn inline_fragments<'a>(
     let mut fragments: Vec<InlineFragment> = Vec::new();
     // Whether a fragment's metrics are from a glyph run of its own node
     let mut own_metrics: Vec<Option<bool>> = Vec::new();
-    // (baseline, ascent, descent) of the first glyph run of each line, or of the line box.
-    let mut line_metrics: Vec<(f32, f32, f32)> = Vec::new();
+    // Of each line: (baseline, ascent, descent) of its first glyph run, if it has one; its
+    // baseline; and its line box's extents above and below that.
+    let mut line_metrics: Vec<(Option<(f32, f32, f32)>, f32, (f32, f32))> = Vec::new();
     let mut chain: Vec<NodeId> = Vec::new();
 
     let rtl = layout.is_rtl();
@@ -420,16 +421,34 @@ pub fn inline_fragments<'a>(
                 }
             }
         }
-        line_metrics.push(first_run_metrics.unwrap_or((
+        line_metrics.push((
+            first_run_metrics,
             metrics.baseline,
-            metrics.baseline - metrics.block_min_coord,
-            metrics.block_max_coord - metrics.baseline,
-        )));
+            (
+                metrics.baseline - metrics.block_min_coord,
+                metrics.block_max_coord - metrics.baseline,
+            ),
+        ));
     }
 
     for (fragment, own) in fragments.iter_mut().zip(&own_metrics) {
         if own.is_none() {
-            fragment.metrics = line_metrics[fragment.line];
+            let (line_run, baseline, line_box) = line_metrics[fragment.line];
+            if let Some(line_run) = line_run {
+                fragment.metrics = line_run;
+                continue;
+            }
+            // WAFTMAIL: a line without text (an inline holding only an atomic inline there, such
+            // as an inline-block): the fragment is still the content area of the inline's own
+            // font at the baseline, as in browsers, not the line box the atomic inline makes
+            // tall. The line box only if the inline has no style of its own in the layout.
+            let (ascent, descent) = layout
+                .styles()
+                .iter()
+                .position(|style| style.brush.id == fragment.node)
+                .and_then(|index| layout.style_content_extents(index))
+                .unwrap_or(line_box);
+            fragment.metrics = (baseline, ascent, descent);
         }
     }
     fragments.sort_by_key(|fragment| (fragment.depth, fragment.line));

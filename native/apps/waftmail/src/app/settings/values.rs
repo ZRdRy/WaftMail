@@ -186,6 +186,48 @@ pub fn ui_language(tag: &str) -> &'static str {
     UI_LANGUAGES.iter().find(|(v, _)| *v == tag).map_or("zh-CN", |(v, _)| v)
 }
 
+/// `uiLanguageForTag`: the interface language of one BCP 47 tag (zh-Hant-TW, en-GB, ja…),
+/// if supported. An explicit script wins over the region.
+pub fn ui_language_for_tag(tag: &str) -> Option<&'static str> {
+    let lower = tag.trim().replace('_', "-").to_lowercase();
+    let parts: Vec<&str> = lower.split('-').collect();
+    match parts[0] {
+        "zh" if parts.contains(&"hant") => Some("zh-Hant"),
+        "zh" if parts.contains(&"hans") => Some("zh-CN"),
+        "zh" if parts.iter().any(|p| matches!(*p, "tw" | "hk" | "mo")) => Some("zh-Hant"),
+        "zh" => Some("zh-CN"),
+        "en" => Some("en"),
+        "es" => Some("es"),
+        "fr" => Some("fr"),
+        "ja" => Some("ja"),
+        _ => None,
+    }
+}
+
+/// `detectUiLanguage`: the first supported language in the system's preference order;
+/// English (`FALLBACK_UI_LANGUAGE`) otherwise.
+pub fn detect_ui_language<S: AsRef<str>>(preferred: &[S]) -> &'static str {
+    preferred.iter().find_map(|tag| ui_language_for_tag(tag.as_ref())).unwrap_or("en")
+}
+
+/// `navigator.languages` as the desktop app's web view reports it: WebKit (macOS, Linux) gives
+/// only the first of the system's preferred languages, WebView2 (Windows) all of them.
+pub fn system_languages() -> Vec<String> {
+    let mut list: Vec<String> = sys_locale::get_locales().collect();
+    if !cfg!(target_os = "windows") {
+        list.truncate(1);
+    }
+    list
+}
+
+/// `PRIMARY_MODIFIER` (KeyCap.tsx): `⌘` on a Mac keyboard, `Ctrl+` elsewhere.
+pub const PRIMARY_MODIFIER: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+/// `DELETE_KEY`: the key that moves mail to the trash, as printed on this keyboard.
+const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
+/// `PRIMARY_MODIFIER + "A"` and `PRIMARY_MODIFIER + "K"`.
+const SELECT_ALL_KEY: &str = if cfg!(target_os = "macos") { "⌘A" } else { "Ctrl+A" };
+const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+
 pub fn lang_tag(lang: Lang) -> &'static str {
     match lang {
         Lang::ZhCn => "zh-CN",
@@ -269,7 +311,7 @@ pub fn format_bytes(bytes: i64) -> String {
 }
 
 /// The shortcut table of the chosen scheme (`shortcutPairs`): the action's source text and
-/// its keys. `⌘` and `⌫` are the Mac's `PRIMARY_MODIFIER` and `DELETE_KEY`.
+/// its keys, with this platform's `PRIMARY_MODIFIER` and `DELETE_KEY`.
 pub fn shortcut_pairs(preset: &str) -> Vec<(&'static str, &'static str)> {
     let gmail = preset == "gmail";
     let mut pairs = vec![
@@ -280,14 +322,14 @@ pub fn shortcut_pairs(preset: &str) -> Vec<(&'static str, &'static str)> {
         ("星标", "S"),
         ("连续多选", "⇧+点击 / ⇧↑↓"),
         ("选择或取消当前会话", "X"),
-        ("全选已加载的会话", "⌘A"),
+        ("全选已加载的会话", SELECT_ALL_KEY),
         ("移到文件夹", "V"),
         ("翻译邮件 / 显示原文", "T"),
         ("回复 / 回复全部 / 转发", if gmail { "R / A / F" } else { "R / ⇧R / F" }),
         ("AI 回复", "I"),
-        ("移至废纸篓", "⌫"),
+        ("移至废纸篓", DELETE_KEY),
         ("写新邮件", "C"),
-        ("命令与秒搜面板", "⌘K"),
+        ("命令与秒搜面板", PALETTE_KEY),
     ];
     pairs.shrink_to_fit();
     pairs
@@ -401,6 +443,32 @@ mod tests {
         assert_eq!(gmail[3], ("标为未读", "⇧I"));
         assert_eq!(gmail[10].1, "R / A / F");
         assert_eq!(modern[10].1, "R / ⇧R / F");
+        // KeyCap.tsx's keys for this keyboard.
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(modern[7].1, if mac { "⌘A" } else { "Ctrl+A" });
+        assert_eq!(gmail[12].1, if mac { "⌫" } else { "Del" });
+        assert_eq!(modern[14].1, if mac { "⌘K" } else { "Ctrl+K" });
+    }
+
+    #[test]
+    fn the_first_run_language_is_found_as_the_app_finds_it() {
+        // `uiLanguageForTag`: a script wins over the region.
+        assert_eq!(ui_language_for_tag("zh-Hant-CN"), Some("zh-Hant"));
+        assert_eq!(ui_language_for_tag("zh-Hans-HK"), Some("zh-CN"));
+        assert_eq!(ui_language_for_tag("zh_TW"), Some("zh-Hant"));
+        assert_eq!(ui_language_for_tag("zh-HK"), Some("zh-Hant"));
+        assert_eq!(ui_language_for_tag("zh"), Some("zh-CN"));
+        assert_eq!(ui_language_for_tag("en-GB"), Some("en"));
+        assert_eq!(ui_language_for_tag("ja-JP"), Some("ja"));
+        assert_eq!(ui_language_for_tag("fr-CA"), Some("fr"));
+        assert_eq!(ui_language_for_tag("es-419"), Some("es"));
+        assert_eq!(ui_language_for_tag("de-DE"), None);
+        // `detectUiLanguage`: the first supported one, else English.
+        assert_eq!(detect_ui_language(&["de-DE", "ja-JP", "en-US"]), "ja");
+        assert_eq!(detect_ui_language(&["de-DE"]), "en");
+        assert_eq!(detect_ui_language::<&str>(&[]), "en");
+        // Whatever this machine prefers, it is one of the six.
+        assert!(UI_LANGUAGES.iter().any(|(v, _)| *v == detect_ui_language(&system_languages())));
     }
 
     #[test]

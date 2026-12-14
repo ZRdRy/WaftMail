@@ -76,6 +76,47 @@ pub(crate) fn whitespace_hangs<B: Brush>(whitespace: Whitespace, style: &Style<B
     }
 }
 
+/// WAFTMAIL: the number of spaces between tab stops: CSS's initial `tab-size`, which neither the
+/// app nor the mail reader's style sheets change (Blitz doesn't map `tab-size`).
+pub(crate) const TAB_SIZE: f32 = 8.;
+
+/// WAFTMAIL: the advance of a preserved tab (`white-space: pre`, `pre-wrap`, `break-spaces`)
+/// that starts `x` from its line's start, as WebKit gives it (`FontCascade::tabWidth`): up to
+/// the next tab stop, the stops being [`TAB_SIZE`] spaces apart, or to the stop after it when
+/// less than half a space would be left. `shaped_advance` is the tab's own shaped advance, which
+/// is the font's space width: the system fonts the reader uses (the monospaced system font,
+/// Menlo, Helvetica and the like) map the tab to their space glyph.
+///
+/// `None` for anything else: a tab that collapses, and a tab whose font gives it no advance,
+/// keep their shaped advance.
+#[inline(always)]
+pub(crate) fn preserved_tab_advance<B: Brush>(
+    whitespace: Whitespace,
+    style: &Style<B>,
+    shaped_advance: f32,
+    x: f32,
+) -> Option<f32> {
+    if whitespace != Whitespace::Tab
+        || !matches!(
+            style.white_space_collapse,
+            WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+        )
+        || shaped_advance <= 0.
+    {
+        return None;
+    }
+    let stops = TAB_SIZE * shaped_advance;
+    let mut remainder = x % stops;
+    if remainder < 0. {
+        remainder += stops;
+    }
+    let mut advance = stops - remainder;
+    if advance < shaped_advance / 2. {
+        advance += stops;
+    }
+    Some(advance)
+}
+
 /// The advance of the logically trailing clusters of `atom` that hang past the line's end, and
 /// whether that is the atom in its entirety.
 ///

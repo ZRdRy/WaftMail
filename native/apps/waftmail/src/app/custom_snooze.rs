@@ -181,11 +181,15 @@ impl WaftApp {
         });
     }
 
-    /// A day clicked in the calendar: the field takes the date with its time (`didChooseDate`).
-    fn snooze_calendar_chose(&mut self, value: NaiveDateTime, cx: &mut Context<Self>) {
+    /// A day clicked in the calendar: the field takes the date with its time (`didChooseDate`);
+    /// nothing (Chromium's 清除) empties it.
+    fn snooze_calendar_chose(&mut self, value: Option<NaiveDateTime>, cx: &mut Context<Self>) {
         let Some(state) = self.custom_snooze.as_mut() else { return };
         let before = state.field.value();
-        state.field.set_value(value);
+        match value {
+            Some(value) => state.field.set_value(value),
+            None => state.field.clear(),
+        }
         if state.field.value() != before {
             state.error = false;
         }
@@ -220,6 +224,11 @@ impl WaftApp {
         // The dialog keeps its keys (`onKeyDown={(event) => event.stopPropagation()}`).
         cx.stop_propagation();
         let key = event.keystroke.key.as_str();
+        // The calendar drawn on Windows and Linux has the keyboard while it is open.
+        if crate::datetime_popover::key(&state.calendar, key) {
+            cx.notify();
+            return;
+        }
         let shift = event.keystroke.modifiers.shift;
         let plain = !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt;
         if key == "escape" {
@@ -307,12 +316,20 @@ impl WaftApp {
         let active = window.is_window_active();
         let now = local(self.snooze_clock_ms());
         let field_focused = state.focused == 0;
-        // The focused number: the system's selected-text colours (`highlight`, `highlighttext`).
-        let (highlight, highlight_text) = if t.dark {
-            (gpui::rgb(0x3f638b), gpui::rgb(0xffffff))
+        // The focused number. WebKit on macOS (html.css, `PLATFORM(COCOA)`): the control accent
+        // (#007aff, the default blue) behind white figures, in both themes, rounded 3px over the
+        // field's 1px padding, the line's full 20px. Elsewhere the selected-text colours
+        // (`highlight`, `highlighttext`) on the number alone: Chromium's (ui/native_theme's
+        // text selection, #3390ff) on Windows, Adwaita's accent (#3584e4) under WebKitGTK,
+        // white figures on both, in both themes. (Not compared with those systems' own.)
+        let (highlight, highlight_text, highlight_box) = if cfg!(target_os = "macos") {
+            (gpui::rgb(0x007aff), gpui::rgb(0xffffff), (0., 1., 20., 3.))
+        } else if cfg!(windows) {
+            (gpui::rgb(0x3390ff), gpui::rgb(0xffffff), (2., 0., 17., 0.))
         } else {
-            (gpui::rgb(0xb3d7ff), gpui::rgb(0x000000))
+            (gpui::rgb(0x3584e4), gpui::rgb(0xffffff), (2., 0., 17., 0.))
         };
+        let (highlight_top, highlight_pad, highlight_height, highlight_radius) = highlight_box;
         // Each part at WebKit's exact width: GPUI rounds a text element's width up to a whole
         // pixel, which would push every later number right.
         let parts: Vec<_> = (0..state.field.format.parts.len())
@@ -331,7 +348,15 @@ impl WaftApp {
                         .flex_none()
                         .child(crate::compose::exact::exact_box(width, 20.))
                         .when(lit, |d| {
-                            d.child(div().absolute().top(px(2.)).left_0().bg(highlight).child(crate::compose::exact::exact_box(width, 17.)))
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(highlight_top))
+                                    .left(px(-highlight_pad))
+                                    .rounded(px(highlight_radius))
+                                    .bg(highlight)
+                                    .child(crate::compose::exact::exact_box(width + 2. * highlight_pad, highlight_height)),
+                            )
                         })
                         .child(
                             div()
@@ -468,6 +493,8 @@ impl WaftApp {
                                             app.open_snooze_calendar(window, cx);
                                         }),
                                     )
+                                    // The calendar drawn on Windows and Linux (AppKit's is a window).
+                                    .children(crate::datetime_popover::overlay(&state.calendar, field_focused, lang))
                                     // Where the calendar hangs from, and the calendar kept up with
                                     // the value (closed once the field has lost the focus).
                                     .child({

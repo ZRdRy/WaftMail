@@ -335,11 +335,18 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         .await?;
     d.step("jump", report, cx).await?;
 
+    // The scan window widened to 168 hours: the older mail, now inside it, is asked about by
+    // itself and its to-do added.
+    d.act(cx, |app, _, cx| app.change_setting(Change::TodoScanHours(168), cx))?;
+    let report = d.wait("the older mail scanned", 60, cx, |app, _, _| app.todo_titled("Renew the domain").map(|_| app.todos_report())).await?;
+    d.step("wider", report, cx).await?;
+
     // Several writes asked for in one moment, and the app quit in that same moment, nothing
     // awaited in between: a to-do ticked (its 280 ms not run out), one renamed, one added,
     // the planning mail filed under 账单与订单 as 待回复, every unread mail in the inbox
-    // marked read, and a setting changed. The test reads the database once the app has gone
-    // (app/saves.rs); it counted the unread mail when this step before was reported.
+    // marked read, and a setting changed (which asks the model nothing). The test reads the
+    // database once the app has gone (app/saves.rs); it counted the unread mail when the
+    // step before was reported.
     let offsite = d.act(cx, |app, _, _| app.todo_titled("Book flights for the offsite"))?.ok_or("no offsite to-do")?;
     let slides = d.act(cx, |app, _, _| app.todo_titled("Send Bob the slides"))?.ok_or("no slides to-do")?;
     let planning = room.thread_id.clone().ok_or("the meeting room to-do has no conversation")?;
@@ -354,7 +361,7 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         app.file_threads(vec![planning], Some("receipt".into()), Some(true), cx);
         app.select_folder("inbox", None, cx);
         app.mark_all_read(cx);
-        app.change_setting(Change::TodoScanHours(168), cx);
+        app.change_setting(Change::TodoScanHours(24), cx);
     })?;
     println!("[todos-e2e] queued, quitting");
     Ok(())

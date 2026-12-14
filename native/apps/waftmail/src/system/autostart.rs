@@ -4,18 +4,21 @@
 //! text is the desktop's (`waftmail_core::system::autostart`), with this client's identifier
 //! and its `--data-dir`.
 //!
-//! The system is only touched with `WAFT_SYSTEM_AUTOSTART=1`. Otherwise (development and test
-//! runs, including the Settings e2e that turns the switch on) the entry is written under
+//! An installed copy registers with the system, as the desktop app does. A build that runs
+//! where cargo put it (any folder up from it holds cargo's `CACHEDIR.TAG`: development and
+//! test runs, including the Settings e2e that turns the switch on, and the copies
+//! scripts/e2e.sh runs) and, on the Mac, a binary outside an app bundle write the entry under
 //! `<data-dir>/autostart-preview/` instead, so it can be checked and nothing is left
-//! registered on the machine.
+//! registered on the machine. `WAFT_SYSTEM_AUTOSTART=1` registers anyway, `=0` never does.
 
 use std::path::{Path, PathBuf};
 
 use waftmail_core::models::AppSettings;
 use waftmail_core::system::autostart as desktop;
 
-/// This client's identifier (its GPUI `app_id`), apart from the desktop app's.
-pub const IDENTIFIER: &str = "app.waft.native";
+/// This client's identifier (its GPUI `app_id`): its own, or the desktop app's for the
+/// production identity (identity.rs), whose entry then replaces the desktop's.
+pub const IDENTIFIER: &str = crate::identity::IDENTIFIER;
 
 /// Where the entry goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,10 +47,16 @@ impl Backend {
         let target = |root: PathBuf| Target {
             identifier: IDENTIFIER.into(),
             exe: exe.clone(),
-            data_dir: Some(data_dir.to_path_buf()),
+            // This build's own location starts without `--data-dir`, as the desktop's entry.
+            data_dir: (!crate::identity::is_default_data_dir(data_dir)).then(|| data_dir.to_path_buf()),
             root,
         };
-        if std::env::var("WAFT_SYSTEM_AUTOSTART").as_deref() == Ok("1") {
+        let system = match std::env::var("WAFT_SYSTEM_AUTOSTART").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => crate::identity::installed_copy(&exe),
+        };
+        if system {
             match system_root() {
                 Some(root) => Backend::System(target(root)),
                 None => Backend::Off,
@@ -296,5 +305,22 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(Backend::for_run(None), Backend::Off);
+    }
+
+    #[test]
+    fn an_installed_copy_registers_and_a_build_does_not() {
+        let root = scratch("installed");
+        let build = root.join("target");
+        std::fs::create_dir_all(build.join("release")).unwrap();
+        std::fs::write(build.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+        assert!(!crate::identity::installed_copy(&build.join("release/waftmail-native")));
+        assert!(!crate::identity::installed_copy(&build.join("e2e-jobs/1/Waft.app/Contents/MacOS/waftmail-native")));
+        let app = if cfg!(target_os = "macos") { root.join("Applications/Waft.app/Contents/MacOS/waftmail-native") } else { root.join("bin/waftmail-native") };
+        assert!(crate::identity::installed_copy(&app));
+        if cfg!(target_os = "macos") {
+            assert!(!crate::identity::installed_copy(&root.join("bin/waftmail-native")), "a bare binary on the Mac");
+        }
+        // This test runs where cargo built it.
+        assert!(!crate::identity::installed_copy(&std::env::current_exe().unwrap()));
     }
 }

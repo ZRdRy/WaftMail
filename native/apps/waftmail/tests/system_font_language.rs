@@ -17,9 +17,9 @@ use gpui_platform_apple::AppleTextSystem;
 
 /// `lang` and text. Each is a `white-space: pre` span in a block of its own with `lang` set,
 /// in the interface's font list for the language and `text-autospace: normal`, at each size
-/// and weight; the width is its `getBoundingClientRect().width`. Kana in a `zh-CN` document
-/// isn't here: WebKit draws it from Hiragino there too, CoreText's cascade from the PingFang UI
-/// font doesn't (see Known gaps).
+/// and weight; the width is its `getBoundingClientRect().width`. Kana in a document that isn't
+/// Japanese is drawn from Hiragino's interface face too, as WebKit draws it (see "Kana in the
+/// Japanese UI font whatever the language").
 const TEXTS: &[(&str, &str)] = &[
     ("ja", "テスト"),
     ("ja", "あ"),
@@ -53,6 +53,11 @@ const TEXTS: &[(&str, &str)] = &[
     ("zh-CN", "Hello, world"),
     ("zh-CN", "“a"),
     ("zh-CN", "第①条"),
+    ("zh-CN", "テスト"),
+    ("zh-CN", "あ1"),
+    ("zh-Hant", "テスト"),
+    ("en", "テスト"),
+    ("es", "ー"),
 ];
 
 const SIZES: [f32; 5] = [11., 12.5, 13., 14., 16.];

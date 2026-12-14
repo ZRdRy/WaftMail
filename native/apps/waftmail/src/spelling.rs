@@ -215,11 +215,13 @@ pub fn after_typing(marks: &mut Marks, text: &str, caret: usize, typed: usize, k
     let last = text[..caret].chars().next_back()?;
     let previous = caret - last.len_utf8();
     let (p1, p2) = (word_start(text, previous), word_start(text, caret));
-    if p1 == p2 {
-        return None;
-    }
     // The paragraph the typed character ends (a line break typed ends the one before it).
     let start = paragraph_start(text, previous);
+    // Typing within a word checks nothing, but a paragraph's first character is checked (a
+    // quote opening it becomes “ at once, as WebKit's does).
+    if p1 == p2 && previous != start {
+        return None;
+    }
     let found = check(&text[start..caret], kinds);
     // The word typing left: the segment ending where the typed character starts.
     let left = word_start(text, previous)..previous;
@@ -531,6 +533,8 @@ mod tests {
         let (text, marks) = type_out("say \"hi\" a -- it's x--y omw ", substitutions());
         assert_eq!(text, "say “hi” a — it’s x—y On my way! ");
         assert!(marks.marks.is_empty());
+        // A quote opening the text, as WebKit's body did with `"so" `.
+        assert_eq!(type_out("\"so\" wrold ", substitutions()).0, "“so” wrold ");
         // Without the checks, as typed.
         assert_eq!(type_out("say \"hi\" -- omw ", 0).0, "say \"hi\" -- omw ");
     }

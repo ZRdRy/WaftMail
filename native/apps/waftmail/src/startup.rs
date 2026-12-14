@@ -201,7 +201,7 @@ pub fn run_failure(issue: StartupIssue, lang: Lang, theme: ThemeChoice, window_s
             }),
             window_background: WindowBackgroundAppearance::Opaque,
             window_min_size: Some(size(px(740.), px(560.))),
-            app_id: Some("app.waft.native".into()),
+            app_id: Some(crate::identity::IDENTIFIER.into()),
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {

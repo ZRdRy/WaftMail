@@ -491,7 +491,28 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
             break;
         }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err(format!("the archive did not reach the server: {left} waiting, inbox {inbox:?}, archive {archive:?}"));
+            // What the conversation holds now (an Inbox sync drops the moved original until the
+            // Archive's copy is read) and how the account's last sync went.
+            let (core2, t) = (core.clone(), thread.clone());
+            let held = cx
+                .background_executor()
+                .spawn(async move { core2.get_thread_detail(&t, false) })
+                .await
+                .map_err(|e| e.message().to_owned())?
+                .map(|d| {
+                    d.messages
+                        .iter()
+                        .map(|m| format!("{} [{}] uid {:?} sent {} draft {} {:?}", m.subject, m.id, m.remote_uid, m.is_sent, m.is_draft, m.local_state))
+                        .collect::<Vec<_>>()
+                });
+            let status = core
+                .sync_statuses()
+                .into_iter()
+                .find(|s| s.account_id == account_id)
+                .map(|s| format!("{} {:?} ({} waiting)", s.state, s.detail, s.pending_ops_count));
+            return Err(format!(
+                "the archive did not reach the server: {left} waiting, inbox {inbox:?}, archive {archive:?}; the conversation holds {held:?}; sync {status:?}"
+            ));
         }
         pause(cx, 100).await;
     }

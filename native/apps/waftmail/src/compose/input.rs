@@ -242,6 +242,11 @@ impl TextInput {
         &self.content
     }
 
+    /// An input method is composing (`isComposing`): its keys are its own.
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = text.to_owned();
         self.spelling.clear();

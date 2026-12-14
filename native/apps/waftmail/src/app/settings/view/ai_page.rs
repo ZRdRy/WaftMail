@@ -147,7 +147,8 @@ impl WaftApp {
 
     pub(super) fn ai_page(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let Some(page) = self.settings.ai.page.as_ref() else { return Vec::new() };
-        let (detail, pane, arrived) = (page.detail, page.pane, page.arrived);
+        let (pane, arrived, leaving) = (page.pane, page.arrived, page.leaving);
+        let detail = leaving.map_or(page.detail, |l| l.0);
         let blocks = match detail {
             Some(detail) => self.ai_detail_page(detail, measuring, window, cx),
             None => {
@@ -159,13 +160,25 @@ impl WaftApp {
                 blocks
             }
         };
-        // `AI_PAGE`: the page arriving slides in from the side it comes from and fades in.
+        // `AI_PAGE.leave`: the page going fades out and moves 14px away from the side the next
+        // comes from, in 120ms.
+        if let Some((_, to, since)) = leaving.filter(|_| !measuring) {
+            let column = div().flex().flex_col().gap(px(20.)).children(blocks);
+            let key = super::super::ai::instant_key(since) as usize;
+            return vec![div().child(column.with_animation(
+                ("ai-page-leaves", key),
+                gpui::Animation::new(super::super::ai::AI_PAGE_LEAVE).with_easing(|d| EASE_APPLE.at(d)),
+                move |el, d| el.opacity(1. - d).relative().left(px(if crate::motion::reduced_motion() { 0. } else { -to * 14. * d })),
+            ))];
+        }
+        // `AI_PAGE.shown`: the page arriving slides in from the side it comes from and fades in.
         let Some((key, from)) = arrived.filter(|_| !measuring) else { return blocks };
         let column = div().flex().flex_col().gap(px(20.)).children(blocks);
         vec![div().child(column.with_animation(
             ("ai-page-arrives", key),
             gpui::Animation::new(Duration::from_millis(240)).with_easing(|d| EASE_APPLE.at(d)),
-            move |el, d| el.opacity(d).relative().left(px(from * 22. * (1. - d))),
+            // Under Reduce Motion framer jumps `x`; the opacity still fades in.
+            move |el, d| el.opacity(d).relative().left(px(if crate::motion::reduced_motion() { 0. } else { from * 22. * (1. - d) })),
         ))]
     }
 

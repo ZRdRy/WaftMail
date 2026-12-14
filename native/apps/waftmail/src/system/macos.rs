@@ -82,6 +82,7 @@ unsafe extern "C" {
     fn waft_native_frontmost_app() -> *mut c_char;
     // macos/notch.m, for tests
     fn waft_native_notch_click() -> bool;
+    fn waft_native_notch_hover(inside: bool);
     fn waft_native_notch_button_word() -> *mut c_char;
     fn waft_native_capture_opened_links(capture: bool);
     fn waft_native_opened_links() -> *mut c_char;
@@ -339,6 +340,11 @@ pub fn frontmost_app() -> String {
 /// Clicks the live notch panel's button; false with no panel open.
 pub fn notch_click() -> bool {
     unsafe { waft_native_notch_click() }
+}
+
+/// The pointer onto the live notch panel (`inside`) or off it.
+pub fn notch_hover(inside: bool) {
+    unsafe { waft_native_notch_hover(inside) }
 }
 
 /// The word on the live notch panel's button.

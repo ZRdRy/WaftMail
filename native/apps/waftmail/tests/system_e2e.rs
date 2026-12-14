@@ -40,6 +40,7 @@ fn data_dir(name: &str) -> PathBuf {
 /// Runs the app to the end (or kills it after `limit`) and returns its `system:` lines.
 /// The sample mailbox's first conversation as `--seed` writes it (its id in the database is
 /// the account's and the fixture's together; the bare `t01` names it only in sample mode).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SEEDED_T01: &str = "acct-personal:th:t01";
 
 fn run(args: &[&str], envs: &[(&str, &Path)], limit: Duration) -> Vec<String> {
@@ -381,6 +382,65 @@ fn a_second_launch_on_the_same_data_directory_hands_over_to_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 启动时最小化到后台, as a restart finds it: with the setting saved, a launch with no flags
+/// keeps the main window out of sight (it is let go after the wait, which only a window that
+/// was never on screen is), and a second launch, as the Dock or the tray's 打开 Waft does,
+/// builds it and shows it.
+#[test]
+fn starting_minimized_from_settings_keeps_the_window_away_until_asked() {
+    let _serial = serial();
+    let dir = data_dir("minimized");
+    let d = dir.to_str().unwrap();
+    // The first run makes the mailbox; then the setting is saved as Settings saves it.
+    run(&["--data-dir", d, "--seed", "--demo", "system-frame"], &[], Duration::from_secs(60));
+    let mut settings = waftmail_core::models::AppSettings::default();
+    settings.start_minimized = true;
+    let db = rusqlite::Connection::open(dir.join("waftmail.sqlite")).expect("open the test database");
+    db.execute(
+        "INSERT INTO kv_settings (key, value_json) VALUES ('app_settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![serde_json::to_string(&settings).unwrap()],
+    )
+    .expect("store the settings");
+    drop(db);
+    // Past the welcome, which would hold the window (tourActive).
+    set_ui_value(&dir, "firstRun.intro", "1");
+    set_ui_value(&dir, "firstRun.tour", "1");
+    let mut first = app()
+        .args(["--data-dir", d])
+        .env("WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS", "2")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = first.stderr.take().unwrap();
+    let _first = Running(first);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let heard = |want: &str, within: Duration| {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+                eprintln!("{line}");
+                if line.contains(want) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    assert!(heard("main window released in the background", Duration::from_secs(45)), "the window started minimized was not let go: it was on screen, or held");
+    let second = app().args(["--data-dir", d]).stdout(Stdio::null()).output().unwrap();
+    assert!(second.status.success(), "{second:?}");
+    assert!(heard("another launch on this data directory (show)", Duration::from_secs(10)));
+    assert!(heard("main window built again", Duration::from_secs(20)), "a second launch did not bring the window");
+    drop(_first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Stores a `ui.` value as the app saves one, between runs (the app is not running): through
 /// rusqlite, as tests/support/db.rs reads, so no sqlite3 program is needed (Windows has none).
 fn set_ui_value(dir: &Path, key: &str, value: &str) {
@@ -418,6 +478,13 @@ fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     let gone = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
     assert_eq!(line(&gone, "frame "), centred);
     let _ = std::fs::remove_dir_all(&dir);
+    // An odd size, whose centre falls between pixels (x 319.5 on a 1920-wide screen): opened
+    // at a whole point, as tao centres the desktop window, it is the size asked for.
+    let odd = data_dir("frame-odd");
+    let lines = run(&["--data-dir", odd.to_str().unwrap(), "--seed", "--size", "1281x821", "--demo", "system-frame"], &[], Duration::from_secs(60));
+    let got = line(&lines, "frame ").to_owned();
+    assert!(got.ends_with(" 1281 821"), "{got}; {}", line(&lines, "place "));
+    let _ = std::fs::remove_dir_all(&odd);
 }
 
 /// Says something on the test's own output even when the test passes (libtest keeps only
@@ -437,7 +504,9 @@ fn new_mail_is_announced_only_in_the_background_and_a_click_opens_it() {
     let dir = data_dir("notify");
     let log = dir.with_extension("notify.jsonl");
     let _ = std::fs::remove_file(&log);
-    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-notify"], &[("WAFT_NOTIFY_LOG", &log)], Duration::from_secs(60));
+    // In 简体中文 whatever the machine's language (a new data directory saves the language it
+    // opens in, the system's unless --lang says).
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--lang", "zh-CN", "--demo", "system-notify"], &[("WAFT_NOTIFY_LOG", &log)], Duration::from_secs(60));
     assert_eq!(line(&lines, "notify in front "), "notify in front 0");
     assert_eq!(line(&lines, "notify hidden "), "notify hidden 1");
     let body = line(&lines, "notify body ");
@@ -482,8 +551,8 @@ fn the_permission_rows_buttons_ask_and_open_the_settings() {
 }
 
 /// The live notch panel's button, clicked: 复制 puts the code on the clipboard, marked for
-/// clipboard managers to skip, says 已复制 and folds the panel 1.1 s later; 打开链接 opens
-/// the link and folds it at once. The clipboard is put back as it was; the link (a loopback
+/// clipboard managers to skip, says 已复制 and folds the panel 2.1 s later, even with the
+/// pointer over it; 打开链接 opens the link and folds it at once. The clipboard is put back as it was; the link (a loopback
 /// address) is recorded rather than opened.
 #[cfg(target_os = "macos")]
 #[test]
@@ -493,7 +562,7 @@ fn the_notch_buttons_copy_the_code_and_open_the_link() {
     assert_eq!(line(&lines, "notch code word "), "notch code word 复制");
     assert_eq!(line(&lines, "notch copy clicked "), "notch copy clicked true word 已复制 clipboard 482915 (concealed)");
     let folded: f64 = line(&lines, "notch folded after copy ")["notch folded after copy ".len()..].trim_end_matches('s').parse().unwrap();
-    assert!((0.9..2.5).contains(&folded), "folded {folded}s after 复制 (notch.m: 1.1 s)");
+    assert!((2.0..3.0).contains(&folded), "folded {folded}s after 复制 (notch.m: kCopiedFor 2.1 s, then the fold)");
     assert_eq!(line(&lines, "notch link word "), "notch link word Open Link");
     assert_eq!(line(&lines, "notch open clicked "), "notch open clicked true");
     let folded: f64 = line(&lines, "notch folded after open ")["notch folded after open ".len()..].trim_end_matches('s').parse().unwrap();
@@ -538,13 +607,28 @@ fn mail(id: &str, subject: &str, minutes_ago: i64) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The process's CPU time so far, in seconds (`ps -o time`: [[h:]m:]s.ss).
+/// The process's CPU time so far, in seconds (`ps -o time`: [[h:]m:]s.ss). Windows has no
+/// `ps`: there it is the process's TotalProcessorTime (until CI run 49243933301 the samples
+/// read -1 there and the idle share was not measured).
+#[cfg(windows)]
+fn cpu_seconds(pid: u32) -> f64 {
+    let script = format!("[string]::Format([cultureinfo]::InvariantCulture, '{{0}}', (Get-Process -Id {pid}).TotalProcessorTime.TotalSeconds)");
+    let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().expect("the process's CPU time")
+}
+
+#[cfg(not(windows))]
 fn cpu_seconds(pid: u32) -> f64 {
     let out = Command::new("ps").args(["-o", "time=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().split(':').fold(0., |total, part| total * 60. + part.trim().parse::<f64>().unwrap_or(0.))
 }
 
+/// `ps -o %cpu` (-1 on Windows, which has no `ps`: the share above is measured there all the
+/// same).
 fn cpu_percent(pid: u32) -> f64 {
+    if cfg!(windows) {
+        return -1.;
+    }
     let out = Command::new("ps").args(["-o", "%cpu=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-1.)
 }
@@ -584,7 +668,8 @@ fn mail_keeps_syncing_in_the_background_and_the_app_idles() {
         .env("SSL_CERT_FILE", &ca)
         .env("WAFT_NOTIFY_LOG", &log)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        // Kept for the failure message below.
+        .stderr(std::fs::File::create(root.join("stderr.log")).unwrap())
         .spawn()
         .unwrap();
     let stdout = child.stdout.take().unwrap();
@@ -627,6 +712,7 @@ fn mail_keeps_syncing_in_the_background_and_the_app_idles() {
     assert!(share < 1.0, "{share:.2}% of a core while idle in the background");
     // New mail while hidden: synced through IDLE and announced.
     assert!(!log.exists(), "nothing was announced before new mail came");
+    let commands_before = imap.state.lock().unwrap().log.len();
     imap.deliver_to_inbox(mail("third@example.test", "Third", 0));
     let started = Instant::now();
     let text = loop {
@@ -635,7 +721,14 @@ fn mail_keeps_syncing_in_the_background_and_the_app_idles() {
                 break text;
             }
         }
-        assert!(started.elapsed() < Duration::from_secs(60), "new mail was not announced");
+        if started.elapsed() > Duration::from_secs(60) {
+            // What the app said and asked the server after the delivery, to tell a sync that
+            // never ran from a notification that was held back.
+            let said: Vec<String> = rx.try_iter().collect();
+            let asked: Vec<String> = imap.state.lock().unwrap().log[commands_before..].to_vec();
+            let stderr = std::fs::read_to_string(root.join("stderr.log")).unwrap_or_default();
+            panic!("new mail was not announced\nstdout since hidden: {said:#?}\nIMAP commands since the delivery: {asked:#?}\nstderr:\n{stderr}");
+        }
         std::thread::sleep(Duration::from_millis(200));
     };
     eprintln!("announced after {:.1}s: {}", started.elapsed().as_secs_f64(), text.trim());
@@ -643,5 +736,53 @@ fn mail_keeps_syncing_in_the_background_and_the_app_idles() {
     assert_eq!(notice["title"], "Waft");
     assert_eq!(notice["body"], "你有新邮件。");
     assert!(notice["thread"].is_string());
+    // 刘海验证码 (macOS): a sign-in code that comes in while Waft is in the background opens
+    // the notch, which alone announces it, and folds after notch.m's kShownFor (15 s). With
+    // the switch off (the demo turns it off as Settings saves it), the next code is
+    // announced as new mail and the notch stays shut (sign_in_notch.rs `present`).
+    #[cfg(target_os = "macos")]
+    {
+        let said = |want: &str, within: Duration| {
+            let started = Instant::now();
+            loop {
+                let left = within.checked_sub(started.elapsed()).unwrap_or_else(|| panic!("no \"{want}\" within {within:?}"));
+                let line = rx.recv_timeout(left).unwrap_or_else(|_| panic!("no \"{want}\" within {within:?}"));
+                eprintln!("{line}");
+                if line == want {
+                    return started.elapsed();
+                }
+            }
+        };
+        let announced = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+        imap.deliver_to_inbox(code_mail("code-1@example.test", "482913"));
+        let opened = said("system: background notch shown true", Duration::from_secs(60));
+        assert_eq!(announced(), 1, "a code the notch shows is announced by the notch alone");
+        let folded = said("system: background notch shown false", Duration::from_secs(60));
+        eprintln!("notch opened {:.1}s after the code was delivered, folded {:.1}s later", opened.as_secs_f64(), folded.as_secs_f64());
+        assert!(folded >= Duration::from_secs(14), "folded after {folded:?} (notch.m: kShownFor 15 s)");
+        said("system: background notch switch off true", Duration::from_secs(10));
+        imap.deliver_to_inbox(code_mail("code-2@example.test", "730164"));
+        let started = Instant::now();
+        while announced() < 2 {
+            assert!(started.elapsed() < Duration::from_secs(60), "the code was not announced with the notch off");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let notice: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().nth(1).unwrap()).unwrap();
+        assert_eq!(notice["body"], "你有新邮件。");
+        std::thread::sleep(Duration::from_secs(2));
+        let later: Vec<String> = rx.try_iter().collect();
+        assert!(!later.iter().any(|l| l == "system: background notch shown true"), "the notch opened with the switch off: {later:?}");
+        eprintln!("with 刘海验证码 off the code was announced after {:.1}s and the notch stayed shut", started.elapsed().as_secs_f64());
+    }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sign-in letter with a one-time code, as privacy.rs `extract_otp_code` reads one.
+#[cfg(target_os = "macos")]
+fn code_mail(id: &str, code: &str) -> Vec<u8> {
+    let date = chrono::Utc::now().to_rfc2822();
+    format!(
+        "From: Example <account@example.test>\r\nTo: idle@example.test\r\nSubject: Your sign-in verification code\r\nDate: {date}\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour one-time verification code is {code}.\r\n"
+    )
+    .into_bytes()
 }

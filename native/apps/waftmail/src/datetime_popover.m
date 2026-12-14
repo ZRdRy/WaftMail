@@ -210,7 +210,7 @@ void waft_date_picker_close(void *handle)
 
 // For tests/calendar_e2e.rs: a click at (x, y) points from the calendar's top left, sent to its
 // window as a person's would arrive; the picker's date; whether the window is on screen.
-void waft_date_picker_click(void *handle, double x, double y)
+int waft_date_picker_click(void *handle, double x, double y)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
     NSWindow *window = picker.window;
@@ -225,6 +225,24 @@ void waft_date_picker_click(void *handle, double x, double y)
     // returns (where the system reports no button down, as on CI's machines, the loop waits).
     [NSApp postEvent:up atStart:YES];
     [window sendEvent:down];
+    // Where the press was taken without such a loop (a click recogniser, which waits for the
+    // release through the window), the release is still queued: it goes the same way now.
+    // 1: the press's loop took the release; 2: it was handed over here.
+    NSEvent *left = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+    if (!left)
+        return 1;
+    [window sendEvent:left];
+    return 2;
+}
+
+// The class of the view under `x`, `y` (from the calendar's top left), for the test's log.
+void waft_date_picker_hit(void *handle, double x, double y, char *out, unsigned long size)
+{
+    WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
+    NSView *content = picker.window.contentView;
+    NSPoint point = [content convertPoint:NSMakePoint(x, NSHeight(picker.window.frame) - y) fromView:nil];
+    NSView *hit = [content hitTest:point];
+    strlcpy(out, hit ? NSStringFromClass([hit class]).UTF8String : "none", size);
 }
 
 // Where a day of the month the calendar shows is drawn, from its top left: the grid starts

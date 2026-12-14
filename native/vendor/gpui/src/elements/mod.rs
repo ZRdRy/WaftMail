@@ -7,6 +7,8 @@ mod div;
 mod image_cache;
 mod img;
 mod list;
+// WAFTMAIL: `transform: scale()`.
+mod scaled;
 mod surface;
 mod svg;
 mod text;
@@ -21,6 +23,7 @@ pub use div::*;
 pub use image_cache::*;
 pub use img::*;
 pub use list::*;
+pub use scaled::*;
 pub use surface::*;
 pub use svg::*;
 pub use text::*;

@@ -16,6 +16,9 @@
 //! blocked, trackers blocked, every `cid:` given export-frames.mjs's inline picture), then the
 //! reader document for the theme (`dark` is the dark-dimmed reader, with dark layers 1 and 2).
 //! Snapshots are named `fixture-<slug>` as export-frames.mjs names the same mails.
+//!
+//! `--time-open N`: no snapshots; each mail is opened N times off screen as the reader opens it
+//! and the time of each step is printed (see `headless::time_open`).
 
 mod headless;
 
@@ -161,6 +164,10 @@ fn main() {
     // The reader paper behind the frame (--waftmail-paper): light #ffffff, dark #17181c.
     let background = if theme == "light" { 0xffffff } else { 0x17181c };
 
+    if let Some(rounds) = flag("--time-open").and_then(|n| n.parse().ok()) {
+        headless::time_open(jobs, width, appearance, background, scale.unwrap_or(1.0), rounds);
+        return;
+    }
     if let Some(scale) = scale {
         headless::run(jobs, width, max_height, appearance, background, scale, &out);
         return;

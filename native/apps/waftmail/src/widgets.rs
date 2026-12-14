@@ -134,8 +134,10 @@ pub fn px_f(v: f32) -> Pixels {
 /// The interface's `font-feature-settings` (src/styles/index.css, `html, body, #root`), which every
 /// element of the document inherits, form controls too (Tailwind's preflight). In San
 /// Francisco: the open "4", another "J", ":" and "+". `main` makes them every font's default
-/// (`gpui::set_default_font_features`); mail is drawn without them (`Smoothed`). Preflight
-/// resets them on `code`, `kbd`, `samp` and `pre`, all in SF Mono here, which has none of them.
+/// (`gpui::set_default_font_features`); mail is drawn without them (`Smoothed`), and so is the
+/// compose editor, where TipTap's `font-feature-settings: "liga" 0` replaces them (rich-text's
+/// fonts name them off). Preflight resets them on `code`, `kbd`, `samp` and `pre`, all in SF
+/// Mono here, which has none of them.
 pub fn interface_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(["cv02", "cv03", "cv04", "cv11"].map(|tag| (tag.into(), 1)).to_vec()))
 }
@@ -206,7 +208,8 @@ mod tests {
     /// `interface_font_features` is the stylesheet's list, which is set once, on the document.
     #[test]
     fn interface_font_features_are_the_stylesheets() {
-        let css = include_str!("../../../../src/styles/index.css");
+        // A Windows checkout has CRLF line ends outside native/ (CI run 49243933301).
+        let css = include_str!("../../../../src/styles/index.css").replace("\r\n", "\n");
         assert_eq!(css.matches("font-feature-settings").count(), 1, "the stylesheet sets features in more places");
         let document = css.split("html,\nbody,\n#root {").nth(1).expect("the html, body, #root rule");
         let rule = &document[..document.find('}').expect("the rule's end")];

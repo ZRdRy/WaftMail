@@ -11,8 +11,8 @@ use crate::i18n::Lang;
 
 /// Where the services the user agreed to send excerpts to are kept: the UI-values store
 /// (`kv_settings` row `ui.aiReviewConsent`), a JSON array of service addresses. The WebView
-/// kept it in `localStorage["waftmail.aiReviewConsent"]`, which the native client cannot
-/// read; nothing is carried over, so each service is asked about once again.
+/// kept it in `localStorage["waftmail.aiReviewConsent"]`, in the same form; crate::web_storage
+/// brings it over once, on the first start (not on Windows).
 pub const CONSENT_KEY: &str = "aiReviewConsent";
 
 /// `PHISHING_HINT_THRESHOLD`: a phishing trait is mentioned from this probability up.
@@ -348,6 +348,39 @@ pub fn show_advisory(analysis: Option<&SecurityAnalysis>, has_hints: bool, auth:
     }
 }
 
+/// The details dialog's buttons, in the order Tab visits them (the document's).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Control {
+    /// ✕ in the header, which Radix focuses when the dialog opens.
+    Close,
+    /// 核验这封邮件的发件域.
+    Verify,
+    /// 查询域名记录.
+    Lookup,
+    /// 配置 AI.
+    ConfigureAi,
+    /// AI 深度复核.
+    Review,
+    /// 将这封邮件移入垃圾邮件.
+    Spam,
+}
+
+/// Where Tab (`backwards`: Shift-Tab) takes the focus from `current` among `controls` (each
+/// with whether it can take it: a `disabled` button can't). Radix's `FocusScope loop
+/// trapped`: it goes round and never leaves the dialog; from a button that is gone or
+/// disabled, Tab starts from the first and Shift-Tab from the last.
+pub fn next_control(controls: &[(Control, bool)], current: Control, backwards: bool) -> Control {
+    let open: Vec<Control> = controls.iter().filter(|(_, enabled)| *enabled).map(|(c, _)| *c).collect();
+    let n = open.len();
+    match (open.iter().position(|c| *c == current), backwards) {
+        _ if n == 0 => current,
+        (Some(i), false) => open[(i + 1) % n],
+        (Some(i), true) => open[(i + n - 1) % n],
+        (None, false) => open[0],
+        (None, true) => open[n - 1],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,5 +601,23 @@ mod tests {
         assert_eq!(blocked_label(Lang::ZhCn, 2, &["Mailchimp".into()]).as_deref(), Some("已拦截 2 个追踪像素"));
         assert_eq!(blocked_label(Lang::ZhCn, 1, &["微型远程图片".into()]).as_deref(), Some("已拦截 1 个疑似追踪资源"));
         assert_eq!(vendor_title(Lang::ZhCn, 2, &["Mailchimp".into(), "HubSpot".into()]).as_deref(), Some("已拦截追踪像素（Mailchimp和HubSpot）"));
+    }
+
+    #[test]
+    fn tab_goes_round_the_dialogs_buttons_and_skips_disabled_ones() {
+        use Control::*;
+        // A danger mail with verification, AI not set up, 查询域名记录 running.
+        let controls = [(Close, true), (Verify, true), (Lookup, false), (ConfigureAi, true), (Review, true), (Spam, true)];
+        assert_eq!(next_control(&controls, Close, false), Verify);
+        assert_eq!(next_control(&controls, Verify, false), ConfigureAi, "the running lookup is disabled");
+        assert_eq!(next_control(&controls, Spam, false), Close, "round to the first");
+        assert_eq!(next_control(&controls, Close, true), Spam, "Shift-Tab round to the last");
+        assert_eq!(next_control(&controls, ConfigureAi, true), Verify);
+        // From a button that has gone (移入垃圾邮件 after the move) or is disabled now.
+        let fewer = [(Close, true), (Lookup, true), (Review, false)];
+        assert_eq!(next_control(&fewer, Spam, false), Close);
+        assert_eq!(next_control(&fewer, Review, true), Lookup);
+        // Nothing to go to: the focus stays.
+        assert_eq!(next_control(&[(Close, false)], Close, false), Close);
     }
 }

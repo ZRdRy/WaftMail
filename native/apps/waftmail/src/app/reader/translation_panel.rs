@@ -523,11 +523,18 @@ impl WaftApp {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(t.ink_2)
-                    .child(icon("loader-circle", 14., t.ink_2).with_animation(
-                        "translation-panel-spin",
-                        Animation::new(Duration::from_secs(1)).repeat(),
-                        |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-                    ))
+                    // `animate-spin motion-reduce:animate-none`: still under Reduce Motion.
+                    .child(if crate::motion::reduced_motion() {
+                        icon("loader-circle", 14., t.ink_2).into_any_element()
+                    } else {
+                        icon("loader-circle", 14., t.ink_2)
+                            .with_animation(
+                                "translation-panel-spin",
+                                Animation::new(Duration::from_secs(1)).repeat(),
+                                |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+                            )
+                            .into_any_element()
+                    })
                     .child(div().flex_1().child(lang.t(if translating { "正在翻译…" } else { "生成中…" })))
                     .when(!translating, |d| {
                         d.child(

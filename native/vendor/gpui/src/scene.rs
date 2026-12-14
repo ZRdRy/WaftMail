@@ -79,6 +79,9 @@ pub struct Scene {
     /// backdrop was skipped, or `None` outside any.
     backdrop_roots: Vec<Option<DrawOrder>>,
     animations: Vec<SpriteAnimation>,
+    /// WAFTMAIL: the scale applied to what is inserted now, in device pixels, and the content
+    /// mask outside the scaled subtree that still clips it (see [`crate::Window::with_paint_scale`]).
+    pub(crate) paint_scale: Option<(PaintScale, ContentMask<ScaledPixels>)>,
 }
 
 #[expect(missing_docs)]
@@ -102,6 +105,7 @@ impl Scene {
         self.open_backdrops.clear();
         self.backdrop_roots.clear();
         self.animations.clear();
+        self.paint_scale = None;
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -260,7 +264,11 @@ impl Scene {
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
-    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
+    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
+        // WAFTMAIL: inside a scaled subtree, the primitive is moved and sized as it is drawn.
+        if let Some((scale, outer)) = &self.paint_scale {
+            scale.apply_to(&mut primitive, outer);
+        }
         let clipped_bounds = primitive.clipped_bounds();
         if clipped_bounds.is_empty() {
             return false;
@@ -298,7 +306,14 @@ impl Scene {
     ///
     /// Backdrops are ordered by their whole bounds, which is what they sample, not only the
     /// part their content mask shows.
-    pub fn start_backdrop(&mut self, backdrop: Backdrop) {
+    pub fn start_backdrop(&mut self, mut backdrop: Backdrop) {
+        // WAFTMAIL: inside a scaled subtree, sampled where it is drawn.
+        if let Some((scale, outer)) = &self.paint_scale {
+            backdrop.bounds = scale.bounds(backdrop.bounds);
+            backdrop.content_mask = scale.mask(&backdrop.content_mask, outer);
+            backdrop.corner_radii = scale.corners(backdrop.corner_radii);
+            backdrop.blur_radius = scale.length(backdrop.blur_radius);
+        }
         let index = self.paint_operations.len();
         self.paint_operations
             .push(PaintOperation::StartBackdrop(backdrop));
@@ -415,6 +430,13 @@ impl Scene {
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+        // WAFTMAIL: what is replayed was scaled when it was first inserted.
+        let paint_scale = self.paint_scale.take();
+        self.replay_unscaled(range, prev_scene);
+        self.paint_scale = paint_scale;
+    }
+
+    fn replay_unscaled(&mut self, range: Range<usize>, prev_scene: &Scene) {
         for operation in &prev_scene.paint_operations[range] {
             match operation {
                 PaintOperation::Primitive(primitive) => {
@@ -1591,10 +1613,278 @@ impl From<PaintedPath> for Primitive {
     }
 }
 
+
+/// WAFTMAIL: a uniform scale about a point, as CSS `transform: scale()` draws an element and
+/// what it contains about its `transform-origin`: a point `p` goes to `scale * p + offset`.
+/// [`crate::Window::with_paint_scale`] applies one to everything painted in a subtree (quads, borders,
+/// shadows, text, icons, pictures, paths, backdrops) and to its hitboxes. Glyphs and icons keep
+/// the raster made for their unscaled size and are stretched as they are drawn, as a browser
+/// does while a transform animates; at a scale of 1 nothing is touched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintScale {
+    /// The factor lengths are multiplied by.
+    pub scale: f32,
+    /// Where the point at the origin of the coordinate space goes.
+    pub offset: Point<f32>,
+}
+
+impl PaintScale {
+    /// Scales by `scale` about `origin`, which stays where it is.
+    pub fn about(origin: Point<f32>, scale: f32) -> Self {
+        Self {
+            scale,
+            offset: Point::new(origin.x * (1. - scale), origin.y * (1. - scale)),
+        }
+    }
+
+    /// This scale, then `outer`: a scaled subtree inside another.
+    pub fn within(self, outer: PaintScale) -> Self {
+        Self {
+            scale: self.scale * outer.scale,
+            offset: Point::new(
+                outer.scale * self.offset.x + outer.offset.x,
+                outer.scale * self.offset.y + outer.offset.y,
+            ),
+        }
+    }
+
+    /// The same scale in device pixels, for logical pixels `scale_factor` device pixels wide.
+    pub fn in_device_pixels(self, scale_factor: f32) -> Self {
+        Self {
+            scale: self.scale,
+            offset: Point::new(self.offset.x * scale_factor, self.offset.y * scale_factor),
+        }
+    }
+
+    /// Where the point `(x, y)` goes.
+    pub fn map(&self, x: f32, y: f32) -> Point<f32> {
+        Point::new(self.scale * x + self.offset.x, self.scale * y + self.offset.y)
+    }
+
+    /// A length scaled.
+    pub fn length(&self, length: ScaledPixels) -> ScaledPixels {
+        ScaledPixels(length.0 * self.scale)
+    }
+
+    /// Where `bounds` goes, in device pixels.
+    pub fn bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        let origin = self.map(bounds.origin.x.0, bounds.origin.y.0);
+        Bounds {
+            origin: Point::new(ScaledPixels(origin.x), ScaledPixels(origin.y)),
+            size: Size {
+                width: self.length(bounds.size.width),
+                height: self.length(bounds.size.height),
+            },
+        }
+    }
+
+    /// Where `bounds` goes, in logical pixels.
+    pub fn logical_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let origin = self.map(bounds.origin.x.0, bounds.origin.y.0);
+        Bounds {
+            origin: Point::new(Pixels(origin.x), Pixels(origin.y)),
+            size: Size {
+                width: Pixels(bounds.size.width.0 * self.scale),
+                height: Pixels(bounds.size.height.0 * self.scale),
+            },
+        }
+    }
+
+    /// A content mask set inside the subtree, scaled, still within `outer`, the mask the
+    /// subtree is painted in (a clip outside a transformed element is not transformed).
+    pub fn mask(
+        &self,
+        mask: &ContentMask<ScaledPixels>,
+        outer: &ContentMask<ScaledPixels>,
+    ) -> ContentMask<ScaledPixels> {
+        ContentMask {
+            bounds: self.bounds(mask.bounds).intersect(&outer.bounds),
+        }
+    }
+
+    /// The same for logical pixels.
+    pub fn logical_mask(
+        &self,
+        mask: &ContentMask<Pixels>,
+        outer: &ContentMask<Pixels>,
+    ) -> ContentMask<Pixels> {
+        ContentMask {
+            bounds: self.logical_bounds(mask.bounds).intersect(&outer.bounds),
+        }
+    }
+
+    /// Corner radii scaled.
+    pub fn corners(&self, corners: Corners<ScaledPixels>) -> Corners<ScaledPixels> {
+        Corners {
+            top_left: self.length(corners.top_left),
+            top_right: self.length(corners.top_right),
+            bottom_right: self.length(corners.bottom_right),
+            bottom_left: self.length(corners.bottom_left),
+        }
+    }
+
+    /// Edge widths scaled.
+    pub fn edges(&self, edges: Edges<ScaledPixels>) -> Edges<ScaledPixels> {
+        Edges {
+            top: self.length(edges.top),
+            right: self.length(edges.right),
+            bottom: self.length(edges.bottom),
+            left: self.length(edges.left),
+        }
+    }
+
+    /// A sprite's own transformation (an icon's rotation, in device pixels about the device
+    /// origin), as it applies inside the scaled subtree: `S T S⁻¹`.
+    pub fn transformation(&self, t: TransformationMatrix) -> TransformationMatrix {
+        if t == TransformationMatrix::unit() {
+            return t;
+        }
+        let [[a, b], [c, d]] = t.rotation_scale;
+        let (ox, oy) = (self.offset.x, self.offset.y);
+        TransformationMatrix {
+            rotation_scale: t.rotation_scale,
+            translation: [
+                self.scale * t.translation[0] + ox - (a * ox + b * oy),
+                self.scale * t.translation[1] + oy - (c * ox + d * oy),
+            ],
+        }
+    }
+
+    /// A path's curves, in logical pixels: a quadratic `p0 + b t + a t²` moves with its points.
+    pub(crate) fn curve(&self, curve: PathCurve) -> PathCurve {
+        let s = self.scale;
+        PathCurve {
+            p0: self.map(curve.p0.x, curve.p0.y),
+            p1: self.map(curve.p1.x, curve.p1.y),
+            a: Point::new(curve.a.x * s, curve.a.y * s),
+            b: Point::new(curve.b.x * s, curve.b.y * s),
+            ..curve
+        }
+    }
+
+    /// Moves and sizes `primitive`, in device pixels. Paths are scaled before they are binned
+    /// into tiles ([`crate::Window::paint_path`]), so they pass through.
+    pub(crate) fn apply_to(&self, primitive: &mut Primitive, outer: &ContentMask<ScaledPixels>) {
+        match primitive {
+            Primitive::Shadow(shadow) => {
+                shadow.bounds = self.bounds(shadow.bounds);
+                shadow.blur_radius = self.length(shadow.blur_radius);
+                shadow.corner_radii = self.corners(shadow.corner_radii);
+                shadow.content_mask = self.mask(&shadow.content_mask, outer);
+                shadow.shape_bounds = self.bounds(shadow.shape_bounds);
+                shadow.shape_corner_radii = self.corners(shadow.shape_corner_radii);
+            }
+            Primitive::Quad(quad) => {
+                quad.bounds = self.bounds(quad.bounds);
+                quad.content_mask = self.mask(&quad.content_mask, outer);
+                quad.corner_radii = self.corners(quad.corner_radii);
+                quad.border_widths = self.edges(quad.border_widths);
+            }
+            Primitive::Path(_) => {}
+            Primitive::Underline(underline) => {
+                underline.bounds = self.bounds(underline.bounds);
+                underline.content_mask = self.mask(&underline.content_mask, outer);
+                underline.thickness = self.length(underline.thickness);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(&sprite.content_mask, outer);
+                sprite.transformation = self.transformation(sprite.transformation);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(&sprite.content_mask, outer);
+                sprite.transformation = self.transformation(sprite.transformation);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(&sprite.content_mask, outer);
+                sprite.corner_radii = self.corners(sprite.corner_radii);
+            }
+            Primitive::Surface(surface) => {
+                surface.bounds = self.bounds(surface.bounds);
+                surface.content_mask = self.mask(&surface.content_mask, outer);
+            }
+            Primitive::NativeView(view) => {
+                view.bounds = self.bounds(view.bounds);
+                view.content_mask = self.mask(&view.content_mask, outer);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{point, size};
+
+    /// WAFTMAIL: `transform: scale()` about an origin.
+    #[test]
+    fn paint_scales_move_and_size_about_their_origin() {
+        let half = PaintScale::about(point(100., 100.), 0.5);
+        assert_eq!(half.map(100., 100.), point(100., 100.), "the origin stays");
+        assert_eq!(half.map(0., 0.), point(50., 50.));
+        assert_eq!(half.map(200., 300.), point(150., 200.));
+        let b = Bounds { origin: point(ScaledPixels(60.), ScaledPixels(80.)), size: size(ScaledPixels(40.), ScaledPixels(20.)) };
+        let moved = half.bounds(b);
+        assert_eq!(moved.origin, point(ScaledPixels(80.), ScaledPixels(90.)));
+        assert_eq!(moved.size, size(ScaledPixels(20.), ScaledPixels(10.)));
+        // In device pixels at 2x: the same picture, twice as large.
+        let x2 = |b: Bounds<ScaledPixels>| Bounds {
+            origin: point(ScaledPixels(b.origin.x.0 * 2.), ScaledPixels(b.origin.y.0 * 2.)),
+            size: size(ScaledPixels(b.size.width.0 * 2.), ScaledPixels(b.size.height.0 * 2.)),
+        };
+        let device = PaintScale::about(point(100., 100.), 0.5).in_device_pixels(2.).bounds(x2(b));
+        assert_eq!(device, x2(moved));
+        // Nested: the inner scale first, then the outer.
+        let inner = PaintScale::about(point(10., 10.), 2.);
+        let both = inner.within(half);
+        let p = inner.map(30., 40.);
+        assert_eq!(both.map(30., 40.), half.map(p.x, p.y));
+        assert_eq!(both.scale, 1.);
+        // A mask inside is scaled, still within the one outside.
+        let outer = ContentMask { bounds: Bounds { origin: point(ScaledPixels(70.), ScaledPixels(0.)), size: size(ScaledPixels(500.), ScaledPixels(500.)) } };
+        let mask = half.mask(&ContentMask { bounds: b }, &outer);
+        assert_eq!(mask.bounds, moved);
+        let clipped = half.mask(&ContentMask { bounds: Bounds { origin: point(ScaledPixels(0.), ScaledPixels(0.)), size: size(ScaledPixels(100.), ScaledPixels(100.)) } }, &outer);
+        assert_eq!(clipped.bounds.origin.x, ScaledPixels(70.));
+        assert_eq!(clipped.bounds.size.width, ScaledPixels(30.));
+        // A sprite's own rotation stays about the point it was about.
+        let rotation = TransformationMatrix::unit()
+            .translate(point(ScaledPixels(40.), ScaledPixels(40.)))
+            .rotate(Radians(1.))
+            .translate(point(ScaledPixels(-40.), ScaledPixels(-40.)));
+        let t = half.transformation(rotation);
+        let apply = |m: &TransformationMatrix, x: f32, y: f32| {
+            let [[a, b], [c, d]] = m.rotation_scale;
+            point(a * x + b * y + m.translation[0], c * x + d * y + m.translation[1])
+        };
+        let p = apply(&rotation, 55., 33.);
+        let expected = half.map(p.x, p.y);
+        let q = half.map(55., 33.);
+        let got = apply(&t, q.x, q.y);
+        assert!((got.x - expected.x).abs() < 1e-3 && (got.y - expected.y).abs() < 1e-3, "{got:?} {expected:?}");
+        assert_eq!(half.transformation(TransformationMatrix::unit()), TransformationMatrix::unit());
+        // A quadratic p0 + b t + a t² moves with its points.
+        let curve = PathCurve { p0: point(10., 20.), p1: point(30., 60.), a: point(4., -2.), b: point(16., 42.), sign: 1., pad: 0 };
+        let scaled = half.curve(curve);
+        for t in [0., 0.3, 1.] {
+            let at = |c: &PathCurve| point(c.p0.x + c.b.x * t + c.a.x * t * t, c.p0.y + c.b.y * t + c.a.y * t * t);
+            let p = at(&curve);
+            assert_eq!(at(&scaled), half.map(p.x, p.y));
+        }
+        // Quads: border widths and radii with the size.
+        let mut quad = Primitive::Quad(Quad {
+            bounds: b,
+            content_mask: ContentMask { bounds: outer.bounds },
+            corner_radii: Corners::all(ScaledPixels(8.)),
+            border_widths: Edges::all(ScaledPixels(2.)),
+            ..Default::default()
+        });
+        half.apply_to(&mut quad, &outer);
+        let Primitive::Quad(quad) = quad else { unreachable!() };
+        assert_eq!((quad.bounds, quad.corner_radii.top_left, quad.border_widths.left), (moved, ScaledPixels(4.), ScaledPixels(1.)));
+    }
 
     fn square(x: f32) -> Bounds<ScaledPixels> {
         Bounds {

@@ -15,7 +15,7 @@ use crate::layout::Style;
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{EffectiveSpacing, Justification, Spacing, is_word_separator};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
-use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
+use crate::layout::whitespace::{atom_hanging_advance, preserved_tab_advance, whitespace_hangs};
 use crate::layout::{BreakReason, Layout, LayoutData, LineData, LineItemData, LineMetrics, Run};
 use crate::style::Brush;
 use crate::{
@@ -101,6 +101,10 @@ struct LineState {
     /// These are the line's justification opportunities, before subtracting those that end up in
     /// the line's hanging whitespace.
     num_word_separators: u32,
+
+    /// WAFTMAIL: whether a preserved tab on this line was widened to its tab stop (see
+    /// [`preserved_tab_advance`]), so that alignment gives it the same advance.
+    has_tabs: bool,
 }
 
 impl LineState {
@@ -110,6 +114,7 @@ impl LineState {
         self.in_reshaped_start = false;
         self.box_metrics.reset();
         self.num_word_separators = 0;
+        self.has_tabs = false;
     }
 }
 
@@ -1567,6 +1572,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         self.state.mark_emergency_break_opportunity();
                     }
 
+                    // WAFTMAIL: a preserved tab reaches the next tab stop.
+                    if let Some(tab) =
+                        preserved_tab_advance(whitespace, style, advance, self.state.line.x)
+                    {
+                        advance = tab;
+                        self.state.line.has_tabs = true;
+                    }
+
                     // The atom's spacing is added along with its first cluster.
                     if is_spaced {
                         advance += run_spacing
@@ -2278,6 +2291,7 @@ fn commit_line<B: Brush>(
             ..Justification::NONE
         },
         has_spacing,
+        has_tabs: state.has_tabs,
         metrics: LineMetrics {
             indent: line_indent,
             advance,

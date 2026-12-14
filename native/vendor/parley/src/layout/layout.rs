@@ -219,6 +219,16 @@ impl<B: Brush> Layout<B> {
             .map(|m| (m.content_ascent, m.content_descent))
     }
 
+    /// WAFTMAIL: [`Self::root_content_extents`] for the style at `index` in [`Self::styles`]:
+    /// the content area of an inline box (a span) on a line where it has no text, such as an
+    /// inline holding only an inline-block there.
+    pub fn style_content_extents(&self, index: usize) -> Option<(f32, f32)> {
+        self.data
+            .style_metrics
+            .get(index)
+            .map(|m| (m.content_ascent, m.content_descent))
+    }
+
     /// Iterator over floated boxes in text index order.
     pub fn floated_boxes(&self) -> impl ExactSizeIterator<Item = &FloatedBox> + '_ {
         self.data.floated_boxes.iter()

@@ -11,7 +11,9 @@
 //! `reader-export-e2e:<imap>:<smtp>` is driven by tests/reader_export_e2e.rs: on a new data
 //! directory the window adds an account on the test's loopback servers and goes through every
 //! action on a conversation of two whose newest message has a picture, a program and a PDF
-//! attached, a `cid:` picture, a remote picture and a List-Unsubscribe header. Nothing leaves
+//! attached, a `cid:` picture, a remote picture and a List-Unsubscribe header, then presses the
+//! 退订 chip of a newsletter with one-click (answered by the test's loopback server) and of one
+//! that is left by mail (a message to the list prepared, then discarded). Nothing leaves
 //! the window: what would be opened or shown in Finder is recorded and printed
 //! (`[reader-files] would …`), files are saved under the data directory, and 打印 writes its PDF
 //! there instead of showing the print panel.
@@ -168,6 +170,12 @@ const PASSWORD: &str = "loopback-app-password";
 /// tests/reader_export_e2e.rs's conversation.
 const SUBJECT: &str = "Quarterly export check";
 const UNSUBSCRIBE: &str = "https://lumen-news.example/unsubscribe?u=42";
+/// tests/reader_export_e2e.rs's newsletter with one-click (`List-Unsubscribe-Post`), whose
+/// request the test's loopback server answers.
+const ONE_CLICK_SUBJECT: &str = "Lumen weekly digest";
+/// tests/reader_export_e2e.rs's newsletter that leaves its list by mail (a `mailto:` only).
+const MAILTO_SUBJECT: &str = "Lumen product notes";
+const MAILTO_TO: &str = "leave-notes@lumen-news.example";
 
 type Step<T> = Result<T, String>;
 
@@ -254,6 +262,30 @@ fn painted(app: &WaftApp, window: &Window) -> Option<(waftmail_core::MessageDeta
     // Shown: wait for the picture. Blocked (a mail checked as dangerous): nothing is asked for.
     let done = if card.remote_images { asked > 0 && answered == asked } else { asked == 0 };
     done.then(|| (card.msg.clone(), asked))
+}
+
+/// Opens the conversation `subject` and waits until its newest message is shown with its
+/// security verdict (what decides whether one-click may be used).
+async fn show(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, subject: &str) -> Step<waftmail_core::MessageDetail> {
+    let id = wait_for(this, cx, &format!("{subject} is listed"), 60, |app, _, _| {
+        app.mailbox.threads.iter().find(|t| t.subject == subject).map(|t| t.id.clone())
+    })
+    .await?;
+    this.update(cx, |app, cx| {
+        app.select_thread(&id);
+        cx.notify();
+    })
+    .map_err(gone)?;
+    wait_for(this, cx, &format!("{subject} is shown"), 30, |app, _, _| {
+        let card = app.reader.thread.as_ref()?.cards.last().filter(|c| c.msg.subject == subject)?;
+        card.msg.security_analysis.as_ref()?;
+        Some(card.msg.clone())
+    })
+    .await
+}
+
+fn listed(app: &WaftApp, subject: &str) -> bool {
+    app.mailbox.threads.iter().any(|t| t.subject == subject)
 }
 
 fn attachment(message: &waftmail_core::MessageDetail, name: &str) -> Step<AttachmentInfo> {
@@ -344,7 +376,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     }
     wait_for(this, cx, "已复制导出正文", 5, |app, _, _| newest_toast(app, "已复制导出正文")).await?;
     // The text selected and copied with ⌘C: as shown (each CRLF one line break, as WebKit copies
-    // a <pre>), without the zero-width spaces its lines are broken with.
+    // a <pre>), nothing added by the way its lines are broken (no zero-width spaces).
     wait_for(this, cx, "the source is selectable", 5, |app, _, _| {
         let source = app.reader.files.source.as_ref()?;
         let mut selection = source.selection.borrow_mut();
@@ -366,7 +398,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
         .map_err(gone)?;
     let selected = selected?;
     if selected.contains('\u{200B}') {
-        return Err("⌘C put the zero-width spaces the source is drawn with on the clipboard".into());
+        return Err("⌘C put zero-width spaces the export doesn't have on the clipboard".into());
     }
     if selected != raw.replace("\r\n", "\n") {
         return Err(format!("⌘C copied {} bytes, not the source as shown ({} bytes)", selected.len(), raw.replace("\r\n", "\n").len()));
@@ -376,12 +408,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     leaves(this, cx, "the source", |app| app.reader.files.source.is_some()).await?;
     println!("[reader-export-e2e] source: {} bytes, copied", raw.len());
 
-    // 3. 导出为 PDF / 打印: written to the data directory instead of the print panel.
+    // 3. 导出为 PDF / 打印: written to the data directory instead of the print panel or dialog
+    //    (macOS: the vector PDF; elsewhere the PDF of page pictures Linux prints through).
     act(this, cx, FileAction::Print)?;
     let printed = wait_for(this, cx, "the print is written", 60, |app, _, _| app.reader.files.printed.clone()).await?;
     match printed {
         Ok(pages) => println!("[reader-export-e2e] print: {pages} page(s)"),
-        Err(e) if !cfg!(target_os = "macos") => println!("[reader-export-e2e] print: unavailable: {e}"),
         Err(e) => return Err(format!("the print failed: {e}")),
     }
 
@@ -467,6 +499,68 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     if !working {
         return Err("the 退订 chip did not show it was working".into());
     }
+
+    // 9. The 退订 chip with one-click (RFC 8058): one POST to the list's site (the test's loopback
+    //    server, which checks it), then the conversation archived and 已退订，邮件已归档 with 撤销,
+    //    which brings it back. Nothing is opened.
+    let digest = show(this, cx, ONE_CLICK_SUBJECT).await?;
+    let verdict = digest.security_analysis.as_ref().map(|a| a.risk_level.clone()).unwrap_or_default();
+    println!("[reader-export-e2e] {ONE_CLICK_SUBJECT} ({verdict}): one-click {:?}", digest.list_unsubscribe_post);
+    let opened_before = captured_opens().len();
+    act(this, cx, FileAction::Unsubscribe(digest.id.clone()))?;
+    let working = this.update(cx, |app, _| app.unsubscribe_chip_busy(&digest.id)).map_err(gone)?;
+    // Whatever it ends in: a toast of its own, or a page opened (not one-click after all).
+    let title = wait_for(this, cx, "已退订", 30, |app, _, _| {
+        let opened = (captured_opens().len() > opened_before).then(|| format!("{:?}", &captured_opens()[opened_before..]));
+        newest_toast(app, "已退订").or_else(|| newest_toast(app, "未能直接退订")).or(opened).filter(|_| !app.unsubscribe_chip_busy(&digest.id))
+    })
+    .await?;
+    if title != "已退订，邮件已归档" || !working {
+        return Err(format!("one-click ended in {title:?} (working at once: {working}), not 已退订，邮件已归档"));
+    }
+    wait_for(this, cx, "the digest is archived", 10, |app, _, _| (!listed(app, ONE_CLICK_SUBJECT)).then_some(())).await?;
+    let label = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
+    if label.as_deref() != Some("撤销") {
+        return Err(format!("the toast's button is {label:?}, not 撤销"));
+    }
+    wait_for(this, cx, "撤销 brings the digest back", 20, |app, _, _| listed(app, ONE_CLICK_SUBJECT).then_some(())).await?;
+    if captured_opens().len() != opened_before {
+        return Err(format!("one-click opened something: {:?}", &captured_opens()[opened_before..]));
+    }
+    println!("[reader-export-e2e] one-click: {title}, pressed {label:?}, back in the inbox");
+
+    // 10. The 退订 chip of a list that is left by mail: a new message from the receiving account
+    //     to the list's address, with its subject and body (`openCompose`), nothing sent.
+    let notes = show(this, cx, MAILTO_SUBJECT).await?;
+    let before = this.update(cx, |_, cx| crate::compose::open_windows(cx)).map_err(gone)?;
+    act(this, cx, FileAction::Unsubscribe(notes.id.clone()))?;
+    let handle = wait_for(this, cx, "退订 opens a message to the list", 20, |_, _, cx| {
+        crate::compose::open_windows(cx).into_iter().find(|h| !before.iter().any(|b| b.window_id() == h.window_id()))
+    })
+    .await?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let request = handle.update(cx, |view, _, cx| view.current_request(cx)).map_err(|_| "the message window closed".to_owned())?;
+    println!(
+        "[reader-export-e2e] mailto: to {:?} subject {:?} body {:?} from the receiving account: {}",
+        request.to,
+        request.subject,
+        request.html_body,
+        request.account_id == notes.account_id
+    );
+    if request.to != [MAILTO_TO] || request.subject != "Unsubscribe notes" || !request.html_body.contains("Please remove reader@example.test")
+        || request.account_id != notes.account_id || !request.cc.is_empty() || !request.bcc.is_empty()
+    {
+        return Err(format!("退订 prepared the wrong message: {request:?}"));
+    }
+    handle.update(cx, |view, window, cx| view.press_discard(window, cx)).map_err(|_| "the message window closed".to_owned())?;
+    wait_for(this, cx, "the message is discarded", 10, |_, _, cx| {
+        (!crate::compose::open_windows(cx).iter().any(|h| h.window_id() == handle.window_id())).then_some(())
+    })
+    .await?;
+    if captured_opens().len() != opened_before {
+        return Err(format!("退订 by mail opened something: {:?}", &captured_opens()[opened_before..]));
+    }
+
     println!("[reader-export-e2e] recorded: {:?}", captured_opens());
     Ok(())
 }

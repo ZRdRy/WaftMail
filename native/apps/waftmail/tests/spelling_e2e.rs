@@ -70,10 +70,10 @@ fn typing_is_checked_and_substituted_as_webkit_does() {
     assert_eq!(menu[guesses.len()..guesses.len() + 4], ["----", "Ignore Spelling", "Learn Spelling", "----"], "{menu:?}");
     assert!(out.contains("[spelling] subject ignored: \"say “hi” — it’s x—y wrold \" []"));
     // The body: the same.
-    assert!(out.contains("[spelling] body typed: \"“so” wrold \" [9..14]"));
+    assert!(out.contains("[spelling] body typed: \"“so” xyzzq \" [9..14]"));
     // Check Spelling While Typing off: no underlines, quotes still curl.
-    assert!(out.contains("[spelling] body unchecked: \"“so” wrold “teh” wrold \" []"));
+    assert!(out.contains("[spelling] body unchecked: \"“so” xyzzq “teh” xyzzq \" []"));
     // On again: the word the caret left is checked, then typing is.
-    assert!(out.contains("[spelling] body on again: \"“so” wrold “teh” wrold \" [25..30]"));
-    assert!(out.contains("[spelling] body typed again: \"“so” wrold “teh” wrold wrold \" [25..30, 31..36]"));
+    assert!(out.contains("[spelling] body on again: \"“so” xyzzq “teh” xyzzq \" [25..30]"));
+    assert!(out.contains("[spelling] body typed again: \"“so” xyzzq “teh” xyzzq xyzzq \" [25..30, 31..36]"));
 }

@@ -18,8 +18,9 @@
 //!   has left (160 ms on `EASE_APPLE`, to the left when archived, up and right when snoozed, down
 //!   when deleted, as set by the last button or snooze choice); the progress bar's width springs;
 //!   the counts roll (`AnimatedNumber`); switching between the Inbox and the flow fades the old
-//!   view out 4px up, then the new one in from 4px below (160 ms each). GPUI has no transform
-//!   for a whole element, so the cards' and the finished state's scale (0.95–0.99) is left out.
+//!   view out 4px up, then the new one in from 4px below (160 ms each). The cards' and the
+//!   finished state's scale (0.95–0.99, 0.92) are drawn with `gpui::scaled` (a paint-time
+//!   transform about the centre, vendored GPUI), jumping to their end under Reduce Motion.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -87,6 +88,16 @@ impl ExitDir {
             ExitDir::Trash => (0., 22.),
         };
         (1. - p, x * p, y * p)
+    }
+
+    /// The exit's scale `p` of the way: 0.98 archived, 0.96 snoozed, 0.95 deleted.
+    pub(crate) fn scale_at(self, p: f32) -> f32 {
+        let end = match self {
+            ExitDir::Archive => 0.98,
+            ExitDir::Snooze => 0.96,
+            ExitDir::Trash => 0.95,
+        };
+        1. - (1. - end) * p
     }
 }
 
@@ -760,7 +771,9 @@ impl WaftApp {
         match self.flow.shown.as_mut() {
             Some(shown) if shown.thread.id == current.id => shown.thread = current.clone(),
             _ => {
-                let mut enter = Spring::at_rest(SPRING_GENTLE, 0.);
+                // It drives the opacity too, which still springs under Reduce Motion; the 12px
+                // rise jumps then (below).
+                let mut enter = Spring::at_rest(SPRING_GENTLE, 0.).fading();
                 enter.retarget(1., leaving_until.unwrap_or(now));
                 self.flow.shown = Some(Shown { thread: current.clone(), enter });
             }
@@ -817,15 +830,19 @@ impl WaftApp {
             window.request_animation_frame();
         }
 
+        let flow_wide = self.reader.thread.as_ref().is_some_and(|v| v.thread_id == current.id && v.mail_wide());
         // The card, or the one leaving.
         let card = match self.flow.leaving.take() {
             Some(leaving) if leaving_until.is_some() => {
                 let p = EASE_APPLE.at(now.saturating_duration_since(leaving.since).as_secs_f32() / EXIT.as_secs_f32());
                 let (opacity, x, y) = leaving.dir.at(p);
+                // Under Reduce Motion framer jumps `x` and `y` to the exit's; the opacity fades.
+                let (_, x, y) = if crate::motion::reduced_motion() { leaving.dir.at(1.) } else { (opacity, x, y) };
+                let scale = leaving.dir.scale_at(if crate::motion::reduced_motion() { 1. } else { p });
                 let el = self.flow_card(&leaving.thread, Some(&leaving.view), false, window, cx);
                 self.flow.leaving = Some(leaving);
                 window.request_animation_frame();
-                el.relative().left(px(x)).top(px(y)).opacity(opacity)
+                gpui::scaled(scale, el.relative().left(px(x)).top(px(y)).opacity(opacity)).into_any_element()
             }
             _ => {
                 let (p, _, done) = self.flow.shown.as_ref().map_or((1., 0., true), |s| s.enter.sample(now));
@@ -835,8 +852,12 @@ impl WaftApp {
                 let view = self.reader.thread.take();
                 let el = self.flow_card(&current, view.as_ref().filter(|v| v.thread_id == current.id), true, window, cx);
                 self.reader.thread = view;
-                // `enter`: opacity 0, 12px down, scale 0.99 (left out) → `center` on SPRING_GENTLE.
-                el.relative().top(px(12. * (1. - p))).opacity(p.clamp(0., 1.))
+                // `enter`: opacity 0, 12px down, scale 0.99 → `center` on SPRING_GENTLE (one
+                // spring: the three move alike). Under Reduce Motion the rise and scale jump.
+                let still = crate::motion::reduced_motion();
+                let scale = if still { 1. } else { 0.99 + 0.01 * p };
+                gpui::scaled(scale, el.relative().top(px(if still { 0. } else { 12. * (1. - p) })).opacity(p.clamp(0., 1.)))
+                    .into_any_element()
             }
         };
 
@@ -852,7 +873,8 @@ impl WaftApp {
             .pr(px(32.) + gutter)
             .pt(px(16.))
             .pb(px(112.))
-            .child(div().w_full().max_w(px(740.)).mx_auto().child(card));
+            // `.waftmail-reading-column:has([data-mail-wide])`: no max-width while the body is wide.
+            .child(div().w_full().when(!flow_wide, |d| d.max_w(px(740.))).mx_auto().child(card));
         let error = self.list.status == Status::Error;
         let top = 53.5 + if error { 38. } else { 0. };
 
@@ -979,7 +1001,11 @@ impl WaftApp {
                     .px(px(12.))
                     .py(px(8.))
                     .text_size(px(12.))
-                    .line_height(px(16.))
+                    // WebKit lays these 16px lines out 1/64px short (the span and the button
+                    // measure 15.984375). Below the 1.5px progress bar the notice starts at
+                    // y + .5, so that 1/64 decides where its bottom and the body below are
+                    // drawn: a pixel higher than a whole 16px would put them.
+                    .line_height(px(16. - 1. / 64.))
                     .text_color(t.ink)
                     .child(div().child(lang.tf("已屏蔽 {0} 张远程图片", &[&c.blocked_images.to_string()])))
                     .child(
@@ -1312,8 +1338,9 @@ impl WaftApp {
         }
         let now = Instant::now();
         let since = *self.flow.finished_since.get_or_insert(now);
-        // `initial={{ scale: 0.92, opacity: 0 }}` → 1 on SPRING_GENTLE (the scale is left out).
-        let mut spring = Spring::at_rest(SPRING_GENTLE, 0.);
+        // `initial={{ scale: 0.92, opacity: 0 }}` → 1 on SPRING_GENTLE; the opacity still
+        // springs under Reduce Motion, the scale jumps.
+        let mut spring = Spring::at_rest(SPRING_GENTLE, 0.).fading();
         spring.retarget(1., since);
         let (p, _, done) = spring.sample(now);
         if !done {
@@ -1360,7 +1387,10 @@ impl WaftApp {
             )
             .child(back);
         root.child(strip)
-            .child(div().flex_1().flex().flex_col().items_center().justify_center().p(px(32.)).child(content))
+            .child(div().flex_1().flex().flex_col().items_center().justify_center().p(px(32.)).child(gpui::scaled(
+                if crate::motion::reduced_motion() { 1. } else { 0.92 + 0.08 * p },
+                content,
+            )))
             .into_any_element()
     }
 
@@ -1372,6 +1402,13 @@ impl WaftApp {
     pub(super) fn flow_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         if demo.starts_with("flow-e2e") {
             return self.flow_e2e(demo, window, cx);
+        }
+        // `flow-loading` and `flow-error`: no card while the list's first read is under way or
+        // has failed, the list left as its own demos leave it (list_view.rs), then 逐封处理.
+        if let Some(state) = demo.strip_prefix("flow-").filter(|s| matches!(*s, "loading" | "error")) {
+            self.list_state_demo(&format!("list-{state}"), window, cx);
+            self.enter_flow(false, cx);
+            return;
         }
         let steps: usize = match demo {
             "flow-mid" | "flow-snooze" => 1,
@@ -1502,6 +1539,11 @@ mod tests {
         assert_eq!(ExitDir::Snooze.at(1.), (0., 24., -24.));
         assert_eq!(ExitDir::Trash.at(1.), (0., 0., 22.));
         assert_eq!(ExitDir::Trash.at(0.), (1., 0., 0.));
+        // `scale`: 0.98, 0.96, 0.95 at the end, 1 at the start.
+        assert_eq!(ExitDir::Archive.scale_at(0.), 1.);
+        assert!((ExitDir::Archive.scale_at(1.) - 0.98).abs() < 1e-6);
+        assert!((ExitDir::Snooze.scale_at(1.) - 0.96).abs() < 1e-6);
+        assert!((ExitDir::Trash.scale_at(0.5) - 0.975).abs() < 1e-6);
     }
 
     #[test]

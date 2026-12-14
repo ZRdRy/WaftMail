@@ -181,16 +181,16 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         .ok_or("the body wasn't drawn")?;
     menu_in(cx, handle, on_h, "body caret", select_all).await?;
     menu_in(cx, handle, on_h, "body cut", "Cut").await?;
-    expect_body(cx, handle, &editor, "body cut", "<p></p>")?;
+    expect_body(cx, handle, &editor, "cut", "<p></p>")?;
     if webview2 {
         menu_in(cx, handle, on_h, "body undo", "Undo").await?;
-        expect_body(cx, handle, &editor, "body undo", "<p>hello world</p>")?;
+        expect_body(cx, handle, &editor, "undo", "<p>hello world</p>")?;
     } else {
         menu_in(cx, handle, on_h, "body paste", "Paste As Plain Text").await?;
-        expect_body(cx, handle, &editor, "body paste", "<p>hello world</p>")?;
+        expect_body(cx, handle, &editor, "paste", "<p>hello world</p>")?;
         menu_in(cx, handle, on_h, "body all", select_all).await?;
         menu_in(cx, handle, on_h, "body bold", "Font/Bold").await?;
-        expect_body(cx, handle, &editor, "body bold", "<p><strong>hello world</strong></p>")?;
+        expect_body(cx, handle, &editor, "bold", "<p><strong>hello world</strong></p>")?;
     }
     handle.update(cx, |_, window, _| window.remove_window()).map_err(closed)?;
     Ok(())

@@ -221,6 +221,8 @@ impl WaftApp {
         let only_count = count_only(self.list_pane_width(), self.layout.batch_full_width.get());
 
         let placed = bar.buttons.clone();
+        // Only the buttons drawn this time: 恢复 and 移至废纸篓 take turns in one place.
+        placed.borrow_mut().clear();
         let button = |id: &'static str, glyph: gpui::Svg, danger: bool, tip: String, key: Option<&'static str>| {
             let group = SharedString::from(format!("batch-{id}"));
             let placed = placed.clone();

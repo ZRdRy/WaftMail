@@ -156,8 +156,6 @@ pub(crate) struct MailState {
     strip: RefCell<StripMotion>,
     /// Settings › 账号's own state (its editor, the removal question, 本地存储).
     pub(crate) accounts_page: crate::app::settings::accounts::AccountsPage,
-    /// The window asked for a mailbox once, as it opened on a data directory without one.
-    pub(crate) asked_for_account: Cell<bool>,
     /// What the end-to-end run checks: the deliveries reported and the queued sends.
     deliveries: Vec<SendResponse>,
     queued: Vec<Queued>,
@@ -208,7 +206,6 @@ impl MailState {
             settings_password_reveal: controls::Reveal::new(false),
             strip: RefCell::new(StripMotion { reveal: controls::Reveal::new(false), last: None, seen: false }),
             accounts_page: Default::default(),
-            asked_for_account: Cell::new(false),
             deliveries: Vec::new(),
             queued: Vec::new(),
             last_sync: None,
@@ -330,16 +327,14 @@ impl WaftApp {
                 self.mail.statuses.push(status);
             }
         }
-        // New mail is announced only while no Waft window is in use.
-        core.set_window_in_use(window.is_window_active());
-        // A new data directory without a mailbox: the window offers to add one, as the app
-        // does once its welcome is over (FirstRunTour's `askForAccount`).
-        if self.mailbox.accounts.is_empty() && !self.mail.asked_for_account.replace(true) {
-            self.open_add_account(window, cx);
-        }
+        // New mail is announced only while no Waft window is in use: active and not closed to
+        // the background (a hidden window can stay active on Windows: system::window::main_hidden).
+        core.set_window_in_use(window.is_window_active() && !crate::system::window::main_hidden(cx));
+        // No 添加邮箱账号 here when there is no mailbox: the app opens it by itself only as
+        // its welcome ends (FirstRunTour's `askForAccount`, app/tour.rs `sync_tour`).
         let watched = core.clone();
-        self.mail._activation = Some(cx.observe_window_activation(window, move |_, window, _| {
-            watched.set_window_in_use(window.is_window_active());
+        self.mail._activation = Some(cx.observe_window_activation(window, move |_, window, cx| {
+            watched.set_window_in_use(window.is_window_active() && !crate::system::window::main_hidden(cx));
         }));
     }
 
@@ -658,12 +653,13 @@ impl WaftApp {
         let syncing = self.mail.statuses.iter().any(|s| s.account_id == account_id && s.state == "syncing");
         let accent = self.theme().accent;
         syncing.then(|| {
-            // `animate-pulse`: opacity 1 → 0.5 → 1 every 2 s.
-            div()
-                .size(px(6.))
-                .flex_none()
-                .rounded_full()
-                .bg(accent)
+            // `animate-pulse`: opacity 1 → 0.5 → 1 every 2 s; at rest under Reduce Motion
+            // (index.css's `prefers-reduced-motion` rule).
+            let dot = div().size(px(6.)).flex_none().rounded_full().bg(accent);
+            if crate::motion::reduced_motion() {
+                return dot.into_any_element();
+            }
+            dot
                 .with_animation(
                     gpui::SharedString::from(format!("sync-dot-{account_id}")),
                     Animation::new(Duration::from_secs(2)).repeat(),
@@ -679,7 +675,8 @@ impl WaftApp {
         let t = self.theme();
         let syncing = self.list_syncing();
         let glyph = icon("refresh-cw", 14., if syncing { t.accent } else { t.ink_2 });
-        let glyph: AnyElement = if syncing {
+        // `animate-spin`, still under Reduce Motion.
+        let glyph: AnyElement = if syncing && !crate::motion::reduced_motion() {
             glyph
                 .with_animation(
                     "sync-spin",
@@ -951,6 +948,13 @@ impl WaftApp {
     /// mail with its attachment, and removes the account in Settings › 账号. Prints
     /// `[mail-e2e] PASS` and quits, or `[mail-e2e] FAIL: …` and exits with status 1.
     pub(super) fn mail_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // These runs start on a new data directory, as a newcomer does just past the welcome
+        // (which demos leave out): the window then asks for a mailbox by itself
+        // (FirstRunTour's `askForAccount`, app/tour.rs `sync_tour`).
+        let newcomer = ["mail-e2e", "mail-accounts-e2e", "mail-review-retry-e2e", "mail-receive-only-e2e"];
+        if newcomer.iter().any(|d| demo.starts_with(d)) && self.mailbox.accounts.is_empty() {
+            self.tour.ask_for_account = true;
+        }
         // Microsoft sign-in against the test's stand-ins (app/mail/oauth_e2e.rs).
         if demo == "mail-oauth-e2e" {
             return self.oauth_demo(window, cx);
@@ -1049,7 +1053,7 @@ async fn run_e2e(
     };
     let closed = |_| "the window closed".to_owned();
 
-    // 添加邮箱账号 opened by itself on the new data directory (FirstRunTour's `askForAccount`).
+    // 添加邮箱账号 opened by itself on the new data directory, as past the welcome (`mail_demo`).
     wait_for(this, cx, "添加邮箱账号 opened by itself", 10, |app| app.add_account_open()).await?;
     // 自定义邮箱 with the loopback servers, a wrong password first: 测试收发连接 says so and
     // nothing is saved.

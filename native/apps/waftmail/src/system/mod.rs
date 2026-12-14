@@ -12,8 +12,11 @@
 
 pub mod autostart;
 pub mod demo;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod memory;
 pub mod menu;
 pub mod notify;
 pub mod release;
@@ -75,6 +78,9 @@ pub struct MainWindow {
     view: usize,
     #[cfg(target_os = "windows")]
     hwnd: isize,
+    /// The X11 window (0 under Wayland).
+    #[cfg(target_os = "linux")]
+    xid: u32,
 }
 
 /// What this module keeps for the run.
@@ -142,6 +148,7 @@ pub fn start(cx: &mut App, core: Option<Core>) {
     #[cfg(target_os = "macos")]
     macos::use_icon(include_bytes!("../../../../../src-tauri/icons/128x128@2x.png"));
     notify::listen();
+    notify::identify_process();
     shell::setup(cx, &settings);
     // As the desktop's setup does: the login item is written again, for a moved app.
     if settings.launch_at_login {
@@ -246,7 +253,11 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
         view: window::native_view(window),
         #[cfg(target_os = "windows")]
         hwnd: window::native_hwnd(window),
+        #[cfg(target_os = "linux")]
+        xid: linux::xid(window),
     };
+    #[cfg(target_os = "linux")]
+    linux::forget();
     if let Some(system) = system_mut(cx) {
         system.main = Some(main);
     }

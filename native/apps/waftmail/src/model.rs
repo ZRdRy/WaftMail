@@ -102,6 +102,8 @@ pub struct Thread {
     /// The riskiest local verdict among its messages (`securityRisk`): "danger" or "caution"
     /// put a shield on the row (app/security.rs).
     pub security_risk: Option<String>,
+    /// A reply went out to it (`isAnswered`): the row's reply arrow.
+    pub answered: bool,
 }
 
 /// Where a conversation's body is read from.
@@ -335,6 +337,8 @@ pub struct Mailbox {
     pub sample: Vec<Thread>,
     /// Whether there is more after the first page, read before the window opened.
     pub first_page_more: bool,
+    /// The bodies read last (`bodyCache.ts`), which reopening a mail reads instead.
+    pub bodies: std::cell::RefCell<crate::body_cache::BodyCache>,
 }
 
 #[derive(Deserialize)]
@@ -429,6 +433,7 @@ impl Mailbox {
                 needs_reply: false,
                 triage_category: None,
                 security_risk: None,
+                answered: false,
                 account_id: t.account,
             })
             .collect();
@@ -436,6 +441,7 @@ impl Mailbox {
         threads.sort_by(|a, b| b.date_ms.cmp(&a.date_ms).then_with(|| b.id.cmp(&a.id)));
         let mut mailbox = Mailbox {
             core: None,
+            bodies: Default::default(),
             now_ms,
             accounts: file
                 .accounts
@@ -527,12 +533,15 @@ impl Mailbox {
             .filter(move |t| ids.contains(&t.id))
     }
 
-    /// Loads accounts, folders and the first page of the unified Inbox (150, as the app asks,
-    /// and one more to know whether there are more) through the mail core. The list reads
-    /// everything else as it is shown (app/list.rs).
+    /// Loads the accounts and the first page of the unified Inbox (150, as the app asks, and
+    /// one more to know whether there are more) through the mail core. The list reads
+    /// everything else as it is shown (app/list.rs). The folders and their counts come after
+    /// the window shows (`WaftApp::read_folders_at_start`), as `bootstrap` has them arrive
+    /// after the list: they take a few hundred ms on a large mailbox.
     pub fn open(core: waftmail_core::Core) -> anyhow::Result<Mailbox> {
         let accounts = read_accounts(&core).map_err(|e| anyhow::anyhow!(e))?;
-        let folders = read_folders(&core).map_err(|e| anyhow::anyhow!(e))?;
+        crate::app::list_perf_phase("accounts read");
+        let folders = Vec::new();
         let mut threads = read_page(&core, &ListScope::inbox(), PAGE_SIZE + 1, None, None).map_err(|e| anyhow::anyhow!(e))?;
         let first_page_more = threads.len() > PAGE_SIZE;
         threads.truncate(PAGE_SIZE);
@@ -545,6 +554,7 @@ impl Mailbox {
             sample: Vec::new(),
             first_page_more,
             core: Some(core),
+            bodies: Default::default(),
         })
     }
 
@@ -648,6 +658,9 @@ impl Mailbox {
         fn shown(body: waftmail_core::MessageBody) -> String {
             if body.html_body.is_empty() { body.text_body } else { body.html_body }
         }
+        fn shown_of(body: &waftmail_core::MessageBody) -> String {
+            if body.html_body.is_empty() { body.text_body.clone() } else { body.html_body.clone() }
+        }
         let core = match (&thread.body, &self.core) {
             (BodySource::File(path), _) => {
                 return match std::fs::read_to_string(path) {
@@ -662,8 +675,16 @@ impl Mailbox {
             let html = if message.html_body.is_empty() { message.text_body.clone() } else { message.html_body.clone() };
             return BodyRead::Ready(html);
         };
+        // `getBody`: a body read before is taken from the cache, one read now is put there.
+        if let Some(body) = self.bodies.borrow_mut().get(&message.id, version) {
+            return BodyRead::Ready(shown_of(body));
+        }
         match core.get_message_body(&message.id, version) {
-            Ok(Some(body)) => BodyRead::Ready(shown(body)),
+            Ok(Some(body)) => {
+                let html = shown_of(&body);
+                self.bodies.borrow_mut().set(&message.id, version, body);
+                BodyRead::Ready(html)
+            }
             Err(e) => BodyRead::Failed(e.message().to_owned()),
             // `read_body`: only a body storage cleanup removed, whose message is on the mail
             // server (a server UID: never a draft written here), is fetched from the server.
@@ -878,6 +899,7 @@ impl Thread {
             needs_reply: t.needs_reply,
             triage_category: t.triage_category,
             security_risk: t.security_risk,
+            answered: t.is_answered,
         }
     }
 }

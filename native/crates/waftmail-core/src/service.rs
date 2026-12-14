@@ -359,9 +359,14 @@ impl Core {
     pub fn sync_account(&self, account_id: Option<&str>) -> impl Future<Output = Result<usize>> + Send + 'static {
         let app = self.host().clone();
         let account_id = account_id.map(str::to_owned);
-        when_ready(self.mail_ready(), move || async move {
-            commands::sync_account(app.clone(), app.state::<AppState>(), account_id).await
-        })
+        // Timing for WAFT_PERF_TRACE: from the ask until the sync answered.
+        let span = tracing::trace_span!(target: "waft_perf", "waft:sync", all = account_id.is_none());
+        tracing::Instrument::instrument(
+            when_ready(self.mail_ready(), move || async move {
+                commands::sync_account(app.clone(), app.state::<AppState>(), account_id).await
+            }),
+            span,
+        )
     }
 
     /// `rename_folder`: renames a folder (or Gmail label) on the server, then locally, then
@@ -414,6 +419,23 @@ impl Core {
         let message_id = message_id.to_owned();
         when_ready(self.mail_ready(), move || async move {
             commands::get_message_body(app.clone(), app.state::<AppState>(), message_id, body_version).await
+        })
+    }
+
+    /// `load_inline_images`: previews of a message's inline pictures that its body didn't come
+    /// with (at most 8, 4 MB together), read from the attachments directory or downloaded from
+    /// the server, as the reader asks for them (`useMessageBody`). Each has its
+    /// `preview_data_url`; the others are left out.
+    pub fn load_inline_images(
+        &self,
+        message_id: &str,
+        body_version: i64,
+        attachment_ids: Vec<String>,
+    ) -> impl Future<Output = Result<Vec<crate::models::AttachmentInfo>>> + Send + 'static {
+        let app = self.host().clone();
+        let message_id = message_id.to_owned();
+        when_ready(self.mail_ready(), move || async move {
+            commands::load_inline_images(app.clone(), app.state::<AppState>(), message_id, body_version, attachment_ids).await
         })
     }
 

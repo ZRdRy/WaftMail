@@ -133,6 +133,8 @@ pub struct Shaper {
     buffer: harfrust::Buffer,
     features: Vec<harfrust::Feature>,
     char_cluster: CharCluster,
+    /// WAFTMAIL: see `shaped_text::advance_fractions`.
+    advance_fractions: Vec<f32>,
 }
 
 impl Default for Shaper {
@@ -145,6 +147,7 @@ impl Default for Shaper {
             buffer: harfrust::Buffer::new(),
             features: Vec::new(),
             char_cluster: CharCluster::default(),
+            advance_fractions: Vec::new(),
         }
     }
 }
@@ -461,6 +464,7 @@ fn shape_segment(
             options.font_size,
             buffer.glyph_positions_mut(),
         );
+        super::shaped_text::advance_fractions(instance, buffer, &mut scx.advance_fractions);
 
         shaped_text.push_run(
             text,
@@ -473,6 +477,7 @@ fn shape_segment(
             font,
             buffer,
             instance,
+            &scx.advance_fractions,
         );
     };
 

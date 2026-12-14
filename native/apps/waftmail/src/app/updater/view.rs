@@ -31,21 +31,19 @@ fn modal_bg(t: &Theme) -> Rgba {
 }
 
 /// The backdrop's fade (TRANSITION_FAST), and the panel's opacity and rise (8px → 0) on
-/// SPRING_GENTLE; the panel's scale (0.96 → 1) is left out, as GPUI does not scale a box. Whether
-/// it is still moving.
+/// SPRING_GENTLE; the panel's scale (0.96 → 1) is `motion::modal_scale`. Whether
+/// it is still moving. Under Reduce Motion the rise jumps (a positional spring) and the
+/// opacities still move, as framer keeps animating opacity then.
 fn entrance(opened: Instant, now: Instant) -> (f32, f32, f32, bool) {
     let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
     fade.animate(1., opened);
     let (backdrop, faded) = fade.sample(now);
-    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
     opacity.retarget(1., opened);
     let mut rise = Spring::at_rest(SPRING_GENTLE, 8.);
     rise.retarget(0., opened);
     let (o, _, o_done) = opacity.sample(now);
     let (y, _, y_done) = rise.sample(now);
-    if crate::motion::reduced_motion() {
-        return (backdrop, 1., 0., !faded);
-    }
     (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
 }
 
@@ -260,6 +258,8 @@ impl WaftApp {
         let (installing, checking) = (self.updater.installing, self.updater.checking);
         let now = Instant::now();
         let (backdrop, opacity, rise, moving) = entrance(dialog.opened, now);
+        let (scale, scaling) = crate::motion::modal_scale(dialog.opened, now);
+        let moving = moving || scaling;
         if moving {
             window.request_animation_frame();
         }
@@ -469,7 +469,7 @@ impl WaftApp {
                     }))
                     // A press beside the dialog closes it (Radix's outside press).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, _, cx| app.close_update_notes(cx)))
-                    .child(panel),
+                    .child(gpui::scaled(scale, panel)),
             )
             .with_priority(4)
             .into_any_element(),
@@ -622,4 +622,30 @@ fn tabular_text_width(window: &Window, text: &str, size: f32) -> f32 {
         letter_spacing: Default::default(),
     };
     f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn under_reduce_motion_the_panel_fades_in_without_rising() {
+        // ModalDialog under `reducedMotion="user"`: `y` and `scale` jump; the backdrop's and the
+        // panel's opacities still run.
+        crate::motion::with_reduced_motion(true, || {
+            let opened = Instant::now();
+            let (backdrop, opacity, rise, moving) = entrance(opened, opened + Duration::from_millis(60));
+            assert!(backdrop > 0. && backdrop < 1., "{backdrop}");
+            assert!(opacity > 0. && opacity < 1., "{opacity}");
+            assert_eq!(rise, 0.);
+            assert!(moving);
+            let (backdrop, opacity, rise, moving) = entrance(opened, opened + Duration::from_secs(3));
+            assert_eq!((backdrop, opacity, rise, moving), (1., 1., 0., false));
+        });
+        crate::motion::with_reduced_motion(false, || {
+            let opened = Instant::now();
+            let (_, _, rise, _) = entrance(opened, opened + Duration::from_millis(60));
+            assert!(rise > 0., "{rise}");
+        });
+    }
 }

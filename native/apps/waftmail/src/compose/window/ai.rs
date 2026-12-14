@@ -16,12 +16,14 @@
 //! paragraphs without margins as `.waftmail-ai-preview` has them, but its quotes with the reply
 //! quote's 2px bar, 10px indent and 6px margins (2.5px, 12px and 8px in the app), and its text
 //! can't be selected; the shimmer of "正在换一版…" is a band of the accent colour moving over the
-//! letters; the drawer's height animation and the bar's enter, exit and layout animations are
-//! not drawn; the instruction field isn't greyed out while a rewrite runs (it takes no
-//! submission then).
+//! letters; the bar's layout animation (its width easing between states) and the 0.97 scale
+//! of its entry and exit are not drawn (it fades and moves); the
+//! instruction field isn't greyed out while a rewrite runs (it takes no submission then).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
@@ -120,7 +122,20 @@ pub(super) struct ComposeAi {
     redo_running: Option<String>,
     redo_written: String,
     redo_failure: Option<(AiFailure, Revision)>,
+    /// The drawer opening or closing (`height: 0 ⇄ auto` with its opacity, 160ms
+    /// EASE_APPLE), and its height when open, measured.
+    drawer_motion: Option<crate::motion::Transition>,
+    drawer_height: Rc<Cell<f32>>,
+    /// AiDraftBar coming (true) or going, since when (its `initial`/`exit`).
+    bar_motion: Cell<Option<(bool, Instant, usize)>>,
 }
+
+/// The drawer's `transition`.
+const DRAWER: crate::motion::Tween = crate::motion::Tween { duration: Duration::from_millis(160), ease: crate::motion::EASE_APPLE };
+/// How long AiDraftBar's entry spring (SPRING_GENTLE) is followed; it is at rest well before.
+const BAR_IN: Duration = Duration::from_millis(900);
+/// Its exit: 150ms EASE_APPLE.
+const BAR_OUT: Duration = Duration::from_millis(150);
 
 /// What the AI parts of a compose window show, for the end-to-end runs.
 #[derive(Clone, Debug, Default)]
@@ -467,10 +482,19 @@ impl ComposeWindow {
     /// The drawer (`aiOpen`), and the service select's menu over the window while it is
     /// open.
     pub(super) fn render_ai(&mut self, t: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, Option<AnyElement>) {
-        if !self.ai_open {
+        // `AnimatePresence initial={false}`: opened and closed with its height and opacity.
+        let now = Instant::now();
+        let want = if self.ai_open { 1. } else { 0. };
+        let motion = self.ai.drawer_motion.get_or_insert_with(|| crate::motion::Transition::at_rest(DRAWER, 0.));
+        motion.animate(want, now);
+        let (shown, settled) = motion.sample(now);
+        if !self.ai_open && settled {
             // AiQuickSetup goes with the drawer.
             self.ai.setup = None;
             return (None, None);
+        }
+        if !settled {
+            window.request_animation_frame();
         }
         let lang = self.lang();
         let cfg = self.host_ai_config(cx);
@@ -556,12 +580,23 @@ impl ComposeWindow {
             content = content.children(self.render_ai_preview(t, cx));
             None
         };
+        let measured = self.ai.drawer_height.clone();
         let drawer = div()
+            .flex_none()
+            .relative()
             .border_t_1()
             .border_color(t.border_subtle)
             .bg(t.list_bg)
             .child(div().px(px(14.)).py(px(10.)).flex().flex_col().gap(px(10.)).child(header).child(content))
-            .into_any_element();
+            .child(gpui::canvas(move |b, _, _| measured.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().size_full());
+        let drawer = if settled {
+            drawer.into_any_element()
+        } else {
+            // Under Reduce Motion the height (a positional value) goes at once; the opacity
+            // still fades.
+            let height = if crate::motion::reduced_motion() { want } else { shown } * self.ai.drawer_height.get();
+            div().flex().flex_col().overflow_hidden().h(px(height)).opacity(shown).child(drawer).into_any_element()
+        };
         (Some(drawer), menu)
     }
 
@@ -644,7 +679,10 @@ impl ComposeWindow {
                 .line_height(px(16.5))
                 .text_color(t.accent_text)
                 .child(lang.t("AI 正在改写…"))
-                .with_animation("compose-ai-pulse", Animation::new(Duration::from_secs(2)).repeat(), |d, delta| d.opacity(pulse(delta, 0.5)))
+                // `animate-pulse`, at rest under Reduce Motion (index.css's rule).
+                .with_animation("compose-ai-pulse", Animation::new(Duration::from_secs(2)).repeat(), |d, delta| {
+                    d.opacity(if crate::motion::reduced_motion() { 1. } else { pulse(delta, 0.5) })
+                })
                 .into_any_element()
         } else {
             div().child(text).into_any_element()
@@ -936,7 +974,10 @@ impl ComposeWindow {
                         div().h(px(12.)).w(gpui::relative(width / 100.)).rounded_full().bg(accent).with_animation(
                             ("compose-ai-skeleton", i),
                             Animation::new(Duration::from_millis(1400)).repeat(),
-                            move |d, delta| d.opacity(pulse((delta - i as f32 * 90. / 1400.).rem_euclid(1.), 0.45)),
+                            // `.waftmail-ai-skeleton`'s animation is off under Reduce Motion.
+                            move |d, delta| {
+                                d.opacity(if crate::motion::reduced_motion() { 1. } else { pulse((delta - i as f32 * 90. / 1400.).rem_euclid(1.), 0.45) })
+                            },
                         )
                     },
                 )))
@@ -952,7 +993,8 @@ impl ComposeWindow {
         let caret = text.len()..full.len();
         Some(
             base.child(div().with_animation("compose-ai-caret", Animation::new(Duration::from_secs(1)).repeat(), move |d, delta| {
-                let color = Rgba { a: pulse(delta, 0.2), ..accent };
+                // `.waftmail-ai-caret`'s blink is off under Reduce Motion.
+                let color = Rgba { a: if crate::motion::reduced_motion() { 1. } else { pulse(delta, 0.2) }, ..accent };
                 d.child(StyledText::new(full.clone()).with_highlights([(caret.clone(), HighlightStyle { color: Some(color.into()), ..Default::default() })]))
             }))
             .into_any_element(),
@@ -961,7 +1003,19 @@ impl ComposeWindow {
 
     /// `AiDraftBar`, centred 12px above the bottom of the body.
     pub(super) fn render_ai_draft_bar(&self, t: &'static Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.ai_draft_bar_shown() {
+        // `AnimatePresence`: it comes in on a spring and goes in 150ms.
+        let shown = self.ai_draft_bar_shown();
+        let now = Instant::now();
+        let (since, turn) = match self.ai.bar_motion.get() {
+            Some((was, since, turn)) if was == shown => (since, turn),
+            None if !shown => return None,
+            last => {
+                let turn = last.map_or(0, |l| l.2 + 1);
+                self.ai.bar_motion.set(Some((shown, now, turn)));
+                (now, turn)
+            }
+        };
+        if !shown && now.duration_since(since) >= BAR_OUT {
             return None;
         }
         let lang = self.lang();
@@ -990,7 +1044,8 @@ impl ComposeWindow {
                 .child(div().flex_none().with_animation("compose-ai-breathe", Animation::new(Duration::from_millis(1600)).repeat(), {
                     let accent = t.accent;
                     move |d, delta| {
-                        let k = 1. - pulse(delta, 0.);
+                        // `.waftmail-ai-breathe` is off under Reduce Motion.
+                        let k = if crate::motion::reduced_motion() { 0. } else { 1. - pulse(delta, 0.) };
                         let scale = 1. - 0.12 * k;
                         d.opacity(1. - 0.45 * k).child(icon("sparkles", 14., accent).with_transformation(Transformation::scale(gpui::size(scale, scale))))
                     }
@@ -1134,10 +1189,13 @@ impl ComposeWindow {
                 .bottom(px(12.))
                 .flex()
                 .justify_center()
-                .child(
+                .child(bar_motion(
+                    shown,
+                    since,
+                    turn,
                     div()
                         .id("compose-ai-draft-bar")
-                        .occlude()
+                        .when(shown, |d| d.occlude())
                         .h(px(32.))
                         .flex()
                         .items_center()
@@ -1150,10 +1208,37 @@ impl ComposeWindow {
                         .pr(px(4.))
                         .shadow(shadows(&shadow_md(t)))
                         .child(inner),
-                )
+                ))
                 .into_any_element(),
         )
     }
+}
+
+/// AiDraftBar's `initial={{ opacity: 0, y: 10, scale: 0.97 }}` sprung (SPRING_GENTLE) to rest
+/// from `since`, or its `exit` (opacity 0, y 8, scale 0.97 in 150ms EASE_APPLE).
+fn bar_motion(shown: bool, since: Instant, turn: usize, bar: gpui::Stateful<gpui::Div>) -> AnyElement {
+    use crate::motion::{Spring, Transition, Tween, EASE_APPLE, SPRING_GENTLE};
+    let pose = move |now: Instant| -> (f32, f32) {
+        if shown {
+            // Opacity still moves under Reduce Motion; y goes at once.
+            let mut fade = Spring::at_rest(SPRING_GENTLE, 0.).fading();
+            fade.retarget(1., since);
+            let mut rise = Spring::at_rest(SPRING_GENTLE, 10.);
+            rise.retarget(0., since);
+            (fade.sample(now).0.clamp(0., 1.), rise.sample(now).0)
+        } else {
+            let mut out = Transition::at_rest(Tween { duration: BAR_OUT, ease: EASE_APPLE }, 1.);
+            out.animate(0., since);
+            let k = out.sample(now).0;
+            (k, 8. * (1. - k))
+        }
+    };
+    let total = if shown { BAR_IN } else { BAR_OUT };
+    bar.with_animation(("compose-ai-draft-bar-motion", turn), Animation::new(total), move |el, d| {
+        let (opacity, y) = pose(since + total.mul_f32(d));
+        el.opacity(opacity).relative().top(px(y))
+    })
+    .into_any_element()
 }
 
 /// `--waftmail-shadow-md` (index.css).
@@ -1203,7 +1288,8 @@ fn shimmer(id: &'static str, text: String, t: &Theme) -> impl IntoElement {
                 .enumerate()
                 .map(|(i, (start, c))| {
                     let x = (i as f32 + 0.5) / n;
-                    let k = (1. - ((x - peak) / 0.375).abs()).max(0.);
+                    // Under Reduce Motion the words are all accent-text, without the sweep.
+                    let k = if crate::motion::reduced_motion() { 1. } else { (1. - ((x - peak) / 0.375).abs()).max(0.) };
                     let mix = Rgba { r: base.r + (lit.r - base.r) * k, g: base.g + (lit.g - base.g) * k, b: base.b + (lit.b - base.b) * k, a: base.a + (lit.a - base.a) * k };
                     (start..start + c.len_utf8(), HighlightStyle { color: Some(mix.into()), ..Default::default() })
                 })

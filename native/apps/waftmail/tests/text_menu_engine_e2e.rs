@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn run_demo(engine: Option<&str>) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_waftmail-native"));
+    let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command.args(["--lang", "en", "--theme", "light", "--demo", "text-menu-engine-e2e"]);
     if let Some(engine) = engine {
         command.env("WAFT_TEXT_MENU_ENGINE", engine);
@@ -119,7 +119,8 @@ fn check_gtk(out: &str) {
     ];
     expected.extend(unicode);
     assert_eq!(body, expected, "{body:?}");
-    assert!(out.contains("[engine-menu] field control: \"\u{200D}\" 3..3"));
+    // The field's text as Rust debug-prints it: the joiner escaped.
+    assert!(out.contains("[engine-menu] field control: \"\\u{200d}\" 3..3"), "no joiner inserted");
     assert!(out.contains("[engine-menu] body bold: <p><strong>hello world</strong></p>"));
 }
 

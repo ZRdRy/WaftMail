@@ -3,9 +3,11 @@
 //! a stand-in decision model speaking the chat interface). On a new data directory the window
 //! adds the account, then, as a person would:
 //!
-//! 1. AI 与安全 › 决策模型: 自定义 chosen, its address and model typed (saved as each field is
-//!    left), a key the model refuses (Return: tested, refused), kept with 仍然保存, a key it
-//!    accepts (tested as the field is left, saved), the model turned on;
+//! 1. AI 与安全 › 决策模型: a model typed and not committed stays as typed and unsaved; 自定义
+//!    chosen with a model typed before its save answers, which keeps both (#92); its address
+//!    and model typed (saved as each field is left), a key the model refuses (Return: tested,
+//!    refused), kept with 仍然保存, a key it accepts (tested as the field is left, saved), the
+//!    model turned on;
 //! 2. 补分拣 while the model refuses to sort: the pass stops, the banner says why; 重试 once
 //!    it answers again: the earlier mail is sorted;
 //! 3. the inbox: the badges, 待回复, the 分类 drop-down with its counts and a category chosen
@@ -23,12 +25,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use gpui::{prelude::*, AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{prelude::*, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use waftmail_core::decision_model::{DECISION_BACKFILL, DECISION_STATUS};
 use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, ServerConfig};
 use waftmail_core::MailEvent;
 
-use super::super::field::FieldEvent;
+use super::super::field::{Field, FieldEvent};
 use crate::app::menu::{Entry, Item};
 use crate::app::settings::ai::AiPane;
 use crate::app::triage::TriageAction;
@@ -223,6 +225,42 @@ fn settled(app: &WaftApp) -> bool {
     app.settings.decision.page.as_ref().is_some_and(|p| p.saving == 0 && !p.testing)
 }
 
+/// DecisionSettings.tsx after #92: what was typed and not committed, and a service just chosen,
+/// outlast the reads and saves still on their way (mail-interactions.test.mjs, "a late initial
+/// read preserves the selected decision service and pending edits"). The pane reads the
+/// configuration as it is shown (`enter_decision_pane`), before it takes any input, so no first
+/// read can land late here; what answers later is the save a choice starts, and it must change
+/// neither the service chosen nor the model typed meanwhile. Ends with 自定义 chosen, its save
+/// answered, and the model field empty again.
+async fn pending_edits_survive(d: &Driver, core: &waftmail_core::Core, model_field: &Entity<Field>, cx: &mut AsyncWindowContext) -> Run {
+    let stored = || core.decision_config().map(|c| (c.provider, c.model)).map_err(|e| e.message().to_owned());
+    let shown = |app: &WaftApp, cx: &gpui::App| app.settings.decision.page.as_ref().map(|p| (p.provider.clone(), p.model.read(cx).text().to_owned(), p.saving));
+    let before = stored()?;
+    let provider = d.act(cx, |app, _, cx| shown(app, cx))?.ok_or("no decision page")?.0;
+    // A model name typed, the field not left: shown as typed, nothing saved.
+    d.act(cx, |_, _, cx| model_field.update(cx, |f, cx| f.set_text("unsaved-model", cx)))?;
+    cx.background_executor().timer(Duration::from_millis(300)).await;
+    let page = d.act(cx, |app, _, cx| shown(app, cx))?;
+    if page != Some((provider.clone(), "unsaved-model".into(), 0)) || stored()? != before {
+        return Err(format!("the typed model did not stay as typed and unsaved: page {page:?}, saved {:?} (was {before:?})", stored()?));
+    }
+    // 自定义 chosen (saved at once), then a model typed before that save has answered.
+    d.act(cx, |app, _, cx| {
+        model_field.update(cx, |f, cx| f.set_text("", cx));
+        app.choose_decision_service("custom", cx);
+        model_field.update(cx, |f, cx| f.set_text("edited-model", cx));
+    })?;
+    d.wait("自定义 saved while a model was being typed", 10, cx, |app, _, _| settled(app).then_some(())).await?;
+    let page = d.act(cx, |app, _, cx| shown(app, cx))?;
+    let saved = stored()?;
+    if page != Some(("custom".into(), "edited-model".into(), 0)) || saved.0 != "custom" {
+        return Err(format!("the save's answer overwrote the page: page {page:?}, saved {saved:?}"));
+    }
+    println!("[triage-e2e] pending edits kept: page {page:?}, saved {saved:?}");
+    d.act(cx, |_, _, cx| model_field.update(cx, |f, cx| f.set_text("", cx)))?;
+    Ok(())
+}
+
 async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, model: u16, cx: &mut AsyncWindowContext) -> Run {
     let url = format!("http://127.0.0.1:{model}/v1");
     core.add_password_account(AddPasswordAccountRequest {
@@ -257,10 +295,10 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
     let report = d.wait("the decision page", 10, cx, |app, _, cx| app.settings.decision.page.is_some().then(|| app.decision_report(cx))).await?;
     d.step("opened", report, cx).await?;
 
-    d.act(cx, |app, _, cx| app.choose_decision_service("custom", cx))?;
-    d.wait("自定义 saved", 10, cx, |app, _, _| settled(app).then_some(())).await?;
     let fields = d.act(cx, |app, _, _| app.settings.decision.page.as_ref().map(|p| (p.address.clone(), p.model.clone(), p.key.clone())))?;
     let (address, model_field, key) = fields.ok_or("no decision page")?;
+    pending_edits_survive(d, &core, &model_field, cx).await?;
+    d.wait("自定义 saved", 10, cx, |app, _, _| settled(app).then_some(())).await?;
     d.act(cx, |_, _, cx| {
         address.update(cx, |f, cx| f.set_text(&url, cx));
         address.update(cx, |_, cx| cx.emit(FieldEvent::Blurred));

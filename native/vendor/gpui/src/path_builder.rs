@@ -402,6 +402,14 @@ impl Path {
         self.even_odd
     }
 
+    /// WAFTMAIL: the path moved and sized by `scale` (a scaled subtree, in logical pixels).
+    pub(crate) fn scaled(&self, scale: &crate::PaintScale) -> Self {
+        Self {
+            curves: self.curves.iter().map(|c| scale.curve(*c)).collect(),
+            even_odd: self.even_odd,
+        }
+    }
+
     /// Bin the curves into tiles in device pixels, for painting at the given
     /// display scale.
     pub(crate) fn bin(&self, scale: f32) -> PathTiles {

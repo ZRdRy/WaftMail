@@ -1203,7 +1203,8 @@ impl WaftApp {
                 .with_animation(
                     ElementId::Name(SharedString::from(format!("add-account-step-{}", state.step))),
                     Animation::new(Duration::from_millis(180)).with_easing(ease_apple),
-                    move |d, delta| d.left(px(22. * dir * (1. - delta))).opacity(delta),
+                    // Under Reduce Motion framer jumps `x`; the opacity still fades in.
+                    move |d, delta| d.left(px(if crate::motion::reduced_motion() { 0. } else { 22. * dir * (1. - delta) })).opacity(delta),
                 )
                 .into_any_element()
         };

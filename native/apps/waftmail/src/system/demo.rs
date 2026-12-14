@@ -13,6 +13,8 @@
 //! - `system-frame`: the window's place as it opened, kept for the next run.
 //! - `system-background:<imap>:<smtp>`: an account on loopback servers, synced, then the
 //!   window closed to the background; the run goes on (tests/system_e2e.rs measures it).
+//!   Once something was announced (`WAFT_NOTIFY_LOG` written), the sign-in notch is watched
+//!   (macOS): each change is said, and after it first folds, 刘海验证码 is turned off.
 //! - `system-notify`: new mail with "a Waft window is in front" told to the app (nothing
 //!   shown), then hidden (a notification, through `WAFT_NOTIFY_LOG`), then a click on it; then
 //!   once more with the window really in front, if macOS lets it come forward.
@@ -266,8 +268,10 @@ pub fn run(name: &str, cx: &mut App) -> bool {
             .detach();
         }
         // The live panel's button, clicked: 复制 puts the code on the clipboard (kept and put
-        // back around the test), turns to 已复制 and folds the panel 1.1 s later; 打开链接
-        // opens the link (recorded, not opened: a loopback address all the same) and folds it.
+        // back around the test), turns to 已复制 and folds the panel 2.1 s later (kCopiedFor),
+        // the pointer coming and going around the click as the desktop's own test moves it;
+        // 打开链接 opens the link (recorded, not opened: a loopback address all the same) and
+        // folds it.
         #[cfg(target_os = "macos")]
         "system-notch-buttons" => {
             use super::macos;
@@ -278,7 +282,10 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 cx.update(|_| {
                     println!("system: notch code word {}", macos::notch_button_word());
                     macos::clipboard_save();
+                    macos::notch_hover(true);
                     let clicked = macos::notch_click();
+                    macos::notch_hover(false);
+                    macos::notch_hover(true);
                     let copied = macos::clipboard_text();
                     macos::clipboard_restore();
                     println!("system: notch copy clicked {clicked} word {} clipboard {copied}", macos::notch_button_word());
@@ -787,7 +794,22 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     wait(cx, 200).await;
                 }
                 println!("system: background synced {}", core.list_threads(&inbox).map(|t| t.len()).unwrap_or(0));
-                // Closed to the background; the test watches the process from here.
+                // Closed to the background; the test watches the process from here. On Linux
+                // 关闭时最小化到托盘 is off by default (models.rs `default_close_to_tray`): turned on
+                // for this run, as a reader who wants mail in the background does; it needs the
+                // tray icon to come back by, as on the desktop.
+                let stays = cx.update(|cx| {
+                    let mut settings = super::settings(cx);
+                    settings.close_to_tray = true;
+                    if let Some(system) = super::system_mut(cx) {
+                        system.settings = settings.clone();
+                    }
+                    window::keeps_running(&settings, super::shell::tray_ready(cx))
+                });
+                if !stays {
+                    println!("system: background failed: no tray icon to come back by, so closing quits (as on the desktop)");
+                    return cx.update(|cx| cx.quit());
+                }
                 cx.update(|cx| {
                     if let Some(main) = super::main_window(cx) {
                         let _ = main.handle.update(cx, |_, w, cx| window::should_close_main(w, cx));
@@ -796,6 +818,12 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 wait(cx, 300).await;
                 let shown = cx.update(|cx| super::main_window(cx).is_some_and(|m| window::on_screen(&m)));
                 println!("system: background hidden {}", !shown);
+                // Whether the system still reports the hidden window as active, and whether a
+                // Waft window counts as in front (notify::waft_in_front), for the test's report.
+                let (active, front) = cx.update(|cx| (cx.active_window().is_some(), super::notify::waft_in_front(cx)));
+                println!("system: background active {active} in front {front}");
+                #[cfg(target_os = "macos")]
+                watch_notch(core, cx).await;
             })
             .detach();
         }
@@ -861,6 +889,40 @@ fn describe(cx: &mut App) -> String {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn frame(cx: &mut App) -> String {
     on_main(cx, |_, w, _| window::current_frame(w).map(|f| f.encode())).flatten().unwrap_or_default()
+}
+
+/// `system-background`'s notch watch: nothing until the idle measurement is over (the first
+/// announcement, a look at the log every 2 s), then the panel looked at every 100 ms. After
+/// it first folds, 刘海验证码 is turned off as Settings saves it.
+#[cfg(target_os = "macos")]
+async fn watch_notch(core: waftmail_core::Core, cx: &mut AsyncApp) {
+    let Some(log) = std::env::var_os("WAFT_NOTIFY_LOG").map(std::path::PathBuf::from) else { return };
+    while !log.exists() {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+    }
+    let (mut was, mut switched) = (false, false);
+    loop {
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        let now = super::macos::notch_showing();
+        if now == was {
+            continue;
+        }
+        was = now;
+        println!("system: background notch shown {now}");
+        if !now && !switched {
+            switched = true;
+            let core = core.clone();
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut settings = core.settings()?;
+                    settings.sign_in_notch = false;
+                    core.save_settings(&settings)
+                })
+                .await;
+            println!("system: background notch switch off {}", saved.is_ok());
+        }
+    }
 }
 
 /// An account on the loopback servers (`system-background`, `system-release-send`).

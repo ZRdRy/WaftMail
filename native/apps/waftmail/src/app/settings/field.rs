@@ -63,6 +63,9 @@ pub struct Field {
     multiline: bool,
     /// A password field (`type="password"`): every character shown as a dot, nothing copied.
     pub secure: bool,
+    /// `maxLength`, in UTF-16 units as WebKit counts: what is typed, pasted or composed is cut
+    /// to the room left before it goes in.
+    pub max_len: Option<usize>,
     pub style: FieldStyle,
     /// The lines as last laid out (one per paragraph, wrapped), with where each starts.
     lines: Vec<(usize, WrappedLine)>,
@@ -91,6 +94,17 @@ impl Focusable for Field {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// The first characters of `text` that fit in `room` UTF-16 units (a character never split).
+pub fn fitting(text: &str, room: usize) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= room
+        })
+        .collect()
 }
 
 /// `text` as a field of this kind keeps it.
@@ -130,6 +144,7 @@ impl Field {
             marked: None,
             multiline,
             secure: false,
+            max_len: None,
             style,
             lines: Vec::new(),
             last_bounds: None,
@@ -353,7 +368,11 @@ impl Field {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        let text = accepted_text(text, self.multiline);
+        let mut text = accepted_text(text, self.multiline);
+        if let Some(limit) = self.max_len {
+            let kept = self.content.encode_utf16().count() - self.content[range.clone()].encode_utf16().count();
+            text = fitting(&text, limit.saturating_sub(kept));
+        }
         self.spelling.edited(range.clone(), &text);
         self.content.replace_range(range.clone(), &text);
         let at = range.start + text.len();
@@ -1078,11 +1097,19 @@ impl Render for Field {
 
 #[cfg(test)]
 mod tests {
-    use super::accepted_text;
+    use super::{accepted_text, fitting};
 
     #[test]
     fn line_breaks_stay_only_in_the_signature() {
         assert_eq!(accepted_text("此致\r\nAlex\rChen", true), "此致\nAlex\nChen");
         assert_eq!(accepted_text("Alex\nChen", false), "AlexChen");
+    }
+
+    #[test]
+    fn max_length_cuts_what_goes_in_to_the_room_left() {
+        assert_eq!(fitting("礼貌确认收到", 4), "礼貌确认");
+        assert_eq!(fitting("ab😀c", 3), "ab");
+        assert_eq!(fitting("abc", 0), "");
+        assert_eq!(fitting("abc", 9), "abc");
     }
 }

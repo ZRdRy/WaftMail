@@ -34,21 +34,41 @@
 //!
 //! The document is created and dropped inside [`write_pdf`], so it can run on any thread.
 //!
-//! Elsewhere than macOS, [`write_pdf`] reports that printing is not available yet.
+//! # Windows and Linux
+//!
+//! Without Quartz the pages are drawn as pictures (`raster.rs`, tiny-skia), at the printer's
+//! resolution (at most [`PRINT_DPI`]) from the same layout and paging:
+//! - Windows ([`windows`]): the system's print dialog (`PrintDlgEx`), then the pages are laid
+//!   out on the chosen printer's paper and sent to it through GDI, as WebView2's `print()`
+//!   prints;
+//! - Linux ([`linux`]): the print portal's dialog (`org.freedesktop.portal.Print`,
+//!   `PreparePrint`: the GTK print dialog WebKitGTK shows), then a PDF of the pages on the
+//!   chosen paper, handed to the portal's `Print`;
+//! - [`write_pdf`] writes such a PDF of pictures ([`write_image_pdf`]).
+//!
+//! Text printed that way is pictures of its glyphs: as sharp as the printer prints, but a PDF
+//! saved from the dialog has no text to select.
 
-// Only the macOS writer pages a document yet.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod image_pdf;
 mod paginate;
+mod raster;
 
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(windows)]
+pub mod windows;
+
 use std::path::Path;
-#[cfg(target_os = "macos")]
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
 use waftmail_mail_html::{Appearance, MailDocument, MailDocumentOptions, ResourcePolicy};
+
+/// The highest resolution pages are drawn at for a printer, in dots per inch (A4 at 300 dpi is
+/// a 2480 × 3508 picture, 35 MB while it is drawn).
+pub const PRINT_DPI: f32 = 300.0;
 
 /// A page in PDF points (1 CSS px of the document = 1 pt, as WebKit prints at 100%).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +110,20 @@ impl PageSetup {
     fn content_size(&self) -> (f32, f32) {
         (self.width - self.left - self.right, self.height - self.top - self.bottom)
     }
+
+    /// The paper `width` × `height` points (a printer's), with [`a4`](Self::a4)'s margins, but
+    /// never less than `least` on any side (what the printer can't print on).
+    pub fn paper(width: f32, height: f32, least: [f32; 4]) -> Self {
+        let a4 = Self::a4();
+        Self {
+            width,
+            height,
+            top: a4.top.max(least[0]),
+            right: a4.right.max(least[1]),
+            bottom: a4.bottom.max(least[2]),
+            left: a4.left.max(least[3]),
+        }
+    }
 }
 
 /// What [`write_pdf`] wrote.
@@ -107,38 +141,79 @@ pub struct Printed {
 /// The document is the complete print document: its own `<style>`, its pictures inlined as
 /// `data:` URLs. Remote content is never loaded. Takes as long as laying the mail out in the
 /// reader plus writing the pages; call it off the main thread.
+///
+/// macOS writes a vector PDF; elsewhere it is a PDF of page pictures at [`PRINT_DPI`]
+/// ([`write_image_pdf`]).
 pub fn write_pdf(html: &str, setup: &PageSetup, title: &str, out: &Path) -> Result<Printed, String> {
-    let (width, height) = setup.content_size();
-    if !(width >= 1.0 && height >= 1.0 && setup.width.is_finite() && setup.height.is_finite()) {
-        return Err(format!("the page {setup:?} leaves no room inside its margins"));
-    }
     #[cfg(target_os = "macos")]
     {
+        let paged = Paged::new(html, setup)?;
+        macos::write_pdf(&paged.laid.scene, &paged.extents, &paged.ends, paged.fit, setup, title, out)?;
+        Ok(paged.printed())
+    }
+    #[cfg(not(target_os = "macos"))]
+    write_image_pdf(html, setup, title, out, PRINT_DPI)
+}
+
+/// Lays `html` out on `setup`'s pages and writes them to a PDF at `out` as pictures drawn at
+/// `dpi` dots per inch (`raster.rs`), with `title` as the document's title. What Linux hands
+/// to the print portal, and [`write_pdf`] elsewhere than macOS.
+pub fn write_image_pdf(html: &str, setup: &PageSetup, title: &str, out: &Path, dpi: f32) -> Result<Printed, String> {
+    let paged = Paged::new(html, setup)?;
+    let pages = paged.pictures(setup, dpi).map(|page| page.map(|picture| (setup.width, setup.height, picture)));
+    image_pdf::write(pages, title, out)?;
+    Ok(paged.printed())
+}
+
+/// A document laid out and cut into pages.
+struct Paged {
+    laid: Laid,
+    extents: Vec<Option<paginate::Band>>,
+    /// Where each page ends in the document (its px).
+    ends: Vec<f64>,
+    /// The scale it prints at (see [`Printed::scale`]).
+    fit: f64,
+}
+
+impl Paged {
+    fn new(html: &str, setup: &PageSetup) -> Result<Paged, String> {
+        let (width, height) = setup.content_size();
+        if !(width >= 1.0 && height >= 1.0 && setup.width.is_finite() && setup.height.is_finite()) {
+            return Err(format!("the page {setup:?} leaves no room inside its margins"));
+        }
         let laid = lay_out(html, width);
         // A body wider than the page is scaled down to fit it.
         let fit = if laid.width > width as f64 + 0.5 { width as f64 / laid.width } else { 1.0 };
         let extents = paginate::extents(&laid.scene);
         let ends = paginate::page_ends(&paginate::bands(&extents), laid.height, height as f64 / fit);
-        macos::write_pdf(&laid.scene, &extents, &ends, fit, setup, title, out)?;
-        Ok(Printed { pages: ends.len(), scale: fit as f32 })
+        Ok(Paged { laid, extents, ends, fit })
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (html, title, out);
-        Err("printing is not available on this platform yet".to_owned())
+
+    fn printed(&self) -> Printed {
+        Printed { pages: self.ends.len(), scale: self.fit as f32 }
+    }
+
+    /// Each page drawn as a picture of the whole sheet at `dpi`, one after another (each is
+    /// dropped before the next is drawn when the caller drops it).
+    fn pictures<'a>(&'a self, setup: &'a PageSetup, dpi: f32) -> impl Iterator<Item = Result<tiny_skia::Pixmap, String>> + 'a {
+        let mut cache = raster::Cache::default();
+        let dots = dpi as f64 / 72.0;
+        let mut top = 0.0;
+        self.ends.iter().map(move |&end| {
+            let page = raster::draw_page(&self.laid.scene, &self.extents, top, end, self.fit, setup, dots, &mut cache);
+            top = end;
+            page.ok_or_else(|| format!("a page of {setup:?} at {dpi} dpi is too large to draw"))
+        })
     }
 }
 
-/// The number of pages of the PDF at `path`; `None` when it can't be read as a PDF, and
-/// elsewhere than macOS.
+/// The number of pages of the PDF at `path`; `None` when it can't be read as a PDF. Elsewhere
+/// than macOS only a PDF of pictures this crate wrote is read (its page tree's count).
 pub fn pdf_page_count(path: &Path) -> Option<usize> {
     #[cfg(target_os = "macos")]
     return macos::pdf_page_count(path);
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        None
-    }
+    image_pdf::page_count(path)
 }
 
 /// Shows the system print panel for the PDF at `pdf` (as written by [`write_pdf`]: each page a
@@ -153,7 +228,6 @@ pub fn show_print_panel(pdf: &Path, job_title: &str) -> Result<(), String> {
 }
 
 /// A document laid out for printing.
-#[cfg(target_os = "macos")]
 struct Laid {
     scene: Arc<waftmail_mail_html::Scene>,
     /// The painted content's size, in the document's px.
@@ -162,7 +236,6 @@ struct Laid {
 }
 
 /// Lays `html` out in a column `width` px wide, light, without remote content.
-#[cfg(target_os = "macos")]
 fn lay_out(html: &str, width: f32) -> Laid {
     let policy = ResourcePolicy {
         allow_remote: false,

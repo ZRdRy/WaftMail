@@ -203,7 +203,8 @@ impl WaftApp {
             self.list.skeleton_since.set(Some(now));
             now
         });
-        let still = self.list.still;
+        // `animate-pulse` ends at once under Reduce Motion (index.css): each bar at its base.
+        let still = self.list.still || crate::motion::reduced_motion();
         let rows = move |elapsed: Duration| {
             (0..9u64).map(move |i| {
                 let base = 1. - i as f32 * 0.09;

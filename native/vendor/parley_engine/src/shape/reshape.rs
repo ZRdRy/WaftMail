@@ -424,6 +424,8 @@ pub struct Reshaper {
 
     buffer: harfrust::Buffer,
     features: Vec<harfrust::Feature>,
+    /// WAFTMAIL: see `shaped_text::advance_fractions`.
+    advance_fractions: Vec<f32>,
 
     cache: FragmentCache,
 }
@@ -437,6 +439,7 @@ impl Default for Reshaper {
 
             buffer: harfrust::Buffer::new(),
             features: Vec::new(),
+            advance_fractions: Vec::new(),
 
             cache: FragmentCache::default(),
         }
@@ -1121,6 +1124,7 @@ impl Reshaper {
             &mut reshaped.shaped_clusters,
             &mut reshaped.glyphs,
             &self.buffer,
+            &self.advance_fractions,
             font_unit_scale,
             run.bidi_level.is_rtl(),
             characters,
@@ -1233,6 +1237,7 @@ impl Reshaper {
             run.font_size,
             buffer.glyph_positions_mut(),
         );
+        super::shaped_text::advance_fractions(&instance, buffer, &mut self.advance_fractions);
         run.font_size / instance.units_per_em() as f32
     }
 }

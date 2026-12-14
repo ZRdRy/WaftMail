@@ -153,7 +153,9 @@ pub fn mail_frame_document(
 ) -> String {
     let body = match theme {
         FrameTheme::DarkDimmed => {
-            crate::dark::transform_html_for_dark_mode_cached(&sanitized.html, sanitized.declares_dark_scheme)
+            crate::perf::time("waft:dark-layer1", || {
+                crate::dark::transform_html_for_dark_mode_cached(&sanitized.html, sanitized.declares_dark_scheme)
+            })
         }
         FrameTheme::Light | FrameTheme::DarkPaper => sanitized.html.clone(),
     };

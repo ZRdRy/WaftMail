@@ -25,6 +25,8 @@ use crate::net::{MailNetProvider, RemoteFetcher, ResourcePolicy};
 use crate::selection::{Granularity, Model, Pos, Rect, SelectionState, TextFlavor};
 
 mod find;
+mod links;
+pub use links::FocusLink;
 pub mod translation;
 
 pub use find::{count_in_text, text_for_find, FindMatch, MAX_MATCHES as MAX_FIND_MATCHES};
@@ -102,13 +104,17 @@ pub struct ReaderLayout {
     pub content_height: f32,
     /// Horizontal scroll range; 0 when the body fits.
     pub max_scroll_x: f32,
+    /// The scroll range's other end: below 0 for a right-to-left body wider than its column,
+    /// which overflows to the left and starts scrolled to its right end at 0 (WebKit's
+    /// `scrollLeft` runs -overflow..0 there, SandboxedEmailFrame.tsx `horizontalBounds`).
+    pub min_scroll_x: f32,
     /// The body's natural width before zooming, in CSS px.
     pub natural_width: f32,
 }
 
 impl ReaderLayout {
     pub fn overflows(&self) -> bool {
-        self.max_scroll_x > 0.0
+        self.max_scroll_x > 0.0 || self.min_scroll_x < 0.0
     }
 }
 
@@ -138,6 +144,11 @@ pub struct MailDocument {
     translation: translation::State,
     /// What the find bar looks for, and where it is (see `find.rs`).
     find: find::State,
+    /// `data-mail-wide`: the body was wider than the column it was first laid out for, so the
+    /// reader widens its column (see [`mail_wide`](Self::mail_wide)).
+    wide: bool,
+    /// When it was made, while timing marks are on (`waft:mail-frame-load`, see [`crate::perf`]).
+    perf_start: Option<Instant>,
 }
 
 impl Drop for MailDocument {
@@ -156,6 +167,7 @@ const MAX_AUTOSIZE_PASSES: usize = 3;
 impl MailDocument {
     /// `html` is the complete reader document (see [`crate::frame_document`]).
     pub fn new(html: &str, options: MailDocumentOptions) -> Self {
+        let perf_start = crate::perf::now();
         let on_resource = options.on_resource.clone();
         // Pictures are chosen among `srcset` candidates as they are parsed: for the display's
         // density, and against a viewport as wide as the column, as in the app's frame.
@@ -174,10 +186,12 @@ impl MailDocument {
                 UserAgentStylesheet::parse(PRESENTATIONAL_SUPPLEMENT),
             ],
             net_provider: Some(net.clone()),
+            font_ctx: Some(font_context()),
             ..Default::default()
         };
         let mut doc = HtmlDocument::from_html(html, config);
         crate::parity::apply(&mut doc);
+        crate::perf::measure_since("waft:mail-parse", perf_start);
         // Box edges snap to the device pixels of the display the body is expected on (the one
         // its pictures are chosen for), so a body laid out ahead of time needn't be laid out
         // again when it is shown (see `set_device_scale`).
@@ -201,6 +215,8 @@ impl MailDocument {
             answered_seen: 0,
             translation: Default::default(),
             find: Default::default(),
+            wide: false,
+            perf_start,
         }
     }
 
@@ -271,17 +287,32 @@ impl MailDocument {
             return self.layout;
         }
         let started = Instant::now();
+        let perf_start = crate::perf::now();
 
         // 1. Natural width at zoom 1.
         self.resolve_autosized(column, 1.0);
         if let Some(declares_dark_scheme) = self.dark_layer2.take() {
             let has_content = self.doc.find_body_node().is_some_and(|body| !body.children.is_empty());
             if has_content {
-                crate::dark::apply_dark_luminance_inversion(&mut self.doc, declares_dark_scheme, false);
+                crate::perf::time("waft:dark-layer2", || {
+                    crate::dark::apply_dark_luminance_inversion(&mut self.doc, declares_dark_scheme, false)
+                });
                 self.resolve_autosized(column, 1.0);
             }
         }
-        let natural = self.natural_width();
+        // `keepWideTablesReachable`: a wide table is not cut off by an ancestor, nor pushed
+        // past the start of the scroll area by a centring flex parent.
+        // TEMPORARY A/B switch (WAFTMAIL_KEEPWIDE_AB_OFF), removed after use.
+        if std::env::var_os("WAFTMAIL_KEEPWIDE_AB_OFF").is_none() && self.keep_wide_tables_reachable(column) {
+            self.resolve_autosized(column, 1.0);
+        }
+        // `scrollWidth` counts a right-to-left body's overflow to the left as well.
+        let natural = self.natural_width() - self.natural_left();
+        // `data-mail-wide`: once the body is wider than its column, the column widens; it stays
+        // wide while this document is shown (the host lays the body out again at its width).
+        if column > MIN_COLUMN && natural > column + OVERFLOW_TOLERANCE {
+            self.wide = true;
+        }
         // 2. Shrink to fit when the scale stays readable, otherwise scroll sideways.
         let fit = if column > MIN_COLUMN && natural > column + OVERFLOW_TOLERANCE {
             column / natural
@@ -297,9 +328,12 @@ impl MailDocument {
         let frame_height =
             (40.0f32).max((body_height * scale).max(body_scroll_height * scale).ceil() + 16.0);
         let natural_now = self.natural_width();
+        let left_now = self.natural_left() * scale;
         let painted_width = (natural_now * scale).max(column);
         let overflow = painted_width - column;
         let max_scroll_x = if overflow > OVERFLOW_TOLERANCE { overflow } else { 0.0 };
+        let min_scroll_x = if -left_now > OVERFLOW_TOLERANCE { left_now } else { 0.0 };
+        let painted_width = painted_width - left_now;
         self.layout = ReaderLayout {
             column_width: column,
             scale,
@@ -307,12 +341,14 @@ impl MailDocument {
             content_width: painted_width.ceil(),
             content_height: frame_height,
             max_scroll_x,
+            min_scroll_x,
             natural_width: natural,
         };
         self.layout_dirty = false;
         self.scene = None;
         self.model.replace(None);
         log_slow("layout", started);
+        crate::perf::measure_since("waft:mail-measure", perf_start);
         self.layout
     }
 
@@ -327,7 +363,8 @@ impl MailDocument {
         for _ in 0..MAX_AUTOSIZE_PASSES {
             self.doc.set_viewport(viewport(column, height, zoom, self.appearance));
             let now = self.now();
-            self.doc.resolve_frame(now);
+            // TEMPORARY (pass timing probe): remove before handing in.
+            crate::perf::time("waft:tmp-resolve-pass", || self.doc.resolve_frame(now));
             let (body, scroll) = self.body_heights();
             let next = ((body.max(scroll)) * zoom).ceil().max(1.0) + 16.0;
             if (next - height).abs() < 0.5 {
@@ -367,8 +404,112 @@ impl MailDocument {
         width
     }
 
+    /// How far a right-to-left body reaches left of its column (0 or below), in CSS px: the
+    /// root's and the body's scrollable overflow there. A left-to-right body's never counts,
+    /// as `scrollLeft` can't go below 0 there.
+    fn natural_left(&self) -> f32 {
+        let root = self.doc.root_element();
+        if self.doc.resolved_style_value(root.id, "direction") != "rtl" {
+            return 0.0;
+        }
+        let mut left = root.final_layout().scrollable_overflow_rect.left().min(0.0);
+        if let Some(body) = self.doc.find_body_node() {
+            let l = body.final_layout();
+            left = left.min(l.location.x + l.scrollable_overflow_rect.left().min(0.0));
+        }
+        left
+    }
+
     pub fn reader_layout(&self) -> ReaderLayout {
         self.layout
+    }
+
+    /// `data-mail-wide` on the frame's container (SandboxedEmailFrame.tsx `recomputeScale`):
+    /// at some layout the body at zoom 1 was more than 4px wider than its column (of more
+    /// than 120px). The reader then lifts its reading column's `max-width`
+    /// (`.waftmail-reading-column:has([data-mail-wide])`) and the body is fitted to the wider
+    /// column. It stays set for this document, even once the body fits.
+    pub fn mail_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// `keepWideTablesReachable(doc, viewportWidth)`: for each table wider than the column,
+    /// every ancestor below `<body>` that the table sticks out of is looked at. One that clips
+    /// it (`overflow-x: hidden | clip`, not scrolling vertically, and not taller inside than
+    /// it is) gets `overflow: visible !important`; the table's own parent, when a row flex
+    /// container centring it, gets `justify-content: safe center !important`. Returns whether
+    /// any style changed (styles are then resolved again).
+    fn keep_wide_tables_reachable(&mut self, viewport_width: f32) -> bool {
+        use blitz_dom::NodeId;
+        let doc = &self.doc;
+        let Some(body) = doc.find_body_node().map(|b| b.id) else { return false };
+        let parent_element = |id: NodeId| doc.get_node(id)?.parent.filter(|p| doc.get_node(*p).is_some_and(|n| n.is_element()));
+        let style = |id: NodeId, name: &str| doc.resolved_style_value(id, name);
+        let mut clipped: Vec<NodeId> = Vec::new();
+        let mut centered: Vec<NodeId> = Vec::new();
+        let tables = crate::dark::descendant_elements(doc, body)
+            .into_iter()
+            .filter(|&id| doc.get_node(id).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "table"));
+        for table in tables {
+            let Some(bounds) = doc.get_client_bounding_rect(table) else { continue };
+            if bounds.width <= (viewport_width + OVERFLOW_TOLERANCE) as f64 || bounds.height == 0.0 {
+                continue;
+            }
+            let parent = parent_element(table);
+            let mut wrapper = parent;
+            while let Some(w) = wrapper.filter(|w| *w != body) {
+                wrapper = parent_element(w);
+                let Some(node) = doc.get_node(w) else { break };
+                let (client_width, client_height) = (node.client_width(), node.client_height());
+                if clipped.contains(&w) || client_width == 0.0 || client_height == 0.0 {
+                    continue;
+                }
+                let Some(rect) = doc.get_client_bounding_rect(w) else { continue };
+                let left = rect.x as f32 + node.final_layout().border.left;
+                let right = left + client_width;
+                let tol = OVERFLOW_TOLERANCE as f64;
+                if bounds.x >= (left as f64) - tol && bounds.x + bounds.width <= (right as f64) + tol {
+                    continue;
+                }
+                let display = style(w, "display");
+                if Some(w) == parent
+                    && (display == "flex" || display == "inline-flex")
+                    && style(w, "flex-direction") == "row"
+                    && style(w, "justify-content") == "center"
+                    && !centered.contains(&w)
+                {
+                    centered.push(w);
+                }
+                let (x, y) = (style(w, "overflow-x"), style(w, "overflow-y"));
+                if (x == "hidden" || x == "clip")
+                    && y != "auto"
+                    && y != "scroll"
+                    && node.scroll_height() <= client_height + OVERFLOW_TOLERANCE
+                {
+                    clipped.push(w);
+                }
+            }
+        }
+        if clipped.is_empty() && centered.is_empty() {
+            return false;
+        }
+        let edits: Vec<(NodeId, &str)> = clipped
+            .iter()
+            .map(|&w| (w, "overflow: visible !important"))
+            .chain(centered.iter().map(|&w| (w, "justify-content: safe center !important")))
+            .collect();
+        let name = blitz_dom::QualName::new(None, blitz_dom::ns!(), blitz_dom::local_name!("style"));
+        let mut changed = false;
+        for (id, declaration) in edits {
+            let current = self.doc.get_node(id).and_then(|n| n.attr(blitz_dom::local_name!("style"))).unwrap_or_default().trim().to_owned();
+            if current.contains(declaration) {
+                continue;
+            }
+            let value = if current.is_empty() || current.ends_with(';') { format!("{current} {declaration};") } else { format!("{current}; {declaration};") };
+            self.doc.mutate().set_attribute(id, name.clone(), value.trim());
+            changed = true;
+        }
+        changed
     }
 
     /// The paint commands for the whole body in display px (zoom applied), recorded once per
@@ -378,6 +519,7 @@ impl MailDocument {
             return scene.clone();
         }
         let started = Instant::now();
+        let perf_start = crate::perf::now();
         let mut scene = Scene::new();
         let paint = self.selection_paint();
         self.doc.selection_paint = paint.map(Arc::new);
@@ -387,7 +529,15 @@ impl MailDocument {
         let scene = Arc::new(scene);
         self.scene = Some(scene.clone());
         log_slow("paint", started);
+        crate::perf::measure_since("waft:mail-scene", perf_start);
         scene
+    }
+
+    /// The body is painted for the first time: `waft:mail-frame-load` from when it was made, and
+    /// `waft:thread-open-to-body` from the conversation's opening, while timing marks are on.
+    pub fn note_first_paint(&self) {
+        crate::perf::measure_since("waft:mail-frame-load", self.perf_start);
+        crate::perf::measure_from_mark("waft:thread-open-to-body", "waft:thread-open");
     }
 
     /// Remote URLs the body tried to load while remote content was blocked.
@@ -491,22 +641,7 @@ impl MailDocument {
                         .or_else(|| element.attrs().iter().find(|a| &*a.name.local == "href"))?
                         .value
                         .to_string();
-                    let text = node.text_content();
-                    // innerText collapses the spacing between an element's children.
-                    let visible = if node.children.iter().any(|c| self.doc.get_node(*c).is_some_and(|n| n.is_element())) {
-                        text.split_whitespace().collect::<Vec<_>>().join(" ")
-                    } else {
-                        text.trim().to_owned()
-                    };
-                    let label = if !visible.is_empty() {
-                        visible
-                    } else if let Some(alt) = element.attr(blitz_dom::local_name!("alt")).filter(|a| !a.is_empty()) {
-                        alt.to_owned()
-                    } else if let Some(alt) = self.first_image_alt(node_id).filter(|a| !a.is_empty()) {
-                        alt
-                    } else {
-                        href.clone()
-                    };
+                    let label = self.link_label(node_id, &href);
                     return Some(LinkHit { href, label });
                 }
             }
@@ -744,6 +879,62 @@ impl MailDocument {
         Some(self.model().paint(&self.doc, start, end, self.selection_color, device))
     }
 
+    // ----- inline pictures --------------------------------------------------------------------
+
+    /// `fillInlineImages` (SandboxedEmailFrame.tsx): the message's inline pictures that came
+    /// after the body was made (`load_inline_images`), each `(Content-ID, preview URL)`, put in
+    /// the `<img>` elements whose `src` is `cid:` and that Content-ID. As there, only raster
+    /// `data:` URLs are taken (`data:image/(png|jpeg|gif|webp|avif);base64,`); any other
+    /// `cid:` stays refused, as the frame's CSP refuses it, and nothing else in the body
+    /// changes. The pictures load as any `data:` picture does (see
+    /// [`poll_resources`](Self::poll_resources)). Returns how many `<img>` were given one.
+    pub fn fill_inline_images(&mut self, images: &[(String, String)]) -> usize {
+        fn key(value: &str) -> String {
+            let value = value.trim();
+            let value = value.strip_prefix('<').unwrap_or(value);
+            let value = value.strip_suffix('>').unwrap_or(value);
+            value.to_lowercase()
+        }
+        fn raster(url: &str) -> bool {
+            let lower = url.get(..32.min(url.len())).unwrap_or("").to_ascii_lowercase();
+            ["png", "jpeg", "gif", "webp", "avif"]
+                .iter()
+                .any(|kind| lower.starts_with(&format!("data:image/{kind};base64,")))
+        }
+        let by_cid: std::collections::HashMap<String, &str> =
+            images.iter().filter(|(cid, url)| !cid.is_empty() && raster(url)).map(|(cid, url)| (key(cid), url.as_str())).collect();
+        if by_cid.is_empty() {
+            return 0;
+        }
+        let root = self.doc.root_element().id;
+        let src = blitz_dom::QualName::new(None, blitz_dom::ns!(), blitz_dom::local_name!("src"));
+        let targets: Vec<(blitz_dom::NodeId, &str)> = crate::dark::descendant_elements(&self.doc, root)
+            .into_iter()
+            .filter_map(|id| {
+                let element = self.doc.get_node(id)?.element_data()?;
+                if &*element.name.local != "img" {
+                    return None;
+                }
+                let value = element.attr(blitz_dom::local_name!("src"))?;
+                let cid = value.get(..4).filter(|p| p.eq_ignore_ascii_case("cid:")).map(|_| &value[4..])?;
+                Some((id, *by_cid.get(&key(cid))?))
+            })
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        {
+            let mut mutator = self.doc.mutate();
+            for (id, url) in &targets {
+                mutator.set_attribute(*id, src.clone(), url);
+            }
+        }
+        self.layout_dirty = true;
+        self.scene = None;
+        self.model.replace(None);
+        targets.len()
+    }
+
     // ----- quoted history -------------------------------------------------------------------
 
     /// Whether the body has quoted history the reader collapses (`hasQuoteMarker`).
@@ -817,9 +1008,64 @@ fn viewport(width: f32, height: f32, zoom: f32, appearance: Appearance) -> Viewp
     v
 }
 
+/// Does, once and on the calling thread, what the first body opened would otherwise pay for
+/// on top of its own work: the scan of the system's fonts ([`font_context`]), Stylo's user
+/// agent style sheet and the threads that shape text. Meant for a background thread at
+/// start-up; later calls return at once. Changes no output: every body still starts from the
+/// same fonts and styles.
+pub fn warm_up() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let html = crate::frame::frame_document("<p>WaftMail 邮件</p>", crate::frame::FrameTheme::Light, 1.0, false);
+        let options = MailDocumentOptions {
+            appearance: Appearance::Light,
+            policy: crate::net::ResourcePolicy::default(),
+            fetcher: None,
+            on_resource: Arc::new(|| {}),
+        };
+        let mut doc = MailDocument::new(&html, options);
+        doc.layout(crate::net::DEFAULT_COLUMN_WIDTH);
+    });
+}
+
+/// The font context a body starts from: what Blitz makes for each document without one (the
+/// system's fonts and its bullet font), made once and cloned. Without it every body scanned
+/// every font file on the system again and loaded the fonts it used again, as new blobs
+/// (most of a body's parse time). A clone shares the scan and the loaded font files (the
+/// shared source cache), but its collection is its own: web fonts a mail brings
+/// (`@font-face` with `data:` URLs) are registered in that body's copy only, as before.
+fn font_context() -> blitz_dom::FontContext {
+    use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
+    static TEMPLATE: std::sync::LazyLock<std::sync::Mutex<blitz_dom::FontContext>> = std::sync::LazyLock::new(|| {
+        let mut ctx = blitz_dom::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }),
+        };
+        ctx.collection.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
+        std::sync::Mutex::new(ctx)
+    });
+    // TEMPORARY A/B switch for measuring (removed after use).
+    if std::env::var_os("WAFTMAIL_FONTCTX_AB_OFF").is_some() {
+        let mut ctx = blitz_dom::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }),
+        };
+        ctx.collection.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
+        return ctx;
+    }
+    match TEMPLATE.lock() {
+        Ok(template) => template.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
 fn log_slow(what: &str, started: Instant) {
     let elapsed = started.elapsed();
     if elapsed > Duration::from_millis(16) || std::env::var_os("WAFT_NATIVE_TIMING").is_some() {
         eprintln!("[mail-html] {what} took {:.1}ms", elapsed.as_secs_f64() * 1000.0);
     }
 }
+
+#[cfg(test)]
+#[path = "document/scroll_tests.rs"]
+mod scroll_tests;

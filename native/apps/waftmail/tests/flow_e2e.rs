@@ -1,7 +1,9 @@
 //! 逐封处理 end to end against a loopback IMAP server: the app is started on a new data
 //! directory with `--demo flow-e2e` (src/app/flow/e2e.rs), which adds an account whose Inbox
 //! holds "mail 1" (newest) to "mail 10", handles the first five in the flow (E, L 1, ⌫, S then
-//! 完成, V Projects) and the other five with the same actions from the list's row menu, and
+//! 完成, V Projects), presses T, R and I on the sixth card (its translation, a reply window, AI
+//! 回复; none of them changes the mail) and handles the other five with the same actions from
+//! the list's row menu, and
 //! checks in the database that each card ended as its list twin. This test then checks the
 //! server: each pair in the same folder with the same flags, none of them \Seen, and where
 //! each action puts its mail.

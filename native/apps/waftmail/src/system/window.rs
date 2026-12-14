@@ -84,7 +84,12 @@ pub fn hide(main: &MainWindow, cx: &mut App) {
     unsafe {
         ShowWindow(main.hwnd, 0); // SW_HIDE
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // Withdrawn as GTK hides the desktop's window; minimized where that can't be (Wayland).
+    #[cfg(target_os = "linux")]
+    if !super::linux::hide(main.xid) {
+        let _ = main.handle.update(cx, |_, window, _| window.minimize_window());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let _ = main.handle.update(cx, |_, window, _| window.minimize_window());
     // Nothing of Waft is in use now: new mail is announced again.
     if let Some(core) = cx.try_global::<System>().and_then(|s| s.core.clone()) {
@@ -105,6 +110,8 @@ pub fn show(main: &MainWindow, cx: &mut App) {
         ShowWindow(main.hwnd, if IsIconic(main.hwnd) != 0 { 9 } else { 5 });
         SetForegroundWindow(main.hwnd);
     }
+    #[cfg(target_os = "linux")]
+    super::linux::show(main.xid);
     let _ = main.handle.update(cx, |_, window, _| window.activate_window());
 }
 
@@ -115,13 +122,23 @@ pub fn on_screen(main: &MainWindow) -> bool {
     // Hidden with SW_HIDE; a minimized window is still visible to Windows.
     #[cfg(target_os = "windows")]
     return unsafe { IsWindowVisible(main.hwnd) != 0 };
-    // Linux hides by minimizing, which says nothing reliable about being out of sight: the
-    // window counts as on screen, and is never let go there.
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // X11: withdrawn here or not. Under Wayland the window is only minimized, which says
+    // nothing reliable about being out of sight: it counts as on screen, and is never let go.
+    #[cfg(target_os = "linux")]
+    return main.xid == 0 || !super::linux::hidden();
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = main;
         true
     }
+}
+
+/// Whether the main window is closed to the background. On Windows a hidden window can stay
+/// its thread's active window (`GetActiveWindow`, which GPUI reports as the active window)
+/// when nothing else takes the activation, as on a CI runner's empty desktop. The desktop
+/// counts a window as in use only while it is also visible (mail_notifications.rs `in_use`).
+pub fn main_hidden(cx: &App) -> bool {
+    super::main_window(cx).is_some_and(|main| !on_screen(&main))
 }
 
 // ---- The window's place between runs -----------------------------------------------------

@@ -561,9 +561,12 @@ impl WaftApp {
                 self.triage.changes.set(n);
                 *entry = BadgeSeen { on, changed: Some((now, n)) };
                 if !on {
-                    // Drawn again once the badge has gone.
+                    // Drawn again once the badge has gone (not before: a timer can go off
+                    // early on Windows, and the badge is dropped only once `BADGE_EXIT` has
+                    // passed).
+                    let due = now + BADGE_EXIT + Duration::from_millis(16);
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(BADGE_EXIT + Duration::from_millis(16)).await;
+                        crate::deadline::until(cx.background_executor(), due).await;
                         let _ = this.update(cx, |_, cx| cx.notify());
                     })
                     .detach();
@@ -586,8 +589,10 @@ impl WaftApp {
                 Some(
                     scaled_badge(t, label.clone(), 1.)
                         .with_animation(SharedString::from(format!("reply-badge-{key}-{n}")), animation, move |_, v| {
-                            // From 0.8 at no opacity to 1 at full.
-                            scaled_badge(t, label.clone(), 0.8 + 0.2 * v).opacity(v.clamp(0., 1.))
+                            // From 0.8 at no opacity to 1 at full; under Reduce Motion the scale
+                            // jumps (framer's positional keys) and the opacity still moves.
+                            let scale = if crate::motion::reduced_motion() { if on { 1. } else { 0.8 } } else { 0.8 + 0.2 * v };
+                            scaled_badge(t, label.clone(), scale).opacity(v.clamp(0., 1.))
                         })
                         .into_any_element(),
                 )
@@ -643,7 +648,8 @@ impl WaftApp {
                     .with_animation(
                         SharedString::from(format!("tag-category-{n}")),
                         Animation::new(Duration::from_millis(120)).with_easing(|d| EASE_APPLE.at(d)),
-                        move |el, d| el.opacity(d).relative().top(px(3. * (1. - d))),
+                        // `y` jumps under Reduce Motion; the opacity still fades in.
+                        move |el, d| el.opacity(d).relative().top(px(if crate::motion::reduced_motion() { 0. } else { 3. * (1. - d) })),
                     )
                     .into_any_element(),
                 None => pill(text).into_any_element(),
@@ -691,10 +697,11 @@ const BADGE_EXIT: Duration = Duration::from_millis(120);
 /// Long enough for `SPRING_TACTILE` from 0 to 1 to come to rest.
 const BADGE_SPRING_TIME: Duration = Duration::from_millis(500);
 
-/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off.
+/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off. It drives an opacity too, so it
+/// keeps moving under Reduce Motion (the scale it drives jumps then).
 fn spring_at(secs: f32) -> f32 {
     let start = Instant::now();
-    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.);
+    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.).fading();
     spring.retarget(1., start);
     spring.sample(start + Duration::from_secs_f32(secs.max(0.))).0
 }

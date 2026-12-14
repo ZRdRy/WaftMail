@@ -9,6 +9,11 @@
 //! 4. S, then 完成: starred and archived (counted);
 //! 5. V, "Projects", Enter: moved to the folder.
 //!
+//! Then, on "mail 6": T starts the card's translation and T again shows the original (the
+//! engine is a loopback port that takes the request and never answers, so nothing leaves the
+//! machine and the translation stays under way), R opens a reply window for it (closed again untouched, the mail
+//! left as it was), and I opens AI 回复 over the card (Escape closes it).
+//!
 //! It checks the flow on the way (the card, 今日已处理, no mail marked read), then leaves it and
 //! does the same to "mail 6" to "mail 10" from the list's row menu. It compares what the
 //! database says of each pair, waits until every change has reached the server, prints
@@ -320,6 +325,85 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     println!("[flow-e2e] V moved mail 5; handled {handled}, left {left}");
     if handled != 3 || left != 5 {
         return Err(format!("after five cards: handled {handled}, left {left}"));
+    }
+
+    // 6. T, R and I on the card (mail 6), which they leave as it was.
+    let before = state(&core, &subjects[5])?;
+    let messages = |core: &waftmail_core::Core| -> Step<usize> {
+        let id = find_thread(core, "mail 6")?;
+        Ok(core.get_thread_detail(&id, false).map_err(|e| e.message().to_owned())?.map_or(0, |d| d.messages.len()))
+    };
+    let count = messages(&core)?;
+    // The engine: takes each request and keeps it, unanswered. (A refused or failed request
+    // puts the original back at once, too soon to see the translation start.)
+    let engine = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let engine_url = format!("http://127.0.0.1:{}/v1", engine.local_addr().map_err(|e| e.to_string())?.port());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in engine.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    core.save_translation_config(waftmail_core::models::SaveTranslationConfigRequest {
+        provider: "custom_llm".into(),
+        target_language: String::new(),
+        auto_translate: "off".into(),
+        deepl_endpoint: String::new(),
+        microsoft_region: "global".into(),
+        custom_base_url: engine_url,
+        custom_model: "flow-e2e".into(),
+        api_key: None,
+    })
+    .map_err(|e| e.to_string())?;
+    update(cx, &mut |app, _, _| app.reader.translation.config = None)?;
+    keys(this, cx, &["t"]).await?;
+    let card_id = ids[5].clone();
+    wait_until(this, cx, "the card's translation after T", move |app| {
+        app.reader.translation.current.as_ref().is_some_and(|t| t.thread_id == card_id)
+    })
+    .await?;
+    keys(this, cx, &["t"]).await?;
+    wait_until(this, cx, "the original after T again", |app| app.reader.translation.current.is_none()).await?;
+    println!("[flow-e2e] T translates mail 6, T again shows the original");
+
+    let composers = |cx: &mut AsyncWindowContext| -> Step<Vec<gpui::AnyWindowHandle>> {
+        cx.update(|_, cx| cx.windows().into_iter().filter(|w| w.downcast::<crate::compose::ComposeWindow>().is_some()).collect())
+            .map_err(gone)
+    };
+    if !composers(cx)?.is_empty() {
+        return Err("a compose window is open before R".into());
+    }
+    keys(this, cx, &["r"]).await?;
+    let started = Instant::now();
+    let opened = loop {
+        let open = composers(cx)?;
+        if !open.is_empty() || started.elapsed() > Duration::from_secs(10) {
+            break open;
+        }
+        pause(cx, 50).await;
+    };
+    if opened.len() != 1 {
+        return Err(format!("R opened {} compose windows", opened.len()));
+    }
+    println!("[flow-e2e] R opened a reply to mail 6");
+    for handle in opened {
+        cx.update(|_, cx| handle.update(cx, |_, window, _| window.remove_window())).map_err(gone)?.map_err(|e| e.to_string())?;
+    }
+    pause(cx, 300).await;
+    update(cx, &mut |app, window, cx| window.focus(&app.focus, cx))?;
+
+    keys(this, cx, &["i"]).await?;
+    wait_until(this, cx, "AI 回复 after I", |app| app.reader.ai_reply.popover.as_ref().is_some_and(|p| p.open)).await?;
+    keys(this, cx, &["escape"]).await?;
+    wait_until(this, cx, "AI 回复 closed by Escape", |app| !app.reader.ai_reply.popover.as_ref().is_some_and(|p| p.open)).await?;
+    println!("[flow-e2e] I opened AI 回复 over mail 6; Escape closed it");
+    let still = this.update(cx, |app, _| (app.e2e_card(), app.flow.active)).map_err(gone)?;
+    if still != (Some("mail 6".to_owned()), true) {
+        return Err(format!("after T, R and I the flow shows {still:?}"));
+    }
+    let (after, count_after) = (state(&core, &subjects[5])?, messages(&core)?);
+    if after != before || count_after != count {
+        return Err(format!("T, R and I changed mail 6: {before} ({count}) → {after} ({count_after})"));
     }
 
     // Back to the Inbox: what was open there is open again.

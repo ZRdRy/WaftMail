@@ -1,6 +1,8 @@
 [package]
 name = "waftmail-native"
-version = "0.1.0"
+# The desktop app's version (src-tauri/tauri.conf.json `version`), so the updater never offers an
+# older Tauri release as an update; src/identity.rs's test and scripts/ci/check-version.sh check it.
+version = "0.4.8"
 description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
 edition.workspace = true
 license.workspace = true
@@ -18,10 +20,24 @@ path = "src/main.rs"
 # part of a normal build: `cargo build --release -p waftmail-native --features ui-snapshot
 # --target-dir target/hidpi`.
 [features]
+# The end-to-end, screenshot and benchmark drivers: `--demo …`, the `*_e2e` and `demo` modules and
+# the WAFT_E2E_ACK_DIR, WAFT_WEBDAV_E2E_*, WAFT_UPDATE_E2E_DAV_* and WAFT_PROBE_* variables (see
+# src/main.rs). On by default, so `cargo build`, `cargo test`, scripts/e2e.sh, the compare scripts
+# and CI's window tests and screenshots have them. Packaged builds leave them off
+# (`--no-default-features`, scripts/package/package.sh), and scripts/ci/check-release-binary.sh
+# --packaged checks the packaged binary has none of them.
+default = ["e2e-drivers"]
+e2e-drivers = []
 ui-snapshot = ["gpui/test-support", "dep:gpui_platform_apple", "dep:image"]
+# The packaging build of the shipped app only: the desktop's identifier, data directory, keychain
+# service and WebView storage, so it opens the desktop app's mailbox (src/identity.rs). Every crate
+# with test features refuses to compile with it.
+production-identity = ["waftmail-core/production-identity", "waftmail-remote-images/production-identity"]
 
 [dependencies]
 regex = "1"
+# Timing spans written out with WAFT_PERF_TRACE (src/perf_trace.rs).
+tracing = "0.1"
 image = { version = "0.25.6", default-features = false, features = ["png"], optional = true }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
@@ -32,6 +48,8 @@ waftmail-core = { path = "../../crates/waftmail-core" }
 waftmail-remote-images = { path = "../../crates/remote-images" }
 # 导出为 PDF / 打印: the print document laid out by the reader's renderer as a PDF (app/reader/export.rs).
 waftmail-mail-print = { path = "../../crates/mail-print" }
+# The image preview of an AVIF attachment, which GPUI doesn't decode (app/reader/attachments.rs).
+waftmail-avif = { path = "../../crates/avif" }
 # The welcome scene of the first run, drawn frame by frame (app/intro.rs).
 waftmail-launch-intro = { path = "../../crates/launch-intro" }
 url = "2"
@@ -52,6 +70,12 @@ tray-icon = { version = "0.25.1" }
 png = "0.18"
 # The main window's NSView / HWND, to hide and show it (src/system/window.rs).
 raw-window-handle = "0.6"
+# The system's preferred languages, which a first run adopts (`detectUiLanguage`,
+# app/settings/values.rs); already in the build.
+sys-locale = "0.3"
+# src/web_storage.rs: reads a copy of the desktop app's WebView localStorage (SQLite), once
+# (the core's version, already in the build).
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # tests/mail_app_e2e.rs: the window run against waftmail-core's loopback IMAP/SMTP servers
 # (crates/waftmail-core/tests/support). `test-tls-roots` makes the mail code trust the test's own
@@ -86,10 +110,26 @@ cc = "1"
 # 开机自动启动 on Windows: the Run key, as the desktop's autostart.rs writes it.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.6"
+# New-mail notifications and their permission, as the desktop sends and reads them on Windows
+# (notify-rust's toasts; mail_notifications/windows_sender.rs, compiled in place, with its
+# `windows` features and its logging).
+notify-rust = "4"
+# `Win32_System_Com` and `Win32_UI_Shell_Common`: 在资源管理器中显示 selects every saved file
+# (`SHOpenFolderAndSelectItems`, app/reader/reveal.rs).
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }
+tracing = "0.1"
 
 # The notification-area icon on Linux runs a GTK loop of its own (src/system/shell/tray.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+# New-mail notifications over D-Bus, as the desktop's notification plugin sends them.
+notify-rust = "4"
+# 在文件管理器中显示 selects every saved file (`FileManager1.ShowItems`, app/reader/reveal.rs);
+# the zbus notify-rust already builds, with no features of its own.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+# The main window hidden from the screen and the taskbar on X11, as GTK hides the desktop's
+# (src/system/linux.rs); the version gpui_platform_linux already builds.
+x11rb = "0.13"
 # gpui_platform builds its Linux backend without a display server unless asked, and then never
 # opens a window. X11 and Wayland, as Zed builds them: GPUI picks Wayland when WAYLAND_DISPLAY is
 # set and X11 otherwise.

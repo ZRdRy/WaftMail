@@ -43,8 +43,11 @@ fn token() -> String {
 /// Claims `data_dir` for this process, or hands the launch to the process that has it.
 pub fn claim(data_dir: Option<&Path>, minimized: bool) -> Claim {
     let Some(dir) = data_dir else { return Claim::Alone };
-    // The installed app's folders are refused before anything is created there (main.rs).
-    if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail")) {
+    // The installed app's folders are refused before anything is created there (main.rs),
+    // except this build's own with no `--data-dir` (the production identity's, identity.rs).
+    if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail"))
+        && !crate::identity::is_default_data_dir(dir)
+    {
         return Claim::Alone;
     }
     if std::fs::create_dir_all(dir).is_err() {

@@ -285,6 +285,8 @@ impl Core {
     /// `list_threads`: one page of conversations, newest first. Continue with
     /// [`ThreadQuery::after`] and the last conversation of the page.
     pub fn list_threads(&self, query: &ThreadQuery) -> Result<Vec<ThreadSummary>> {
+        // Timing for WAFT_PERF_TRACE (apps/waftmail/src/perf_trace.rs); nothing without it.
+        let _span = tracing::trace_span!(target: "waft_perf", "waft:list-query", folder = %query.folder_role, limit = query.limit).entered();
         let triage = TriageFilter::parse(query.triage.as_deref());
         let before = query
             .before
@@ -308,6 +310,7 @@ impl Core {
     /// opened from the spam folder, where only its spam messages are shown. Message bodies are
     /// left empty here: read each with [`Core::get_message_body`] and its `body_version`.
     pub fn get_thread_detail(&self, thread_id: &str, spam: bool) -> Result<Option<ThreadDetail>> {
+        let _span = tracing::trace_span!(target: "waft_perf", "waft:thread-detail").entered();
         Ok(self.db.get_thread_view(thread_id, spam)?)
     }
 
@@ -319,6 +322,7 @@ impl Core {
     /// again here, and previews cached as files in the attachments directory are not added:
     /// [`Core::load_message_body`] does both, as the app does.
     pub fn get_message_body(&self, message_id: &str, body_version: i64) -> Result<Option<MessageBody>> {
+        let _span = tracing::trace_span!(target: "waft_perf", "waft:body-read").entered();
         Ok(self.db.get_message_body(message_id, body_version)?)
     }
 

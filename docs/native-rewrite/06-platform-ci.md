@@ -23,10 +23,11 @@
 | 6 | `865d09b` | https://github.com/peng2132/WaftMail/actions/runs/49206621589 | Windows 装上 `sqlite3` 后待办、分拣测试通过；四个平台都因同一批新加的单元测试失败（多选动画、引导文案），与平台无关（第 3 节） |
 | 7 | `44b191c` | https://github.com/peng2132/WaftMail/actions/runs/49219641218 | 新增的桌面端 Rust 测试在三个平台全部通过；Windows 屏幕调到 1920x1080 后两项已知失败通过；原生任务仍因其他模块新加的测试失败（第 3 节） |
 | 8 | `17ba2fa` | https://github.com/peng2132/WaftMail/actions/runs/49231525414 | 四个平台的发布二进制都通过检查；Linux、Windows 的非窗口测试全部通过；macOS 屏幕调到 1920x1080；桌面端测试全部通过；窗口测试的失败来自合并移植和其他模块的半成品（第 3 节） |
+| 9 | `8b7ba00` | https://github.com/peng2132/WaftMail/actions/runs/49243933301 | 桌面端测试（凭据测试改用测试专用的服务名）全部通过；四个平台的发布二进制都通过检查；恢复窗口位置在两台 Mac 上通过；窗口测试的失败多数是四个平台都有的其他模块半成品（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
-- **触发**：推送到 `codex/gpui-native-rewrite` 且改动了 `native/**`、`src-tauri/src/**`（`waftmail-core` 直接编译桌面端源码）或工作流本身；或手动 `workflow_dispatch`。同一分支的新推送会取消还在跑的旧运行。不在 `main`、标签或 PR 上运行，不签名、不打包、不发布；`ci.yml`、`release.yml` 没有改动。
+- **触发**：推送到 `codex/gpui-native-rewrite` 且改动了 `native/**`、`src-tauri/src/**`（`waftmail-core` 直接编译桌面端源码）或工作流本身；或手动 `workflow_dispatch`。同一分支的新推送会取消还在跑的旧运行。不在 `main`、标签或 PR 上运行，不发布；安装包只作为构建产物上传（`package` 任务，第 9 节）；`ci.yml`、`release.yml` 没有改动。
 - **权限**：`contents: read`。不使用任何密钥。
 - **矩阵**（`fail-fast: false`）：
 
@@ -53,12 +54,50 @@
   9. macOS：用本机 WebKit 重新记录 `crates/mail-html/tests/webkit-boxes` 的元素盒子（只改运行目录里的副本），再跑 `webkit_boxes`（不阻塞）。
   10. Apple 芯片：Playwright WebKit 导出 81 个阅读器样本，用系统 WebKit 和原生阅读器分别绘制后逐个比较（不阻塞），结果表写进运行摘要并上传 `summary.*.jsonl`。
 - **桌面端 Rust 测试**（另一个任务 `desktop`，从第 7 次运行起）：`waftmail-core` 直接编译 `src-tauri/src`，所以这个分支也改了桌面端的后端代码。桌面端自己的 `cargo test --locked`（`src-tauri`）会以桌面端的服务名 `app.waftmail.desktop` 在系统凭据库里存取临时密钥，因此只在用完即弃的托管机上运行，不在开发机上运行。设置照抄 `ci.yml`：先 `pnpm build` 生成 `dist/`（`tauri::generate_context!` 要嵌入它），再运行全部测试，然后在隔离的钥匙串（macOS）、Windows 凭据库、`dbus-run-session` 里的 gnome-keyring（Linux）中运行带 `--ignored` 的凭据测试。平台：Apple 芯片 `macos-26`、`windows-2025`、`ubuntu-22.04`（与 `ci.yml` 相同）。触发路径因此从 `src-tauri/src/**` 扩大到 `src-tauri/**`。
+- **整次运行的汇总**（任务 `summary`，“All jobs”，第 10 次运行起）：每个测试步骤把输出另存一份，任务结束时 `scripts/ci/results.sh` 把它整理成测试数、失败的测试、已知失败的结果和构建、发布二进制检查的结论，作为 `results-*` 产物上传（保留 7 天）。所有任务结束后（不论成败），`summary` 任务只读本次运行的产物和任务列表（权限 `actions: read`、`contents: read`），用 `scripts/ci/summary.py` 在运行摘要里写一张总表：原生客户端四个平台各一行（结论、构建、发布二进制检查、非窗口测试、窗口测试、已知失败），桌面端三个平台各一行（全部测试、凭据库测试），再列出每个任务失败的测试、已知失败和阅读器比较。
 - **测试清单的规则**：
   - 不静默跳过任何测试。`--skip` 只来自两个有说明的清单；`check` 子命令在清单漏掉一个窗口测试、或清单里的测试已不存在时让构建失败。
   - `window-tests.txt`：会打开窗口的测试，单独成一步运行。
   - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
 
 ## 3. 各平台结果
+
+### 第 9 次运行（`8b7ba00`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49243933301
+
+这次提交包括 `src-tauri/src/credentials.rs`：测试构建里凭据库的服务名是 `app.waftmail.desktop.tests`（第 7 节第 10 条）。
+
+| 平台 | 任务 | 用时 | 构建 | 发布二进制检查 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496980063) | 20 分 0 秒 | 通过（5 分 13 秒） | 通过 | **842 通过，0 失败**，13 忽略 | 31 通过，5 失败 | 2 个仍失败 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496980451) | 37 分 4 秒 | 通过（12 分 20 秒） | 通过 | 841 通过，1 失败，12 忽略 | 31 通过，7 失败 | 清单为空 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496979990) | 57 分 16 秒 | 通过（10 分 2 秒） | 通过 | 872 通过，1 失败，12 忽略 | 39 通过，8 失败 | 2 个仍失败，1 个通过 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496980207) | 48 分 6 秒 | 通过（13 分 14 秒） | 通过 | 872 通过，1 失败，12 忽略 | 39 通过，8 失败 | 1 个仍失败，2 个通过 |
+
+桌面端 Rust 测试：
+
+| 平台 | 任务 | 用时 | 全部测试 | 凭据库测试（`--ignored`） |
+| --- | --- | --- | --- | --- |
+| Linux x64（`ubuntu-22.04`） | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496979899) | 2 分 27 秒 | **372 通过，0 失败**，16 忽略 | gnome-keyring：3 通过 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496979663) | 3 分 11 秒 | **374 通过，0 失败**，15 忽略 | Windows 凭据库：2 通过 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49243933301/job/151496979843) | 3 分 36 秒 | **382 通过，0 失败**，15 忽略 | 隔离的钥匙串：2 通过 |
+
+- **凭据测试的服务名**：改成测试专用的服务名后，三个平台的凭据库测试照常通过，数目与第 8 次相同。
+- **恢复窗口位置在两台 Mac 上通过**，已从 macOS 的已知失败清单移除。
+- **Windows**：`mail_keeps_syncing…` 第 8 次通过后移出了清单，这次又失败（“new mail was not announced”），已加回清单。非窗口测试里 `widgets::tests::interface_font_features_are_the_stylesheets` 失败：它读 `src/styles/index.css`，`native/` 以外的文件在 Windows 上检出为 CRLF，找不到 `"html,\nbody,\n#root {"`。测试改为先把 CRLF 换成 LF（第 4 节），下一次运行验证。
+- **Linux**：`triage_e2e` 通过了（第 8 次的分拣记录问题已修好）。两个已知失败仍失败。
+- 四个平台都失败、与平台无关的（其他模块的半成品，已转给负责人）：`compose_e2e`（“the dropped documents were attached” 超时）、`edit_as_new_e2e`（“no 正在准备原附件…”）、`multiselect_e2e`（头像按下后松开的缩放 “(0.95, 0.95)”，应为 “(0.95, 1.0)”）、新测试 `text_menu_engine_e2e`（WebView2、WebKitGTK 风格的输入框菜单）。
+- 三个平台失败的：`todos_e2e`（“nothing more asked” 4，Windows 和两台 Mac）、`reader_ai_e2e`（Linux、Windows 上图片 `grow-scrolled` 被请求了 2 次，应为 1 次；Apple 芯片上在已知失败里仍失败）。
+- 只在 Mac 上失败的：`calendar_e2e`（点 22 日得到 10 日）、新测试 `spelling_e2e`、`text_wrap_webkit`（8944 处里 7 处与 WebKit 不同，第 8 次是 300 处）；Apple 芯片上还有 `security_e2e`，Intel 上还有 `text_menu_e2e`（90 秒内没有结束）。
+- **阅读器样本比较**：
+
+  | 主题 | 样本 | 比较了 | 差异 < 1% | 最大 % | 平均 % | 没比较 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 浅色 | 82 | 81 | 4 | 35.190 | 7.859 | 1 |
+  | 深色 | 82 | 81 | 4 | 22.109 | 6.899 | 1 |
+
+  与第 8 次相比平均值小了 0.002 和 0.001，最大值（深色）小了 0.004：这次提交里有其他模块对文字排版和 blitz 的改动，与平台改动无关。
 
 ### 第 8 次运行（`17ba2fa`）【VM】
 
@@ -337,6 +376,7 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **Windows 托管机装上 `sqlite3`**【VM】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它；第 6 次运行里 `todos_e2e`、`triage_e2e` 在 Windows 上通过。
 - **Windows 托管机的屏幕调到 1920x1080**【VM】：托管机桌面是 1024x768，放不下几个窗口测试要的 1280 点宽窗口。工作流在 Windows 上先用 `ChangeDisplaySettings` 调大（`scripts/ci/windows-display.ps1`）。第 7 次运行：调整后 1920x1080，`multiselect_e2e` 和恢复窗口位置的测试在 Windows 上通过。
 - **Apple 芯片托管机的屏幕**【VM】：同样是 1024x768。工作流在 macOS 上用 `CGConfigureDisplayWithDisplayMode` 把主显示器调到至少 1920x1080（`scripts/ci/macos-display.swift`，只对本次登录会话有效；已经够大的显示器不动）。没有在开发机上运行过。第 8 次运行：显示器提供 640x480 到 1920x1080，调整前 1024x768，调整后 1920x1080。
+- **Windows 上 `native/` 以外文件的换行**【VM 待第 10 次运行】：`native/` 用 `.gitattributes` 固定为 LF，仓库其他目录在 Windows 托管机上检出为 CRLF。读 `src/styles/index.css` 的 `widgets` 测试先把 CRLF 换成 LF 再找规则（`apps/waftmail/src/widgets.rs`）。用 `lines()` 读同一文件的 `rich-text` 测试本来就不受影响。
 - **Windows 上导出测试的路径比较**【VM】：应用在 Windows 上用 `canonicalize` 得到的 `\\?\` 规范路径报告下载目录，`reader_export_e2e` 在 Windows 上也先规范化再比较。第 8 次运行里 `reader_export_e2e` 在 Windows 上通过。
 - **Windows 剪贴板的换行**【VM】：gpui 在 Windows 上写剪贴板时把 LF 换成 CRLF，读回时再换回 LF。`reader_export_e2e` 在 Windows 上与换成 LF 的导出正文比较（`apps/waftmail/src/app/reader/export_demo.rs`）。第 7 次运行里这一步在 Windows 上通过。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
@@ -371,7 +411,7 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 | 字体 | 界面字体走 DirectWrite 回退，截图正常。原生的等宽字体 `.AppleSystemUIFontMonospaced` 在 Windows 上解析不到；桌面端的字体栈是 `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` | `.SystemUIFont` 在 Linux 上映射到没有安装的 “IBM Plex Sans”，然后走 GPUI 的回退列表；**未读行没有加粗**（截图）；等宽字体同 Windows | 【VM 截图】；第 4 次运行起打印 `fc-match` 结果 |
 | 快捷键文字 | 原生版到处写 “⌘K”；桌面端在非 Apple 平台写 “Ctrl+”（`KeyCap.tsx` 的 `PRIMARY_MODIFIER`） | 同左 | 【VM 截图】 |
 | 恢复窗口位置 | 第 7 次运行把托管机屏幕调到 1920x1080 后，测试在 Windows 上通过 | Openbox 下不恢复位置：GPUI 的 X11 后端（`gpui_platform_linux` 0.3.0 `x11/window.rs`）在 `WM_NORMAL_HINTS` 里不写位置，窗口管理器就自己摆放窗口（“220 138” 对保存的 “100 200”）。修法是写入 `USPosition`，需要再放一份 vendor | 【VM】 |
-| 安装包 | 没有。桌面端出 NSIS 安装包 | 没有。桌面端出 deb 等 | — |
+| 安装包 | `native/scripts/package/package.sh` 用仓库里桌面端同一版 Tauri 打包器出 NSIS 安装包（按用户安装、开始菜单快捷方式、卸载程序、桌面端的语言选择和钩子，不带 WebView2 引导程序），`package` 任务在托管机上安装、启动到窗口出现、卸载（第 9 节）。CI 上的结果尚未记录 | 同样出 `.deb`（`Depends` 按二进制实际链接的库重写，去掉 Tauri 自动加的 WebKitGTK）和 AppImage，`.desktop` 文件和图标；`.deb` 安装、启动、卸载，AppImage 解包后启动。CI 上的结果尚未记录 | 【本机】macOS 打包；其余【未运行】 |
 | 自动更新 | 原生版有自己的更新器（`waftmail-core` 的 `updater.rs`），读桌面端的发布清单，选 `windows-x86_64` 的 NSIS 安装包，按桌面端插件的参数（`/P /UPDATE /R /ARGS …`）运行；`update_e2e` 在 Windows 上通过（回环服务器）。原生版还没有自己的安装包和发布渠道，所以没法真正更新 | 与桌面端一样没有更新目标（`desktop_target` 为 None）；`update_e2e` 在 Linux 上通过 | 【VM】第 7 次运行 |
 | 单实例 | `a_second_launch_on_the_same_data_directory_hands_over_to_the_first` 通过 | 通过 | 【VM】 |
 | 阅读器与 WebKit 的像素对比 | 只在 macOS 上有基准（系统 WebKit）。Windows、Linux 上没有可比较的基准，没有做 | 同左 | — |
@@ -408,4 +448,94 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
   - 四段字符串所在的代码旁边都加了一行注释，说明这个脚本依赖它们，改的时候要一起改。
   - 本流程的本机验证里，同样在 `cargo build` 之后、`cargo test` 之前检查了暂存树构建出的二进制（结果见第 3 节）。
 - **规则**：打包的二进制必须来自在干净的目标目录里执行的普通 `cargo build --release --locked`，并且在签名之前用这个脚本检查同一个文件。
-- **打包前还要做的（未做）**：应用二进制现在把端到端测试的驱动也编译了进去：`app/*/e2e.rs` 和 `--demo …`、`WAFT_E2E_ACK_DIR`、`WAFT_WEBDAV_E2E_*`、`WAFT_UPDATE_E2E_DAV_*`（其中有一个证书指纹）、`WAFT_PROBE_*`。正常使用不会走到这些代码，但在发布任何东西之前，它们要放到只有测试构建才打开的功能后面，检查脚本也要再加上这些字符串。这次没有做这个改动，只记录在这里。
+- **端到端测试的驱动（已放到功能后面）**：`--demo …` 的分派、`*_e2e`/`demo` 模块和 `WAFT_E2E_ACK_DIR`、`WAFT_WEBDAV_E2E_*`、`WAFT_UPDATE_E2E_DAV_*`（其中有一个证书指纹）、`WAFT_PROBE_*` 现在属于 `waftmail-native` 的默认功能 `e2e-drivers`。默认打开，所以 `cargo build`、`cargo test`、`scripts/e2e.sh`、各对比脚本、CI 的窗口测试和截图都不变；打包用 `--no-default-features` 构建，不带它。做法是在入口处加 `#[cfg(feature = "e2e-drivers")]`（`main.rs` 的 `--demo` 参数、启动卡片演示和 `system::demo::run`，`app.rs` 的 `--demo` 分派和 `WAFT_PROBE_TEXT`，`compose/window.rs` 的写信演示），驱动代码因此没有调用者，链接时被丢掉；`main.rs` 在关掉这个功能时允许死代码，不产生警告。`production-identity` 与 `e2e-drivers` 一起构建会编译失败（`identity.rs`）。
+- **`--packaged` 模式**：`check-release-binary.sh --packaged` 另外检查驱动的字符串 `WAFT_E2E_ACK_DIR`、`WAFT_WEBDAV_E2E_`、`WAFT_UPDATE_E2E_DAV_`、`WAFT_PROBE_`、`WAFT_BENCH_PLAN`。普通 CI 构建保留驱动（截图步骤要用 `--demo`），所以原来的检查不变。两种模式都检查身份标记（`identity.rs` 的 `IDENTITY_MARK`）：打印 `identity: production|development`，两个都没有或两个都有时失败；`--identity production|development` 不符时失败。另加了 `WAFT_TEST_PRODUCTION_HOME`（`waftmail-core` 的 `test-support`）。
+- **对照**（打包这边在开发用 Mac 上做的，目标目录 `~/.cargo/targets/WaftMail-native-pkg`，工具链自带的 cargo `cargo.rustup`）【本机】：
+  - 正对照：`cargo build --release --locked -p waftmail-native`（默认功能）。普通检查通过（`identity: development`），`--packaged` 失败，五段驱动字符串都找到了；
+  - 反对照：同一目录里 `--no-default-features`。两种检查都通过。二进制从 98390800 字节变成 93121824 字节，`accounts-e2e` 出现 24 次和 0 次，`[mail-e2e]` 出现 15 次和 0 次；
+  - 身份标记的判断用伪造的文件试过：只有开发标记、两个都有、都没有、`--identity` 不符，结果都符合预期；
+  - `cargo check --release -p waftmail-native --no-default-features` 在 macOS 上通过；Linux 和 Windows 的交叉检查（与 `scripts/check-cross.sh` 相同的方式）在 `--no-default-features` 和 `--no-default-features --features production-identity` 下都通过，`scripts/check-tree.sh`、`scripts/check-cross.sh`（默认功能）也通过。
+
+## 9. 安装包（`native/scripts/package/`）
+
+原生版和桌面端用同一种方式打包：`package.sh` 先构建、检查二进制，再用仓库里桌面端发布所用的 Tauri CLI（`@tauri-apps/cli`，`tauri bundle`）把这个预先构建好的二进制打成安装包。图标、DMG 背景、NSIS 的图片、语言和安装钩子都直接用 `src-tauri/` 里桌面端的文件，配置从 `src-tauri/tauri.conf.json` 读出来再换成原生版的名字。生成的 Tauri 工程只放在目标目录里（`<target>/package/<flavour>-<target>/`），仓库里没有第二个 `tauri.conf.json`，桌面端的 `pnpm tauri …` 找不到它。
+
+- **两种安装包**：
+
+  | | 测试版（`--flavour test`，默认） | 正式版（`--flavour production`） |
+  | --- | --- | --- |
+  | 名字、标识 | “Waft Native”，`app.waft.native`，可执行文件 `waftmail-native` | “Waft”，`app.waftmail.desktop`，可执行文件 `Waft`，与桌面端相同 |
+  | 构建 | `--no-default-features` | `--no-default-features --features production-identity` |
+  | 不带 `--data-dir` 启动时 | 已安装的副本用 `<数据目录>/app.waft.native`，钥匙串服务 `app.waftmail.native-dev`（`identity.rs`） | 桌面端的数据目录和钥匙串服务，用来接替已安装的桌面端 |
+  | 应用内更新 | 没有：构建时清掉 `WAFT_UPDATER_PUBLIC_KEY`。否则它会把桌面端的正式版当成自己的更新装上 | 和桌面端一样，从环境读 `WAFT_UPDATER_PUBLIC_KEY` |
+  | CI 上 | 安装、启动、卸载 | 只构建和检查，不安装、不启动 |
+
+  测试版的安装目录、卸载项（`HKCU\…\Uninstall\Waft Native`）、开始菜单快捷方式、通知身份（`AppUserModelId\app.waft.native`）、`.deb` 包名（`waft-native`）、`.desktop` 文件、自启动项都和桌面端不同，可以与已安装的桌面端并存，不会覆盖或读取它。
+- **各平台的内容**（与桌面端的文件名规则相同）：
+  - macOS：`<产品名>.app`（`Contents/MacOS/<可执行文件>`、`Info.plist`、`Resources/icon.icns`、由 `Waft.icon` 生成的 `Assets.car`、`_CodeSignature`），`Info.plist` 合并了 `native/scripts/package/Info.plist`（`NSLocalNetworkUsageDescription`，与桌面端相同）。桌面端不设 `LSUIElement`、不注册 URL scheme 或文档类型，原生版也不设。`LSMinimumSystemVersion` 是 12.0，两种架构相同，二进制也按 12.0 构建（`MACOSX_DEPLOYMENT_TARGET`，`minos` 12.0），打包和 `smoke-macos.sh` 都检查两者一致，原因见下面的“最低系统版本”。`<产品名>_<版本>_<架构>.dmg`（`.app` 和 Applications 链接；CI 上与桌面端一样设 `TAURI_BUNDLER_DMG_IGNORE_CI=true`，带 Finder 布局和背景图）。更新包 `<产品名>.app.tar.gz`（Intel：`<产品名>_x64.app.tar.gz`），里面是 `<产品名>.app/…`，是 `tauri-plugin-updater` 和 `waftmail-core` 的更新器解开的格式。
+  - Windows：`<产品名>_<版本>_x64-setup.exe`，Tauri 的 NSIS 模板，按用户安装，`webviewInstallMode: skip`（不带 WebView2）。同一个文件也是更新包，更新器以 `/P /UPDATE /R /ARGS …` 运行它。
+  - Linux：`<包名>_<版本>_amd64.deb`（`/usr/bin/<可执行文件>`、`/usr/share/applications/<产品名>.desktop`、hicolor 图标）和 `<产品名>_<版本>_amd64.AppImage`。`.desktop` 用 `native/scripts/package/main.desktop`：`Categories=Network;Email;`，`StartupWMClass` 是窗口的 app id（`app.waft.native`）而不是可执行文件名。Tauri 会把 `libwebkit2gtk-4.1-0` 写进 `Depends`，`package.sh` 用 `dpkg-shlibdeps` 按二进制实际链接的库重写 `Depends`，再加上 `libvulkan1`、`libgtk-3-0`、`libxkbcommon-x11-0`，`Recommends` 为 AppIndicator、Mesa 的 Vulkan 驱动和 `fonts-noto-cjk`。桌面端和原生版都不处理 `mailto:`，所以没有 MIME 或 URL 处理程序。Linux 没有应用内更新（与桌面端一样）。与桌面端的发布一样在 `ubuntu-22.04` 上构建，所以包对 glibc 的要求（2.35）不比桌面端高；在 22.04 上构建还没有运行过，需要 24.04 的地方会在第一次 CI 运行时出现。
+  - 每个输出目录另有 `SHA256SUMS.txt`。
+- **检查**：被打包的正是检查过的那个文件：`check-release-binary.sh --packaged --identity <development|production>` 先查暂存的二进制，macOS 上签名后再查一次 `.app` 里的二进制。macOS 还检查 `Info.plist` 的标识、可执行文件、版本、图标键，`Assets.car`、`icon.icns`、架构、`codesign --verify --deep --strict`，以及更新包里有 `<产品名>.app/Contents/MacOS/<可执行文件>`。
+- **签名**：沿用 `release.yml` 的密钥名，缺了就跳过。`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY` 三个齐全时由打包器用 Developer ID 签名，否则做临时签名（ad hoc），让包是封好的。`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID` 齐全且已用 Developer ID 签名时，打包器公证 `.app`，`.github/scripts/notarize-macos-dmg.sh` 公证 DMG。`TAURI_SIGNING_PRIVATE_KEY`（和 `_PASSWORD`）存在时，用 `tauri signer sign --app-version` 给每个更新包生成 `.sig`。三组都只给一半时报错。`native.yml` 的 `package` 任务不给打包步骤任何密钥：开发分支上的推送不能签名、公证或发布（即使以后有人在仓库级别加了这些密钥也不会），所以 CI 上的包都是临时签名、没有公证、没有更新签名。签名留给 `release.yml` 和它的发布环境；`package.sh` 里的钩子只在本地或以后的发布流程显式提供这些变量时才用。
+- **CI（`native.yml` 的 `package` 任务）**：四个托管机（`macos-26`、`macos-26-intel`、`windows-2025`、`ubuntu-22.04`）。步骤：Linux 的构建和打包依赖（另加 `dpkg-dev`、`desktop-file-utils`、`patchelf`）；Windows 和 macOS 把屏幕调到 1920x1080；`pnpm install --frozen-lockfile`（为了 Tauri CLI）；测试版打包；安装、启动、卸载测试版；正式版打包和检查；上传三个产物（`waftmail-native-package-test-<目标>`、`…-production-<目标>` 保留 3 天，截图保留 7 天）。不发布、不打标签，不碰 `release.yml`。安装测试：
+  - macOS（`smoke-macos.sh DMG ARCH --branded --ci-install OUT`）：挂载 DMG，检查 Applications 链接、图标、架构、签名、Finder 布局和背景图、Agent 命令行（`agent --help`）。然后把 `.app` 复制到托管机的临时目录（不是 `/Applications`），带新的 `--data-dir` 启动到窗口出现，再不带参数启动，确认数据库建在 `~/Library/Application Support/app.waft.native`，桌面端的数据目录没有因此出现，最后删掉 `.app` 和它的数据。正式版只做挂载后的检查。
+  - Windows（`smoke-windows.ps1`）：`/S /D=<临时目录>` 安装，检查 `waftmail-native.exe`、`uninstall.exe`、卸载项、安装钩子注册的通知身份，开始菜单快捷方式只提示，检查已安装的二进制。带 `--data-dir` 启动到出现标题为 “Waft” 的窗口，再不带参数启动，确认用的是 `%APPDATA%\app.waft.native`，然后 `uninstall.exe /S _?=<目录>` 卸载，确认文件、卸载项、通知身份都已删除。
+  - Linux（`smoke-linux.sh`）：`apt-get install` 安装 `.deb`（顺便检验 `Depends` 能满足），检查 `.desktop`（`desktop-file-validate`）、图标和二进制，在 `scripts/ci/x11-session.sh` 里带 `--data-dir` 启动到窗口出现，再以新的 `XDG_DATA_HOME` 不带参数启动，确认用的是 `$XDG_DATA_HOME/app.waft.native`，然后 `dpkg --remove` 并确认文件已删除。AppImage 解包后带 `--data-dir` 启动到窗口出现。
+  - 三个脚本的安装部分只在 GitHub 托管机上运行，并且只接受测试版。
+- **本机运行**【本机】（Apple 芯片，`CI=true`，即不做 Finder 布局；没有安装、没有启动应用）：
+  - `PATH=scripts/lane-bin:… CARGO_TARGET_DIR=~/.cargo/targets/WaftMail-native-pkg scripts/package/package.sh --flavour test`：成功。得到 `Waft Native_0.4.8_aarch64.dmg`（37305980 字节）和 `Waft Native.app.tar.gz`（35478335 字节）。`.app` 的 `Info.plist`：`CFBundleIdentifier` 为 `app.waft.native`，`CFBundleExecutable` 为 `waftmail-native`，版本 0.4.8，`CFBundleIconName` 为 `Icon`，带 `NSLocalNetworkUsageDescription`；有 `Assets.car` 和 `icon.icns`；临时签名，`codesign --verify --deep --strict` 通过。更新包第一项是 `Waft Native.app/`，没有 `._` 文件。
+  - `smoke-macos.sh <上面的 DMG> arm64`（只检查，不安装）：通过。同一脚本用默认功能构建的 DMG 作正对照：失败，五段驱动字符串都找到了。
+  - `package.sh --flavour production`：成功。`Waft.app`（`app.waftmail.desktop`，可执行文件 `Waft`，0.4.8）、`Waft_0.4.8_aarch64.dmg`（37369392 字节）、`Waft.app.tar.gz`（35529375 字节）。`check-release-binary.sh --packaged --identity production` 对 `.app` 里的二进制打印 `identity: production` 并通过；`smoke-macos.sh` 只检查，通过。只运行了 `Waft agent --help`，应用没有启动。
+  - Windows、Linux 的打包和三个安装测试都没有在本机运行过【未运行】，要等 CI。
+- **还没有做的**：
+  - Linux 包改在 `ubuntu-22.04` 上构建后，还没有在 CI 上运行过。
+  - 从已安装的桌面端升级到正式版的测试只有计划（见下）。
+  - 测试版没有 Authenticode 签名（桌面端也没有）。
+  - 正式版只构建和检查，没有在任何机器上安装或启动过。正式版接替桌面端的流程（同一安装目录、更新包被桌面端的更新器接受）没有测试。
+- **最低系统版本（macOS）：12.0，比桌面端高，是已知的平台退步**：
+  - 桌面端（Tauri）的 `LSMinimumSystemVersion` 是 10.13。
+  - 原生版的下限由 GPUI 决定：`vendor/gpui_platform_apple/build.rs` 用 `-mmacosx-version-min=12.0` 编译 Metal 着色器，这个着色器库在 macOS 11 上加载不了，窗口画不出来。此外二进制直接链接 `UniformTypeIdentifiers.framework`（macOS 11 起才有，不是弱链接）。没有找到需要高于 12.0 的调用：应用自己的 Objective-C 只在 `@available(macOS 10.14, *)` 后面用通知，唯一的弱链接是 `UserNotifications`。
+  - 打包前，Apple 芯片的二进制 `minos` 是 11.0（Rust 的默认值），Intel 的是 10.12（同上）；两者都低于着色器的要求，所以不能作为下限。现在 `package.sh` 两种架构都按 12.0 构建，并把 `LSMinimumSystemVersion` 设为 12.0；着色器的版本一变，`package.sh` 就会报错，提醒同时修改。
+  - 不再支持的系统：macOS 10.13 High Sierra、10.14 Mojave、10.15 Catalina（只有 Intel Mac）和 macOS 11 Big Sur（Intel 和 Apple 芯片）。这些系统上的用户不能从桌面端升级到原生版；正式发布前需要决定怎么处理（例如更新清单里按系统版本区分，或继续给它们发桌面端）。
+  - 12.0 只是根据构建设置得出的下限，没有在 macOS 12 上运行过；CI 的 macOS 托管机都是 26。
+  - 【本机】按 12.0 重新打的测试版：`Info.plist` 的 `LSMinimumSystemVersion` 是 12.0，`vtool` 显示 `minos 12.0`，`smoke-macos.sh` 通过。
+- **升级测试（计划，还没有做）**：在 macOS 和 Windows 托管机上，从当前公开发布的桌面端升级到正式版的原生安装包。只在 CI 上做，不在开发用的 Mac 上做。
+  1. 用 `gh release download --repo <仓库>`（只读，`GITHUB_TOKEN` 的 `contents: read`）下载最新正式发布里的 `Waft_<版本>_<架构>.dmg` 或 `Waft_<版本>_x64-setup.exe`，核对发布里的 `latest.json` 版本号，并记录到摘要。不下载、不使用任何签名私钥。
+  2. 安装桌面端：macOS 把 `Waft.app` 复制到 `$RUNNER_TEMP/Applications`（不是 `/Applications`）；Windows 用 `/S` 按用户安装。启动一次，让桌面端自己建好数据目录和数据库（迁移由桌面端完成），等窗口出现后退出。
+  3. 写入虚构的数据：用 `sqlite3` 往桌面端的数据库里加一个虚构账户（`example.invalid` 域名，没有密码，不写钥匙串）、几封邮件和几项设置（语言、主题）。“正式版”用的是桌面端的钥匙串服务，按要求不能往那里写东西，所以这个账户只检查数据库里的内容，不检查凭据；需要凭据的检查放到测试版（`app.waftmail.native-dev`）里做。
+  4. 把正式版的原生安装包装到同一位置：macOS 用 `ditto` 覆盖同一个 `Waft.app`；Windows 运行正式版的 `-setup.exe /S`（与更新器相同的安装程序，可另外以 `/UPDATE` 运行一次，检验更新路径）。
+  5. 启动原生版，不带 `--data-dir`：确认窗口出现、用的是桌面端的数据目录、虚构账户、邮件和设置都在（窗口截图加上对数据库的查询），且原生版没有新建 `app.waft.native` 目录。
+  6. 卸载（macOS 删除 `.app`；Windows 运行 `uninstall.exe /S`），确认程序文件、快捷方式、卸载项、通知身份都已删除；数据目录按桌面端卸载程序的规则处理（桌面端卸载时默认保留数据，需要看它的 NSIS 钩子再定）。最后删除虚构数据。
+  - 难点和风险：桌面端的数据库结构要从 `src-tauri` 的迁移里读出来再写虚构数据，结构一变脚本就要跟着改；正式版在 CI 上会以桌面端的身份运行，托管机是一次性的，不影响任何真实安装，但这一步必须只在 GitHub 托管机上执行（脚本里检查 `RUNNER_ENVIRONMENT=github-hosted`，同 `smoke-*.sh`）；`--data-dir` 不能用，因为要测的就是默认位置。Linux 先不做：桌面端在 Linux 上没有应用内更新；正式版的 `.deb` 包名和桌面端一样是 `waft`，`apt install` 会直接替换桌面端，以后可以用同样的步骤加上。
+
+## 10. 接替桌面端：生产身份、版本号和数据兼容
+
+原生版最终要打开现有用户的数据。做法是让打包出的正式版在编译时就带上桌面端的身份，其余所有构建保持原样。
+
+- **生产身份（`production-identity` 功能）**：只有打包脚本的正式版构建会打开它（`cargo build --release --locked -p waftmail-native --no-default-features --features production-identity`）。打开后：
+  - 标识是 `app.waftmail.desktop`（窗口 `app_id`、开机启动的条目、通知、NSIS 写的注册表键 `Software\<标识>`）；
+  - 不带 `--data-dir` 时打开桌面端的数据目录，也就是 Tauri 的 `app_data_dir()`：`dirs::data_dir()/app.waftmail.desktop`（macOS `~/Library/Application Support`，Windows `%APPDATA%`，Linux `$XDG_DATA_HOME` 或 `~/.local/share`）；
+  - 账户密钥用桌面端的钥匙串服务 `app.waftmail.desktop`（Windows 上是桌面端 `%LOCALAPPDATA%\app.waftmail.desktop` 下的 DPAPI 文件）；
+  - 第一次打开时把桌面端 WebView 的 `localStorage` 搬过来一次，用的就是 `--web-storage` 的同一个导入（`apps/waftmail/src/web_storage.rs`）；
+  - 单实例锁放在同一个数据目录里（`native-instance.lock`、`native-instance`，桌面端不读这两个文件）；macOS 上由 LaunchServices 按包标识保证只开一个；
+  - `Waft agent …` 不带 `--data-dir` 时连桌面端的套接字，Agent 访问页显示桌面端的命令。
+  - 代码：`native/crates/waftmail-core/src/identity.rs`（规则）、`native/apps/waftmail/src/identity.rs`（应用这一侧）。
+- **其他构建不变**：开发、测试、端到端和 CI 的构建标识是 `app.waft.native`，任何经过 `app.waftmail*` 的路径照旧拒绝，不带 `--data-dir` 照旧打开示例邮箱。打包的测试版装好之后（不在 cargo 的构建目录里，macOS 上在 `.app` 里）不带 `--data-dir` 时打开 `<数据目录>/app.waft.native`，密钥用 `app.waftmail.native-dev`。
+- **不能和测试功能一起编译**：`waftmail-core`（test-updater、test-tls-roots、test-support）、`waftmail-remote-images`（test-roots）和应用（ui-snapshot、e2e-drivers）各自用 `compile_error!` 拒绝。`cargo test` 会经由开发依赖打开 test-support，所以测试构建永远不可能是正式身份。
+- **认出二进制的身份**：每个构建都带一段标记，正式版是 `WAFT-IDENTITY:production:app.waftmail.desktop;`，其他是 `WAFT-IDENTITY:development:app.waft.native;`（`#[used]`）。`check-release-binary.sh` 打印 `identity: …`，两段都没有或都有时失败，`--identity production|development` 不符时失败。
+- **版本号**：`apps/waftmail/Cargo.toml` 的版本跟桌面端 `tauri.conf.json` 一致（现在是 0.4.8），更新器拿它和发布的版本比较，所以原生版不会把旧的 Tauri 版本当成更新。`native/scripts/ci/check-version.sh` 在 CI（native.yml 的“Check the version is the desktop app's”）里检查，单元测试 `identity::tests::the_version_is_the_desktop_s` 也检查。以后桌面端改版本号时，原生版要一起改。
+- **数据兼容**：
+  - 数据库的打开、迁移和启动步骤就是桌面端的代码（`src-tauri/src/db`，原生版原地编译），所以同一个提交的两边 schema 版本相同，原生版不会把数据库升到桌面端不认识的版本。
+  - 设置里的界面语言为空时（桌面端只跑过 Rust 一侧、窗口从没打开过），原生版第一次打开会存下当前语言，和桌面端窗口的 `adoptSettings` 一样；桌面端窗口打开过的数据都已经有语言，不会再改。端到端测试第一次就是因为夹具没有语言而看到 `app_settings` 这一行变了，这是桌面端自己也会做的事，所以夹具改成了窗口打开过的样子，比对仍然要求一行不少、一行不改。
+  - 原生版没有自己的表，也不删桌面端的任何东西；它只在 `kv_settings` 里多写 `ui.*` 行（原本放在 WebView `localStorage` 里的东西），桌面端只按自己的键读 `kv_settings`，不会读到这些行。
+  - **退回桌面端**：用户换回同版本的桌面端时，桌面端照常启动并保留两边写的全部数据（下面的测试验证了）。换回更旧的桌面端时的规则跟桌面端自己的降级一样：迁移只在 `user_version` 小于目标时执行，更新的数据库会被原样打开。
+- **测试**（全部用临时目录里的合成数据，不碰本机真实数据）：
+  - 测试构建（只有 test-support）可以用 `WAFT_TEST_PRODUCTION_HOME=<临时目录>` 走正式身份的代码路径：数据目录、WebView 存储都按真实布局放在这个目录里，密钥只在内存里；目录如果是家目录或在 `~/Library`、`~/.local/share`、`~/.config`、`AppData`、`%APPDATA%` 等真实目录里面，程序直接退出。发布用的二进制里没有这个变量名（check-release-binary.sh 认它）。
+  - 单元测试 `identity::tests::a_desktop_mailbox_survives_the_native_client_and_opens_in_the_desktop_again`：用桌面端自己的启动代码（`identity::testing::desktop_launch`，即 `open_startup_database`、`retire_demo_mailbox`、`seed_demo_if_empty`、`ensure_demo_phishing_sample`）建出带示例邮箱、改过设置、带附件文件的数据目录；桌面端再启动一次数据不变；原生版的 `Core::open_at_startup` 打开并写入自己的值之后，schema 版本不变，桌面端的行和文件一行不少，新增的只有 `kv_settings` 的 `ui.*`；桌面端再启动成功，所有数据都在，设置还是改过的值。【本机】通过。
+  - 端到端测试 `takeover_e2e`：同样建出桌面端的数据目录和 WebView `localStorage`，然后不带 `--data-dir` 启动应用（`WAFT_TEST_PRODUCTION_HOME`），检查它打开的就是桌面端的目录、密钥在内存里、单实例锁在那个目录里、首次运行的记忆从 WebView 搬了过来；退出后同样比对数据，再让桌面端启动一次。
+  - 正式版没有在任何机器上启动过（它会打开那台机器的真实数据）。打包助手只构建并检查了它：`Waft.app` 的 `CFBundleIdentifier` 是 `app.waftmail.desktop`，`check-release-binary.sh` 打印 `identity: production`。
+- **还没有做的**：
+  - Windows 和 Linux 上 tauri-plugin-single-instance 用的是命名互斥体或 D-Bus 名，原生版没有实现同一套协议，只用数据目录里的锁。桌面端和原生版同时运行在同一份数据上的情况不会发生在一次正常的更新里（更新会替换掉桌面端），但没有专门防护。
+  - Windows 上 WebView2 的 `localStorage`（LevelDB）不读，首次运行的记忆在 Windows 上不会搬过来（web_storage.rs 已注明）。
+  - 桌面端更新到原生版这一步本身（同一个安装位置、桌面端的更新器接受原生版的包）没有测试，见第 9 节。

@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
     *) tests+=("$1"); shift ;;
   esac
 done
-[ ${#tests[@]} -gt 0 ] || { sed -n '2,10p' "$0" >&2; exit 2; }
+[ ${#tests[@]} -gt 0 ] || { sed -n '2,10p' "$root/scripts/e2e.sh" >&2; exit 2; }
 case "$times" in '' | *[!0-9]* | 0) echo "scripts/e2e.sh: --times must be a positive number" >&2; exit 2 ;; esac
 
 # Each test must start the app through WAFT_E2E_APP, or the copy would still launch the

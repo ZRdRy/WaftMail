@@ -789,6 +789,7 @@ mod tests {
             needs_reply: false,
             triage_category: None,
             security_risk: None,
+            answered: false,
         };
         let t = Target::from(&thread("inbox", false));
         assert!(t.in_inbox && !t.is_archived && !t.is_trash && !t.is_spam);

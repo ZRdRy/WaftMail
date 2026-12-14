@@ -333,7 +333,7 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
             traffic_light_position: Some(point(px(16.), px(20.))),
         }),
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        app_id: Some("app.waft.native".into()),
+        app_id: Some(crate::identity::IDENTIFIER.into()),
         ..Default::default()
     };
     let draft_id = draft.draft_id.clone();

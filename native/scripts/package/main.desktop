@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Network;Email;
+Comment=Waft mail
+Exec={{exec}}{{exec_arg}}
+StartupWMClass=__WAFT_IDENTIFIER__
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application

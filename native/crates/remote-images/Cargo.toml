@@ -25,6 +25,9 @@ waftmail-mail-html = { path = "../mail-html" }
 # by SSL_CERT_FILE, so a local HTTPS server with a certificate made for the run can serve
 # pictures. Never enable it in a build that is shipped.
 test-roots = []
+# The packaging build of the shipped app (waftmail-core's src/identity.rs): refuses to compile
+# with `test-roots`.
+production-identity = []
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

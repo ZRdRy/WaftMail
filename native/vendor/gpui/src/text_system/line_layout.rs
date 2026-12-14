@@ -487,7 +487,9 @@ impl LineLayout {
     ///
     /// A line that starts inside a shaped cluster (a ligature such as SF's "——", broken by
     /// `word-break: break-all`) starts at the cluster after; [`LineLayoutCache`] lays such a line
-    /// out in pieces first (see `wrap_line_starts`).
+    /// out in pieces first (see `wrap_line_starts`). The cache does that itself, so this is for
+    /// the tests.
+    #[cfg(test)]
     fn compute_wrap_boundaries(
         &self,
         text: &str,

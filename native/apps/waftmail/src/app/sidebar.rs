@@ -9,23 +9,29 @@
 //! labels indented 14px a level (at most five), the account popover 256px wide 6px below its
 //! button, the label menu 192px at the pointer, the rename dialog 380px in the middle.
 
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, div, ease_out_quint, point, prelude::*, px, Animation, AnimationExt, AnyElement, ClickEvent, Context,
+    canvas, div, ease_out_quint, point, prelude::*, px, Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context,
     CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollHandle, SharedString, Subscription, Window,
 };
 
 use super::confirm::ConfirmState;
-use super::{settings, toast, MenuAction, ThemeChoice, WaftApp, COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH, SYSTEM_FOLDERS};
+use super::{settings, toast, MenuAction, ThemeChoice, WaftApp, SYSTEM_FOLDERS};
 use crate::compose::exact::{exact_box, text_width};
 use crate::compose::input::{InputEvent, InputStyle, TextInput};
 use crate::model::{Account, Folder, ThreadAction};
 use crate::move_targets::{folder_segments, Destination, Target};
 use crate::scrollbar::{gutter_px, scrollbar, Source};
 use crate::theme::{parse_hex, shadows, Shadow, Theme};
+use crate::motion::{Spring, Transition, Tween, EASE_APPLE, EASE_TAILWIND, SPRING_SNAPPY};
+
+/// `transition-transform` (Tailwind's 150ms and ease).
+const SWATCH_TWEEN: Tween = Tween { duration: Duration::from_millis(150), ease: EASE_TAILWIND };
 use crate::widgets::{icon, icon_pill, tabular_nums, Hairline};
 
 /// Where the folded label branches are kept (`waftmail.collapsedLabels` in the WebView's
@@ -71,6 +77,8 @@ const LABEL_MENU_CHROME: f32 = 14.;
 const LABEL_MENU_HEAD: f32 = 24.5 + 28.;
 const LABEL_MENU_LINE: f32 = 9.;
 const LABEL_MENU_ITEM: f32 = 30.75;
+/// 设置's key in its tooltip (`PRIMARY_MODIFIER + ","`).
+const SETTINGS_KEY: &str = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
 /// The rename dialog (`max-w-[380px]` in a `p-4` overlay).
 const RENAME_W: f32 = 380.;
 
@@ -173,6 +181,130 @@ pub(crate) struct SidebarState {
     scroll: ScrollHandle,
     /// Screenshots: popovers appear at once rather than popping in.
     still: bool,
+    /// The account popover's focused item (Radix focuses the first as it opens): its index
+    /// in `account_menu_items`, None once Tab took the focus out of the page.
+    menu_focus: Option<usize>,
+    /// The open folder's pill, which moves from row to row (`layoutId`, `FolderPill`).
+    pill: FolderPill,
+    /// The header's name and address fading in as the sidebar unfolds: when they began.
+    title_in: Cell<Option<Instant>>,
+    was_collapsed: Cell<Option<bool>>,
+    /// 切换主题's icon: the theme it shows, and the one leaving with when it changed.
+    theme_icon: Cell<Option<(ThemeChoice, Option<(ThemeChoice, Instant)>)>>,
+    /// The label menu's colours growing under the pointer (0 → 1 each).
+    swatches: Cell<[Transition; 6]>,
+}
+
+/// `<motion.span layoutId="waftmail-folder-pill" transition={SPRING_SNAPPY}>`: the open
+/// folder's background. When another folder opens it moves there from where it was, its
+/// left, top and width on springs (Reduce Motion puts it there at once).
+#[derive(Default)]
+pub(crate) struct FolderPill {
+    /// The row it is in (`pill_key`).
+    key: RefCell<Option<String>>,
+    /// Its offset from that row: x, y and width, on springs towards 0.
+    springs: Cell<Option<[Spring; 3]>>,
+    /// The offsets this frame.
+    now: Cell<(f32, f32, f32)>,
+    /// Every row's bounds as last laid out, by key.
+    rows: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+}
+
+impl FolderPill {
+    /// The pill in `key`'s row at `now`: when it was in another row it sets off from there.
+    /// True while it moves.
+    fn follow(&self, key: &str, now: Instant) -> bool {
+        let before = self.key.replace(Some(key.to_owned()));
+        if let Some(before) = before.filter(|b| b != key) {
+            let rows = self.rows.borrow();
+            let (dx, dy, dw) = self.at(now);
+            self.springs.set(match (rows.get(&before), rows.get(key)) {
+                (Some(old), Some(new)) => {
+                    let from = [
+                        f32::from(old.origin.x - new.origin.x) + dx,
+                        f32::from(old.origin.y - new.origin.y) + dy,
+                        f32::from(old.size.width - new.size.width) + dw,
+                    ];
+                    Some(from.map(|v| {
+                        let mut spring = Spring::at_rest(SPRING_SNAPPY, v);
+                        spring.retarget(0., now);
+                        spring
+                    }))
+                }
+                // A row not drawn before: it appears where it is.
+                _ => None,
+            });
+        }
+        let moving = self.springs.get().is_some_and(|s| s.iter().any(|s| !s.sample(now).2));
+        self.now.set(self.at(now));
+        moving
+    }
+
+    fn at(&self, now: Instant) -> (f32, f32, f32) {
+        match self.springs.get() {
+            Some([x, y, w]) => (x.sample(now).0, y.sample(now).0, w.sample(now).0),
+            None => (0., 0., 0.),
+        }
+    }
+
+    /// The pill in its row: `absolute inset-0 -z-10` moved by the offsets.
+    fn draw(&self, radius: f32, bg: Rgba, shadow: Option<Vec<gpui::BoxShadow>>) -> gpui::Div {
+        let (dx, dy, dw) = self.now.get();
+        div()
+            .absolute()
+            .left(px(dx))
+            .top(px(dy))
+            .bottom(px(-dy))
+            .right(px(-(dx + dw)))
+            .rounded(px(radius))
+            .bg(bg)
+            .when_some(shadow, |d, s| d.shadow(s))
+    }
+
+    /// Notes `key`'s row's bounds as it is laid out.
+    fn probe(&self, key: String) -> impl IntoElement {
+        let rows = self.rows.clone();
+        canvas(move |bounds, _, _| {
+            rows.borrow_mut().insert(key, bounds);
+        }, |_, _, _, _| {})
+        .absolute()
+        .inset_0()
+    }
+
+    /// A row's bounds as last laid out (for the e2e).
+    pub(crate) fn row(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.rows.borrow().get(key).copied()
+    }
+
+    /// Where the pill is now, for the e2e: its row and its offsets.
+    pub(crate) fn state(&self) -> (Option<String>, (f32, f32, f32)) {
+        (self.key.borrow().clone(), self.at(Instant::now()))
+    }
+}
+
+/// For the e2e (app/columns_e2e.rs).
+impl SidebarState {
+    pub(crate) fn pill_row(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.pill.row(key)
+    }
+
+    pub(crate) fn pill_state(&self) -> (Option<String>, (f32, f32, f32)) {
+        self.pill.state()
+    }
+
+    /// 切换主题's icon is turning.
+    pub(crate) fn theme_turning(&self) -> bool {
+        self.theme_icon.get().is_some_and(|(_, leaving)| leaving.is_some())
+    }
+
+    pub(crate) fn account_menu_open(&self) -> bool {
+        self.account_menu.is_some()
+    }
+
+    /// A label menu colour's size now (1 to 1.1).
+    pub(crate) fn swatch_scale(&self, ix: usize) -> f32 {
+        1. + 0.1 * self.swatches.get()[ix].sample(Instant::now()).0
+    }
 }
 
 impl SidebarState {
@@ -194,6 +326,12 @@ impl SidebarState {
             drag_ended: None,
             scroll: ScrollHandle::new(),
             still: false,
+            menu_focus: None,
+            pill: Default::default(),
+            title_in: Cell::new(None),
+            was_collapsed: Cell::new(None),
+            theme_icon: Cell::new(None),
+            swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); 6]),
         }
     }
 }
@@ -394,6 +532,39 @@ impl WaftApp {
         self.sidebar.active_account.is_none() && self.mailbox.accounts.len() > 1
     }
 
+    /// The `<summary>`s drawn, in document order, the only keyboard stops in the sidebar
+    /// (app/multiselect.rs `TabStop`): "" for 文件夹 / 标签, then while it's open each mailbox
+    /// with labels by its account id.
+    pub(super) fn label_summaries(&self) -> Vec<String> {
+        let has_labels = |account: &str| self.mailbox.folders.iter().any(|f| f.role == "label" && f.account_id == account);
+        if self.sidebar_collapsed || !self.unified_labels() || !self.mailbox.folders.iter().any(|f| f.role == "label") {
+            return Vec::new();
+        }
+        let mut keys = vec![String::new()];
+        if self.sidebar.folders_open {
+            keys.extend(self.mailbox.accounts.iter().filter(|a| has_labels(&a.id)).map(|a| a.id.clone()));
+        }
+        keys
+    }
+
+    /// Opens or closes the `<details>` of a summary of [`Self::label_summaries`].
+    pub(super) fn toggle_summary(&mut self, key: &str) {
+        if key.is_empty() {
+            self.sidebar.folders_open = !self.sidebar.folders_open;
+        } else if !self.sidebar.accounts_open.remove(key) {
+            self.sidebar.accounts_open.insert(key.to_owned());
+        }
+    }
+
+    /// The row the folder pill is in: the open label's, else the open system folder's (or
+    /// 待办事项's).
+    fn pill_key(&self) -> String {
+        match self.open_label() {
+            Some(id) => format!("label-{id}"),
+            None => format!("nav-{}", self.folder),
+        }
+    }
+
     /// The open label's id, while one is open (`activeFolderId`).
     pub(super) fn open_label(&self) -> Option<&str> {
         (self.folder == "label").then_some(self.sidebar.label.as_deref()).flatten()
@@ -493,6 +664,8 @@ impl WaftApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.sidebar.label_menu = Some(LabelMenu { folder: folder.to_owned(), at, highlighted: None, focus });
+        // A new menu's colours start at their size.
+        self.sidebar.swatches.set([Transition::at_rest(SWATCH_TWEEN, 0.); 6]);
         cx.notify();
     }
 
@@ -767,7 +940,56 @@ impl WaftApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.sidebar.account_menu = Some(focus);
+        // Radix focuses the first button as the popover opens (no ring after a click).
+        self.sidebar.menu_focus = Some(0);
         cx.notify();
+    }
+
+    /// The popover's buttons in order: 全部邮箱 (None), each mailbox as grouped, then
+    /// 添加邮箱账号… (Some("")).
+    fn account_menu_items(&self) -> Vec<Option<String>> {
+        let mut items = vec![None];
+        for (_, members) in mailbox_groups(&self.mailbox.accounts) {
+            items.extend(members.into_iter().map(|a| Some(a.id.clone())));
+        }
+        items.push(Some(String::new()));
+        items
+    }
+
+    /// A key in the open popover. Esc closes it; Enter or Space presses the focused button;
+    /// Tab and Shift+Tab take the focus out of the page (WebKit with full keyboard access
+    /// off stops at no button, and the popover is the page's last content), leaving the
+    /// popover open with nothing focused, as the non-modal Radix popover does.
+    fn account_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                if self.sidebar.account_menu.take().is_some() {
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                }
+            }
+            "enter" | "space" => {
+                cx.stop_propagation();
+                let Some(ix) = self.sidebar.menu_focus else { return };
+                match self.account_menu_items().get(ix).cloned() {
+                    Some(Some(id)) if id.is_empty() => {
+                        if self.sidebar.account_menu.take().is_some() {
+                            window.focus(&self.focus, cx);
+                        }
+                        self.run_menu_action(MenuAction::Mail(super::mail::MailAction::OpenAddAccount), window, cx);
+                    }
+                    Some(id) => self.select_account(id, window, cx),
+                    None => {}
+                }
+            }
+            "tab" => {
+                cx.stop_propagation();
+                self.sidebar.menu_focus = None;
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// A press outside the popover closes it and goes on to what it was on (a non-modal
@@ -899,8 +1121,32 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let collapsed = self.sidebar_collapsed;
-        let width = if collapsed { COLLAPSED_SIDEBAR_WIDTH } else { SIDEBAR_WIDTH };
+        // On its spring between the two widths (app/columns.rs).
+        let width = self.sidebar_width();
         let account = self.current_account();
+        let now = Instant::now();
+        // The open folder's pill, moving from the row it was in (`FolderPill`).
+        if self.sidebar.pill.follow(&self.pill_key(), now) {
+            window.request_animation_frame();
+        }
+        // Unfolding, the name and address come in from 6px left in 140ms (`EASE_APPLE`); the
+        // offset jumps with Reduce Motion. Folding hides them at once.
+        if self.sidebar.was_collapsed.replace(Some(collapsed)) == Some(true) && !collapsed {
+            self.sidebar.title_in.set(Some(now));
+        }
+        let title_in = match self.sidebar.title_in.get() {
+            Some(start) if !collapsed => {
+                let p = (now.saturating_duration_since(start).as_secs_f32() / 0.14).min(1.);
+                if p < 1. {
+                    window.request_animation_frame();
+                } else {
+                    self.sidebar.title_in.set(None);
+                }
+                EASE_APPLE.at(p)
+            }
+            _ => 1.,
+        };
+        let title_x = if crate::motion::reduced_motion() { 0. } else { -6. * (1. - title_in) };
 
         let trigger = div()
             .id("account-button")
@@ -922,6 +1168,9 @@ impl WaftApp {
                 };
                 d.child(
                     div()
+                        .relative()
+                        .left(px(title_x))
+                        .opacity(title_in)
                         .flex_1()
                         .min_w_0()
                         .flex()
@@ -959,13 +1208,14 @@ impl WaftApp {
             .children(super::mail::probe::probe("account-button"))
             .on_click(cx.listener(|app, e: &ClickEvent, window, cx| app.toggle_account_menu(e, window, cx)));
 
-        let toggle = icon_pill(t, t.sidebar_opaque(), "sidebar-toggle", "panel-left").on_click(cx.listener(|app, _, _, cx| {
-            app.sidebar_collapsed = !app.sidebar_collapsed;
-            cx.notify();
-        }));
-        let drag = |e: &MouseDownEvent, window: &mut Window, _: &mut gpui::App| {
-            if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
-        };
+        // A `PressButton` with its tooltip; it keeps its press from the drag region around it.
+        let toggle = icon_pill(t, t.sidebar_opaque(), "sidebar-toggle", "panel-left")
+            .tooltip(crate::compose::tooltip::tip(lang.t(if collapsed { "展开侧栏" } else { "收起侧栏" }), t, t.dark))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            .on_mouse_down(MouseButton::Left, super::columns::keep_press)
+            .children(super::mail::probe::probe("sidebar-toggle"))
+            .on_click(cx.listener(|app, _, _, cx| app.toggle_sidebar(cx)));
+        let drag = super::columns::drag_window;
         let header = if !TITLE_BAR_APART && collapsed {
             // macOS, folded (index.css `[data-collapsed="true"]`: `"." 52px "toggle" 32px "."
             // 8px "account" auto`): the window buttons keep the first row to themselves.
@@ -977,7 +1227,7 @@ impl WaftApp {
                 .pb(px(8.))
                 .on_mouse_down(MouseButton::Left, drag)
                 .child(div().h(px(52.)))
-                .child(div().h(px(32.)).flex().items_center().justify_center().child(toggle.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())))
+                .child(div().h(px(32.)).flex().items_center().justify_center().child(toggle))
                 .child(div().h(px(8.)))
                 .child(trigger.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
         } else if !TITLE_BAR_APART {
@@ -1009,7 +1259,7 @@ impl WaftApp {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, drag)
                 .child(div().flex_1().min_w_0().child(trigger.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())))
-                .child(toggle.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .child(toggle)
         };
 
         // `space-y-0.5`: 2px below every item but the last (each item's wrapper below). The
@@ -1084,9 +1334,10 @@ impl WaftApp {
             .gap(px(4.))
             .map(|d| {
                 if collapsed {
+                    // Folded, the gear alone and larger (`w-4 h-4`).
                     return d.child(
                         div().w_full().flex().items_center().justify_center().child(
-                            self.footer_button(t, "settings", "settings")
+                            self.footer_button(t, "settings", icon("settings", 16., t.ink_2), lang.t("设置"), Some(SETTINGS_KEY))
                                 .on_click(cx.listener(|app, _, window, cx| app.open_settings(None, window, cx))),
                         ),
                     );
@@ -1120,15 +1371,7 @@ impl WaftApp {
                         .items_center()
                         .gap(px(2.))
                         .child(
-                            self.footer_button(
-                                t,
-                                "theme",
-                                match self.theme_choice {
-                                    ThemeChoice::Light => "sun",
-                                    ThemeChoice::Dark => "moon",
-                                    ThemeChoice::System => "monitor",
-                                },
-                            )
+                            self.footer_button(t, "theme", self.theme_glyph(t, now, window), lang.t("切换主题"), None)
                             .on_click(cx.listener(|app, _, _, cx| {
                                 let next = match app.theme_choice {
                                     ThemeChoice::System => ThemeChoice::Light,
@@ -1140,7 +1383,7 @@ impl WaftApp {
                             })),
                         )
                         .child(
-                            self.footer_button(t, "settings", "settings")
+                            self.footer_button(t, "settings", icon("settings", 14., t.ink_2), lang.t("设置"), Some(SETTINGS_KEY))
                                 .on_click(cx.listener(|app, _, window, cx| app.open_settings(None, window, cx))),
                         ),
                 )
@@ -1163,16 +1406,63 @@ impl WaftApp {
             .child(footer)
     }
 
-    fn footer_button(&self, t: &Theme, id: &'static str, name: &str) -> gpui::Stateful<gpui::Div> {
+    /// A footer `PressButton` (`size="icon"`, ghost): 28px, its icon ink-2 turning ink on
+    /// the wash under the pointer, and its tooltip (with the key, `shortcut`) after 380ms.
+    fn footer_button(&self, t: &'static Theme, id: &'static str, glyph: gpui::Svg, tip: String, key: Option<&'static str>) -> gpui::Stateful<gpui::Div> {
+        let ink = t.ink;
         div()
             .id(id)
+            .group(id)
             .size(px(28.))
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(8.))
             .hover(|s| s.bg(t.wash))
-            .child(icon(name, 14., t.ink_2))
+            .child(glyph.group_hover(id, move |s| s.text_color(ink)))
+            .children(super::mail::probe::probe(id))
+            .tooltip(super::batch_bar::key_tip(tip, key, t))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+    }
+
+    /// 切换主题's icon for the theme (sun, moon, monitor). When the theme changes the old one
+    /// leaves (to 25°, 75%, transparent) and then the new one comes (from -25°, 75%), 140ms
+    /// each on `EASE_APPLE` (`AnimatePresence mode="wait"`); with Reduce Motion the turn and
+    /// the size jump and only the fade runs.
+    fn theme_glyph(&self, t: &Theme, now: Instant, window: &mut Window) -> gpui::Svg {
+        const STEP: f32 = 0.14;
+        let name = |c: ThemeChoice| match c {
+            ThemeChoice::Light => "sun",
+            ThemeChoice::Dark => "moon",
+            ThemeChoice::System => "monitor",
+        };
+        let current = self.theme_choice;
+        let (shown, leaving) = match self.sidebar.theme_icon.get() {
+            None => (current, None),
+            Some((shown, leaving)) if shown == current => (shown, leaving),
+            // Changed: what was shown leaves from where it is (an entry cut short leaves too).
+            Some((shown, _)) => (current, Some((shown, now))),
+        };
+        let elapsed = leaving.map(|(_, start)| now.saturating_duration_since(start).as_secs_f32());
+        let leaving = leaving.filter(|_| elapsed.is_some_and(|e| e < 2. * STEP));
+        self.sidebar.theme_icon.set(Some((shown, leaving)));
+        let Some((old, _)) = leaving else { return icon(name(shown), 14., t.ink_2) };
+        window.request_animation_frame();
+        let e = elapsed.unwrap_or(0.);
+        let reduce = crate::motion::reduced_motion();
+        // (glyph, opacity, turn in degrees, scale)
+        let (glyph, opacity, turn, scale) = if e < STEP {
+            let p = EASE_APPLE.at(e / STEP);
+            let p_move = if reduce { 1. } else { p };
+            (name(old), 1. - p, 25. * p_move, 1. - 0.25 * p_move)
+        } else {
+            let p = EASE_APPLE.at((e - STEP) / STEP);
+            let p_move = if reduce { 1. } else { p };
+            (name(shown), p, -25. * (1. - p_move), 0.75 + 0.25 * p_move)
+        };
+        icon(glyph, 14., t.ink_2).with_transformation(
+            gpui::Transformation::rotate(gpui::radians(turn.to_radians())).with_scaling(gpui::size(scale, scale)).with_alpha(opacity),
+        )
     }
 
     /// A system folder (or 待办事项): `h-[30px] gap-2.5 rounded-[7px] pl-[10px] pr-2`, the open
@@ -1208,11 +1498,7 @@ impl WaftApp {
             .map(|d| if collapsed { d.justify_center() } else { d.pl(px(10.)).pr(px(8.)) })
             .text_size(px(12.5))
             .line_height(px(18.75))
-            .when(active, |d| {
-                d.bg(t.wash_strong)
-                    .shadow(shadows(&[Shadow(0., 1., 0., 0., Rgba { r: 1., g: 1., b: 1., a: 0.06 }, true)]))
-                    .font_weight(FontWeight::MEDIUM)
-            })
+            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
             // `data-[drop-active=true]`: comes after `hover:` in the stylesheet, so it wins.
             .map(|d| {
                 if lit {
@@ -1223,6 +1509,11 @@ impl WaftApp {
                     d.text_color(ink2).hover(move |s| s.bg(t.wash).text_color(ink))
                 }
             })
+            // The pill behind it while open (`FolderPill`), and where the row is for the pill.
+            .when(active, |d| {
+                d.child(self.sidebar.pill.draw(7., t.wash_strong, Some(shadows(&[Shadow(0., 1., 0., 0., Rgba { r: 1., g: 1., b: 1., a: 0.06 }, true)]))))
+            })
+            .child(self.sidebar.pill.probe(format!("nav-{role}")))
             .child(icon(icon_name, 15., if active { ink } else { ink3 }))
             .when(!collapsed, |d| {
                 d.child(div().flex_1().min_w_0().truncate().child(self.lang.t(label))).when(count > 0, |d| {
@@ -1290,6 +1581,7 @@ impl WaftApp {
             .hover(|s| s.bg(t.wash))
             .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_3))
             .child(heading)
+            .when(self.multi.summary_ring(""), |d| d.shadow(super::multiselect::summary_ring()))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.sidebar.folders_open = !app.sidebar.folders_open;
                 cx.notify();
@@ -1318,6 +1610,7 @@ impl WaftApp {
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_2))
                     .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 14., t))
                     .child(div().flex_1().min_w_0().truncate().child(account.mailbox_name().to_owned()))
+                    .when(self.multi.summary_ring(&account.id), |d| d.shadow(super::multiselect::summary_ring()))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.sidebar.accounts_open.remove(&id) {
                             app.sidebar.accounts_open.insert(id.clone());
@@ -1449,7 +1742,7 @@ impl WaftApp {
             .pr(px(8.))
             .text_size(px(12.5))
             .line_height(px(18.75))
-            .when(active, |d| d.bg(t.wash_strong).font_weight(FontWeight::MEDIUM))
+            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
             .map(|d| {
                 if lit {
                     d.bg(t.accent_soft).text_color(t.accent_text)
@@ -1459,6 +1752,9 @@ impl WaftApp {
                     d.text_color(ink2).hover(move |s| s.bg(t.wash).text_color(ink))
                 }
             })
+            // The folder pill (`rounded-[8px]`, no inner line), and the row's place for it.
+            .when(active, |d| d.child(self.sidebar.pill.draw(8., t.wash_strong, None)))
+            .child(self.sidebar.pill.probe(format!("label-{}", folder.id)))
             .child(icon("tag", 14., tint))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .when(folder.unread > 0, |d| {
@@ -1733,19 +2029,13 @@ impl WaftApp {
             .shadow(shadows(&t.modal_shadow))
             .text_color(t.ink)
             .track_focus(focus)
-            .key_context("AccountMenu")
-            .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    if app.sidebar.account_menu.take().is_some() {
-                        window.focus(&app.focus, cx);
-                        cx.notify();
-                    }
-                }
-            }))
+            // `Menu`: the list's keys (main.rs `LIST`) stay out of the popover.
+            .key_context("Menu AccountMenu")
+            .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.account_menu_key(e, window, cx)))
             .on_mouse_down_out(cx.listener(|app, e: &MouseDownEvent, window, cx| app.dismiss_account_menu(e.position, window, cx)))
             .children(rows);
-        let panel = if self.sidebar.still {
+        // Under Reduce Motion index.css's rule ends the pop-in at once.
+        let panel = if self.sidebar.still || crate::motion::reduced_motion() {
             panel.into_any_element()
         } else {
             // `waftmail-pop-in` (170ms).
@@ -1756,6 +2046,11 @@ impl WaftApp {
                 .into_any_element()
         };
         Some(gpui::deferred(div().absolute().left(px(10.)).top(px(y)).child(panel)).with_priority(3).into_any_element())
+    }
+
+    /// A label's menu opened at `at` (for the e2e).
+    pub(super) fn sidebar_label_menu(&mut self, folder: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_label_menu(folder, at, window, cx);
     }
 
     /// A label's right-click menu at the pointer: 选择标签颜色 and the six colours, then
@@ -1776,16 +2071,39 @@ impl WaftApp {
         let y = super::menu::shift(oy, oy, h, vh);
         let gmail = self.mailbox.account(&folder.account_id).is_some_and(|a| a.gmail_labels);
 
-        let swatches = div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(6.)).children(LABEL_COLORS.map(|c| {
+        // `hover:scale-110 transition-transform`: each grows to 110% under the pointer in
+        // 150ms, drawn over a 16px place that keeps the row still.
+        let now = Instant::now();
+        let grown = self.sidebar.swatches.get();
+        if grown.iter().any(|g| !g.sample(now).1) {
+            window.request_animation_frame();
+        }
+        let swatches = div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(6.)).children(LABEL_COLORS.iter().enumerate().map(|(ix, &c)| {
             let id = folder.id.clone();
+            let size = 16. * (1. + 0.1 * grown[ix].sample(now).0);
             div()
                 .id(c)
+                .relative()
                 .size(px(16.))
                 .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(Rgba { r: 1., g: 1., b: 1., a: 0.2 })
-                .bg(parse_hex(c).unwrap_or(t.ink_3))
+                .children(super::mail::probe::probe(format!("swatch-{ix}")))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((16. - size) / 2.))
+                        .top(px((16. - size) / 2.))
+                        .size(px(size))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(Rgba { r: 1., g: 1., b: 1., a: 0.2 })
+                        .bg(parse_hex(c).unwrap_or(t.ink_3)),
+                )
+                .on_hover(cx.listener(move |app, on: &bool, _, cx| {
+                    let mut grown = app.sidebar.swatches.get();
+                    grown[ix].retarget(if *on { 1. } else { 0. }, Instant::now());
+                    app.sidebar.swatches.set(grown);
+                    cx.notify();
+                }))
                 .on_click(cx.listener(move |app, _, _, cx| app.set_label_color(&id, c, cx)))
         }));
         let mut panel = div()
@@ -1848,7 +2166,8 @@ impl WaftApp {
                     .on_click(cx.listener(move |app, _, window, cx| app.activate_label_item(ix, window, cx))),
             );
         }
-        let panel = if self.sidebar.still {
+        // Under Reduce Motion index.css's rule ends the pop-in at once.
+        let panel = if self.sidebar.still || crate::motion::reduced_motion() {
             panel.into_any_element()
         } else {
             panel

@@ -58,7 +58,9 @@ impl Count {
             None => Place { y: 0., opacity: 1. },
             Some(since) => {
                 let p = progress(since, now);
-                Place { y: OFFSET * (1. - p), opacity: p }
+                // Under Reduce Motion framer jumps `y` (a positional key); the opacity fades.
+                let y = if crate::motion::reduced_motion() { 0. } else { OFFSET * (1. - p) };
+                Place { y, opacity: p }
             }
         }
     }
@@ -82,7 +84,8 @@ impl Count {
             .iter()
             .map(|l| {
                 let p = progress(l.since, now);
-                (l.value, Place { y: l.from.y + (-OFFSET - l.from.y) * p, opacity: l.from.opacity * (1. - p) })
+                let y = if crate::motion::reduced_motion() { -OFFSET } else { l.from.y + (-OFFSET - l.from.y) * p };
+                (l.value, Place { y, opacity: l.from.opacity * (1. - p) })
             })
             .collect()
     }
@@ -135,6 +138,23 @@ impl Numbers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn under_reduce_motion_the_values_fade_without_moving() {
+        // framer's `reducedMotion="user"`: `y` jumps, the opacity still runs its 160 ms.
+        crate::motion::with_reduced_motion(true, || {
+            let start = Instant::now();
+            let mut count = Count::new(1);
+            count.show(2, start);
+            let half = start + DURATION / 2;
+            let p = EASE_APPLE.at(0.5);
+            let here = count.entering(half);
+            assert!(here.y == 0. && (here.opacity - p).abs() < 1e-4, "{here:?}");
+            let gone = count.leaving(half);
+            assert!(gone[0].1.y == -6. && (gone[0].1.opacity - (1. - p)).abs() < 1e-4, "{gone:?}");
+            assert!(count.moving(half));
+        });
+    }
 
     #[test]
     fn a_new_value_slides_up_and_the_old_one_leaves_upwards() {

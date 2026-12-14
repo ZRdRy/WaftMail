@@ -1,0 +1,28 @@
+Hi Mia,
+
+Thanks for the notes from Tuesday. The build log is at https://ci.example.test/builds/48213/log?tab=summary&lines=all and the release checklist lives at
+https://docs.example.org/team/releases/2026/checklists/desktop-and-mobile/final-review-before-shipping-the-candidate-build.html
+
+A table that only lines up in a fixed-width font:
+
+	Step	Owner	Due
+	build	Ravi	Mon
+	review	Mia	Thu
+
+Spaces:    four, then  two, then one.
+Literal text that looks like markup: <b>not bold</b>, &lt;already escaped&gt;, AT&T & co.
+
+This paragraph is a single long line written without hard wraps, the way most phone mail apps send plain text, so the reader has to wrap it to the width of the window by itself.
+
+> On Monday, Ravi <ravi@example.test> wrote:
+> Can we move the review to Thursday? The room on the third floor is booked
+> all week, and the projector in the small room still does not work.
+>
+>> Older quoted line from the first message in the thread.
+
+一段中文：我们下周四再开会，会议室在三楼。请把演示文稿提前发给大家（PDF 格式），谢谢！
+日本語：木曜日の会議は三階の会議室で行います。資料は前日までに送ってください。
+
+-- 
+Mia Chen
+Product team, Example Inc.

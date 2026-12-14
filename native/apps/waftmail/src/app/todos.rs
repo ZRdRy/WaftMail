@@ -566,6 +566,14 @@ impl WaftApp {
             || !ai.enabled
             || (!ai.has_api_key && !super::triage::is_local_service(&ai.base_url));
 
+        // The title and its count share a baseline (`flex items-baseline`), which gpui's layout
+        // can't do for text (`items_baseline` lines up the boxes' bottoms, the count 1px low):
+        // the count's box starts lower by how much further down the title's line puts its
+        // baseline (app/list_view.rs `line_baseline`).
+        let count = visible.len().to_string();
+        let count_drop = super::list_view::line_baseline(window, &lang.t("待办事项"), 15., 22.5, FontWeight::SEMIBOLD, -0.02 * 15., None)
+            - super::list_view::line_baseline(window, &count, 11., 16.5, FontWeight::NORMAL, 0., Some(crate::widgets::tabular_nums()));
+
         let header = div()
             .h(px(52.))
             .flex_none()
@@ -581,7 +589,7 @@ impl WaftApp {
                 div()
                     .flex()
                     .flex_none()
-                    .items_baseline()
+                    .items_start()
                     .gap(px(6.))
                     .child(
                         div()
@@ -595,11 +603,12 @@ impl WaftApp {
                     .when(self.todos.items.is_some(), |d| {
                         d.child(
                             div()
+                                .mt(px(count_drop))
                                 .text_size(px(11.))
                                 .line_height(px(16.5))
                                 .font_features(crate::widgets::tabular_nums())
                                 .text_color(t.ink_3)
-                                .child(visible.len().to_string()),
+                                .child(count),
                         )
                     }),
             )
@@ -771,7 +780,8 @@ impl WaftApp {
                         .with_animation(
                             "todo-add-hint",
                             Animation::new(Duration::from_millis(140)).with_easing(|d| EASE_APPLE.at(d)),
-                            |el, d| el.opacity(d).relative().left(px(4. * (1. - d))),
+                            // `x` jumps under Reduce Motion; the opacity still fades in.
+                            |el, d| el.opacity(d).relative().left(px(if crate::motion::reduced_motion() { 0. } else { 4. * (1. - d) })),
                         ),
                 )
             })
@@ -833,9 +843,11 @@ impl WaftApp {
                         self.todos.leaving.borrow_mut().push(Leaving { item, top: old[id], since: now, n: n() });
                     }
                 }
-                // Drawn again once they have gone.
+                // Drawn again once they have gone (not before: a timer can go off early on
+                // Windows, and the rows are dropped only once `ROW_OUT` has passed).
+                let due = now + ROW_OUT + Duration::from_millis(16);
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(ROW_OUT + Duration::from_millis(16)).await;
+                    crate::deadline::until(cx.background_executor(), due).await;
                     let _ = this.update(cx, |_, cx| cx.notify());
                 })
                 .detach();
@@ -893,8 +905,10 @@ impl WaftApp {
                 self.todos.changes.set(n);
                 *entry = (ticked, Some(n), Instant::now());
                 if !ticked {
+                    // Not before `SPRING_TIME` has passed, which the next drawing checks.
+                    let due = entry.2 + SPRING_TIME;
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(SPRING_TIME).await;
+                        crate::deadline::until(cx.background_executor(), due).await;
                         let _ = this.update(cx, |_, cx| cx.notify());
                     })
                     .detach();
@@ -919,7 +933,8 @@ impl WaftApp {
                             // In: 0.4 → 1 and visible; out: back to 0.4 and gone.
                             let v = spring_at(d * SPRING_TIME.as_secs_f32());
                             let v = if on { v } else { 1. - v };
-                            let scale = 0.4 + 0.6 * v;
+                            // The scale jumps under Reduce Motion; the opacity still springs.
+                            let scale = if crate::motion::reduced_motion() { if on { 1. } else { 0.4 } } else { 0.4 + 0.6 * v };
                             el.with_transformation(gpui::Transformation::scale(gpui::size(scale, scale))).opacity(v.clamp(0., 1.))
                         },
                     )
@@ -1089,11 +1104,13 @@ impl WaftApp {
                 .with_animation(
                     SharedString::from(format!("todo-in-{n}")),
                     Animation::new(ROW_IN).with_easing(|d| EASE_APPLE.at(d)),
-                    |el, d| el.opacity(d).top(px(-6. * (1. - d))),
+                    // `y` jumps under Reduce Motion; the opacity still fades in.
+                    |el, d| el.opacity(d).top(px(if crate::motion::reduced_motion() { 0. } else { -6. * (1. - d) })),
                 )
                 .into_any_element();
         }
-        if let Some((offset, n)) = self.todos.moving.borrow().get(&item.id).copied() {
+        // `layout: "position"` jumps under Reduce Motion.
+        if let Some((offset, n)) = self.todos.moving.borrow().get(&item.id).copied().filter(|_| !crate::motion::reduced_motion()) {
             return row
                 .with_animation(
                     SharedString::from(format!("todo-move-{n}")),
@@ -1122,10 +1139,11 @@ trait Ring: Styled + Sized {
 
 impl<T: Styled> Ring for T {}
 
-/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off.
+/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off. It drives an opacity too, so it
+/// keeps moving under Reduce Motion (the scale it drives jumps then).
 fn spring_at(secs: f32) -> f32 {
     let start = Instant::now();
-    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.);
+    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.).fading();
     spring.retarget(1., start);
     spring.sample(start + Duration::from_secs_f32(secs.max(0.))).0
 }

@@ -565,30 +565,38 @@ async fn grow_step(this: &WeakEntity<WaftApp>, subject: &str, hold: &str, scroll
         // Drawn there, so the body's place in the window is where it is now.
         cx.background_executor().timer(Duration::from_millis(200)).await;
     }
+    this.update_in(cx, |app, window, cx| -> Result<(), String> {
+        let card = app.reader.thread.as_ref().and_then(|v| v.cards.first()).filter(|c| c.msg.subject == subject).ok_or("the card is gone")?;
+        let (body, focus) = (card.body.clone().ok_or("no body")?, card.focus.clone().ok_or("no focus")?);
+        let at = {
+            let mut b = body.borrow_mut();
+            b.doc.select_all();
+            let line = b.doc.selection_rects().into_iter().filter(|r| r.width() > 0. && r.height() > 0.).find_map(|r| {
+                let (x, y) = (r.x0 + 3., (r.y0 + r.y1) / 2.);
+                let at = b.to_window(x, y)?;
+                (420. ..=560.).contains(&f32::from(at.y)).then_some((x, y, at))
+            });
+            let (x, y, at) = line.ok_or("no line in the middle of the window")?;
+            b.doc.select_at(x, y, waftmail_mail_html::Granularity::Word);
+            at
+        };
+        window.focus(&focus, cx);
+        if !app.open_text_menu(Some(at), false, window, cx) {
+            return Err(format!("the text menu didn't open on the word at {at:?}"));
+        }
+        app.run_text_action(2, window, cx);
+        Ok(())
+    })
+    .map_err(gone)??;
+    // Drawn, so the panel has measured itself and is placed as it stays.
+    cx.background_executor().timer(Duration::from_millis(300)).await;
     let before = this
-        .update_in(cx, |app, window, cx| -> Result<Grown, String> {
-            let card = app.reader.thread.as_ref().and_then(|v| v.cards.first()).filter(|c| c.msg.subject == subject).ok_or("the card is gone")?;
-            let (body, focus) = (card.body.clone().ok_or("no body")?, card.focus.clone().ok_or("no focus")?);
-            let at = {
-                let mut b = body.borrow_mut();
-                b.doc.select_all();
-                let line = b.doc.selection_rects().into_iter().filter(|r| r.width() > 0. && r.height() > 0.).find_map(|r| {
-                    let (x, y) = (r.x0 + 3., (r.y0 + r.y1) / 2.);
-                    let at = b.to_window(x, y)?;
-                    (420. ..=560.).contains(&f32::from(at.y)).then_some((x, y, at))
-                });
-                let (x, y, at) = line.ok_or("no line in the middle of the window")?;
-                b.doc.select_at(x, y, waftmail_mail_html::Granularity::Word);
-                at
-            };
-            window.focus(&focus, cx);
-            if !app.open_text_menu(Some(at), false, window, cx) {
-                return Err(format!("the text menu didn't open on the word at {at:?}"));
-            }
-            app.run_text_action(2, window, cx);
-            grown(app, window, subject).ok_or_else(|| "the card is gone".to_owned())
+        .update_in(cx, |app, window, cx| {
+            cx.notify();
+            grown(app, window, subject)
         })
-        .map_err(gone)??;
+        .map_err(gone)?
+        .ok_or("the card is gone")?;
     if before.panel.is_none() || before.answers != 0 || before.scroll != if scrolled { -150. } else { 0. } {
         return Err(format!("{subject}: the panel should be open with the picture still held, at the place scrolled to: {before:?}"));
     }

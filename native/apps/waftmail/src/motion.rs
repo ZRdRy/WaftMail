@@ -88,7 +88,6 @@ pub struct SpringConfig {
 /// `SPRING_SNAPPY`.
 pub const SPRING_SNAPPY: SpringConfig = SpringConfig { stiffness: 520., damping: 38., mass: 0.9 };
 /// `SPRING_GENTLE`.
-#[allow(dead_code)]
 pub const SPRING_GENTLE: SpringConfig = SpringConfig { stiffness: 380., damping: 34., mass: 1. };
 /// `SPRING_TACTILE` (motion's default mass, 1).
 pub const SPRING_TACTILE: SpringConfig = SpringConfig { stiffness: 600., damping: 28., mass: 1. };
@@ -178,6 +177,16 @@ impl Spring {
             (self.target - offset as f32, speed as f32, false)
         }
     }
+}
+
+/// ModalDialog's panel scale (`initial={{ scale: 0.96 }}` → 1 on `SPRING_GENTLE`) at `now`
+/// for a dialog opened at `opened`, and whether it still moves; drawn with `gpui::scaled`
+/// about the panel's centre. Positional: Reduce Motion puts it at 1 at once.
+pub fn modal_scale(opened: Instant, now: Instant) -> (f32, bool) {
+    let mut scale = Spring::at_rest(SPRING_GENTLE, 0.96);
+    scale.retarget(1., opened);
+    let (s, _, done) = scale.sample(now);
+    (s, !done)
 }
 
 /// A CSS transition of one value between 0 and 1, as WebKit runs `transition` when the value
@@ -392,6 +401,17 @@ mod tests {
             assert_eq!(curve.at(0.), 0.);
             assert_eq!(curve.at(1.), 1.);
         }
+    }
+
+    #[test]
+    fn dialogs_scale_up_from_96_percent() {
+        let opened = Instant::now();
+        let (s, moving) = modal_scale(opened, opened);
+        assert!(moving && (s - 0.96).abs() < 1e-6, "{s}");
+        let (s, moving) = modal_scale(opened, opened + Duration::from_millis(60));
+        assert!(moving && s > 0.96 && s < 1., "{s}");
+        assert_eq!(modal_scale(opened, opened + Duration::from_secs(2)), (1., false));
+        with_reduced_motion(true, || assert_eq!(modal_scale(opened, opened), (1., false)));
     }
 
     #[test]

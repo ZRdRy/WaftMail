@@ -25,7 +25,6 @@ use core_text::{
 use font_kit::{
     font::Font as FontKitFont,
     handle::Handle,
-    hinting::HintingOptions,
     metrics::Metrics,
     properties::{Style as FontkitStyle, Weight as FontkitWeight},
     source::SystemSource,
@@ -96,6 +95,92 @@ struct AppleTextSystemState {
     sized_fonts: FxHashMap<(FontId, u32), CTFont>,
     /// WAFTMAIL: the content language the system UI font is made for (`set_language`).
     language: Option<String>,
+    /// WAFTMAIL: the faces of the system UI font (`load_family`), whose kana take the
+    /// Japanese UI font as in WebKit (see `KanaFallback`).
+    system_ui_faces: FxHashSet<FontId>,
+    /// WAFTMAIL: by (system UI face, size bits), the font its kana fall back to, if WebKit's
+    /// differs from CoreText's (see `KanaFallback`).
+    kana_fallbacks: FxHashMap<(FontId, u32), Option<KanaFallback>>,
+    /// WAFTMAIL: by (system UI face, size bits), where its CJK characters fall back to, as
+    /// WebKit falls back (see `CjkFallback`).
+    cjk_fallbacks: FxHashMap<(FontId, u32), Option<CjkFallback>>,
+}
+
+/// WAFTMAIL: where Chinese characters and CJK punctuation fall back from the system UI font.
+/// WebKit gives a character `-apple-system` lacks the first font of the UI font's cascade list
+/// for the element's language that has it (see `KanaFallback`): for Chinese the virtual
+/// Chinese UI font (".AppleSimplifiedChineseFont"), which draws from PingFang's interface Text
+/// face at every size. A line CoreText lays out in the system UI font falls back to the same
+/// face up to 19pt and to PingFang's Display face from 20pt, whose ideographs are 0.940em
+/// before tracking against the Text face's 0.973em: a 20px semibold "您" is 0.958em there and
+/// 0.991em in WebKit, so a 20px subject of ten ideographs comes out 6.6px short. Such a
+/// character is set in the cascade font wherever CoreText would lay it out in another face.
+struct CjkFallback {
+    /// The cascade list, at the size.
+    cascade: Vec<CTFont>,
+    /// For each CJK character seen, the cascade font it takes, if not CoreText's own fallback.
+    chars: FxHashMap<char, Option<usize>>,
+}
+
+/// WAFTMAIL: the blocks whose characters may take a cascade font in a system UI font run
+/// (`CjkFallback`): CJK radicals, CJK Symbols and Punctuation, Bopomofo, enclosed CJK and
+/// compatibility, the Unified Ideographs and their extensions, compatibility ideographs,
+/// vertical and compatibility forms, and the fullwidth forms (halfwidth kana are `KanaFallback`'s).
+fn is_cjk_block(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x2FDF | 0x3000..=0x303F | 0x3100..=0x312F | 0x31A0..=0x31BF | 0x3200..=0x33FF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF64 | 0xFFE0..=0xFFEF | 0x20000..=0x3FFFF)
+}
+
+/// WAFTMAIL: the PostScript name of the face a line CoreText lays out `c` in `font` draws it
+/// from: the fallback face if `font` lacks it, the real face behind a virtual cascade font.
+fn line_face(font: &CTFont, c: char) -> Option<String> {
+    let mut string = CFMutableAttributedString::new();
+    string.replace_str(&CFString::new(c.encode_utf8(&mut [0; 4])), CFRange::init(0, 0));
+    unsafe {
+        string.set_attribute(CFRange::init(0, string.char_len()), kCTFontAttributeName, font);
+    }
+    let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
+    let runs = line.glyph_runs();
+    let run = runs.into_iter().next()?;
+    let attributes = run.attributes()?;
+    let font = unsafe { attributes.get(kCTFontAttributeName).downcast::<CTFont>()? };
+    Some(font.postscript_name())
+}
+
+/// WAFTMAIL: where kana fall back from the system UI font. WebKit makes `-apple-system` the
+/// UI font followed by the fonts of its cascade list for the element's language
+/// (`CTFontCopyDefaultCascadeListForLanguages`, `FontCascadeDescription::effectiveFamilyAt`)
+/// and gives a character the first of them that has it. For every language but Japanese and
+/// Korean that is the Japanese UI font (Hiragino's interface face, 0.923em) for kana, as for
+/// Japanese, where a line laid out by CoreText takes them from the CJK Symbols Fallback face
+/// (0.949em). So a kana character that neither the run's font nor a cascade font before the
+/// Japanese one has is set in the font CoreText falls back to for Japanese (the same face and
+/// glyphs as the Japanese cascade font, which is virtual).
+struct KanaFallback {
+    /// The cascade fonts before the Japanese one, at the size.
+    before: Vec<CTFont>,
+    /// The Japanese face, at the size.
+    font: CTFont,
+    /// Whether each kana character seen takes `font`.
+    chars: FxHashMap<char, bool>,
+}
+
+/// WAFTMAIL: the blocks whose characters may take the Japanese UI font in a system UI font run
+/// (`KanaFallback`): Hiragana, Katakana, Katakana Phonetic Extensions, halfwidth Katakana and
+/// the Kana Supplement and Extended blocks.
+fn is_kana_block(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF65..=0xFF9F | 0x1B000..=0x1B16F)
+}
+
+fn has_char(font: &CTFont, c: char) -> bool {
+    let mut utf16 = [0u16; 2];
+    let utf16 = c.encode_utf16(&mut utf16);
+    let mut glyphs = [0 as CGGlyph; 2];
+    unsafe {
+        font.get_glyphs_for_characters(utf16.as_ptr(), glyphs.as_mut_ptr(), utf16.len() as _)
+    }
 }
 
 /// Font sizes can animate, so the cache is cleared rather than left to grow.
@@ -117,6 +202,9 @@ impl AppleTextSystem {
             tab_paragraph_styles: FxHashMap::default(),
             sized_fonts: FxHashMap::default(),
             language: None,
+            system_ui_faces: FxHashSet::default(),
+            kana_fallbacks: FxHashMap::default(),
+            cjk_fallbacks: FxHashMap::default(),
         }))
     }
 }
@@ -231,6 +319,8 @@ impl PlatformTextSystem for AppleTextSystem {
         lock.language = language.map(str::to_owned);
         lock.font_selections.clear();
         lock.font_ids_by_font_key.clear();
+        lock.kana_fallbacks.clear();
+        lock.cjk_fallbacks.clear();
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -442,6 +532,9 @@ impl AppleTextSystemState {
             }
             let font_id = FontId(self.fonts.len());
             font_ids.push(font_id);
+            if name.starts_with(".AppleSystemUIFont") {
+                self.system_ui_faces.insert(font_id);
+            }
             self.font_ids_by_postscript_name
                 .insert(native_font_key(&font.native_font(), postscript_name), font_id);
             self.has_color_glyphs.push(has_color_glyphs(&font));
@@ -529,15 +622,39 @@ impl AppleTextSystemState {
     }
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        let font = &self.fonts[params.font_id.0];
+        // WAFTMAIL: the glyph's bounding box in the font made at the size it is drawn at, as
+        // `rasterize_glyph` draws it. font-kit measured it in the font at the size it was loaded
+        // at, and a font with an optical-size axis has other outlines there: San Francisco made
+        // at 16pt is at `opsz` 17, where bold "r" starts 146 units right of its origin, against
+        // 95 at 29pt. The stem's first column (1.44 device px further left at 29px on a 2x
+        // display) fell outside the bitmap, so the h1 of a mail drew "r", "m", "n", "p", "l"
+        // and "’" with their left edge cut off.
+        // TEMPORARY-RASTER-AB: the old bounds for the before/after comparison; removed after it.
+        if std::env::var_os("WAFTMAIL_RASTER_AB_OFF").is_some() {
+            let bounds = bounds_from_rect_i(self.fonts[params.font_id.0].raster_bounds(
+                params.glyph_id.0,
+                params.font_size.into(),
+                Transform2F::from_scale(params.scale_factor),
+                font_kit::hinting::HintingOptions::None,
+                font_kit::canvas::RasterizationOptions::GrayscaleAa,
+            )?);
+            return Ok(bounds.dilate(DevicePixels(1)));
+        }
+        let sized = self.fonts[params.font_id.0]
+            .native_font()
+            .clone_with_font_size(f32::from(params.font_size) as CGFloat);
+        let rect = sized.get_bounding_rects_for_glyphs(
+            core_text::font_descriptor::kCTFontDefaultOrientation,
+            &[params.glyph_id.0 as CGGlyph],
+        );
+        // Points with y up, to device pixels with y down, rounded out (as font-kit does).
+        let typographic = RectF::new(
+            Vector2F::new(rect.origin.x as f32, -(rect.origin.y + rect.size.height) as f32),
+            Vector2F::new(rect.size.width as f32, rect.size.height as f32),
+        );
         let scale = Transform2F::from_scale(params.scale_factor);
-        let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
-            params.glyph_id.0,
-            params.font_size.into(),
-            scale,
-            HintingOptions::None,
-            font_kit::canvas::RasterizationOptions::GrayscaleAa,
-        )?);
+        let bounds: Bounds<DevicePixels> =
+            bounds_from_rect_i((scale * typographic).round_out().to_i32());
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
         Ok(bounds.dilate(DevicePixels(1)))
@@ -668,6 +785,174 @@ impl AppleTextSystemState {
         font
     }
 
+    /// WAFTMAIL: the UTF-16 ranges of `text`, a run in `font_id` at `size`, whose kana take the
+    /// Japanese UI font, and that font (see `KanaFallback`).
+    fn kana_ranges(
+        &mut self,
+        font_id: FontId,
+        size: Pixels,
+        text: &str,
+    ) -> Option<(CTFont, SmallVec<[(isize, isize); 2]>)> {
+        if !text.chars().any(is_kana_block) {
+            return None;
+        }
+        let key = (font_id, f32::from(size).to_bits());
+        if !self.kana_fallbacks.contains_key(&key) {
+            let fallback = self.kana_fallback(font_id, size);
+            self.kana_fallbacks.insert(key, fallback);
+        }
+        let run_font = self.sized_font(font_id, size);
+        let fallback = self.kana_fallbacks.get_mut(&key)?.as_mut()?;
+        let mut ranges = SmallVec::<[(isize, isize); 2]>::new();
+        let mut offset = 0isize;
+        for c in text.chars() {
+            let len = c.len_utf16() as isize;
+            let takes = is_kana_block(c)
+                && *fallback.chars.entry(c).or_insert_with(|| {
+                    !has_char(&run_font, c)
+                        && !fallback.before.iter().any(|font| has_char(font, c))
+                        && has_char(&fallback.font, c)
+                });
+            if takes {
+                match ranges.last_mut() {
+                    Some((_, end)) if *end == offset => *end += len,
+                    _ => ranges.push((offset, offset + len)),
+                }
+            }
+            offset += len;
+        }
+        (!ranges.is_empty()).then(|| (fallback.font.clone(), ranges))
+    }
+
+    /// WAFTMAIL: the cascade fonts the CJK characters of `text`, a run in `font_id` at `size`,
+    /// take, with the UTF-16 ranges each takes (see `CjkFallback`).
+    fn cjk_ranges(
+        &mut self,
+        font_id: FontId,
+        size: Pixels,
+        text: &str,
+    ) -> SmallVec<[(CTFont, isize, isize); 2]> {
+        let mut ranges = SmallVec::<[(CTFont, isize, isize); 2]>::new();
+        if !text.chars().any(is_cjk_block) {
+            return ranges;
+        }
+        let key = (font_id, f32::from(size).to_bits());
+        if !self.cjk_fallbacks.contains_key(&key) {
+            let fallback = self.cjk_fallback(font_id, size);
+            self.cjk_fallbacks.insert(key, fallback);
+        }
+        let run_font = self.sized_font(font_id, size);
+        let Some(fallback) = self.cjk_fallbacks.get_mut(&key).and_then(Option::as_mut) else {
+            return ranges;
+        };
+        let mut offset = 0isize;
+        let mut last: Option<usize> = None;
+        for c in text.chars() {
+            let len = c.len_utf16() as isize;
+            let takes = if is_cjk_block(c) {
+                *fallback.chars.entry(c).or_insert_with(|| {
+                    if has_char(&run_font, c) {
+                        return None;
+                    }
+                    let index = fallback.cascade.iter().position(|font| has_char(font, c))?;
+                    let face = line_face(&fallback.cascade[index], c)?;
+                    (line_face(&run_font, c).as_ref() != Some(&face)).then_some(index)
+                })
+            } else {
+                None
+            };
+            match (takes, ranges.last_mut()) {
+                (Some(index), Some((_, _, end))) if last == Some(index) && *end == offset => {
+                    *end += len
+                }
+                (Some(index), _) => ranges.push((fallback.cascade[index].clone(), offset, offset + len)),
+                (None, _) => {}
+            }
+            last = takes;
+            offset += len;
+        }
+        ranges
+    }
+
+    /// WAFTMAIL: the cascade list CJK characters of `font_id` at `size` fall back through, if
+    /// it is a system UI face (see `CjkFallback`).
+    fn cjk_fallback(&mut self, font_id: FontId, size: Pixels) -> Option<CjkFallback> {
+        let system_ui = self.system_ui_faces.contains(&font_id)
+            || self.system_ui_weights.contains_key(&font_id)
+            || self
+                .weighted_variants
+                .iter()
+                .any(|(&(base, _), &id)| id == font_id && self.system_ui_faces.contains(&base));
+        if !system_ui {
+            return None;
+        }
+        let font = self.sized_font(font_id, size);
+        let languages: CFArray<CFString> = match &self.language {
+            Some(language) => CFArray::from_CFTypes(&[CFString::new(language)]),
+            None => unsafe {
+                CFArray::wrap_under_create_rule(core_foundation_sys::locale::CFLocaleCopyPreferredLanguages())
+            },
+        };
+        let cascade = core_text::font::cascade_list_for_languages(&font, &languages)
+            .iter()
+            .map(|descriptor| core_text::font::new_from_descriptor(&descriptor, f32::from(size) as f64))
+            .collect();
+        Some(CjkFallback { cascade, chars: FxHashMap::default() })
+    }
+
+    /// WAFTMAIL: where the kana of `font_id` at `size` fall back to, if it is a system UI
+    /// face made for a language whose cascade gives kana the Japanese UI font and CoreText
+    /// would not (see `KanaFallback`).
+    fn kana_fallback(&mut self, font_id: FontId, size: Pixels) -> Option<KanaFallback> {
+        let system_ui = self.system_ui_faces.contains(&font_id)
+            || self.system_ui_weights.contains_key(&font_id)
+            || self
+                .weighted_variants
+                .iter()
+                .any(|(&(base, _), &id)| id == font_id && self.system_ui_faces.contains(&base));
+        // For Japanese CoreText's fallback is the Japanese UI font already.
+        if !system_ui || self.language.as_deref().is_some_and(|l| l == "ja" || l.starts_with("ja-")) {
+            return None;
+        }
+        // TEMPORARY-KANA-AB: off for the before/after comparison; removed after it.
+        if std::env::var_os("WAFTMAIL_KANA_AB_OFF").is_some() {
+            return None;
+        }
+        let font = self.sized_font(font_id, size);
+        if has_char(&font, 'あ') {
+            return None;
+        }
+        let languages: CFArray<CFString> = match &self.language {
+            Some(language) => CFArray::from_CFTypes(&[CFString::new(language)]),
+            None => unsafe {
+                CFArray::wrap_under_create_rule(core_foundation_sys::locale::CFLocaleCopyPreferredLanguages())
+            },
+        };
+        let cascade = core_text::font::cascade_list_for_languages(&font, &languages);
+        let mut before = Vec::new();
+        for descriptor in cascade.iter() {
+            let entry = core_text::font::new_from_descriptor(&descriptor, f32::from(size) as f64);
+            if has_char(&entry, 'あ') {
+                if !entry.postscript_name().starts_with(".AppleJapaneseFont") {
+                    return None;
+                }
+                let japanese = CFString::new("ja");
+                let sample = CFString::new("あ");
+                let face = unsafe {
+                    CTFont::wrap_under_create_rule(CTFontCreateForStringWithLanguage(
+                        font.as_concrete_TypeRef(),
+                        sample.as_concrete_TypeRef(),
+                        CFRange::init(0, 1),
+                        japanese.as_concrete_TypeRef(),
+                    ))
+                };
+                return Some(KanaFallback { before, font: face, chars: FxHashMap::default() });
+            }
+            before.push(entry);
+        }
+        None
+    }
+
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
@@ -711,6 +996,30 @@ impl AppleTextSystemState {
                         kCTFontAttributeName,
                         &self.sized_font(run.font_id, font_size),
                     );
+                }
+                // WAFTMAIL: CJK characters in the font WebKit falls back to (see
+                // `CjkFallback`).
+                for (cjk_font, start, end) in self.cjk_ranges(run.font_id, font_size, text_run) {
+                    unsafe {
+                        string.set_attribute(
+                            CFRange::init(utf16_start + start, end - start),
+                            kCTFontAttributeName,
+                            &cjk_font,
+                        );
+                    }
+                }
+                // WAFTMAIL: kana in the Japanese UI font, as WebKit sets them (see
+                // `KanaFallback`).
+                if let Some((kana_font, ranges)) = self.kana_ranges(run.font_id, font_size, text_run) {
+                    for (start, end) in ranges {
+                        unsafe {
+                            string.set_attribute(
+                                CFRange::init(utf16_start + start, end - start),
+                                kCTFontAttributeName,
+                                &kana_font,
+                            );
+                        }
+                    }
                 }
                 if length > 0 {
                     break_ligature = !break_ligature;
@@ -985,6 +1294,16 @@ fn wght_axis(font: &CTFont) -> Option<(f32, f32, f32)> {
 
 /// WAFTMAIL: the OpenType `opsz` axis tag.
 const OPSZ_TAG: i64 = 0x6F70_737A;
+
+// WAFTMAIL: the font CoreText falls back to for a string in a language (`KanaFallback`).
+unsafe extern "C" {
+    fn CTFontCreateForStringWithLanguage(
+        current_font: core_text::font::CTFontRef,
+        string: core_foundation::string::CFStringRef,
+        range: CFRange,
+        language: core_foundation::string::CFStringRef,
+    ) -> core_text::font::CTFontRef;
+}
 
 // WAFTMAIL: core-text binds this privately, and only with a null descriptor
 // (`clone_with_font_size`).

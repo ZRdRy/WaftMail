@@ -645,6 +645,10 @@ impl WaftApp {
                                 .text_color(t.ink)
                                 .map(|d| match written {
                                     Some(text) => d.child(text),
+                                    // `animate-pulse`, at rest under Reduce Motion.
+                                    None if crate::motion::reduced_motion() => d.child(
+                                        div().text_size(px(11.)).text_color(t.accent_text).child(lang.t("AI 正在结合往来邮件上下文撰写草稿…")),
+                                    ),
                                     None => d.child(
                                         div()
                                             .text_size(px(11.))

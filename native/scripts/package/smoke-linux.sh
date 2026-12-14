@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Installs, starts and removes the native client's Linux packages made by
+# scripts/package/package.sh, as the desktop's .github/scripts/smoke-linux-installers.sh does
+# with the desktop's. GitHub-hosted runners only (it installs a .deb system-wide), test flavour
+# only.
+#
+#   scripts/package/smoke-linux.sh PACKAGE-DIR OUT
+#
+# The .deb: installed with apt (its Depends must be satisfiable), its binary, desktop entry and
+# icons checked, started in an X session (scripts/ci/x11-session.sh: Xvfb, D-Bus, Openbox) on a
+# new data directory until its window shows, started again with no arguments, when an installed
+# copy opens $XDG_DATA_HOME/app.waft.native, then removed with dpkg. The AppImage: unpacked and
+# started on a new data directory until its window shows. Screenshots go to OUT.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+native=$(cd "$here/../.." && pwd)
+fail() { echo "::error::$*" >&2; exit 1; }
+
+if [ -z "${WAFT_X11_SESSION:-}" ]; then
+  [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && -d "${RUNNER_TEMP:-}" ]] ||
+    fail "$0 installs a package system-wide: GitHub-hosted runners only"
+  shopt -s nullglob
+  debs=("$1"/*.deb)
+  appimages=("$1"/*.AppImage)
+  [ "${#debs[@]}" = 1 ] && [ "${#appimages[@]}" = 1 ] || fail "expected one .deb and one AppImage in $1"
+  deb=$(realpath "${debs[0]}")
+  out=$(mkdir -p "$2" && realpath "$2")
+  package=$(dpkg-deb -f "$deb" Package)
+  [ "$package" = waft-native ] || fail "only the test flavour (waft-native) is installed on a runner, not $package"
+  [ "$(dpkg-deb -f "$deb" Architecture)" = amd64 ] || fail "not an amd64 package"
+  if dpkg-query -W -f='${Status}' "$package" 2> /dev/null | grep -qx 'install ok installed'; then
+    fail "$package is installed already; use a fresh runner"
+  fi
+  dpkg-deb -f "$deb" Depends | grep -q webkit && fail "$package depends on WebKitGTK"
+
+  sudo apt-get install -y "$deb"
+  binary=$(dpkg-query -L "$package" | grep -E '^/usr/bin/[^/]+$')
+  [ -x "$binary" ] || fail "no binary installed"
+  desktop=$(dpkg-query -L "$package" | grep -E '^/usr/share/applications/.*\.desktop$')
+  grep -qx "Exec=$(basename "$binary")" "$desktop" || fail "the desktop entry does not start $(basename "$binary")"
+  grep -qx 'StartupWMClass=app.waft.native' "$desktop" || fail "the desktop entry's StartupWMClass is not the window's app id"
+  if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$desktop"; fi
+  dpkg-query -L "$package" | grep -q '^/usr/share/icons/hicolor/.*/apps/.*\.png$' || fail "no icons installed"
+  sh "$native/scripts/ci/check-release-binary.sh" --packaged --identity development "$binary"
+  echo "Installed $package: $binary, $desktop"
+
+  status=0
+  WAFT_SMOKE_BINARY="$binary" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=deb \
+    "$native/scripts/ci/x11-session.sh" "$0" || status=$?
+
+  sudo dpkg --remove "$package"
+  [ ! -e "$binary" ] || fail "$binary is still there after removal"
+  [ ! -e "$desktop" ] || fail "$desktop is still there after removal"
+  echo "Removed $package."
+  [ "$status" = 0 ] || exit "$status"
+
+  unpacked=$(mktemp -d "$RUNNER_TEMP/waft-native-appimage.XXXXXX")
+  (cd "$unpacked" && "$(realpath "${appimages[0]}")" --appimage-extract > /dev/null)
+  WAFT_SMOKE_BINARY="$unpacked/squashfs-root/AppRun" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=appimage \
+    "$native/scripts/ci/x11-session.sh" "$0"
+  rm -rf "$unpacked"
+  exit 0
+fi
+
+# In the X session: start the installed copy and wait for its window.
+binary=$WAFT_SMOKE_BINARY out=$WAFT_SMOKE_OUT name=$WAFT_SMOKE_NAME
+pid=""
+stop() { if [ -n "$pid" ]; then kill "$pid" 2> /dev/null || true; wait "$pid" 2> /dev/null || true; pid=""; fi; }
+trap stop EXIT
+await_window() {
+  local shot=$1 window=""
+  for _ in $(seq 1 90); do
+    kill -0 "$pid" 2> /dev/null || { cat "$out/$shot.log"; fail "$shot: the installed app exited before showing its window"; }
+    window=$(xdotool search --onlyvisible --pid "$pid" 2> /dev/null | head -n 1 || true)
+    [ -n "$window" ] && break
+    sleep 1
+  done
+  [ -n "$window" ] || { import -window root "$out/$shot.screen.png" || true; cat "$out/$shot.log"; fail "$shot: no window within 90 s"; }
+  sleep 6
+  import -window "$window" "$out/$shot.png" || echo "::warning::$shot: no screenshot"
+  kill -0 "$pid" 2> /dev/null || fail "$shot: the installed app exited while it was shown"
+  echo "$shot: the installed app showed its window $window"
+}
+
+data=$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")
+"$binary" --data-dir "$data" > "$out/$name-data-dir.log" 2>&1 &
+pid=$!
+await_window "$name-data-dir"
+stop
+[ -s "$data/waftmail.sqlite" ] || fail "no database in the --data-dir"
+rm -rf "$data"
+
+if [ "$name" = deb ]; then
+  # No arguments: an installed copy of the test flavour keeps its mail in its own folder.
+  xdg=$(mktemp -d "$RUNNER_TEMP/waft-native-xdg.XXXXXX")
+  XDG_DATA_HOME="$xdg" "$binary" > "$out/$name-default.log" 2>&1 &
+  pid=$!
+  await_window "$name-default"
+  stop
+  [ -s "$xdg/app.waft.native/waftmail.sqlite" ] || fail "the installed app made no database in \$XDG_DATA_HOME/app.waft.native"
+  [ ! -e "$xdg/app.waftmail.desktop" ] || fail "the test flavour created the desktop app's data directory"
+  echo "Verified the installed copy opens \$XDG_DATA_HOME/app.waft.native."
+  rm -rf "$xdg"
+fi

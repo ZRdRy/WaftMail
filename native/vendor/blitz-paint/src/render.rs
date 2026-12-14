@@ -1251,6 +1251,7 @@ impl ElementCx<'_, '_> {
             position: ListItemLayoutPosition::Outside(layout),
             content_box_subpixel_offset,
             empty_line_baseline,
+            marker_ascent,
         }) = self.list_item
         {
             // Right align and pad the bullet when rendering outside
@@ -1302,6 +1303,49 @@ impl ElementCx<'_, '_> {
                     }
                     None => (empty_line_baseline - marker_baseline) / layout.scale(),
                 };
+
+            // WAFTMAIL: a disc, circle or square drawn as WebKit draws it
+            // (`RenderListMarker::relativeMarkerRect`, `updateInlineMargins`, `paint`), from the
+            // ascent A of the item's font: a shape (A * 2 / 3 + 1) / 2 wide, its left edge
+            // (A rounded) * 2 / 3 + 7px before the item's border box (1px into the marker box),
+            // its top A / 2 above the baseline. The glyph of the bullet font this replaces was
+            // 0.3px smaller and 1.3px further right at 14.5px.
+            if let Marker::Char(shape @ ('•' | '◦' | '▪')) = marker
+                && *marker_ascent > 0.0
+            {
+                let ascent = *marker_ascent;
+                let int_ascent = ascent.round() as i32;
+                let size = (ascent * 2.0 / 3.0 + 1.0) / 2.0;
+                let x = content_box_subpixel_offset.x
+                    - (item_layout.padding.left + item_layout.border.left)
+                    - (int_ascent * 2 / 3) as f32
+                    - 7.0;
+                let baseline = content_box_subpixel_offset.y + y_offset + marker_baseline / layout.scale();
+                let y = baseline - ascent + 3.0 * (ascent - ascent * 2.0 / 3.0) / 2.0;
+                let rect = Rect::new(
+                    pos.x + x as f64,
+                    pos.y + y as f64,
+                    pos.x + (x + size) as f64,
+                    pos.y + (y + size) as f64,
+                );
+                let color = crate::text_decorations::resolve_decoration_entry(
+                    self.context.dom,
+                    self.node.id,
+                    None,
+                    self.scale,
+                )
+                .fill_color;
+                let transform = self.transform * Affine::scale(self.scale);
+                let ellipse = kurbo::Ellipse::from_rect(rect);
+                match shape {
+                    // As a path: a painter that draws a rounded quad snaps it to device pixels,
+                    // where WebKit's ellipse keeps its fractional edges.
+                    '•' => scene.fill(Fill::NonZero, transform, color, None, &ellipse, AntiAliasing::Enabled),
+                    '◦' => scene.stroke(&Stroke::new(1.0), transform, color, None, &ellipse, AntiAliasing::Enabled),
+                    _ => scene.fill(Fill::NonZero, transform, color, None, &rect, AntiAliasing::Enabled),
+                }
+                return;
+            }
 
             let pos = Point {
                 x: pos.x + (content_box_subpixel_offset.x + x_offset) as f64,

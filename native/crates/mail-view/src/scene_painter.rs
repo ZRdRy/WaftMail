@@ -34,6 +34,10 @@ pub struct PreparedScene {
 
 impl PreparedScene {
     pub fn new(scene: Arc<Scene>) -> Self {
+        waftmail_mail_html::perf::time("waft:mail-prepare", || Self::prepare(scene))
+    }
+
+    fn prepare(scene: Arc<Scene>) -> Self {
         let bounds = scene
             .commands
             .iter()

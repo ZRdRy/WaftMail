@@ -34,6 +34,9 @@
 //! that asked is dropped, requests still waiting are never made, and a running one is stopped
 //! within 50 ms.
 
+#[cfg(all(feature = "production-identity", feature = "test-roots"))]
+compile_error!("waftmail-remote-images: `production-identity` cannot be built with `test-roots`");
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};

@@ -7,8 +7,11 @@
 //!   1.5 s), 下载 .eml and ✕; a press on the backdrop closes it. Like the app's, the modal has no
 //!   key of its own (no Escape);
 //! - 导出为 PDF / 打印: the print document (`reader/print.rs`) laid out by the reader's renderer
-//!   and written as a PDF (crates/mail-print), which the system's print panel prints or saves;
-//!   only the newest message, without remote pictures;
+//!   (crates/mail-print): on macOS written as a PDF, which the system's print panel prints or
+//!   saves; on Windows the system's print dialog, then the pages sent to the printer chosen; on
+//!   Linux the print portal's dialog, then a PDF of the pages printed through it (without a
+//!   portal, that PDF opened with the system's viewer). Only the newest message, without remote
+//!   pictures;
 //! - 打开退订页面 (when the List-Unsubscribe header has an https address): through the link
 //!   check (`openMailLink`, app/links.rs);
 //!
@@ -94,8 +97,7 @@ pub(crate) struct SourceView {
     /// The conversation it was opened in; it closes when another one is opened.
     pub thread_id: String,
     pub text: String,
-    /// The text as drawn: `whitespace-pre-wrap` with a break allowed between any two characters
-    /// (`break-all`).
+    /// The text as drawn (`whitespace-pre-wrap`; lines broken with `break-all`).
     shown: SharedString,
     /// 已复制 since then (`rawCopied`, 1.5 s).
     copied: Option<Instant>,
@@ -142,73 +144,11 @@ pub(crate) fn open_url(url: &str, cx: &mut gpui::App) {
     }
 }
 
-/// `revealItemInDir(paths)`: the files selected in Finder (in Explorer or the file manager: the
-/// first, as GPUI reveals one item), unless recording.
-pub(crate) fn reveal(paths: &[PathBuf], cx: &mut gpui::App) {
-    let list = paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" | ");
-    if paths.is_empty() || captured(format!("reveal: {list}")) {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    if paths.len() > 1 && macos::select_in_finder(paths) {
-        return;
-    }
-    cx.reveal_path(&paths[0]);
-}
-
-#[cfg(target_os = "macos")]
-mod macos {
-    //! `[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:]`, as plugin-opener's
-    //! `revealItemInDir` selects several files at once. AppKit is linked by build.rs.
-    use std::ffi::{c_char, c_void, CString};
-    use std::path::PathBuf;
-
-    type Id = *mut c_void;
-
-    unsafe extern "C" {
-        fn objc_getClass(name: *const c_char) -> Id;
-        fn sel_registerName(name: *const c_char) -> Id;
-        fn objc_msgSend();
-    }
-
-    fn class(name: &str) -> Id {
-        let name = CString::new(name).unwrap();
-        unsafe { objc_getClass(name.as_ptr()) }
-    }
-
-    fn sel(name: &str) -> Id {
-        let name = CString::new(name).unwrap();
-        unsafe { sel_registerName(name.as_ptr()) }
-    }
-
-    pub(super) fn select_in_finder(paths: &[PathBuf]) -> bool {
-        unsafe {
-            let send_str: unsafe extern "C" fn(Id, Id, *const c_char) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let send_id: unsafe extern "C" fn(Id, Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let send: unsafe extern "C" fn(Id, Id) -> Id = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let send_array: unsafe extern "C" fn(Id, Id, *const Id, usize) -> Id =
-                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-            let (ns_string, ns_url, ns_array, workspace) = (class("NSString"), class("NSURL"), class("NSArray"), class("NSWorkspace"));
-            if [ns_string, ns_url, ns_array, workspace].iter().any(|c| c.is_null()) {
-                return false;
-            }
-            let mut urls = Vec::new();
-            for path in paths {
-                let Ok(c) = CString::new(path.to_string_lossy().as_bytes()) else { return false };
-                let string = send_str(ns_string, sel("stringWithUTF8String:"), c.as_ptr());
-                let url = send_id(ns_url, sel("fileURLWithPath:"), string);
-                if url.is_null() {
-                    return false;
-                }
-                urls.push(url);
-            }
-            let array = send_array(ns_array, sel("arrayWithObjects:count:"), urls.as_ptr(), urls.len());
-            let shared = send(workspace, sel("sharedWorkspace"));
-            send_id(shared, sel("activateFileViewerSelectingURLs:"), array);
-            true
-        }
-    }
-}
+/// `revealItemInDir(paths)`: every file selected in Finder, Explorer or the file manager
+/// (`reader/reveal.rs`), unless recording.
+#[path = "reveal.rs"]
+mod reveal;
+pub(crate) use reveal::reveal;
 
 /// `lastMessage.listUnsubscribe.match(/https:\/\/[^\s<>,]+/i)?.[0]`.
 pub(crate) fn unsubscribe_url(message: &MessageDetail) -> Option<String> {
@@ -217,12 +157,10 @@ pub(crate) fn unsubscribe_url(message: &MessageDetail) -> Option<String> {
     HTTPS.find(message.list_unsubscribe.as_deref()?).map(|m| m.as_str().to_owned())
 }
 
-/// The text as the `<pre>` shows it: each CRLF one line break, and `break-all` as a zero-width
-/// space after every character (drawn as nothing, left out when copied). GPUI's `break_all()`
-/// style doesn't break between two Latin letters (WebKit's table for ASCII pairs is consulted
-/// before the break-all rule in vendor/parley_engine's webkit_line_break.rs).
+/// The text as the `<pre>` shows it: each CRLF one line break, nothing added (the lines are
+/// broken by the `break_all()` style).
 fn pre_text(text: &str) -> String {
-    text.replace("\r\n", "\n").chars().flat_map(|c| [c, '\u{200B}']).collect()
+    text.replace("\r\n", "\n")
 }
 
 /// The modals in `AnimatePresence`: the backdrop fades in and out over `TRANSITION_FAST`, the
@@ -407,11 +345,11 @@ impl WaftApp {
         .detach();
     }
 
-    /// ⌘C in the preview: the selected source, without the breaks it is drawn with.
+    /// ⌘C in the preview: the selected source, as shown.
     fn copy_source_selection(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.reader.files.source.as_ref() else { return };
         if let Some(text) = source.selection.borrow().selected() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.replace('\u{200B}', "")));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -421,8 +359,8 @@ impl WaftApp {
     fn print_last_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self.last_message().cloned() else { return };
         let Some(thread) = self.selected_thread().cloned() else { return };
-        if !cfg!(target_os = "macos") && self.reader.files.print_to.is_none() {
-            // Printing is the macOS PDF pipeline only, so far.
+        if !cfg!(any(target_os = "macos", windows, target_os = "linux")) && self.reader.files.print_to.is_none() {
+            // No print path on this system.
             return self.run_menu_action(MenuAction::Pending("print"), window, cx);
         }
         let read = self.print_body(&thread, &message);
@@ -508,9 +446,13 @@ impl WaftApp {
         );
         let document = print::print_document(self.lang, subject, message, &sanitized.html);
         let title = print::print_title(subject);
+        let test_out = self.reader.files.print_to.clone();
+        #[cfg(any(windows, target_os = "linux"))]
+        if test_out.is_none() {
+            return self.print_with_dialog(document, title, window, cx);
+        }
         // The paper and margins the system prints with (read on the main thread).
         let setup = waftmail_mail_print::PageSetup::system();
-        let test_out = self.reader.files.print_to.clone();
         let out = test_out.clone().unwrap_or_else(print_file);
         let written = {
             let (out, title) = (out.clone(), title.clone());
@@ -539,6 +481,58 @@ impl WaftApp {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Windows and Linux: the system's print dialog, then the pages sent to the printer chosen
+    /// (crates/mail-print), on a thread of its own so the window keeps answering while the
+    /// dialog is up. Cancelling prints nothing; a failure is a toast. Linux without a print
+    /// portal: the pages written as a PDF and opened with the system's viewer, to print there.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn print_with_dialog(&mut self, document: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let job = {
+            let owner = crate::system::window::native_hwnd(window);
+            move || waftmail_mail_print::windows::print(owner, &document, &title).map(|_| None)
+        };
+        #[cfg(target_os = "linux")]
+        let job = {
+            use waftmail_mail_print::linux::Outcome;
+            let parent = x11_window(window);
+            move || {
+                let pdf = print_file();
+                match futures::executor::block_on(waftmail_mail_print::linux::print(&document, &title, &pdf, parent))? {
+                    Outcome::Printed(_) | Outcome::Cancelled => Ok(None),
+                    Outcome::NoPortal(why) => {
+                        eprintln!("[print] {why}; opening the PDF instead");
+                        waftmail_mail_print::write_pdf(&document, &waftmail_mail_print::PageSetup::a4(), &title, &pdf).map(|_| Some(pdf))
+                    }
+                }
+            }
+        };
+        let (sender, receiver) = futures::channel::oneshot::channel::<Result<Option<PathBuf>, String>>();
+        let spawned = std::thread::Builder::new().name("print".into()).spawn(move || {
+            let _ = sender.send(job());
+        });
+        if let Err(e) = spawned {
+            let text = self.lang.diagnostic(&e.to_string());
+            return self.toast(ToastKind::Error, text, None, cx);
+        }
+        cx.spawn(async move |this, cx| {
+            let Ok(done) = receiver.await else { return };
+            let _ = this.update(cx, |app, cx| match done {
+                Ok(None) => {}
+                Ok(Some(pdf)) => {
+                    if !captured(format!("open: {}", pdf.display())) {
+                        cx.open_with_system(&pdf);
+                    }
+                }
+                Err(e) => {
+                    let text = app.lang.diagnostic(&e);
+                    app.toast(ToastKind::Error, text, None, cx);
+                }
             });
         })
         .detach();
@@ -705,6 +699,7 @@ impl WaftApp {
                     // WebKit's, and from the ninth line on some rounded to the next pixel row.
                     .line_height(px((11.5 * 1.6 * 64f32).floor() / 64.))
                     .text_color(t.ink_2)
+                    .break_all()
                     .child(selectable_text("source-selectable", &source.selection, source.shown.clone(), &source.focus, t, window)),
             )
             .children(scrollbar(t, scroll, 0.));
@@ -749,6 +744,17 @@ impl WaftApp {
             .with_priority(3)
             .into_any_element(),
         )
+    }
+}
+
+/// The app's X11 window, which the print portal's dialog is put over (none on Wayland).
+#[cfg(target_os = "linux")]
+fn x11_window(window: &Window) -> Option<u64> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => Some(handle.window as u64),
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get() as u64),
+        _ => None,
     }
 }
 
@@ -848,8 +854,10 @@ mod tests {
     }
 
     #[test]
-    fn the_source_shows_each_crlf_as_one_line_break_and_copies_back_without_breaks() {
-        assert_eq!(pre_text("From: a\r\n\r\n中文\r\n").replace('\u{200B}', ""), "From: a\n\n中文\n");
-        assert_eq!(pre_text("ab"), "a\u{200B}b\u{200B}");
+    fn the_source_shows_each_crlf_as_one_line_break_and_nothing_else() {
+        assert_eq!(pre_text("From: a\r\n\r\n中文\r\n"), "From: a\n\n中文\n");
+        // No break characters of its own (`break-all` is the style's), and a mail's own
+        // zero-width space stays, to be copied as WebKit copies it.
+        assert_eq!(pre_text("ab\u{200B}c"), "ab\u{200B}c");
     }
 }

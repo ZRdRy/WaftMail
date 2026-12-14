@@ -194,7 +194,33 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                                                  eventNumber:0
                                                   clickCount:1
                                                     pressure:1];
+                // If the loop runs in a mode the timer isn't in, an Escape posted to the app's
+                // own queue (thread-safe, and only this app's) closes the menu: from 2.5 s,
+                // every half second while it is still tracking. Only here, where the e2e
+                // drivers choose in the menu (`choose`, text_menu.rs's CHOOSE); a menu a
+                // person opens never closes on its own.
+                __block BOOL closed = NO;
+                for (int k = 0; k < 40; k++) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((2.5 + 0.5 * k) * NSEC_PER_SEC)),
+                                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                                       if (closed || !tracking)
+                                           return;
+                                       fprintf(stderr, "[text-menu] share menu still open: posting Escape\n");
+                                       NSEvent *escape = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                                          location:NSZeroPoint
+                                                                     modifierFlags:0
+                                                                         timestamp:NSProcessInfo.processInfo.systemUptime
+                                                                      windowNumber:windowNumber
+                                                                           context:nil
+                                                                        characters:@"\e"
+                                                       charactersIgnoringModifiers:@"\e"
+                                                                         isARepeat:NO
+                                                                           keyCode:53];
+                                       [NSApp postEvent:escape atStart:YES];
+                                   });
+                }
                 [NSMenu popUpContextMenu:menu withEvent:event forView:view];
+                closed = YES;
                 [timer invalidate];
                 [center removeObserver:observer];
                 fprintf(stderr, "[text-menu] share menu closed after %.1f s%s\n", CFAbsoluteTimeGetCurrent() - started,

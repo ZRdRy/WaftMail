@@ -134,9 +134,12 @@ pub fn hidden(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(TRIM_AFTER).await;
         if TURN.load(Ordering::SeqCst) == turn {
+            // The reader's bodies of other conversations too (`trimInactiveCaches`).
+            let _ = cx.update(|cx| super::main_window(cx).map(|m| m.handle.update(cx, |app, _, _| app.trim_inactive_caches())));
             cx.background_executor()
                 .spawn(async move {
                     core.trim_memory();
+                    super::memory::give_back_free_pages();
                     TRIMS.fetch_add(1, Ordering::SeqCst);
                 })
                 .await;
@@ -234,6 +237,8 @@ fn release(main: &super::MainWindow, cx: &mut App) {
     }
     let _ = main.handle.update(cx, |_, window, _| window.remove_window());
     RELEASES.fetch_add(1, Ordering::SeqCst);
+    // Once the window is gone, what it leaves behind goes too (memory.rs).
+    cx.defer(super::memory::after_release);
 }
 
 /// main_window.rs `open`: someone needs the main window. If it was let go, it is built again

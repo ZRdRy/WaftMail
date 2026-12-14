@@ -1,15 +1,15 @@
 # 05 历史修复与回归矩阵
 
-本文整理 WaftMail 从首个版本到 `main` 最新提交（`1bdc883`）为止，所有用户能感知到的修复和行为保证。每条都写明来源版本或提交、原生版（Rust + GPUI）必须保留的行为、目前守护它的测试，以及这条测试能否直接沿用到原生版。最后附回归矩阵，作为原生版的验收清单。
+本文整理 WaftMail 从首个版本到 `main` 最新提交（`069e1be`，v0.4.8）为止，所有用户能感知到的修复和行为保证。每条都写明来源版本或提交、原生版（Rust + GPUI）必须保留的行为、目前守护它的测试，以及这条测试能否直接沿用到原生版。最后附回归矩阵，作为原生版的验收清单。
 
 ## 1. 概述
 
 ### 1.1 范围与来源
 
-- `git log main` 的全部 109 个提交（`54970ba` Initial commit … `1bdc883` #89）。PR 合并提交的正文（v0.4.x 的 #76、#78、#79、#82、#86、#88、#89 等）逐条读过。
-- `docs/releases/v0.1.1.md` … `v0.4.7.md` 共 42 份版本说明，以及 `docs/releases/README.md`、`downloads.md`。`#88`（`7795b53`）和 `#89`（`1bdc883`）合入 `main` 时还没有版本说明（`package.json` 仍是 `0.4.7`），这两条只依据提交正文整理。
+- `git log main` 的全部 112 个提交（`54970ba` Initial commit … `069e1be` #92）。PR 合并提交的正文（v0.4.x 的 #76、#78、#79、#82、#86、#88、#89、#90、#92 等）逐条读过。
+- `docs/releases/v0.1.1.md` … `v0.4.8.md` 共 43 份版本说明，以及 `docs/releases/README.md`、`downloads.md`。`#88`（`7795b53`）和 `#89`（`1bdc883`）合入 `main` 时还没有版本说明，H-139 … H-143 依据提交正文整理；它们随 #90、#92 一起在 v0.4.8（#91 `22363b9`）发布。
 - 守护测试来自：
-  - `src-tauri/src/reliability_tests.rs`（102 个）、`perf_tests.rs`（18 个，其中 4 个 `bench_*` 带 `#[ignore]`）、`decision_tests.rs`（17 个），各模块的 `tests.rs` / `*_tests.rs` 和内联 `#[cfg(test)]`。Rust 测试约 386 个。
+  - `src-tauri/src/reliability_tests.rs`（103 个）、`perf_tests.rs`（18 个，其中 4 个 `bench_*` 带 `#[ignore]`）、`decision_tests.rs`（17 个），各模块的 `tests.rs` / `*_tests.rs` 和内联 `#[cfg(test)]`。Rust 测试约 389 个。
   - `tests/unit/*.test.mjs`（19 个文件）、`tests/ui-localization.test.mjs`、`tests/browser/*.test.mjs`（16 个文件，在真实 WebKit / Chromium 里运行，CI 只跑 `^Chromium:`）。
   - `tests/native/notification_inbox.rs`（由 `reliability_tests.rs` 以 `#[path]` 引入）、`tests/native/notification_desktop.rs`（由 `.github/scripts/prepare-notification-test.py` 注入，依赖 `AppHandle`）。
   - `.github/scripts/*` 安装包冒烟与界面脚本，由 `.github/workflows/ci.yml`、`release.yml`、`notification-desktop.yml`（仅手动触发）调用。
@@ -17,9 +17,9 @@
 
 ### 1.2 计数口径
 
-- 共 **143 条历史条目（H-001 … H-143）**，按版本分组。同一版本里互相独立、需要单独回归的行为拆成多条。后续版本推翻了的行为（如 v0.4.0 的「独立信封托盘图标」被 v0.4.4 取消）并入最终行为那一条，不单列。
+- 共 **148 条历史条目（H-001 … H-148）**，按版本分组。同一版本里互相独立、需要单独回归的行为拆成多条。后续版本推翻了的行为（如 v0.4.0 的「独立信封托盘图标」被 v0.4.4 取消）并入最终行为那一条，不单列。
 - 不计入：依赖升级（#1、#3、#4、#6、#56、#58、#59、#60）、只改 CI 或测试的提交（`74290c5`、`0a50b9d`、`6eebe73`、`61b076b`、`c0129d3`、`369ac00`、`3f6f201` 等通知验收脚本系列）、README 和社区链接，以及官网 `web/` 的改动（`bb9a3ad`、`1010740`、`98f9c58`、v0.3.13 的「官网下载入口回退到 GitHub」，守护测试是 `tests/unit/websiteDownloads.test.mjs`，与桌面客户端无关，原生重写不受影响）。
-- 第 4 节列出 8 条跨版本的通用保证（X-01 … X-08）。第 5 节回归矩阵共 86 行。
+- 第 4 节列出 8 条跨版本的通用保证（X-01 … X-08）。第 5 节回归矩阵共 91 行。
 
 ### 1.3 守护类型图例
 
@@ -801,7 +801,7 @@
 - 守护：`check-linux-window.mjs`（等待布局满足 `view.list === (width === 1280)`）。
 - 处置：【W】/【P】。原生版布局直接由窗口尺寸驱动，这类问题应该不存在，但仍要在 Linux 上验证：启动后立刻改窗口尺寸，界面出现双栏。
 
-### main 上尚未发版（#88、#89）
+### v0.4.8（#88、#89、#90、#92）
 
 **H-139 修改已读状态前核对确切的邮件；搜索保持垃圾邮件范围**（`7795b53` #88）
 - 保证：过时的搜索结果不能把另一半会话标为已读。搜索结果保持垃圾邮件文件夹的范围，并拒绝过时的读取。
@@ -828,6 +828,31 @@
 - 守护：`tests/browser/reader-details.test.mjs` 的 "background trim keeps the current body and drops late history and prefetch results"、"long mail expands and contracts with late images and text in both views"（两种浏览器引擎）；`tests/unit/bodyCache.test.mjs`。
 - 处置：【W】+【U】。原生版没有 DOM，但「迟到的读取不能回填已修剪的缓存」这条要在 Rust 缓存层用代际计数或取消令牌实现并测试；正文用嵌入式 WebView 时，内存基准要重测。
 
+**H-144 仅收信账号（不配置 SMTP）**（v0.4.8 `4477bfe` #90，Closes #87）
+- 保证：用密码或授权码添加邮箱时可以勾选「仅收信，不配置 SMTP」。勾选后不显示 SMTP 设置，测试按钮变为「测试收信连接」，只验证 IMAP 或 POP3；保存的配置 `receiveOnly` 为真、SMTP 主机为空、端口为 0。重启后仍是仅收信；可以存草稿，但不会进入投递队列。设置 › 账号的服务器一行写成「仅收信 · 收件服务器」，更新密码表单标出「仅收信」。写信窗口里，仅收信的发件账号旁显示琥珀色「仅收信」，发件人列表里这类账号带「· 仅收信」且不能选，发送按钮禁用，按 ⌘/Ctrl+Enter 时提示「此账号仅收信，请选择其他发件账号」，不投递。发件人不再在找不到账号时退回第一个账号。账号同步跳过发件服务器，同步保险库的绑定不要求 SMTP。
+- 守护：`reliability_tests.rs` 的 `receive_only_survives_reopen_and_allows_drafts_but_never_queues_mail`；`account_sync/tests.rs` 的 `receive_only_profiles_skip_only_the_outgoing_server`；`account_sync/vault/tests.rs` 的 `receive_only_vault_bindings_do_not_require_smtp`；`mail/tls/tests.rs`（IMAP、POP3 在 `receive_only` 下单独验证）；`tests/browser/mail-interactions.test.mjs`（仅收信账号写信时发送被禁、⌘/Ctrl+Enter 只提示；IMAP、POP3 两种仅收信账号的添加与提交的配置）。
+- 处置：【R】+【W】。后端随 `waftmail-core` 直接运行。原生版的添加账号、设置 › 账号与更新密码表单由账号界面移植，写信窗口的发件人与发送限制见第 5 节同名一行。
+
+**H-145 已发送的邮件「再次编辑」**（v0.4.8 `4477bfe` #90）
+- 保证：阅读器里自己发出的邮件（`isSent`）在发件人旁显示「再次编辑」，与草稿的「继续编辑草稿」位置相同。点击后用同一账号新建一封草稿：收件人、抄送、密送、主题、正文（按回复引用的同一套清洗）和原附件都带过来，不带 In-Reply-To、References、会话和引用；原邮件不变。每点一次都是一份新草稿。准备原附件时提示「正在准备原附件…」。
+- 守护：`tests/browser/unread-reader.test.mjs`（`data-edit-as-new` 只出现在已发送的邮件上，草稿字段逐项核对，再点一次得到新的草稿 id）；`tests/browser/mail-interactions.test.mjs`（从已发送的副本再次编辑后发出，收件人、附件和主题不变）。
+- 处置：【W】。`is_sent` 由后端 `models.rs` 给出，随 core 迁入；按钮、字段组装和附件准备要在原生版重写并测试。
+
+**H-146 文档粘贴或拖到正文即添加为附件**（v0.4.8 `4477bfe` #90）
+- 保证：写信时把任何文件（不只是图片）粘贴或拖到正文，都添加为附件，一次可以添加多个；没有文件名时叫 `attachment`（图片仍叫 `image.<扩展名>`）。文件复制时剪贴板里附带的本地路径文字不插入正文；只有全是图片且带文字或 HTML 时才保留粘贴的富文本。附件区最多占窗口高度的 25%，超出时滚动，长文件名截断并在悬停时显示全名。
+- 守护：`tests/browser/community-feedback.test.mjs`（粘贴和拖放各两个文档，正文不变，暂存的字节一致，520×420 截图）；`.github/scripts/check-windows-ai.mjs`（已安装的 Windows 版在 WebView2 里用 Ctrl+V 和拖放各添加文档，正文不变，两份附件内容都保存）。
+- 处置：【W】。原生版编辑器不是 WebView，粘贴和拖放的入口要分别接到附件暂存，并在三个平台上各验一次系统剪贴板里的文件。
+
+**H-147 复制验证码后刘海立即收起**（v0.4.8 `4477bfe` #90）
+- 保证：在刘海面板里点「复制」后立即隐藏数字，收起为「已复制」，约 2.1 秒后隐藏；鼠标停在面板上也不会延长。
+- 守护：`tests/macos/sign-in-notch.m`（编译 `notch.m`，鼠标停在面板上时复制，按时收起，剪贴板内容正确）。
+- 处置：【P】。原生版直接编译桌面端的 `notch.m`，行为随合并进入；`tests/system_e2e.rs` 的收起时间区间要按 2.1 秒和收起动画调整，并加上鼠标停留的情形。
+
+**H-148 决策模型设置初始化时不覆盖新选择和正在输入的内容**（v0.4.8 `069e1be` #92）
+- 保证：刚打开「决策模型」设置时，迟到的配置读取不会覆盖用户刚选的服务，也不会覆盖还没提交的模型名称。
+- 守护：`tests/browser/mail-interactions.test.mjs` 的子测试 "a late initial read preserves the selected decision service and pending edits"。
+- 处置：【W】。原生版在显示设置页时同步读取配置，没有迟到的首次读取；仍需测试：选服务后保存的回答不覆盖期间输入的模型名，未提交的输入不被保存或清掉。
+
 ## 3. 历史条目统计
 
 | 守护情况 | 条目数（约） | 说明 |
@@ -835,11 +860,11 @@
 | 只有【R】 | 46 | 迁入 `waftmail-core` 后直接运行 |
 | 含【R壳】 | 16 | 托盘、主窗口释放、菜单栏、写信窗口、刘海、更新重启、自启、通知 |
 | 含【U】 | 27 | `tests/unit` 的 19 个文件都要移植 |
-| 含【W】 | 70 | 所有 `tests/browser` 用例和 CDP / WebDriver 安装包脚本 |
-| 含【P】 | 30 | 安装包、托盘、通知、图标、Dock |
+| 含【W】 | 74 | 所有 `tests/browser` 用例和 CDP / WebDriver 安装包脚本 |
+| 含【P】 | 31 | 安装包、托盘、通知、图标、Dock、刘海 |
 | 【无】 | 13 | H-013（界面入口）、H-021（部分）、H-031（眼睛图标）、H-058、H-064、H-083、H-104、H-117、H-118（单图标计数）、H-120（时长）、H-125（面板）、H-132、H-137 |
 
-一个条目可能同时有多种守护，所以各行之和大于 143。
+一个条目可能同时有多种守护，所以各行之和大于 148。
 
 ## 4. 跨版本通用保证
 
@@ -974,4 +999,9 @@
 | 输入框不自动大写、不自动纠错（H-136） | `account-sync.test.mjs` | macOS 测试：在 GPUI 输入框里输入 "nas"，值保持不变 | mac |
 | 启动期间调整窗口大小，布局正确（H-138） | `check-linux-window.mjs` | Linux 测试：启动后立刻改窗口尺寸，界面出现双栏 | linux |
 | 删除账号失败可恢复（H-141） | `failed_account_removal_keeps_originals_and_committed_cleanup_resumes_after_restart` | 沿用 | 全 |
+| 仅收信账号：只验证收信，存草稿但不投递，写信时不能从它发出（H-144） | `receive_only_survives_reopen_and_allows_drafts_but_never_queues_mail`；`receive_only_profiles_skip_only_the_outgoing_server`；`receive_only_vault_bindings_do_not_require_smtp`；`mail/tls/tests.rs`；`mail-interactions.test.mjs` | Rust 测试沿用。已加：`tests/compose_e2e.rs` 第 9 步 `receive-only`（发送按钮禁用，发送和 ⌘↩ 只提示，发件人列表跳过仅收信账号，模拟 SMTP 什么也没收到）；`compose/window.rs` 的 `the_picker_passes_receive_only_accounts_by`；添加账号与设置 › 账号见 `tests/accounts_app_e2e.rs` 的 `receive_only_is_stored_and_tagged` | 全 |
+| 已发送的邮件再次编辑为新草稿（H-145） | `unread-reader.test.mjs`；`mail-interactions.test.mjs` | 已加：`compose/reply.rs` 的 `edit_as_new_tests`（字段、正文清洗、主题不加前缀）；`tests/edit_as_new_e2e.rs`（只有已发送的邮件有「再次编辑」，新草稿的字段与附件，每点一次一份新草稿，发出后原邮件不变） | 全 |
+| 文档粘贴或拖到正文成为附件，路径文字不进正文（H-146） | `community-feedback.test.mjs`；`check-windows-ai.mjs`（WebView2） | 已加：`tests/compose_e2e.rs` 第 10 步 `documents`（粘贴一份、拖入两份，正文不变，模拟 SMTP 收到的字节一致）；`crates/rich-text` 的 `a_paste_hands_every_file_over_and_keeps_text_only_beside_images`。**仍需**：Windows、Linux 上从系统剪贴板粘贴文件 | 全 |
+| 复制验证码后刘海按时收起，鼠标停留不延长（H-147） | `tests/macos/sign-in-notch.m` | `tests/system_e2e.rs` 的 `the_notch_buttons_copy_the_code_and_open_the_link`：复制时鼠标移入、移出再移入，2.0–3.0 s 内收起 | mac |
+| 决策模型设置初始化不覆盖新选择和输入（H-148） | `mail-interactions.test.mjs` 的 "a late initial read preserves the selected decision service and pending edits" | 已加：`tests/triage_e2e.rs`（`settings/decision/e2e.rs` 的 `pending_edits_survive`）：未提交的模型名保留且不保存；选服务后保存的回答不覆盖期间输入的模型名 | 全 |
 | 用最后一个 Tauri 版本的数据库和凭据启动原生版（X-01、X-02） | 各升级测试；凭据存储测试 | **新增**：用 Tauri 版生成的样本库和钥匙串条目启动原生版，邮件、草稿、设置、信任证书、凭据全部可用 | 全 |

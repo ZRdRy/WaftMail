@@ -44,10 +44,11 @@ fn key_page(service: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off.
+/// `SPRING_TACTILE` from 0 to 1, `secs` after it set off. It keeps moving under Reduce
+/// Motion (it drives opacities too); the scales and turns it drives jump then.
 fn spring_at(secs: f32) -> f32 {
     let start = Instant::now();
-    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.);
+    let mut spring = Spring::at_rest(SPRING_TACTILE, 0.).fading();
     spring.retarget(1., start);
     spring.sample(start + Duration::from_secs_f32(secs.max(0.))).0
 }
@@ -477,7 +478,8 @@ impl WaftApp {
                 div().min_w_0().flex_1().child(line)
             })
             .child({
-                let spin = retrying.then(|| {
+                // `animate-spin`, still under Reduce Motion.
+                let spin = (retrying && !crate::motion::reduced_motion()).then(|| {
                     icon("rotate-cw", 12., t.red).with_animation(
                         "decision-retry-spin",
                         Animation::new(Duration::from_secs(1)).repeat(),
@@ -563,13 +565,15 @@ impl WaftApp {
                 let elapsed = at.elapsed();
                 if elapsed < step {
                     let d = EASE_APPLE.at(elapsed.as_secs_f32() / step.as_secs_f32());
-                    label(prev.unwrap_or_default()).opacity(1. - d).relative().top(px(-2. * d)).into_any_element()
+                    // Under Reduce Motion `y` jumps; the opacity still moves.
+                    let y = if crate::motion::reduced_motion() { -2. } else { -2. * d };
+                    label(prev.unwrap_or_default()).opacity(1. - d).relative().top(px(y)).into_any_element()
                 } else {
                     label(shown)
                         .with_animation(
                             SharedString::from(format!("decision-status-{n}")),
                             Animation::new(step).with_easing(|d| EASE_APPLE.at(d)),
-                            |el, d| el.opacity(d).relative().top(px(2. * (1. - d))),
+                            |el, d| el.opacity(d).relative().top(px(if crate::motion::reduced_motion() { 0. } else { 2. * (1. - d) })),
                         )
                         .into_any_element()
                 }
@@ -632,7 +636,12 @@ impl WaftApp {
         if on || progress < 1. {
             let shown = if on { EASE_APPLE.at(progress) } else { 1. - EASE_APPLE.at(progress) };
             blocks.push(
-                div().opacity(shown).relative().top(px(-4. * (1. - shown))).child(
+                div().opacity(shown).relative().top(px(match (crate::motion::reduced_motion(), on) {
+                    // `y` jumps under Reduce Motion; the opacity still moves.
+                    (true, true) => 0.,
+                    (true, false) => -4.,
+                    _ => -4. * (1. - shown),
+                })).child(
                     div()
                         .id("todo-ai-banner")
                         .flex()
@@ -718,7 +727,7 @@ impl WaftApp {
                         Animation::new(SPRING_TIME),
                         |svg, d| {
                             let v = spring_at(d * SPRING_TIME.as_secs_f32());
-                            let s = 1. - 0.6 * v;
+                            let s = if crate::motion::reduced_motion() { 0.4 } else { 1. - 0.6 * v };
                             svg.with_transformation(Transformation::scale(gpui::size(s, s))).opacity((1. - v).clamp(0., 1.))
                         },
                     )),
@@ -728,9 +737,11 @@ impl WaftApp {
                     Animation::new(SPRING_TIME),
                     move |svg, d| {
                         let v = spring_at(d * SPRING_TIME.as_secs_f32());
-                        let s = 0.4 + 0.6 * v;
+                        let reduce = crate::motion::reduced_motion();
+                        let s = if reduce { 1. } else { 0.4 + 0.6 * v };
+                        let angle = if reduce { 0. } else { turn * (1. - v) };
                         svg.with_transformation(
-                            Transformation::scale(gpui::size(s, s)).with_rotation(gpui::radians((turn * (1. - v)).to_radians())),
+                            Transformation::scale(gpui::size(s, s)).with_rotation(gpui::radians(angle.to_radians())),
                         )
                         .opacity(v.clamp(0., 1.))
                     },

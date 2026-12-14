@@ -29,6 +29,7 @@ use super::toast::ToastKind;
 mod row_hover;
 pub(crate) use row_hover::{RowHover, RowHovers};
 use super::{Row, WaftApp};
+use crate::i18n::Lang;
 use crate::model::{cursor_after, date_group, read_accounts, read_folders, read_page, Account, Folder, ListScope, Thread, ThreadAction, PAGE_SIZE};
 
 /// At most this many frames to bring a row into view (a few are enough).
@@ -183,6 +184,8 @@ pub(crate) struct ListData {
     /// How far below the title's line box the count's starts, so their baselines meet,
     /// measured each frame (`note_title_baseline`).
     pub count_drop: std::cell::Cell<f32>,
+    /// `otpCopied`: the list's code card says 已复制 for 600 ms after 复制.
+    pub otp_copied: bool,
     /// The pointer over the rows, eased as the app's CSS eases it (list/row_hover.rs).
     pub row_hover: RowHovers,
 }
@@ -219,6 +222,7 @@ impl ListData {
             reveal_at: std::cell::Cell::new(None),
             filter_widths: std::cell::Cell::new((0., 0.)),
             count_drop: std::cell::Cell::new(0.),
+            otp_copied: false,
             row_hover: RowHovers::default(),
         }
     }
@@ -559,14 +563,38 @@ impl WaftApp {
     }
 
     fn push_rows(&self, from: usize, last_group: &mut Option<String>, rows: &mut Vec<Row>) {
-        for (i, t) in self.mailbox.threads.iter().enumerate().skip(from) {
-            let group = date_group(t.date_ms, self.mailbox.now_ms, self.lang);
-            if last_group.as_ref() != Some(&group) {
-                rows.push(Row::Group(group.clone()));
-                *last_group = Some(group);
-            }
-            rows.push(Row::Thread(i));
+        push_day_rows(&self.mailbox.threads, from, self.mailbox.now_ms, self.lang, last_group, rows);
+    }
+
+    /// MessageList's `useMinuteClock`: the list's `now` moves on once a minute, for the times
+    /// on its rows and, when the day changed, its day headings. The sample mailbox keeps the
+    /// fixture's `now`, as ui-reference fixes `Date` to it.
+    pub(super) fn start_list_clock(&mut self, cx: &mut Context<Self>) {
+        if self.mailbox.core.is_none() {
+            return;
         }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(CLOCK_TICK).await;
+            let now = chrono::Utc::now().timestamp_millis();
+            if this.update(cx, |app, cx| app.list_clock_ticked(now, cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// The list's clock at `now_ms`: the rows' times drawn again, and the rows built again
+    /// when the day changed (`rows` depends on `dayStart`, not on the minute).
+    pub(super) fn list_clock_ticked(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        let tick = clock_tick(self.mailbox.now_ms, now_ms);
+        if tick == ClockTick::Same {
+            return;
+        }
+        self.mailbox.now_ms = now_ms;
+        if tick == ClockTick::Day {
+            self.rebuild_rows();
+        }
+        cx.notify();
     }
 
     /// MessageList's `estimateSize`: what a row not drawn yet counts for in the list's height
@@ -890,6 +918,9 @@ impl WaftApp {
         let moved = id != selected;
         self.selected = id;
         if read_again {
+            if !moved {
+                self.keep_open_at();
+            }
             self.load_thread();
         }
         if moved {
@@ -1021,7 +1052,8 @@ impl WaftApp {
         // A search hit clears the ticked conversations (app/multiselect.rs).
         self.drop_selection();
         let account_changed = self.sidebar.active_account.as_ref().is_some_and(|a| a != &item.account_id);
-        let scope_changed = account_changed || spam != (self.folder == "spam");
+        // From 待办事项 too: `setViewMode("inbox")` puts the list back (the palette's `openResult`).
+        let scope_changed = account_changed || spam != (self.folder == "spam") || self.folder == "todos";
         if scope_changed {
             if account_changed {
                 self.sidebar.active_account = Some(item.account_id.clone());
@@ -1114,10 +1146,46 @@ impl WaftApp {
         } else if let (Some(changes), Some(id)) = (changes, self.selected.clone()) {
             let account = self.mailbox.thread(&id).map(|t| t.account_id.clone()).or(account);
             if changed(changes, &id, account.as_deref()) {
+                self.keep_open_at();
                 self.load_thread();
                 cx.notify();
             }
         }
+    }
+
+    /// MessageList's `copyOtp`: the code copied, 验证码 … 已复制, and after 600 ms the card
+    /// says 复制 again and the conversation is marked read without a toast of its own.
+    pub(super) fn copy_list_otp(&mut self, id: String, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+        self.list.otp_copied = true;
+        let title = self.lang.tf("验证码 {0} 已复制", &[&code]);
+        self.toast(ToastKind::Success, title, None, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = this.update(cx, |app, cx| {
+                app.list.otp_copied = false;
+                app.apply_quietly(vec![id], ThreadAction::Read, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `bootstrap`'s `refreshFolders`: the folders and their counts, read off the UI thread
+    /// once the window shows the list (Mailbox::open leaves them out). The sidebar shows its
+    /// counts and labels when they arrive, as the app's do after its list.
+    pub(super) fn read_folders_at_start(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.mailbox.core.clone() else { return };
+        self.list.folders_version += 1;
+        let version = self.list.folders_version;
+        let task = cx.background_spawn(async move { read_folders(&core) });
+        cx.spawn(async move |this, cx| {
+            let folders = task.await;
+            super::list_perf::phase("folders and counts read");
+            let _ = this.update(cx, |app, cx| app.mailbox_lists_read(None, Some((version, folders)), cx));
+        })
+        .detach();
     }
 
     /// `refreshAccounts` / `refreshFolders` came back.
@@ -1216,6 +1284,43 @@ impl WaftApp {
     }
 }
 
+/// `useMinuteClock`'s `setInterval(…, 60_000)`.
+const CLOCK_TICK: Duration = Duration::from_secs(60);
+
+/// What a tick of the list's clock changes: nothing, the times on the rows, or the day
+/// headings too (`sectionBucket` against `dayStart`, which moves with the calendar day).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClockTick {
+    Same,
+    Times,
+    Day,
+}
+
+pub(super) fn clock_tick(before_ms: i64, now_ms: i64) -> ClockTick {
+    use chrono::TimeZone as _;
+    let day = |ms: i64| chrono::Local.timestamp_millis_opt(ms).single().map(|d| d.date_naive());
+    if now_ms == before_ms {
+        ClockTick::Same
+    } else if day(before_ms) != day(now_ms) {
+        ClockTick::Day
+    } else {
+        ClockTick::Times
+    }
+}
+
+/// MessageList's `rows`, from `from` on: a heading where the day group (`sectionBucket` at
+/// `now_ms`) changes, then each conversation.
+fn push_day_rows(threads: &[Thread], from: usize, now_ms: i64, lang: Lang, last_group: &mut Option<String>, rows: &mut Vec<Row>) {
+    for (i, t) in threads.iter().enumerate().skip(from) {
+        let group = date_group(t.date_ms, now_ms, lang);
+        if last_group.as_ref() != Some(&group) {
+            rows.push(Row::Group(group.clone()));
+            *last_group = Some(group);
+        }
+        rows.push(Row::Thread(i));
+    }
+}
+
 /// Waits (up to `limit`) until the list shows what was last asked of it.
 pub(super) async fn list_settles(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, limit: Duration) -> bool {
     let started = Instant::now();
@@ -1259,6 +1364,7 @@ mod tests {
             needs_reply: false,
             triage_category: None,
             security_risk: None,
+            answered: false,
         }
     }
 
@@ -1285,6 +1391,49 @@ mod tests {
     fn opened() -> (ListData, Vec<Thread>) {
         let threads = page(0, PAGE_SIZE);
         (ListData::new(&threads, true), threads)
+    }
+
+    #[test]
+    fn the_day_headings_move_on_when_the_minute_clock_crosses_midnight() {
+        use chrono::TimeZone as _;
+        let at = |day: u32, h: u32, m: u32| chrono::Local.with_ymd_and_hms(2026, 12, day, h, m, 0).single().unwrap().timestamp_millis();
+        // Monday 14 December 2026, local time, newest first.
+        let threads = [thread("late", at(14, 23, 50)), thread("morning", at(14, 8, 0)), thread("sunday", at(13, 12, 0)), thread("thursday", at(10, 9, 0))];
+        let rows = |now_ms: i64| {
+            let mut rows = Vec::new();
+            push_day_rows(&threads, 0, now_ms, Lang::ZhCn, &mut None, &mut rows);
+            rows.iter()
+                .map(|row| match row {
+                    Row::Group(label) => label.clone(),
+                    Row::Thread(i) => threads[*i].id.clone(),
+                    Row::More => "more".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // A fake clock at 23:58, then a tick a minute (`setInterval(…, 60_000)`) to 00:02.
+        let mut now = at(14, 23, 58);
+        let mut shown = rows(now);
+        assert_eq!(shown, ["今天", "late", "morning", "昨天", "sunday", "本周", "thursday"]);
+        let mut ticks = Vec::new();
+        for _ in 0..4 {
+            let next = now + 60_000;
+            let tick = clock_tick(now, next);
+            // What `list_clock_ticked` does: the rows are built again only when the day moved.
+            if tick == ClockTick::Day {
+                shown = rows(next);
+            }
+            ticks.push(tick);
+            now = next;
+        }
+        assert_eq!(ticks, [ClockTick::Times, ClockTick::Day, ClockTick::Times, ClockTick::Times]);
+        assert_eq!(shown, ["昨天", "late", "morning", "本周", "sunday", "thursday"]);
+        assert_eq!(rows(now), shown, "nothing else moves after midnight");
+        // The sample mailbox's clock doesn't move.
+        assert_eq!(clock_tick(now, now), ClockTick::Same);
+        // English headings come from the same groups.
+        let mut english = Vec::new();
+        push_day_rows(&threads[..1], 0, now, Lang::En, &mut None, &mut english);
+        assert!(matches!(&english[0], Row::Group(label) if label == "Yesterday"));
     }
 
     #[test]

@@ -94,9 +94,15 @@ pub(crate) struct ReaderState {
     /// Bodies to make on the background thread, and the number of the last one asked for.
     pub body_jobs: futures::channel::mpsc::UnboundedSender<super::thread_reader::BodyJob>,
     pub builds: std::cell::Cell<u64>,
+    /// Bodies laid out lately, kept to be shown again (`thread_reader/kept_bodies.rs`).
+    pub kept_bodies: std::rc::Rc<std::cell::RefCell<super::thread_reader::KeptBodies>>,
+    /// The link in a body the keyboard focus is on (`app/link_focus.rs`).
+    pub link_focus: Option<super::link_focus::LinkFocus>,
     /// The widths the last bodies were shown at (in a card, flat), which the next is laid out
     /// for while it is made.
     pub body_widths: std::cell::Cell<[f32; 2]>,
+    /// The same while the column was widened for a wide body (`data-mail-wide`).
+    pub body_wide_widths: std::cell::Cell<[f32; 2]>,
 }
 
 impl ReaderState {
@@ -105,7 +111,10 @@ impl ReaderState {
             pending: None,
             body_jobs: super::thread_reader::body_maker(cx),
             builds: std::cell::Cell::new(0),
+            kept_bodies: Default::default(),
+            link_focus: None,
             body_widths: std::cell::Cell::new([0.0; 2]),
+            body_wide_widths: std::cell::Cell::new([0.0; 2]),
             text_menu: None,
             ai_reply: Default::default(),
             thread: None,
@@ -258,6 +267,10 @@ impl WaftApp {
             }
         }));
         state.link_focus = Some(self.focus.clone());
+        // The wide body's scroll row in the theme's colours (bodies are made again when it
+        // changes).
+        let t = self.theme();
+        state.slider = waftmail_mail_view::SliderColors { track: t.wash_strong, thumb: t.scroll_thumb_hover, icon: t.ink_3 };
     }
 
     /// `__waftContextMenu` for the reader: the text menu when the selection is under the
@@ -494,6 +507,17 @@ impl WaftApp {
             .on_action(cx.listener(|app, _: &OpenTextMenu, window, cx| {
                 app.open_text_menu(None, true, window, cx);
             }))
+            // Enter or Space on the link Tab is on; a press in the body takes the focus off it
+            // (app/link_focus.rs).
+            .on_action(cx.listener(|app, _: &super::link_focus::OpenFocusedLink, window, cx| {
+                app.open_focused_link(window, cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|app, _: &gpui::MouseDownEvent, _, cx| {
+                if app.reader.link_focus.is_some() {
+                    app.clear_link_focus();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|app, _: &TranslateSelection, window, cx| {
                 app.translate_selection(window, cx);
             }))
@@ -618,6 +642,7 @@ impl WaftApp {
                             body.borrow_mut().doc.select_all();
                         }
                         "reader-keys-e2e" => app.reader_keys_e2e(window, cx),
+                        "reader-link-tab-e2e" => app.reader_link_tab_e2e(window, cx),
                         "reader-find-e2e" => app.reader_find_e2e(window, cx),
                         "reader-quotes-open" => app.toggle_quotes(&Rc::downgrade(&body), cx),
                         "reader-translate" => app.translation_demo(cx),

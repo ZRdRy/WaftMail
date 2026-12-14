@@ -1,7 +1,8 @@
 // The native client's `Waft agent …`, included into `agent::cli` right after the desktop's
 // cli.rs, so it runs that file's `HELP`, `parse`, `Request::validate`, `call` and output as
-// they are. Only two things differ, both because the native client has no fixed data
-// directory yet:
+// they are. Only two things differ, both because a development build has no fixed data
+// directory (a production build, crate::identity, is the desktop's: no `--data-dir` reaches the
+// desktop's data directory as `Waft agent …` does, and the command shown is the desktop's):
 //
 // - The command is `waftmail-native --data-dir DIR agent …` (the desktop's is `Waft agent …`):
 //   everything after `agent` is the desktop's, word for word.
@@ -78,7 +79,20 @@ fn native_identifier(data_dir: Option<&OsStr>) -> Result<String, Failure> {
         eprintln!("{} belongs to the installed Waft; the native client never uses it", dir.display());
         stopped()
     };
-    let dir = std::path::Path::new(data_dir.ok_or_else(stopped)?);
+    let Some(data_dir) = data_dir else {
+        // The desktop's identifier: `call` finds its socket as the desktop's command does. A
+        // test's stand-in home (crate::identity) gives its own directory instead.
+        return match crate::identity::production_data_dir() {
+            Some(dir) if crate::identity::stand_in_home().is_some() => dir.to_str().map(str::to_owned).ok_or_else(stopped),
+            Some(_) => Ok(crate::identity::DESKTOP_IDENTIFIER.to_owned()),
+            None => Err(stopped()),
+        };
+    };
+    let dir = std::path::Path::new(data_dir);
+    if crate::identity::is_production_data_dir(dir) {
+        let dir = std::path::absolute(dir).map_err(|_| stopped())?;
+        return dir.to_str().map(str::to_owned).ok_or_else(stopped);
+    }
     if installed_app_directory(dir) {
         return Err(refuse(dir));
     }
@@ -94,6 +108,10 @@ fn native_identifier(data_dir: Option<&OsStr>) -> Result<String, Failure> {
 /// shell as the desktop quotes its path, then `agent`.
 pub(crate) fn native_command_prefix(data_dir: &std::path::Path) -> Result<String, String> {
     let desktop = super::command_prefix()?;
+    // The production identity on the desktop's own data directory: the desktop's command.
+    if crate::identity::PRODUCTION_BUILD && crate::identity::is_production_data_dir(data_dir) {
+        return Ok(desktop);
+    }
     let program = desktop.strip_suffix(" agent").ok_or("Agent command path is unavailable")?;
     let dir = data_dir.to_str().ok_or("Agent command path is not UTF-8")?;
     Ok(format!("{program} --data-dir '{}' agent", dir.replace('\'', "'\\''")))

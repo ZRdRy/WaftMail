@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Timing spans for WAFT_PERF_TRACE (src/perf.rs); nothing is recorded without a subscriber.
+tracing = "0.1"
 blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = [
     "svg",
     "woff",
@@ -17,6 +19,10 @@ blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = [
     # Vertical writing modes, and the layout pass that keeps text at its unrounded position
     # (only box edges snap to whole pixels, as in WebKit).
     "writing-mode",
+    # Shapes the text of a body's paragraphs on rayon's threads, each keeping its Parley
+    # layout context (and its shaper caches) from one body to the next: about half of a
+    # complex mail's layout time was shaping on one thread.
+    "parallel-construct",
 ] }
 blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"

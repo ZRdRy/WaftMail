@@ -40,6 +40,18 @@ Everything the runs write stays under the work directory; `analyze` writes the c
 `--first-rep N` adds repetitions to a series later; `--native-bin PATH --tag NAME` measures
 another native build (a frozen build of a later tree) as a series of its own.
 
+To measure both clients as they are in the working tree now, give the series a work directory
+of its own (`WAFT_BENCH_WORK`) with the native client built outside the lanes the way
+`scripts/prebuilt.sh` builds it, copied to `<work>/bin/waftmail-native`, and the desktop copy
+built by `desktop/prepare.sh <work>/desktop` (the sample mailbox and tools can be linked from an
+earlier work directory). Then, for example, the memory scenarios with one scenario per job and
+each job queued 20 places ahead (the runs only start binaries built beforehand):
+
+```sh
+python3 scripts/bench/bench.py run --scenarios idle,read,complex,compose,settings,background \
+    --per-scenario --ahead 20 --tag current
+```
+
 ## Steps
 
 ### 1. `bench.py setup`
@@ -135,7 +147,9 @@ CPU the compilers and linkers on the machine use, and the test lane's holder
 and a run during which compilers reached 20 % of a core or the test lane was held is set aside
 too and run again. `--tag` names the series (default `lane`, or `locked`); `--cooldown`
 shortens the cool-downs. The full-length forms measure memory; `idle-cpu` (3 minutes idle) and
-`read-300` are the shorter locked forms.
+`read-300` are the shorter locked forms. `--per-scenario` keeps each job to one scenario (both
+clients' runs of it when they fit in `--stretch`), and `--ahead N` queues each job N places
+earlier (`WAFT_QUEUE_AHEAD`, at most 20), for series that only run binaries built beforehand.
 
 ### 6. `bench.py analyze` (`analyze.py`)
 

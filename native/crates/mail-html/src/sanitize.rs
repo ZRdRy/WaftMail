@@ -72,7 +72,7 @@ pub struct SanitizedEmail {
 
 /// Sanitizes a mail body for the reader, like `sanitizeEmailHtml` in `emailSanitizer.ts`.
 pub fn sanitize_email_html(raw_html: &str, options: &SanitizeOptions<'_>) -> SanitizedEmail {
-    sanitize(raw_html, options).0
+    crate::perf::time("waft:sanitize", || sanitize(raw_html, options).0)
 }
 
 /// A node of the sanitized DOM, for the equivalence tests (the flat format of

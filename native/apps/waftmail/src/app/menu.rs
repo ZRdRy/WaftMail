@@ -222,6 +222,10 @@ impl WaftApp {
     pub(super) fn open_context_menu(&mut self, pointer: Point<Pixels>, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
         let menu = MenuState::new(pointer, true, entries, cx);
         window.focus(&menu.focus, cx);
+        // Opened by a mouse-down: keep the focusable element under the pointer (the main
+        // window's content) from taking the focus back as that event bubbles on, which left the
+        // menu without its arrow keys.
+        window.prevent_default();
         self.menu = Some(menu);
         cx.notify();
     }
@@ -307,10 +311,7 @@ impl WaftApp {
             menu.entries.get(ix).cloned()
         };
         let Some(Entry::Item(item)) = entry else { return };
-        // `rememberSnoozeChoice`: the next popover starts on this choice.
-        let chosen = (!in_sub && menu.style == MenuStyle::Snooze)
-            .then(|| ix.checked_sub(1).and_then(|i| menu.snooze_ids.get(i).copied()))
-            .flatten();
+        let chosen = snooze_choice_of(&menu.entries, menu.style, &menu.snooze_ids, menu.sub.map(|(p, _)| p), ix, in_sub);
         if item.submenu.is_some() {
             menu.sub = Some((ix, None));
             cx.notify();
@@ -803,8 +804,12 @@ impl WaftApp {
             .with_animation(
                 if in_sub { "submenu-in" } else { "menu-in" },
                 Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                // waftmail-pop-in: from opacity 0, scale 0.95 and 2px up.
-                |el, delta| el.opacity(delta).mt(px(-2. * (1. - delta))),
+                // waftmail-pop-in: from opacity 0, scale 0.95 and 2px up; under Reduce Motion
+                // index.css's rule ends the keyframes at once.
+                |el, delta| {
+                    let delta = if crate::motion::reduced_motion() { 1. } else { delta };
+                    el.opacity(delta).mt(px(-2. * (1. - delta)))
+                },
             )
     }
 }
@@ -1012,6 +1017,66 @@ fn snooze_width(entries: &[Entry], window: &Window) -> f32 {
 #[allow(dead_code)]
 fn origin_below(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
+}
+
+/// `rememberSnoozeChoice`: the snooze time entry `ix` picks, if it is one. The L popover's
+/// entries follow its heading; the row menu's 稍后提醒 submenu (`parent`, MessageList.tsx)
+/// remembers too, its five times in `snooze_choices` order before 自定义提醒时间.
+fn snooze_choice_of(
+    entries: &[Entry],
+    style: MenuStyle,
+    snooze_ids: &[crate::snooze::SnoozeId],
+    parent: Option<usize>,
+    ix: usize,
+    in_sub: bool,
+) -> Option<crate::snooze::SnoozeId> {
+    if in_sub {
+        let parent = parent.and_then(|p| entries.get(p));
+        let snooze_sub = matches!(parent, Some(Entry::Item(Item { action: MenuAction::Pending("snooze"), .. })));
+        snooze_sub.then(|| crate::snooze::SnoozeId::ALL.get(ix).copied()).flatten()
+    } else {
+        (style == MenuStyle::Snooze).then(|| ix.checked_sub(1).and_then(|i| snooze_ids.get(i).copied())).flatten()
+    }
+}
+
+#[cfg(test)]
+mod snooze_memory_tests {
+    use super::*;
+    use crate::snooze::SnoozeId;
+
+    #[test]
+    fn the_row_menus_snooze_submenu_remembers_its_choice_too() {
+        let tint = gpui::rgb(0);
+        let ids = vec!["t1".to_string()];
+        let mut sub: Vec<Entry> = SnoozeId::ALL
+            .iter()
+            .map(|id| Entry::item("clock", tint, id.as_str().into(), None, MenuAction::Thread(ids.clone(), crate::model::ThreadAction::Snooze(0))))
+            .collect();
+        sub.push(Entry::item("clock", tint, "custom".into(), None, MenuAction::CustomSnooze(ids.clone())));
+        let snooze = Entry::Item(Item {
+            icon: None,
+            label: "稍后提醒".into(),
+            hint: None,
+            danger: false,
+            action: MenuAction::Pending("snooze"),
+            submenu: Some(sub.clone()),
+        });
+        let other = Entry::Item(Item { icon: None, label: "分类".into(), hint: None, danger: false, action: MenuAction::Pending("triage"), submenu: Some(sub) });
+        let entries = vec![Entry::item("archive", tint, "归档".into(), None, MenuAction::Thread(ids.clone(), crate::model::ThreadAction::Archive)), snooze, other];
+        let pick = |parent, ix| snooze_choice_of(&entries, MenuStyle::Standard, &[], Some(parent), ix, true);
+        assert_eq!(pick(1, 0), Some(SnoozeId::Hour));
+        assert_eq!(pick(1, 3), Some(SnoozeId::Weekend));
+        assert_eq!(pick(1, 4), Some(SnoozeId::Monday));
+        // 自定义提醒时间, and another submenu's entries, are no snooze choice.
+        assert_eq!(pick(1, 5), None);
+        assert_eq!(pick(2, 1), None);
+        // The row menu's own entries aren't either.
+        assert_eq!(snooze_choice_of(&entries, MenuStyle::Standard, &[], None, 1, false), None);
+        // The L popover: its heading, then the choices it was opened with.
+        let popover = [SnoozeId::Evening, SnoozeId::Morning];
+        assert_eq!(snooze_choice_of(&entries, MenuStyle::Snooze, &popover, None, 2, false), Some(SnoozeId::Morning));
+        assert_eq!(snooze_choice_of(&entries, MenuStyle::Snooze, &popover, None, 0, false), None);
+    }
 }
 
 /// `top` composited over an opaque `bottom`.

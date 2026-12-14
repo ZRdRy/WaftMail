@@ -106,7 +106,21 @@ pub struct AiPage {
     last_tested_key: String,
     /// `aiPageScroll`: where the AI page was left for a feature's page.
     page_scroll: gpui::Point<gpui::Pixels>,
+    /// `AnimatePresence mode="wait"`: the page going (the main page or a feature's), the side
+    /// it goes to, and since when; the next one arrives once it has gone.
+    pub leaving: Option<(Option<AiDetail>, f32, std::time::Instant)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// `AI_PAGE.leave`'s duration.
+pub(super) const AI_PAGE_LEAVE: std::time::Duration = std::time::Duration::from_millis(120);
+/// An animation key for something that started at `since`: the same while it runs, another
+/// for the next.
+pub(super) fn instant_key(since: std::time::Instant) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    since.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl AiPage {
@@ -254,6 +268,7 @@ impl WaftApp {
             pill: Default::default(),
             last_tested_key: String::new(),
             page_scroll: gpui::Point::default(),
+            leaving: None,
             _subscriptions: subscriptions,
         });
     }
@@ -319,25 +334,41 @@ impl WaftApp {
         }
     }
 
-    /// A feature row (`openAiDetail`), or back to AI 模型 (`closeAiDetail`).
+    /// A feature row (`openAiDetail`), or back to AI 模型 (`closeAiDetail`). The focus stays
+    /// where it is: the dialog has no keyboard (Tab) navigation to come by.
     pub(super) fn show_ai_detail(&mut self, detail: Option<AiDetail>, cx: &mut Context<Self>) {
         let Some(page) = self.settings.ai.page.as_mut() else { return };
         if page.detail == detail {
             return;
         }
-        let arrivals = page.arrived.map_or(0, |a| a.0) + 1;
-        page.arrived = Some((arrivals, if detail.is_some() { 1. } else { -1. }));
+        let side = if detail.is_some() { 1. } else { -1. };
+        // `AI_PAGE.leave`: the page on screen fades out towards the other side first (120ms),
+        // where it is; a page still going goes at once.
+        let going = if page.leaving.is_some() { page.leaving.map(|l| l.0) } else { Some(page.detail) };
+        page.leaving = going.map(|g| (g, side, std::time::Instant::now()));
+        if detail.is_some() && page.detail.is_none() {
+            page.page_scroll = self.settings.scroll.offset();
+        }
         page.detail = detail;
-        // `PageArrival`: a feature's page from its top, the AI page where it was left.
-        let to = match detail {
-            Some(_) => {
-                page.page_scroll = self.settings.scroll.offset();
-                gpui::Point::default()
-            }
-            None => page.page_scroll,
-        };
-        self.settings.scroll.set_offset(to);
+        let left = page.leaving.map(|l| l.2);
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AI_PAGE_LEAVE).await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(page) = app.settings.ai.page.as_mut() else { return };
+                if page.leaving.map(|l| l.2) != left {
+                    return;
+                }
+                page.leaving = None;
+                let arrivals = page.arrived.map_or(0, |a| a.0) + 1;
+                page.arrived = Some((arrivals, side));
+                // `PageArrival`: a feature's page from its top, the AI page where it was left.
+                let to = if page.detail.is_some() { gpui::Point::default() } else { page.page_scroll };
+                app.settings.scroll.set_offset(to);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 清除密钥.

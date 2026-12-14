@@ -95,13 +95,17 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # reqwest adds rustls-native-certs' roots, which come from that file when it is set.
 test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs", "reqwest/rustls-tls-native-roots"]
 # Test builds only: `Core::insert_account_for_test` (an account stored as a sign-in would have,
-# without asking a server), for the app's OAuth end-to-end test.
+# without asking a server), for the app's OAuth end-to-end test; and the 退订 chip's one-click
+# request sent to a loopback server named by WAFT_TEST_ONE_CLICK_ADDR (src/reader_files.rs).
 test-support = []
 # Test builds only: the updater's endpoint, public key, install path and restart can be pointed
 # at a test's own files and loopback server through WAFT_TEST_UPDATER_* (src/updater.rs, `test`),
 # and `updater::testing` signs packages with a key made in the test. Without this feature (any
 # `cargo build`) none of those variables is read.
 test-updater = ["dep:ring", "dep:blake2"]
+# The packaging build of the shipped app only: the desktop's identifier, data directory and keychain
+# service (src/identity.rs). Refuses to compile with any of the test features above.
+production-identity = []
 
 [build-dependencies]
 # The desktop's local network probe (src-tauri/src/local_network/probe.m), compiled as its

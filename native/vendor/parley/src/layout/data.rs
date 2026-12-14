@@ -5,7 +5,7 @@ use crate::FloatedBox;
 use crate::inline_box::LayoutInlineBox;
 use crate::layout::spacing::{Gaps, Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
-use crate::layout::whitespace::whitespace_hangs;
+use crate::layout::whitespace::{preserved_tab_advance, whitespace_hangs};
 use crate::layout::{ContentWidths, LineMetrics, Style};
 use crate::resolve::ResolvedStyle;
 use crate::style::Brush;
@@ -91,6 +91,9 @@ pub(crate) struct LineData {
     pub(crate) justification: Justification,
     /// Whether any text run on this line has word or letter spacing.
     pub(crate) has_spacing: bool,
+    /// WAFTMAIL: whether a preserved tab on this line reaches a tab stop (see
+    /// [`preserved_tab_advance`](crate::layout::whitespace::preserved_tab_advance)).
+    pub(crate) has_tabs: bool,
     /// This line's entries in [`LayoutData::aligned_subtree_offsets`].
     ///
     /// Empty for lines with only baseline-relative content because the root aligned subtree
@@ -465,6 +468,11 @@ struct ContentWidthsMeasurer {
     /// WAFTMAIL: shapes the graphemes that are measured alone (see `alone_advance`), made when
     /// first needed.
     reshaper: Option<Reshaper>,
+
+    /// WAFTMAIL: where the current min- and max-content lines start (their indent), to measure
+    /// the tab stops from (see `preserved_tab_advance`).
+    min_line_start: f32,
+    max_line_start: f32,
 }
 
 impl ContentWidthsMeasurer {
@@ -483,6 +491,8 @@ impl ContentWidthsMeasurer {
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
             reshaper: None,
+            min_line_start: first_line_indent,
+            max_line_start: first_line_indent,
         }
     }
 
@@ -501,6 +511,7 @@ impl ContentWidthsMeasurer {
             .min_width
             .max(self.running_min_width - self.running_hanging_whitespace);
         self.running_min_width = self.soft_indent;
+        self.min_line_start = self.soft_indent;
     }
 
     /// WAFTMAIL: how much wider the characters `chars` are shaped on their own than where they
@@ -538,6 +549,8 @@ impl ContentWidthsMeasurer {
         self.line_has_content = false;
         self.running_min_width = self.hard_indent;
         self.running_max_width = self.hard_indent;
+        self.min_line_start = self.hard_indent;
+        self.max_line_start = self.hard_indent;
     }
 
     #[inline(always)]
@@ -627,6 +640,19 @@ impl ContentWidthsMeasurer {
             }
 
             let mut advance = cluster.advance;
+            // WAFTMAIL: a preserved tab reaches the next tab stop, which can be a different one
+            // on the min-content line.
+            let mut min_tab = None;
+            if is_atom_start && whitespace == Whitespace::Tab {
+                let from_line_start = self.running_max_width - self.max_line_start;
+                if let Some(tab) = preserved_tab_advance(whitespace, style, advance, from_line_start)
+                {
+                    let from_line_start = self.running_min_width - self.min_line_start;
+                    min_tab = preserved_tab_advance(whitespace, style, advance, from_line_start)
+                        .map(|min_tab| min_tab - tab);
+                    advance = tab;
+                }
+            }
             if SPACED && is_atom_start {
                 advance += spacing
                     .gaps(whitespace, cluster.is_default_ignorable())
@@ -636,7 +662,7 @@ impl ContentWidthsMeasurer {
             // anywhere`) is a min-content piece per grapheme, which WebKit measures on its own
             // (`TextUtil::width` of the first character): without the kerning against its
             // neighbours, so "W" before "-" in 16px Helvetica is 15.11px wide there, not 14.83.
-            let mut min_advance = advance;
+            let mut min_advance = advance + min_tab.unwrap_or(0.);
             if self.text_wrap_mode == TextWrapMode::Wrap
                 && is_atom_start
                 && (style.overflow_wrap == OverflowWrap::Anywhere

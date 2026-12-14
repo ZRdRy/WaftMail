@@ -1,14 +1,18 @@
 // Prints, for each rect, the bounding box of "ink" pixels (luminance below the rect's
 // background by more than 60) in each given image, to compare where elements sit.
 // Usage: ui-bbox <a.png> <b.png> name:x,y,w,h ...
+// Both images are read colour-matched into sRGB by their PNG profiles (on-screen captures carry
+// the display's); WAFT_REF_SPACE=display reads them into the main display's space, as ui-compare.
 import Cocoa
+let space = ProcessInfo.processInfo.environment["WAFT_REF_SPACE"] == "display"
+    ? CGDisplayCopyColorSpace(CGMainDisplayID()) : CGColorSpace(name: CGColorSpace.sRGB)!
 
 func load(_ path: String) -> (Int, Int, [UInt8]) {
     let cg = NSImage(contentsOfFile: path)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     let w = cg.width, h = cg.height
     var px = [UInt8](repeating: 0, count: w * h * 4)
     let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
     return (w, h, px)
 }

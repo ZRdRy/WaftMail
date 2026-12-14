@@ -55,9 +55,20 @@ pub fn line_height() -> Pixels {
     px(LINE_HEIGHT)
 }
 
-/// TipTap's injected style turns ligatures off (`font-variant-ligatures: none`).
+/// TipTap's injected style turns ligatures off (`font-variant-ligatures: none`). Its
+/// `font-feature-settings: "liga" 0` also replaces the interface's inherited
+/// `"cv02", "cv03", "cv04", "cv11"` (index.css), so the editor has the closed "4" and the
+/// others: naming them off keeps GPUI's interface defaults (`set_default_font_features`) out.
 fn features() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("liga".into(), 0), ("clig".into(), 0), ("calt".into(), 0)]))
+    FontFeatures(Arc::new(vec![
+        ("liga".into(), 0),
+        ("clig".into(), 0),
+        ("calt".into(), 0),
+        ("cv02".into(), 0),
+        ("cv03".into(), 0),
+        ("cv04".into(), 0),
+        ("cv11".into(), 0),
+    ]))
 }
 
 fn font(mono: bool, bold: bool, italic: bool) -> Font {
@@ -556,5 +567,19 @@ mod tests {
         assert_eq!(border_width(0.5, 2.0), 0.5);
         assert_eq!(border_width(0.25, 2.0), 0.5);
         assert_eq!(border_width(0.0, 2.0), 0.0);
+    }
+
+    /// Every feature the interface stylesheet sets on the document is named off in the editor,
+    /// as TipTap's `font-feature-settings: "liga" 0` replaces it there.
+    #[test]
+    fn the_interface_features_are_off_in_the_editor() {
+        let css = include_str!("../../../../../src/styles/index.css");
+        let line = css.lines().find(|line| line.contains("font-feature-settings:")).expect("the interface's features");
+        let tags: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert!(!tags.is_empty());
+        let features = super::features();
+        for tag in tags {
+            assert!(features.tag_value_list().iter().any(|(t, v)| t == tag && *v == 0), "{tag} is not off");
+        }
     }
 }

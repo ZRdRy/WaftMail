@@ -276,6 +276,14 @@ enum CachedFont {
 }
 
 impl TextSystem {
+    /// WAFTMAIL: forgets the glyph bounds and the line wrappers' character widths, which are
+    /// worked out again as text is laid out. For an application whose windows are gone for a
+    /// while (a mail client let its hidden main window go), to give the memory back.
+    pub fn forget_layout_caches(&self) {
+        *self.raster_bounds.write() = FxHashMap::default();
+        *self.wrapper_pool.lock() = FxHashMap::default();
+    }
+
     /// Create a new TextSystem with the given platform text system.
     pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
         let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);

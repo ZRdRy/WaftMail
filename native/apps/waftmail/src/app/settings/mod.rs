@@ -27,6 +27,8 @@ pub mod field;
 pub(crate) mod nav_pill;
 /// `NotificationPermissionRow` (src/system/notify.rs reads the state).
 pub(crate) mod notification_row;
+/// 界面语言, 文字大小 and 快捷键方案 end to end (tests/settings_prefs_e2e.rs).
+mod prefs_e2e;
 pub mod translation;
 pub mod values;
 mod view;
@@ -68,6 +70,36 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The keys that differ between the 快捷键方案 (useHotkeys.ts's `preset`), on the mail list
+/// `list`: ↑ and ↓ move only in Waft 现代 (J and K in both); A answers all and ⇧I marks read or
+/// unread only in Gmail 经典 (⇧R and U in both). The main window says `Gmail` in its key
+/// context while that scheme is chosen ([`WaftApp::mail_key_context`]).
+pub fn bind_scheme_keys(cx: &mut App, list: &str) {
+    let modern = format!("{list} && !Gmail");
+    let gmail = format!("{list} && Gmail");
+    cx.bind_keys([
+        KeyBinding::new("down", super::NextMail, Some(&modern)),
+        KeyBinding::new("up", super::PreviousMail, Some(&modern)),
+        // `key === "a"` after `e.key.toLowerCase()`: with or without Shift.
+        KeyBinding::new("a", crate::compose::ReplyAllMail, Some(&gmail)),
+        KeyBinding::new("shift-a", crate::compose::ReplyAllMail, Some(&gmail)),
+        KeyBinding::new("shift-i", super::ToggleRead, Some(&gmail)),
+    ]);
+}
+
+impl WaftApp {
+    /// The main window's key context: `MailWindow`, with `Flow` in 逐封处理 and `Gmail` while
+    /// the Gmail 经典 scheme is chosen ([`bind_scheme_keys`]).
+    pub(crate) fn mail_key_context(&self) -> &'static str {
+        match (self.flow.active, self.settings.values.shortcut_preset == "gmail") {
+            (false, false) => "MailWindow",
+            (true, false) => "MailWindow Flow",
+            (false, true) => "MailWindow Gmail",
+            (true, true) => "MailWindow Flow Gmail",
+        }
+    }
+}
+
 /// ⌘+ and ⌘-: a tenth more or less, between 80% and 140%.
 pub fn zoom_step(zoom: f64, up: bool) -> f64 {
     let next = ((zoom + if up { 0.1 } else { -0.1 }) * 10.).round() / 10.;
@@ -96,6 +128,13 @@ pub struct SignatureEditor {
 
 pub struct SettingsState {
     pub open: bool,
+    /// When the dialog opened, for its entrance (ModalDialog's).
+    pub opened: std::time::Instant,
+    /// When the page on show was put up, for its entrance (the page's `motion.div key={tab}`).
+    pub page_shown: std::time::Instant,
+    /// The 文字大小 preview's size as it moves to a new one (`transition-[font-size]`), from
+    /// its first frame on the page.
+    pub preview: std::cell::Cell<Option<crate::motion::Transition>>,
     /// `settingsTab`: the page asked for last; opening again without one shows it.
     pub tab: String,
     pub page: Page,
@@ -141,6 +180,56 @@ pub fn startup_look(core: Option<&waftmail_core::Core>, lang: Lang, theme: super
     values::startup_look(&stored, given("--lang").then_some(lang), given("--theme").then_some(theme))
 }
 
+/// A first run (`adoptSettings`): with no interface language saved yet, the one the window
+/// opens in is saved, so a later change of the system's language doesn't switch the app under
+/// the user. That is the installer's choice on Windows (the desktop's `initialize_ui_language`,
+/// done before the window reads the settings), else `--lang` when given (the stand-in for the
+/// web view's cached language), else the system's (`systemUiLanguage`). Returns the language
+/// saved, if this was a first run.
+pub fn adopt_first_run_language(core: Option<&waftmail_core::Core>, lang: Lang) -> Option<&'static str> {
+    let core = core?;
+    if !core.settings().ok()?.language.is_empty() {
+        return None;
+    }
+    let given = std::env::args().any(|arg| arg == "--lang");
+    let adopted = installer_language()
+        .unwrap_or_else(|| if given { values::lang_tag(lang) } else { values::detect_ui_language(&values::system_languages()) });
+    match core.update_settings(|s| {
+        if s.language.is_empty() {
+            s.language = adopted.to_owned();
+        }
+    }) {
+        Ok(saved) => Some(values::ui_language(&saved.language)),
+        Err(e) => {
+            // Not saved: the next launch adopts the system language again.
+            eprintln!("[waftmail-native] could not save the interface language: {e}");
+            None
+        }
+    }
+}
+
+/// The language picked in the Windows installer (`windows_installer_language`): NSIS keeps its
+/// language ID under the app's key.
+#[cfg(target_os = "windows")]
+fn installer_language() -> Option<&'static str> {
+    // The installer writes it under `Software\${BUNDLEID}`: this build's identifier.
+    let key = windows_registry::CURRENT_USER.open(format!("Software\\{}", crate::identity::IDENTIFIER)).ok()?;
+    match key.get_u32("InstallerLanguage").ok()? {
+        2052 => Some("zh-CN"),
+        1028 => Some("zh-Hant"),
+        1033 => Some("en"),
+        1041 => Some("ja"),
+        1036 => Some("fr"),
+        1034 => Some("es"),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn installer_language() -> Option<&'static str> {
+    None
+}
+
 impl SettingsState {
     /// The settings as the window opens: from the database, or a fresh database's in the
     /// language and theme the window was opened with.
@@ -154,6 +243,9 @@ impl SettingsState {
         };
         SettingsState {
             open: false,
+            opened: std::time::Instant::now(),
+            page_shown: std::time::Instant::now(),
+            preview: Default::default(),
             tab: "general".into(),
             page: Page::General,
             values,
@@ -186,6 +278,9 @@ impl WaftApp {
         }
         self.settings.page = Page::for_tab(&self.settings.tab);
         self.settings.nav_pill.settle();
+        if !self.settings.open {
+            self.settings.opened = std::time::Instant::now();
+        }
         self.settings.open = true;
         self.settings.select = None;
         self.settings.signature = None;
@@ -240,6 +335,9 @@ impl WaftApp {
     /// A page shown: the scroll back at the top, and the signature editor for its page.
     fn show_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // The page comes in afresh, its preview at the size set.
+        self.settings.page_shown = std::time::Instant::now();
+        self.settings.preview.set(None);
         // The pages read afresh as they mount in the app; 联系人 forgets its preview.
         self.settings.contacts = contacts::ContactsState::default();
         if self.settings.page == Page::Agent {
@@ -567,6 +665,8 @@ impl WaftApp {
     pub(super) fn settings_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         match demo.strip_prefix("settings-") {
             Some("e2e") => self.run_settings_e2e(window, cx),
+            Some("prefs-e2e") => self.run_prefs_e2e(window, cx),
+            Some(rest) if rest.starts_with("prefs-e2e-check:") => self.run_prefs_check(rest["prefs-e2e-check:".len()..].to_owned(), window, cx),
             // Agent 访问 has no tab of its own (`normalizeTab` opens 通用 for it): its item is
             // clicked. `-on` turns access on for the first mailbox with drafts allowed;
             // `-ready` draws the page as with the listener running.

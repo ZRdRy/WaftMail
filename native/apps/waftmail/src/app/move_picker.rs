@@ -483,8 +483,12 @@ impl WaftApp {
         )
     }
 
-    /// `--demo move-picker…`: V on the open conversation, then a search typed into the box.
+    /// `--demo move-picker…`: V on the open conversation, then a search typed into the box;
+    /// `move-picker-multi`: V with the second to fourth conversations ticked.
     pub(super) fn move_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if demo == "move-picker-multi" {
+            self.multiselect_shot_demo("multiselect", cx);
+        }
         let ids = self.targets();
         if demo.ends_with("-recent") {
             // As after one move there.

@@ -16,6 +16,8 @@ mod custom_snooze;
 mod images_e2e;
 mod palette;
 mod links;
+mod link_focus;
+mod link_focus_e2e;
 mod animated_number;
 mod list;
 mod list_view;
@@ -55,6 +57,12 @@ mod ai_reply;
 pub(crate) mod ai_ui;
 pub(crate) mod selectable;
 mod sidebar;
+// `waftmail.layout.v1`: the list width and the folded sidebar, kept between runs.
+mod layout_memory;
+// The divider between the list and the reader, the sidebar's spring, the headers' drag
+// regions (app/columns.rs).
+mod columns;
+mod columns_e2e;
 // What src/system asks of the main window (notification clicks, the menu bar item).
 mod system_hooks;
 // What holds the hidden main window, what it shows and how a rebuilt one restores it
@@ -73,7 +81,7 @@ mod todos;
 // Writes still running waited for at quit (app/saves.rs).
 pub(crate) mod saves;
 
-pub use list_perf::started as list_perf_started;
+pub use list_perf::{phase as list_perf_phase, started as list_perf_started};
 pub use multiselect::bind_keys as multiselect_keys;
 
 use crate::i18n::Lang;
@@ -153,7 +161,9 @@ pub(crate) enum MenuAction {
 pub const SIDEBAR_WIDTH: f32 = 220.;
 /// `ui-monospace` on macOS (SF Mono).
 pub const MONO: &str = ".AppleSystemUIFontMonospaced";
-pub const COLLAPSED_SIDEBAR_WIDTH: f32 = 92.;
+/// The folded sidebar (`COLLAPSED_SIDEBAR_WIDTH`): 92px on the Mac, room for the window
+/// buttons; 64px elsewhere.
+pub const COLLAPSED_SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") { 92. } else { 64. };
 pub const DEFAULT_LIST_WIDTH: f32 = 368.;
 pub const MIN_LIST_WIDTH: f32 = 304.;
 /// Where the last snooze choice is kept (`waftmail.snooze.last` in the WebView's localStorage).
@@ -267,6 +277,7 @@ const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
 
 impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        list_perf::phase("main window open");
         // The display the first bodies choose their `srcset` pictures for (app/thread_reader.rs).
         waftmail_mail_view::note_display_scale(window.scale_factor());
         // The interface font and line breaking follow the document's `lang`, as in WebKit.
@@ -350,6 +361,8 @@ impl WaftApp {
             updater: updater::UpdaterState::new(),
         };
         app.load_sidebar();
+        // The list width and the folded sidebar of the last run (app/layout_memory.rs).
+        app.load_layout();
         // Reduce Motion read again, and the rows' focus ring shown or hidden, as the window
         // comes to the front or leaves it (app/layout.rs, app/multiselect.rs).
         crate::motion::refresh_reduced_motion();
@@ -358,6 +371,9 @@ impl WaftApp {
             cx.notify();
         })
         .detach();
+        // Toasts stop counting down while the window isn't shown (sonner's visibilitychange).
+        app.toaster.hidden = !window.is_visible();
+        cx.observe_window_visibility(window, |app, visibility, _, cx| app.set_toasts_hidden(!visibility.is_visible(), cx)).detach();
         // What the interface saved in the background (Core::save_ui_value) and is not written
         // yet is written before the app quits.
         if let Some(core) = app.mailbox.core.clone() {
@@ -370,22 +386,34 @@ impl WaftApp {
             .detach();
         }
         app.rebuild_rows();
+        // The folders and counts after the list, and the list's minute clock (app/list.rs).
+        app.read_folders_at_start(cx);
+        app.start_list_clock(cx);
+        // `[list-perf] startup: …` with WAFT_LIST_PERF=1 (app/list_perf.rs).
+        list_perf::phase("app state built");
         app.start_mail(options.mail.clone(), window, cx);
+        list_perf::phase("mail started");
         // Website icons for the mailboxes on their own domain, up front (src/domain_icon.rs).
         app.load_domain_icons(cx);
+        list_perf::phase("domain icons asked for");
         app.start_agent_bridge(window, cx);
+        list_perf::phase("agent bridge started");
         // The decision model's configuration and events (app/triage.rs).
         app.start_triage(window, cx);
+        list_perf::phase("triage started");
         // The update checks, where updates are supported (app/updater.rs).
         app.start_updater(options.demo.as_deref(), cx);
+        list_perf::phase("updater started");
         if let Some(id) = options.select {
             app.select_thread(&id);
         } else {
             // `refreshThreads` as the list first loads: wide, its first conversation opens.
             app.open_first_at_start();
         }
+        list_perf::phase("first conversation asked for");
         // WAFT_PROBE_TEXT="13:500:Lumen Cloud|11:400:18分钟前" prints each text's width as the
         // interface lays it out (size in px, CSS weight), for comparisons with WebKit.
+        #[cfg(feature = "e2e-drivers")]
         if let Ok(spec) = std::env::var("WAFT_PROBE_TEXT") {
             cx.defer_in(window, move |_, window, _| {
                 for item in spec.split('|') {
@@ -415,6 +443,9 @@ impl WaftApp {
         }
         // The destinations 移到 used last, from an earlier run (`recentMoveTargets`).
         app.load_recent_moves(cx);
+        // `--demo …`: the end-to-end, screenshot and benchmark drivers. Not in packaged builds
+        // (the `e2e-drivers` feature, Cargo.toml).
+        #[cfg(feature = "e2e-drivers")]
         if let Some(demo) = options.demo {
             let ids = app.targets();
             cx.defer_in(window, move |app, window, cx| match demo.as_str() {
@@ -441,6 +472,12 @@ impl WaftApp {
                 "custom-snooze" => app.open_custom_snooze(ids.clone(), window, cx),
                 // Then a click on the field: WebKit's calendar under it (datetime_popover.rs).
                 "custom-snooze-calendar" => app.custom_snooze_calendar_demo(ids.clone(), window, cx),
+                // The same with the calendar Windows' or Linux's WebView draws (datetime_popover/drawn.rs).
+                "custom-snooze-calendar-chromium" | "custom-snooze-calendar-gtk" => {
+                    let gtk = matches!(demo.as_str(), "custom-snooze-calendar-gtk");
+                    crate::datetime_popover::drawn::force(if gtk { crate::datetime_popover::drawn::Style::Gtk } else { crate::datetime_popover::drawn::Style::Chromium });
+                    app.custom_snooze_calendar_demo(ids.clone(), window, cx)
+                }
                 #[cfg(target_os = "macos")]
                 "custom-snooze-calendar-e2e" => app.custom_snooze_calendar_e2e(ids.clone(), window, cx),
                 // 设置提醒 with an hour ago: the message under the field.
@@ -643,7 +680,10 @@ impl WaftApp {
                 "text-menu-show-rich" => app.text_menu_show_demo(true, window, cx),
                 // Ticking, the batch bar, row focus and the window's widths (app/multiselect_e2e.rs).
                 "multiselect-e2e" => app.multiselect_demo(window, cx),
-                demo @ ("multiselect" | "multiselect-all" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
+                // The divider, the sidebar's fold, its pill, footer and popover keys, the drag
+                // regions, and what the next run opens on (app/columns_e2e.rs).
+                demo if demo.starts_with("layout-e2e") => app.layout_demo(demo, window, cx),
+                demo @ ("multiselect" | "multiselect-all" | "multiselect-trash" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
                 "motion-list" => app.list_motion_demo(window, cx),
                 demo @ ("motion-settings-nav" | "motion-search-pill") => app.pointer_motion_demo(demo, window, cx),
                 // The update card, its notes and 检查更新; `update-e2e` (app/updater/demo.rs).
@@ -685,6 +725,8 @@ impl WaftApp {
     }
 
     fn select_thread(&mut self, id: &str) {
+        // `perfMark("waft:thread-open")` (crates/mail-html/src/perf.rs, off unless WAFT_PERF).
+        waftmail_mail_html::perf::mark("waft:thread-open");
         self.selected = Some(id.to_owned());
         self.note_selected(id);
         // Opening a conversation marks it read (settings.markReadOnOpen, on by default) once
@@ -1180,9 +1222,8 @@ impl WaftApp {
             .items_center()
             .justify_between()
             .gap(px(6.))
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
-            })
+            // The header moves the window; its buttons keep their presses (app/columns.rs).
+            .on_mouse_down(MouseButton::Left, columns::drag_window)
             .child(
                 div()
                     .flex()
@@ -1235,7 +1276,8 @@ impl WaftApp {
                     .child(
                         liquid_pill(t, t.list_bg)
                             .px(px(2.))
-                            .child(self.sync_button(cx))
+                            // Its buttons keep their presses from the drag region.
+                            .child(self.sync_button(cx).on_mouse_down(MouseButton::Left, columns::keep_press).children(mail::probe::probe("list-sync")))
                             .child(seg_divider(t))
                             .child({
                                 // 切换紧凑列表 / 切换卡片视图: flips the stored `listDensity`.
@@ -1243,6 +1285,8 @@ impl WaftApp {
                                 seg(t, "density", icon(if compact { "rows3" } else { "layout-list" }, 14., t.ink_2))
                                     .w(px(32.))
                                     .px(px(0.))
+                                    .on_mouse_down(MouseButton::Left, columns::keep_press)
+                                    .children(mail::probe::probe("list-density"))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         let next = if compact { "card" } else { "list" };
                                         app.change_setting(settings::values::Change::ListDensity(next.into()), cx)
@@ -1299,9 +1343,13 @@ impl WaftApp {
             .threads
             .iter()
             .find(|th| th.otp.is_some() && th.unread)
+            // Only in the Inbox (`activeFolderRole === "inbox"`).
+            .filter(|_| self.folder == "inbox")
             .map(|th| {
                 let code = th.otp.clone().unwrap_or_default();
-                let copy_code = code.clone();
+                let (copy_id, copy_code) = (th.id.clone(), code.clone());
+                let copied = self.list.otp_copied;
+                let copy_color = if copied { t.green } else { t.ink };
                 div()
                     .flex_none()
                     .mx(px(10.))
@@ -1373,9 +1421,11 @@ impl WaftApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .hover(|s| s.bg(t.wash_strong))
-                            .child(icon("copy", 12., t.ink))
-                            .child(lang.t("复制"))
-                            .on_click(move |_, _, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()))),
+                            .text_color(copy_color)
+                            .child(icon(if copied { "check" } else { "copy" }, 12., copy_color))
+                            .child(lang.t(if copied { "已复制" } else { "复制" }))
+                            // `copyOtp` (app/list.rs).
+                            .on_click(cx.listener(move |app, _, _, cx| app.copy_list_otp(copy_id.clone(), copy_code.clone(), cx))),
                     )
             });
 
@@ -1577,6 +1627,8 @@ impl WaftApp {
                                             )
                                             // The conversation holds a message to verify or a dangerous one (app/security.rs).
                                             .children(security::view::row_shield(t, th.security_risk.as_deref()))
+                                            // 已回复 (`isAnswered`): lucide Reply, `size-3.5` in ink-3.
+                                            .when(th.answered, |d| d.child(div().flex_none().child(icon("reply", 14., t.ink_3))))
                                             .when(th.message_count > 1, |d| {
                                                 d.child(
                                                     div()
@@ -1813,6 +1865,8 @@ impl WaftApp {
         // app/multiselect.rs).
         self.note_viewport(window);
         self.note_row_focus(window);
+        // The link Tab is on in a body, and its ring (app/link_focus.rs).
+        self.note_link_focus(window);
         // Whether 全部已读 has room for its words, and where the title's count sits (app/list_view.rs).
         self.note_filter_widths(window);
         self.note_title_baseline(window);
@@ -1855,7 +1909,7 @@ impl WaftApp {
             .when(self.backdrop, |d| d.bg(t.backdrop))
             // None of the window's keys while an update installs (app/updater.rs).
             // Nor while the welcome scene or the tour covers it (app/tour.rs).
-            .key_context(self.updater.key_context().or(self.first_run_key_context()).unwrap_or(if self.flow.active { "MailWindow Flow" } else { "MailWindow" }))
+            .key_context(self.updater.key_context().or(self.first_run_key_context()).unwrap_or(self.mail_key_context()))
             .track_focus(&self.focus)
             // Escape ends a drag before anything else sees it.
             .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
@@ -1877,10 +1931,7 @@ impl WaftApp {
             .on_action(cx.listener(|app, _: &reader::find::FindPrevious, window, cx| app.find_step(false, window, cx)))
             .on_action(cx.listener(|app, _: &NextMail, _, cx| app.step(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousMail, _, cx| app.step(-1, cx)))
-            .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
-                app.sidebar_collapsed = !app.sidebar_collapsed;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| app.toggle_sidebar(cx)))
             .on_action(cx.listener(|app, _: &Archive, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx)))
             .on_action(cx.listener(|app, _: &Trash, window, cx| {
                 // In the Trash it restores; with conversations ticked, when all are there.

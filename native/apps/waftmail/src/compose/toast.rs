@@ -2,9 +2,13 @@
 //! options and look of the main window's (bottom-right, rich colours, a close button, 12px
 //! corners, 12.5px text; see `app/toast.rs`). Compose toasts carry no actions. Simplified:
 //! the newest toast in front and up to two behind it, shrunk 5% each and raised 14px, without
-//! the hover spread or the enter and leave animations.
+//! the hover spread or the enter and leave animations. Their timers stop as sonner's do, while
+//! the pointer is over the stack or down on it, or the window isn't shown, and go on with the
+//! time they had left (`expanded`, `interacting`, `visibilitychange`).
 
 use std::time::{Duration, Instant};
+
+use crate::deadline::Countdown;
 
 use gpui::{div, prelude::*, px, Context, FontWeight, MouseButton, Rgba, Window};
 
@@ -29,16 +33,42 @@ pub struct Toast {
     id: u64,
     kind: ToastKind,
     title: String,
-    deadline: Instant,
+    timer: Countdown,
 }
 
 #[derive(Default)]
 pub struct Toasts {
     list: Vec<Toast>,
     next_id: u64,
+    /// The window is not shown (`document.hidden`).
+    hidden: bool,
+    /// The pointer is over the stack (`expanded`).
+    hovered: bool,
+    /// The pointer went down on the stack and hasn't come up on it again (`interacting`).
+    pressed: bool,
 }
 
 impl Toasts {
+    /// With the last toast gone the stack's area goes too, and with it any word of the
+    /// pointer leaving; the next toast starts counting (sonner's `expanded` is reset when one
+    /// toast or none is left).
+    fn forget_pointer_if_empty(&mut self) {
+        if self.list.is_empty() {
+            self.hovered = false;
+            self.pressed = false;
+        }
+    }
+
+    /// Whether the timers are stopped.
+    fn paused(&self) -> bool {
+        self.hidden || self.hovered || self.pressed
+    }
+
+    /// None yet, counting down only if `window` is shown.
+    pub(super) fn shown_in(window: &Window) -> Toasts {
+        Toasts { hidden: !window.is_visible(), ..Toasts::default() }
+    }
+
     /// What the toasts shown say, oldest first.
     pub(super) fn titles(&self) -> Vec<String> {
         self.list.iter().map(|t| t.title.clone()).collect()
@@ -77,21 +107,72 @@ impl ComposeWindow {
     pub(super) fn toast(&mut self, kind: ToastKind, title: String, cx: &mut Context<Self>) {
         let id = self.toasts.next_id;
         self.toasts.next_id += 1;
-        self.toasts.list.push(Toast { id, kind, title, deadline: Instant::now() + LIFETIME });
+        let timer = Countdown::new(LIFETIME, Instant::now(), self.toasts.paused());
+        self.toasts.list.push(Toast { id, kind, title, timer });
+        if let Some(due) = timer.due() {
+            self.check_toasts_at(due, cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops the toasts whose time is up once `due` has passed.
+    fn check_toasts_at(&mut self, due: Instant, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LIFETIME).await;
+            // Not before the deadline (a timer can go off early on Windows): the toast would
+            // be kept, and nothing would look again.
+            crate::deadline::until(cx.background_executor(), due).await;
             let _ = this.update(cx, |view, cx| {
                 let now = Instant::now();
-                view.toasts.list.retain(|t| t.deadline > now);
+                view.toasts.list.retain(|t| !t.timer.is_up(now));
+                view.toasts.forget_pointer_if_empty();
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    /// The window shown or hidden (`visibilitychange`).
+    pub(super) fn set_toasts_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.set_toasts_paused_by(|toasts| toasts.hidden = hidden, cx);
+    }
+
+    /// The pointer over the stack or off it; sonner's `onMouseLeave` keeps it expanded while
+    /// the pointer is down.
+    fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered || !self.toasts.pressed {
+            self.set_toasts_paused_by(|toasts| toasts.hovered = hovered, cx);
+        }
+    }
+
+    /// The pointer down on the stack (`pointerdown`) or up on it again (`pointerup`).
+    fn set_toasts_pressed(&mut self, pressed: bool, cx: &mut Context<Self>) {
+        self.set_toasts_paused_by(|toasts| toasts.pressed = pressed, cx);
+    }
+
+    /// The timers stopped as a pause begins and started for what they had left as it ends.
+    fn set_toasts_paused_by(&mut self, change: impl FnOnce(&mut Toasts), cx: &mut Context<Self>) {
+        let was = self.toasts.paused();
+        change(&mut self.toasts);
+        let paused = self.toasts.paused();
+        if paused == was {
+            return;
+        }
+        let now = Instant::now();
+        for t in &mut self.toasts.list {
+            if paused {
+                t.timer.pause(now);
+            } else {
+                t.timer.resume(now);
+            }
+        }
+        if let Some(due) = self.toasts.list.iter().filter_map(|t| t.timer.due()).min() {
+            self.check_toasts_at(due, cx);
+        }
     }
 
     fn close_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         self.toasts.list.retain(|t| t.id != id);
+        self.toasts.forget_pointer_if_empty();
         cx.notify();
     }
 
@@ -171,6 +252,19 @@ impl ComposeWindow {
             layers.push(card);
         }
         layers.reverse();
-        Some(gpui::deferred(div().absolute().size_full().children(layers)).with_priority(3))
+        // The area the stack covers, for the pointer: the front toast and the edges of the two
+        // behind it. Not occluding, so the toasts under it still take their clicks.
+        let behind = self.toasts.list.len().min(3).saturating_sub(1) as f32;
+        let area = div()
+            .id("compose-toaster")
+            .absolute()
+            .left(px(vw - OFFSET - WIDTH))
+            .top(px(vh - OFFSET - height - GAP * behind))
+            .w(px(WIDTH))
+            .h(px(height + GAP * behind))
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| view.set_toasts_hovered(*hovered, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, cx| view.set_toasts_pressed(true, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| view.set_toasts_pressed(false, cx)));
+        Some(gpui::deferred(div().absolute().size_full().children(layers).child(area)).with_priority(3))
     }
 }

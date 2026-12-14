@@ -34,16 +34,29 @@ const BODY_TAB: &str = "MailWindow && MailBody && !Menu";
 
 /// A stop of Tab in the main window. In the React DOM's order, WebKit stops (with the Mac's
 /// default keyboard settings, full keyboard access off) on elements with a `tabIndex` of 0 or
-/// more, on text fields and on frames, not on buttons or links. The sidebar and the list's
-/// header have none of these; then come the rows the virtualizer has drawn (`tabIndex={0}`);
-/// then each message body in the reader (its iframe, whose frame WebKit focuses). The link
-/// buttons over a frame (`tabIndex={0}` on each link's first box) would follow it; the native
-/// body has no keyboard focus for its links.
+/// more, on `<summary>`, on text fields and on frames, not on buttons or links. Measured in
+/// WKWebView (webkit-interact, Tab and Shift+Tab from nothing, a row and the reader): the
+/// sidebar's 文件夹 / 标签 `<summary>` (and each mailbox's while it's open); then the rows the
+/// virtualizer has drawn (`tabIndex={0}`); then each message body in the reader (its iframe,
+/// whose frame WebKit focuses); past either end out of the page, and the next Tab starts over.
+/// The link buttons over a frame (`tabIndex={0}` on each link's first box) follow it there,
+/// in the links' document order (app/link_focus.rs).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TabStop {
+    /// A `<summary>` in the sidebar (app/sidebar.rs `label_summaries`): "" for 文件夹 / 标签,
+    /// else a mailbox's account id. They come before the rows.
+    Summary(String),
     Row(String),
     /// The card at this index of the open conversation.
     Body(usize),
+    /// Link `.1` of that card's body (app/link_focus.rs).
+    Link(usize, usize),
+}
+
+/// WebKit's own focus ring on a `<summary>` (index.css styles none: `outline: auto`), as
+/// macOS draws it: 3px of the keyboard focus colour around the box, following its corners.
+pub(crate) fn summary_ring() -> Vec<gpui::BoxShadow> {
+    shadows(&[Shadow(0., 0., 0., 3., Rgba { r: 0., g: 103. / 255., b: 244. / 255., a: 0.5 }, false)])
 }
 
 /// The selection keys, in the list's key context (main.rs `LIST`).
@@ -61,6 +74,9 @@ pub fn bind_keys(cx: &mut App, list: &str) {
         // From a mail body (the reader's iframe in the app) on to the next stop or back.
         KeyBinding::new("tab", FocusNextRow, Some(BODY_TAB)),
         KeyBinding::new("shift-tab", FocusPreviousRow, Some(BODY_TAB)),
+        // The link Tab is on in a body is pressed (app/link_focus.rs).
+        KeyBinding::new("enter", super::link_focus::OpenFocusedLink, Some(BODY_TAB)),
+        KeyBinding::new("space", super::link_focus::OpenFocusedLink, Some(BODY_TAB)),
         KeyBinding::new("enter", OpenFocusedRow, Some(list)),
         KeyBinding::new("space", OpenFocusedRow, Some(list)),
     ]);
@@ -196,6 +212,8 @@ pub(crate) struct MultiState {
     /// Whether a focused row may draw its ring now: the window is active and its keys go to
     /// the window itself (set as each frame is drawn).
     pub ring_allowed: Cell<bool>,
+    /// The sidebar `<summary>` with keyboard focus (always after Tab, so with its ring).
+    pub summary: Option<String>,
     morphs: RefCell<HashMap<String, Morph>>,
     tints: RefCell<HashMap<String, Transition>>,
     presses: RefCell<HashMap<String, AvatarPress>>,
@@ -204,6 +222,11 @@ pub(crate) struct MultiState {
 }
 
 impl MultiState {
+    /// Whether the sidebar summary `key` draws its focus ring.
+    pub fn summary_ring(&self, key: &str) -> bool {
+        self.ring_allowed.get() && self.summary.as_deref() == Some(key)
+    }
+
     /// The avatar of `id`, ticked or not, at `now`.
     pub fn face(&self, id: &str, checked: bool, now: Instant) -> AvatarFace {
         let mut morphs = self.morphs.borrow_mut();
@@ -406,6 +429,11 @@ impl WaftApp {
         .on_action(cx.listener(|app, _: &FocusNextRow, window, cx| app.tab_rows(true, window, cx)))
         .on_action(cx.listener(|app, _: &FocusPreviousRow, window, cx| app.tab_rows(false, window, cx)))
         .on_action(cx.listener(|app, _: &OpenFocusedRow, window, cx| {
+            // Enter or Space on a sidebar `<summary>` opens or closes its `<details>`.
+            if let Some(key) = app.multi.summary.clone().filter(|_| app.focus.is_focused(window)) {
+                app.toggle_summary(&key);
+                return cx.notify();
+            }
             let focused = app.multi.focus.as_ref().map(|f| f.id.clone());
             match focused.filter(|_| app.list_shown() && app.focus.is_focused(window)) {
                 // `selectThread(t.id)`, the selection kept.
@@ -457,9 +485,16 @@ impl WaftApp {
     pub(super) fn tab_stop(&self, window: &Window) -> Option<TabStop> {
         let cards = self.reader.thread.as_ref().map_or(&[][..], |v| v.cards.as_slice());
         if let Some(ix) = cards.iter().position(|c| c.body.is_some() && c.focus.as_ref().is_some_and(|f| f.is_focused(window))) {
-            return Some(TabStop::Body(ix));
+            let link = self.reader.link_focus.as_ref().filter(|l| l.message_id == cards[ix].msg.id);
+            return Some(link.map_or(TabStop::Body(ix), |l| TabStop::Link(ix, l.index)));
         }
-        let row = self.multi.focus.as_ref().filter(|_| self.list_shown() && self.focus.is_focused(window));
+        if !self.focus.is_focused(window) {
+            return None;
+        }
+        if let Some(key) = &self.multi.summary {
+            return Some(TabStop::Summary(key.clone()));
+        }
+        let row = self.multi.focus.as_ref().filter(|_| self.list_shown());
         row.map(|f| TabStop::Row(f.id.clone()))
     }
 
@@ -467,7 +502,7 @@ impl WaftApp {
     /// focused, a row is scrolled into view, so the rows on either side are always drawn. Coming
     /// from elsewhere, the rows drawn now: those in view and 8 either side.
     fn tab_stops(&self, from_row: bool) -> Vec<TabStop> {
-        let mut stops = Vec::new();
+        let mut stops: Vec<TabStop> = self.label_summaries().into_iter().map(TabStop::Summary).collect();
         if self.list_shown() {
             let range = if from_row { 0..self.rows.len() } else { self.drawn_row_range() };
             stops.extend(self.rows[range].iter().filter_map(|r| match r {
@@ -478,7 +513,10 @@ impl WaftApp {
         // The reader with a conversation open: beside the list, or in its place in one column.
         if self.selected.is_some() {
             if let Some(view) = self.reader.thread.as_ref() {
-                stops.extend(view.cards.iter().enumerate().filter(|(_, c)| c.body.is_some() && c.focus.is_some()).map(|(ix, _)| TabStop::Body(ix)));
+                for (ix, _) in view.cards.iter().enumerate().filter(|(_, c)| c.body.is_some() && c.focus.is_some()) {
+                    stops.push(TabStop::Body(ix));
+                    stops.extend((0..self.body_links(ix).len()).map(|k| TabStop::Link(ix, k)));
+                }
             }
         }
         stops
@@ -513,10 +551,26 @@ impl WaftApp {
         }
         let stops = self.tab_stops(matches!(current, Some(TabStop::Row(_))));
         let next = next_stop(&stops, current.as_ref(), forward);
+        self.clear_link_focus();
+        if let Some(TabStop::Link(ix, k)) = next {
+            self.multi.focus = None;
+            self.multi.summary = None;
+            return self.focus_link(ix, k, window, cx);
+        }
         let cards = self.reader.thread.as_ref().map_or(&[][..], |v| v.cards.as_slice());
+        self.multi.summary = None;
+        if let Some(TabStop::Summary(key)) = &next {
+            if !self.focus.is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+            self.multi.focus = None;
+            self.multi.summary = Some(key.clone());
+            return cx.notify();
+        }
         match next.and_then(|n| match n {
             TabStop::Body(ix) => cards.get(ix).and_then(|c| c.focus.clone()).map(Err),
             TabStop::Row(id) => Some(Ok(id)),
+            TabStop::Summary(_) | TabStop::Link(..) => None,
         }) {
             Some(Ok(id)) => {
                 if !self.focus.is_focused(window) {
@@ -547,6 +601,13 @@ impl WaftApp {
         if let Some(focus) = &self.multi.focus {
             if !self.list_shown() || !self.mailbox.threads.iter().any(|t| t.id == focus.id) {
                 self.multi.focus = None;
+            }
+        }
+        // A summary that left the sidebar (its mailbox closed, the sidebar folded), or focus
+        // that went elsewhere (a click, a body), takes the summary's focus with it.
+        if let Some(key) = &self.multi.summary {
+            if self.multi.focus.is_some() || !self.focus.is_focused(window) || !self.label_summaries().contains(key) {
+                self.multi.summary = None;
             }
         }
         self.multi.ring_allowed.set(window.is_window_active() && self.focus.is_focused(window));
@@ -651,6 +712,9 @@ impl WaftApp {
             .on_mouse_up_out(MouseButton::Left, cx.listener(held(false)))
             .on_click(cx.listener(move |app, e: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
+                // Let go here too: the bubble phase runs this before the `on_mouse_up` above
+                // (GPUI walks the listeners backwards), and stopping it hides the release.
+                app.multi.press_avatar(&id, false);
                 app.press_row(&id, window, cx);
                 app.click_avatar(&id, e.modifiers().shift, cx);
             }))

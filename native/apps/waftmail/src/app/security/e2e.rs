@@ -11,8 +11,8 @@
 //!    hints read twice (once, then once more 4 s later) and never again.
 //! 3. The PayPal notice: the alert bar (高风险), its domain records looked up once by
 //!    themselves, and the decision model's hints shown after the 4-second retry.
-//! 4. Its details: hints shown, 查询域名记录 asked again (answered from the 10-minute cache),
-//!    Escape closes it.
+//! 4. Its details: hints shown; Tab and Shift-Tab go round its buttons without leaving it,
+//!    Enter on 查询域名记录 asks again (answered from the 10-minute cache); Escape closes it.
 //! 5. AI review: the consent question cancelled (nothing asked), then accepted (asked once,
 //!    the service remembered in the UI-values store), then asked again without a question.
 //! 6. Junk: the confirmation cancelled, then accepted and undone from the toast; moved again
@@ -28,7 +28,7 @@ use gpui::{AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
 use waftmail_core::decision_model::PhishingSignals;
 use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, SaveAiConfigRequest, ServerConfig};
 
-use super::text::{self, Look};
+use super::text::{self, Control, Look};
 use super::WaftApp;
 
 /// On a mail domain of its own (no mail comes from it), so the website icon the sidebar asks
@@ -338,7 +338,15 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     })
     .map_err(gone)?;
     wait_for(this, cx, "the details are open", 5, |app| app.security.modal.as_ref().filter(|m| m.id == spoofed).map(|_| ())).await?;
-    this.update(cx, |app, cx| app.lookup_domain_records(&spoofed, false, cx)).map_err(gone)?;
+    // The keyboard stays in the dialog (Radix's trapped focus): ✕ has it first; Shift-Tab goes
+    // round to the last button, Tab on past ✕; Enter presses the one it is on (查询域名记录).
+    let focus = |app: &WaftApp| app.security.modal.as_ref().map(|m| (m.focused, m.keyboard));
+    expect("the focus when the details open", this.update(cx, |app, _| focus(app)).map_err(gone)?, Some((Control::Close, false)))?;
+    keys(cx, &["shift-tab"]).await?;
+    expect("Shift-Tab from ✕", this.update(cx, |app, _| focus(app)).map_err(gone)?, Some((Control::Spam, true)))?;
+    keys(cx, &["tab", "tab"]).await?;
+    expect("Tab twice from the last button", this.update(cx, |app, _| focus(app)).map_err(gone)?, Some((Control::Lookup, true)))?;
+    keys(cx, &["enter"]).await?;
     wait_for(this, cx, "查询域名记录 answered", 10, |app| app.toast_titles().iter().any(|t| t == "已查询发件域名记录").then_some(())).await?;
     keys(cx, &["escape"]).await?;
     let open_after = this.update(cx, |app, _| app.security.modal.is_some()).map_err(gone)?;
@@ -481,13 +489,22 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     let asked = this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)?;
     expect("这封移回收件箱 asks nothing", asked, false)?;
     wait_for(this, cx, "已移回收件箱", 20, |app| app.toast_titles().iter().any(|t| t == "已移回收件箱").then_some(())).await?;
+    // Out of Junk: the same message, or (when a sync has already caught the server's move, as
+    // on a fast machine, CI run 49243933301) gone from Junk and read again in the Inbox, which
+    // is checked below.
     let spam = core.message_in_junk_for_test(&mount.id).map_err(|e| e.message().to_owned())?;
-    expect("in Junk after 这封移回收件箱", spam, Some(false))?;
+    if !matches!(spam, Some(false) | None) {
+        return Err(format!("in Junk after 这封移回收件箱: got {spam:?}, expected Some(false) or None"));
+    }
     // The test checks the server: the move back has to reach it before the window closes.
     settled_on_server(&core, cx).await?;
     say!("the move back reached the server");
     this.update(cx, |app, cx| app.select_folder("inbox", None, cx)).map_err(gone)?;
-    say!("STEP spam-restored");
+    wait_for(this, cx, "the notice is listed in the Inbox again", 20, |app| {
+        (app.folder == "inbox").then(|| thread_by_subject(app, SPOOFED)).flatten()
+    })
+    .await?;
+    say!("STEP spam-restored ({})", if spam.is_some() { "same message" } else { "read again in the Inbox" });
 
     // 7. The look-alike sender.
     wait_for(this, cx, "the Inbox is listed", 20, |app| thread_by_subject(app, LOOKALIKE)).await?;

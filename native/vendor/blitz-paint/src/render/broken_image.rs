@@ -8,17 +8,14 @@
 //!   content box less the outline, if it fits in the box less the outline (above the icon,
 //!   if there is one).
 //!
-//! The icon's pixels (`broken_image_1x.rgba`, `broken_image_2x.rgba`) were captured from a
-//! WKWebView drawing a picture that failed to decode, at device scales 1 and 2, over white and
-//! over black (they are opaque: both match). WebKit draws its @2x icon from a scale of 2 up.
-
-use std::sync::OnceLock;
+//! The icon is drawn here as vector shapes (`draw_icon`) made to look like WebKit's: a blue
+//! frame, a white ring, a blue square and a white "?". No pixels of WebKit's are used.
 
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::broken_image::{BrokenImage, BrokenKind, ICON_SIZE, PADDING};
 use anyrender::NonUniformRoundedRectRadii;
 use kurbo::{Affine, BezPath, Rect};
-use peniko::{BlendMode, Fill, ImageBrush, ImageData, ImageSampler};
+use peniko::{BlendMode, Fill};
 
 use super::ElementCx;
 use crate::color::Color;
@@ -27,31 +24,32 @@ use crate::text::TextPaintOptions;
 /// WebKit's `Color::lightGray`.
 const OUTLINE: Color = Color::from_rgb8(192, 192, 192);
 
-/// WebKit's broken-image icon at device scales 1 and 2.
-fn icon(scale: f64) -> &'static ImageBrush {
-    static ICONS: OnceLock<[ImageBrush; 2]> = OnceLock::new();
-    let icons = ICONS.get_or_init(|| {
-        let brush = |pixels: &'static [u8], side: u32| ImageBrush {
-            image: ImageData {
-                data: peniko::Blob::from(pixels.to_vec()),
-                format: peniko::ImageFormat::Rgba8,
-                width: side,
-                height: side,
-                alpha_type: peniko::ImageAlphaType::Alpha,
-            },
-            sampler: ImageSampler {
-                x_extend: peniko::Extend::Pad,
-                y_extend: peniko::Extend::Pad,
-                quality: peniko::ImageQuality::Medium,
-                alpha: 1.0,
-            },
-        };
-        [
-            brush(include_bytes!("broken_image_1x.rgba"), 16),
-            brush(include_bytes!("broken_image_2x.rgba"), 32),
-        ]
-    });
-    if scale >= 2.0 { &icons[1] } else { &icons[0] }
+/// The broken-image icon in a 16×16 box (`ICON_SIZE`), drawn through `transform` (which maps
+/// those 16 units to the device): a frame shading from light to darker blue, a white ring, a
+/// blue square shading down, and a white question mark.
+fn draw_icon(scene: &mut impl PaintScene, transform: Affine) {
+    let rgb = |r, g, b| Color::from_rgb8(r, g, b);
+    let shade = |top: Color, bottom: Color, rect: Rect| {
+        peniko::Gradient::new_linear((0.0, rect.y0), (0.0, rect.y1)).with_stops([top, bottom])
+    };
+    let frame = Rect::new(0.0, 0.0, 16.0, 16.0);
+    let ring = Rect::new(1.0, 1.0, 15.0, 15.0);
+    let square = Rect::new(2.0, 2.0, 14.0, 14.0);
+    scene.fill(Fill::NonZero, transform, &shade(rgb(0xa4, 0xc0, 0xdc), rgb(0x7a, 0xa1, 0xcc), frame), None, &frame, AntiAliasing::Enabled);
+    scene.fill(Fill::NonZero, transform, Color::WHITE, None, &ring, AntiAliasing::Enabled);
+    scene.fill(Fill::NonZero, transform, &shade(rgb(0x32, 0x9e, 0xd3), rgb(0x22, 0x83, 0xc0), square), None, &square, AntiAliasing::Enabled);
+    // The question mark: a hook over the top from the left, down to a short stem, and a dot.
+    let mut hook = BezPath::new();
+    hook.move_to((6.1, 5.9));
+    let arc = kurbo::Arc::new((8.0, 5.9), (1.9, 1.9), std::f64::consts::PI, std::f64::consts::PI * 1.25, 0.0);
+    arc.to_cubic_beziers(0.01, |a, b, c| hook.curve_to(a, b, c));
+    hook.quad_to((8.1, 7.7), (8.0, 8.4));
+    hook.line_to((8.0, 9.3));
+    let style = kurbo::Stroke::new(1.4).with_caps(kurbo::Cap::Butt);
+    let mark = kurbo::stroke(hook, &style, &kurbo::StrokeOpts::default(), 0.01);
+    scene.fill(Fill::NonZero, transform, Color::WHITE, None, &mark, AntiAliasing::Enabled);
+    let dot = kurbo::Circle::new((8.0, 11.5), 0.95);
+    scene.fill(Fill::NonZero, transform, Color::WHITE, None, &dot, AntiAliasing::Enabled);
 }
 
 /// How many points follow a corner's curve across a strip.
@@ -191,15 +189,14 @@ impl ElementCx<'_, '_> {
                 {
                     let left = ((usable.0 - icon_size) / 2.0).max(0.0) + outline;
                     let top = ((usable.1 - icon_size) / 2.0).max(0.0) + outline;
-                    let icon = icon(scale * device);
                     let at = (
                         snap_x(content.x0 + left * scale),
                         snap_y(content.y0 + top * scale),
                     );
                     let transform = self.transform
                         * Affine::translate(at)
-                        * Affine::scale(icon_size * scale / icon.image.width as f64);
-                    scene.draw_image(icon.as_ref(), transform);
+                        * Affine::scale(icon_size * scale / ICON_SIZE as f64);
+                    draw_icon(scene, transform);
                     icon_top = Some(top);
                 }
 

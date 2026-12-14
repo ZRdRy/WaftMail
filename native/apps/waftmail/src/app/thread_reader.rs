@@ -8,6 +8,9 @@
 //! The newest message is expanded when the conversation opens, or the one a search result named
 //! (`searchMessageId`, `focusedSourceId`), which is then scrolled to 8px below the reader's top.
 
+mod body_cache_e2e;
+mod inline_images;
+mod kept_bodies;
 mod open_timing;
 
 use std::cell::RefCell;
@@ -27,6 +30,7 @@ use waftmail_mail_html::{
 use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches, ReadyBody};
 
 use super::{toast::ToastKind, MenuAction, WaftApp, MONO};
+pub(crate) use kept_bodies::{KeptBodies, MadeWith};
 use crate::compose::ReplyMode;
 use crate::i18n::Lang;
 use crate::motion::{Spring, Transition, SPRING_SNAPPY, SPRING_TACTILE, TRANSITION_BASE, TRANSITION_FAST};
@@ -41,12 +45,31 @@ pub(crate) struct ThreadView {
     /// The message a search result opened it at (`focusedSourceId`).
     pub focused: Option<String>,
     pub cards: Vec<Card>,
+    /// Where its bodies go when it closes (`kept_bodies.rs`), shared with the reader.
+    pub kept: Rc<RefCell<KeptBodies>>,
+}
+
+impl Drop for ThreadView {
+    /// The bodies of a conversation closed are kept for a while (`kept_bodies.rs`).
+    fn drop(&mut self) {
+        if let Ok(mut kept) = self.kept.try_borrow_mut() {
+            for card in &mut self.cards {
+                kept.put_away(card);
+            }
+        }
+    }
 }
 
 impl ThreadView {
     /// One message: the flat layout, always with its body.
     pub fn flat(&self) -> bool {
         self.cards.len() == 1
+    }
+
+    /// `.waftmail-reading-column:has([data-mail-wide])`: a body shown is wider than the reading
+    /// column, which then has no `max-width` (`MailDocument::mail_wide`).
+    pub fn mail_wide(&self) -> bool {
+        self.cards.iter().any(|c| c.body.as_ref().is_some_and(|b| b.borrow().doc.mail_wide()))
     }
 }
 
@@ -93,6 +116,12 @@ pub(crate) struct Card {
     pub building: bool,
     /// Whether it is the conversation's only message (the flat layout, a wider body).
     flat: bool,
+    /// Its inline pictures that came from `load_inline_images` (Content-ID, preview URL), once
+    /// they came, and whether they were asked for (`thread_reader/inline_images.rs`).
+    inline_images: Option<Vec<(String, String)>>,
+    inline_asked: bool,
+    /// What the body shown, or the one being made, is made from (`kept_bodies.rs`).
+    made_with: Option<MadeWith>,
 }
 
 impl Card {
@@ -116,6 +145,9 @@ impl Card {
             build: 0,
             building: false,
             flat: false,
+            inline_images: None,
+            inline_asked: false,
+            made_with: None,
         }
     }
 
@@ -131,6 +163,10 @@ impl Card {
         // A body still being made for it is dropped when it lands.
         self.build = 0;
         self.building = false;
+        // The hook's state goes with the card's body: opened again, they are asked for again.
+        self.inline_images = None;
+        self.inline_asked = false;
+        self.made_with = None;
     }
 
     /// `msg.bodyVersion ?? 0`, what 显示这封邮件的图片 allows.
@@ -223,13 +259,16 @@ impl CodeSwap {
         let fast = |since: Instant| TRANSITION_FAST.ease.at(now.saturating_duration_since(since).as_secs_f32() / TRANSITION_FAST.duration.as_secs_f32());
         if now < self.entered() {
             let p = fast(self.copied);
-            return (false, 1. - 0.15 * p, 1. - p);
+            // 复制's scale jumps under Reduce Motion (a positional key); its opacity fades.
+            let scale = if crate::motion::reduced_motion() { 0.85 } else { 1. - 0.15 * p };
+            return (false, scale, 1. - p);
         }
         if self.cleared.is_some() {
             let back = self.ok_rest();
             if now >= back {
                 let p = fast(back);
-                return (false, 0.85 + 0.15 * p, p);
+                let scale = if crate::motion::reduced_motion() { 1. } else { 0.85 + 0.15 * p };
+                return (false, scale, p);
             }
         }
         let (scale, opacity) = self.ok_springs();
@@ -300,6 +339,13 @@ pub(crate) struct BodyJob {
     wake: futures::channel::mpsc::UnboundedSender<()>,
     /// The width it will be shown at, as far as is known: laid out for it there.
     width: Option<f32>,
+    /// The width of the column widened for a wide body, as far as is known: a body found wide
+    /// is laid out again for it there.
+    wide_width: Option<f32>,
+    /// Its `cid:` pictures (`thread_reader/inline_images.rs`).
+    inline: inline_images::InlineSource,
+    /// When it was asked for (`WAFT_PERF` timings).
+    asked: Instant,
 }
 
 /// A body made on a background thread, ready to be shown.
@@ -309,6 +355,10 @@ pub(crate) struct MadeBody {
     ready: ReadyBody,
     trackers: (usize, Vec<String>),
     blocked_images: usize,
+    /// Inline pictures to ask `load_inline_images` for.
+    inline_wanted: Vec<String>,
+    /// When it was asked for, when its making started and when it was made (`WAFT_PERF`).
+    times: (Instant, Instant, Instant),
 }
 
 impl BodyJob {
@@ -317,10 +367,14 @@ impl BodyJob {
     /// placeholders in their place and counts them); trackers are removed while 阻止跟踪器
     /// (`blockTrackers`) is on.
     fn make(self) -> MadeBody {
+        let started = Instant::now();
+        // Timing for WAFT_PERF_TRACE (src/perf_trace.rs); nothing without it.
+        let _span = tracing::trace_span!(target: "waft_perf", "waft:body-make").entered();
         let allow_remote = self.policy.allow_remote;
+        let (attachments, inline_wanted) = self.inline.resolve(&self.raw);
         let sanitized = sanitize_email_html(
             &self.raw,
-            &SanitizeOptions { allow_remote_images: allow_remote, block_trackers: self.block_trackers, attachments: &[] },
+            &SanitizeOptions { allow_remote_images: allow_remote, block_trackers: self.block_trackers, attachments: &attachments },
         );
         if let Some(error) = sanitized.error {
             // The WebView reader showed no body for these; neither does this one.
@@ -344,12 +398,15 @@ impl BodyJob {
         if self.theme == FrameTheme::DarkDimmed {
             doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
         }
+        doc.fill_inline_images(self.inline.arrived());
         MadeBody {
             message_id: self.message_id,
             build: self.build,
-            ready: ReadyBody::new(doc, self.width),
+            ready: ReadyBody::in_column(doc, self.width, self.wide_width),
             trackers: (sanitized.blocked_tracker_count, sanitized.blocked_tracker_vendors.clone()),
             blocked_images: sanitized.blocked_image_count,
+            inline_wanted,
+            times: (self.asked, started, Instant::now()),
         }
     }
 }
@@ -380,6 +437,9 @@ const PENDING_AT_MOST: Duration = Duration::from_millis(150);
 pub(crate) fn body_maker(cx: &mut Context<WaftApp>) -> futures::channel::mpsc::UnboundedSender<BodyJob> {
     use futures::StreamExt;
     let (jobs, mut asked) = futures::channel::mpsc::unbounded::<BodyJob>();
+    // The work every first body would pay for (the system font scan, the UA style sheet, the
+    // shaping threads), done once at start-up off the UI thread.
+    cx.background_executor().spawn(async { waftmail_mail_html::warm_up() }).detach();
     cx.spawn(async move |this, cx| {
         while let Some(job) = asked.next().await {
             let wanted = this.read_with(cx, |app, _| app.wants_body(&job.message_id, job.build)).unwrap_or(false);
@@ -476,9 +536,11 @@ fn sender_label(msg: &MessageDetail) -> &str {
     if msg.from.name.is_empty() { &msg.from.email } else { &msg.from.name }
 }
 
-/// The column every part of the conversation sits in (`max-w-[780px] mx-auto px-8`).
-fn column() -> Div {
-    div().max_w(px(780.)).mx_auto().px(px(32.))
+/// The column every part of the conversation sits in (`max-w-[780px] mx-auto px-8`), without
+/// its `max-width` while a body in it is wide (`ThreadView::mail_wide`).
+fn column(wide: bool) -> Div {
+    let column = div().mx_auto().px(px(32.));
+    if wide { column.w_full() } else { column.max_w(px(780.)) }
 }
 
 /// Keeps a press to the button, so the card under it doesn't fold.
@@ -492,6 +554,16 @@ impl WaftApp {
     pub(super) fn open_thread_at(&mut self, thread_id: &str, message_id: Option<String>) {
         self.reader.open_at = message_id;
         self.select_thread(thread_id);
+    }
+
+    /// Before the open conversation is read again for a refresh: it stays opened at the
+    /// message a search result opened it at (the app's `searchMessageId` outlives a refresh).
+    pub(super) fn keep_open_at(&mut self) {
+        if self.reader.open_at.is_some() {
+            return;
+        }
+        let shown = self.reader.thread.as_ref().or(self.reader.pending.as_ref().map(|p| &p.view));
+        self.reader.open_at = shown.filter(|v| self.selected.as_ref() == Some(&v.thread_id)).and_then(|v| v.focused.clone());
     }
 
     /// The bodies the reader shows, in order.
@@ -596,7 +668,7 @@ impl WaftApp {
         for card in &mut cards {
             card.flat = n == 1;
         }
-        let mut view = ThreadView { thread_id: thread.id.clone(), focused, cards };
+        let mut view = ThreadView { thread_id: thread.id.clone(), focused, cards, kept: self.reader.kept_bodies.clone() };
         self.load_view_bodies(&thread, &mut view);
         // After the skeleton (nothing shown), the conversation shows once its bodies are made;
         // replacing one shown (from memory, at once) it shows now, its bodies as they come.
@@ -637,6 +709,11 @@ impl WaftApp {
     }
 
     fn fill_card(&self, thread: &Thread, card: &mut Card) {
+        // Laid out lately and kept (`kept_bodies.rs`): shown again as it is.
+        let made_with = self.made_with(card, self.allows_remote_images(card));
+        if self.reader.kept_bodies.borrow_mut().take_into(card, made_with) {
+            return;
+        }
         match self.mailbox.read_message_body(thread, &card.msg) {
             BodyRead::Ready(html) => self.set_card_body(card, html),
             BodyRead::Failed(e) => {
@@ -687,7 +764,11 @@ impl WaftApp {
         card.build = build;
         card.building = true;
         card.remote_images = allow;
-        let job = self.body_job(html, &card.msg.id, build, allow, card.flat);
+        card.made_with = Some(self.made_with(card, allow));
+        let mut job = self.body_job(html, &card.msg.id, build, allow, card.flat);
+        // The body's previews from the body cache when it has them (no second read).
+        let previews = card.msg.body_version.and_then(|v| self.mailbox.bodies.borrow_mut().get(&card.msg.id, v).map(|b| b.inline_previews.clone()));
+        job.inline = inline_images::InlineSource::of(self.mailbox.core.clone(), card, previews);
         if self.reader.body_jobs.unbounded_send(job).is_err() {
             card.building = false;
         }
@@ -703,13 +784,26 @@ impl WaftApp {
     /// A body made on the background thread: shown if its card still wants it, else dropped.
     fn body_made(&mut self, made: MadeBody, cx: &mut Context<Self>) {
         let started = Instant::now();
+        if waftmail_mail_html::perf::enabled() {
+            // Where an open's time goes: waiting for the maker, making, and back to this thread.
+            let (asked, making, done) = made.times;
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            eprintln!(
+                "[perf] waft:body-wait {:.1}ms\n[perf] waft:body-make {:.1}ms\n[perf] waft:body-handoff {:.1}ms",
+                ms(making - asked),
+                ms(done - making),
+                ms(started - done)
+            );
+            waftmail_mail_html::perf::measure_from_mark("waft:thread-open-to-body-made", "waft:thread-open");
+        }
         let mut made = Some(made);
         for pending in [true, false] {
             let view = if pending { self.reader.pending.as_mut().map(|p| std::mem::replace(&mut p.view.cards, Vec::new())) } else { self.reader.thread.as_mut().map(|v| std::mem::take(&mut v.cards)) };
             let Some(mut cards) = view else { continue };
             if let Some(card) = cards.iter_mut().find(|c| made.as_ref().is_some_and(|m| c.msg.id == m.message_id && c.build == m.build)) {
                 if let Some(made) = made.take() {
-                    self.install_body(card, made);
+                    let wanted = self.install_body(card, made);
+                    self.ask_inline_images(card, wanted, cx);
                 }
             }
             if pending {
@@ -725,8 +819,12 @@ impl WaftApp {
     }
 
     /// Puts a body made on the background thread in its card, in place of the one shown.
-    fn install_body(&self, card: &mut Card, made: MadeBody) {
+    fn install_body(&self, card: &mut Card, made: MadeBody) -> Vec<String> {
         let mut state = MailBodyState::from_ready(made.ready);
+        // Inline pictures that arrived while it was made.
+        if let Some(images) = card.inline_images.as_ref() {
+            state.doc.fill_inline_images(images);
+        }
         // Pictures that came in after it was laid out.
         state.doc.poll_resources();
         let me = self.me.clone();
@@ -746,6 +844,7 @@ impl WaftApp {
         card.trackers = made.trackers;
         card.blocked_images = made.blocked_images;
         card.building = false;
+        made.inline_wanted
     }
 
     /// The bodies whose remote pictures are now allowed or blocked when they weren't before
@@ -780,6 +879,8 @@ impl WaftApp {
     /// the frames reload in the app. Without the conversation's cards, the conversation.
     pub(super) fn reload_body(&mut self) {
         self.link_preview = None;
+        // Made for the appearance before: none will be shown again.
+        self.reader.kept_bodies.borrow_mut().clear();
         if self.reader.thread.as_ref().map(|v| &v.thread_id) != self.selected.as_ref() {
             return self.load_thread();
         }
@@ -790,21 +891,46 @@ impl WaftApp {
         self.reader.thread = Some(view);
     }
 
+    /// Dark mode dims the mail as the app does by default ("dim mail" on): dark layer 1
+    /// rewrites the body's colours, layer 2 lifts what is still too dark once styled.
+    fn frame_theme(&self) -> FrameTheme {
+        match (self.theme().dark, self.darken_messages) {
+            (false, _) => FrameTheme::Light,
+            (true, true) => FrameTheme::DarkDimmed,
+            (true, false) => FrameTheme::DarkPaper,
+        }
+    }
+
+    /// `trimInactiveCaches`, 15 s after the window was hidden: the bodies read and laid out
+    /// for other conversations than the open one go (`trimMessageBodyCache`).
+    pub(crate) fn trim_inactive_caches(&mut self) {
+        let open: Vec<String> = self.reader.thread.iter().flat_map(|v| v.cards.iter().map(|c| c.msg.id.clone())).collect();
+        let keep: std::collections::HashSet<&str> = open.iter().map(String::as_str).collect();
+        self.mailbox.bodies.borrow_mut().trim(&keep);
+        self.reader.kept_bodies.borrow_mut().retain(&keep);
+    }
+
+    /// What a card's body would be made from now, remote pictures `allow`ed or not.
+    fn made_with(&self, card: &Card, allow: bool) -> MadeWith {
+        MadeWith {
+            version: card.msg.body_version,
+            theme: self.frame_theme(),
+            text_zoom: self.settings.values.text_zoom as f32,
+            allow_remote: allow,
+            block_trackers: self.settings.values.block_trackers,
+        }
+    }
+
     /// What a card's body is made from now (`BodyJob`).
     fn body_job(&self, raw: String, message_id: &str, build: u64, allow_remote: bool, flat: bool) -> BodyJob {
         // `srcset` is chosen for the column and display the last body was painted in; before
         // any was, for the window's display and the default column.
         let (column_width, display_density) = waftmail_mail_view::last_painted_display().unwrap_or((0.0, 1.0));
         let policy = ResourcePolicy { allow_remote, column_width, display_density, ..ResourcePolicy::default() };
-        // Dark mode dims the mail as the app does by default ("dim mail" on): dark layer 1
-        // rewrites the body's colours, layer 2 lifts what is still too dark once styled.
-        let theme = match (self.theme().dark, self.darken_messages) {
-            (false, _) => FrameTheme::Light,
-            (true, true) => FrameTheme::DarkDimmed,
-            (true, false) => FrameTheme::DarkPaper,
-        };
+        let theme = self.frame_theme();
         // Laid out for the width the last body of its kind (flat or in a card) was shown at.
         let width = self.reader.body_widths.get()[flat as usize];
+        let wide_width = self.reader.body_wide_widths.get()[flat as usize];
         BodyJob {
             message_id: message_id.to_owned(),
             build,
@@ -816,6 +942,9 @@ impl WaftApp {
             fetcher: if allow_remote { remote_fetcher() } else { None },
             wake: self.wake.clone(),
             width: (width > 0.0).then_some(width),
+            wide_width: (wide_width > 0.0).then_some(wide_width),
+            inline: inline_images::InlineSource::none(),
+            asked: Instant::now(),
         }
     }
 
@@ -832,17 +961,22 @@ impl WaftApp {
                 }
             } else if !pending.timer {
                 pending.timer = true;
-                let left = PENDING_AT_MOST - waited;
+                // Not before the limit (a timer can go off early on Windows): this is the
+                // one look, and an early one would keep the conversation back.
+                let due = pending.since + PENDING_AT_MOST;
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(left).await;
+                    crate::deadline::until(cx.background_executor(), due).await;
                     let _ = this.update(cx, |_, cx| cx.notify());
                 })
                 .detach();
             }
         }
         // The widths bodies are shown at, flat and in cards, which the next is laid out for.
+        // A column widened for a wide body is kept apart (`body_wide_widths`).
         if let Some(view) = self.reader.thread.as_ref() {
-            let mut widths = self.reader.body_widths.get();
+            let wide = view.mail_wide();
+            let kept = if wide { &self.reader.body_wide_widths } else { &self.reader.body_widths };
+            let mut widths = kept.get();
             for card in &view.cards {
                 if let Some(body) = card.body.as_ref() {
                     let width = body.borrow().doc.reader_layout().column_width;
@@ -851,7 +985,7 @@ impl WaftApp {
                     }
                 }
             }
-            self.reader.body_widths.set(widths);
+            kept.set(widths);
         }
         if let Some(view) = self.reader.thread.as_mut() {
             for card in view.cards.iter_mut().filter(|c| c.focus.is_none()) {
@@ -894,8 +1028,12 @@ impl WaftApp {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(TRANSITION_BASE.duration + FRAME).await;
                         let _ = this.update(cx, |app, cx| {
-                            let card = app.reader.thread.as_mut().and_then(|v| v.cards.iter_mut().find(|c| c.msg.id == id));
+                            let Some(view) = app.reader.thread.as_mut() else { return };
+                            let kept = view.kept.clone();
+                            let card = view.cards.iter_mut().find(|c| c.msg.id == id);
                             if let Some(card) = card.filter(|c| !c.expanded && c.fades == fades) {
+                                // Kept for a while, should it be opened again (`kept_bodies.rs`).
+                                kept.borrow_mut().put_away(card);
                                 card.drop_body();
                                 cx.notify();
                             }
@@ -988,15 +1126,16 @@ impl WaftApp {
         if let Some(view) = view.filter(|v| v.flat()) {
             return scroll.child(self.flat_message(th, &view.cards[0], cx)).into_any_element();
         }
+        let wide = view.is_some_and(|v| v.mail_wide());
         let cards = view.map(|v| &v.cards[..]).unwrap_or(&[]);
         let n = cards.len();
         scroll
             // `pt-4` of the column, the subject's `pt-1`, and the 16px between it and the cards
             // less the 8px each card keeps above itself.
-            .child(column().pt(px(16.)).pb(px(8.)).child(self.thread_subject(th, cx)))
+            .child(column(wide).pt(px(16.)).pb(px(8.)).child(self.thread_subject(th, cx)))
             .children(cards.iter().enumerate().map(|(ix, card)| {
                 // `space-y-3` between the cards and the column's `pb-10` below the last.
-                column().pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
+                column(wide).pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
             }))
             .into_any_element()
     }
@@ -1103,7 +1242,8 @@ impl WaftApp {
                     )
                     .children(self.recipients(card, 0, cx)),
             );
-        column()
+        let wide = card.body.as_ref().is_some_and(|b| b.borrow().doc.mail_wide());
+        column(wide)
             // pt-4 of the reading column plus py-2 of the message; below the body, the message
             // body's pb-6, the message's py-2 and the column's pb-10 (72px under the frame in
             // the WebKit reader).
@@ -1773,7 +1913,8 @@ impl WaftApp {
     /// `thread-collapse` (the newest folded), `thread-focus:<i>` (opened from a search result at
     /// message i), `thread-memory:<n>` (the newest folded and expanded n times, 300ms apart,
     /// printing "thread-memory start" and "thread-memory done" to stderr for a footprint), and
-    /// `thread-reply:<i>` (回复 on card i), `thread-recipients:<i>` (card i's recipients open).
+    /// `thread-reply:<i>` (回复 on card i), `thread-recipients:<i>` (card i's recipients open),
+    /// `thread-body-cache-e2e:<n>` (thread_reader/body_cache_e2e.rs).
     pub(super) fn thread_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (name, arg) = demo.split_once(':').unwrap_or((demo, ""));
         let arg: Option<usize> = arg.parse().ok();
@@ -1781,6 +1922,7 @@ impl WaftApp {
         match name {
             "thread-expand" => self.toggle_card(arg.unwrap_or(3), window, cx),
             "thread-open-timing" => self.open_timing(arg, window, cx),
+            "thread-body-cache-e2e" => self.body_cache_e2e(arg, window, cx),
             "thread-collapse" => self.toggle_card(count.saturating_sub(1), window, cx),
             "thread-focus" => {
                 let id = self.reader.thread.as_ref().and_then(|v| v.cards.get(arg.unwrap_or(2))).map(|c| c.msg.id.clone());

@@ -1,23 +1,56 @@
 //! Writes PDFs from synthetic mails and reads them back: page counts (Quartz), extracted text
-//! and title (PDFKit, through tests/pdf_text.swift), embedded pictures (the file's bytes).
+//! and title (PDFKit, through tests/pdf_text.swift), embedded pictures (the file's bytes); the
+//! PDF of page pictures Windows and Linux print (`write_image_pdf`) against the vector one,
+//! both drawn by PDFKit (tests/pdf_png.swift).
 
-// Elsewhere than macOS only the "not available" test runs.
+// Elsewhere than macOS only the tests of the PDF of page pictures run.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use waftmail_mail_print::{pdf_page_count, write_pdf, PageSetup};
+use waftmail_mail_print::{pdf_page_count, write_image_pdf, write_pdf, PageSetup};
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn printing_is_not_available_yet() {
-    let out = scratch("unavailable.pdf");
-    let err = write_pdf("<p>x</p>", &PageSetup::a4(), "x", &out).unwrap_err();
-    assert_eq!(err, "printing is not available on this platform yet");
-    assert!(!out.exists());
-    assert_eq!(pdf_page_count(&out), None);
+fn elsewhere_the_pdf_is_a_picture_of_each_page() {
+    let out = scratch("pictures.pdf");
+    let printed = write_pdf(&page(&format!("<p>{LATIN}</p><p>{CJK}</p>")), &PageSetup::a4(), "x", &out).unwrap();
+    assert_eq!((printed.pages, printed.scale), (1, 1.0));
+    assert_eq!(pdf_page_count(&out), Some(1));
+    assert_eq!(image_objects(&out), 1);
+    // A4 at 300 dpi.
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("/Width 2480 /Height 3508") && text.contains("/MediaBox [0 0 595.28 841.89]"), "{}", &text[..400.min(text.len())]);
+    let long = scratch("pictures-long.pdf");
+    let printed = write_pdf(&page(&long_body()), &PageSetup::a4(), "Long", &long).unwrap();
+    assert!(printed.pages > 1, "{printed:?}");
+    assert_eq!(pdf_page_count(&long), Some(printed.pages));
+    assert_eq!(image_objects(&long), printed.pages);
+}
+
+#[test]
+fn pictures_of_pages_are_paged_as_the_vector_pdf_is() {
+    // Paging is the same code for both writers: the page count and the scale come from the
+    // layout, whatever draws the pages.
+    let html = page(&long_body());
+    let pictures = scratch("long-pictures.pdf");
+    let printed = write_image_pdf(&html, &PageSetup::letter(), "Long", &pictures, 36.0).unwrap();
+    assert!(printed.pages > 1, "{printed:?}");
+    assert_eq!(image_objects(&pictures), printed.pages);
+    let text = String::from_utf8_lossy(&std::fs::read(&pictures).unwrap()).into_owned();
+    // Letter at 36 dpi: 306 x 396 dots.
+    assert_eq!(text.matches("/Width 306 /Height 396").count(), printed.pages);
+    assert!(text.contains("/Title <FEFF004C006F006E0067>"), "the title is the job's");
+    #[cfg(target_os = "macos")]
+    {
+        let vector = scratch("long-vector-letter.pdf");
+        assert_eq!(write_pdf(&html, &PageSetup::letter(), "Long", &vector).unwrap(), printed);
+        assert_eq!(pdf_page_count(&pictures), Some(printed.pages));
+    }
+    let narrow = PageSetup { width: 100.0, height: 100.0, top: 50.0, right: 50.0, bottom: 50.0, left: 50.0 };
+    assert!(write_image_pdf("<p>x</p>", &narrow, "", &scratch("narrow-pictures.pdf"), 72.0).is_err());
 }
 
 /// A file under the tests' scratch directory (removed first).
@@ -378,4 +411,82 @@ fn the_system_page_is_a_usable_page() {
     // Never the paper's edge: AppKit's margins, or its classic ones where it gives none.
     assert!(setup.top > 0.0 || setup.right > 0.0 || setup.bottom > 0.0 || setup.left > 0.0, "{setup:?}");
     eprintln!("system page: {setup:?}");
+}
+
+/// PDFKit's drawing of page `index` of the PDF at `path`, `scale` pixels a point, as RGB rows
+/// (written next to the PDF as a PNG too); `None` without /usr/bin/swift.
+#[cfg(target_os = "macos")]
+fn pdf_page_pixels(path: &Path, index: usize, scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+    let swift = Path::new("/usr/bin/swift");
+    if !swift.exists() {
+        eprintln!("skipping the PDFKit drawing: /usr/bin/swift is missing");
+        return None;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdf_png.swift");
+    let png = path.with_extension(format!("{index}.png"));
+    let output = Command::new(swift).arg(&script).arg(path).arg(index.to_string()).arg(scale.to_string()).arg(&png).output().expect("swift runs");
+    assert!(output.status.success(), "swift: {}", String::from_utf8_lossy(&output.stderr));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png).unwrap())).read_info().unwrap();
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    let channels = info.color_type.samples();
+    let rgb = buffer[..info.buffer_size()].chunks_exact(channels).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    Some((info.width as usize, info.height as usize, rgb))
+}
+
+/// How far two drawings of a page are apart: the mean difference of each channel (0-255), the
+/// largest difference of any 12 x 12 block's mean colour, and where that block is.
+#[cfg(target_os = "macos")]
+fn page_difference(a: &(usize, usize, Vec<u8>), b: &(usize, usize, Vec<u8>)) -> (f64, f64, (usize, usize)) {
+    assert_eq!((a.0, a.1), (b.0, b.1), "the pages are drawn at the same size");
+    let (w, h) = (a.0, a.1);
+    let mean = a.2.iter().zip(&b.2).map(|(x, y)| (*x as f64 - *y as f64).abs()).sum::<f64>() / a.2.len() as f64;
+    const BLOCK: usize = 12;
+    let (mut worst, mut at) = (0.0, (0, 0));
+    for by in (0..h - BLOCK).step_by(BLOCK) {
+        for bx in (0..w - BLOCK).step_by(BLOCK) {
+            for c in 0..3 {
+                let sum = |p: &[u8]| (by..by + BLOCK).flat_map(|y| (bx..bx + BLOCK).map(move |x| (y * w + x) * 3 + c)).map(|i| p[i] as f64).sum::<f64>();
+                let d = (sum(&a.2) - sum(&b.2)).abs() / (BLOCK * BLOCK) as f64;
+                if d > worst {
+                    (worst, at) = (d, (bx, by));
+                }
+            }
+        }
+    }
+    (mean, worst, at)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pictures_of_pages_look_like_the_vector_pdf() {
+    // What Windows and Linux print, drawn at 144 dpi, against the macOS PDF of the same mail, both
+    // drawn by PDFKit at 2 pixels a point: text (Latin, CJK, bold, italic, a link's underline),
+    // backgrounds, a gradient, a shadow, opacity, a dashed rule, rounded corners, a picture,
+    // two pages.
+    let picture = png_data_url(64, 48);
+    let mut body = format!(
+        "<div style=\"padding:12px;border-radius:8px;background:linear-gradient(90deg,#fde,#def);box-shadow:0 2px 8px rgba(0,0,0,.2)\">\
+         <h1>Quarterly report</h1><p style=\"opacity:.6\">{LATIN}</p><hr style=\"border:0;border-top:2px dashed #999\">\
+         <p><a href=\"https://example.com/\">A link</a> and <i>italic</i> and <b>bold</b> text.</p>\
+         <p style=\"font-family:'PingFang SC';font-weight:600\">{CJK}</p></div>\
+         <div style=\"width:80px;height:80px;border-radius:40px;background:radial-gradient(circle,#ff0,#f00)\"></div>\
+         <p><img src=\"{picture}\" width=\"128\" height=\"96\"></p>\
+         <table style=\"border-collapse:collapse\"><tr><td style=\"border:1px solid #88a;padding:4px\">Cell</td><td style=\"border:1px solid #88a;padding:4px;background:#eef\">单元格</td></tr></table>"
+    );
+    for p in 0..40 {
+        body.push_str(&format!("<p>Paragraph {p}: {LATIN} {CJK}</p>"));
+    }
+    let html = page(&body);
+    let (vector, pictures) = (scratch("look-vector.pdf"), scratch("look-pictures.pdf"));
+    let printed = write_pdf(&html, &PageSetup::a4(), "Look", &vector).unwrap();
+    assert_eq!(write_image_pdf(&html, &PageSetup::a4(), "Look", &pictures, 144.0).unwrap(), printed);
+    assert!(printed.pages >= 2, "{printed:?}");
+    for index in 0..printed.pages {
+        let (Some(a), Some(b)) = (pdf_page_pixels(&vector, index, 2.0), pdf_page_pixels(&pictures, index, 2.0)) else { return };
+        let (mean, worst, at) = page_difference(&a, &b);
+        eprintln!("page {}: mean difference {mean:.3}, worst 12px block {worst:.1} at {at:?}", index + 1);
+        assert!(mean < 1.5, "page {}: the pictures differ from the vector page by {mean:.3} on average", index + 1);
+        assert!(worst < 24.0, "page {}: the 12 px block at {at:?} differs by {worst:.1}", index + 1);
+    }
 }

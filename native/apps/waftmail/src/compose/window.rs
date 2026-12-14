@@ -322,6 +322,8 @@ impl ComposeWindow {
                 view.set_dark(is_dark(window.appearance()), cx);
             }
         }));
+        // Toasts stop counting down while the window isn't shown (sonner's visibilitychange).
+        subscriptions.push(cx.observe_window_visibility(window, |view, visibility, _, cx| view.set_toasts_hidden(!visibility.is_visible(), cx)));
         // Quitting keeps what was written, as closing does.
         subscriptions.push(cx.on_app_quit(|view, cx| {
             view.save_if_changed(cx);
@@ -361,7 +363,7 @@ impl ComposeWindow {
             dirty: false,
             autosave: None,
             title_task: None,
-            toasts: Toasts::default(),
+            toasts: Toasts::shown_in(window),
             confirm: None,
             body_scroll,
             attachments_scroll: ScrollHandle::new(),
@@ -381,6 +383,8 @@ impl ComposeWindow {
             let editor = view.editor.clone();
             editor.update(cx, |e, cx| e.focus(window, cx));
         }
+        // Not in packaged builds (the `e2e-drivers` feature, Cargo.toml).
+        #[cfg(feature = "e2e-drivers")]
         if let Some(demo) = view.env.demo.clone() {
             view.run_demo(&demo, window, cx);
         }

@@ -31,6 +31,13 @@ pub fn data_local_dir() -> Option<PathBuf> {
     }
 }
 
+/// `dirs::data_dir()` itself (`%APPDATA%`, the roaming folder): where Tauri's `app_data_dir()`
+/// is, for the desktop's data directory under the production identity
+/// (waftmail-core's identity.rs). Not a credential location.
+pub fn roaming_data_dir() -> Option<PathBuf> {
+    dirs::data_dir()
+}
+
 /// This process's directory for the memory store, made when a secret is first written there.
 fn process_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();

@@ -14,6 +14,7 @@ use super::text::{self, Auth, Look, Tone};
 use super::{CardModel, WaftApp};
 use crate::app::mail::controls::{press_button, Size, Variant};
 use crate::motion::{Spring, Transition, SPRING_GENTLE, TRANSITION_FAST};
+use crate::scrollbar::{gutter_px, scrollbar, Source};
 use crate::theme::{shadows, Theme};
 use crate::widgets::{icon, tabular_nums};
 
@@ -57,8 +58,11 @@ fn line_text(content: Stateful<Div>) -> Div {
     div().h(px(24.)).pt(px(1.512)).flex().child(content.text_size(px(12.)).line_height(px(24.)))
 }
 
-/// `animate-pulse` on 安全核验中…'s shield.
+/// `animate-pulse` on 安全核验中…'s shield (at rest under Reduce Motion, index.css's rule).
 fn pulsing_shield(color: Rgba) -> AnyElement {
+    if crate::motion::reduced_motion() {
+        return icon("shield-check", 14., color).into_any_element();
+    }
     icon("shield-check", 14., color)
         .with_animation(
             "security-checking",
@@ -69,21 +73,33 @@ fn pulsing_shield(color: Rgba) -> AnyElement {
 }
 
 /// The modal's entrance (ModalDialog): the backdrop fades in over `TRANSITION_FAST`, the panel
-/// comes in on `SPRING_GENTLE` (opacity 0 → 1, 8px up). Whether it is still moving.
+/// comes in on `SPRING_GENTLE` (opacity 0 → 1, 8px up; its scale 0.96 → 1 is `motion::modal_scale`). Whether it is still moving. Under
+/// Reduce Motion the rise jumps (a positional spring) and the opacities still move, as framer
+/// keeps animating opacity then.
 fn entrance(opened: Instant, now: Instant) -> (f32, f32, f32, bool) {
     let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
     fade.animate(1., opened);
     let (backdrop, faded) = fade.sample(now);
-    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
     opacity.retarget(1., opened);
     let mut rise = Spring::at_rest(SPRING_GENTLE, 8.);
     rise.retarget(0., opened);
     let (o, _, o_done) = opacity.sample(now);
     let (y, _, y_done) = rise.sample(now);
-    if crate::motion::reduced_motion() {
-        return (backdrop, 1., 0., !faded);
-    }
     (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
+}
+
+/// PressButton's `focus-visible:outline-2 outline-offset-[-2px] outline-[var(--waftmail-accent)]`:
+/// a 2px outline just inside the button's rounded edge.
+fn press_ring(t: &Theme) -> Div {
+    div().absolute().inset_0().rounded(px(8.)).border_2().border_color(t.accent)
+}
+
+/// WebKit's own ring on a focused `<button>` (`outline: auto` in its UA stylesheet): about 3px
+/// outside the text, in the accent colour, half see-through. Read from the stylesheet, not
+/// measured against a capture.
+fn button_ring(t: &Theme) -> Div {
+    div().absolute().top(px(-3.)).left(px(-3.)).right(px(-3.)).bottom(px(-3.)).rounded(px(4.)).border(px(3.)).border_color(Rgba { a: 0.5, ..t.accent })
 }
 
 impl WaftApp {
@@ -334,8 +350,12 @@ impl WaftApp {
         let lang = self.lang;
         let mount = self.mount_of(&modal.id).unwrap_or_else(|| modal.mount.clone());
         let m = self.card_model(mount);
+        // The button Tab put the focus on shows its outline (`:focus-visible`).
+        let ringed = |c: text::Control| modal.keyboard && modal.focused == c;
         let now = Instant::now();
         let (backdrop, opacity, rise, moving) = entrance(modal.opened, now);
+        let (scale, scaling) = crate::motion::modal_scale(modal.opened, now);
+        let moving = moving || scaling;
         if moving {
             window.request_animation_frame();
         }
@@ -434,6 +454,7 @@ impl WaftApp {
                 // WebKit for the danger fixture), which moves its ✕ to where the app draws it.
                 div()
                     .id("security-modal-close")
+                    .relative()
                     .size(px(28.))
                     .flex()
                     .items_center()
@@ -441,7 +462,8 @@ impl WaftApp {
                     .rounded(px(8.))
                     .hover(move |s| s.bg(wash))
                     .child(icon("x", 16., t.ink_2))
-                    .on_click(cx.listener(|app, _, window, cx| app.close_security_modal(Some(window), cx))),
+                    .when(ringed(text::Control::Close), |d| d.child(press_ring(t)))
+                    .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Close, window, cx))),
             );
 
         // Body: the model's hints, the sender's domain and authentication, the trackers blocked,
@@ -489,7 +511,7 @@ impl WaftApp {
             let domain = if health.domain.is_empty() { lang.t("未知") } else { health.domain.clone() };
             let failed = m.auth == Some(Auth::Done(SenderDomainAuth::ProviderDmarcFail));
             let pending = m.auth == Some(Auth::Pending);
-            let verify_mount = m.mount.clone();
+            let verify_ring = ringed(text::Control::Verify);
             let cells = text::domain_cells(lang, Some(a));
             sections.push(
                 div()
@@ -537,16 +559,13 @@ impl WaftApp {
                                     div().flex().child(
                                         div()
                                             .id("security-verify")
+                                            .relative()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(t.accent_text)
                                             .underline()
                                             .child(lang.t(if pending { "正在核验…" } else { "核验这封邮件的发件域" }))
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                if !pending {
-                                                    app.verify_sender(&verify_mount, false, cx);
-                                                    cx.notify();
-                                                }
-                                            })),
+                                            .when(verify_ring, |d| d.child(button_ring(t)))
+                                            .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Verify, window, cx))),
                                     ),
                                 )
                             }),
@@ -695,22 +714,37 @@ impl WaftApp {
                     .into_any_element(),
             );
         }
+        // `waftmail-scroll min-h-0 overflow-y-auto`: taller than the window allows, it scrolls
+        // with the app's scrollbar (its 10px gutter taken off the width while it overflows).
+        let scroll = Source::Div(&modal.scroll);
+        let gutter = gutter_px(&scroll);
+        let bar = scrollbar(t, Source::Div(&modal.scroll), 0.);
         let body = div()
-            .id("security-modal-body")
+            .relative()
             .min_h_0()
             .flex_shrink(1.)
-            .overflow_y_scroll()
-            .track_scroll(&modal.scroll)
-            .p(px(20.))
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .children(sections);
+            .child(
+                div()
+                    .id("security-modal-body")
+                    .min_h_0()
+                    .flex_shrink(1.)
+                    .overflow_y_scroll()
+                    .track_scroll(&modal.scroll)
+                    .mr(gutter)
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .children(sections),
+            )
+            .children(bar);
 
         // Footer: 查询域名记录, 配置 AI; AI 深度复核, 将这封邮件移入垃圾邮件.
-        let lookup_id = m.mount.id.clone();
         let refresh = icon("refresh-cw", 12., t.ink_2);
-        let refresh = if m.loading {
+        // `animate-spin`, still under Reduce Motion.
+        let refresh = if m.loading && !crate::motion::reduced_motion() {
             refresh
                 .with_animation(
                     "security-lookup-spin",
@@ -721,16 +755,12 @@ impl WaftApp {
         } else {
             refresh.into_any_element()
         };
-        let loading = m.loading;
-        let lookup = press_button(t, "security-lookup", lang.t("查询域名记录"), Some(refresh), Variant::Ghost, Size::Sm, false, None, loading)
+        let lookup = press_button(t, "security-lookup", lang.t("查询域名记录"), Some(refresh), Variant::Ghost, Size::Sm, false, None, m.loading)
+            .relative()
+            .when(ringed(text::Control::Lookup), |d| d.child(press_ring(t)))
             .tooltip(crate::compose::tooltip::tip(lang.t("通过公共 DNS 解析器查询发件域名的 MX、SPF 和 DMARC 记录"), t, t.dark))
             .tooltip_show_delay(crate::compose::tooltip::DELAY)
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if !loading {
-                    app.lookup_domain_records(&lookup_id, false, cx);
-                    cx.notify();
-                }
-            }));
+            .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Lookup, window, cx)));
         let configure = (!m.ai_enabled).then(|| {
             press_button(
                 t,
@@ -743,12 +773,11 @@ impl WaftApp {
                 None,
                 false,
             )
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.close_security_modal(Some(window), cx);
-                app.open_settings(Some("ai"), window, cx);
-            }))
+            .relative()
+            .when(ringed(text::Control::ConfigureAi), |d| d.child(press_ring(t)))
+            .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::ConfigureAi, window, cx)))
         });
-        let (review_id, ai_loading) = (m.mount.id.clone(), m.ai_loading);
+        let ai_loading = m.ai_loading;
         let review = press_button(
             t,
             "security-deep-review",
@@ -760,13 +789,11 @@ impl WaftApp {
             None,
             ai_loading,
         )
-        .on_click(cx.listener(move |app, _, window, cx| {
-            if !ai_loading {
-                app.review_with_ai(&review_id, window, cx)
-            }
-        }));
+        .relative()
+        .when(ringed(text::Control::Review), |d| d.child(press_ring(t)))
+        .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Review, window, cx)));
         let spam = ((danger || caution) && !m.mount.is_spam && !m.mount.is_draft).then(|| {
-            let (mount, moving) = (m.mount.clone(), m.moving);
+            let moving = m.moving;
             press_button(
                 t,
                 "security-modal-spam",
@@ -778,11 +805,9 @@ impl WaftApp {
                 None,
                 moving,
             )
-            .on_click(cx.listener(move |app, _, window, cx| {
-                if !moving {
-                    app.handle_spam(&mount, true, window, cx)
-                }
-            }))
+            .relative()
+            .when(ringed(text::Control::Spam), |d| d.child(press_ring(t)))
+            .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Spam, window, cx)))
         });
         let footer = div()
             .flex_none()
@@ -834,15 +859,10 @@ impl WaftApp {
                     .backdrop_blur(px(4.))
                     .occlude()
                     .track_focus(&modal.focus)
-                    .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| {
-                        if e.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            app.close_security_modal(Some(window), cx);
-                        }
-                    }))
+                    .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.security_modal_key_down(e, window, cx)))
                     // A press beside the dialog closes it (Radix's outside press).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, window, cx| app.close_security_modal(Some(window), cx)))
-                    .child(panel),
+                    .child(gpui::scaled(scale, panel)),
             )
             .with_priority(2)
             .into_any_element(),
@@ -863,4 +883,30 @@ pub(crate) fn row_shield(t: &Theme, risk: Option<&str>) -> Option<AnyElement> {
         _ => return None,
     };
     Some(icon("shield-alert", 14., color).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn under_reduce_motion_the_panel_fades_in_without_rising() {
+        // ModalDialog under `reducedMotion="user"`: `y` and `scale` jump; the backdrop's and the
+        // panel's opacities still run.
+        crate::motion::with_reduced_motion(true, || {
+            let opened = Instant::now();
+            let (backdrop, opacity, rise, moving) = entrance(opened, opened + Duration::from_millis(60));
+            assert!(backdrop > 0. && backdrop < 1., "{backdrop}");
+            assert!(opacity > 0. && opacity < 1., "{opacity}");
+            assert_eq!(rise, 0.);
+            assert!(moving);
+            let (backdrop, opacity, rise, moving) = entrance(opened, opened + Duration::from_secs(3));
+            assert_eq!((backdrop, opacity, rise, moving), (1., 1., 0., false));
+        });
+        crate::motion::with_reduced_motion(false, || {
+            let opened = Instant::now();
+            let (_, _, rise, _) = entrance(opened, opened + Duration::from_millis(60));
+            assert!(rise > 0., "{rise}");
+        });
+    }
 }

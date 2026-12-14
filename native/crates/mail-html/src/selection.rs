@@ -474,6 +474,11 @@ impl Model {
         self.dom_point(doc, pos, if start { Affinity::Downstream } else { Affinity::Upstream })
     }
 
+    /// [`Model::pos`], for the document's other modules.
+    pub(crate) fn pos_pub(&self, doc: &BaseDocument, point: DomPoint) -> Option<Pos> {
+        self.pos(doc, point)
+    }
+
     /// A DOM point as a position, if its content is still laid out.
     fn pos(&self, doc: &BaseDocument, point: DomPoint) -> Option<Pos> {
         if self.root_of.contains_key(&point.node) || self.atom_of.contains_key(&point.node) {

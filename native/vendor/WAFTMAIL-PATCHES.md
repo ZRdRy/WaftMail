@@ -257,6 +257,15 @@ three named unit tests that check the changed behaviour directly. Any other fail
 - Fragments end before the white space hanging at the end of a line
   (`node::HangingWhitespace`), as in WebKit, so a padded inline's background doesn't
   cover a trailing space.
+- **A fragment on a line without text** (`text/parley/inline.rs` `inline_fragments`). An
+  inline whose fragment has no glyph run of its own takes the line's first run's metrics, as
+  before; on a line with no text at all (an inline holding only an inline-block or image) it
+  now takes the content area of its own font at the line's baseline
+  (`parley::Layout::style_content_extents`), as WebKit paints it, where it took the whole line
+  box. `<font style="background: #fff url(…)">` around a 100px inline-block painted white
+  under the whole block; WebKit paints a strip of the font's height at the baseline
+  (corpus-random-with-has-6: 0.511% → 0.209% at 1x, 0.507% → 0.207% at 2x, no sample worse).
+  Tests: `crates/mail-html/tests/inline_backgrounds.rs`.
 
 ### Layout units (`layout/inline/layout.rs`)
 - The height of inline content and the position of each atomic inline in it are rounded
@@ -344,6 +353,18 @@ three named unit tests that check the changed behaviour directly. Any other fail
   baseline of the first line of the block the content begins with (`<li><h2>`), or of a line
   in the item's font for a line holding just the marker. Before, it stood at the item's top
   with its own font's baseline whenever the item wasn't an inline formatting context itself.
+- Outside `disc`, `circle` and `square` markers are shapes drawn as WebKit 625
+  draws them (`RenderListMarker`), not the bullet glyphs of a font (`layout/list.rs`
+  `ListItemLayout::marker_ascent`, blitz-paint `render.rs` `draw_marker`). With A the
+  ascent of the item's first available font (as WebKit's `FontMetrics::ascent`), the shape
+  is `(A * 2 / 3 + 1) / 2` wide and tall, its left edge `round(A) * 2 / 3 + 7` px (integer
+  division) before the item's border box, its top `A / 2` above the line's baseline: a
+  filled ellipse, a 1px stroked ellipse or a filled square, in the item's text colour.
+  Measured on WebKit's 2x drawing of the translation sample (SF at 14.5px, A = 14.0186): a
+  disc 10.32 device px across with its centre at x = 17.174 (the formula: 10.35 and 17.173);
+  the font's bullet was 9.73 device px across, centred at 19.86. The disc and circle are
+  paths, not rounded quads, since a painter snaps a quad to device pixels and WebKit's
+  ellipse keeps its fractional edges. Inside markers keep the glyph.
 - The text of a `display: contents` element is set in the element's style (font, size, weight,
   colour), without its `vertical-align`, also when it sits in a split inline: the element has
   no box, but its text inherits from it. Upstream set it in the enclosing inline's style.
@@ -529,6 +550,13 @@ blitz-paint draws it (`render/broken_image.rs`).
   every border style. Replaces upstream's per-run background fill, which covered no padding
   and drew no inline borders. The fragments come from blitz-dom's `node::inline_fragments`,
   which the scrollable overflow of inline content uses too.
+- A fragment of an inline with a background image paints its whole background (colour and
+  image layers, `draw_background`) in the fragment's box, as WebKit paints each fragment; one
+  without an image fills the colour as before. Upstream filled only the colour, so
+  `<font style="background: #fff url(half-transparent blue)">` came out white where WebKit
+  shows light blue. On the reader's 82 samples (headless, with the fragment change above in
+  both): total 3.85 → 2.77 at 1x and 3.58 → 2.50 at 2x, 16 samples better (corpus-random-2
+  0.295% → 0.016%, with-has-5 0.195% → 0.001%, with-has-6 0.209% → 0.062%), none worse.
 - A split inline doesn't paint its own box.
 - **Rounded images** (`render.rs`). A replaced element with `border-radius` is clipped to
   the curve of its content edge (css-backgrounds-3 §5.3), raster and SVG images alike, so
@@ -546,10 +574,10 @@ blitz-paint draws it (`render/broken_image.rs`).
     strip is a polygon already cut to the corner ellipses (`outline_strips`), because an
     embedder's painter may clip to rectangles only. A unit test checks the coverage against
     WebKit's pixels at a corner;
-  - for a failed load, WebKit's broken-image icon (16 CSS px), centred in the box less the
-    outline, when it fits there. Its pixels (`broken_image_1x.rgba`, `broken_image_2x.rgba`,
-    16 and 32 px square, opaque) were captured from a WKWebView at device scales 1 and 2 over
-    white and over black; WebKit takes the 2x icon from a device scale of 2;
+  - for a failed load, a broken-image icon (16 CSS px) like WebKit's, centred in the box less
+    the outline, when it fits there. It is drawn as vector shapes (`draw_icon`: a blue frame,
+    a white ring, a blue square and a white "?"), not from WebKit's pixels, so it is sharp at
+    any scale;
   - the alt text in the element's colour and font, its baseline the font's ascent (rounded up
     to a 64th of a px, `LayoutUnit::fromFloatCeil`)
     plus 2px less the outline below the box's top, 2px less the outline in (from the box's
@@ -599,6 +627,23 @@ blitz-paint draws it (`render/broken_image.rs`).
 - **Line metrics as WebKit reads them** (`platform_metrics.rs`). Ascent, descent and line
   gap follow CoreText's rules per font (hhea versus OS/2 typo metrics, the system UI
   font's cascade metrics). All 29 font families in the line-height fixture match WebKit.
+- **Advances of a variable font keep their fraction** (`shape/shaped_text.rs`
+  `advance_fractions`, `shape/shaper.rs`, `shape/reshape.rs`). HarfRust gives a glyph its
+  advance at the instance's coordinates (`hmtx` plus the `HVAR` delta) rounded to a whole
+  font unit; CoreText, whose advances WebKit lays out with, keeps the fraction. The part
+  rounded away is added back to each glyph that has an advance. San Francisco Bold (`wght`
+  700, half-way between masters) has "e", "f", "n", "y" and others a half unit narrower
+  than they were: the h1 "We’re simplifying our plans" at 29px ended 0.064px further right
+  than WebKit's, so at 2x "o", "u" and the last "s" were drawn a device pixel to the right of
+  WebKit's (glyph x from the reader's scene: 237.0410 against CoreText's 236.9986 for "o").
+  Fonts at their default instance have whole advances and don't change. With it the h1's
+  glyph positions equal CoreText's to 0.00002px. The 82 reader samples, with and without
+  it on the same build: 8562 → 8276 layout boxes away from WebKit's (29 samples closer, 3 a
+  little further, by under 0.1px in all); differing pixels 4.63 → 4.38 at 1x (16 better,
+  7 worse by at most 0.03 points) and 4.46 → 4.12 at 2x (19 better, 3 worse). The worst,
+  fixture-14 (0.23 → 0.30 at 2x), is a table whose column widths now equal WebKit's, while a
+  first column 1/8px narrower than WebKit's (Arial, unrelated) moves a 1px border onto the
+  other device pixel. Layout costs 1.5–4.8% more (fastest of 30 runs of five large samples).
 - **Tracking as CoreText applies it** (`platform_metrics::applies_tracking`,
   `shape/shaper.rs`). On macOS a font's `trak` table is applied to the hidden system UI
   fonts, and to a variable font asked for a `wght` other than that of the instance it was
@@ -733,6 +778,22 @@ blitz-paint draws it (`render/broken_image.rs`).
   builders) passes `LineBreaking` (see parley_engine) through.
 - **The ideographic space doesn't hang** (`layout/whitespace.rs`). WebKit counts U+3000 at
   the end of a line at its full width, so `合　　计` is as wide as `合　　` at min-content.
+- **Tab stops** (`layout/whitespace.rs` `preserved_tab_advance`, used by `layout/line_break.rs`,
+  `layout/alignment.rs` and the content widths in `layout/data.rs`). A tab under
+  `white-space: pre`, `pre-wrap` or `break-spaces` reaches the next tab stop, measured from the
+  line's start, as in WebKit's `FontCascade::tabWidth`. Stops are 8 spaces apart; the initial
+  `tab-size` is used because Blitz doesn't map `tab-size`. If less than half a space would be
+  left, the tab goes on to the following stop. Before this, every tab took one space, so
+  tab-aligned columns in plain-text mail (Gmail and Outlook deliver it as a bare `<pre>`) didn't
+  line up.
+  - The breaker counts the widened advance in the line's x, and so in the line width.
+  - Alignment adds the difference as a gap after the tab, on lines that have one, so glyph and
+    cluster positions follow.
+  - The min- and max-content widths count it from their own line starts.
+  - The space is the tab's own shaped advance: the system fonts the reader uses map the tab to
+    their space glyph.
+  - Positions are counted in visual item order, which is the logical order except in
+    right-to-left lines.
 - **Emoji after the system UI font** (`shape/mod.rs`). The system font cascades emoji to its
   hidden Apple Color Emoji variant, which WebKit takes for emoji after `system-ui` in the
   stack; it goes right after the UI family. Other stacks get Apple Color Emoji.
@@ -818,7 +879,9 @@ blitz-paint draws it (`render/broken_image.rs`).
 - **`Layout::distribute_space_around`** (`layout/alignment.rs`). Spreads a one-line layout
   over a width as `ruby-align: space-around`: a share after each word separator and between
   CJK characters, half a share at each end, centred when there are none.
-  **`Layout::root_content_extents`** gives the root font's exact ascent and text box descent.
+  **`Layout::root_content_extents`** gives the root font's exact ascent and text box descent;
+  **`Layout::style_content_extents`** gives the same for the style at an index (blitz-dom's
+  fragments of inlines on lines without text).
 
 ## parley_web
 - **Shaping splits after pending white space** (`collapse.rs`, `builder.rs`).
@@ -1039,6 +1102,12 @@ blitz-paint draws it (`render/broken_image.rs`).
     - So the 82 reader samples came out byte-identical at 2x three ways: without the defaults,
       with them, and with them reaching mail.
     - The override still keeps mail's font ids apart from the interface's.
+  - **The compose editor.** TipTap injects `.ProseMirror { font-variant-ligatures: none;
+    font-feature-settings: "liga" 0 }`, which replaces the inherited four, so the editor has
+    the closed "4". crates/rich-text's fonts name the four off (`("cv02", 0)` and so on), so
+    the defaults never reach them, wherever the editor shapes text. Without that, the defaults
+    took the forwarded mail's body region in the compose suite from 0.76% to 1.16% (1x, on
+    screen).
   - **Left as they are.** Preflight resets the features on `code`, `kbd`, `samp` and `pre`.
     - Those are SF Mono in the app, which has none of the four (checked glyph by glyph).
     - The only `kbd` that isn't monospaced is the first-run tour's key cap. Its keys (E, L, R,
@@ -1051,6 +1120,8 @@ blitz-paint draws it (`render/broken_image.rs`).
       the window's cache keeps the two apart, and that `tnum` adds to the defaults.
     - `widgets::tests::interface_font_features_are_the_stylesheets` checks the app's list
       against src/styles/index.css, and that the stylesheet sets features nowhere else.
+    - rich-text's `the_interface_features_are_off_in_the_editor` checks that the editor names
+      each of the stylesheet's features off.
 
 - **Backdrop filters** (`style.rs` `BackdropFilter`, `Style::paint`; `styled.rs`
   `backdrop_blur`, `backdrop_saturate`, `backdrop_filter`; `window.rs` `paint_backdrop`,
@@ -1213,12 +1284,61 @@ blitz-paint draws it (`render/broken_image.rs`).
   text, as `lang` on an HTML page. Line breaking follows it (process-wide), and the platform
   text system makes its system UI font for it (see gpui_platform_apple). Changing it clears
   the resolved fonts and bumps the font generation, so text is laid out again.
+- **Caches given back with no window open** (`app.rs` `App::forget_loaded_assets`,
+  `text_system.rs` `TextSystem::forget_layout_caches`). The desktop app's page is closed
+  when its hidden main window has been away for 120 s, and its memory goes with it. The
+  native client closes the window then too (src/system/release.rs), but GPUI keeps every
+  loaded asset (`loading_assets`, never trimmed) and the glyph bounds and line wrappers'
+  character widths for the life of the application. These two calls drop them; they are
+  worked out again when the window is built. The client calls them only when no window of
+  its own is left (a compose window keeps them).
+- **`transform: scale()` at paint time** (`scene.rs` `PaintScale`, `Scene::paint_scale`;
+  `window.rs` `Window::with_paint_scale`, `insert_hitbox`, `paint_path`; `path_builder.rs`
+  `Path::scaled`; `elements/scaled.rs` `scaled`). Upstream has no transform for a subtree,
+  so React's `scale` animations (ModalDialog's 0.96 → 1, the flow cards' 0.95–0.99) were left
+  out. `scaled(s, child)` draws `child` at `s` about a point of its box (its centre unless
+  `.origin(x, y)` says otherwise); its layout is untouched. While a scale is active every
+  primitive inserted into the scene is moved and sized as it goes in: quads (bounds, corner
+  radii, border widths), shadows (bounds, blur, shape), underlines (thickness), glyphs and
+  icons (bounds; a sprite's own rotation is conjugated, `S T S⁻¹`), pictures, surfaces,
+  native views and backdrop filters (bounds, radii, blur). Paths are scaled in logical
+  pixels before they are binned into tiles. Content masks set inside the subtree are scaled
+  and stay within the mask outside it, as a clip outside a transformed element isn't
+  transformed. Hitboxes inserted inside are stored where they are drawn, so hover and clicks
+  find a scaled element where it is on screen while it animates; the element itself keeps
+  its unscaled bounds to paint with. Scales nest. Replayed paint ranges (cached views) are
+  not scaled again.
+  - **Renderers.** The transform is applied on the CPU before batching, so Metal, the
+    Windows renderer and wgpu draw it with no shader change. Glyph and icon rasters are
+    the ones made for the unscaled size, stretched by the atlas samplers' linear filtering
+    (as a browser draws text while a transform animates); they are not re-rasterized.
+  - **At rest.** A scale of exactly 1 calls straight through: what is painted is the same,
+    byte for byte, as without the wrapper (`test_paint_scale_moves_what_is_painted`).
+  - **Tests.** `scene.rs` `paint_scales_move_and_size_about_their_origin` (origin, nesting,
+    device pixels, masks, rotations, path curves, quads); `window.rs`
+    `test_paint_scale_moves_what_is_painted` (at 1, 1.25, 1.5, 2 and 3x) and
+    `test_scaled_elements_are_hit_where_they_are_drawn` (a click beside the drawn box misses,
+    one inside it hits; at rest the layout box is hit).
 
 ## gpui_platform_apple
 - **Font smoothing off** (`text_system.rs` `rasterize_glyph`). A glyph asked for with
   dilation `NO_FONT_SMOOTHING` is drawn with `CGContextSetShouldSmoothFonts(false)`, as
   WebKit draws `-webkit-font-smoothing: antialiased` text (see "Font smoothing switch" under
   gpui). Dilation 0 keeps upstream's drawing, which Core Graphics smooths.
+- **Glyph bounds at the drawn size** (`text_system.rs` `raster_bounds`). A glyph's bitmap is
+  sized from its bounding box in the font made at the size it is drawn at
+  (`CTFontGetBoundingRectsForGlyphs` on the copy `rasterize_glyph` draws with), rounded out
+  and widened by a pixel on each side as before. font-kit measured it in the font at the size
+  it was loaded at; San Francisco's optical size follows the size from 17pt up, so above that
+  the outlines drawn weren't the ones measured. Bold "r" starts 146 font units right of its
+  origin at 16pt (`opsz` 17) and 95 at 29pt: 0.72px further left at 29px, 1.44 device px on a
+  2x display, past the 1px margin, so the 2x h1 of a mail lost the first column of every stem
+  ("r", "m", "n", "p", "l", "’"). Windows and Linux measure the glyph run they draw, so they
+  have no such gap. Test: `glyph_raster_bounds` (every glyph's bitmap holds all the ink
+  CoreText draws for it, regular, bold and italic San Francisco from 12 to 64px at 1x and 2x;
+  with the old bounds 220 of its 1536 bitmaps lose ink). The reader samples at 2x: 4.50 →
+  4.48 (5 better, none worse); at 1x unchanged; the main window's reader body at 2x 0.02 →
+  0.00, its interface text unchanged.
 - **Images filtered as Core Graphics filters them** (`shaders.metal`
   `polychrome_sprite_fragment`, `sample_atlas_premultiplied`). A scaled image was sampled from
   the straight-alpha atlas with the hardware's bilinear filter. That mixed in neighbouring
@@ -1394,6 +1514,46 @@ blitz-paint draws it (`render/broken_image.rs`).
     machine the test runs on (fallbacks differ between macOS versions): all within 0.01px on
     macOS 27.0.1. `system_font_cjk_punctuation` and `system_font_cjk_symbols` (no language
     set) pass unchanged.
+- **Kana in the Japanese UI font whatever the language** (`text_system.rs` `KanaFallback`,
+  `kana_ranges`, `kana_fallback`, `layout_line`).
+  - **What.** In a run of a system UI face, a kana character (Hiragana, Katakana and their
+    extension, halfwidth and supplement blocks) that neither the face nor a font of its cascade
+    list before the Japanese UI font has is set in the face CoreText falls back to for Japanese
+    (`CTFontCreateForStringWithLanguage` with `ja`: `.HiraKakuInterface-W4`, W5 at 500 and 600,
+    W6 at 700). Only when the first font of the cascade list
+    (`CTFontCopyDefaultCascadeListForLanguages` for the language) with kana is the Japanese
+    one, and not for Japanese, where CoreText falls back to it already.
+  - **Why.** WebKit makes `-apple-system` the UI font followed by every font of that cascade
+    list (`FontCascadeDescription::effectiveFamilyAt`) and gives a character the first that has
+    it. Kana are not in the Chinese fonts listed before the Japanese one, so for `en`, `fr`,
+    `es`, `zh-CN` and `zh-Hant` WebKit draws them from Hiragino's interface face (0.923em)
+    like `ja`, where a line CoreText lays out falls back to the CJK Symbols Fallback face
+    (0.949em): "ー" or "あ" was 13.287px at 14px, WebKit's 12.927. A Japanese subject in an
+    English or Chinese interface was wider than WebKit's, and 9 break-all wraps of
+    `text_wrap_webkit` differed (".ー", "’あ", "·ー" at the width where WebKit breaks after
+    the punctuation).
+  - **Measured.** The fonts WebKit picks were read from the probe page of `text_wrap_webkit`'s
+    cases in `WKWebView` (`lang="en"`, the interface's font list): "ー" and "あ" 12.927px,
+    "中" 13.891 (PingFang UI SC, unchanged), "Q ." 18.443. With it all 8,944 wraps of
+    `text_wrap_webkit` match WebKit 625.1.29, and `system_font_language`,
+    `system_font_cjk_punctuation` and `system_font_cjk_symbols` pass.
+- **CJK characters in the cascade font** (`text_system.rs` `CjkFallback`, `cjk_ranges`,
+  `cjk_fallback`, `line_face`, `layout_line`).
+  - **What.** In a run of a system UI face, a character of the CJK blocks (ideographs, CJK
+    punctuation, fullwidth forms; `is_cjk_block`) the face lacks is set in the first font of
+    the face's cascade list for the language that has it, when CoreText would lay it out in
+    another face than that font does. Checked per character and cached per face and size.
+  - **Why.** As for kana above, WebKit falls back through the cascade list: for Chinese the
+    virtual Chinese UI font (".AppleSimplifiedChineseFont"), which draws from PingFang's
+    interface Text face at every size. A line CoreText lays out falls back to the same face
+    up to 19pt but to PingFang's Display face from 20pt, whose ideographs are 0.940em before
+    tracking against the Text face's 0.973em. Measured (semibold "您", advance per em):
+    WebKit 0.991 at 19 and 20, 0.988 at 21, 0.985 at 22–28, 0.979 at 40; CoreText 0.991 at
+    19, then 0.958, 0.955, 0.952, 0.946. The flow card's 20px subject ("Re: Q1 发布计划和评审时间",
+    −0.022em) was 3.5px shorter than WebKit's, and the Latin after CJK shifted with it. Below
+    20pt nothing changes, since both pick the same face.
+  - **Tests.** `apps/waftmail/tests/system_font_cjk_display_sizes.rs` measures CJK texts in
+    `zh-CN`, `zh-Hant`, `en` and `ja` at 13–40px in `WKWebView` on the machine and compares.
 
 ## gpui_platform_windows and gpui_renderer_wgpu
 Vendored only so the Windows backend and the Linux renderer and text system build against the
@@ -1405,6 +1565,17 @@ patched gpui above; nothing they draw is changed.
   on every platform. Checked by building both on GitHub's Windows and Linux runners
   (`.github/workflows/native.yml`); the `FontRun`s built in gpui_renderer_wgpu's own tests are
   not patched, as those tests are not built here.
+
+## gpui_platform_linux
+- **X11 windows where the application puts them** (`src/linux/x11/window.rs`, marked
+  `WAFTMAIL:`). The crates.io source sets no USPosition/USSize in `WM_NORMAL_HINTS`, so a
+  window manager such as Openbox (the Linux CI runner's) places a new window itself, and the
+  main window's place restored from the last run (apps/waftmail src/system/window.rs) was
+  lost. The hints now say the place and size are the application's. The window was also
+  created 2px right of the place asked for (a workaround for a window at the server's default
+  0,0, which is still applied to that case), which moved a kept place 2px further each run;
+  it is now created at the place asked for. Type-checked with scripts/check-cross.sh; run on
+  the Linux CI runner only.
 
 ## Known gaps
 - **Backdrop filters.**
@@ -1429,11 +1600,6 @@ patched gpui above; nothing they draw is changed.
   - CJK text is narrower than WebKit's from 20px up, at every weight, by about 0.034em per
     PingFang glyph: "··· 展开历史引用" by 4.02px at 20px (4.8 at 24px), "，。、：；！？" by
     4.70 (5.60), "第①条" by 1.34 (1.60). Sizes up to 18px match.
-  - Kana in a document that isn't Japanese falls back to a different font than WebKit's:
-    in `zh-CN` "テスト" is 39.86px at 14px against 38.78 (1.1px wider at 11–16px; 41.25 at
-    500). The fallback is CoreText's cascade from the PingFang UI font (the CJK Symbols
-    Fallback face); WebKit's own per-character fallback picks Hiragino (0.923em). With the
-    interface in Japanese (`set_language("ja")`) kana match.
   - The interface's `font-feature-settings: "cv02", "cv03", "cv04", "cv11"` (index.css) isn't
     set on native text. In San Francisco they make "4" 0.53px narrower at 14px ("0123456789"
     82.70px in WebKit, 83.23 without them), which can move a wrap in text with digits.

@@ -87,7 +87,7 @@ function summary(t: (typeof data.threads)[number]): ThreadSummary {
     id: t.id, accountId: account.id, accountColor: account.color, accountEmail: account.email,
     subject: t.subject, snippet: t.snippet, participants: [{ name: t.from[0], email: t.from[1] }],
     lastDate: NOW - t.ago * 60_000, messageCount: t.count ?? 1, isUnread: !!t.unread,
-    isStarred: !!t.starred, isImportant: false, inInbox: true, isArchived: false, isTrash: false,
+    isStarred: !!t.starred, isImportant: false, inInbox: !allInTrash, isArchived: false, isTrash: allInTrash,
     isSpam: false, isSent: false, isDraft: false, hasAttachments: !!t.attachments, trackerCount: 0,
     otpCode: t.otp ?? null, labels: t.labels ?? [], folderId: `${account.id}:inbox`,
     securityRisk: securityRiskFor(t.id),
@@ -233,9 +233,10 @@ export interface MountOptions {
     /**
      * 逐封处理 (the native client's app/flow.rs): entered with the list header's button; the
      * first card, after E pressed once ("flow-mid", the one-time code card) or ten times
-     * ("flow-long", the newsletter), every card done ("flow-done"), and L after one ("flow-snooze").
+     * ("flow-long", the newsletter), every card done ("flow-done"), and L after one ("flow-snooze");
+     * entered while the list's first read is under way ("flow-loading") or has failed ("flow-error").
      */
-    | "flow" | "flow-mid" | "flow-long" | "flow-done" | "flow-snooze"
+    | "flow" | "flow-mid" | "flow-long" | "flow-done" | "flow-snooze" | "flow-loading" | "flow-error"
     /** The first run (first-run-demos.ts): `tour-<n>`, `first-run-seek:<at>[:<exitAt>]`. */
     | `tour-${number}` | `first-run-seek:${string}`
     /**
@@ -245,6 +246,12 @@ export interface MountOptions {
      * person resizing it does, so a width of 740 or less folds the sidebar.
      */
     | "multiselect" | "multiselect-all" | "row-focus" | "resized"
+    /**
+     * Every conversation in the Trash, the Trash open and its second to fourth rows ⌘-clicked
+     * ("multiselect-trash": the batch bar's 恢复); the same three ticked in the Inbox, then V
+     * ("move-picker-multi": the picker's "{0} 个会话").
+     */
+    | "multiselect-trash" | "move-picker-multi"
     /**
      * The list's motion run, for timing it (`LIST_MOTION`, `window.__waftListMotion`); "-reduced"
      * with the system's Reduce motion reported on to motion (`matchMedia` answers it), which the
@@ -261,11 +268,13 @@ export interface MountOptions {
 
 /** `list_threads` fails from now on (the "list-error" demos). */
 let failList = false;
+/** Every conversation is in the Trash (the "multiselect-trash" demo). */
+let allInTrash = false;
 /** The list demos that open nothing in the reader: no list to open it from. */
-const NOTHING_OPEN_DEMOS = ["list-loading", "list-error"];
+const NOTHING_OPEN_DEMOS = ["list-loading", "list-error", "flow-loading", "flow-error"];
 /**
- * The list demos read the list again after the conversation opened was marked read; the
- * database would answer with it read, as the native sample mailbox does.
+ * The list demos (and "multiselect-trash") read the list again after the conversation opened
+ * was marked read; the database would answer with it read, as the native sample mailbox does.
  */
 const LIST_STATE_DEMO = /^list-(loading|error|error-inline|empty-.+|filter-.+|reader-loading)$/;
 const readThreads = new Set<string>();
@@ -789,15 +798,25 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     }
     return;
   }
-  if (demo === "multiselect" || demo === "multiselect-all" || demo === "row-focus" || demo === "resized" || demo === "motion-list" || demo === "motion-list-reduced") {
+  if (demo === "multiselect" || demo === "multiselect-all" || demo === "multiselect-trash" || demo === "move-picker-multi" || demo === "row-focus" || demo === "resized" || demo === "motion-list" || demo === "motion-list-reduced") {
     // The rows in list order (the virtualizer places them by translateY).
     const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-id] > [role=button]")]
       .sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top);
-    if (demo === "multiselect") {
+    if (demo === "multiselect-trash") {
+      await useWaftmailStore.getState().selectFolder("trash");
+      await pause(500);
+    }
+    if (demo === "multiselect" || demo === "multiselect-trash" || demo === "move-picker-multi") {
       for (const row of rows().slice(1, 4)) {
         row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
         await pause(50);
       }
+    }
+    if (demo === "move-picker-multi") {
+      // V with the three ticked (useHotkeys.ts: `openMovePicker(targetIds)`).
+      await pause(300);
+      key(document.body, "v");
+      await pause(300);
     }
     if (demo === "multiselect-all") {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true, cancelable: true }));
@@ -1172,6 +1191,7 @@ const RECEIVE_ONLY = ["settings-accounts-receive-only", "settings-accounts-passw
 
 export function mount(options: MountOptions) {
   fixClock();
+  allInTrash = options.demo === "multiselect-trash";
   if (options.demo?.startsWith("sidebar-tree")) folders = [...data.folders, ...TREE_FOLDERS].map(toFolder);
   // The strip demos: Lumen's server stopped taking its password.
   if (options.demo === "strip-reauth" || options.demo === "strip-password" || options.demo === "motion-strip-password") accounts[1].needsReauth = true;
@@ -1262,7 +1282,7 @@ export function mount(options: MountOptions) {
       case "test_imap_connection": return { ok: false, message: "邮箱服务器拒绝了密码或授权码: AUTHENTICATIONFAILED" };
       case "mutate_threads": {
         const req = (a.req ?? {}) as { threadIds?: string[]; action?: string };
-        if (LIST_STATE_DEMO.test(options.demo ?? "") && req.action === "read") for (const id of req.threadIds ?? []) readThreads.add(id);
+        if ((LIST_STATE_DEMO.test(options.demo ?? "") || allInTrash) && req.action === "read") for (const id of req.threadIds ?? []) readThreads.add(id);
         if (options.demo?.startsWith("flow") && ["archive", "snooze", "trash", "spam"].includes(req.action ?? "")) {
           for (const id of req.threadIds ?? []) flowGone.add(id);
         }
@@ -1270,8 +1290,8 @@ export function mount(options: MountOptions) {
       }
       case "list_threads": {
         // The list demos: the first read never comes back, or fails; an empty system folder.
-        if (options.demo === "list-loading") return new Promise(() => {});
-        if (failList || options.demo === "list-error") throw new Error("list_threads failed");
+        if (options.demo === "list-loading" || options.demo === "flow-loading") return new Promise(() => {});
+        if (failList || options.demo === "list-error" || options.demo === "flow-error") throw new Error("list_threads failed");
         if (options.demo?.startsWith("list-empty-") && a.folderRole !== "inbox") return [];
         if (LIST_STATE_DEMO.test(options.demo ?? "")) {
           const { onlyUnread, hasAttachment } = a as { onlyUnread?: boolean; hasAttachment?: boolean };
@@ -1283,6 +1303,7 @@ export function mount(options: MountOptions) {
         // A label lists what is filed in it; the fixture files everything in the Inbox.
         const folderId = a.folderId as string | undefined;
         return data.threads.filter((t) => !accountId || t.account === accountId).map(summary)
+          .map((s) => (readThreads.has(s.id) ? { ...s, isUnread: false } : s))
           .filter((s) => !folderId || s.folderId === folderId)
           .filter((s) => !(a as { onlyUnread?: boolean }).onlyUnread || s.isUnread)
           .filter((s) => !flowGone.has(s.id));

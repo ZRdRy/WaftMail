@@ -221,6 +221,19 @@ pub fn choose_in_item_menu(cx: &App, entry: &str) -> bool {
     super::macos::menu_choose(item.menu.ns_menu(), &title)
 }
 
+/// The words the menu bar item's menu shows now (its unread line, Open, Compose, Quit), or
+/// the notification-area icon's (Open, Quit); none without either. For tests.
+pub fn shown_labels(cx: &App) -> Vec<String> {
+    let Some(s) = cx.try_global::<Shell>() else { return Vec::new() };
+    if let Some(item) = &s.item {
+        return vec![item.unread.text(), item.open.text(), item.compose.text(), item.quit.text()];
+    }
+    match &s.tray {
+        Some(tray) => vec![tray.open.text(), tray.quit.text()],
+        None => Vec::new(),
+    }
+}
+
 fn relabel(s: &Shell) {
     let Some(item) = &s.item else { return };
     let (open, quit) = words::tray_labels(&s.language);

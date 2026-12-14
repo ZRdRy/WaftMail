@@ -4,6 +4,7 @@
 //! signature editor) are measured boxes (`compose::exact`), as GPUI rounds stated lengths.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     canvas, deferred, div, img, prelude::*, px, AnyElement, App, Context, Div, FontWeight, Image, ImageFormat, KeyDownEvent,
@@ -15,6 +16,7 @@ use super::values::{self, Change, Page};
 use super::{SelectPopup, WaftApp};
 use crate::compose::exact::{exact_box, text_width};
 use crate::i18n::Lang;
+use crate::motion::{Spring, Transition, Tween, EASE_TAILWIND, SPRING_GENTLE, TRANSITION_FAST};
 use crate::scrollbar::GUTTER;
 use crate::theme::{shadows, Shadow, Theme};
 use crate::widgets::{icon, tabular_nums};
@@ -72,6 +74,53 @@ pub const DARK: Palette = Palette {
 const SWITCH_ON: Rgba = hex(0x007aff);
 /// `bg-black/32` behind the dialog.
 const SCRIM: Rgba = rgba(0, 0, 0, 0.32);
+
+/// The 文字大小 preview's `transition-[font-size] duration-150` (Tailwind's default curve).
+const PREVIEW_TWEEN: Tween = Tween { duration: Duration::from_millis(150), ease: EASE_TAILWIND };
+
+/// ModalDialog's entrance: the backdrop fades in over `TRANSITION_FAST`, the panel comes in on
+/// `SPRING_GENTLE` (opacity 0 → 1, 8px up; its scale 0.96 → 1 is `motion::modal_scale`).
+/// Whether it is still moving. Under Reduce Motion the rise jumps (a positional
+/// spring) and the opacities still move, as framer keeps animating opacity then.
+pub(super) fn entrance(opened: Instant, now: Instant) -> (f32, f32, f32, bool) {
+    let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
+    fade.animate(1., opened);
+    let (backdrop, faded) = fade.sample(now);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
+    opacity.retarget(1., opened);
+    let mut rise = Spring::at_rest(SPRING_GENTLE, 8.);
+    rise.retarget(0., opened);
+    let (o, _, o_done) = opacity.sample(now);
+    let (y, _, y_done) = rise.sample(now);
+    (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
+}
+
+/// A page's entrance (`initial={{ opacity: 0.92, y: 4 }}`, `{ duration: 0.14, ease:
+/// EASE_APPLE }`): its opacity, how far below its place it is, and whether it still moves.
+/// Under Reduce Motion it is in place at once and only the opacity moves.
+pub(super) fn page_entrance(shown: Instant, now: Instant) -> (f32, f32, bool) {
+    let mut tween = Transition::at_rest(TRANSITION_FAST, 0.);
+    tween.animate(1., shown);
+    let (p, done) = tween.sample(now);
+    let rise = if crate::motion::reduced_motion() { 0. } else { 4. * (1. - p) };
+    (0.92 + 0.08 * p, rise, !done)
+}
+
+/// The preview's size at `now` as it moves to `size`, from where `last` had it: a CSS
+/// transition over 150 ms (0.01 ms under Reduce Motion, index.css), set off afresh by each new
+/// size. Whether it still moves.
+pub(super) fn preview_step(last: Option<Transition>, size: f32, now: Instant) -> (Transition, f32, bool) {
+    let mut tween = last.unwrap_or_else(|| Transition::at_rest(PREVIEW_TWEEN, size));
+    if tween.target() != size {
+        if crate::motion::reduced_motion() {
+            tween = Transition::at_rest(PREVIEW_TWEEN, size);
+        } else {
+            tween.animate(size, now);
+        }
+    }
+    let (shown, done) = tween.sample(now);
+    (tween, shown, !done)
+}
 
 /// The signature editor's text: 12.5px ink, the placeholder at half its colour (Tailwind's
 /// `::placeholder`), and the system's selection colours.
@@ -187,10 +236,6 @@ pub fn compact_row_line(t: &Theme, subject: &str, snippet: &str) -> AnyElement {
         .text_size(px(11.5))
         .line_height(px(17.25))
         .text_color(t.ink_3)
-        // WebKit puts this line at a fractional y (…4.625 in every row) and draws its glyphs a
-        // pixel lower than GPUI's rounded box does; moved without changing the row's layout.
-        .relative()
-        .top(px(1.))
         .child(gpui::StyledText::new(text).with_highlights([(0..subject.len(), subject_style)]))
         .into_any_element()
 }
@@ -465,7 +510,11 @@ impl WaftApp {
         let p = self.settings_palette();
         let v = &self.settings.values;
         let lang = self.lang;
-        let size = values::preview_size(v.text_zoom);
+        let (tween, size, moving) = preview_step(self.settings.preview.get(), values::preview_size(v.text_zoom), Instant::now());
+        self.settings.preview.set(Some(tween));
+        if moving {
+            window.request_animation_frame();
+        }
         let preview = div()
             .px(px(16.))
             .py(px(12.))
@@ -474,7 +523,7 @@ impl WaftApp {
                     .text_size(px(size))
                     .line_height(px(size * 1.625))
                     .text_color(t.ink_2)
-                    .child(lang.tf("阅读字号预览：安静、清晰、跟手 —— Waft（支持 {0}+ / {0}- 缩放）。", &["⌘"])),
+                    .child(lang.tf("阅读字号预览：安静、清晰、跟手 —— Waft（支持 {0}+ / {0}- 缩放）。", &[values::PRIMARY_MODIFIER])),
             )
             .into_any_element();
         let mut cards = vec![
@@ -1069,6 +1118,13 @@ impl WaftApp {
                 }
             }
         }
+        let now = Instant::now();
+        let (backdrop, opacity, rise, entering) = entrance(self.settings.opened, now);
+        let (scale, scaling) = crate::motion::modal_scale(self.settings.opened, now);
+        let (page_opacity, page_rise, page_entering) = page_entrance(self.settings.page_shown, now);
+        if entering || scaling || page_entering {
+            window.request_animation_frame();
+        }
         let viewport = window.viewport_size();
         // `w-full max-w-[820px] h-[590px] max-h-[86vh]` inside `p-4`.
         let width = (f32::from(viewport.width) - 32.).min(820.);
@@ -1120,8 +1176,13 @@ impl WaftApp {
                     .items_center()
                     .justify_center()
                     .rounded_full()
+                    .group("settings-close")
                     .hover(|s| s.bg(p.control))
-                    .child(icon("x", 16., t.ink_3))
+                    // `text-[var(--waftmail-ink-3)] hover:text-[var(--waftmail-ink)]`.
+                    .child(icon("x", 16., t.ink_3).group_hover("settings-close", {
+                        let ink = t.ink;
+                        move |s| s.text_color(ink)
+                    }))
                     .tooltip(crate::compose::tooltip::tip(lang.t("关闭设置"), t, t.dark))
                     .tooltip_show_delay(crate::compose::tooltip::DELAY)
                     .on_click(cx.listener(|app, _, window, cx| app.close_settings(window, cx))),
@@ -1140,11 +1201,27 @@ impl WaftApp {
                     .bottom_0()
                     .overflow_y_scroll()
                     .track_scroll(&handle)
-                    .child(div().pl(px(28.)).pr(px(28. + gutter)).pt(px(4.)).pb(px(28.)).flex().flex_col().gap(px(20.)).children(cards)),
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(page_rise))
+                            .opacity(page_opacity)
+                            .pl(px(28.))
+                            .pr(px(28. + gutter))
+                            .pt(px(4.))
+                            .pb(px(28.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(20.))
+                            .children(cards),
+                    ),
             )
             .children(thumb);
         let panel = div()
             .id("settings-panel")
+            .relative()
+            .top(px(rise))
+            .opacity(opacity)
             .w(px(width))
             .h(px(height))
             .flex()
@@ -1177,6 +1254,7 @@ impl WaftApp {
                     .justify_center()
                     .p(px(16.))
                     // ModalDialog's backdrop: `bg-black/32` over `backdrop-blur-xs`.
+                    .opacity(backdrop)
                     .bg(SCRIM)
                     .backdrop_blur(px(4.))
                     .occlude()
@@ -1202,7 +1280,7 @@ impl WaftApp {
                     }))
                     // A click beside the dialog closes it (Radix's outside press).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, window, cx| app.close_settings(window, cx)))
-                    .child(panel)
+                    .child(gpui::scaled(scale, panel))
                     .children(select),
             )
             .with_priority(2),
@@ -1239,4 +1317,50 @@ fn page_thumb(t: &Theme, viewport: f32, content: f32, offset: f32) -> Div {
             .bg(thumb)
             .hover(move |s| s.left(px(2.)).w(px(6.)).bg(hover)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::with_reduced_motion;
+
+    #[test]
+    fn the_dialog_comes_in_as_modal_dialog_brings_it() {
+        let opened = Instant::now();
+        let (backdrop, opacity, rise, moving) = entrance(opened, opened + Duration::from_millis(60));
+        assert!(moving && backdrop > 0. && backdrop < 1. && opacity > 0. && opacity < 1. && rise > 0. && rise < 8., "{backdrop} {opacity} {rise}");
+        assert_eq!(entrance(opened, opened + Duration::from_secs(3)), (1., 1., 0., false));
+        // Reduce Motion: in place at once, the opacities still move.
+        with_reduced_motion(true, || {
+            let (_, opacity, rise, moving) = entrance(opened, opened + Duration::from_millis(60));
+            assert!(moving && opacity < 1. && rise == 0., "{opacity} {rise}");
+        });
+    }
+
+    #[test]
+    fn a_page_comes_in_over_140_ms() {
+        let shown = Instant::now();
+        let (opacity, rise, moving) = page_entrance(shown, shown);
+        assert!(moving && (opacity - 0.92).abs() < 1e-6 && (rise - 4.).abs() < 1e-6);
+        let (opacity, rise, moving) = page_entrance(shown, shown + Duration::from_millis(70));
+        assert!(moving && opacity > 0.92 && opacity < 1. && rise > 0. && rise < 4.);
+        assert_eq!(page_entrance(shown, shown + Duration::from_millis(140)), (1., 0., false));
+        with_reduced_motion(true, || assert_eq!(page_entrance(shown, shown + Duration::from_millis(70)).1, 0.));
+    }
+
+    #[test]
+    fn the_preview_size_moves_over_150_ms() {
+        let now = Instant::now();
+        // Drawn first at its size: still.
+        let (tween, size, moving) = preview_step(None, 13.5, now);
+        assert_eq!((size, moving), (13.5, false));
+        // A new size sets it off from where it is.
+        let (tween, size, moving) = preview_step(Some(tween), 16.9, now);
+        assert_eq!((size, moving), (13.5, true));
+        let (_, mid, moving) = preview_step(Some(tween), 16.9, now + Duration::from_millis(75));
+        assert!(moving && mid > 13.5 && mid < 16.9, "{mid}");
+        assert_eq!(preview_step(Some(tween), 16.9, now + Duration::from_millis(150)).1, 16.9);
+        // Reduce Motion: at the new size at once.
+        with_reduced_motion(true, || assert_eq!(preview_step(Some(tween), 12.2, now).1, 12.2));
+    }
 }

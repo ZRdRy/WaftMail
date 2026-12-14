@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mail-html", "crates/mail-view", "crates/waftmail-core", "crates/waftmail-host", "crates/waftmail-keychain", "crates/waftmail-dirs", "crates/waftmail-tls-roots", "crates/remote-images", "apps/reader-prototype", "apps/reader-snapshot", "apps/waftmail", "crates/rich-text", "apps/editor-demo", "crates/launch-intro", "crates/mail-print"]
+members = ["crates/mail-html", "crates/mail-view", "crates/waftmail-core", "crates/waftmail-host", "crates/waftmail-keychain", "crates/waftmail-dirs", "crates/waftmail-tls-roots", "crates/remote-images", "apps/reader-prototype", "apps/reader-snapshot", "apps/waftmail", "crates/rich-text", "apps/editor-demo", "crates/launch-intro", "crates/mail-print", "crates/avif"]
 
 [workspace.package]
 edition = "2021"
@@ -39,3 +39,6 @@ gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 # gpui above (FontRun's letter-spacing; see vendor/WAFTMAIL-PATCHES.md)
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# WAFTMAIL: X11 windows placed where the application asks, so the main window's place is kept
+# between runs (see vendor/WAFTMAIL-PATCHES.md)
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }

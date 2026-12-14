@@ -143,6 +143,10 @@ fn run_demo() -> String {
             break Some(status);
         }
         if started.elapsed() > Duration::from_secs(90) {
+            // Where the app's main thread is stuck, for the log.
+            if let Ok(sampled) = Command::new("/usr/bin/sample").args([&child.id().to_string(), "2"]).output() {
+                println!("sample of the stalled app:\n{}", String::from_utf8_lossy(&sampled.stdout).lines().take(120).collect::<Vec<_>>().join("\n"));
+            }
             let _ = child.kill();
             let _ = child.wait();
             break None;

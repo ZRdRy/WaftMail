@@ -7,9 +7,12 @@
 //! 356px wide, 24px from the window's right and bottom edges, 16px padding and a 1px border;
 //! the newest toast in front, up to two behind it shrunk by 5% each and raised 14px, with
 //! their content hidden; hovering the stack spreads it out 14px apart. Each toast leaves
-//! after 4 s, paused while the pointer is over the stack.
+//! after 4 s, paused while the pointer is over the stack or down on it, or the window is hidden
+//! (sonner's `expanded`, `interacting` and `visibilitychange`; the time left is kept, `crate::deadline::Countdown`).
 
 use std::time::{Duration, Instant};
+
+use crate::deadline::Countdown;
 
 use gpui::{div, prelude::*, px, Context, FontWeight, MouseButton, Rgba, Window};
 
@@ -53,7 +56,7 @@ pub struct Toast {
     description: Option<String>,
     action: Option<(String, MenuAction)>,
     born: Instant,
-    deadline: Instant,
+    timer: Countdown,
     closing: Option<Instant>,
     /// Sonner's `id`: a toast given one is updated in place (the 撤销发送 countdown).
     key: Option<String>,
@@ -65,7 +68,12 @@ pub struct Toaster {
     toasts: Vec<Toast>,
     next_id: u64,
     hovered: bool,
-    hovered_since: Option<Instant>,
+    /// The window is not shown (minimised, hidden, or on macOS fully covered): the page's
+    /// `document.hidden`, which pauses sonner's timers.
+    pub(super) hidden: bool,
+    /// The pointer went down on the stack and hasn't come up on it again (sonner's
+    /// `interacting`, set by `pointerdown` on the list and cleared only by a `pointerup` on it).
+    pressed: bool,
     /// When `hovered` last changed, for the spread-out transition.
     hover_changed: Option<Instant>,
     /// The spinner held at this many seconds into its animation (the "toast-loading" demo,
@@ -133,7 +141,8 @@ fn spinner_canvas(t: f32) -> gpui::AnyElement {
             let (len, thick) = (0.24 * 16., 0.08 * 16.);
             let centre = bounds.origin + gpui::point(px(8. + 0.32), px(8. + 0.016));
             for n in 1..=12 {
-                let opacity = spinner_opacity(n, t);
+                // sonner's reduced-motion rule stops `sonner-spin`: every bar opaque.
+                let opacity = if crate::motion::reduced_motion() { 1. } else { spinner_opacity(n, t) };
                 let angle = (30. * (n - 1) as f32).to_radians();
                 let (cos, sin) = (angle.cos(), angle.sin());
                 let along = 1.46 * len;
@@ -176,13 +185,19 @@ fn ease(t: f32) -> f32 {
     bez((lo + hi) / 2., y1, y2)
 }
 
-/// How long is left until `due`, or `None` once it has come.
-fn time_left(due: Instant, now: Instant) -> Option<Duration> {
-    (now < due).then(|| due - now)
+fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
+    // sonner's `prefers-reduced-motion` rule: `transition: none` on the toasts.
+    if crate::motion::reduced_motion() {
+        return 1.;
+    }
+    (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.)
 }
 
-fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
-    (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.)
+impl Toaster {
+    /// Sonner's `expanded || interacting || isDocumentHidden`.
+    fn paused(&self) -> bool {
+        self.hovered || self.hidden || self.pressed
+    }
 }
 
 impl WaftApp {
@@ -191,8 +206,8 @@ impl WaftApp {
         let now = Instant::now();
         let id = self.toaster.next_id;
         self.toaster.next_id += 1;
-        let deadline = now + LIFETIME;
-        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline, closing: None, key: None });
+        let timer = Countdown::new(LIFETIME, now, self.toaster.paused());
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, timer, closing: None, key: None });
         self.schedule_toast_check(LIFETIME, cx);
         cx.notify();
     }
@@ -202,7 +217,7 @@ impl WaftApp {
         let now = Instant::now();
         let id = self.toaster.next_id;
         self.toaster.next_id += 1;
-        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline: now + lifetime, closing: None, key: None });
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, timer: Countdown::new(lifetime, now, self.toaster.paused()), closing: None, key: None });
         self.schedule_toast_check(lifetime, cx);
         cx.notify();
     }
@@ -221,8 +236,8 @@ impl WaftApp {
         let id = self.toaster.next_id;
         self.toaster.next_id += 1;
         // `Infinity`: far enough away never to come.
-        let deadline = now + Duration::from_secs(60 * 60 * 24 * 365);
-        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, deadline, closing: None, key: Some(key.to_owned()) });
+        let timer = Countdown::new(Duration::from_secs(60 * 60 * 24 * 365), now, self.toaster.paused());
+        self.toaster.toasts.push(Toast { id, kind, title, description: None, action, born: now, timer, closing: None, key: Some(key.to_owned()) });
         cx.notify();
     }
 
@@ -230,6 +245,7 @@ impl WaftApp {
     /// under `key` takes the new kind and title in place and leaves after the usual time (a new
     /// toast when none is shown).
     pub(super) fn settle_toast(&mut self, key: &str, kind: ToastKind, title: String, cx: &mut Context<Self>) {
+        let paused = self.toaster.paused();
         let Some(t) = self.toaster.toasts.iter_mut().find(|t| t.key.as_deref() == Some(key) && t.closing.is_none()) else {
             return self.toast(kind, title, None, cx);
         };
@@ -237,7 +253,7 @@ impl WaftApp {
         t.title = title;
         t.action = None;
         t.key = None;
-        t.deadline = Instant::now() + LIFETIME;
+        t.timer = Countdown::new(LIFETIME, Instant::now(), paused);
         self.schedule_toast_check(LIFETIME, cx);
         cx.notify();
     }
@@ -262,13 +278,14 @@ impl WaftApp {
                 self.toaster.toasts.len() - 1
             }
         };
+        let paused = self.toaster.paused();
         let t = &mut self.toaster.toasts[at];
         t.kind = kind;
         t.title = title;
         t.description = description.filter(|d| !d.is_empty());
         t.action = action;
         t.key = None;
-        t.deadline = Instant::now() + LIFETIME;
+        t.timer = Countdown::new(LIFETIME, Instant::now(), paused);
         self.schedule_toast_check(LIFETIME, cx);
         cx.notify();
     }
@@ -306,31 +323,26 @@ impl WaftApp {
             .toasts
             .iter()
             .filter(|t| t.title == title)
-            .map(|t| match (t.closing, time_left(t.deadline, now)) {
+            .map(|t| match (t.closing, t.timer.due()) {
                 (Some(c), _) => format!("closing for {:?}", now.duration_since(c)),
-                (None, Some(left)) => format!("due in {left:?}"),
-                (None, None) => format!("overdue by {:?}", now.duration_since(t.deadline)),
+                (None, None) => format!("paused with {:?} left", t.timer.left(now)),
+                (None, Some(due)) => match crate::deadline::left(due, now) {
+                    Some(left) => format!("due in {left:?}"),
+                    None => format!("overdue by {:?}", now.duration_since(due)),
+                },
             })
             .collect();
-        format!("hovered {}, {}", self.toaster.hovered, toasts.join("; "))
+        format!("hovered {}, hidden {}, {}", self.toaster.hovered, self.toaster.hidden, toasts.join("; "))
     }
 
     fn schedule_toast_check(&mut self, after: Duration, cx: &mut Context<Self>) {
         // Set after the deadline the check is for, so never before it.
         let due = Instant::now() + after;
         cx.spawn(async move |this, cx| {
-            // A timer can go off before its time as `Instant` counts it: Windows' thread-pool
-            // timers run on the system clock tick (15.6 ms), `Instant` on the performance
-            // counter. A check that came early would find its toast not yet due and nothing
-            // would look again, so the toast would stay (sonner's setTimeout just closes it).
-            let mut wait = after;
-            loop {
-                cx.background_executor().timer(wait).await;
-                match time_left(due, Instant::now()) {
-                    Some(left) => wait = left,
-                    None => break,
-                }
-            }
+            // Not before `due`: a check that came early (a timer can, on Windows) would find
+            // its toast not yet due and nothing would look again, so the toast would stay
+            // (sonner's setTimeout just closes it).
+            crate::deadline::until(cx.background_executor(), due).await;
             let _ = this.update(cx, |app, cx| app.check_toasts(cx));
         })
         .detach();
@@ -339,10 +351,9 @@ impl WaftApp {
     /// Starts closing the toasts whose time is up and drops the ones that have left.
     fn check_toasts(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let hovered = self.toaster.hovered;
         let mut changed = false;
         for t in &mut self.toaster.toasts {
-            if t.closing.is_none() && !hovered && now >= t.deadline {
+            if t.closing.is_none() && t.timer.is_up(now) {
                 t.closing = Some(now);
                 changed = true;
             }
@@ -350,6 +361,12 @@ impl WaftApp {
         let before = self.toaster.toasts.len();
         self.toaster.toasts.retain(|t| t.closing.is_none_or(|c| now.duration_since(c) < UNMOUNT));
         changed |= self.toaster.toasts.len() != before;
+        if self.toaster.toasts.is_empty() {
+            // The stack's area is gone, and with it any word of the pointer leaving: the next
+            // toast starts counting (sonner resets `expanded` when one toast or none is left).
+            self.toaster.hovered = false;
+            self.toaster.pressed = false;
+        }
         if self.toaster.toasts.iter().any(|t| t.closing.is_some()) {
             self.schedule_toast_check(UNMOUNT, cx);
         }
@@ -377,25 +394,54 @@ impl WaftApp {
     }
 
     fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.toaster.hovered == hovered {
+        // Sonner's `onMouseLeave` keeps the stack expanded while the pointer is down on it.
+        if self.toaster.hovered == hovered || (!hovered && self.toaster.pressed) {
             return;
         }
-        let now = Instant::now();
+        let was = self.toaster.paused();
         self.toaster.hovered = hovered;
-        self.toaster.hover_changed = Some(now);
-        if hovered {
-            self.toaster.hovered_since = Some(now);
-        } else if let Some(since) = self.toaster.hovered_since.take() {
-            // The timers were paused while the pointer was over the stack.
-            let paused = now.duration_since(since);
-            for t in &mut self.toaster.toasts {
-                t.deadline += paused;
-            }
-            if let Some(next) = self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.deadline).min() {
-                self.schedule_toast_check(next.saturating_duration_since(now), cx);
+        self.toaster.hover_changed = Some(Instant::now());
+        self.toasts_paused_or_not(was, cx);
+        cx.notify();
+    }
+
+    /// The pointer down on the stack (`pointerdown`) or up on it again (`pointerup`).
+    fn set_toasts_pressed(&mut self, pressed: bool, cx: &mut Context<Self>) {
+        if self.toaster.pressed == pressed {
+            return;
+        }
+        let was = self.toaster.paused();
+        self.toaster.pressed = pressed;
+        self.toasts_paused_or_not(was, cx);
+        cx.notify();
+    }
+
+    /// The window shown or hidden (`visibilitychange`): the timers stop while it is hidden.
+    pub(super) fn set_toasts_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.toaster.hidden == hidden {
+            return;
+        }
+        let was = self.toaster.paused();
+        self.toaster.hidden = hidden;
+        self.toasts_paused_or_not(was, cx);
+    }
+
+    /// The timers stopped as a pause begins, and started for what they had left as it ends.
+    fn toasts_paused_or_not(&mut self, was: bool, cx: &mut Context<Self>) {
+        let (now, paused) = (Instant::now(), self.toaster.paused());
+        if paused == was {
+            return;
+        }
+        for t in &mut self.toaster.toasts {
+            if paused {
+                t.timer.pause(now);
+            } else {
+                t.timer.resume(now);
             }
         }
-        cx.notify();
+        if let Some(next) = self.toaster.toasts.iter().filter(|t| t.closing.is_none()).filter_map(|t| t.timer.due()).min() {
+            self.schedule_toast_check(next.saturating_duration_since(now), cx);
+        }
     }
 
     /// The height a toast takes: its title (wrapped to the space the icon and button leave)
@@ -468,7 +514,7 @@ impl WaftApp {
         };
         let mut animating = spread > 0. && spread < 1.;
         // A loading toast's spinner turns while it is shown.
-        animating |= self.toaster.spinner_at.is_none() && self.toaster.toasts.iter().any(|t| t.kind == ToastKind::Loading);
+        animating |= self.toaster.spinner_at.is_none() && !crate::motion::reduced_motion() && self.toaster.toasts.iter().any(|t| t.kind == ToastKind::Loading);
 
         let count = self.toaster.toasts.len();
         let mut layers = Vec::new();
@@ -531,7 +577,10 @@ impl WaftApp {
                             .top(px(bottom - span))
                             .w(px(WIDTH))
                             .h(px(span))
-                            .on_hover(cx.listener(|app, hovered: &bool, _, cx| app.set_toasts_hovered(*hovered, cx))),
+                            .on_hover(cx.listener(|app, hovered: &bool, _, cx| app.set_toasts_hovered(*hovered, cx)))
+                            // Not occluding: the toasts under it still take their clicks.
+                            .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.set_toasts_pressed(true, cx)))
+                            .on_mouse_up(MouseButton::Left, cx.listener(|app, _, _, cx| app.set_toasts_pressed(false, cx))),
                     ),
             )
             // Above menus (2), below the confirmation dialog (4), which the app shows in the
@@ -704,9 +753,9 @@ mod tests {
     fn a_check_that_comes_early_waits_for_the_rest() {
         let due = Instant::now() + Duration::from_millis(7000);
         // A Windows thread-pool timer one clock tick early: 15.6 ms still to wait.
-        assert_eq!(time_left(due, due - Duration::from_micros(15_600)), Some(Duration::from_micros(15_600)));
-        assert_eq!(time_left(due, due), None);
-        assert_eq!(time_left(due, due + Duration::from_millis(3)), None);
+        assert_eq!(crate::deadline::left(due, due - Duration::from_micros(15_600)), Some(Duration::from_micros(15_600)));
+        assert_eq!(crate::deadline::left(due, due), None);
+        assert_eq!(crate::deadline::left(due, due + Duration::from_millis(3)), None);
     }
 
     #[test]

@@ -13,7 +13,11 @@
 //!
 //! Usage: waftmail-native [--lang zh-CN|en|ja|zh-Hant|fr|es] [--theme light|dark|system]
 //!                        [--size WxH] [--select THREAD_ID] [--backdrop]
-//!                        [--data-dir DIR [--seed | --seed-large N] [--keychain native-dev]]
+//!                        [--data-dir DIR [--seed | --seed-large N] [--keychain native-dev]
+//!                         [--web-storage DIR]]
+//!
+//! `--web-storage DIR` brings the desktop app's WebView localStorage in DIR into the data
+//! directory, once (src/web_storage.rs).
 //!
 //! `--seed-large N` fills an empty data directory with the sample mailbox and N more made-up
 //! conversations over three mailboxes (`waftmail_core::sample::seed_large_mailbox`), for trying
@@ -22,15 +26,31 @@
 //! `waftmail-native --data-dir DIR agent …` is the desktop's `Waft agent …` command line for the
 //! client running on DIR (its Agent 访问 page shows the exact command): it asks that window's
 //! local socket and exits, without opening a window (waftmail_core::run_agent_cli_if_requested).
+//!
+//! The end-to-end, screenshot and benchmark drivers (`--demo …`, the `*_e2e` and `demo`
+//! modules, `WAFT_E2E_ACK_DIR`, `WAFT_WEBDAV_E2E_*`, `WAFT_UPDATE_E2E_DAV_*`, `WAFT_PROBE_*`)
+//! are the default feature `e2e-drivers`. Packaged builds leave it off
+//! (`--no-default-features`, scripts/package/package.sh); the code only those drivers reach is
+//! then dead, never linked, and allowed as such here.
+#![cfg_attr(not(feature = "e2e-drivers"), allow(dead_code, unused_imports, unused_variables))]
 
 mod app;
+mod body_cache;
 mod compose;
 mod datetime_field;
 // The date field's calendar (macOS: AppKit's NSDatePicker, as WebKit shows it).
 mod datetime_popover;
+// The desktop app's WebView localStorage, brought into the database once.
+mod web_storage;
+// Waiting until a deadline has really passed (timers can go off early on Windows).
+mod deadline;
+// WAFT_PERF_TRACE: the timing spans written out (off unless set).
+mod perf_trace;
 // The website icons of mailboxes on their own domain (src/lib/domainIcon.ts).
 mod domain_icon;
 mod i18n;
+// Which Waft this build is, and where it keeps its mail with no `--data-dir` (production identity).
+mod identity;
 #[rustfmt::skip]
 mod icons_gen;
 mod model;
@@ -86,9 +106,18 @@ impl AssetSource for Assets {
 /// mailbox when `seed` is set. The installed app keeps its data in a directory named after its
 /// identifier (`app.waftmail.desktop`); any path through such a directory is refused, so a
 /// test run can't touch real mail.
-fn open_data_dir(dir: &std::path::Path, seed: bool, seed_large: Option<usize>, root: &std::path::Path) -> anyhow::Result<model::Mailbox> {
+fn open_data_dir(
+    dir: &std::path::Path,
+    seed: bool,
+    seed_large: Option<usize>,
+    root: &std::path::Path,
+    web_storage: Option<&std::path::Path>,
+    own: bool,
+) -> anyhow::Result<model::Mailbox> {
+    // `own`: this build's own location with no `--data-dir` (identity.rs), which for the
+    // production identity is the desktop's data directory on purpose.
     let refuse = |dir: &std::path::Path| -> anyhow::Result<()> {
-        if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail")) {
+        if !own && dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail")) {
             anyhow::bail!("{} belongs to the installed WaftMail; use a separate directory", dir.display());
         }
         Ok(())
@@ -100,7 +129,8 @@ fn open_data_dir(dir: &std::path::Path, seed: bool, seed_large: Option<usize>, r
     let dir = dir.canonicalize().map_err(startup::locate_failure)?;
     refuse(&dir)?;
     let core = waftmail_core::Core::open_at_startup(&dir)?;
-    if (seed || seed_large.is_some()) && core.list_accounts().map_err(|e| anyhow::anyhow!(e.message().to_owned()))?.is_empty() {
+    app::list_perf_phase("database open");
+    if !own && (seed || seed_large.is_some()) && core.list_accounts().map_err(|e| anyhow::anyhow!(e.message().to_owned()))?.is_empty() {
         let (fixture, mail) = waftmail_core::sample::fixture_paths(root);
         if let Some(count) = seed_large {
             let started = std::time::Instant::now();
@@ -117,6 +147,25 @@ fn open_data_dir(dir: &std::path::Path, seed: bool, seed_large: Option<usize>, r
             let seeded = waftmail_core::sample::seed_ui_fixture(&core, &fixture, &mail)
                 .map_err(|e| anyhow::anyhow!(e.message().to_owned()))?;
             eprintln!("seeded {} with {} sample conversations", dir.display(), seeded.threads.len());
+        }
+    }
+    // What the desktop app kept in its WebView's localStorage, brought over once before the
+    // window reads it (src/web_storage.rs). `--web-storage DIR` names the WebView's directory;
+    // the installed app's own (web_storage::default_root) belongs with the installed app's data
+    // directory, which is refused above.
+    if let Some(web) = web_storage {
+        // Never the installed app's WebView data from a development build: a test names its
+        // own. The production identity reads the desktop's (identity.rs).
+        refuse(web)?;
+        let (reader, web) = (core.clone(), web.to_path_buf());
+        match std::thread::spawn(move || web_storage::import_once(&reader, &web)).join() {
+            Ok(Ok(Some(done))) => eprintln!(
+                "[web-storage] found {}, brought over {:?}, kept {:?}",
+                done.found, done.written, done.kept
+            ),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => eprintln!("[web-storage] not brought over: {e:#}"),
+            Err(_) => eprintln!("[web-storage] not brought over: the reader stopped"),
         }
     }
     model::Mailbox::open(core)
@@ -154,6 +203,7 @@ fn main() {
         std::process::exit(code);
     }
     app::list_perf_started();
+    perf_trace::install();
     let mut lang = i18n::Lang::ZhCn;
     let mut theme = ThemeChoice::System;
     let mut window_size = (1280.0f32, 820.0f32);
@@ -162,10 +212,13 @@ fn main() {
     // On Windows and Linux the desktop app's window is always opaque (lib.rs sets
     // `transparent = false` there), so that is how this window is drawn there too.
     let mut backdrop = !cfg!(target_os = "macos");
+    // `--demo …` only with the test drivers (the `e2e-drivers` feature; packaged builds have none).
+    #[cfg_attr(not(feature = "e2e-drivers"), allow(unused_mut))]
     let mut demo: Option<String> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut seed = false;
     let mut seed_large: Option<usize> = None;
+    let mut web_storage: Option<PathBuf> = None;
     let mut keychain = false;
     // `--minimized` / `--hidden`: start in the background (the desktop's flags).
     let mut minimized = false;
@@ -192,10 +245,13 @@ fn main() {
             }
             "--select" => select = args.next(),
             "--backdrop" => backdrop = true,
+            #[cfg(feature = "e2e-drivers")]
             "--demo" => demo = args.next(),
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
             "--seed" => seed = true,
             "--seed-large" => seed_large = args.next().and_then(|n| n.parse().ok()),
+            // The desktop app's WebView data directory, to bring its localStorage over from.
+            "--web-storage" => web_storage = args.next().map(PathBuf::from),
             // Account secrets in the system keychain, apart from the desktop app's entries.
             "--keychain" => match args.next().as_deref() {
                 Some("native-dev") => keychain = true,
@@ -211,6 +267,21 @@ fn main() {
             other => eprintln!("ignoring argument {other}"),
         }
     }
+    // No `--data-dir`: the desktop's data directory for the production identity, an installed
+    // test copy's own, or (a run where cargo built it) the sample mailbox (identity.rs).
+    let location = if data_dir.is_none() { identity::default_location() } else { None };
+    if let Some(location) = &location {
+        if keychain && location.credentials != waftmail_core::CredentialStore::native_dev_keychain() {
+            eprintln!("--keychain native-dev: this build keeps account secrets with the desktop app's ({:?})", location.credentials);
+            std::process::exit(2);
+        }
+        data_dir = Some(location.data_dir.clone());
+        if web_storage.is_none() {
+            web_storage = location.web_storage.clone();
+        }
+        let identifier = if identity::production() { identity::DESKTOP_IDENTIFIER } else { identity::IDENTIFIER };
+        eprintln!("[identity] {identifier}: {}", location.data_dir.display());
+    }
     // One Waft per data directory: a later launch hands over to the first and exits, before
     // it opens the database (src/system/single_instance.rs).
     let instance = match system::single_instance::claim(data_dir.as_deref(), minimized) {
@@ -225,13 +296,15 @@ fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     // `--demo startup-failure` / `startup-locate`: the startup card with the reference page's
     // failure (native/ui-reference/startup-setup.ts), for screenshots.
+    #[cfg(feature = "e2e-drivers")]
     if let Some(issue) = demo.as_deref().and_then(startup::demo_issue) {
         startup::run_failure(issue, lang, theme, window_size, false);
         return;
     }
+    app::list_perf_phase("arguments read, single instance claimed");
     let loaded = match &data_dir {
         None => model::Mailbox::sample(&root),
-        Some(dir) => open_data_dir(dir, seed, seed_large, &root),
+        Some(dir) => open_data_dir(dir, seed, seed_large, &root, web_storage.as_deref(), location.is_some()),
     };
     let mailbox = match loaded {
         Ok(m) => m,
@@ -246,12 +319,21 @@ fn main() {
             std::process::exit(1);
         }
     };
+    app::list_perf_phase("mailbox read");
+    // A first run saves the language it opens in (app/settings, `adoptSettings`), before the
+    // tray and the window read it.
+    app::settings::adopt_first_run_language(mailbox.core.as_ref(), lang);
     // The mail code runs for a real data directory, not for the seeded sample mailbox.
     let mail = match &mailbox.core {
         None => None,
         Some(_) if sample_accounts_only(&mailbox, &root) => {
             eprintln!("sample mailbox: mail sync and sending are off");
             None
+        }
+        Some(_) if location.is_some() => {
+            let store = location.as_ref().map(|l| l.credentials.clone()).unwrap_or(waftmail_core::CredentialStore::Memory);
+            eprintln!("account secrets: {store:?}");
+            Some(store)
         }
         Some(_) if keychain => {
             eprintln!("account secrets: system keychain, service {}", waftmail_core::NATIVE_DEV_SERVICE);
@@ -289,6 +371,7 @@ fn main() {
     // The Dock icon clicked with no window on screen brings the main window back.
     application.on_reopen(system::show_main);
     application.run(move |cx: &mut App| {
+        app::list_perf_phase("application running");
         cx.bind_keys([
             KeyBinding::new("cmd-c", Copy, None),
             KeyBinding::new("ctrl-c", Copy, None),
@@ -299,9 +382,7 @@ fn main() {
             KeyBinding::new("ctrl-k", app::TogglePalette, Some("MailWindow && !Confirm")),
             // Single-key mail shortcuts (useHotkeys.ts), not while a menu or dialog is open.
             KeyBinding::new("j", NextMail, Some(LIST)),
-            KeyBinding::new("down", NextMail, Some(LIST)),
             KeyBinding::new("k", PreviousMail, Some(LIST)),
-            KeyBinding::new("up", PreviousMail, Some(LIST)),
             KeyBinding::new("e", Archive, Some(LIST)),
             KeyBinding::new("u", ToggleRead, Some(LIST)),
             KeyBinding::new("s", ToggleStar, Some(LIST)),
@@ -320,6 +401,8 @@ fn main() {
             KeyBinding::new("f", compose::ForwardMail, Some(LIST)),
             KeyBinding::new("shift-f", compose::ForwardMail, Some(LIST)),
         ]);
+        // The keys of the chosen 快捷键方案: ↑ ↓ in Waft 现代, A and ⇧I in Gmail 经典.
+        app::settings::bind_scheme_keys(cx, LIST);
         app::reader::bind_keys(cx, LIST);
         // Escape, ⌘A, Shift+↑/↓, X, and Tab / Enter / Space among the rows (app/multiselect.rs).
         app::multiselect_keys(cx, LIST);
@@ -363,7 +446,7 @@ fn main() {
                     }),
                     window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },
                     window_min_size: Some(size(px(740.), px(560.))),
-                    app_id: Some("app.waft.native".into()),
+                    app_id: Some(crate::identity::IDENTIFIER.into()),
                     ..Default::default()
                 };
                 cx.open_window(options, move |window, cx| {
@@ -378,6 +461,7 @@ fn main() {
         let (cli_lang, cli_theme) = (lang, theme);
         let (lang, theme) = app::settings::startup_look(mailbox.core.as_ref(), lang, theme);
         let opts = Options { lang, theme, backdrop, select: select.clone(), demo: demo.clone(), mail: mail.clone() };
+        app::list_perf_phase("main window asked for");
         open_main(mailbox, opts, None, !hidden, cx).detach();
         system::release::set_builder(
             system::release::Builder { open: open_main, lang: cli_lang, theme: cli_theme, backdrop, mail: mail.clone() },
@@ -390,6 +474,7 @@ fn main() {
         } else {
             cx.activate(true);
         }
+        #[cfg(feature = "e2e-drivers")]
         if let Some(demo) = demo.as_deref() {
             system::demo::run(demo, cx);
         }

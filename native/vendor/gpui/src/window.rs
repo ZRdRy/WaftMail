@@ -15,7 +15,7 @@ use crate::{
     GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
+    MouseUpEvent, PaintScale, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
     PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
@@ -1546,6 +1546,10 @@ pub struct Window {
     pub(crate) layout_shift: Point<Pixels>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// WAFTMAIL: the scaled subtrees being drawn, innermost last: each one's scale composed
+    /// with the ones it is in, in logical pixels, and the content mask outside them all
+    /// (see [`Window::with_paint_scale`]).
+    paint_scale_stack: Vec<(PaintScale, ContentMask<Pixels>)>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2810,6 +2814,7 @@ impl Window {
             last_unsnapped_layout_origin: None,
             layout_shift: Point::default(),
             content_mask_stack: Vec::new(),
+            paint_scale_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -5087,6 +5092,45 @@ impl Window {
         }
     }
 
+    /// WAFTMAIL: draws what `f` prepaints or paints scaled by `scale` about `origin` (in window
+    /// coordinates), as CSS `transform: scale()` draws an element with its `transform-origin`:
+    /// every primitive is moved and sized as it is inserted ([`PaintScale`]) and every hitbox
+    /// inserted is moved and sized with it, so the pointer finds what it is over while the scale
+    /// animates. Layout is not affected. Call it around the same subtree in both prepaint and
+    /// paint. A scale of exactly 1 changes nothing, so a subtree at rest is drawn exactly as
+    /// without it (text from its raster, unstretched).
+    pub fn with_paint_scale<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        if scale == 1. || !scale.is_finite() {
+            return f(self);
+        }
+        let local = PaintScale::about(Point::new(origin.x.0, origin.y.0), scale);
+        let (composed, outer) = match self.paint_scale_stack.last() {
+            Some((current, outer)) => (local.within(*current), outer.clone()),
+            None => (local, self.content_mask()),
+        };
+        self.paint_scale_stack.push((composed, outer));
+        let previous = self.next_frame.scene.paint_scale.clone();
+        self.next_frame.scene.paint_scale = Some(self.device_paint_scale());
+        let result = f(self);
+        self.paint_scale_stack.pop();
+        self.next_frame.scene.paint_scale = previous;
+        result
+    }
+
+    /// WAFTMAIL: the innermost scale of [`Self::with_paint_scale`] and its outer mask, in
+    /// device pixels.
+    fn device_paint_scale(&self) -> (PaintScale, ContentMask<ScaledPixels>) {
+        let scale_factor = self.scale_factor();
+        let (scale, outer) = self.paint_scale_stack.last().expect("inside with_paint_scale");
+        (scale.in_device_pixels(scale_factor), outer.scale(scale_factor))
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -5786,6 +5830,11 @@ impl Window {
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         let color: Background = color.into();
+        // WAFTMAIL: a path in a scaled subtree is scaled before it is binned into tiles.
+        let (path, content_mask) = match self.paint_scale_stack.last() {
+            Some((scale, outer)) => (path.scaled(scale), scale.logical_mask(&content_mask, outer)),
+            None => (path, content_mask),
+        };
         self.next_frame.scene.insert_primitive(PaintedPath::new(
             path,
             scale_factor,
@@ -6550,7 +6599,16 @@ impl Window {
             content_mask,
             behavior,
         };
-        self.next_frame.hitboxes.push(hitbox.clone());
+        // WAFTMAIL: in a scaled subtree the pointer is tested against where it is drawn; the
+        // element keeps its own bounds, which it paints at.
+        match self.paint_scale_stack.last() {
+            Some((scale, outer)) => self.next_frame.hitboxes.push(Hitbox {
+                bounds: scale.logical_bounds(bounds),
+                content_mask: scale.logical_mask(&hitbox.content_mask, outer),
+                ..hitbox.clone()
+            }),
+            None => self.next_frame.hitboxes.push(hitbox.clone()),
+        }
         hitbox
     }
 
@@ -6870,6 +6928,12 @@ impl Window {
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            // Files dragged in from the system move the pointer too: they become mouse moves and
+            // a mouse up below, and a drop target is only found among hovered hitboxes, which
+            // keyboard modality hides. Without this, typing and then dropping a file lost the drop.
+            PlatformInput::FileDrop(
+                FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. },
+            ) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -10652,6 +10716,49 @@ mod tests {
         }
     }
 
+    struct ExternalDropView(Rc<RefCell<Vec<PathBuf>>>);
+
+    impl Render for ExternalDropView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let dropped = self.0.clone();
+            div().id("drop-target").size_full().on_drop(move |paths: &ExternalPaths, _, _| {
+                dropped.borrow_mut().extend(paths.paths().iter().cloned())
+            })
+        }
+    }
+
+    /// Files dropped from the system right after typing (the last input a key) still land: the
+    /// drop's pointer events make the input modality the mouse's again.
+    #[gpui::test]
+    fn files_dropped_after_typing_reach_the_drop_target(cx: &mut TestAppContext) {
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let dropped = dropped.clone();
+                move |_, _| ExternalDropView(dropped)
+            })
+            .into();
+        let path = PathBuf::from("/tmp/dropped-after-typing.pdf");
+        let position = point(px(30.), px(30.));
+        let result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("a").expect("valid keystroke"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(window.last_input_was_keyboard());
+            let paths = ExternalPaths([path.clone()].into_iter().collect());
+            window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
+            window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(dropped.borrow().as_slice(), [path]);
+    }
+
     #[gpui::test]
     fn file_drag_is_promoted_once_and_restored_in_source_window(cx: &mut TestAppContext) {
         struct Drag {
@@ -11635,6 +11742,75 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// WAFTMAIL: at a scale of 1 nothing changes; otherwise what is painted is moved and sized
+    /// about the origin, in device pixels at every scale factor.
+    #[gpui::test]
+    fn test_paint_scale_moves_what_is_painted(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            let bounds = Bounds::new(point(px(60.), px(80.)), size(px(40.), px(20.)));
+            let last = |window: &Window| {
+                let q = *window.next_frame.scene.quads.last().unwrap();
+                (q.bounds, q.content_mask.bounds, q.background)
+            };
+            window.paint_quad(crate::fill(bounds, crate::red()));
+            let plain = last(window);
+            window.with_paint_scale(point(px(100.), px(100.)), 1., |window| {
+                window.paint_quad(crate::fill(bounds, crate::red()))
+            });
+            assert_eq!(last(window), plain, "a scale of 1 changes nothing");
+            window.with_paint_scale(point(px(100.), px(100.)), 0.5, |window| {
+                window.paint_quad(crate::fill(bounds, crate::red()))
+            });
+            let f = window.scale_factor();
+            let expected = PaintScale::about(point(100. * f, 100. * f), 0.5).bounds(plain.0);
+            assert_eq!(last(window).0, expected, "scale={f}");
+        });
+    }
+
+    struct ScaledButton {
+        scale: f32,
+        clicks: Rc<RefCell<usize>>,
+    }
+
+    impl Render for ScaledButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().size_full().child(crate::scaled(
+                self.scale,
+                div()
+                    .id("scaled-button")
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .size(px(200.))
+                    .on_click(move |_, _, _| *clicks.borrow_mut() += 1),
+            ))
+        }
+    }
+
+    /// WAFTMAIL: the pointer finds a scaled element where it is drawn.
+    #[gpui::test]
+    fn test_scaled_elements_are_hit_where_they_are_drawn(cx: &mut TestAppContext) {
+        let clicks = Rc::new(RefCell::new(0));
+        let (view, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| ScaledButton { scale: 0.5, clicks }
+        });
+        cx.run_until_parked();
+        // Laid out at 0..200, drawn at 50..150.
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        assert_eq!(*clicks.borrow(), 0, "outside what is drawn");
+        cx.simulate_click(point(px(100.), px(140.)), Default::default());
+        assert_eq!(*clicks.borrow(), 1, "inside what is drawn");
+        view.update(cx, |view, cx| {
+            view.scale = 1.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        assert_eq!(*clicks.borrow(), 2, "at rest, its own box");
     }
 
     struct PaintTestView(Rc<dyn Fn(&mut Window)>);

@@ -7,8 +7,13 @@
 //! The panel: 580px wide, `14vh` from the top over a 30% black backdrop, a 48px search row, a
 //! list at most 400px tall and a 32px footer. The backdrop blurs what is behind it by 4px
 //! (`backdrop-blur-xs`) and the glass panel by 22px with 165% saturation (`.waftmail-glass`).
+//! It comes and goes as `AnimatePresence` plays it: the backdrop fades over `TRANSITION_FAST`,
+//! the panel springs (`SPRING_GENTLE`) in from 8px up and out to 6px up as it fades (`presence`).
+
+mod e2e;
 
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, Context, Entity, Focusable, FontWeight, MouseButton, Rgba, ScrollHandle, SharedString, Subscription,
@@ -21,6 +26,7 @@ use super::{toast, MenuAction, WaftApp, MONO};
 use crate::compose::exact::exact_box;
 use crate::compose::input::{InputEvent, InputStyle, TextInput};
 use crate::model::{Account, Folder, Thread, ThreadAction};
+use crate::motion::{Spring, Transition, SPRING_GENTLE, TRANSITION_FAST};
 use crate::scrollbar::{scrollbar, Source, GUTTER};
 use crate::theme::{parse_hex, shadows, Theme};
 use crate::widgets::icon;
@@ -216,7 +222,34 @@ pub struct PaletteState {
     search: Option<Task<()>>,
     /// The conversations the thread commands apply to, read when the palette opened.
     targets: Vec<String>,
+    /// When it opened, and when it was closed: it stays on screen until its exit has played.
+    opened: Instant,
+    closed: Option<Instant>,
     _events: Subscription,
+}
+
+/// `AnimatePresence` over the palette: the backdrop's opacity (`TRANSITION_FAST` both ways),
+/// the panel's opacity and its offset from where it rests (`SPRING_GENTLE`: -8px → 0 coming in,
+/// → -6px going out, an exit taking over from wherever the entrance got to), and whether
+/// anything still moves. With Reduce Motion the offset jumps and the opacities still move
+/// (`reducedMotion="user"`). The panel's scale, 0.97 ↔ 1, is left out: GPUI can't scale an
+/// element with its contents.
+fn presence(opened: Instant, closed: Option<Instant>, now: Instant) -> (f32, f32, f32, bool) {
+    let mut fade = Transition::at_rest(TRANSITION_FAST, 0.);
+    fade.animate(1., opened);
+    let mut opacity = Spring::at_rest(SPRING_GENTLE, 0.).fading();
+    opacity.retarget(1., opened);
+    let mut offset = Spring::at_rest(SPRING_GENTLE, -8.);
+    offset.retarget(0., opened);
+    if let Some(closed) = closed {
+        fade.animate(0., closed);
+        opacity.retarget(0., closed);
+        offset.retarget(-6., closed);
+    }
+    let (backdrop, faded) = fade.sample(now);
+    let (o, _, o_done) = opacity.sample(now);
+    let (y, _, y_done) = offset.sample(now);
+    (backdrop, o.clamp(0., 1.), y, !(faded && o_done && y_done))
 }
 
 /// A row that can be highlighted and chosen.
@@ -233,6 +266,78 @@ impl Choice {
             Choice::Command(c) => format!("cmd:{}", c.id),
             Choice::Mail(m) => format!("mail:{}", m.message_id),
             Choice::AllAccounts => "search-all-accounts".into(),
+        }
+    }
+}
+
+/// A move of the highlight (cmdk's keys).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Nav {
+    /// ↓ / ↑, ⌃J ⌃N / ⌃P ⌃K: the next or previous row, not wrapping round (`loop` is off).
+    Step(i8),
+    /// Home, ⌘↑: the first row.
+    First,
+    /// End, ⌘↓: the last row.
+    Last,
+    /// ⌥↓ / ⌥↑: the first row of the next or previous group, else one row.
+    Group(i8),
+}
+
+/// What a key does to the highlight in cmdk's `onKeyDown` (`vimBindings` on), if anything.
+/// ⌃N and ⌃K are bound to 写邮件 and ⌘K before they get here, as the app's global keys take
+/// them too (useHotkeys.ts).
+pub(crate) fn nav_for(key: &str, m: gpui::Modifiers) -> Option<Nav> {
+    let vim = m.control && !m.platform && !m.alt && !m.shift;
+    let arrow = |dir: i8| {
+        if m.platform {
+            if dir > 0 { Nav::Last } else { Nav::First }
+        } else if m.alt {
+            Nav::Group(dir)
+        } else {
+            Nav::Step(dir)
+        }
+    };
+    match key {
+        "n" | "j" if vim => Some(Nav::Step(1)),
+        "p" | "k" if vim => Some(Nav::Step(-1)),
+        "down" => Some(arrow(1)),
+        "up" => Some(arrow(-1)),
+        "home" => Some(Nav::First),
+        "end" => Some(Nav::Last),
+        _ => None,
+    }
+}
+
+/// The row `nav` highlights among `rows` (each row's group, `None` outside any), from
+/// `current`: cmdk's `updateSelectedByItem`, `updateSelectedToIndex` and
+/// `updateSelectedByGroup`.
+pub(crate) fn nav_target(rows: &[Option<usize>], current: Option<usize>, nav: Nav) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    let step = |dir: i8| match (current, dir > 0) {
+        // Nothing highlighted: ↓ goes to the first row, ↑ nowhere.
+        (None, true) => Some(0),
+        (None, false) => None,
+        (Some(i), true) => (i + 1 < rows.len()).then_some(i + 1),
+        (Some(i), false) => i.checked_sub(1),
+    };
+    match nav {
+        Nav::Step(dir) => step(dir),
+        Nav::First => Some(0),
+        Nav::Last => Some(rows.len() - 1),
+        Nav::Group(dir) => {
+            // The groups are in order; the first row of the nearest one in that direction.
+            let group = current.and_then(|i| rows[i]);
+            let next = group.and_then(|g| {
+                let mut groups: Vec<usize> = rows.iter().flatten().copied().filter(|&h| if dir > 0 { h > g } else { h < g }).collect();
+                groups.dedup();
+                if dir > 0 { groups.first().copied() } else { groups.last().copied() }
+            });
+            match next {
+                Some(h) => rows.iter().position(|r| *r == Some(h)),
+                None => step(dir),
+            }
         }
     }
 }
@@ -335,15 +440,21 @@ fn folder_path(folder: &Folder) -> String {
 impl WaftApp {
     /// ⌘K and the reader's 搜索 pill: opens the palette, or closes it when open.
     pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette_open() {
             self.close_palette(window, cx);
         } else {
             self.open_palette(window, cx);
         }
     }
 
+    /// Open, and not on its way out (`commandOpen`).
+    pub(crate) fn palette_open(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.closed.is_none())
+    }
+
+    /// Opens the palette afresh: empty, on the root page (one still leaving is replaced).
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette_open() {
             return;
         }
         let t = self.theme();
@@ -382,18 +493,37 @@ impl WaftApp {
             scroll: ScrollHandle::new(),
             search: None,
             targets: self.targets(),
+            opened: Instant::now(),
+            closed: None,
             _events: events,
         });
         self.palette_settle(cx);
         cx.notify();
     }
 
-    /// Closes the palette; the focus goes back to the window.
+    /// Closes the palette; the focus goes back to the window. What it showed stays on screen,
+    /// inert, while its exit plays, then goes. A search under way and a waiting Enter are
+    /// dropped (`pendingEnter.current = null`).
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
+        let Some(p) = self.palette.as_mut().filter(|p| p.closed.is_none()) else { return };
+        let (opened, closed) = (p.opened, Instant::now());
+        p.closed = Some(closed);
+        p.search = None;
+        p.pending_enter = None;
+        window.focus(&self.focus, cx);
+        cx.spawn(async move |this, cx| {
+            while presence(opened, Some(closed), Instant::now()).3 {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            }
+            let _ = this.update(cx, |app, cx| {
+                if app.palette.as_ref().is_some_and(|p| p.closed == Some(closed)) {
+                    app.palette = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn palette_query(&self, cx: &gpui::App) -> String {
@@ -692,6 +822,50 @@ impl WaftApp {
         lines
     }
 
+    /// The rows that can be chosen with the group each is in (`Command.Group`): a heading
+    /// starts one; 在全部账号中搜索 is in none.
+    fn palette_row_groups(&self, cx: &gpui::App) -> Vec<(String, Option<usize>)> {
+        let mut group = 0;
+        let mut rows = Vec::new();
+        for line in self.palette_lines(cx) {
+            match line {
+                Line::Heading(_) => group += 1,
+                Line::Row(Choice::AllAccounts) => rows.push((Choice::AllAccounts.key(), None)),
+                Line::Row(choice) => rows.push((choice.key(), Some(group))),
+                Line::NoMail(..) | Line::NoFolder => {}
+            }
+        }
+        rows
+    }
+
+    /// Moves the highlight, the row scrolled into view (`scrollIntoView({ block: "nearest" })`).
+    pub(crate) fn palette_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        let Some(p) = self.palette.as_ref().filter(|p| p.closed.is_none()) else { return };
+        let rows = self.palette_row_groups(cx);
+        let current = p.active.as_ref().and_then(|a| rows.iter().position(|(k, _)| k == a));
+        let groups: Vec<Option<usize>> = rows.iter().map(|(_, g)| *g).collect();
+        let Some(next) = nav_target(&groups, current, nav) else { return };
+        let key = rows[next].0.clone();
+        self.palette_scroll_to(&key, cx);
+        if let Some(p) = self.palette.as_mut() {
+            p.active = Some(key);
+        }
+        cx.notify();
+    }
+
+    /// cmdk's keys, ahead of the field's own (which would move its caret on ↑, Home and End),
+    /// unless an input method is composing.
+    fn palette_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.palette.as_ref().filter(|p| p.closed.is_none()) else { return };
+        if p.input.read(cx).composing() {
+            return;
+        }
+        let Some(nav) = nav_for(&event.keystroke.key, event.keystroke.modifiers) else { return };
+        cx.stop_propagation();
+        window.prevent_default();
+        self.palette_nav(nav, cx);
+    }
+
     fn palette_choices(&self, cx: &gpui::App) -> Vec<Choice> {
         self.palette_lines(cx)
             .into_iter()
@@ -722,26 +896,10 @@ impl WaftApp {
         let Some(p) = self.palette.as_ref() else { return };
         match event {
             InputEvent::Changed => self.palette_changed(window, cx),
-            InputEvent::Up | InputEvent::Down => {
-                let keys: Vec<String> = self.palette_choices(cx).iter().map(Choice::key).collect();
-                if keys.is_empty() {
-                    return;
-                }
-                let current = p.active.as_ref().and_then(|a| keys.iter().position(|k| k == a));
-                // cmdk does not wrap round (`loop` is off); with nothing highlighted, ↓ goes
-                // to the first row and ↑ does nothing.
-                let next = match (current, *event == InputEvent::Down) {
-                    (None, true) => 0,
-                    (None, false) => return,
-                    (Some(i), true) => (i + 1).min(keys.len() - 1),
-                    (Some(i), false) => i.saturating_sub(1),
-                };
-                self.palette_scroll_to(&keys[next], cx);
-                if let Some(p) = self.palette.as_mut() {
-                    p.active = Some(keys[next].clone());
-                }
-                cx.notify();
-            }
+            // ↑ and ↓ are taken before the field sees them (`palette_key`); these are the
+            // same, for the demos.
+            InputEvent::Up => self.palette_nav(Nav::Step(-1), cx),
+            InputEvent::Down => self.palette_nav(Nav::Step(1), cx),
             InputEvent::Enter => {
                 let choices = self.palette_choices(cx);
                 let key = self.palette_search_key(cx);
@@ -767,8 +925,14 @@ impl WaftApp {
     /// What is typed changed: the first row is highlighted again, and the search starts over
     /// 120ms after the last key.
     fn palette_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.palette_search_key(cx);
         if let Some(p) = self.palette.as_mut() {
             p.active = None;
+            // `if (value.trim() !== trimmed) setResponse(undefined)`: going back to an earlier
+            // query searches it again rather than showing its old answer.
+            if p.response.as_ref().is_some_and(|(k, _)| Some(k) != key.as_ref()) {
+                p.response = None;
+            }
         }
         self.palette_settle(cx);
         self.palette_schedule_search(window, cx);
@@ -786,7 +950,7 @@ impl WaftApp {
 
     fn palette_switch_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let had_query = !self.palette_query(cx).is_empty();
-        let Some(p) = self.palette.as_mut() else { return };
+        let Some(p) = self.palette.as_mut().filter(|p| p.closed.is_none()) else { return };
         p.page = page;
         p.active = None;
         let placeholder = if page == Page::Move { "移动到哪个文件夹？" } else { "搜索邮件全文（支持中/英文）或执行快捷命令…" };
@@ -865,7 +1029,7 @@ impl WaftApp {
     }
 
     fn palette_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.palette.as_mut() else { return };
+        let Some(p) = self.palette.as_mut().filter(|p| p.closed.is_none()) else { return };
         p.attempt += 1;
         let input = p.input.clone();
         window.focus(&input.read(cx).focus_handle(cx), cx);
@@ -874,9 +1038,19 @@ impl WaftApp {
     }
 
     fn palette_choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing is chosen in a palette on its way out.
+        if !self.palette_open() {
+            return;
+        }
         match choice {
             Choice::Mail(item) => {
                 self.close_palette(window, cx);
+                // `setViewMode("inbox")` first: out of 逐封处理 (at once, as the tour leaves it,
+                // so the switch can't later put back the Inbox's conversation over the hit).
+                // Out of 待办事项 as the hit is shown (app/list.rs `search_hit_found`).
+                if self.flow.active {
+                    self.leave_flow(false, None, cx);
+                }
                 // Opened at the message found (`selectThread(id, undefined, hit)`), the list
                 // moving to its mailbox or to Junk where it is elsewhere (app/list.rs).
                 self.open_search_hit(&item, cx);
@@ -937,6 +1111,10 @@ impl WaftApp {
         let p = self.palette.as_ref()?;
         let t = self.theme();
         let lang = self.lang;
+        let (backdrop, opacity, rise, moving) = presence(p.opened, p.closed, Instant::now());
+        if moving {
+            window.request_animation_frame();
+        }
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         // `pt-[14vh]`, in WebKit's 1/64px layout units.
@@ -1080,7 +1258,9 @@ impl WaftApp {
             .border_color(t.border)
             .child(lead)
             .child(div().flex_1().min_w_0().child(p.input.clone()))
-            .when(searching, |d| {
+            // `animate-spin`, still under Reduce Motion.
+            .when(searching && crate::motion::reduced_motion(), |d| d.child(icon("loader2", 14., t.ink_3)))
+            .when(searching && !crate::motion::reduced_motion(), |d| {
                 // `animate-spin`: a turn a second.
                 d.child(gpui::AnimationExt::with_animation(icon("loader2", 14., t.ink_3),
                     "palette-spinner",
@@ -1147,6 +1327,9 @@ impl WaftApp {
         let panel = div()
             .id("palette")
             .occlude()
+            .relative()
+            .top(px(rise))
+            .opacity(opacity)
             .w(px(width))
             .flex()
             .flex_col()
@@ -1173,10 +1356,12 @@ impl WaftApp {
                     .flex_col()
                     .items_center()
                     .px(px(16.))
+                    .opacity(backdrop)
                     .bg(gpui::rgba(0x0000004d))
                     .backdrop_blur(px(4.))
                     .occlude()
                     .key_context("Palette")
+                    .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, window, cx| app.palette_key(e, window, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.close_palette(window, cx)))
                     .child(exact_box(0., top))
                     .child(panel),
@@ -1322,10 +1507,18 @@ impl WaftApp {
     /// `--demo palette…`: ⌘K, then a query typed ("palette-mail": "lumen", "palette-command":
     /// "归档").
     pub(super) fn palette_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if demo == "palette-check" {
+            return self.palette_check(window, cx);
+        }
         if let Some(query) = demo.strip_prefix("palette-e2e:") {
             return self.palette_end_to_end(query.to_owned(), window, cx);
         }
         self.open_palette(window, cx);
+        // At rest from the first frame: a window behind others isn't redrawn, so a screenshot
+        // would catch the entrance's first frame.
+        if let Some(p) = self.palette.as_mut() {
+            p.opened = Instant::now() - Duration::from_secs(2);
+        }
         if demo == "palette-move" {
             return self.palette_switch_page(Page::Move, window, cx);
         }
@@ -1484,6 +1677,65 @@ mod tests {
     }
 
     #[test]
+    fn keys_move_as_cmdk_moves() {
+        let none = gpui::Modifiers::default();
+        let ctrl = gpui::Modifiers { control: true, ..none };
+        let cmd = gpui::Modifiers { platform: true, ..none };
+        let alt = gpui::Modifiers { alt: true, ..none };
+        let shift = gpui::Modifiers { shift: true, ..none };
+        assert_eq!(nav_for("down", none), Some(Nav::Step(1)));
+        assert_eq!(nav_for("down", shift), Some(Nav::Step(1)));
+        assert_eq!(nav_for("j", ctrl), Some(Nav::Step(1)));
+        assert_eq!(nav_for("n", ctrl), Some(Nav::Step(1)));
+        assert_eq!(nav_for("p", ctrl), Some(Nav::Step(-1)));
+        assert_eq!(nav_for("k", ctrl), Some(Nav::Step(-1)));
+        assert_eq!(nav_for("j", none), None);
+        assert_eq!(nav_for("down", cmd), Some(Nav::Last));
+        assert_eq!(nav_for("up", cmd), Some(Nav::First));
+        assert_eq!(nav_for("down", alt), Some(Nav::Group(1)));
+        assert_eq!(nav_for("up", alt), Some(Nav::Group(-1)));
+        assert_eq!((nav_for("home", none), nav_for("end", none)), (Some(Nav::First), Some(Nav::Last)));
+        assert_eq!(nav_for("left", none), None);
+
+        // Two groups of two, then 在全部账号中搜索 in none.
+        let rows = [Some(1), Some(1), Some(2), Some(2), None];
+        assert_eq!(nav_target(&rows, None, Nav::Step(1)), Some(0));
+        assert_eq!(nav_target(&rows, None, Nav::Step(-1)), None);
+        assert_eq!(nav_target(&rows, Some(4), Nav::Step(1)), None);
+        assert_eq!(nav_target(&rows, Some(0), Nav::Step(-1)), None);
+        assert_eq!(nav_target(&rows, Some(2), Nav::Last), Some(4));
+        assert_eq!(nav_target(&rows, Some(2), Nav::First), Some(0));
+        assert_eq!(nav_target(&rows, Some(0), Nav::Group(1)), Some(2));
+        assert_eq!(nav_target(&rows, Some(3), Nav::Group(-1)), Some(0));
+        // No group further on: one row.
+        assert_eq!(nav_target(&rows, Some(2), Nav::Group(1)), Some(3));
+        assert_eq!(nav_target(&rows, Some(1), Nav::Group(-1)), Some(0));
+        // Outside a group: one row.
+        assert_eq!(nav_target(&rows, Some(4), Nav::Group(-1)), Some(3));
+        assert_eq!(nav_target(&[], None, Nav::Last), None);
+    }
+
+    #[test]
+    fn it_comes_and_goes_as_the_app_animates_it() {
+        let t0 = Instant::now();
+        let at = |ms: u64, from: Instant| from + Duration::from_millis(ms);
+        let (backdrop, opacity, offset, moving) = presence(t0, None, t0);
+        assert!(backdrop == 0. && opacity == 0. && offset == -8. && moving);
+        let (backdrop, opacity, offset, moving) = presence(t0, None, at(70, t0));
+        assert!(backdrop > 0. && backdrop < 1. && opacity > 0. && offset > -8. && offset < 0. && moving, "{backdrop} {opacity} {offset}");
+        assert_eq!(presence(t0, None, at(2000, t0)), (1., 1., 0., false));
+        let closed = at(2000, t0);
+        let (backdrop, opacity, offset, moving) = presence(t0, Some(closed), at(70, closed));
+        assert!(backdrop < 1. && opacity < 1. && offset < 0. && offset > -6. && moving, "{backdrop} {opacity} {offset}");
+        assert_eq!(presence(t0, Some(closed), at(2000, closed)), (0., 0., -6., false));
+        // Reduce Motion: the offset jumps, the opacities still move.
+        crate::motion::with_reduced_motion(true, || {
+            let (backdrop, opacity, offset, moving) = presence(t0, None, at(40, t0));
+            assert!(offset == 0. && backdrop > 0. && backdrop < 1. && opacity > 0. && opacity < 1. && moving, "{backdrop} {opacity} {offset}");
+        });
+    }
+
+    #[test]
     fn marks_split_out() {
         assert_eq!(
             marked_parts("Thank you \u{1}Lumen\u{2} Cloud \u{1}x\u{2}"),
@@ -1520,6 +1772,7 @@ mod tests {
             needs_reply: false,
             triage_category: None,
             security_risk: None,
+            answered: false,
         };
         let req = SearchRequest { query: "lumen".into(), account_id: None, only_unread: false, has_attachment: false, limit: Some(20) };
         let found = sample_search(std::slice::from_ref(&thread), &[], &req);

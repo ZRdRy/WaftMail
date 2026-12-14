@@ -106,3 +106,88 @@ fn break_all_breaks_words_inside_but_not_before_punctuation() {
     assert!((widths.min - alone).abs() < 0.01, "{} vs {alone}", widths.min);
     assert!(widths.max < kerned.width() + 0.01);
 }
+
+/// WAFTMAIL: a preserved tab (`white-space: pre`) reaches the next tab stop, eight spaces after
+/// the previous one, as WebKit draws it; one less than half a space short of a stop goes to the
+/// stop after it. The lines, the glyphs after the tab and the content widths all include it.
+#[test]
+fn preserved_tabs_reach_tab_stops() {
+    use crate::layout::whitespace::{TAB_SIZE, preserved_tab_advance};
+    use crate::{FontContext, PositionedLayoutItem, StyleProperty, TextWrapMode, WhiteSpaceCollapse};
+
+    let mut fcx = create_font_context();
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    let layout = |lcx: &mut LayoutContext<ColorBrush>, fcx: &mut FontContext, text: &str| {
+        let mut builder = lcx.ranged_builder(fcx, text, 1., false);
+        builder.push_default(FontFamily::from(FONT_FAMILY_LIST));
+        builder.push_default(StyleProperty::FontSize(16.));
+        builder.push_default(StyleProperty::WhiteSpaceCollapse(WhiteSpaceCollapse::Preserve));
+        builder.push_default(StyleProperty::TextWrapMode(TextWrapMode::NoWrap));
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        layout
+    };
+    // The x of each glyph on the first line.
+    let xs = |layout: &Layout<ColorBrush>| -> Vec<f32> {
+        let line = layout.get(0).unwrap();
+        let mut xs = Vec::new();
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(run) = item {
+                xs.extend(run.positioned_glyphs().map(|glyph| glyph.x));
+            }
+        }
+        xs
+    };
+
+    // A tab at the line's start is a whole stop wide.
+    let stop = layout(&mut lcx, &mut fcx, "\t").width();
+    let space = layout(&mut lcx, &mut fcx, " ").width();
+    assert!(space > 1., "{space}");
+    assert!((stop - TAB_SIZE * space).abs() < 0.01, "{stop} vs {space}");
+
+    // After "ab", the tab ends at the first stop; the "c" after it starts there.
+    let ab = layout(&mut lcx, &mut fcx, "ab").width();
+    let c = layout(&mut lcx, &mut fcx, "c").width();
+    let tabbed = layout(&mut lcx, &mut fcx, "ab\tc");
+    assert!((tabbed.width() - (stop + c)).abs() < 0.01, "{} vs {}", tabbed.width(), stop + c);
+    let glyphs = xs(&tabbed);
+    assert_eq!(glyphs.len(), 4);
+    assert!((glyphs[3] - stop).abs() < 0.01, "{glyphs:?}");
+    assert!(glyphs[2] >= ab - 0.01, "{glyphs:?}");
+
+    // Columns line up across lines.
+    let table = layout(&mut lcx, &mut fcx, "a\tb\nlonger\tc");
+    let lines: Vec<f32> = (0..2)
+        .map(|line| {
+            let line = table.get(line).unwrap();
+            let mut last = 0.;
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run) = item {
+                    last = run.positioned_glyphs().last().map_or(last, |glyph| glyph.x);
+                }
+            }
+            last
+        })
+        .collect();
+    assert!((lines[0] - stop).abs() < 0.01 && (lines[1] - stop).abs() < 0.01, "{lines:?}");
+
+    // Two tabs make two stops; the content widths count them.
+    let two = layout(&mut lcx, &mut fcx, "\t\tc");
+    assert!((two.width() - (2. * stop + c)).abs() < 0.01, "{}", two.width());
+    let widths = two.calculate_content_widths();
+    assert!((widths.max - (2. * stop + c)).abs() < 0.01, "{widths:?}");
+    assert!((widths.min - (2. * stop + c)).abs() < 0.01, "{widths:?}");
+
+    // Less than half a space before a stop moves to the next one.
+    let style = &tabbed.data.styles[0];
+    let tab = |x: f32| preserved_tab_advance(parley_engine::shape::Whitespace::Tab, style, 10., x);
+    assert_eq!(tab(0.), Some(80.));
+    assert_eq!(tab(75.), Some(5.));
+    assert_eq!(tab(76.), Some(84.));
+    assert_eq!(tab(85.), Some(75.));
+    // A tab that collapses keeps its own advance.
+    let mut collapsing = style.clone();
+    collapsing.white_space_collapse = WhiteSpaceCollapse::Collapse;
+    let collapsed = preserved_tab_advance(parley_engine::shape::Whitespace::Tab, &collapsing, 10., 0.);
+    assert_eq!(collapsed, None);
+}

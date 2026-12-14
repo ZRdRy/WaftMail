@@ -131,8 +131,12 @@ pub(crate) fn icon_button(
         .tooltip_show_delay(crate::compose::tooltip::DELAY)
 }
 
-/// `Loader2 animate-spin`.
+/// `Loader2 animate-spin`. Under Reduce Motion it stands still, as index.css's
+/// `prefers-reduced-motion` rule leaves every CSS animation at its start.
 pub(crate) fn spinner(id: impl Into<SharedString>, size: f32, color: Rgba) -> AnyElement {
+    if crate::motion::reduced_motion() {
+        return icon("loader2", size, color).into_any_element();
+    }
     icon("loader2", size, color)
         .with_animation(
             ElementId::Name(id.into()),
@@ -230,6 +234,8 @@ impl Reveal {
         let (measured, shown) = (self.measured.clone(), self.shown);
         let trace = motion_trace().then(|| id.to_owned());
         let (length, lag) = (duration.as_secs_f32(), HEIGHT_LAG.as_secs_f32());
+        // Under Reduce Motion framer jumps the height (a positional key) and still fades.
+        let reduce = crate::motion::reduced_motion();
         Some(
             div()
                 .relative()
@@ -242,7 +248,7 @@ impl Reveal {
                         // Seconds in; the opacity moves from now, the height a frame later.
                         let t = delta * (length + lag);
                         let progress = |t: f32| ease_apple((t / length).clamp(0., 1.));
-                        let (opacity, height) = (progress(t), progress(t - lag));
+                        let (opacity, height) = (progress(t), if reduce { 1. } else { progress(t - lag) });
                         let (opacity, height) = if shown { (opacity, height) } else { (1. - opacity, 1. - height) };
                         if let Some(id) = &trace {
                             // The height and opacity drawn in this frame.

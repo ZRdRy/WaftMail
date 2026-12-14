@@ -219,8 +219,12 @@ pub fn failure_notice<E: 'static>(
     )
 }
 
-/// The spinner of a request in progress (`LoaderCircle animate-spin`).
+/// The spinner of a request in progress (`LoaderCircle animate-spin`), still under Reduce
+/// Motion (index.css's `prefers-reduced-motion` rule).
 pub fn spinner(id: &'static str, size: f32, color: Rgba) -> AnyElement {
+    if crate::motion::reduced_motion() {
+        return icon("loader-circle", size, color).into_any_element();
+    }
     icon("loader-circle", size, color)
         .with_animation(id, Animation::new(Duration::from_secs(1)).repeat(), |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))))
         .into_any_element()

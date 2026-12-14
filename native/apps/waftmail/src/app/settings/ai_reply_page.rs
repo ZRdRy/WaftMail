@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription, Task, Window};
+use gpui::{div, prelude::*, px, AnimationExt, AnyElement, Context, Div, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription, Task, Window};
 use waftmail_core::models::{AiReplyPreset, AiReplySettings};
 
 use super::field::{Field, FieldEvent, FieldStyle};
@@ -83,6 +83,10 @@ pub struct AiReplyPage {
     /// elsewhere.
     source: (Option<AiReplySettings>, Lang),
     editing: Option<Editing>,
+    /// The item's fields unfolding since (`initial={{ opacity: 0, height: 0 }}`), and the
+    /// item's whose fields fold away (`exit`), each over [`FOLD`].
+    opened: Option<std::time::Instant>,
+    closing: Option<(Editing, std::time::Instant)>,
     guidance: Entity<Field>,
     _guidance_subscription: Subscription,
 }
@@ -99,18 +103,11 @@ fn new_preset_id() -> String {
 
 /// `maxLength`: the first `limit` characters (UTF-16 units in WebKit; the same for the BMP).
 fn limited(text: &str, limit: usize) -> Option<String> {
-    (text.encode_utf16().count() > limit).then(|| {
-        let mut units = 0;
-        text.chars()
-            .take_while(|c| {
-                units += c.len_utf16();
-                units <= limit
-            })
-            .collect()
-    })
+    (text.encode_utf16().count() > limit).then(|| super::field::fitting(text, limit))
 }
 
-/// A field's text after a change, cut to `limit` in the field too.
+/// A field's text after a change, cut to `limit` in the field too (the field's `max_len`
+/// already keeps typing and pasting within it; this catches what came in another way).
 fn typed(field: &Entity<Field>, limit: usize, cx: &mut Context<WaftApp>) -> String {
     let text = field.read(cx).text().to_owned();
     match limited(&text, limit) {
@@ -124,6 +121,13 @@ fn typed(field: &Entity<Field>, limit: usize, cx: &mut Context<WaftApp>) -> Stri
         None => text,
     }
 }
+
+/// The fields' fold (`duration: 0.16, ease: EASE_APPLE`).
+const FOLD: Duration = Duration::from_millis(160);
+
+/// The open item's fields at their full height: `pt-2.5`, the 32px name, `gap-2`, the
+/// three-row text area and what is under it.
+const FIELDS_HEIGHT: f32 = 10. + 32. + 8. + 3. * 12.5 * 1.625 + 16. + 2. + TEXTAREA_LINE_DESCENT;
 
 /// `leading-relaxed` for the 12.5px text areas.
 fn area_style(t: &Theme) -> FieldStyle {
@@ -154,6 +158,7 @@ impl WaftApp {
                 let text = prefs.guidance.clone();
                 let guidance = cx.new(|cx| {
                     let mut f = Field::new(placeholder, true, area_style(t), window, cx);
+                    f.max_len = Some(GUIDANCE_LIMIT);
                     f.set_text(&text, cx);
                     f
                 });
@@ -173,6 +178,8 @@ impl WaftApp {
                     timer: None,
                     source,
                     editing: None,
+                    opened: None,
+                    closing: None,
                     guidance,
                     _guidance_subscription: subscription,
                 });
@@ -303,7 +310,9 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let Some(page) = self.settings.ai.reply.as_mut() else { return };
-        page.editing = None;
+        let now = std::time::Instant::now();
+        page.closing = page.editing.take().map(|e| (e, now));
+        page.opened = None;
         let Some((list, id)) = item else {
             cx.notify();
             return;
@@ -311,6 +320,7 @@ impl WaftApp {
         let Some(found) = list.of(&page.prefs).iter().find(|p| p.id == id).cloned() else { return };
         let label = cx.new(|cx| {
             let mut f = Field::new(lang.t("名称"), false, field_style(t), window, cx);
+            f.max_len = Some(LABEL_LIMIT);
             f.set_text(&found.label, cx);
             f
         });
@@ -320,6 +330,7 @@ impl WaftApp {
         });
         let prompt = cx.new(|cx| {
             let mut f = Field::new(placeholder, true, area_style(t), window, cx);
+            f.max_len = Some(PROMPT_LIMIT);
             f.set_text(&found.prompt, cx);
             f
         });
@@ -346,6 +357,7 @@ impl WaftApp {
         label.update(cx, |f, cx| f.select_all(cx));
         if let Some(page) = self.settings.ai.reply.as_mut() {
             page.editing = Some(Editing { id, list, label, prompt, _subscriptions: subscriptions });
+            page.opened = Some(now);
         }
         cx.notify();
     }
@@ -624,8 +636,15 @@ impl WaftApp {
                         .child(icon("trash2", 14., ink3).group_hover(group, move |s| s.text_color(red)))
                         .on_click(cx.listener(move |app, _, _, cx| app.remove_ai_reply_preset(list, &id, cx)))
                 };
-                let fields = open.map(|e| {
-                    div()
+                // The fields unfolding, open, or folding away (`AnimatePresence`).
+                let closing = page.closing.as_ref().filter(|(e, since)| e.id == item.id && e.list == list && since.elapsed() < FOLD);
+                let fold = match (open, closing) {
+                    (Some(e), _) => Some((e, true, page.opened)),
+                    (None, Some((e, since))) => Some((e, false, Some(*since))),
+                    _ => None,
+                };
+                let fields = fold.map(|(e, opening, since)| {
+                    let fields = div()
                         .pt(px(10.))
                         .flex()
                         .flex_col()
@@ -633,7 +652,31 @@ impl WaftApp {
                         .when(list == PresetList::Tones, |d| d.pl(px(26.)))
                         .pb(px(TEXTAREA_LINE_DESCENT))
                         .child(frame(&e.label, false, cx))
-                        .child(frame(&e.prompt, true, cx))
+                        .child(frame(&e.prompt, true, cx));
+                    match since.filter(|s| !measuring && !crate::motion::reduced_motion() && s.elapsed() < FOLD) {
+                        None => fields.into_any_element(),
+                        Some(since) => {
+                            // Each fold its own animation, so opening an item again starts afresh.
+                            let key = super::ai::instant_key(since);
+                            let shown = move |d: f32| {
+                                let k = crate::motion::EASE_APPLE.at(d);
+                                if opening { k } else { 1. - k }
+                            };
+                            let start = since.elapsed().as_secs_f32() / FOLD.as_secs_f32();
+                            div()
+                                .overflow_hidden()
+                                .child(fields)
+                                .with_animation(
+                                    SharedString::from(format!("ai-reply-fold-{}-{}-{key}", list.key(), item.id)),
+                                    gpui::Animation::new(FOLD.mul_f32(1. - start)),
+                                    move |el, d| {
+                                        let k = shown(start + (1. - start) * d);
+                                        el.h(px(FIELDS_HEIGHT * k)).opacity(k)
+                                    },
+                                )
+                                .into_any_element()
+                        }
+                    }
                 });
                 rows.push(Some(
                     div()

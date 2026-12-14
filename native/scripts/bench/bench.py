@@ -17,13 +17,18 @@ run options:
                       was held, or another app was in front for over 5 % of the activity
                       (frontmost.py) is set aside and run again
   --stretch S         the most seconds of runs one build-lane job takes on (default 540; jobs
-                      stay under about 10 minutes)
+                      stay under about 10 minutes); 1 makes every run a job of its own
+  --per-scenario      a job takes on runs of one scenario only (both clients' runs of it when
+                      they fit in --stretch)
   --quiet             allow runs longer than a job (stability, 30 and 60 min): only once the
                       queue is empty and feature work has stopped
   --tag NAME          results subdirectory (default: "lane" or "locked")
   --cooldown S        override every scenario's cool-down (seconds)
   --native-bin PATH   measure another native build (for example a frozen build of a later tree,
                       with its own --tag); default <work>/bin/waftmail-native
+  --ahead N           queue each job N places earlier (WAFT_QUEUE_AHEAD, at most 20): the runs
+                      only start binaries built beforehand, so they need not wait behind
+                      compiling jobs
   --attempts N        tries per run before giving up on it (default 12); a run that failed is
                       set aside under <work>/discarded and run again in a later job; clean
                       runs from an earlier call are kept
@@ -167,14 +172,17 @@ def run(opts) -> None:
             time.sleep(15)
         budget = max(scenario(todo[0][1])[2], opts.stretch) if opts.quiet else opts.stretch
         spec.write_text(json.dumps({"results": str(results), "runs": todo, "budget": budget, "tag": tag,
-                                    "strict": opts.locked}))
+                                    "strict": opts.locked, "per_scenario": opts.per_scenario}))
         out.unlink(missing_ok=True)
         cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
         if COOLDOWN is not None:
             cmd += ["--cooldown", str(COOLDOWN)]
         if NATIVE_BIN:
             cmd += ["--native-bin", str(NATIVE_BIN)]
-        subprocess.run(cmd, env=dict(os.environ, WAFT_LANE="build"))
+        env = dict(os.environ, WAFT_LANE="build")
+        if opts.ahead:
+            env["WAFT_QUEUE_AHEAD"] = str(opts.ahead)
+        subprocess.run(cmd, env=env)
         outcome = json.loads(out.read_text()) if out.exists() else []
         if not outcome:
             print(f"{tag}: the test lane was held when the build lane came free; waiting", flush=True)
@@ -261,7 +269,9 @@ def batch(spec_path: str) -> None:
     for i, (app, key, rep) in enumerate(spec["runs"]):
         if strict and test_lane_busy():
             break
-        if max(time.time() - start, planned) + scenario(key)[2] > budget:
+        if outcome and max(time.time() - start, planned) + scenario(key)[2] > budget:
+            break  # (the first run always goes: --stretch 1 makes every run a job of its own)
+        if outcome and spec.get("per_scenario") and key != spec["runs"][0][1]:
             break
         planned += scenario(key)[2]
         set_aside(results, app, key, rep, tag)
@@ -284,11 +294,13 @@ def main() -> None:
     ap.add_argument("--scenarios")
     ap.add_argument("--locked", action="store_true")
     ap.add_argument("--stretch", type=int, default=540)
+    ap.add_argument("--per-scenario", action="store_true", help="one scenario per build-lane job")
     ap.add_argument("--quiet", action="store_true", help="allow runs longer than a job (only on a quiet machine)")
     ap.add_argument("--tag")
     ap.add_argument("--cooldown", type=int)
     ap.add_argument("--attempts", type=int, default=12, help="tries per run before giving up on it")
     ap.add_argument("--native-bin", help="another native build (default <work>/bin/waftmail-native)")
+    ap.add_argument("--ahead", type=int, default=0, help="WAFT_QUEUE_AHEAD for each job (prebuilt binaries only)")
     opts = ap.parse_args()
     global COOLDOWN, NATIVE_BIN
     COOLDOWN = opts.cooldown

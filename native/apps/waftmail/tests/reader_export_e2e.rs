@@ -5,7 +5,11 @@
 //! The window goes through 下载邮件正文 (.eml), 查看导出正文, 导出为 PDF / 打印, the image preview,
 //! the risk question, 全部保存 and 在访达中显示, 打开退订页面 and the 退订 chip; this test then checks
 //! the files it left in its own Downloads stand-in, the PDF (pages, text, pictures), what the
-//! picture server was asked, and what would have been opened.
+//! picture server was asked, and what would have been opened. Then the 退订 chip of two more
+//! newsletters: one with one-click (RFC 8058), whose POST this test's loopback site for the
+//! list receives and checks (the window sends it there through WAFT_TEST_ONE_CLICK_ADDR, a
+//! test-build-only hook of waftmail-core's `test-support`), and one left by mail, whose message
+//! the window checks and discards (nothing is sent).
 //!
 //! Nothing leaves the machine or opens: every server listens on 127.0.0.1 with a certificate
 //! authority made for this run, links and files are recorded instead of opened, saved files go
@@ -33,6 +37,14 @@ const USER: &str = "reader@example.test";
 const PASSWORD: &str = "loopback-app-password";
 const SUBJECT: &str = "Quarterly export check";
 const UNSUBSCRIBE: &str = "https://lumen-news.example/unsubscribe?u=42";
+/// The newsletter with one-click: a registered public name (one-click is only sent to one),
+/// which this test's site answers on 127.0.0.1.
+const ONE_CLICK_SUBJECT: &str = "Lumen weekly digest";
+const ONE_CLICK_HOST: &str = "lists.example.com";
+const ONE_CLICK: &str = "https://lists.example.com/unsubscribe/one-click?u=7";
+/// The newsletter left by mail (`mailto:` only).
+const MAILTO_SUBJECT: &str = "Lumen product notes";
+const MAILTO: &str = "mailto:leave-notes@lumen-news.example?subject=Unsubscribe%20notes&body=Please%20remove%20reader%40example.test%0Afrom%20the%20notes%20list.";
 /// A Windows program's first bytes (and the content check's `MZ`).
 const PROGRAM: &[u8] = b"MZ\x90\x00\x03\x00\x00\x00synthetic test program, not runnable";
 const STATEMENT: &[u8] = b"%PDF-1.4\n% synthetic statement for the reader export test\n%%EOF\n";
@@ -93,6 +105,73 @@ Content-Type: multipart/mixed; boundary=\"mixed\"\r\n\r\n\
     .into_bytes()
 }
 
+/// A newsletter on its own: plain HTML, with `List-Unsubscribe` (and one-click's
+/// `List-Unsubscribe-Post` when asked).
+fn newsletter(id: &str, from: &str, subject: &str, date: &str, unsubscribe: &str, one_click: bool) -> Vec<u8> {
+    let post = if one_click { "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n" } else { "" };
+    format!(
+        "From: {from}\r\nTo: Reader <{USER}>\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{id}>\r\n\
+List-Unsubscribe: <{unsubscribe}>\r\n{post}MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+<p>{subject}: this week's notes from the team.</p>\r\n"
+    )
+    .into_bytes()
+}
+
+/// A request the list's site received: its first line, its headers (names in lower case) and
+/// its body.
+#[derive(Debug, Clone)]
+struct Received {
+    line: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Received {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// The list's site for one-click, as `ONE_CLICK_HOST` with a certificate from this run's
+/// authority: records each request and answers 200.
+async fn one_click_site(tls: &TestTls, seen: Arc<Mutex<Vec<Received>>>) -> std::net::SocketAddr {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = tls.acceptor_for(&[ONE_CLICK_HOST]);
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else { return };
+            let (acceptor, seen) = (acceptor.clone(), seen.clone());
+            tokio::spawn(async move {
+                let Ok(stream) = acceptor.accept(tcp).await else { return };
+                let mut stream = tokio::io::BufReader::new(stream);
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut headers = Vec::new();
+                loop {
+                    let mut header = String::new();
+                    if stream.read_line(&mut header).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let Some((name, value)) = header.trim_end().split_once(':') else { break };
+                    headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+                }
+                let length = headers.iter().find(|(n, _)| n == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+                let mut body = vec![0; length];
+                let _ = stream.read_exact(&mut body).await;
+                let body = String::from_utf8_lossy(&body).into_owned();
+                seen.lock().unwrap().push(Received { line: line.trim_end().to_owned(), headers, body });
+                let _ = stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                let _ = stream.get_mut().shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
 /// The number of pictures embedded in a PDF (`/Subtype /Image` objects).
 fn image_objects(path: &Path) -> usize {
     let bytes = std::fs::read(path).unwrap();
@@ -143,8 +222,15 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     ];
     folders[0].add(earlier(&(now - chrono::Duration::hours(2)).to_rfc2822()), &[]);
     folders[0].add(newest(&now.to_rfc2822(), &remote, &logo, &photo), &[]);
+    let earlier_by = |hours: i64| (now - chrono::Duration::hours(hours)).to_rfc2822();
+    let digest_from = "Lumen Digest <digest@lists.example.com>";
+    folders[0].add(newsletter("digest-7@lists.example.com", digest_from, ONE_CLICK_SUBJECT, &earlier_by(3), ONE_CLICK, true), &[]);
+    let notes_from = "Lumen News <news@lumen-news.example>";
+    folders[0].add(newsletter("notes-3@lumen-news.example", notes_from, MAILTO_SUBJECT, &earlier_by(4), MAILTO, false), &[]);
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
+    let one_click_seen = Arc::new(Mutex::new(Vec::<Received>::new()));
+    let one_click_addr = servers.block_on(one_click_site(&tls, one_click_seen.clone()));
 
     // The real Downloads folder must be left alone: what was there before is noted.
     let real_eml = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads").join(format!("{SUBJECT}.eml")));
@@ -156,6 +242,7 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
         .arg(&data)
         .args(["--lang", "zh-CN", "--demo", &format!("reader-export-e2e:{}:{}", imap.addr.port(), smtp.addr.port())])
         .env("SSL_CERT_FILE", &ca)
+        .env("WAFT_TEST_ONE_CLICK_ADDR", one_click_addr.to_string())
         .stdout(Stdio::piped())
         .spawn()
         .expect("start the app");
@@ -249,6 +336,27 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert_eq!(pages_opened, [UNSUBSCRIBE, UNSUBSCRIBE], "{would:?}");
     assert_eq!(would.len(), 6, "{would:?}");
 
+    // The 退订 chip with one-click: exactly one RFC 8058 request to the list's address (a POST
+    // of `List-Unsubscribe=One-Click`, form-encoded, without cookies, Referer or credentials),
+    // then archived with 撤销; and the chip of the list left by mail: the message prepared from
+    // the receiving account to the list's address, discarded, nothing sent.
+    let requests = one_click_seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let request = &requests[0];
+    assert_eq!(request.line, "POST /unsubscribe/one-click?u=7 HTTP/1.1", "{request:#?}");
+    assert_eq!(request.header("host"), Some(ONE_CLICK_HOST), "{request:#?}");
+    assert_eq!(request.header("content-type"), Some("application/x-www-form-urlencoded"), "{request:#?}");
+    assert_eq!(request.body, "List-Unsubscribe=One-Click", "{request:#?}");
+    for private in ["cookie", "referer", "authorization", "proxy-authorization"] {
+        assert_eq!(request.header(private), None, "{private}: {request:#?}");
+    }
+    assert!(lines.iter().any(|l| l.starts_with(&format!("[reader-export-e2e] {ONE_CLICK_SUBJECT} (safe): one-click "))), "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "[reader-export-e2e] one-click: 已退订，邮件已归档, pressed Some(\"撤销\"), back in the inbox"), "{lines:#?}");
+    let mailto = line_after(&lines, "[reader-export-e2e] mailto: ").expect("the message to the list");
+    assert!(mailto.starts_with("to [\"leave-notes@lumen-news.example\"] subject \"Unsubscribe notes\" "), "{mailto}");
+    assert!(mailto.contains("Please remove reader@example.test") && mailto.ends_with("from the receiving account: true"), "{mailto}");
+    assert!(smtp.state.lock().unwrap().messages.is_empty(), "something was sent");
+
     // The remote picture: asked for only by the reader (once, unless the mail was checked as
     // dangerous and its pictures blocked); the print asked for nothing.
     let reader_asks: usize = line_after(&lines, "[reader-export-e2e] the reader asked for ")
@@ -260,14 +368,23 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert_eq!(remote_asks, reader_asks, "{:?}", seen.iter().map(|s| &s.path).collect::<Vec<_>>());
     assert!(reader_asks <= 1, "the reader asked {reader_asks} times");
 
-    // The PDF (macOS): the newest message only, with its cid: picture and without the remote one.
+    // The PDF: one page. Elsewhere than macOS its page is one picture (crates/mail-print's
+    // raster pages), whose text can't be read back.
+    let pdf = data.join("reader-export-e2e/print.pdf");
+    let pages: usize = line_after(&lines, "[reader-export-e2e] print: ")
+        .and_then(|l| l.strip_suffix(" page(s)"))
+        .and_then(|n| n.parse().ok())
+        .expect("the print's page count");
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "{}", pdf.display());
+    assert_eq!(pages, 1, "a short mail prints on one page");
+    let page_objects = bytes.windows(b"/Type /Page ".len()).filter(|w| w == b"/Type /Page ").count();
+    if !cfg!(target_os = "macos") {
+        assert_eq!(page_objects, pages, "{}", pdf.display());
+        assert_eq!(image_objects(&pdf), pages, "one picture a page");
+    }
+    // macOS: the newest message only, with its cid: picture and without the remote one.
     if cfg!(target_os = "macos") {
-        let pdf = data.join("reader-export-e2e/print.pdf");
-        let pages: usize = line_after(&lines, "[reader-export-e2e] print: ")
-            .and_then(|l| l.strip_suffix(" page(s)"))
-            .and_then(|n| n.parse().ok())
-            .expect("the print's page count");
-        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"), "{}", pdf.display());
         assert_eq!(image_objects(&pdf), 1, "only the cid: picture is drawn");
         if let Some((title, read_pages, out)) = pdfkit(&pdf) {
             println!("{out}");

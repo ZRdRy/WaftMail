@@ -326,12 +326,13 @@ async fn resize(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, width: 
     let started = Instant::now();
     loop {
         pause(cx, 50).await;
-        let (drawn, shown) = this.update_in(cx, |app, window, cx| {
+        let (drawn, shown, still) = this.update_in(cx, |app, window, cx| {
             cx.notify();
-            (app.layout.viewport.width, f32::from(window.viewport_size().width))
+            // The sidebar folds on its spring (app/columns.rs): measured once it is at rest.
+            (app.layout.viewport.width, f32::from(window.viewport_size().width), app.layout.columns.sidebar_still())
         })
         .map_err(gone)?;
-        if drawn == shown && started.elapsed() > Duration::from_millis(300) {
+        if drawn == shown && still && started.elapsed() > Duration::from_millis(300) {
             break;
         }
         if started.elapsed() > Duration::from_secs(5) {
@@ -546,8 +547,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("two ticked in the Trash", ticked(this, cx)?, trashed.clone())?;
     let shown = this.update(cx, |app, _| app.bar_shown()).map_err(gone)?;
     expect("the bar offers 恢复 for mail all in the Trash", shown.restore, true)?;
-    let trash_drawn = this.update(cx, |app, _| app.multi.bar.buttons.borrow().contains_key("batch-trash")).map_err(gone)?;
     let at = bar_button(this, cx, "batch-restore").await?;
+    let trash_drawn = this.update(cx, |app, _| app.multi.bar.buttons.borrow().contains_key("batch-trash")).map_err(gone)?;
     expect("恢复 in place of 移至废纸篓", trash_drawn, false)?;
     click(this, cx, at, Modifiers::default()).await?;
     let positions: Vec<usize> = [8usize, 10].to_vec();
@@ -597,20 +598,40 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     say!("row focus: click, Tab, Shift+Tab, Enter, Space");
 
     // ---------------------------------------------------------------- Tab past either end
-    // React's DOM, as WebKit tabs through it with full keyboard access off: nothing before
-    // the rows; after them the open letter's frame; past either end, out of the page.
+    // React's DOM, as WebKit tabs through it with full keyboard access off: the sidebar's
+    // 文件夹 / 标签 <summary> when it's drawn (several mailboxes with labels), the rows, the open
+    // letter's frame; past either end, out of the page.
     let at = row_point(this, cx, &ids[0]).await?;
     click(this, cx, at, Modifiers::default()).await?;
     opened(this, &core, cx, &ids[0], &ids, &mut before_all).await?;
     wait_until(this, cx, "the letter's body", |app| app.primary_card().is_some_and(|c| c.focus.is_some())).await?;
     let body = this.update(cx, |app, _| app.reader.thread.as_ref().and_then(|v| v.cards.iter().rposition(|c| c.body.is_some() && c.focus.is_some()))).map_err(gone)?.ok_or("no body")?;
+    let summaries: Vec<String> = this.update(cx, |app, _| app.label_summaries()).map_err(gone)?;
+    if let Some(last) = summaries.last() {
+        keys(this, cx, &["shift-tab"]).await?;
+        expect("Shift+Tab from the first row: the sidebar's last <summary>", stop(this, cx)?, (Some(TabStop::Summary(last.clone())), true))?;
+    }
     keys(this, cx, &["shift-tab"]).await?;
-    expect("Shift+Tab before the first row: out of the page", stop(this, cx)?, (None, true))?;
+    expect("Shift+Tab before the first stop: out of the page", stop(this, cx)?, (None, true))?;
     keys(this, cx, &["tab"]).await?;
-    expect("Tab from nothing: the first row", stop(this, cx)?, (Some(TabStop::Row(ids[0].clone())), true))?;
+    if let Some(first) = summaries.first() {
+        expect("Tab from nothing: 文件夹 / 标签", stop(this, cx)?, (Some(TabStop::Summary(first.clone())), true))?;
+        expect("with its ring", this.update(cx, |app, _| app.multi.summary_ring(first)).map_err(gone)?, true)?;
+        // Enter (and Space) opens and closes its <details>, as on a <summary>.
+        let open = |this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext| this.update(cx, |app, _| app.label_summaries().len()).map_err(gone);
+        let shut = open(this, cx)?;
+        keys(this, cx, &["enter"]).await?;
+        let opened_up = open(this, cx)?;
+        keys(this, cx, &["space"]).await?;
+        expect("Enter then Space on 文件夹 / 标签: opened or shut, then back (summaries drawn)", (opened_up != shut, open(this, cx)?), (true, shut))?;
+        say!("文件夹 / 标签: {shut} summaries shut, {opened_up} open");
+        keys(this, cx, &["tab"]).await?;
+    }
+    expect("Tab on to the first row", stop(this, cx)?, (Some(TabStop::Row(ids[0].clone())), true))?;
     expect("with its ring", this.update(cx, |app, _| app.multi.focus.as_ref().map(|f| f.visible)).map_err(gone)?, Some(true))?;
-    keys(this, cx, &["shift-tab", "shift-tab"]).await?;
-    expect("Shift+Tab from nothing: the letter (its frame)", stop(this, cx)?, (Some(TabStop::Body(body)), false))?;
+    let back: Vec<&str> = std::iter::repeat("shift-tab").take(summaries.len() + 2).collect();
+    keys(this, cx, &back).await?;
+    expect("Shift+Tab past the start: the letter (its frame)", stop(this, cx)?, (Some(TabStop::Body(body)), false))?;
     keys(this, cx, &["tab"]).await?;
     expect("Tab past the letter: out of the page", stop(this, cx)?, (None, true))?;
     keys(this, cx, &["shift-tab", "shift-tab"]).await?;
@@ -651,8 +672,15 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let at963 = resize(this, cx, 963.).await?;
     expect("963: one column, the open conversation", (at963.narrow, at963.sidebar_folded, at963.pane), (true, false, Some(Pane::Reader)))?;
     expect("963: the list hidden", this.update(cx, |app, _| app.list_shown()).map_err(gone)?, false)?;
-    // Only the letter's frame is in the page now: the rows left it, and their focus with them.
+    // Only the sidebar's <summary> and the letter's frame are in the page now: the rows left
+    // it, and their focus with them.
+    let summaries: Vec<String> = this.update(cx, |app, _| app.label_summaries()).map_err(gone)?;
     keys(this, cx, &["tab"]).await?;
+    if let Some(first) = summaries.first() {
+        expect("963: Tab from nothing: 文件夹 / 标签", stop(this, cx)?, (Some(TabStop::Summary(first.clone())), true))?;
+        let on: Vec<&str> = std::iter::repeat("tab").take(summaries.len()).collect();
+        keys(this, cx, &on).await?;
+    }
     let narrow_body = stop(this, cx)?;
     if !matches!(narrow_body, (Some(TabStop::Body(_)), false)) {
         return Err(format!("963: Tab from nothing should reach the letter, not {narrow_body:?}"));
@@ -712,6 +740,20 @@ impl WaftApp {
     pub(super) fn multiselect_shot_demo(&mut self, demo: &str, cx: &mut Context<Self>) {
         let ids = self.visible_ids();
         match demo {
+            // Every sample conversation in the Trash, the Trash open, then the same three ticked
+            // once its list is read (the batch bar's 恢复, `deleteEntry`).
+            "multiselect-trash" => {
+                for t in &mut self.mailbox.sample {
+                    t.previous_folder = Some(std::mem::replace(&mut t.folder, "trash".into()));
+                }
+                self.select_folder("trash", None, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = this.update(cx, |app, cx| app.multiselect_shot_demo("multiselect", cx));
+                })
+                .detach();
+                return;
+            }
             "multiselect" => self.change_selection(|s, list, open| {
                 for id in list.iter().skip(1).take(3) {
                     s.toggle(id);

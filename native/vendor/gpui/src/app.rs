@@ -3394,6 +3394,13 @@ impl App {
         self.prompt_builder = Some(PromptBuilder::Default);
     }
 
+    /// WAFTMAIL: forgets every asset loaded or loading (images read from files or the web), as
+    /// [`Self::remove_asset`] does for one. For an application with no window open, to give
+    /// the memory back; a window built later loads what it shows again.
+    pub fn forget_loaded_assets(&mut self) {
+        self.loading_assets = FxHashMap::default();
+    }
+
     /// Remove an asset from GPUI's cache
     ///
     /// Views waiting for a pending load are notified, so they request the asset again.

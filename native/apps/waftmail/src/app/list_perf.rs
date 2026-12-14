@@ -25,6 +25,15 @@ pub fn started() {
     STARTED.get_or_init(Instant::now);
 }
 
+/// With `WAFT_LIST_PERF=1`: when a step of the startup ended, in milliseconds since `main`
+/// started, so the time to the first list frame can be told apart.
+pub fn phase(step: &str) {
+    if enabled() {
+        let ms = STARTED.get().map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
+        eprintln!("[list-perf] startup: {step} at {ms:.1} ms");
+    }
+}
+
 fn enabled() -> bool {
     std::env::var_os("WAFT_LIST_PERF").is_some()
 }

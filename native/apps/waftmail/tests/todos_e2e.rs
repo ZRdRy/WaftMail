@@ -260,7 +260,20 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
     // The to-do's mail opened at its message, the view kept.
     let (_, report, ..) = step("jump");
     assert_eq!(report, format!("folder todos selected Some(\"{PLANNING}\") source is the to-do's true extract reads it true"));
-    assert_eq!(asked.len(), step("auto").4, "nothing more asked");
+    assert_eq!(step("jump").4, step("auto").4, "nothing more asked");
+
+    // The window widened to 168 hours: the older mail, now inside it, asked about once by
+    // itself (with the rule), and its to-do added.
+    let (_, _, todo_rows, scans, n) = step("wider");
+    let wider = &asked[step("jump").4..n];
+    assert_eq!(wider.len(), 1, "{wider:?}");
+    assert_eq!(subjects(&wider[0]), [OLD]);
+    assert!(wider[0].system().ends_with("会议邀请也算一项待办"), "{}", wider[0].system());
+    assert!(todo_rows.contains(&format!("Renew the domain|{OLD}|-|0|-")), "{todo_rows:?}");
+    assert_eq!(scans, [OLD, PLANNING, OFFSITE]);
+
+    // Nothing asked during the quit step (narrowing the window to 24 hours asks nothing).
+    assert_eq!(asked.len(), n, "nothing asked during quit: {:?}", &asked[n..]);
 
     // Asked for in one moment, the app quitting in it: all of it saved (read once the app had
     // gone).
@@ -277,7 +290,7 @@ fn to_dos_are_extracted_and_worked_as_the_app_does() {
     assert!(filed.contains(&format!("{PLANNING}|user|receipt|1.0")), "filed: {filed:?}");
     assert_eq!(query(&db, UNREAD), ["0"], "all marked read");
     let hours = query(&db, "SELECT json_extract(value_json, '$.todoScanHours') FROM kv_settings WHERE key = 'app_settings'");
-    assert_eq!(hours, ["168"], "the setting");
+    assert_eq!(hours, ["24"], "the setting");
     drop(imap);
     drop(smtp);
 }

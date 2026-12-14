@@ -3,7 +3,18 @@
 // pixels per named region.
 //
 // Usage: ui-compare <reference.png> <native.png> <out.png> [name:x,y,w,h ...]
+//
+// Both images are compared in one colour space: each is colour-matched by its PNG's profile into
+// sRGB. WebKit's references (takeSnapshot) are tagged sRGB; on-screen captures (screencapture,
+// webkit-window-capture) are tagged with the display's profile, so they are turned back into
+// sRGB. WAFT_REF_SPACE=display compares in the main display's colour space instead (references
+// matched into it, captures as they were stored); it depends on the display, so sRGB stays the
+// default. Never compare a capture's stored bytes with sRGB values: see
+// docs/native-rewrite/01-ui-and-feature-inventory.md, 2.2, "对比要在同一个色彩空间里做".
 import Cocoa
+
+let space = ProcessInfo.processInfo.environment["WAFT_REF_SPACE"] == "display"
+    ? CGDisplayCopyColorSpace(CGMainDisplayID()) : CGColorSpace(name: CGColorSpace.sRGB)!
 
 func load(_ path: String) -> (Int, Int, [UInt8]) {
     guard let image = NSImage(contentsOfFile: path),
@@ -13,7 +24,7 @@ func load(_ path: String) -> (Int, Int, [UInt8]) {
     let w = cg.width, h = cg.height
     var px = [UInt8](repeating: 0, count: w * h * 4)
     let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
     return (w, h, px)
 }
@@ -44,7 +55,7 @@ for y in 0..<h {
     }
 }
 let ctx = CGContext(data: &out, width: ow, height: h, bitsPerComponent: 8, bytesPerRow: ow * 4,
-                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[3]))
 var regions: [(String, Int, Int, Int, Int)] = [("all", 0, 0, w, h)]

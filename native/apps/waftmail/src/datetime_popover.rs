@@ -8,11 +8,21 @@
 //!
 //! As in WebKit, it opens when the field is clicked (not when it gets the focus), follows the
 //! value as it is typed, and closes when the field loses the focus or goes away. It never takes
-//! the keyboard: keys go on editing the field. Other systems have no calendar (WebView2 and
-//! WebKitGTK draw their own); the field works by keyboard there.
+//! the keyboard: keys go on editing the field. On Windows and Linux, where WebView2 and
+//! WebKitGTK draw their own, it is drawn here as they draw it (drawn.rs).
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use chrono::NaiveDateTime;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{AnyElement, Bounds, Pixels, Window};
+
+use crate::i18n::Lang;
+
+pub mod drawn;
+
+/// What the calendar chose: a date and time, or nothing (Chromium's 清除 empties the field).
+pub type Chosen = futures::channel::mpsc::UnboundedReceiver<Option<NaiveDateTime>>;
 
 /// `<input type=datetime-local>`'s maximum (275760-09-13T00:00Z), which WebKit hands the picker
 /// when the field has none.
@@ -41,9 +51,12 @@ struct Shown {
 
 /// The open calendar; dropping it closes it.
 pub struct Calendar {
+    /// AppKit's picker; null when it is drawn.
     #[cfg(target_os = "macos")]
     handle: *mut std::ffi::c_void,
     shown: Shown,
+    /// The calendar drawn here (Windows, Linux, or a forced demo).
+    drawn: Option<Rc<RefCell<drawn::Picker>>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -78,7 +91,8 @@ mod mac {
             dark: bool,
         );
         pub fn waft_date_picker_close(handle: *mut std::ffi::c_void);
-        pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64);
+        pub fn waft_date_picker_click(handle: *mut std::ffi::c_void, x: f64, y: f64) -> i32;
+        pub fn waft_date_picker_hit(handle: *mut std::ffi::c_void, x: f64, y: f64, out: *mut std::ffi::c_char, size: std::ffi::c_ulong);
         pub fn waft_date_picker_value(handle: *mut std::ffi::c_void) -> f64;
         pub fn waft_date_picker_day_point(handle: *mut std::ffi::c_void, year: i32, month: i32, day: i32, x: *mut f64, y: *mut f64) -> bool;
         pub fn waft_date_picker_describe(handle: *mut std::ffi::c_void, out: *mut std::ffi::c_char, size: std::ffi::c_ulong);
@@ -87,7 +101,7 @@ mod mac {
 
     thread_local! {
         /// Where the open calendar's choices go (one calendar at a time, on the main thread).
-        pub static CHOSEN: RefCell<Option<UnboundedSender<NaiveDateTime>>> = const { RefCell::new(None) };
+        pub static CHOSEN: RefCell<Option<UnboundedSender<Option<NaiveDateTime>>>> = const { RefCell::new(None) };
     }
 
     /// `didChooseDate:` (AppKit's target-action, on the main thread).
@@ -95,7 +109,7 @@ mod mac {
         let Some(value) = super::from_wall_ms(ms) else { return };
         CHOSEN.with(|sender| {
             if let Some(sender) = sender.borrow().as_ref() {
-                let _ = sender.unbounded_send(value);
+                let _ = sender.unbounded_send(Some(value));
             }
         });
     }
@@ -110,14 +124,11 @@ impl Calendar {
     /// within the limits, while the value is incomplete) with nothing before `min` to choose.
     /// The dates chosen in it arrive on the receiver.
     #[cfg(target_os = "macos")]
-    pub fn open(
-        window: &Window,
-        field: Bounds<Pixels>,
-        value: Option<NaiveDateTime>,
-        min: NaiveDateTime,
-        dark: bool,
-    ) -> Option<(Calendar, futures::channel::mpsc::UnboundedReceiver<NaiveDateTime>)> {
+    pub fn open(window: &Window, field: Bounds<Pixels>, value: Option<NaiveDateTime>, min: NaiveDateTime, dark: bool) -> Option<(Calendar, Chosen)> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Some(style) = drawn::forced() {
+            return Some(Calendar::drawn(style, field, value, min, dark));
+        }
         let view = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr(),
             _ => return None,
@@ -145,18 +156,25 @@ impl Calendar {
         }
         let (sender, receiver) = futures::channel::mpsc::unbounded();
         mac::CHOSEN.with(|chosen| *chosen.borrow_mut() = Some(sender));
-        Some((Calendar { handle, shown }, receiver))
+        Some((Calendar { handle, shown, drawn: None }, receiver))
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn open(
-        _: &Window,
-        _: Bounds<Pixels>,
-        _: Option<NaiveDateTime>,
-        _: NaiveDateTime,
-        _: bool,
-    ) -> Option<(Calendar, futures::channel::mpsc::UnboundedReceiver<NaiveDateTime>)> {
-        None
+    pub fn open(_: &Window, field: Bounds<Pixels>, value: Option<NaiveDateTime>, min: NaiveDateTime, dark: bool) -> Option<(Calendar, Chosen)> {
+        Some(Calendar::drawn(drawn::forced().unwrap_or(drawn::Style::native()), field, value, min, dark))
+    }
+
+    /// The calendar drawn here, in `style`.
+    fn drawn(style: drawn::Style, field: Bounds<Pixels>, value: Option<NaiveDateTime>, min: NaiveDateTime, dark: bool) -> (Calendar, Chosen) {
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        let picker = drawn::Picker::new(style, value, min, dark, sender);
+        let calendar = Calendar {
+            #[cfg(target_os = "macos")]
+            handle: std::ptr::null_mut(),
+            shown: Shown { anchor: anchor_of(field), value, min, dark },
+            drawn: Some(Rc::new(RefCell::new(picker))),
+        };
+        (calendar, receiver)
     }
 
     /// The field moved, its value changed or the limit or the appearance did (`updatePicker`).
@@ -166,6 +184,10 @@ impl Calendar {
             return;
         }
         self.shown = shown;
+        if let Some(picker) = &self.drawn {
+            picker.borrow_mut().update(value, min, dark);
+            return;
+        }
         #[cfg(target_os = "macos")]
         {
             let [x, y, w, h] = shown.anchor.map(f64::from);
@@ -180,10 +202,22 @@ impl Calendar {
 /// For tests/calendar_e2e.rs (app/custom_snooze/calendar_e2e.rs).
 #[cfg(target_os = "macos")]
 impl Calendar {
-    /// A click at `x`, `y` points from the calendar's top left, as AppKit gets a person's.
-    pub fn click(&self, x: f64, y: f64) {
-        // SAFETY: the picker made by `open`, not yet closed; on the main thread.
-        unsafe { mac::waft_date_picker_click(self.handle, x, y) }
+    /// A click at `x`, `y` points from the calendar's top left, as AppKit gets a person's; for
+    /// the log, the view under it and who took the release (its press's own loop, or the
+    /// window after it).
+    pub fn click(&self, x: f64, y: f64) -> String {
+        let mut out = [0 as std::ffi::c_char; 128];
+        // SAFETY: the picker made by `open`, not yet closed; on the main thread. `out` is 128
+        // bytes and comes back NUL-terminated.
+        unsafe {
+            mac::waft_date_picker_hit(self.handle, x, y, out.as_mut_ptr(), out.len() as std::ffi::c_ulong);
+            let hit = std::ffi::CStr::from_ptr(out.as_ptr()).to_string_lossy().into_owned();
+            let release = match mac::waft_date_picker_click(self.handle, x, y) {
+                1 => "its loop",
+                _ => "the window",
+            };
+            format!("on {hit}, release taken by {release}")
+        }
     }
 
     /// The date the picker shows as chosen.
@@ -219,10 +253,31 @@ impl Calendar {
     }
 }
 
+/// The drawn calendar under the field while `visible` (the field has the focus), for the
+/// dialog to draw; it is let go once it closed itself (Enter, Escape, 清除, a click elsewhere).
+pub fn overlay(calendar: &Rc<RefCell<Option<Calendar>>>, visible: bool, lang: Lang) -> Option<AnyElement> {
+    let mut open = calendar.borrow_mut();
+    let picker = open.as_ref()?.drawn.clone()?;
+    if picker.borrow().closed {
+        open.take();
+        return None;
+    }
+    let anchor = open.as_ref()?.shown.anchor;
+    visible.then(|| drawn::view(&picker, anchor, lang))
+}
+
+/// A key while the drawn calendar is open: it has the keyboard (`true`). AppKit's never takes it.
+pub fn key(calendar: &Rc<RefCell<Option<Calendar>>>, key: &str) -> bool {
+    let open = calendar.borrow();
+    let Some(picker) = open.as_ref().and_then(|c| c.drawn.as_ref()) else { return false };
+    picker.borrow_mut().key(key);
+    true
+}
+
 impl Drop for Calendar {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
-        {
+        if !self.handle.is_null() {
             mac::CHOSEN.with(|chosen| *chosen.borrow_mut() = None);
             // SAFETY: the picker made by `open`, closed once.
             unsafe { mac::waft_date_picker_close(self.handle) };

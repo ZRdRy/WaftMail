@@ -1,7 +1,7 @@
 [package]
 name = "waftmail-mail-print"
 version = "0.1.0"
-description = "Prints a mail as a paginated vector PDF with the native reader's renderer (no WebView)"
+description = "Prints a mail with the native reader's renderer (no WebView): a vector PDF on macOS, page pictures elsewhere"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -10,6 +10,24 @@ build = "build.rs"
 
 [dependencies]
 waftmail-mail-html = { path = "../mail-html" }
+# Windows and Linux print pages as pictures (src/raster.rs), as the launch intro draws; the PDF
+# they make (src/image_pdf.rs) holds them Flate-compressed.
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+flate2 = "1"
+
+# Windows: the system's print dialog (PrintDlgEx) and GDI's print jobs (StartDoc, StretchDIBits).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_UI_Controls_Dialogs",
+] }
+
+# Linux: the print portal (org.freedesktop.portal.Print), with the ashpd the app already builds.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "print"] }
 
 # The PDF is drawn with Quartz: CoreGraphics' PDF context, CoreText for the text. The versions
 # mail-view already builds.

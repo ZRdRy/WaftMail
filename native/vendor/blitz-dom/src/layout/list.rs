@@ -84,6 +84,7 @@ fn node_list_item_child(
     let marker = marker_for_style(list_style_type, index)?;
 
     let mut empty_line_baseline = 0.0;
+    let mut marker_ascent = 0.0;
     let position = match list_style_position {
         ListStylePosition::Inside => ListItemLayoutPosition::Inside,
         ListStylePosition::Outside => {
@@ -142,6 +143,19 @@ fn node_list_item_child(
                 .lines()
                 .next()
                 .map_or(0.0, |line| line.metrics().baseline);
+            // WAFTMAIL: the ascent of the item's font as WebKit reads it (see `ListItemLayout`)
+            marker_ascent = strut
+                .lines()
+                .next()
+                .and_then(|line| {
+                    line.items().find_map(|item| match item {
+                        parley::PositionedLayoutItem::GlyphRun(run) => {
+                            Some(run.run().font_metrics().ascent)
+                        }
+                        _ => None,
+                    })
+                })
+                .map_or(0.0, |ascent| ascent / strut.scale());
 
             ListItemLayoutPosition::Outside(Box::new(layout))
         }
@@ -152,6 +166,7 @@ fn node_list_item_child(
         position,
         content_box_subpixel_offset: taffy::Point::ZERO,
         empty_line_baseline,
+        marker_ascent,
     })
 }
 

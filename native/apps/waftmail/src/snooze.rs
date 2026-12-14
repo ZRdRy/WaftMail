@@ -23,6 +23,9 @@ pub struct SnoozeChoice {
 }
 
 impl SnoozeId {
+    /// Every choice, in the order `snooze_choices` offers them.
+    pub const ALL: [SnoozeId; 5] = [SnoozeId::Hour, SnoozeId::Evening, SnoozeId::Morning, SnoozeId::Weekend, SnoozeId::Monday];
+
     /// The name `rememberSnoozeChoice` stores.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -36,9 +39,7 @@ impl SnoozeId {
 
     /// `lastSnoozeChoice`: anything else is no choice.
     pub fn parse(name: &str) -> Option<SnoozeId> {
-        [SnoozeId::Hour, SnoozeId::Evening, SnoozeId::Morning, SnoozeId::Weekend, SnoozeId::Monday]
-            .into_iter()
-            .find(|id| id.as_str() == name)
+        SnoozeId::ALL.into_iter().find(|id| id.as_str() == name)
     }
 
     /// The lucide icon each choice shows (`SNOOZE_ICONS`).

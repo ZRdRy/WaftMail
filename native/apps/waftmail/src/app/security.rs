@@ -15,8 +15,8 @@
 //!
 //! AI review consent: the WebView kept the services agreed to in `localStorage`
 //! (`waftmail.aiReviewConsent`); the native client keeps them in the UI-values store
-//! ([`text::CONSENT_KEY`], `kv_settings` row `ui.aiReviewConsent`). The WebView's storage is not
-//! read or carried over: each service is asked about once more.
+//! ([`text::CONSENT_KEY`], `kv_settings` row `ui.aiReviewConsent`). The desktop app's value is
+//! brought over once, on the first start, by crate::web_storage (not on Windows).
 
 pub(crate) mod text;
 pub(super) mod view;
@@ -136,6 +136,10 @@ pub(crate) struct Modal {
     opened: Instant,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    /// The button that has the focus (✕ when it opens, as Radix focuses the first), and
+    /// whether the keyboard put it there (`:focus-visible`: its outline shows).
+    pub(super) focused: text::Control,
+    pub(super) keyboard: bool,
 }
 
 /// What the checks did, for the end-to-end run (each counts a request the app made).
@@ -512,7 +516,8 @@ impl WaftApp {
                 .unwrap_or(false);
             // A message that has just arrived may not have been looked at yet.
             if retry {
-                cx.background_executor().timer(text::HINT_RETRY).await;
+                // `setTimeout(…, 4000)`: never before (a timer can go off early on Windows).
+                crate::deadline::until(cx.background_executor(), std::time::Instant::now() + text::HINT_RETRY).await;
                 let _ = this.update(cx, |app, cx| {
                     if app.security.cards.get(&id).is_some_and(|c| c.hints_generation == generation) {
                         app.read_triage(id.clone(), generation, false, cx);
@@ -631,10 +636,90 @@ impl WaftApp {
     pub(super) fn open_security_modal(&mut self, mount: Mount, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.security.modal = Some(Modal { id: mount.id.clone(), mount, opened: Instant::now(), scroll: ScrollHandle::new(), focus });
+        self.security.modal = Some(Modal {
+            id: mount.id.clone(),
+            mount,
+            opened: Instant::now(),
+            scroll: ScrollHandle::new(),
+            focus,
+            focused: text::Control::Close,
+            keyboard: false,
+        });
         // Its hints are read while it is open (`visible` includes `modalOpen`).
         self.security_effects(cx);
         cx.notify();
+    }
+
+    /// The details dialog's buttons as drawn for `m`, in Tab's order, with whether each can
+    /// take the focus (a `disabled` button can't).
+    pub(super) fn modal_controls(m: &CardModel) -> Vec<(text::Control, bool)> {
+        use text::Control::*;
+        let risky = m.analysis.as_ref().is_some_and(|a| a.risk_level == "danger" || a.risk_level == "caution");
+        let mut controls = vec![(Close, true)];
+        if m.analysis.is_some() && m.can_verify {
+            controls.push((Verify, m.auth != Some(Auth::Pending)));
+        }
+        controls.push((Lookup, !m.loading));
+        if !m.ai_enabled {
+            controls.push((ConfigureAi, true));
+        }
+        controls.push((Review, !m.ai_loading));
+        if risky && !m.mount.is_spam && !m.mount.is_draft {
+            controls.push((Spam, !m.moving));
+        }
+        controls
+    }
+
+    /// The model the open dialog is drawn from.
+    pub(super) fn modal_model(&self) -> Option<CardModel> {
+        let modal = self.security.modal.as_ref()?;
+        Some(self.card_model(self.mount_of(&modal.id).unwrap_or_else(|| modal.mount.clone())))
+    }
+
+    /// A press on one of the dialog's buttons (a click, or Enter or Space on the focused one).
+    pub(super) fn press_modal_control(&mut self, control: text::Control, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.modal_model() else { return };
+        if !Self::modal_controls(&m).contains(&(control, true)) {
+            return;
+        }
+        match control {
+            text::Control::Close => self.close_security_modal(Some(window), cx),
+            text::Control::Verify => self.verify_sender(&m.mount, false, cx),
+            text::Control::Lookup => self.lookup_domain_records(&m.mount.id, false, cx),
+            text::Control::ConfigureAi => {
+                self.close_security_modal(Some(window), cx);
+                self.open_settings(Some("ai"), window, cx);
+            }
+            text::Control::Review => self.review_with_ai(&m.mount.id, window, cx),
+            text::Control::Spam => self.handle_spam(&m.mount, true, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Keys in the dialog: Escape closes it; Tab and Shift-Tab move the focus round its
+    /// buttons and never out of it (Radix's trapped `FocusScope`); Enter and Space press the
+    /// focused button, as a browser does. Other keys go on to the window, as in the app.
+    pub(super) fn security_modal_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.modal_model() else { return };
+        let Some(modal) = self.security.modal.as_mut() else { return };
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                self.close_security_modal(Some(window), cx);
+            }
+            "tab" => {
+                cx.stop_propagation();
+                modal.focused = text::next_control(&Self::modal_controls(&m), modal.focused, event.keystroke.modifiers.shift);
+                modal.keyboard = true;
+                cx.notify();
+            }
+            "enter" | "space" if !event.keystroke.modifiers.modified() => {
+                cx.stop_propagation();
+                let focused = modal.focused;
+                self.press_modal_control(focused, window, cx);
+            }
+            _ => {}
+        }
     }
 
     /// The dialog closed; the focus goes back to the window when a window is at hand.
@@ -860,5 +945,93 @@ impl WaftApp {
             .get(id)
             .cloned()
             .or_else(|| self.security.modal.as_ref().filter(|m| m.id == id).map(|m| m.mount.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text::Control::*;
+    use super::*;
+    use waftmail_core::models::DomainHealth;
+
+    fn model(risk: Option<&str>) -> CardModel {
+        let analysis = risk.map(|risk| SecurityAnalysis {
+            message_id: "m".into(),
+            risk_level: risk.into(),
+            score: 0,
+            summary: String::new(),
+            sender_verdict: String::new(),
+            domain_verdict: String::new(),
+            recommendation: String::new(),
+            findings: Vec::new(),
+            domain_health: DomainHealth::default(),
+            ai_review: None,
+            analyzed_at: 0,
+        });
+        CardModel {
+            mount: Mount {
+                id: "m".into(),
+                account_id: "a".into(),
+                expanded: true,
+                is_spam: false,
+                is_draft: false,
+                subject: String::new(),
+                from_email: "billing@paypa1-security.example".into(),
+                auth_key: String::new(),
+                initial: analysis.clone(),
+                initial_json: String::new(),
+                blocked: 0,
+                vendors: Vec::new(),
+                image_key: String::new(),
+            },
+            analysis,
+            loading: false,
+            ai_loading: false,
+            ai_error: false,
+            moving: false,
+            auth: None,
+            hints: Vec::new(),
+            can_verify: false,
+            ai_enabled: true,
+        }
+    }
+
+    /// The dialog's buttons in the order Tab meets them, as it draws them: 核验 only with a
+    /// result and a Gmail / Outlook sign-in, 配置 AI only without AI, 移入垃圾 only for a risky
+    /// mail outside Junk and Drafts; a button greyed out while its work runs.
+    #[test]
+    fn the_dialogs_buttons_are_the_ones_it_draws_in_order() {
+        let safe = model(Some("safe"));
+        assert_eq!(WaftApp::modal_controls(&safe), vec![(Close, true), (Lookup, true), (Review, true)]);
+
+        let mut danger = model(Some("danger"));
+        danger.can_verify = true;
+        danger.ai_enabled = false;
+        assert_eq!(
+            WaftApp::modal_controls(&danger),
+            vec![(Close, true), (Verify, true), (Lookup, true), (ConfigureAi, true), (Review, true), (Spam, true)]
+        );
+
+        danger.auth = Some(Auth::Pending);
+        danger.loading = true;
+        danger.ai_loading = true;
+        danger.moving = true;
+        assert_eq!(
+            WaftApp::modal_controls(&danger),
+            vec![(Close, true), (Verify, false), (Lookup, false), (ConfigureAi, true), (Review, false), (Spam, false)]
+        );
+
+        // No result yet: nothing to verify against; not known to be risky.
+        let mut checking = model(None);
+        checking.can_verify = true;
+        assert_eq!(WaftApp::modal_controls(&checking), vec![(Close, true), (Lookup, true), (Review, true)]);
+
+        let mut junk = model(Some("caution"));
+        junk.mount.is_spam = true;
+        assert_eq!(WaftApp::modal_controls(&junk), vec![(Close, true), (Lookup, true), (Review, true)]);
+        let mut draft = model(Some("caution"));
+        draft.mount.is_draft = true;
+        assert_eq!(WaftApp::modal_controls(&draft), vec![(Close, true), (Lookup, true), (Review, true)]);
+        assert_eq!(WaftApp::modal_controls(&model(Some("caution"))).last(), Some(&(Spam, true)));
     }
 }

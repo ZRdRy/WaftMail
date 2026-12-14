@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, MouseButton, SharedString, Window};
 
-use super::{WaftApp, COLLAPSED_SIDEBAR_WIDTH, MIN_DETAIL_WIDTH, MIN_LIST_WIDTH, SIDEBAR_WIDTH};
+use super::{WaftApp, MIN_DETAIL_WIDTH, MIN_LIST_WIDTH, SIDEBAR_WIDTH};
 use super::pointer_motion::Pointer;
 use crate::motion::{mix_colors, reduced_motion, EASE_APPLE};
 use crate::theme::{shadows, Shadow, Theme};
@@ -257,6 +257,10 @@ pub(crate) struct LayoutState {
     pub search_pill: super::pointer_motion::PressPill,
     /// `WAFT_MOTION_TRACE`: the reader's scroll offset and the window width last printed.
     traced: Cell<Option<(f32, f32)>>,
+    /// The reader's font families are being loaded (`warm_reader_fonts`).
+    fonts_warmed: Cell<bool>,
+    /// The divider, the list's width easing back and the sidebar's spring (app/columns.rs).
+    pub columns: super::columns::Columns,
 }
 
 impl LayoutState {
@@ -270,8 +274,38 @@ impl LayoutState {
             batch_full_width: Cell::new(0.),
             search_pill: Default::default(),
             traced: Cell::new(None),
+            fonts_warmed: Cell::new(false),
+            columns: Default::default(),
         }
     }
+}
+
+/// The families a mail body's first paint asks the platform for by name (mail-view's
+/// `FontMap`): those a plain message drew with (`WAFT_NATIVE_FONT_DEBUG` on the fixture's
+/// t01: the system font, PingFang SC, Helvetica Neue, Menlo, STIX Two Math) and WebKit's
+/// `sans-serif`/`serif` and the web's commonest (Helvetica, Times, Arial).
+const READER_FAMILIES: [&str; 8] =
+    ["System Font", "PingFang SC", "Helvetica Neue", "Menlo", "STIX Two Math", "Helvetica", "Times", "Arial"];
+
+/// Loads `READER_FAMILIES` on a background thread. The first time a family is asked for, the
+/// platform text system loads all its faces from CoreText (a font-daemon round trip, 10–20 ms
+/// each) and keeps them; done in the first reader paint this was ~90 ms of its ~110 ms
+/// (`sample` of the narrow motion demo), so the reader came in late.
+fn warm_reader_fonts(cx: &gpui::App) {
+    let text = cx.text_system().clone();
+    cx.background_executor()
+        .spawn(async move {
+            for family in READER_FAMILIES {
+                text.resolve_font(&gpui::Font {
+                    family: family.into(),
+                    features: Default::default(),
+                    fallbacks: None,
+                    weight: gpui::FontWeight::NORMAL,
+                    style: gpui::FontStyle::Normal,
+                });
+            }
+        })
+        .detach();
 }
 
 /// Measured with the interface font (`window.text_system()`), as `offsetWidth` gives it.
@@ -302,15 +336,16 @@ impl WaftApp {
         self.layout.viewport.narrow()
     }
 
-    /// The sidebar's width as drawn.
+    /// The sidebar's width as drawn: on its spring between 220px and folded (app/columns.rs).
     pub(super) fn sidebar_width(&self) -> f32 {
-        if self.sidebar_collapsed { COLLAPSED_SIDEBAR_WIDTH } else { SIDEBAR_WIDTH }
+        self.drawn_sidebar_width()
     }
 
     /// The list column's width: the whole middle when narrow.
     pub(super) fn list_pane_width(&self) -> f32 {
         let main = self.layout.viewport.width - self.sidebar_width();
-        if self.narrow() { main.max(0.) } else { wide_list_width(self.list_width, main) }
+        // The width dragged, easing back to 368px, or kept (app/columns.rs).
+        if self.narrow() { main.max(0.) } else { wide_list_width(self.list_width_now(), main) }
     }
 
     /// The reader's width (`@container/reader`).
@@ -326,6 +361,8 @@ impl WaftApp {
         if self.layout.viewport.resized(width) {
             self.sidebar_collapsed = true;
         }
+        // The sidebar's width for this frame, after any fold (app/columns.rs).
+        self.note_sidebar_width(window);
         let title = self.list_folder_label();
         let count = self.mailbox.threads.len().to_string();
         let title_w = text_width(window, &title, 15., gpui::FontWeight::SEMIBOLD, -0.02 * 15., None)
@@ -494,6 +531,9 @@ impl WaftApp {
         let now = Instant::now();
         let reduce = reduced_motion();
         let trace = super::mail::controls::motion_trace();
+        if !self.layout.fonts_warmed.replace(true) {
+            warm_reader_fonts(cx);
+        }
         if trace {
             // `[motion] reader-scroll <ms> <offset y> <width>` whenever either changes.
             let seen = (f32::from(self.reader_scroll.offset().y), self.layout.viewport.width);
@@ -507,7 +547,18 @@ impl WaftApp {
             // Narrowed, the single column starts as it is, without motion.
             self.layout.pane = Presence::still(wanted);
             self.list_mount(Some(false));
-            return div().flex_1().min_w_0().h_full().flex().child(self.render_list_pane(window, cx)).child(self.render_reader(cx)).into_any_element();
+            // The divider over the seam, above both (app/columns.rs).
+            let divider = self.render_divider(self.list_pane_width(), window, cx);
+            return div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .child(self.render_list_pane(window, cx))
+                .child(self.render_reader(cx))
+                .child(divider)
+                .into_any_element();
         }
         self.layout.pane.want(wanted, now, pane_look, reduce);
         self.layout.pane.frame(now, pane_look);
@@ -534,7 +585,7 @@ impl WaftApp {
         };
         let pane = div().relative().flex_1().min_w_0().h_full().flex().left(px(pose.offset)).opacity(pose.opacity).when(trace, |d| {
             // `[motion] wheel <ms> <dy>`: scrolling that reaches the pane (the pointer's own).
-            d.on_scroll_wheel(|e: &gpui::ScrollWheelEvent, _, _| {
+            d.on_scroll(|e: &gpui::ScrollWheelEvent, _, _| {
                 let dy = match e.delta {
                     gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
                     gpui::ScrollDelta::Lines(l) => l.y * 20.,

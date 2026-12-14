@@ -191,7 +191,19 @@ impl ElementCx<'_, '_> {
             };
             let frame = CssBox::new(border_box, border_insets, padding_insets, radii);
 
-            if background != Color::TRANSPARENT {
+            // WAFTMAIL: background images (`background: #fff url(…)`) paint on each fragment as
+            // well, positioned in it as in the fragment's own box; the colour alone otherwise.
+            let has_image = style
+                .get_background()
+                .background_image
+                .0
+                .iter()
+                .any(|image| !matches!(image, style::values::generics::image::GenericImage::None));
+            if has_image {
+                let mut cx = self.context.element_cx(node, *node.final_layout(), self.transform, None);
+                cx.frame = frame.clone();
+                cx.draw_background(scene);
+            } else if background != Color::TRANSPARENT {
                 scene.fill(
                     Fill::NonZero,
                     self.transform,

@@ -691,6 +691,57 @@
         "monospace-token",
         "dotted-and-hyphenated-identifiers"
       ]
+    },
+    {
+      "file": "26-plain-text-imap-en.html",
+      "category": "plain-text/imap",
+      "language": "en",
+      "features": [
+        "mail-parser-text-to-html",
+        "br-line-breaks",
+        "proportional-font",
+        "whitespace-collapsed",
+        "plain-text-mail",
+        "tab-aligned-columns",
+        "runs-of-spaces",
+        "long-urls-unlinked",
+        "quoted-lines",
+        "signature-delimiter",
+        "cjk-lines",
+        "literal-markup-and-entities"
+      ]
+    },
+    {
+      "file": "27-plain-text-pre-en.html",
+      "category": "plain-text/gmail-outlook",
+      "language": "en",
+      "features": [
+        "bare-pre",
+        "monospace",
+        "white-space-pre",
+        "wider-than-column",
+        "plain-text-mail",
+        "tab-aligned-columns",
+        "runs-of-spaces",
+        "long-urls-unlinked",
+        "quoted-lines",
+        "signature-delimiter",
+        "cjk-lines",
+        "literal-markup-and-entities"
+      ]
+    },
+    {
+      "file": "28-plain-text-pre-short-zh.html",
+      "category": "plain-text/gmail-outlook",
+      "language": "zh-CN",
+      "features": [
+        "bare-pre",
+        "monospace",
+        "white-space-pre",
+        "cjk-lines",
+        "indented-list",
+        "quoted-lines"
+      ]
     }
   ]
 }

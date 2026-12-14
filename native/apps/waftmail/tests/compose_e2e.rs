@@ -212,6 +212,25 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
     wrong
 }
 
+/// What the IMAP server holds, and the last commands it was sent, for a failed run.
+fn server_state(imap: &MockImap) -> String {
+    let state = imap.state.lock().unwrap();
+    let folders: Vec<String> = state
+        .folders
+        .iter()
+        .map(|f| {
+            let messages: Vec<String> = f.messages.iter().map(|m| format!("{} {}", m.uid, subject_of_raw(&m.raw))).collect();
+            format!("{}: {messages:?}", f.name)
+        })
+        .collect();
+    let commands: Vec<&String> = state.log.iter().rev().take(40).rev().filter(|c| !c.to_ascii_uppercase().starts_with("LOGIN")).collect();
+    format!("IMAP folders: {folders:#?}\nlast IMAP commands: {commands:#?}")
+}
+
+fn subject_of_raw(raw: &[u8]) -> String {
+    MessageParser::default().parse(raw).and_then(|m| m.subject().map(str::to_owned)).unwrap_or_default()
+}
+
 #[test]
 fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("compose-e2e-{}", uuid::Uuid::new_v4()));
@@ -302,7 +321,7 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     reader.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     if let Err(e) = outcome {
-        panic!("{e}\n{log:#?}");
+        panic!("{e}\n{log:#?}\n{}", server_state(&imap));
     }
     assert!(status.success(), "{status}: {log:#?}");
     assert_eq!(

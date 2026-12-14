@@ -87,9 +87,14 @@ fn the_reader_asks_ai_about_selected_text() {
     // Step 12's: a 400×300 picture (no size given, so it takes a line until it comes) that the
     // picture server holds until the panel is open, above 60 paragraphs.
     let paragraphs: String = (1..=60).map(|n| format!("<p>Paragraph {n}: the words under the panel move down when the picture comes.</p>\r\n")).collect();
+    // An hour older than the rest: the app opens the newest conversation at launch, and one of
+    // these opened then would ask for its held picture before its step (and again when opened
+    // after it was left, as WebKit asks again for a frame made anew), so each must be asked
+    // for only by its step.
+    let earlier = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc2822();
     for (id, subject, hold) in [("grow@example.test", "Pictures arrive", "grow-top"), ("grow-scrolled@example.test", "Pictures arrive, scrolled", "grow-scrolled")] {
         let picture = pictures.url(&format!("/png/400x300/{hold}?hold={hold}"));
-        folders[0].add(mail(id, subject, &now, &format!("<p>The chart for the quarter:</p>\r\n<p><img src=\"{picture}\" alt=\"chart\"></p>\r\n{paragraphs}")), &[]);
+        folders[0].add(mail(id, subject, &earlier, &format!("<p>The chart for the quarter:</p>\r\n<p><img src=\"{picture}\" alt=\"chart\"></p>\r\n{paragraphs}")), &[]);
     }
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
@@ -174,6 +179,9 @@ fn the_reader_asks_ai_about_selected_text() {
                 }
                 // Step 12: the panel is open on the mail, so its picture may come.
                 if let Some(hold) = line.strip_prefix("[ai-e2e] hold ").and_then(|l| l.strip_suffix(": panel open")) {
+                    // Which pictures were asked for by then, for a count that comes out wrong.
+                    let asked: Vec<String> = pictures.seen().into_iter().map(|s| s.path).filter(|p| p.starts_with("/png/")).collect();
+                    eprintln!("[reader-ai-e2e] pictures asked for before {hold} was let go: {asked:?}");
                     pictures.release(hold);
                 }
                 lines.lock().unwrap().push(line);
@@ -205,11 +213,16 @@ fn the_reader_asks_ai_about_selected_text() {
         assert_eq!(a.path, "/v1/chat/completions");
         assert_eq!(a.model(), "mock-chat");
     }
-    // Every question is streamed, and answered in the saved interface language: a new
-    // database has none saved, which the desktop's prompt takes as 简体中文.
+    // Every question is streamed, and answered in the saved interface language: a first run
+    // saves the one the window opens in (`adoptSettings`), here `--lang zh-CN`, which the
+    // desktop's prompt names 简体中文 (Simplified Chinese).
     for a in asked.iter().filter(|a| ask(a).is_some()) {
         assert!(a.streamed(), "{a:?}");
-        assert!(a.system().starts_with("You help a WaftMail reader understand a selected passage. Answer the reader's question in 简体中文 in concise plain text."), "{}", a.system());
+        assert!(
+            a.system().starts_with("You help a WaftMail reader understand a selected passage. Answer the reader's question in 简体中文 (Simplified Chinese) in concise plain text."),
+            "{}",
+            a.system()
+        );
     }
 
     // 1. 解释这段 about the selected text, without the mail.

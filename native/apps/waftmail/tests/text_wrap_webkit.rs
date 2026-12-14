@@ -207,11 +207,33 @@ const CHANGED_QUOTES: [char; 6] = ['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}
 ///   character. It accounts for the case when WebKit's starts are the native ones with a start
 ///   after each grapheme of every native line made of graphemes none of which fits the block,
 ///   all but the first characters that can't start a line;
+/// - "break-all anywhere": the same fix's other side. Before it, `word-break: break-all` broke
+///   between any two characters, also before one that can't start a line (ー after a full
+///   stop) or inside a pair UAX #14 keeps together (' before あ). It accounts for the case when
+///   the block is break-all and WebKit's starts are those of filling each line with as many
+///   graphemes as fit (spaces at a line's end hanging);
 /// - "quotation marks": since 625.1.21 ("Line break should not appear after U+201D"), ‘ “ «
 ///   are initial and ’ ” » final quotation marks, broken before an initial one or after a
 ///   final one next to an ideograph and never otherwise; before, ‘ ’ « » never broke and “ ”
 ///   were left to ICU. It accounts for the case when the text holds one of them and every
 ///   position where the two differ is in a word (between spaces) that holds one.
+/// The line starts of `text` in a block `box_width` wide when a line may break between any two
+/// graphemes: each line takes graphemes while it fits (its spaces at the end hanging, at most
+/// 1/64px over), and at least one.
+fn break_anywhere(text: &str, box_width: f32, width: &impl Fn(&str) -> f32) -> Vec<usize> {
+    let ends = text.grapheme_indices(true).skip(1).map(|(offset, _)| offset).chain(std::iter::once(text.len()));
+    let mut starts = Vec::new();
+    let (mut start, mut previous) = (0, 0);
+    for end in ends {
+        if previous > start && width(text[start..end].trim_end_matches(' ')) > box_width + 1. / 64. {
+            starts.push(previous);
+            start = previous;
+        }
+        previous = end;
+    }
+    starts
+}
+
 fn older_webkit_difference(
     block: &Block,
     native: &[usize],
@@ -238,6 +260,12 @@ fn older_webkit_difference(
     first_character.sort_unstable();
     if first_character != native && first_character == webkit {
         return Some("first character");
+    }
+    if block.break_all {
+        let anywhere = break_anywhere(text, block.width, &width);
+        if anywhere != native && anywhere == webkit {
+            return Some("break-all anywhere");
+        }
     }
     let mut words = Vec::new();
     let mut start = 0;

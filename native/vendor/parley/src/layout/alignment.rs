@@ -4,6 +4,7 @@
 use super::BreakReason;
 use alloc::vec::Vec;
 use super::spacing::{EffectiveSpacing, Justification, is_word_separator, push_cluster_gaps};
+use super::whitespace::preserved_tab_advance;
 use crate::data::LayoutData;
 use crate::style::Brush;
 
@@ -146,23 +147,41 @@ pub(crate) fn align<B: Brush>(layout: &mut LayoutData<B>) {
     let mut cluster_gaps = core::mem::take(&mut layout.cluster_gaps);
     cluster_gaps.clear();
     for line in &layout.lines {
-        if !line.has_spacing && line.justification.amount_per_opportunity == 0. {
+        if !line.has_spacing && !line.has_tabs && line.justification.amount_per_opportunity == 0.
+        {
             continue;
         }
+        // WAFTMAIL: the advance from the line's start, for the tab stops.
+        let mut x = 0.;
         for item_idx in line.item_range {
             let item = &layout.line_items[item_idx];
             let spacing =
                 EffectiveSpacing::new(layout.runs[item.index].spacing, line.justification);
-            let gaps_start = (!spacing.is_zero()).then(|| {
-                let gaps_start = cluster_gaps.len() as u32;
+            let gaps_start = (!spacing.is_zero() || line.has_tabs).then(|| {
+                let gaps_start = cluster_gaps.len();
+                let slice = item.slice(layout);
                 push_cluster_gaps(
                     &mut cluster_gaps,
-                    item.slice(layout),
+                    slice,
                     spacing,
                     item.is_rtl(),
                     item.split_off_by_l1,
                 );
-                gaps_start
+                // WAFTMAIL: a preserved tab reaches its tab stop, as when the line was broken
+                // (`preserved_tab_advance`); the extra advance is a gap after it.
+                if line.has_tabs {
+                    let gaps = &mut cluster_gaps[gaps_start..];
+                    for (cluster, gap) in slice.shaped_clusters().iter().zip(gaps) {
+                        let style = &layout.styles[cluster.style_index as usize];
+                        if let Some(tab) =
+                            preserved_tab_advance(cluster.whitespace(), style, cluster.advance, x)
+                        {
+                            gap.after += tab - cluster.advance;
+                        }
+                        x += cluster.advance + gap.total();
+                    }
+                }
+                gaps_start as u32
             });
             layout.line_items[item_idx].gaps_start = gaps_start;
         }

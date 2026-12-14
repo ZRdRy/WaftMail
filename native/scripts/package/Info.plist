@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the native client's Info.plist by the Tauri bundler (scripts/package/package.sh
+  copies it next to the generated tauri.conf.json), as src-tauri/Info.plist is for the desktop
+  app. The same keys as the desktop's: the native client asks for local network access for the
+  same reason (a WebDAV folder on a NAS, waftmail-core's local_network probe). The desktop sets
+  no LSUIElement (its menu bar mode changes the activation policy at run time, as the native
+  client's src/system does) and registers no URL schemes or document types; neither does this.
+-->
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Waft 会连接你在设置中填写的局域网设备，例如 NAS 上的 WebDAV 同步文件夹。Waft connects to devices on your network that you add in Settings, such as a WebDAV folder on your NAS.</string>
+</dict>
+</plist>

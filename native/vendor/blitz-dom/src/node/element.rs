@@ -1066,6 +1066,10 @@ pub struct ListItemLayout {
     /// (in the marker layout's units, from the line's top). A marker on a line holding
     /// nothing else (see `MarkerHost`) sits on that baseline, as on the line WebKit makes.
     pub empty_line_baseline: f32,
+    /// WAFTMAIL: for an outside marker, the ascent of the item's first available font in CSS
+    /// px, from which WebKit sizes and places a disc, circle or square marker
+    /// (`RenderListMarker::relativeMarkerRect`); 0 for an inside marker.
+    pub marker_ascent: f32,
 }
 
 //We seperate chars from strings in order to optimise rendering - ie not needing to

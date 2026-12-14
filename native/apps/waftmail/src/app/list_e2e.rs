@@ -185,6 +185,23 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     }
     // Wide, the first conversation opened by itself (`refreshThreads` opens `threads[0]`).
     opened(this, cx, "unified Inbox at start", first.ids.first().map(String::as_str))?;
+    // The folders and their counts come after the list, read off the UI thread (`bootstrap`),
+    // and match what the database counts.
+    wait_until(this, cx, "the folders and counts", |app| !app.mailbox.folders.is_empty()).await?;
+    let mut shown: Vec<(String, u32, u32)> =
+        this.update(cx, |app, _| app.mailbox.folders.iter().map(|f| (f.id.clone(), f.unread, f.total)).collect()).map_err(gone)?;
+    let mut counted: Vec<(String, u32, u32)> = core
+        .list_folders(None)
+        .map_err(|e| e.message().to_owned())?
+        .into_iter()
+        .map(|f| (f.id, f.unread_count as u32, f.total_count as u32))
+        .collect();
+    shown.sort();
+    counted.sort();
+    if shown != counted {
+        return Err(format!("the sidebar's counts {shown:?}, the database's {counted:?}"));
+    }
+    println!("[list-e2e] {} folders and their counts arrived after the list", shown.len());
     // The scrollbar counts the rows not drawn yet at their estimate (React's `estimateSize`),
     // and the open conversation, already in view, didn't scroll the list.
     let (content, estimate, top, selected) = this

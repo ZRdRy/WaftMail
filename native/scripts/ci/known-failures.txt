@@ -9,19 +9,19 @@
 # These are not skipped tests: every one of them still runs on every push. Each entry says what
 # the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
 # 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7),
-# 49231525414 (8).
+# 49231525414 (8), 49243933301 (9).
 # Results: docs/native-rewrite/06-platform-ci.md.
 #
 # Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
 # (`bin` is a unit test of the package's binary, named with its module path).
 
-# --- macOS: the window's size --------------------------------------------------------------------
-# The test expects the 1280x820 window it opens. Until run 7 the system kept it inside the Apple
-# silicon runner's 1024x768 screen ("frame windowed 0 31 1024 674", runs 2 to 7). From run 8 the
-# workflow sets the screen to 1920x1080, and the window opens one point taller than asked for
-# ("frame windowed 320 107 1280 821"), as it did on the Intel runner from run 3 ("320 101 1280
-# 821"). Cause not established. On Windows it passes with the 1920x1080 screen (runs 7 and 8).
-macOS waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
+# --- Windows ----------------------------------------------------------------------------------
+# Until run 6 the window stayed on the screen after the close ("system: background hidden
+# false") and the demo stopped talking. From run 7 closing hides it (system_e2e's closing test
+# passes on Windows), and the test gets as far as the new mail while hidden: "new mail was not
+# announced" (system_e2e.rs, 60 s after the delivery), in runs 7 and 9. It passed in run 8 and
+# came off the list, then failed again in run 9. Cause not established.
+Windows waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
 
 # --- Linux ------------------------------------------------------------------------------------
 # Under the window manager (Openbox, from run 3) the window opens where Openbox places it, not

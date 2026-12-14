@@ -124,6 +124,8 @@ impl WaftApp {
             let glyph = match note.state {
                 NoteState::Ok => icon("check-circle2", 12., color).into_any_element(),
                 NoteState::Error => icon("alert-circle", 12., color).into_any_element(),
+                // `animate-spin`, still under Reduce Motion.
+                NoteState::Working if crate::motion::reduced_motion() => icon("refresh-cw", 12., color).into_any_element(),
                 NoteState::Working => icon("refresh-cw", 12., color)
                     .with_animation(
                         "tr-note-spin",

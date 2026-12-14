@@ -1,7 +1,8 @@
 //! The welcome scene the first time Waft opens (`src/lib/launchIntro/index.ts`): a letter carried
 //! in on a breeze over the whole window, the 开始使用 button once it has arrived, then the sky
-//! blown aside to uncover the mailbox. The scene is drawn by `waftmail-launch-intro` (Core
-//! Graphics, call for call as WebKit's canvas draws `drawIntro`) into a bitmap each frame.
+//! blown aside to uncover the mailbox. The scene is drawn by `waftmail-launch-intro` into a
+//! bitmap each frame: with Core Graphics on macOS, call for call as WebKit's canvas draws
+//! `drawIntro`; with tiny-skia on Windows and Linux, as their WebViews' canvas (Skia) does.
 //!
 //! As in the app: the scene's clock advances by the frames actually shown (a stall pauses it);
 //! a click or a key before the button has come plays it 3.4 times as fast; the scene leans
@@ -9,8 +10,6 @@
 //! the button; with reduced motion the settled scene shows and fades. The mailbox behind takes
 //! no keys while it shows. Pressing the button ends the welcome at once (`finishIntro`: the
 //! window asks for a mailbox under the clearing sky), and the scene goes when the sky is clear.
-//!
-//! Where the scene can't be drawn (other systems than macOS), the mailbox is reached at once.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -144,12 +143,7 @@ impl WaftApp {
     /// tour's (app/tour.rs).
     pub(super) fn sync_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tour.phase == Phase::Intro && self.intro.is_none() {
-            if cfg!(target_os = "macos") {
-                self.intro = Some(IntroState::new(crate::motion::reduced_motion()));
-            } else {
-                // Reaching the mailbox never depends on the scene.
-                self.finish_intro(cx);
-            }
+            self.intro = Some(IntroState::new(crate::motion::reduced_motion()));
         }
         self.sync_tour(window, cx);
     }
@@ -271,14 +265,16 @@ impl WaftApp {
         let font = (15. * layout.unit).max(13.);
         let latin = !lang.is_cjk();
         let (mut opacity, mut dx, mut dy) = (0., 0., 12.);
+        // Its CSS transitions end at once under Reduce Motion (index.css's rule).
+        let reduce = crate::motion::reduced_motion();
         if let Some(shown) = intro.shown_at {
-            let p = if intro.frozen { 1. } else { eased(EASE_APPLE, shown, BUTTON_IN, now) };
+            let p = if intro.frozen || reduce { 1. } else { eased(EASE_APPLE, shown, BUTTON_IN, now) };
             opacity = p;
             dy = 12. * (1. - p);
         }
         let hover = match intro.hover_since {
             Some((on, since)) => {
-                let p = eased(EASE_APPLE, since, BUTTON_HOVER, now);
+                let p = if reduce { 1. } else { eased(EASE_APPLE, since, BUTTON_HOVER, now) };
                 if on { p } else { 1. - p }
             }
             None => 0.,
@@ -287,8 +283,8 @@ impl WaftApp {
             dy -= 2. * hover;
         }
         if let Some(gone) = intro.entered_at {
-            opacity = 1. - eased(EASE_IN, gone, BUTTON_FADE_OUT, now);
-            dx = 64. * eased(CARRIED, gone, BUTTON_CARRIED, now);
+            opacity = if reduce { 0. } else { 1. - eased(EASE_IN, gone, BUTTON_FADE_OUT, now) };
+            dx = if reduce { 64. } else { 64. * eased(CARRIED, gone, BUTTON_CARRIED, now) };
             dy = 0.;
         }
         let shadow = if hover > 0.5 && intro.entered_at.is_none() {

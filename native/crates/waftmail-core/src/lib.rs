@@ -111,6 +111,8 @@ pub mod decision_model;
 pub mod todo_list;
 // The in-app updater: the desktop's latest.json, signatures and install steps (updater.rs).
 pub mod updater;
+// Which Waft this build is: the desktop's identity (`production-identity`) or its own (identity.rs).
+pub mod identity;
 
 pub use settings::{AccountProfile, MailboxProfile};
 pub use api::{AgentAccess, ContactImport};

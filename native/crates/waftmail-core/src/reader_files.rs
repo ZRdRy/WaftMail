@@ -101,7 +101,64 @@ impl Core {
     pub fn unsubscribe_message(&self, message_id: &str) -> impl Future<Output = Result<UnsubscribeOutcome>> + Send + 'static {
         let app = self.host().clone();
         let message_id = message_id.to_owned();
-        on_mail_runtime(async move { commands::unsubscribe_message(app.state::<AppState>(), message_id).await })
+        on_mail_runtime(async move {
+            #[cfg(feature = "test-support")]
+            if let Some(outcome) = loopback_one_click::unsubscribe(&app, &message_id).await {
+                return outcome;
+            }
+            commands::unsubscribe_message(app.state::<AppState>(), message_id).await
+        })
+    }
+}
+
+/// Test builds only (feature `test-support`): with `WAFT_TEST_ONE_CLICK_ADDR=127.0.0.1:PORT`,
+/// the one-click request of a message that qualifies for one goes to that loopback server, so
+/// the app's end-to-end test (apps/waftmail/tests/reader_export_e2e.rs) can answer it.
+///
+/// The desktop's client (`mail::unsubscribe::client`) connects only to public addresses and
+/// ignores proxies, so no test can reach it. Here the plan (`unsubscribe_plan`), the request
+/// (`one_click_request`: the POST, its type and body) and what follows are the desktop's own;
+/// only the client is this one, which resolves the site's name to the test's address and
+/// otherwise keeps the desktop's settings (https only, no proxy, cookies or Referer, its
+/// timeouts, no redirects). Without the variable, or for any other plan, the desktop's
+/// command runs as it is. scripts/ci/check-release-binary.sh looks for the variable's name.
+#[cfg(feature = "test-support")]
+mod loopback_one_click {
+    use std::time::Duration;
+
+    use tauri::Manager;
+
+    use crate::commands::{self, AppState, UnsubscribeOutcome};
+    use crate::mail::unsubscribe::{one_click_request, Plan};
+
+    pub(super) async fn unsubscribe(app: &tauri::AppHandle, message_id: &str) -> Option<Result<UnsubscribeOutcome, String>> {
+        let addr: std::net::SocketAddr = std::env::var("WAFT_TEST_ONE_CLICK_ADDR").ok()?.parse().ok()?;
+        let state = app.state::<AppState>();
+        let Ok(Plan::OneClick(url)) = commands::unsubscribe_plan(&state.db, message_id) else { return None };
+        Some(Ok(match send(&url, addr).await {
+            Ok(()) => UnsubscribeOutcome::Unsubscribed,
+            Err(_) => UnsubscribeOutcome::OpenPage { url: url.into(), one_click_failed: true },
+        }))
+    }
+
+    async fn send(url: &url::Url, addr: std::net::SocketAddr) -> Result<(), String> {
+        let host = url.host_str().ok_or("no host")?;
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .referer(false)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(host, addr)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let response = one_click_request(&client, url).send().await.map_err(|e| e.without_url().to_string())?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("unsubscribe site answered HTTP {}", response.status().as_u16()))
+        }
     }
 }
 

@@ -167,15 +167,7 @@ async fn welcome(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Ste
 async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16], cx: &mut AsyncWindowContext) -> Step<()> {
     use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, ServerConfig};
 
-    if cfg!(target_os = "macos") {
-        welcome(this, cx).await?;
-    } else {
-        // Where the scene can't be drawn the mailbox is reached at once, and that is remembered.
-        wait_until(this, cx, "the welcome passed over", |app| {
-            app.tour.phase != Phase::Intro && app.mailbox.core.as_ref().and_then(|c| c.ui_value(INTRO_KEY).ok().flatten()).is_some()
-        })
-        .await?;
-    }
+    welcome(this, cx).await?;
     wait_until(this, cx, "添加邮箱账号", |app| app.add_account_open()).await?;
     println!("[first-run-e2e] welcome done, 添加邮箱账号 open");
 

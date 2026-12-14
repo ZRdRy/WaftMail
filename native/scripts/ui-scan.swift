@@ -1,12 +1,16 @@
 // Prints the pixel colours of a vertical (or horizontal) line in two images side by side,
 // one row per pixel where either image changes, to compare where edges fall.
 // Usage: ui-scan <a.png> <b.png> v|h <fixed> <from> <to>
+// Both images are read colour-matched into sRGB by their PNG profiles (on-screen captures carry
+// the display's); WAFT_REF_SPACE=display reads them into the main display's space, as ui-compare.
 import Cocoa
+let space = ProcessInfo.processInfo.environment["WAFT_REF_SPACE"] == "display"
+    ? CGDisplayCopyColorSpace(CGMainDisplayID()) : CGColorSpace(name: CGColorSpace.sRGB)!
 func load(_ path: String) -> (Int, [UInt8]) {
     let cg = NSImage(contentsOfFile: path)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     var px = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
     let ctx = CGContext(data: &px, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
     return (cg.width, px)
 }

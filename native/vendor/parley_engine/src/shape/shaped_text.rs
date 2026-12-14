@@ -313,6 +313,7 @@ impl ShapedText {
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
         font_instance: &harfrust::Font,
+        advance_fractions: &[f32],
     ) {
         debug_assert_eq!(
             range.char_range.end - range.char_range.start,
@@ -393,6 +394,7 @@ impl ShapedText {
             &mut self.shaped_clusters,
             &mut self.glyphs,
             glyph_buffer,
+            advance_fractions,
             scale_factor,
             segment.bidi_level.is_rtl(),
             &self.characters,
@@ -447,11 +449,64 @@ pub struct ShapedRun {
     pub font_metrics: FontMetrics,
 }
 
-/// Append the clusters and glyphs of `glyph_buffer`.
+/// WAFTMAIL: the part of each glyph's advance (in font units, in the order of `glyph_buffer`)
+/// that `HarfRust` rounded away, written to `fractions`, which is left empty when there is none.
+///
+/// `HarfRust` gives a glyph its advance at the instance's coordinates (`hmtx` plus the `HVAR`
+/// delta) rounded to a whole font unit, as HarfBuzz does at a scale of one unit per unit.
+/// CoreText, whose advances WebKit lays out with, keeps the fraction: San Francisco Bold
+/// (`wght` 700, half-way between masters) has "e" 1163.5 units wide, where this was 1164, so a
+/// 29px heading drifted 0.06px right over 27 letters and three of them were drawn a device
+/// pixel further right at 2x. Glyphs without an advance (marks) keep none.
+pub(crate) fn advance_fractions(
+    font_instance: &harfrust::Font,
+    glyph_buffer: &harfrust::Buffer,
+    fractions: &mut Vec<f32>,
+) {
+    fractions.clear();
+    if font_instance.normalized_coords().iter().all(|coord| coord.to_bits() == 0) {
+        return;
+    }
+    // TEMPORARY-FRACTIONS-AB: off for the before/after comparison; removed after it.
+    #[cfg(feature = "std")]
+    if std::env::var_os("WAFTMAIL_FRACTIONS_AB_OFF").is_some() {
+        return;
+    }
+    let metrics = font_instance.glyph_metrics();
+    let mut any = false;
+    fractions.extend(
+        glyph_buffer
+            .glyph_infos()
+            .iter()
+            .zip(glyph_buffer.glyph_positions())
+            .map(|(info, position)| {
+                if position.x_advance == 0 {
+                    return 0.0;
+                }
+                let exact = metrics.h_advance_exact(harfrust::GlyphId::new(info.glyph_id));
+                // `HarfRust`'s rounding of a fractional metric (`Scale::scale_x`).
+                let rounded = (f64::from(exact.to_f32()) + 0.5).floor();
+                let fraction = exact.to_f64() - rounded;
+                if fraction != 0.0 && fraction.abs() <= 0.5 {
+                    any = true;
+                    fraction as f32
+                } else {
+                    0.0
+                }
+            }),
+    );
+    if !any {
+        fractions.clear();
+    }
+}
+
+/// Append the clusters and glyphs of `glyph_buffer`. `advance_fractions`: see
+/// [`advance_fractions`] (empty: none).
 pub(crate) fn push_glyph_buffer(
     shaped_clusters: &mut Vec<ShapedCluster>,
     glyphs: &mut Vec<Glyph>,
     glyph_buffer: &harfrust::Buffer,
+    advance_fractions: &[f32],
     font_unit_scale: f32,
     is_rtl: bool,
     characters: &[Character],
@@ -462,6 +517,8 @@ pub(crate) fn push_glyph_buffer(
     // maintaining logical ordering of clusters.
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
+    let no_fractions = advance_fractions.is_empty();
+    let fraction = |index: usize| if no_fractions { 0.0 } else { advance_fractions[index] };
     let shaped_clusters_start = shaped_clusters.len();
     let glyphs_start = glyphs.len();
 
@@ -472,6 +529,7 @@ pub(crate) fn push_glyph_buffer(
             font_unit_scale,
             glyph_infos.iter(),
             glyph_positions.iter(),
+            (0..glyph_positions.len()).map(fraction),
             characters,
             characters_range,
             produce_safe_to_concat_flags,
@@ -483,6 +541,7 @@ pub(crate) fn push_glyph_buffer(
             font_unit_scale,
             glyph_infos.iter().rev(),
             glyph_positions.iter().rev(),
+            (0..glyph_positions.len()).rev().map(fraction),
             characters,
             characters_range,
             produce_safe_to_concat_flags,
@@ -530,6 +589,7 @@ fn process_shaped_clusters<'a>(
     scale_factor: f32,
     glyph_infos: impl Iterator<Item = &'a harfrust::GlyphInfo>,
     glyph_positions: impl Iterator<Item = &'a harfrust::GlyphPosition>,
+    advance_fractions: impl Iterator<Item = f32>,
     characters: &[Character],
     characters_range: Range<usize>,
     produce_safe_to_concat_flags: bool,
@@ -620,7 +680,9 @@ fn process_shaped_clusters<'a>(
         safe_to_concat_before: false,
     };
 
-    for (glyph_info, glyph_pos) in glyph_infos.zip(glyph_positions) {
+    for ((glyph_info, glyph_pos), advance_fraction) in
+        glyph_infos.zip(glyph_positions).zip(advance_fractions)
+    {
         if glyph_info.cluster != cluster.id {
             let char_end = characters_range.start + glyph_info.cluster as usize;
             flush(&cluster, char_end, characters, shaped_clusters, glyphs);
@@ -650,7 +712,7 @@ fn process_shaped_clusters<'a>(
             x: (glyph_pos.x_offset as f32) * scale_factor,
             // Convert from font space (Y-up) to layout space (Y-down)
             y: -(glyph_pos.y_offset as f32) * scale_factor,
-            advance: (glyph_pos.x_advance as f32) * scale_factor,
+            advance: (glyph_pos.x_advance as f32 + advance_fraction) * scale_factor,
         };
         if cluster.glyphs == 0 && glyph.x == 0. && glyph.y == 0. {
             // Defer this potential zero-offset, single glyph cluster

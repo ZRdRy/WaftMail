@@ -135,7 +135,11 @@ pub fn announce(news: NewMail, cx: &mut App) {
 pub fn waft_in_front(cx: &App) -> bool {
     match cx.try_global::<super::System>().and_then(|s| s.front) {
         Some(front) => front,
-        None => cx.active_window().is_some(),
+        // The main window closed to the background is not in front, even where Windows keeps
+        // it as the active window (window::main_hidden).
+        None => cx.active_window().is_some_and(|active| {
+            !(super::window::main_hidden(cx) && super::main_window(cx).is_some_and(|main| gpui::AnyWindowHandle::from(main.handle) == active))
+        }),
     }
 }
 
@@ -212,7 +216,7 @@ pub fn system_notifier() -> Arc<dyn Notifier> {
     #[cfg(target_os = "macos")]
     return Arc::new(MacNotifier);
     #[cfg(not(target_os = "macos"))]
-    return Arc::new(Unsupported);
+    return Arc::new(OtherNotifier);
 }
 
 /// Writes each notification as a JSON line to a file, for tests, and asks nothing of the
@@ -292,22 +296,63 @@ impl Notifier for MacNotifier {
     }
 }
 
-/// Windows and Linux: not built yet (the desktop uses Windows toasts and notify-rust).
+/// Windows: a toast from this client's AppUserModelID, as the desktop sends it with
+/// notify-rust (`app_id`, summary "Waft", the default sound); the permission is the
+/// toast notifier's setting, read as the desktop's windows_sender.rs reads it (compiled here
+/// in place). Linux: notify-rust over D-Bus, as the desktop's notification plugin sends it,
+/// and the permission reads 无法读取系统通知状态 (the desktop's `Unsupported`). Neither desktop notification
+/// opens a conversation when clicked; these don't either.
 #[cfg(not(target_os = "macos"))]
-pub struct Unsupported;
+pub struct OtherNotifier;
+
+#[cfg(target_os = "windows")]
+#[path = "../../../../../src-tauri/src/mail_notifications/windows_sender.rs"]
+mod windows_sender;
+
+/// Windows: names the process as the sender of its toasts (the desktop's lib.rs does this at
+/// start), so they show under this client and its permission can be read.
+pub fn identify_process() {
+    #[cfg(target_os = "windows")]
+    windows_sender::identify_process(super::autostart::IDENTIFIER);
+}
 
 #[cfg(not(target_os = "macos"))]
-impl Notifier for Unsupported {
-    fn deliver(&self, _notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        done(Err("notifications are not built for this system yet".into()));
+impl Notifier for OtherNotifier {
+    fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        let (title, body) = (notice.title.clone(), notice.body.clone());
+        // D-Bus and WinRT calls wait on the system: off the UI thread, as the desktop's
+        // `spawn_blocking`.
+        std::thread::spawn(move || {
+            let mut n = notify_rust::Notification::new();
+            n.summary(&title).body(&body);
+            #[cfg(target_os = "windows")]
+            n.app_id(super::autostart::IDENTIFIER).sound_name("Default");
+            #[cfg(not(target_os = "windows"))]
+            n.appname("Waft");
+            done(n.show().map(|_| ()).map_err(|e| e.to_string()));
+        });
     }
 
     fn permission(&self, _request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
+        #[cfg(target_os = "windows")]
+        std::thread::spawn(move || {
+            use windows::UI::Notifications::NotificationSetting as S;
+            done(match windows_sender::setting(super::autostart::IDENTIFIER) {
+                Ok(S::Enabled) => Permission::Allowed,
+                Ok(S::DisabledForApplication | S::DisabledForUser | S::DisabledByGroupPolicy | S::DisabledByManifest) => Permission::Denied,
+                _ => Permission::Unknown,
+            })
+        });
+        #[cfg(not(target_os = "windows"))]
         done(Permission::Unsupported);
     }
 
+    /// The desktop's `open_notification_settings`: Settings at 通知 on Windows; none on Linux.
     fn open_settings(&self) -> Result<(), String> {
-        Err("notifications are not built for this system yet".into())
+        #[cfg(target_os = "windows")]
+        return std::process::Command::new("explorer.exe").arg("ms-settings:notifications").spawn().map(|_| ()).map_err(|e| e.to_string());
+        #[cfg(not(target_os = "windows"))]
+        Err("System notification settings unavailable".into())
     }
 }
 

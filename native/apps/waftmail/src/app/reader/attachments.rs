@@ -2,7 +2,7 @@
 //! lib/attachmentActions.ts, `openMailAttachment` in lib/mailConfirmation.ts):
 //!
 //! - a click on a card opens a raster picture (PNG, JPEG, GIF, WebP, AVIF data URL, as
-//!   `canPreviewImage` decides) in the preview modal, and hands any other file to the system's
+//!   `canPreviewImage` decides; AVIF decoded by crates/avif) in the preview modal, and hands any other file to the system's
 //!   app (`open_attachment`), asking first when the desktop gives a reason ("用系统应用打开附件？");
 //!   then "已交给系统应用打开";
 //! - 保存至下载 (a card's hover button, the preview's) and 全部保存 save copies in Downloads one
@@ -41,8 +41,9 @@ pub(crate) struct PreviewView {
     pub thread_id: String,
     /// The attachment, with its preview (`previewDataUrl`).
     pub attachment: AttachmentInfo,
-    /// The picture, decoded from the preview, and its size in pixels.
-    picture: Option<(Arc<gpui::Image>, (f32, f32))>,
+    /// The picture, decoded from the preview, and its size in pixels (an AVIF one once it has
+    /// been decoded, off the main thread).
+    picture: Option<(gpui::ImageSource, (f32, f32))>,
     opened: Instant,
     /// Leaving (its exit playing) since then.
     closed: Option<Instant>,
@@ -75,12 +76,18 @@ fn picture_format(data_url: &str) -> Option<(&'static str, usize)> {
     Some((format, head.len()))
 }
 
-/// The picture of a previewable data URL, for GPUI, with its size (AVIF, which GPUI doesn't
-/// decode, is left out).
-fn decode_picture(data_url: &str) -> Option<(Arc<gpui::Image>, (f32, f32))> {
+/// The bytes of a previewable data URL, and its picture type.
+fn picture_bytes(data_url: &str) -> Option<(&'static str, Vec<u8>)> {
     use base64::Engine;
     let (kind, start) = picture_format(data_url)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data_url[start..].trim()).ok()?;
+    Some((kind, base64::engine::general_purpose::STANDARD.decode(data_url[start..].trim()).ok()?))
+}
+
+/// The picture of a previewable data URL, for GPUI, with its size: PNG, JPEG, GIF and WebP,
+/// which GPUI decodes as it draws them. AVIF is decoded here ([`decode_avif`]), off the main
+/// thread.
+fn decode_picture(data_url: &str) -> Option<(gpui::ImageSource, (f32, f32))> {
+    let (kind, bytes) = picture_bytes(data_url)?;
     let format = match kind {
         "png" => ImageFormat::Png,
         "jpeg" => ImageFormat::Jpeg,
@@ -89,7 +96,21 @@ fn decode_picture(data_url: &str) -> Option<(Arc<gpui::Image>, (f32, f32))> {
         _ => return None,
     };
     let size = picture_size(&bytes)?;
-    Some((Arc::new(gpui::Image::from_bytes(format, bytes)), size))
+    Some((Arc::new(gpui::Image::from_bytes(format, bytes)).into(), size))
+}
+
+/// An AVIF data URL's picture (WebKit and WebView2 show them; GPUI doesn't read AVIF), as
+/// straight-alpha RGBA, with its size. `None` when it isn't one or doesn't decode.
+fn decode_avif(data_url: &str) -> Option<waftmail_avif::Picture> {
+    let (kind, bytes) = picture_bytes(data_url)?;
+    (kind == "avif").then(|| waftmail_avif::decode(&bytes).ok()).flatten()
+}
+
+/// A decoded AVIF picture, for GPUI.
+fn avif_image(picture: waftmail_avif::Picture) -> Option<(gpui::ImageSource, (f32, f32))> {
+    let size = (picture.width as f32, picture.height as f32);
+    let pixels = gpui::SharedPixels::new(picture.width, picture.height, Arc::new(picture.rgba), gpui::ChannelOrder::Rgba, false)?;
+    Some((Arc::new(gpui::RenderImage::from_shared(pixels)).into(), size))
 }
 
 /// A PNG's, GIF's, JPEG's or WebP's width and height, from its header.
@@ -232,8 +253,24 @@ impl WaftApp {
     fn show_preview(&mut self, mut attachment: AttachmentInfo, url: String, cx: &mut Context<Self>) {
         let Some(thread_id) = self.selected.clone() else { return };
         let picture = decode_picture(&url);
+        let avif = (picture.is_none() && picture_format(&url).is_some_and(|(kind, _)| kind == "avif")).then(|| url.clone());
         attachment.preview_data_url = Some(url);
-        self.reader.files.preview = Some(PreviewView { thread_id, attachment, picture, opened: Instant::now(), closed: None });
+        let opened = Instant::now();
+        self.reader.files.preview = Some(PreviewView { thread_id, attachment, picture, opened, closed: None });
+        // An AVIF picture comes in once decoded, as a browser shows an <img> once it has it.
+        if let Some(url) = avif {
+            let decoding = cx.background_spawn(async move { decode_avif(&url) });
+            cx.spawn(async move |this, cx| {
+                let Some(picture) = decoding.await else { return };
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(preview) = app.reader.files.preview.as_mut().filter(|p| p.opened == opened && p.picture.is_none()) {
+                        preview.picture = avif_image(picture);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -520,6 +557,23 @@ mod tests {
         let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x2c, 0x01, 0xe0, 0x03, 0x00, 0x00];
         assert_eq!(picture_size(&jpeg), Some((480., 300.)));
         assert_eq!(picture_size(b"not a picture"), None);
+    }
+
+    #[test]
+    fn an_avif_preview_is_decoded_to_its_pixels() {
+        use base64::Engine;
+        let bytes = include_bytes!("../../../../../crates/avif/tests/fixtures/gradient-alpha-10bit-444.avif");
+        let url = format!("data:image/avif;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+        assert!(can_preview_image(&url));
+        // Not one GPUI draws from its bytes: decoded here, with its transparency.
+        assert!(decode_picture(&url).is_none());
+        let picture = decode_avif(&url).expect("the AVIF decodes");
+        assert_eq!((picture.width, picture.height), (96, 64));
+        assert!(picture.rgba.chunks_exact(4).any(|p| p[3] == 0) && picture.rgba.chunks_exact(4).any(|p| p[3] == 255));
+        let (_, size) = avif_image(picture).expect("a picture for GPUI");
+        assert_eq!(size, (96., 64.));
+        assert!(decode_avif("data:image/avif;base64,AAAA").is_none());
+        assert!(decode_avif("data:image/png;base64,AAAA").is_none());
     }
 
     #[test]

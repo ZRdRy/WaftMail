@@ -98,11 +98,24 @@ impl TourState {
             None => Phase::Done,
             Some(_) if !remembered && (demo.is_some() || sample_mailbox) => Phase::Done,
             Some(core) => match (core.ui_value(INTRO_KEY), core.ui_value(TOUR_KEY)) {
+                // Mail is here already but nothing says the first run was seen: someone coming
+                // from the desktop app, whose memory of it stayed in the WebView where it
+                // couldn't be brought over (src/web_storage.rs). They have been through it.
+                (Ok(None), Ok(None)) if core.list_accounts().is_ok_and(|accounts| !accounts.is_empty()) => {
+                    core.save_ui_value(INTRO_KEY, "1");
+                    core.save_ui_value(TOUR_KEY, "1");
+                    Phase::Done
+                }
                 (Ok(intro), Ok(tour)) => initial_phase(intro.is_some(), tour.is_some()),
                 // Nothing can be remembered: leave it out rather than show it every time.
                 _ => Phase::Done,
             },
         };
+        if phase == Phase::Intro {
+            // Windows and Linux set the scene's words in the system's fonts: read their list
+            // while the window opens.
+            std::thread::spawn(waftmail_launch_intro::warm_up);
+        }
         let now = Instant::now();
         TourState {
             phase,
@@ -730,6 +743,8 @@ impl WaftApp {
                 if first { if has_target { 1. } else { 0. } } else if has_target { 0. } else { 1. }
             }
         };
+        // Under Reduce Motion the CSS transition ends at once (index.css's rule).
+        let ring = if crate::motion::reduced_motion() { has_target as u8 as f32 } else { ring };
         let dim = if t.dark { Rgba { r: 0., g: 0., b: 0., a: 0.56 } } else { Rgba { r: 10. / 255., g: 18. / 255., b: 44. / 255., a: 0.44 } };
         // `box-shadow: 0 0 0 200vmax dim` around a 12px-rounded hole: a frame that wide, its
         // inside edge rounded.
@@ -991,6 +1006,29 @@ pub fn replay_action() -> MenuAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decided for people moving from the desktop app: mail already here and nothing
+    /// remembered means the first run was seen; it is skipped and remembered.
+    #[test]
+    fn a_directory_with_mail_has_been_through_the_first_run() {
+        let dir = std::env::temp_dir().join(format!("waftmail-tour-test-{}", uuid::Uuid::new_v4()));
+        let core = waftmail_core::Core::open(&dir).unwrap();
+        assert_eq!(TourState::new(Some(&core), None, false).phase, Phase::Intro, "a new directory");
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (fixture, mail) = waftmail_core::sample::fixture_paths(&root);
+        waftmail_core::sample::seed_ui_fixture(&core, &fixture, &mail).unwrap();
+        assert_eq!(TourState::new(Some(&core), None, false).phase, Phase::Done, "mail already here");
+        core.flush_ui_values().unwrap();
+        assert_eq!(core.ui_value(INTRO_KEY).unwrap().as_deref(), Some("1"));
+        assert_eq!(core.ui_value(TOUR_KEY).unwrap().as_deref(), Some("1"));
+        // What was remembered stands: the welcome seen, the tour not, still waits for the tour.
+        let other = waftmail_core::Core::open(dir.join("other")).unwrap();
+        waftmail_core::sample::seed_ui_fixture(&other, &fixture, &mail).unwrap();
+        other.set_ui_value(INTRO_KEY, "1").unwrap();
+        assert_eq!(TourState::new(Some(&other), None, false).phase, Phase::Waiting);
+        drop((core, other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn each_part_of_the_first_run_is_shown_once() {

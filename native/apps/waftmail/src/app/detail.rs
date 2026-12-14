@@ -387,7 +387,9 @@ impl WaftApp {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .border_b_w(1.)
+            // No `border-b` here, unlike the open conversation's toolbar (its transparent one
+            // leaves 51px to centre in, which puts 写邮件's icon 1px higher than WebKit draws it
+            // in this 52px bar).
             .on_mouse_down(MouseButton::Left, |e, window, _| {
                 if e.click_count >= 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
@@ -489,7 +491,8 @@ impl WaftApp {
                     .child(bar(10., 0.8, false))
                     .child(bar(10., 0.6, false)),
             );
-        let still = self.list.still;
+        // `animate-pulse` ends at once under Reduce Motion (index.css): each bar at its base.
+        let still = self.list.still || crate::motion::reduced_motion();
         div()
             .flex_1()
             .min_h_0()

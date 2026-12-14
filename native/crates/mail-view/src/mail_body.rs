@@ -35,8 +35,49 @@ use waftmail_mail_html::{LinkHit, MailDocument, Scene};
 
 use crate::scene_painter::{FontMap, ImageMap, Painter, PreparedScene};
 
-/// Height of the horizontal scroll row shown above a body wider than the column.
+/// Height of the horizontal scroll row shown above a body wider than the column: the
+/// `h-5` range input and its row's `mb-2`.
 const SLIDER_ROW: f32 = 28.0;
+/// The range input's height, its left edge (after the 16px icon and `gap-2`) and its thumb.
+const SLIDER_HEIGHT: f32 = 20.0;
+const SLIDER_X: f32 = 24.0;
+const THUMB_WIDTH: f32 = 32.0;
+
+/// The colours of the horizontal scroll row: its track (`--waftmail-wash-strong`), its thumb
+/// (`--waftmail-scroll-thumb-hover`) and the arrows before it (`--waftmail-ink-3`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderColors {
+    pub track: gpui::Rgba,
+    pub thumb: gpui::Rgba,
+    pub icon: gpui::Rgba,
+}
+
+impl Default for SliderColors {
+    /// The light theme's.
+    fn default() -> Self {
+        let rgba = |r: u8, g: u8, b: u8, a: f32| gpui::Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a };
+        SliderColors { track: rgba(15, 18, 28, 0.072), thumb: rgba(15, 18, 28, 0.36), icon: rgba(0x8c, 0x8d, 0x96, 1.) }
+    }
+}
+
+/// Where the thumb of the scroll row is, for a body scrolled `scroll` of `max` sideways in a
+/// row `width` wide: its left edge from the track's.
+/// The range runs `min..max`: `0..overflow`, or `-overflow..0` for a right-to-left body, whose
+/// thumb starts at the right end as the range input's does.
+fn thumb_x(width: f32, scroll: f32, min: f32, max: f32) -> f32 {
+    let track = (width - SLIDER_X).max(40.0);
+    let fraction = if max > min { ((scroll - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+    (track - THUMB_WIDTH) * fraction
+}
+
+/// The sideways scroll for the thumb's left edge at `thumb` from the track's (a drag, or a
+/// press on the track that centres the thumb there, as a range input moves): whole pixels, as
+/// the input's value steps by 1.
+fn scroll_for_thumb(width: f32, thumb: f32, min: f32, max: f32) -> f32 {
+    let track = (width - SLIDER_X).max(40.0);
+    let span = (track - THUMB_WIDTH).max(1.0);
+    (min + (thumb / span).clamp(0.0, 1.0) * (max - min)).round().clamp(min, max.max(min))
+}
 
 pub struct MailBodyState {
     pub doc: MailDocument,
@@ -67,6 +108,23 @@ pub struct MailBodyState {
     first_painted: Option<Instant>,
     /// Find in the body: how its matches are highlighted, while the find bar is open.
     pub find_marks: Option<FindMarks>,
+    /// The focus ring of the link Tab is on, drawn around its first box (`LinkRing`).
+    pub link_ring: Option<LinkRing>,
+    /// The colours of the horizontal scroll row.
+    pub slider: SliderColors,
+    /// The scroll row's thumb being dragged: the pointer's distance from the thumb's left edge.
+    slider_drag: Option<f32>,
+}
+
+/// The ring around the link the keyboard focus is on: the WebView reader's link button over
+/// the link's first box, `focus-visible:outline-2 focus-visible:outline-[var(--waftmail-accent)]`
+/// (a 2px solid outline just outside the box, square), clipped to the frame as the buttons'
+/// `overflow-hidden` layer clips it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkRing {
+    /// The link's first box, in display px from the body's top-left.
+    pub rect: waftmail_mail_html::SelectionRect,
+    pub color: gpui::Rgba,
 }
 
 /// The highlights of find's matches (`MailDocument::find_matches`): every match, and the
@@ -228,6 +286,19 @@ impl ReadyBody {
         ReadyBody { doc, prepared }
     }
 
+    /// As [`new`](Self::new), and a body found wide (`MailDocument::mail_wide`) is laid out
+    /// again for `wide_width`, the width of the column widened for it, when that is known.
+    pub fn in_column(mut doc: MailDocument, width: Option<f32>, wide_width: Option<f32>) -> Self {
+        let width = width.filter(|w| *w > 0.0);
+        if let Some(width) = width {
+            doc.layout(width);
+            if let Some(wide) = wide_width.filter(|w| *w > 0.0 && doc.mail_wide()) {
+                return Self::new(doc, Some(wide));
+            }
+        }
+        Self::new(doc, width)
+    }
+
     pub fn doc(&self) -> &MailDocument {
         &self.doc
     }
@@ -267,6 +338,9 @@ impl MailBodyState {
             height: None,
             first_painted: None,
             find_marks: None,
+            link_ring: None,
+            slider: SliderColors::default(),
+            slider_drag: None,
         }
     }
 
@@ -275,7 +349,7 @@ impl MailBodyState {
     pub fn reveal_x(&mut self, x0: f32, x1: f32) -> bool {
         const ROOM: f32 = 24.0;
         let layout = self.doc.reader_layout();
-        if layout.max_scroll_x <= 0.0 {
+        if !layout.overflows() {
             return false;
         }
         let mut scroll = self.scroll_x;
@@ -285,7 +359,7 @@ impl MailBodyState {
         if x0 < scroll {
             scroll = x0 - ROOM;
         }
-        let scroll = scroll.clamp(0.0, layout.max_scroll_x);
+        let scroll = scroll.clamp(layout.min_scroll_x, layout.max_scroll_x);
         let moved = (scroll - self.scroll_x).abs() > 0.5;
         self.scroll_x = scroll;
         moved
@@ -367,7 +441,7 @@ impl Element for MailBody {
             let started = Instant::now();
             let layout = st.doc.layout(width);
             add_body_time(started.elapsed());
-            st.scroll_x = st.scroll_x.clamp(0.0, layout.max_scroll_x);
+            st.scroll_x = st.scroll_x.clamp(layout.min_scroll_x, layout.max_scroll_x);
             let slider = if st.show_slider && layout.overflows() { SLIDER_ROW } else { 0.0 };
             let (height, _) = st.frame_height(layout.frame_height, Instant::now());
             size(px(width), px(height + slider))
@@ -398,6 +472,7 @@ impl Element for MailBody {
         cx: &mut App,
     ) {
         let width = f32::from(bounds.size.width);
+        let perf_start = waftmail_mail_html::perf::now();
         let slider_row;
         {
             let mut st = self.state.borrow_mut();
@@ -416,7 +491,10 @@ impl Element for MailBody {
                 st.prepared_for = Some(scene);
             }
             add_body_time(started.elapsed());
-            st.first_painted.get_or_insert_with(Instant::now);
+            if st.first_painted.is_none() {
+                st.first_painted = Some(Instant::now());
+                st.doc.note_first_paint();
+            }
             let layout = st.doc.reader_layout();
             slider_row = if st.show_slider && layout.overflows() { SLIDER_ROW } else { 0.0 };
             let frame_origin = point(bounds.origin.x, bounds.origin.y + px(slider_row));
@@ -453,32 +531,43 @@ impl Element for MailBody {
                     }
                 });
             }
+            if let Some(ring) = st.link_ring {
+                let r = ring.rect;
+                let outline = Bounds {
+                    origin: point(origin.x + px(r.x0 - 2.0), origin.y + px(r.y0 - 2.0)),
+                    size: size(px(r.width() + 4.0), px(r.height() + 4.0)),
+                };
+                window.with_content_mask(Some(ContentMask { bounds: frame_bounds }), |window| {
+                    window.paint_quad(gpui::outline(outline, ring.color, gpui::BorderStyle::Solid).border_widths(px(2.0)));
+                });
+            }
             // Horizontal scroll row above bodies wider than the column (the WebView reader's
-            // `waftmail-mail-scroll` range input: 4px track, 32x8 thumb).
+            // `MoveHorizontal` icon and its `waftmail-mail-scroll` range input: a 4px track and
+            // a 32x8 thumb, centred in the input's 20px).
             if slider_row > 0.0 {
-                let track_y = bounds.origin.y + px(slider_row / 2.0 - 2.0);
-                let track_x = bounds.origin.x + px(24.0);
-                let track_w = (width - 24.0).max(40.0);
-                let thumb_w = 32.0;
-                let fraction = if layout.max_scroll_x > 0.0 { st.scroll_x / layout.max_scroll_x } else { 0.0 };
-                let thumb_x = (track_w - thumb_w) * fraction;
+                let colors = st.slider;
+                let row = bounds.origin;
+                let track_y = row.y + px(SLIDER_HEIGHT / 2.0 - 2.0);
+                let track_x = row.x + px(SLIDER_X);
+                let track_w = (width - SLIDER_X).max(40.0);
+                let thumb = thumb_x(width, st.scroll_x, layout.min_scroll_x, layout.max_scroll_x);
                 window.paint_quad(
-                    gpui::fill(
-                        Bounds { origin: point(track_x, track_y), size: size(px(track_w), px(4.0)) },
-                        gpui::rgba(0x0000001a),
-                    )
-                    .corner_radii(px(999.0)),
+                    gpui::fill(Bounds { origin: point(track_x, track_y), size: size(px(track_w), px(4.0)) }, colors.track)
+                        .corner_radii(px(999.0)),
                 );
                 window.paint_quad(
                     gpui::fill(
-                        Bounds {
-                            origin: point(track_x + px(thumb_x), track_y - px(2.0)),
-                            size: size(px(thumb_w), px(8.0)),
-                        },
-                        gpui::rgba(0x00000066),
+                        Bounds { origin: point(track_x + px(thumb), track_y - px(2.0)), size: size(px(THUMB_WIDTH), px(8.0)) },
+                        colors.thumb,
                     )
                     .corner_radii(px(999.0)),
                 );
+                paint_move_horizontal(point(row.x, row.y + px((SLIDER_HEIGHT - 16.0) / 2.0)), colors.icon, window);
+                // `cursor-ew-resize` over the input.
+                let input = Bounds { origin: point(track_x, row.y), size: size(px(track_w), px(SLIDER_HEIGHT)) };
+                if input.contains(&window.mouse_position()) || st.slider_drag.is_some() {
+                    window.set_cursor_style(CursorStyle::ResizeLeftRight, hitbox);
+                }
             }
             match st.hover {
                 Hover::Link => window.set_cursor_style(CursorStyle::PointingHand, hitbox),
@@ -486,6 +575,7 @@ impl Element for MailBody {
                 Hover::None => {}
             }
         }
+        waftmail_mail_html::perf::measure_since("waft:mail-paint", perf_start);
 
         let local = {
             let state = self.state.clone();
@@ -540,6 +630,23 @@ impl Element for MailBody {
                     return;
                 }
                 let mut st = state.borrow_mut();
+                if slider_row > 0.0 {
+                    // A press on the range input: on the thumb it is dragged from where it was
+                    // taken; elsewhere on the track the thumb's centre jumps there.
+                    let at = f32::from(ev.position.x - bounds.origin.x) - SLIDER_X;
+                    let row_y = f32::from(ev.position.y - bounds.origin.y);
+                    let (min, max) = { let l = st.doc.reader_layout(); (l.min_scroll_x, l.max_scroll_x) };
+                    if (0.0..SLIDER_HEIGHT).contains(&row_y) && at >= 0.0 && at <= (width - SLIDER_X).max(40.0) {
+                        let thumb = thumb_x(width, st.scroll_x, min, max);
+                        let grip = if (thumb..thumb + THUMB_WIDTH).contains(&at) { at - thumb } else { THUMB_WIDTH / 2.0 };
+                        st.slider_drag = Some(grip);
+                        st.scroll_x = scroll_for_thumb(width, at - grip, min, max);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        window.refresh();
+                        return;
+                    }
+                }
                 if let Some(link) = st.doc.link_hit_at(x, y) {
                     // A link button over the frame takes the press (and the focus).
                     st.press = Some(Press { position: ev.position, at: (x, y), link: Some(link), rebase: false, in_selection: false, dragged: false });
@@ -581,6 +688,20 @@ impl Element for MailBody {
                 }
                 let (x, y) = local(ev.position);
                 let mut st = state.borrow_mut();
+                if let Some(grip) = st.slider_drag {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        st.slider_drag = None;
+                    } else {
+                        let at = f32::from(ev.position.x - bounds.origin.x) - SLIDER_X;
+                        let (min, max) = { let l = st.doc.reader_layout(); (l.min_scroll_x, l.max_scroll_x) };
+                        let scroll = scroll_for_thumb(width, at - grip, min, max);
+                        if scroll != st.scroll_x {
+                            st.scroll_x = scroll;
+                            window.refresh();
+                        }
+                        return;
+                    }
+                }
                 if ev.pressed_button == Some(MouseButton::Left) && st.press.as_ref().is_some_and(|p| p.link.is_none()) {
                     let Some(press) = st.press.as_mut() else { return };
                     if press.position == ev.position {
@@ -635,6 +756,10 @@ impl Element for MailBody {
                 }
                 let (x, y) = local(ev.position);
                 let mut st = state.borrow_mut();
+                if st.slider_drag.take().is_some() {
+                    window.refresh();
+                    return;
+                }
                 st.selecting = false;
                 let Some(press) = st.press.take() else { return };
                 if let Some(hit) = press.link {
@@ -668,8 +793,9 @@ impl Element for MailBody {
                     return;
                 }
                 let mut st = state.borrow_mut();
-                let max_scroll = st.doc.reader_layout().max_scroll_x;
-                if max_scroll <= 0.0 {
+                let layout = st.doc.reader_layout();
+                let (min_scroll, max_scroll) = (layout.min_scroll_x, layout.max_scroll_x);
+                if !layout.overflows() {
                     return;
                 }
                 let delta = ev.delta.pixel_delta(px(20.0));
@@ -678,11 +804,28 @@ impl Element for MailBody {
                 // Horizontal gestures (or Shift + wheel) move the wide body sideways.
                 let horizontal = if dx.abs() > dy.abs() { -dx } else if ev.modifiers.shift { -dy } else { 0.0 };
                 if horizontal != 0.0 {
-                    st.scroll_x = (st.scroll_x + horizontal).clamp(0.0, max_scroll);
+                    st.scroll_x = (st.scroll_x + horizontal).clamp(min_scroll, max_scroll);
                     cx.stop_propagation();
                     window.refresh();
                 }
             });
+        }
+    }
+}
+
+/// Lucide's `move-horizontal` (`size-4`, a 2px stroke at 24px): arrowheads at both ends of a
+/// line, drawn 16px square at `origin`.
+fn paint_move_horizontal(origin: Point<Pixels>, color: gpui::Rgba, window: &mut Window) {
+    let scale = 16.0 / 24.0;
+    let at = |x: f32, y: f32| point(origin.x + px(x * scale), origin.y + px(y * scale));
+    for line in [&[(18.0, 8.0), (22.0, 12.0), (18.0, 16.0)][..], &[(6.0, 8.0), (2.0, 12.0), (6.0, 16.0)], &[(2.0, 12.0), (22.0, 12.0)]] {
+        let mut path = gpui::PathBuilder::stroke(px(2.0 * scale));
+        path.move_to(at(line[0].0, line[0].1));
+        for &(x, y) in &line[1..] {
+            path.line_to(at(x, y));
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
         }
     }
 }
@@ -701,6 +844,40 @@ fn open_link(href: &str, cx: &mut App) {
 fn ready_bodies_move_between_threads() {
     fn send<T: Send>() {}
     send::<ReadyBody>();
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::*;
+
+    #[test]
+    fn the_thumb_follows_the_scroll_and_a_drag_scrolls_back() {
+        // A 524px row: a 500px track after the icon, 468px for the thumb's left edge to travel.
+        let (width, max) = (524.0, 936.0);
+        assert_eq!(thumb_x(width, 0.0, 0.0, max), 0.0);
+        assert_eq!(thumb_x(width, max, 0.0, max), 468.0);
+        assert_eq!(thumb_x(width, max / 2.0, 0.0, max), 234.0);
+        // Dragging the thumb to a place scrolls to it, in whole pixels, within the range.
+        assert_eq!(scroll_for_thumb(width, 234.0, 0.0, max), 468.0);
+        assert_eq!(scroll_for_thumb(width, 100.3, 0.0, max), 201.0);
+        assert_eq!(scroll_for_thumb(width, -40.0, 0.0, max), 0.0);
+        assert_eq!(scroll_for_thumb(width, 900.0, 0.0, max), max);
+        // A body that doesn't scroll keeps the thumb at the start.
+        assert_eq!(thumb_x(width, 0.0, 0.0, 0.0), 0.0);
+        assert_eq!(scroll_for_thumb(width, 50.0, 0.0, 0.0), 0.0);
+    }
+
+    // A right-to-left body scrolls -overflow..0 and starts at 0: the thumb at the right end,
+    // and moving it left scrolls towards the left overflow.
+    #[test]
+    fn a_right_to_left_body_starts_with_the_thumb_at_the_right() {
+        let (width, min) = (524.0, -936.0);
+        assert_eq!(thumb_x(width, 0.0, min, 0.0), 468.0);
+        assert_eq!(thumb_x(width, min, min, 0.0), 0.0);
+        assert_eq!(scroll_for_thumb(width, 234.0, min, 0.0), -468.0);
+        assert_eq!(scroll_for_thumb(width, 900.0, min, 0.0), 0.0);
+        assert_eq!(scroll_for_thumb(width, -40.0, min, 0.0), min);
+    }
 }
 
 #[cfg(test)]

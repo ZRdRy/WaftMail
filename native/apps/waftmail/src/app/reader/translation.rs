@@ -640,7 +640,8 @@ impl WaftApp {
             Transformation::scale(size(s, s)).with_translation(point(px(dx * unit), px(dy * unit)))
         };
         let turns = tr.icon_turns;
-        let swapping = tr.icon_swap.filter(|(since, _)| since.elapsed() < ICON_SWAP);
+        // Under Reduce Motion the glyphs' `x` and `scale` jump (framer's positional keys).
+        let swapping = tr.icon_swap.filter(|(since, _)| since.elapsed() < ICON_SWAP && !crate::motion::reduced_motion());
         let glyphs: Vec<AnyElement> = match swapping {
             // At rest: one icon, as React's `<svg>` with its groups where motion left them.
             None => vec![layer(if translated { "languages-translated" } else { "languages" }).into_any_element()],
@@ -669,8 +670,8 @@ impl WaftApp {
         .absolute()
         .size_full();
         let icon = div().relative().flex_none().size(px(side)).children(glyphs).when(toolbar, |d| d.child(bounds));
-        if self.translation_summary().is_some_and(|s| s.status == Status::Working) {
-            // `animate-pulse`: opacity 1 → 0.5 → 1 every 2s.
+        if !crate::motion::reduced_motion() && self.translation_summary().is_some_and(|s| s.status == Status::Working) {
+            // `animate-pulse`: opacity 1 → 0.5 → 1 every 2s (at rest under Reduce Motion).
             icon.with_animation("translate-pulse", Animation::new(Duration::from_secs(2)).repeat(), |d, t| {
                 let e = |x: f32| cubic_bezier(0.4, 0., 0.6, 1., x);
                 d.opacity(if t < 0.5 { 1. - 0.5 * e(t * 2.) } else { 0.5 + 0.5 * e((t - 0.5) * 2.) })

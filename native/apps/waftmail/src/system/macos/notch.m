@@ -67,6 +67,15 @@ bool waft_native_notch_click(void) {
     return true;
 }
 
+// The pointer coming onto the open panel (`inside`) or leaving it, as its tracking area tells
+// it: after 复制 neither keeps it any longer (notch.m's kCopiedFor), which the test checks.
+void waft_native_notch_hover(bool inside) {
+    if (current) {
+        NSEvent *e = [NSEvent new];
+        inside ? [current mouseEntered:e] : [current mouseExited:e];
+    }
+}
+
 // The word on the open panel's button (复制, then 已复制), "" with no panel.
 const char *waft_native_notch_button_word(void) {
     NSString *word = current.button.text.stringValue;
