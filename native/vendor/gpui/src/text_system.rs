@@ -282,6 +282,7 @@ impl TextSystem {
     pub fn forget_layout_caches(&self) {
         *self.raster_bounds.write() = FxHashMap::default();
         *self.wrapper_pool.lock() = FxHashMap::default();
+        self.platform_text_system.forget_layout_caches();
     }
 
     /// Create a new TextSystem with the given platform text system.

@@ -74,12 +74,14 @@ pub(crate) use released::ReleasedView;
 mod thread_reader;
 // The reader's mail security: SecurityCard, its dialog, the list's risk shield (app/security.rs).
 mod security;
-mod toast;
+// pub(crate): the compose window's toasts share its timing curves.
+pub(crate) mod toast;
 // The in-app update: the sidebar card, its notes, 检查更新 (app/updater.rs).
 mod updater;
 // The decision model's filters, badges and tags (app/triage.rs) and 待办事项 (app/todos.rs).
 mod triage;
 mod todos;
+pub(crate) mod title_tip;
 // Writes still running waited for at quit (app/saves.rs).
 pub(crate) mod saves;
 
@@ -1345,97 +1347,6 @@ impl WaftApp {
             // 已选 N and its actions (app/batch_bar.rs).
             .children(self.batch_bar(cx));
 
-        let otp = self
-            .mailbox
-            .threads
-            .iter()
-            .find(|th| th.otp.is_some() && th.unread)
-            // Only in the Inbox (`activeFolderRole === "inbox"`).
-            .filter(|_| self.folder == "inbox")
-            .map(|th| {
-                let code = th.otp.clone().unwrap_or_default();
-                let (copy_id, copy_code) = (th.id.clone(), code.clone());
-                let copied = self.list.otp_copied;
-                let copy_color = if copied { t.green } else { t.ink };
-                div()
-                    .flex_none()
-                    .mx(px(10.))
-                    .mt(px(8.))
-                    .rounded(px(10.))
-                    .bg(t.row_active_bg)
-                    .shadow(shadows(&t.row_active_shadow))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .size(px(24.))
-                                    .flex_none()
-                                    .rounded(px(6.))
-                                    .bg(t.accent_soft)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon("key-round", 14., t.accent_text)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .line_height(px(15.75))
-                                            .text_color(t.ink_3)
-                                            .truncate()
-                                            .child(format!("{} · {}", th.sender_name, lang.t("验证码"))),
-                                    )
-                                    .child(
-                                        // font-mono 13.5px bold, tracking-widest (0.1em after each character).
-                                        div()
-                                            .flex()
-                                            .font_family(MONO)
-                                            .text_size(px(13.5))
-                                            .line_height(px(16.875))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(t.ink)
-                                            .children(code.chars().map(|c| div().mr(px(1.35)).child(c.to_string()))),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("otp-copy")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .h(px(26.))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .border_w(1.)
-                            .border_color(t.border_subtle)
-                            .bg(t.wash)
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.ink)
-                            .hover(|s| s.bg(t.wash_strong))
-                            .text_color(copy_color)
-                            .child(icon(if copied { "check" } else { "copy" }, 12., copy_color))
-                            .child(lang.t(if copied { "已复制" } else { "复制" }))
-                            // `copyOtp` (app/list.rs).
-                            .on_click(cx.listener(move |app, _, _, cx| app.copy_list_otp(copy_id.clone(), copy_code.clone(), cx))),
-                    )
-            });
-
         let entity = cx.entity().downgrade();
         let rows = list(self.list_state.clone(), move |ix, _window, cx| {
             entity
@@ -1467,7 +1378,7 @@ impl WaftApp {
             .bg(t.list_bg)
             .child(header)
             .child(filters)
-            .children(otp)
+            .children(self.list_otp(cx))
             .children(self.list_area(list_pane, cx))
             .children(self.sync_strip(cx))
     }
@@ -1635,7 +1546,7 @@ impl WaftApp {
                                             // The conversation holds a message to verify or a dangerous one (app/security.rs).
                                             .children(security::view::row_shield(t, th.security_risk.as_deref()))
                                             // 已回复 (`isAnswered`): lucide Reply, `size-3.5` in ink-3.
-                                            .when(th.answered, |d| d.child(div().flex_none().child(icon("reply", 14., t.ink_3))))
+                                            .when(th.answered, |d| d.child(self.answered_mark()))
                                             .when(th.message_count > 1, |d| {
                                                 d.child(
                                                     div()
@@ -1863,8 +1774,9 @@ impl Render for WaftApp {
 
 impl WaftApp {
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.rescale_list(window.scale_factor());
         self.detail.painted = true;
+        // 更多操作 opened before the conversation's messages had come: 提取待办 joins it (app/todos.rs).
+        self.offer_todo_in_open_menu();
         // 逐封处理's card is the reader's conversation while it shows (app/flow.rs).
         self.sync_flow(window, cx);
         // The welcome scene, then the mailbox asked for, then the tour (app/intro.rs, app/tour.rs).
@@ -1873,12 +1785,14 @@ impl WaftApp {
         // app/multiselect.rs).
         self.note_viewport(window);
         self.note_row_focus(window);
+        self.resume_automatic_paging();
         // The link Tab is on in a body, and its ring (app/link_focus.rs).
         self.note_link_focus(window);
         // Whether 全部已读 has room for its words, and where the title's count sits (app/list_view.rs).
         self.note_filter_widths(window);
         self.note_title_baseline(window);
         let now = std::time::Instant::now();
+        self.prepare_list_otp(now, window);
         if self.multi.moving(now) || self.list.row_hover.moving(now) {
             window.request_animation_frame();
         }
@@ -1979,5 +1893,7 @@ impl WaftApp {
             .children(first_run)
             .children(update_notes)
             .children(self.render_install_shield())
+            // Last: the `title`s drawn this frame to the system's tool tips (app/title_tip.rs).
+            .child(title_tip::apply())
     }
 }

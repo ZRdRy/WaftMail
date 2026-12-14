@@ -10,7 +10,7 @@ use gpui::{App, Context, Task, Window};
 
 use super::super::toast::ToastKind;
 use super::super::Finished;
-use super::{fingerprint, ComposeWindow};
+use super::ComposeWindow;
 
 /// A save on its way: every caller that needs its outcome awaits the same one.
 pub(super) type SaveTask = Shared<Task<Result<String, String>>>;
@@ -26,7 +26,7 @@ impl ComposeWindow {
         if self.submitting {
             return;
         }
-        if !self.dirty && self.revision == 0 && fingerprint(&self.build_request(cx)) == *initial {
+        if !self.dirty && self.revision == 0 && self.draft_fingerprint(cx) == *initial {
             return;
         }
         self.dirty = true;
@@ -64,7 +64,7 @@ impl ComposeWindow {
 
     /// `changed()`: anything typed since the window opened.
     pub(super) fn has_changes(&self, cx: &App) -> bool {
-        self.dirty || self.initial.as_ref().is_some_and(|i| fingerprint(&self.build_request(cx)) != *i)
+        self.dirty || self.initial.as_ref().is_some_and(|i| self.draft_fingerprint(cx) != *i)
     }
 
     /// Closing the window (its close button, ⌘W, an update) keeps what was written: the

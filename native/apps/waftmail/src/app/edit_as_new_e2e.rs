@@ -10,7 +10,9 @@
 //!    Cc and Bcc recipients, the subject as it was, the body without the tracking picture, the
 //!    file staged again for this draft; nothing ties it to the conversation (no thread,
 //!    In-Reply-To or References).
-//! 3. 再次编辑 clicked again: a second window, a separate draft (another draft id), closed.
+//! 3. 再次编辑 clicked again, the button held down while the conversation is read again and
+//!    drawn anew (a sync landing mid-click): a second window, a separate draft (another draft
+//!    id), closed.
 //! 4. The first copy edited and sent: `[edit-as-new-e2e] check sent`, and the test checks the
 //!    SMTP server got exactly one new message, to all three recipients, with the file's bytes,
 //!    and that the original in the server's Sent folder is untouched. The original stays in
@@ -203,20 +205,73 @@ async fn open_in_reader(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext,
     card.ok_or_else(|| "no card".to_owned())
 }
 
-/// 再次编辑 clicked once with the pointer, after the reader has settled, and 正在准备原附件…
-/// shown in that click's frame (the file is being staged again). One press must do it: a
-/// press that reaches nothing fails the run.
-async fn press_chip(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, chip: &str) -> Step<()> {
+/// The reader settled on the conversation, and nothing over the window: a dialog there (as
+/// 添加邮箱账号 was once, opened by itself on the new data directory and left open when the
+/// account was added behind it) takes the press, and the button under it never gets it.
+async fn ready_to_press(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
     wait_until(cx, "the reader has settled", 20, |cx| {
         this.update(cx, |app, _| !app.reader_waits() && app.reader.pending.is_none() && app.list_settled()).map_err(gone)
     })
     .await?;
-    probe::click(cx, chip).await?;
-    let loading = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
-    if !loading.iter().any(|t| t == "正在准备原附件…") {
-        return Err(format!("no 正在准备原附件… after one press on 再次编辑: {loading:?}"));
+    if this.update(cx, |app, _| app.add_account_open()).map_err(gone)? {
+        return Err("添加邮箱账号 is open over the window: a press would land on it".into());
     }
     Ok(())
+}
+
+/// 正在准备原附件… shown in the click's frame (the file is being staged again).
+fn staging_shown(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, how: &str) -> Step<()> {
+    let loading = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
+    if !loading.iter().any(|t| t == "正在准备原附件…") {
+        return Err(format!("no 正在准备原附件… after one press on 再次编辑 {how}: {loading:?}"));
+    }
+    Ok(())
+}
+
+/// 再次编辑 clicked once with the pointer, after the reader has settled. One press must do
+/// it: a press that reaches nothing fails the run.
+async fn press_chip(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, chip: &str) -> Step<()> {
+    ready_to_press(this, cx).await?;
+    probe::click(cx, chip).await?;
+    staging_shown(this, cx, "")
+}
+
+/// 再次编辑 pressed, and released only after the conversation was read again and drawn anew
+/// (as a sync that lands while the button is held down does): the click still counts.
+async fn press_chip_across_refresh(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, chip: &str) -> Step<()> {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    ready_to_press(this, cx).await?;
+    let at = probe::bounds(cx, chip, 10).await?.center();
+    let modifiers = Modifiers::default();
+    let dispatch = |cx: &mut AsyncWindowContext, event: PlatformInput| cx.update(|window, cx| window.dispatch_event(event, cx)).map(|_| ()).map_err(gone);
+    dispatch(cx, PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }))?;
+    pause(cx, 60).await;
+    if probe::bounds(cx, chip, 10).await?.center() != at {
+        return Err("再次编辑 moved as the pointer reached it".into());
+    }
+    let down = MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false };
+    dispatch(cx, PlatformInput::MouseDown(down))?;
+    // With the button down: the open conversation read again, as a refresh does, a little
+    // later than at once (the read waits 200 ms).
+    let spent = this
+        .update(cx, |app, cx| {
+            app.detail.delay = Some(Duration::from_millis(200));
+            let spent = app.detail.stats.get().1;
+            app.keep_open_at();
+            app.load_thread();
+            cx.notify();
+            spent
+        })
+        .map_err(gone)?;
+    wait_until(cx, "the conversation was read again", 10, |cx| this.update(cx, |app, _| app.detail.stats.get().1 != spent).map_err(gone)).await?;
+    this.update(cx, |app, _| app.detail.delay = None).map_err(gone)?;
+    // Drawn again since (with 再次编辑 where it was), then released.
+    if probe::bounds(cx, chip, 10).await?.center() != at {
+        return Err("再次编辑 moved when the conversation was read again".into());
+    }
+    dispatch(cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1 }))?;
+    println!("[edit-as-new-e2e] 再次编辑 released after the conversation was read again");
+    staging_shown(this, cx, "held while the conversation was read again")
 }
 
 /// What a new copy of the sent message must hold; the problems found.
@@ -335,9 +390,9 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     }
     println!("[edit-as-new-e2e] the copy holds the sent message's account, recipients, subject, body and file");
 
-    // 3. Again: another window, another draft.
+    // 3. Again, held down while the conversation is read again: another window, another draft.
     let before = windows(cx)?;
-    press_chip(this, cx, &chip).await?;
+    press_chip_across_refresh(this, cx, &chip).await?;
     let second = new_window(cx, &before, "再次编辑 again opened a second window").await?;
     wait_until(cx, "the second copy's file is attached", 20, |cx| with(cx, second, |view, _, _| !view.attachment_list().is_empty())).await?;
     let (second_id, second_request) = with(cx, second, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;

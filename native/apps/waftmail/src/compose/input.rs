@@ -378,6 +378,9 @@ impl TextInput {
         }
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        let pc_control = !cfg!(target_os = "macos") && m.control && !m.alt;
+        let primary = m.platform || pc_control;
+        let word = m.alt || pc_control;
         let mut handled = true;
         match ks.key.as_str() {
             "enter" if m.platform || m.control => handled = false,
@@ -396,7 +399,7 @@ impl TextInput {
             "left" => {
                 let target = if m.platform {
                     0
-                } else if m.alt {
+                } else if word {
                     self.previous_word(self.cursor())
                 } else if !m.shift && !self.selected.is_empty() {
                     self.selected.start
@@ -408,7 +411,7 @@ impl TextInput {
             "right" => {
                 let target = if m.platform {
                     self.content.len()
-                } else if m.alt {
+                } else if word {
                     self.next_word(self.cursor())
                 } else if !m.shift && !self.selected.is_empty() {
                     self.selected.end
@@ -426,7 +429,7 @@ impl TextInput {
                     let at = self.cursor();
                     let from = if m.platform {
                         0
-                    } else if m.alt {
+                    } else if word {
                         self.previous_word(at)
                     } else {
                         self.previous_boundary(at)
@@ -441,20 +444,20 @@ impl TextInput {
                     self.replace(self.selected.clone(), "", cx);
                 } else {
                     let at = self.cursor();
-                    let to = if m.alt { self.next_word(at) } else { self.next_boundary(at) };
+                    let to = if word { self.next_word(at) } else { self.next_boundary(at) };
                     if to > at {
                         self.replace(at..to, "", cx);
                     }
                 }
             }
-            "a" if m.platform => {
+            "a" if primary => {
                 self.selected = 0..self.content.len();
                 self.reversed = false;
                 cx.notify();
             }
-            "c" if m.platform => self.copy_selection(cx),
-            "x" if m.platform => self.cut_selection(cx),
-            "v" if m.platform => self.paste_clipboard(cx),
+            "c" if primary => self.copy_selection(cx),
+            "x" if primary => self.cut_selection(cx),
+            "v" if primary => self.paste_clipboard(cx),
             _ => handled = false,
         }
         if handled {
@@ -481,19 +484,24 @@ impl TextInput {
     /// ⌘V and Paste.
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // A pasted list of addresses (separators or white space inside) goes to the
-            // window to become chips; anything else is typed in.
-            let list = text.trim().chars().any(|c| matches!(c, ',' | ';' | '，' | '；') || c.is_whitespace());
-            if self.recipients && list {
-                cx.emit(InputEvent::Paste(text, self.selected.clone()));
-            } else {
-                // A text field keeps one line: line breaks are dropped, as WebKit does.
-                let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-                let start = self.selected.start;
-                self.replace(self.selected.clone(), &line, cx);
-                // WebKit checks what was pasted.
-                self.check_words(start..start + line.len());
-            }
+            self.paste_text(text, cx);
+        }
+    }
+
+    /// The plain-text part of a paste, also used with an in-memory paste in the window test.
+    pub(super) fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        // A pasted list of addresses (separators or white space inside) goes to the
+        // window to become chips; anything else is typed in.
+        let list = text.trim().chars().any(|c| matches!(c, ',' | ';' | '，' | '；') || c.is_whitespace());
+        if self.recipients && list {
+            cx.emit(InputEvent::Paste(text, self.selected.clone()));
+        } else {
+            // A text field keeps one line: line breaks are dropped, as WebKit does.
+            let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            let start = self.selected.start;
+            self.replace(self.selected.clone(), &line, cx);
+            // WebKit checks what was pasted.
+            self.check_words(start..start + line.len());
         }
     }
 
@@ -707,6 +715,12 @@ impl EntityInputHandler for TextInput {
             return;
         }
         let line: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        // An Enter handled by an IME can still reach the input handler as a newline.
+        // Dropping it must not turn into deleting the marked candidate. A genuine
+        // empty replacement, on the other hand, is how the IME cancels composition.
+        if composing && !text.is_empty() && line.is_empty() {
+            return;
+        }
         self.replace(range, &line, cx);
         if !composing {
             self.after_typing(line.len());

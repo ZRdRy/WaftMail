@@ -340,7 +340,13 @@ mod tests {
         if library.is_dir() {
             assert!(check_stand_in(&library).is_err());
         }
-        let own = std::env::temp_dir().join(format!("identity-stand-in-{}", std::process::id()));
+        // Windows keeps its temporary folder in %LOCALAPPDATA%\Temp, which the rule refuses
+        // (CI run 49288665433), so there the folder of its own sits beside the test binary.
+        #[cfg(windows)]
+        let parent = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        #[cfg(not(windows))]
+        let parent = std::env::temp_dir();
+        let own = parent.join(format!("identity-stand-in-{}", std::process::id()));
         std::fs::create_dir_all(own.join("app.waftmail.desktop")).unwrap();
         assert!(check_stand_in(&own).is_ok(), "{:?}", check_stand_in(&own));
         assert!(check_stand_in(&own.join("app.waftmail.desktop")).is_err());

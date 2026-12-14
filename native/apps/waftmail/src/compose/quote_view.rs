@@ -282,7 +282,7 @@ impl QuoteColors {
     }
 }
 
-const SIZE: f32 = 12.5;
+pub(crate) const SIZE: f32 = 12.5;
 const LINE: f32 = 12.5 * 1.625;
 /// `.35em` at 12.5px.
 const P_MARGIN: f32 = 12.5 * 0.35;
@@ -527,6 +527,34 @@ impl QuoteSelection {
     pub fn point_at(&self, block: usize, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let layout = self.blocks.get(block)?.1.as_ref()?;
         Some((layout.position_for_index(offset)?, layout.line_height()))
+    }
+
+    /// Whether `position` is over selected text (where a secondary click opens WebKit's
+    /// selection menu: `HitTestResult::isSelected`).
+    pub fn selected_at(&self, position: Point<Pixels>) -> bool {
+        let (start, end) = self.ordered();
+        start != end
+            && self.blocks.iter().enumerate().any(|(ix, (text, layout))| {
+                let Some(layout) = layout else { return false };
+                let Ok(mut at) = layout.index_for_position(position) else { return false };
+                while at > 0 && !text.is_char_boundary(at.min(text.len())) {
+                    at -= 1;
+                }
+                self.range_in(ix, text.len()).contains(&at)
+            })
+    }
+
+    /// Where the selection starts to be drawn, to its end on that line (what Look Up,
+    /// Translate and Share… point at).
+    pub fn selection_bounds(&self) -> Option<gpui::Bounds<Pixels>> {
+        let (start, end) = self.ordered();
+        let layout = self.blocks.get(start.0)?.1.as_ref()?;
+        let (from, height) = self.point_at(start.0, start.1)?;
+        let to = match self.point_at(end.0, end.1) {
+            Some((to, _)) if end.0 == start.0 && (to.y - from.y).abs() < px(1.) => to.x,
+            _ => layout.bounds().right(),
+        };
+        Some(gpui::Bounds::new(from, gpui::size((to - from.x).max(px(1.)), height)))
     }
 
     /// How many text blocks were drawn, with each one's length.

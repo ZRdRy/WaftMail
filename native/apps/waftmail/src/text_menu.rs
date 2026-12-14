@@ -57,6 +57,9 @@ pub enum FieldKind {
     Password,
     /// contentEditable (the compose body, the signature).
     Rich,
+    /// Selected text outside any field (the AI polish preview): WebKit's menu for a
+    /// selection in the page.
+    ReadOnly,
 }
 
 /// The field as the menu opens: its text, the selection (byte offsets), its kind.
@@ -126,10 +129,12 @@ pub enum Command {
     InsertZws,
     InsertZwj,
     InsertZwnj,
+    /// WebKit's Copy Link with Highlight, disabled where the app shows it.
+    CopyLinkWithHighlight,
 }
 
 impl Command {
-    const ALL: [Command; 55] = [
+    const ALL: [Command; 56] = [
         Command::LookUp,
         Command::Translate,
         Command::SearchWeb,
@@ -185,6 +190,7 @@ impl Command {
         Command::InsertZws,
         Command::InsertZwj,
         Command::InsertZwnj,
+        Command::CopyLinkWithHighlight,
     ];
 
     pub fn from_tag(tag: i32) -> Option<Command> {
@@ -319,6 +325,9 @@ fn menu(title: &str, entries: Vec<Entry>) -> Entry {
 
 /// The menu for `target`, item for item as WebKit shows it.
 pub fn entries(target: &Target, situation: &Situation) -> Vec<Entry> {
+    if target.kind == FieldKind::ReadOnly {
+        return read_only_entries(target, situation);
+    }
     let selection = target.text.get(target.selected.clone()).unwrap_or("");
     let password = target.kind == FieldKind::Password;
     let rich = target.kind == FieldKind::Rich;
@@ -432,6 +441,38 @@ pub fn entries(target: &Target, situation: &Situation) -> Vec<Entry> {
     out
 }
 
+/// WebKit's menu for selected text in the page, as `willOpenMenu:withEvent:` sees it in a
+/// WKWebView (macOS 27): Look Up, Translate, a line, Search with …, a line, Copy, Copy Link
+/// with Highlight (disabled), a line, Share…, a line, Speech ▸. (WebKit's two empty lines
+/// after Share… show as one; AppKit adds Services ▸ at the end, as in a field's menu.)
+fn read_only_entries(target: &Target, situation: &Situation) -> Vec<Entry> {
+    let selection = target.text.get(target.selected.clone()).unwrap_or("");
+    let mut out = Vec::new();
+    if !selection.trim().is_empty() {
+        let shown = menu_title_text(selection);
+        out.push(item(format!("Look Up “{shown}”"), Command::LookUp, true, false));
+        out.push(item(format!("Translate “{shown}”"), Command::Translate, true, false));
+        out.push(Entry::Separator);
+        out.push(item(format!("Search with {}", situation.search_engine), Command::SearchWeb, true, false));
+        out.push(Entry::Separator);
+    }
+    out.push(item("Copy", Command::Copy, !selection.is_empty(), false));
+    out.push(item("Copy Link with Highlight", Command::CopyLinkWithHighlight, false, false));
+    out.push(Entry::Separator);
+    if !selection.trim().is_empty() {
+        out.push(item("Share…", Command::Share, true, false));
+        out.push(Entry::Separator);
+    }
+    out.push(menu(
+        "Speech",
+        vec![
+            item("Start Speaking", Command::StartSpeaking, true, false),
+            item("Stop Speaking", Command::StopSpeaking, situation.speaking, false),
+        ],
+    ));
+    out
+}
+
 /// Whose menu a field shows: WebKit's on the Mac, WebView2's on Windows, WebKitGTK's on Linux.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -478,6 +519,10 @@ pub fn webview2_entries(target: &Target, state: &EditState) -> Vec<Entry> {
     let selected = !target.selected.is_empty();
     let zh = state.chinese;
     let t = |en: &str, cn: &str, key: &str| format!("{}\t{key}", if zh { cn } else { en });
+    // Selected page text: only Copy here (WebView2's own page menu not yet read).
+    if target.kind == FieldKind::ReadOnly {
+        return vec![item(t("&Copy", "复制(&C)", "Ctrl+C"), Command::Copy, selected, false)];
+    }
     vec![
         item(t("Emoji", "表情符号", "Win+."), Command::Emoji, true, false),
         Entry::Separator,
@@ -506,6 +551,10 @@ pub fn gtk_entries(target: &Target, state: &EditState, marks: [bool; 3]) -> Vec<
     let selected = !target.selected.is_empty();
     let zh = state.chinese;
     let t = |en: &str, cn: &str| if zh { cn.to_owned() } else { en.to_owned() };
+    // Selected page text: only Copy here (WebKitGTK's own page menu not yet read).
+    if target.kind == FieldKind::ReadOnly {
+        return vec![item(t("_Copy", "复制(_C)"), Command::Copy, selected, false)];
+    }
     let mut out = vec![
         item(t("Cu_t", "剪切(_T)"), Command::Cut, selected && !password, false),
         item(t("_Copy", "复制(_C)"), Command::Copy, selected && !password, false),
@@ -724,6 +773,7 @@ pub mod mac {
         fn waft_text_menu_panel(which: i32);
         fn waft_text_menu_initial_checks(out: *mut bool);
         fn waft_text_menu_popovers(close: i32) -> i32;
+        fn waft_text_menu_share_service_answers(seconds: f64) -> bool;
     }
 
     thread_local! {
@@ -772,6 +822,14 @@ pub mod mac {
     pub fn search_engine() -> String {
         // SAFETY: no arguments; the result is ours to free.
         take(unsafe { waft_text_menu_search_engine() }).unwrap_or_else(|| "Google".into())
+    }
+
+    /// Whether the system's sharing service answers within `seconds` (e2e drivers, before
+    /// they perform Share…).
+    #[allow(dead_code)]
+    pub fn share_service_answers(seconds: f64) -> bool {
+        // SAFETY: no pointers.
+        unsafe { waft_text_menu_share_service_answers(seconds) }
     }
 
     /// How many popovers the app shows (the share picker is one); with `close`, closes them.
@@ -1277,6 +1335,26 @@ Selection Direction
 ----
 Share…
 ";
+
+    #[test]
+    fn selected_page_text_gets_webkits_selection_menu() {
+        let expected = "Look Up “Agreed, Bob: sync first,…”
+Translate “Agreed, Bob: sync first,…”
+----
+Search with Google
+----
+Copy
+Copy Link with Highlight [disabled]
+----
+Share…
+----
+Speech
+  Start Speaking
+  Stop Speaking [disabled]
+";
+        let text = "Agreed, Bob: sync first, then search.";
+        assert_eq!(described(text, 0..text.len(), FieldKind::ReadOnly), expected);
+    }
 
     #[test]
     fn a_selected_word_gets_webkits_whole_menu() {

@@ -43,6 +43,7 @@ static id validRequestor(id self, SEL cmd, NSPasteboardType send, NSPasteboardTy
 
 static BOOL writeSelection(id self, SEL cmd, NSPasteboard *pasteboard, NSArray<NSPasteboardType> *types)
 {
+    (void)self, (void)cmd;
     if (!gText.length || ![types containsObject:NSPasteboardTypeString])
         return NO;
     [pasteboard clearContents];
@@ -51,6 +52,7 @@ static BOOL writeSelection(id self, SEL cmd, NSPasteboard *pasteboard, NSArray<N
 
 static BOOL readSelection(id self, SEL cmd, NSPasteboard *pasteboard)
 {
+    (void)self, (void)cmd;
     NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
     if (!gEditable || !text || !gReturnedTo)
         return NO;

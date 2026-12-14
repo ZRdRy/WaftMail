@@ -9,6 +9,7 @@
 //! A drop on the body, the address fields or anywhere else attaches the files as the picker
 //! would; nothing of them goes into the text.
 
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use base64::Engine as _;
@@ -18,7 +19,6 @@ use waftmail_rich_text::PastedFile;
 
 use super::super::reply::ui_text;
 use super::super::toast::ToastKind;
-use super::super::tooltip::{self, tip};
 use super::{mime_for, ComposeWindow, MAX_ATTACHMENT};
 use crate::scrollbar::{self, gutter_px};
 use crate::theme::Theme;
@@ -34,6 +34,14 @@ pub(super) struct Incoming {
 enum Source {
     Path(PathBuf),
     Data(Vec<u8>),
+}
+
+/// The file may have grown while it was waiting in the queue. Read at most one
+/// extra byte to distinguish a file exactly at the limit from an oversized one.
+fn read_bounded(source: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 impl ComposeWindow {
@@ -90,6 +98,10 @@ impl ComposeWindow {
     }
 
     fn attach(&mut self, files: Vec<(Incoming, u64)>, cx: &mut Context<Self>) {
+        if self.submitting || files.is_empty() {
+            return;
+        }
+        self.attachment_revision += 1;
         for (file, size) in files {
             if size > MAX_ATTACHMENT {
                 let text = ui_text(self.lang(), "附件 {0} 超过 20 MB 限制", &[&file.filename]);
@@ -116,9 +128,14 @@ impl ComposeWindow {
         cx.spawn(async move |this, cx| {
             let bytes = match source {
                 Source::Data(bytes) => Ok(bytes),
-                Source::Path(path) => cx.background_spawn(async move { std::fs::read(path) }).await,
+                Source::Path(path) => cx.background_spawn(async move {
+                    read_bounded(std::fs::File::open(path)?, MAX_ATTACHMENT)
+                }).await,
             };
+            let too_large = bytes.as_ref().is_ok_and(|b| b.len() as u64 > MAX_ATTACHMENT);
+            let oversized = too_large.then(|| filename.clone());
             let attachment = match bytes {
+                Ok(_) if too_large => None,
                 Ok(bytes) => match store.stage(bytes).await {
                     Ok((staged_id, size)) => Some(ComposeAttachment {
                         filename,
@@ -131,7 +148,9 @@ impl ComposeWindow {
                     Err(Some(bytes)) => Some(ComposeAttachment {
                         filename,
                         mime_type,
-                        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        data_base64: cx.background_spawn(async move {
+                            base64::engine::general_purpose::STANDARD.encode(bytes)
+                        }).await,
                         staged_id: None,
                         size: None,
                     }),
@@ -148,7 +167,10 @@ impl ComposeWindow {
                         view.changed(cx);
                     }
                     None => {
-                        let text = view.lang().t("附件读取失败，请重新选择");
+                        let text = match oversized {
+                            Some(name) => ui_text(view.lang(), "附件 {0} 超过 20 MB 限制", &[&name]),
+                            None => view.lang().t("附件读取失败，请重新选择"),
+                        };
                         view.toast(ToastKind::Error, text, cx);
                     }
                 }
@@ -161,6 +183,7 @@ impl ComposeWindow {
 
     pub(crate) fn remove_attachment(&mut self, at: usize, cx: &mut Context<Self>) {
         if at < self.attachments.len() {
+            self.attachment_revision += 1;
             self.attachments.remove(at);
             self.changed(cx);
         }
@@ -211,8 +234,8 @@ impl ComposeWindow {
                                     .min_w_0()
                                     .truncate()
                                     .child(a.filename.clone())
-                                    .tooltip(tip(a.filename.clone(), t, dark))
-                                    .tooltip_show_delay(tooltip::DELAY),
+                                    // `title={att.filename}`: the system's tool tip.
+                                    .map(|d| crate::app::title_tip::title(d, a.filename.clone().into(), t)),
                             )
                             .child(
                                 div()
@@ -225,5 +248,18 @@ impl ComposeWindow {
             )
             .children(scrollbar::scrollbar(t, scrollbar::Source::Div(&self.attachments_scroll), 0.)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_files_are_bounded_even_if_their_size_changes() {
+        assert_eq!(read_bounded(&b"abcd"[..], 4).unwrap(), b"abcd");
+        let mut changed = &b"abcdefghi"[..];
+        assert_eq!(read_bounded(&mut changed, 4).unwrap(), b"abcde");
+        assert_eq!(changed, b"fghi");
     }
 }

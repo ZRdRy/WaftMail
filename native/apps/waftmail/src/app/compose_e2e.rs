@@ -27,7 +27,7 @@
 //! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 takes a saved draft
 //!    out of Drafts (its conversation to the Trash) with 已舍弃草稿, and 撤销 brings it back.
 //! 9. `receive-only`: a second, 仅收信 account (same mailbox, no outgoing server): a window
-//!    sending from it has 发送 disabled; 发送 and ⌘↩ (from the subject, and on macOS from the
+//!    sending from it has 发送 disabled; 发送 and ⌘↩ / Ctrl+Enter (from the subject and the
 //!    body) only say 此账号仅收信，请选择其他发件账号; the From picker's focus starts on and
 //!    stays with the account that can send, and Enter picks it. Nothing is sent.
 //! 10. `documents`: in that window, a document pasted (as the Finder copies one: its path and
@@ -681,26 +681,72 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         app.open_compose(partial, None, window, cx);
     })?;
     let w = new_window(cx, &before, "a window sending from the 仅收信 account").await?;
+    let shortcut = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    core.import_contacts_csv("Name,E-mail Address\n林晓雨,rain@example.test\n林晓月,moon@example.test\n")
+        .map_err(|e| e.message().to_owned())?;
+    if core.suggest_contacts("林晓").map_err(|e| e.message().to_owned())?.len() != 2 {
+        return Err("the address book did not return both imported contacts".into());
+    }
+    with(cx, w, |view, window, cx| view.type_contact(true, window, cx))?;
+    press(cx, w, "enter")?;
+    press(cx, w, shortcut)?;
+    if !with(cx, w, |view, _, cx| view.contact_ime_active(cx))? {
+        return Err("Enter committed an unfinished contact or tried to send during composition".into());
+    }
+    with(cx, w, |view, window, cx| view.type_contact(false, window, cx))?;
+    wait_until(cx, "the two Chinese contact suggestions appeared", 10, |cx| {
+        with(cx, w, |view, _, cx| view.contact_choices(cx).len() == 2)
+    }).await?;
+    let choices = with(cx, w, |view, _, cx| view.contact_choices(cx))?;
+    // Up from the first row and Down from the last clamp at the ends. Start with Up to
+    // select the last, then exercise both directions before committing the selection.
+    for key in ["up", "up", "down", "enter"] {
+        press(cx, w, key)?;
+    }
+    let selected = with(cx, w, |view, _, cx| view.current_request(cx).to)?;
+    if selected != [choices[1].clone()] {
+        return Err(format!("To after navigating {choices:?}: {selected:?}"));
+    }
+    with(cx, w, |view, _, cx| view.paste_addresses(cx))?;
+    let pasted = with(cx, w, |view, _, cx| view.current_request(cx).to)?;
+    if pasted != [choices[1].as_str(), "kim@example.test", "ops@example.test"] {
+        return Err(format!("To after pasting a list over a selection: {pasted:?}"));
+    }
+    with(cx, w, |view, window, cx| {
+        view.remove_to(2, window, cx);
+        view.remove_to(0, window, cx);
+    })?;
+    println!("[compose-e2e] contact composition, keyboard choice and address-list paste passed");
+    #[cfg(all(target_os = "macos", feature = "e2e-drivers"))]
+    if std::env::var("WAFT_COMPOSE_APPKIT_IME").as_deref() == Ok("1") {
+        appkit_input(cx, w).await?;
+    }
     let state = with(cx, w, |view, window, cx| {
-        view.type_message(&["kim@example.test"], "Dropped documents", "<p>Three documents.</p>", window, cx);
+        view.type_message(&[], "Dropped documents", "<p>Three documents.</p>", window, cx);
         (view.sender_id().to_owned(), view.receive_only(), view.send_disabled())
     })?;
     if state != (receive_only.clone(), true, true) {
         return Err(format!("the 仅收信 account's window: (sender, 仅收信, 发送 disabled) {state:?}"));
     }
-    // 发送 pressed all the same, then ⌘↩ (Ctrl+Enter off macOS) from the subject, and on
-    // macOS from the body (the editor's own ⌘↩).
-    with(cx, w, |view, window, cx| view.press_send(window, cx))?;
+    // A shortcut while an input method is composing must not even attempt delivery.
     with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
     pause(cx, 150).await;
-    press(cx, w, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" })?;
-    let mut asked = 2;
-    if cfg!(target_os = "macos") {
-        with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
-        pause(cx, 150).await;
-        press(cx, w, "cmd-enter")?;
-        asked += 1;
+    with(cx, w, |view, window, cx| view.mark_subject_candidate(true, window, cx))?;
+    press(cx, w, shortcut)?;
+    let attempted = with(cx, w, |view, window, cx| {
+        view.mark_subject_candidate(false, window, cx);
+        view.toast_list().iter().any(|t| t == "此账号仅收信，请选择其他发件账号")
+    })?;
+    if attempted {
+        return Err("the subject's marked text did not keep Enter from sending".into());
     }
+    // The same shortcut must work once the marked text is gone, both here and in the body.
+    with(cx, w, |view, window, cx| view.press_send(window, cx))?;
+    press(cx, w, shortcut)?;
+    with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
+    pause(cx, 150).await;
+    press(cx, w, shortcut)?;
+    let asked = 3;
     pause(cx, 300).await;
     let (toasts, busy) = with(cx, w, |view, _, _| (view.toast_list(), view.is_checking() || view.is_submitting()))?;
     let refusals = toasts.iter().filter(|t| *t == "此账号仅收信，请选择其他发件账号").count();
@@ -766,6 +812,22 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if (&now.to, &now.cc, &now.subject, &now.html_body, &now.text_body) != (&typed.to, &typed.cc, &typed.subject, &typed.html_body, &typed.text_body) {
         return Err(format!("pasting or dropping changed the text: {:?} {:?} {:?}", now.to, now.subject, now.html_body));
     }
+    // An asynchronous draft edit while the missing-subject confirmation is on screen
+    // must invalidate it. The server still sees one delivery with the original documents.
+    let stopped = with(cx, w, |view, window, cx| {
+        view.type_message(&[], "", "<p>Three documents.</p>", window, cx);
+        view.press_send(window, cx);
+        if view.confirm_title().is_none() {
+            return false;
+        }
+        view.set_body("<p>Changed during confirmation.</p>", window, cx);
+        view.answer_confirm(true, window, cx);
+        !view.is_submitting() && view.toast_list().iter().any(|t| t == "草稿已更改，请核对后重新发送。")
+    })?;
+    if !stopped {
+        return Err("the stale confirmation did not stop a changed draft".into());
+    }
+    with(cx, w, |view, window, cx| view.type_message(&[], "Dropped documents", "<p>Three documents.</p>", window, cx))?;
     send(cx, w).await?;
     wait_delivery(&core, cx, "Dropped documents", "sent").await?;
     checkpoint(cx, "documents").await?;
@@ -780,6 +842,63 @@ fn press(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>, key: 
         window.dispatch_keystroke(stroke, cx);
     })
     .map_err(gone)
+}
+
+/// WAFT_COMPOSE_APPKIT_IME=1 scripts/e2e.sh compose_e2e -- --nocapture
+/// Runs in a foreground session on the receive-only test account. Calls AppKit outside
+/// GPUI updates since the platform immediately calls the focused input handler back.
+#[cfg(all(target_os = "macos", feature = "e2e-drivers"))]
+async fn appkit_input(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) -> Step<()> {
+    unsafe extern "C" {
+        fn waft_compose_ime_step(expected: usize, step: i32) -> *const std::ffi::c_char;
+    }
+    if !with(cx, handle, |view, _, _| view.receive_only())? {
+        return Err("AppKit input test requires the receive-only test account".into());
+    }
+    for field in ["To", "Subject", "Body"] {
+        let expected = with(cx, handle, |view, window, cx| {
+            match field {
+                "Subject" => view.focus_subject(window, cx),
+                "Body" => view.focus_body(window, cx),
+                _ => {}
+            }
+            crate::system::window::native_view(window)
+        })?;
+        pause(cx, 180).await;
+        for step in 0..3 {
+            // The bridge checks the pointer against the app's own first responder.
+            // Its errors are static strings. A stale handle cannot redirect the test.
+            let error = unsafe { waft_compose_ime_step(expected, step) };
+            if !error.is_null() {
+                let reason = unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy();
+                return Err(format!("AppKit {field} step {step}: {reason}"));
+            }
+            pause(cx, 90).await;
+            let valid = with(cx, handle, |view, _, cx| {
+                let draft = view.current_request(cx);
+                let text = match field {
+                    "Subject" => draft.subject,
+                    "Body" => draft.text_body,
+                    _ => draft.to.last().cloned().unwrap_or_default(),
+                };
+                text == if step < 2 { "林xiao" } else { "林晓" }
+                    && !view.is_checking() && !view.is_submitting() && view.toast_list().is_empty()
+            })?;
+            if !valid {
+                return Err(format!("AppKit {field} step {step}: draft or send state changed unexpectedly"));
+            }
+        }
+        if field == "To" {
+            wait_until(cx, "AppKit committed the contact name and both suggestions opened", 10, |cx| {
+                with(cx, handle, |view, _, cx| view.contact_choices(cx).len() == 2)
+            }).await?;
+            press(cx, handle, "up")?;
+            press(cx, handle, "enter")?;
+            with(cx, handle, |view, window, cx| view.remove_to(1, window, cx))?;
+        }
+        println!("[compose-e2e] AppKit {field}: context, marked text, anchor, Command-Return guard and Chinese commit passed");
+    }
+    Ok(())
 }
 
 /// Files dragged from the Finder or Explorer and dropped at `position`, as the platform

@@ -388,6 +388,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let let_go = this.update(cx, |app, _| app.multi.avatar_scale(&ids[9], Instant::now())).map_err(gone)?;
     let round = |v: f32| (v * 1000.).round() / 1000.;
     expect("the avatar held, then let go (its scale)", (round(held), round(let_go)), (0.95, 1.))?;
+    // `title="多选"`: AppKit's own tool tip over each avatar drawn (app/title_tip.rs).
+    #[cfg(all(feature = "e2e-drivers", target_os = "macos"))]
+    {
+        let tips = cx.update(|window, _| super::title_tip::applied(window)).map_err(gone)?;
+        let over = tips.iter().filter(|(b, text)| text.as_ref() == this.update(cx, |app, _| app.lang.t("多选")).unwrap_or_default() && b.contains(&at)).count();
+        expect("多选 is a system tool tip over the avatar", over, 1)?;
+    }
     let mut want = ids[2..=7].to_vec();
     want.push(ids[9].clone());
     expect("a click on the avatar ticks", ticked(this, cx)?, want.clone())?;
@@ -638,6 +645,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     }
     expect("Tab on to the first row", stop(this, cx)?, (Some(TabStop::Row(ids[0].clone())), true))?;
     expect("with its ring", this.update(cx, |app, _| app.multi.focus.as_ref().map(|f| f.visible)).map_err(gone)?, Some(true))?;
+    let (mounted, listed) = this.update(cx, |app, _| {
+        (app.tab_stops().iter().filter(|s| matches!(s, TabStop::Row(_))).count(), app.mailbox.threads.len())
+    }).map_err(gone)?;
+    expect("Tab on a row keeps only the virtualized rows as stops", mounted > 1 && mounted < listed, true)?;
     let back: Vec<&str> = std::iter::repeat("shift-tab").take(summaries.len() + 2).collect();
     keys(this, cx, &back).await?;
     // After the frame, its links (the link buttons over it, app/link_focus.rs): Shift+Tab from
@@ -647,9 +658,9 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("Shift+Tab past the start: the letter's last stop", stop(this, cx)?, (Some(last_in_letter), false))?;
     keys(this, cx, &["tab"]).await?;
     expect("Tab past the letter: out of the page", stop(this, cx)?, (None, true))?;
-    let back: Vec<&str> = std::iter::repeat("shift-tab").take(links + 2).collect();
-    keys(this, cx, &back).await?;
-    // Back from the letter: the last row the virtualizer has drawn, 8 below those in view.
+    // Back from the letter: the last row the virtualizer has drawn, 8 below those in view, as
+    // they are when Shift+Tab is pressed (focusing that row scrolls it into view, which changes
+    // the rows drawn after).
     let drawn_last = this
         .update(cx, |app, _| {
             let first = app.list_state.logical_scroll_top().item_ix;
@@ -666,6 +677,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         })
         .map_err(gone)?
         .ok_or("no rows")?;
+    let back: Vec<&str> = std::iter::repeat("shift-tab").take(links + 2).collect();
+    keys(this, cx, &back).await?;
     let loaded = this.update(cx, |app, _| app.mailbox.threads.len()).map_err(gone)?;
     expect("Shift+Tab from the letter: the last row drawn", stop(this, cx)?, (Some(TabStop::Row(drawn_last.clone())), true))?;
     say!("Tab past either end: out of the page; Shift+Tab from the letter to {drawn_last} (of {loaded} loaded)");

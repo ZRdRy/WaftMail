@@ -1072,13 +1072,14 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
   if (demo === "reader-menu" || demo === "reader-menu-move" || demo === "reader-menu-move-recent") {
     // A click on the reader's 更多操作 button (Radix opens on pointerdown), then ArrowDown to
     // the first item; for the move submenu, down to 移到 and ArrowRight.
-    const trigger = document.querySelector<HTMLElement>('button[aria-label="更多操作"]');
+    // By the label in the page's language (`uiText`), as PressButton writes it.
+    const trigger = document.querySelector<HTMLElement>(`button[aria-label="${uiText("更多操作")}"]`);
     trigger?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
     await pause(300);
     const content = document.querySelector<HTMLElement>("[role=menu]");
     if (!content) return;
     const items = Array.from(content.querySelectorAll<HTMLElement>("[role=menuitem]"));
-    const target = demo === "reader-menu" ? 0 : items.findIndex((el) => el.textContent?.includes("移到"));
+    const target = demo === "reader-menu" ? 0 : items.findIndex((el) => el.textContent?.includes(uiText("移到")));
     for (let i = 0; i <= target; i++) {
       key(document.activeElement ?? content, "ArrowDown");
       await pause(30);

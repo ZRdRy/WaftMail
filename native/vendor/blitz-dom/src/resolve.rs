@@ -418,33 +418,6 @@ impl BaseDocument {
     }
 
     pub fn resolve_deferred_tasks(&mut self) {
-        // WAFTMAIL TEMPORARY (same-build A/B of parallel-construct; removed before hand-in).
-        #[cfg(feature = "parallel-construct")]
-        if std::env::var_os("WAFTMAIL_PAR_AB_OFF").is_some() {
-            let mut tasks = std::mem::take(&mut self.deferred_construction_nodes);
-            tasks.sort_unstable_by_key(|task| task.node_id);
-            tasks.dedup_by_key(|task| task.node_id);
-            for task in tasks {
-                let ConstructionTaskData::InlineLayout(mut layout) = task.data;
-                layout.content_widths = None;
-                {
-                    let font_ctx = &mut *self.font_ctx.lock().unwrap();
-                    build_inline_layout_into(
-                        &self.nodes,
-                        &mut self.layout_ctx,
-                        font_ctx,
-                        &mut self.inline_scratch,
-                        &mut layout,
-                        self.viewport.scale(),
-                        task.node_id,
-                    );
-                }
-                self.nodes[task.node_id].clear_layout_cache();
-                self.nodes[task.node_id].element_data_mut().unwrap().inline_layout_data = Some(layout);
-            }
-            self.deferred_construction_nodes.clear();
-            return;
-        }
         let mut deferred_construction_nodes = std::mem::take(&mut self.deferred_construction_nodes);
 
         // Deduplicate deferred tasks by node_id to avoid redundant work

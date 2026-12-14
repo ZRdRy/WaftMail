@@ -7,7 +7,10 @@
 # The per-user installation goes into a folder of the runner's temporary directory (/S /D=…);
 # the binary, the uninstaller, the uninstall entry and the notification identity the installer
 # hook registers are checked; the app is started on a new data directory until its window shows,
-# then with no arguments, when an installed copy opens %APPDATA%\app.waft.native; then the
+# then with no arguments, when an installed copy opens %APPDATA%\app.waft.native; then the same
+# installer runs over the installation with the arguments the native updater gives it
+# (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
+# one uninstall entry and both data directories as they were, and start the app again; then the
 # uninstaller runs and everything it registered must be gone. Screenshots go to OUT.
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
@@ -54,25 +57,66 @@ public static class WaftPackageWindow {
 '@
 [void][WaftPackageWindow]::SetProcessDPIAware()
 
+# Timestamped progress with the runner's free memory and disk, streamed as it goes: run 11 lost
+# its Windows runner in this step and no log of it was kept (actions run 49288665433).
+function Step([string]$Message) {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $disk = Get-PSDrive -Name ([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()).Substring(0, 1))
+    Write-Host ("[{0:HH:mm:ss}] {1} (free memory {2:N1} GB, free disk {3:N1} GB)" -f (Get-Date), $Message,
+        ($os.FreePhysicalMemory / 1MB), ($disk.Free / 1GB))
+}
+
+# Runs an installer or uninstaller and waits for that process only, at most 5 minutes; on a
+# time-out it stops that process (by its id) and fails.
+function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
+    Step "$Label`: $File $Arguments"
+    $setup = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+    $null = $setup.Handle  # keeps the exit code readable after WaitForExit
+    if (!$setup.WaitForExit(300000)) {
+        Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue
+        throw "${Label}: did not finish within 5 minutes."
+    }
+    Step "$Label`: exit code $($setup.ExitCode)"
+    return $setup.ExitCode
+}
+
 function Wait-Window([string]$Shot, [string[]]$Arguments) {
     $log = Join-Path $OutputDirectory "$Shot.log"
     $errorLog = Join-Path $OutputDirectory "$Shot.stderr.log"
     $launch = @{ FilePath = $binary; PassThru = $true; RedirectStandardOutput = $log; RedirectStandardError = $errorLog }
     if ($Arguments.Count -gt 0) { $launch.ArgumentList = $Arguments }
-    $process = Start-Process @launch
+    Confirm-Window $Shot (Start-Process @launch) $errorLog
+}
+
+# Waits for the process's window, takes a screenshot of it, then stops the process.
+# Fails rather than let the app starve the runner: at most 4 GB of memory, 200 MB of logs.
+function Assert-Bounded([string]$Shot, [Diagnostics.Process]$process, [string]$errorLog, [bool]$Report) {
+    $memory = $process.WorkingSet64
+    $logs = 0
+    foreach ($file in @($errorLog, ($errorLog -replace '\.stderr\.log$', '.log'))) {
+        if ($file -and (Test-Path -LiteralPath $file)) { $logs += (Get-Item -LiteralPath $file).Length }
+    }
+    if ($Report) { Step ("{0}: pid {1}, {2:N0} MB in memory, {3:N1} s of CPU, {4:N0} KB of logs" -f $Shot, $process.Id, ($memory / 1MB), $process.TotalProcessorTime.TotalSeconds, ($logs / 1KB)) }
+    if ($memory -gt 4GB) { throw ("{0}: the app uses {1:N1} GB of memory." -f $Shot, ($memory / 1GB)) }
+    if ($logs -gt 200MB) { throw ("{0}: the app wrote {1:N0} MB of logs." -f $Shot, ($logs / 1MB)) }
+}
+
+function Confirm-Window([string]$Shot, [Diagnostics.Process]$process, [string]$errorLog) {
+    Step "${Shot}: waiting for the window of pid $($process.Id)"
     try {
         $hwnd = [IntPtr]::Zero
         for ($i = 0; $i -lt 90; $i++) {
             Start-Sleep -Seconds 1
             $process.Refresh()
+            if (!$process.HasExited) { Assert-Bounded $Shot $process $errorLog (($i % 10) -eq 9) }
             if ($process.HasExited) {
-                Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host
+                if ($errorLog) { Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host }
                 throw "${Shot}: the installed app exited (code $($process.ExitCode)) before showing its window."
             }
             if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'Waft') { $hwnd = $process.MainWindowHandle; break }
         }
         if ($hwnd -eq [IntPtr]::Zero) {
-            Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host
+            if ($errorLog) { Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host }
             throw "${Shot}: no window within 90 s."
         }
         [void][WaftPackageWindow]::SetForegroundWindow($hwnd)
@@ -91,17 +135,24 @@ function Wait-Window([string]$Shot, [string[]]$Arguments) {
         }
         $process.Refresh()
         if ($process.HasExited) { throw "${Shot}: the installed app exited while it was shown." }
+        Assert-Bounded $Shot $process $errorLog $true
         Write-Host "${Shot}: the installed app showed its window (${width}x${height})."
     } finally {
-        if (!$process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+        if (!$process.HasExited) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (!$process.WaitForExit(30000)) { Write-Host "::warning::${Shot}: pid $($process.Id) did not stop within 30 s." }
+        }
+        Step "${Shot}: stopped pid $($process.Id)"
     }
 }
 
 $data = Join-Path ([IO.Path]::GetTempPath()) "waft-native-data-$([guid]::NewGuid().ToString('N'))"
+$restartData = $null
+$updaterDir = $null
 try {
     # NSIS wants /D= last, unquoted.
-    $install = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -Wait -PassThru
-    if ($install.ExitCode -ne 0) { throw "Installation failed (exit code $($install.ExitCode))." }
+    $code = Invoke-Setup 'install' $Installer "/S /D=$installDir"
+    if ($code -ne 0) { throw "Installation failed (exit code $code)." }
     if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         throw 'Installation did not create waftmail-native.exe and uninstall.exe.'
     }
@@ -114,9 +165,10 @@ try {
     if (Test-Path -LiteralPath $shortcut) { Write-Host "Start menu shortcut: $shortcut" } else { Write-Host "::warning::No Start menu shortcut at $shortcut after a silent install." }
     # Git Bash's sh, with forward slashes, which it reads on every Windows runner.
     $check = (Join-Path $PSScriptRoot '..\ci\check-release-binary.sh').Replace('\', '/')
+    Step "checking the installed binary with $((Get-Command sh -ErrorAction Stop).Source)"
     & sh $check --packaged --identity development $binary.Replace('\', '/')
     if ($LASTEXITCODE -ne 0) { throw 'The installed binary has test features or e2e drivers.' }
-    Write-Host "Installed $product into $installDir."
+    Step "Installed $product into $installDir."
 
     Wait-Window 'data-dir' @('--data-dir', $data)
     if (!(Test-Path -LiteralPath (Join-Path $data 'waftmail.sqlite') -PathType Leaf)) { throw 'No database in the --data-dir.' }
@@ -126,14 +178,75 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $defaultData 'waftmail.sqlite') -PathType Leaf)) { throw "No database in $defaultData." }
     if ((Test-Path -LiteralPath $desktopData) -ne $desktopDataBefore) { throw 'The test flavour created the desktop app''s data directory.' }
     Write-Host "Verified the installed copy opens $defaultData and leaves the desktop app's data alone."
+
+    # The same installer over the installation, as the native updater runs it (passive, the
+    # desktop's installMode): /P /UPDATE, then /R /ARGS to start the app again with its arguments.
+    # The restarted copy gets a data directory of its own, so the two above can be compared as
+    # the installer left them.
+    $snapshot = {
+        param([string]$Directory)
+        Get-ChildItem -LiteralPath $Directory -Recurse -File | Sort-Object FullName |
+            ForEach-Object { "$($_.FullName.Substring($Directory.Length)) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
+    }
+    $dataBefore = (& $snapshot $data) -join "`n"
+    $defaultBefore = (& $snapshot $defaultData) -join "`n"
+    $restartData = Join-Path ([IO.Path]::GetTempPath()) "waft-native-restart-$([guid]::NewGuid().ToString('N'))"
+    $before = @(Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | ForEach-Object Id)
+    # Where and under which name the updater keeps the installer it downloaded
+    # (%TEMP%\<Product>-<version>-updater-XXXXXX\<Product>-<version>-installer.exe).
+    $version = ($name -replace '^Waft Native_(.+)_x64-setup\.exe$', '$1')
+    $updaterDir = Join-Path ([IO.Path]::GetTempPath()) "$product-$version-updater-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+    New-Item -ItemType Directory -Force -Path $updaterDir | Out-Null
+    $downloaded = Join-Path $updaterDir "$product-$version-installer.exe"
+    Copy-Item -LiteralPath $Installer -Destination $downloaded
+    # Only the installer is waited for (not Start-Process -Wait, which also waits for the app it starts).
+    $code = Invoke-Setup 'update' $downloaded "/P /UPDATE /R /ARGS --data-dir `"$restartData`""
+    if ($code -ne 0) { throw "The update failed (exit code $code)." }
+    if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+        throw "The update did not leave waftmail-native.exe and uninstall.exe in $installDir."
+    }
+    $elsewhere = Join-Path $env:LOCALAPPDATA "$product\waftmail-native.exe"
+    if (Test-Path -LiteralPath $elsewhere) { throw "The update installed a second copy at $elsewhere instead of updating $installDir." }
+    $uninstallRoots = @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    $entries = @(foreach ($root in $uninstallRoots) {
+        Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Get-ItemProperty |
+            Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $product }
+    })
+    if ($entries.Count -ne 1) { throw "After the update there are $($entries.Count) uninstall entries for $product, not one." }
+    if (((& $snapshot $data) -join "`n") -ne $dataBefore) { throw 'The update changed the --data-dir.' }
+    if (((& $snapshot $defaultData) -join "`n") -ne $defaultBefore) { throw "The update changed $defaultData." }
+    Step 'update: checked; waiting for the app /R starts'
+    $restarted = $null
+    for ($i = 0; $i -lt 60 -and !$restarted; $i++) {
+        Start-Sleep -Seconds 1
+        $restarted = Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue |
+            Where-Object { $before -notcontains $_.Id -and $_.Path -eq $binary } | Select-Object -First 1
+    }
+    if (!$restarted) { throw 'The update (/R) did not start the app again.' }
+    Confirm-Window 'updated' $restarted ''
+    if (!(Test-Path -LiteralPath (Join-Path $restartData 'waftmail.sqlite') -PathType Leaf)) { throw 'The app the update started did not get its /ARGS.' }
+    Wait-Window 'updated-same-data' @('--data-dir', $data)
+    Write-Host 'Verified the update over the installation: one uninstall entry, data untouched, started again with its arguments and on the same data.'
 } finally {
+    # Whatever still runs from the installation (the copy the update started, on a failure):
+    # only processes of exactly the installed binary's path.
+    Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | ForEach-Object {
+        Step "stopping pid $($_.Id) ($($_.Path))"
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
         # _?= keeps the uninstaller in place so its exit can be awaited.
-        $uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
-        if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath $binary)) { throw "Uninstallation failed (exit code $($uninstall.ExitCode))." }
+        $code = Invoke-Setup 'uninstall' $uninstaller "/S _?=$installDir"
+        if ($code -ne 0 -or (Test-Path -LiteralPath $binary)) { throw "Uninstallation failed (exit code $code)." }
         if (Test-Path -LiteralPath $senderClass) { throw 'The uninstaller left the notification identity registered.' }
         if (Test-Path -LiteralPath $uninstallKey) { throw 'The uninstaller left its uninstall entry.' }
         Write-Host "Uninstalled $product."
     }
     Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
 }

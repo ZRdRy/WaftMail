@@ -470,8 +470,11 @@ impl ElementCx<'_, '_> {
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
         // passed separately (usvg's resolved `Tree::size` is only used as the
         // source coordinate space of the rendered tree).
-        let intrinsic_width = svg.intrinsic_width().filter(|w| w.is_finite() && *w > 0.0);
-        let intrinsic_height = svg.intrinsic_height().filter(|h| h.is_finite() && *h > 0.0);
+        // WAFTMAIL: intrinsic SVG dimensions are CSS pixels. At CSS zoom the
+        // positioning area is already scaled, so use the same units for auto sizes.
+        let zoom = self.style.effective_zoom;
+        let intrinsic_width = svg.intrinsic_width().map(|w| zoom.zoom(w)).filter(|w| w.is_finite() && *w > 0.0);
+        let intrinsic_height = svg.intrinsic_height().map(|h| zoom.zoom(h)).filter(|h| h.is_finite() && *h > 0.0);
         let aspect_ratio = match (intrinsic_width, intrinsic_height) {
             (Some(w), Some(h)) => Some(w / h),
             _ => svg.viewbox_aspect_ratio(),

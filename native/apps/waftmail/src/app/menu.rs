@@ -717,6 +717,8 @@ impl WaftApp {
                         .children(item_icon)
                         .child(label)
                         .children(hint)
+                        // Clicked by name in the end-to-end runs (app/mail/probe.rs).
+                        .children(super::mail::probe::probe(format!("reader-menu-{}-{ix}", if in_sub { "sub" } else { "main" })))
                         .on_mouse_move(cx.listener(move |app, _, _, cx| app.point_at_menu_entry(ix, in_sub, cx)))
                         .on_click(cx.listener(move |app, _, window, cx| app.activate_menu_entry(ix, in_sub, window, cx)))
                         .into_any_element()

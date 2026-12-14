@@ -909,6 +909,40 @@ async fn compose_ai_steps(handle: &gpui::WindowHandle<crate::compose::ComposeWin
     if growing < 3 || summary != "Smoothed the wording" || subject.as_deref() != Some("Re: Quarterly plan, agreed") || html.contains("javascript") || html.contains("<img") || !html.contains("<a>September</a>") {
         return Err(format!("the preview is wrong: {done:?}"));
     }
+    // The preview's text is selectable (`waftmail-selectable`): a drag from its first block's
+    // start into its last block, as the system sends it, selects across the blocks.
+    cx.background_executor().timer(Duration::from_millis(150)).await;
+    let selection = handle.update(cx, |view, _, _| view.ai_preview_selection()).map_err(gone)?;
+    let lengths = selection.borrow().block_lengths();
+    let (last, last_len) = (lengths.len().saturating_sub(1), lengths.last().copied().unwrap_or(0));
+    let ends = {
+        let s = selection.borrow();
+        s.point_at(0, 0).zip(s.point_at(last, last_len / 2))
+    };
+    let Some(((from, h0), (to, h1))) = ends.filter(|_| lengths.len() >= 2) else {
+        return Err(format!("the preview's text wasn't drawn as blocks: {lengths:?}"));
+    };
+    let (from, to) = (gpui::point(from.x + gpui::px(1.), from.y + h0 / 2.), gpui::point(to.x, to.y + h1 / 2.));
+    {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let m = Modifiers::default();
+        gpui::AppContext::update_window(cx, (*handle).into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers: m }), cx);
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: from, modifiers: m, click_count: 1, first_mouse: false }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), modifiers: m }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: to, modifiers: m, click_count: 1 }), cx);
+        })
+        .map_err(gone)?;
+    }
+    cx.background_executor().timer(Duration::from_millis(100)).await;
+    let selected = selection.borrow().selected().unwrap_or_default();
+    println!("[ai-e2e] preview selected: {selected:?}");
+    if !selected.starts_with("Agreed, Bob") || selected.lines().count() < 2 {
+        return Err(format!("a drag over the preview didn't select across it: {selected:?}"));
+    }
     handle.update(cx, |view, window, cx| view.apply_ai_preview(true, window, cx)).map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(200)).await;
     let applied = handle.update(cx, |view, _, cx| view.ai_shown(cx)).map_err(gone)?;

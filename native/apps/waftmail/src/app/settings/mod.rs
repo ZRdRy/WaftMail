@@ -155,6 +155,9 @@ pub struct SettingsState {
     pub focus: Option<FocusHandle>,
     /// Where each select was drawn, for its list.
     pub select_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    /// The select with focus (while the dialog's own focus handle has it), and whether it
+    /// shows the ring (`focus-visible`: reached by Tab, not by a click).
+    pub tab_select: Option<(&'static str, bool)>,
     /// 联系人's preview (`ContactSettings`).
     pub contacts: contacts::ContactsState,
     /// Agent 访问 (`AgentAccessSettings`).
@@ -259,6 +262,7 @@ impl SettingsState {
             scroll: ScrollHandle::new(),
             focus: None,
             select_bounds: Default::default(),
+            tab_select: None,
             contacts: Default::default(),
             agent: Default::default(),
             translation: Default::default(),

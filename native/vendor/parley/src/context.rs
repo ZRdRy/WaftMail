@@ -142,6 +142,7 @@ impl<B: Brush> LayoutContext<B> {
         fcx.source_cache.prune(128, false);
 
         StyleRunBuilder {
+            minimum_logical_font_size: 0.0,
             options: BuilderOptions::new(scale, quantize),
             lcx: self,
             fcx,

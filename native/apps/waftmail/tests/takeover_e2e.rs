@@ -32,6 +32,32 @@ fn desktop_storage(root: &Path, items: &[(&str, &str)]) {
     }
 }
 
+/// WebView2's localStorage (Windows): a LevelDB made here with the items as Chromium keys and
+/// encodes them (`_<origin>\0`, then the format byte: `1` Latin-1).
+fn webview2_storage(root: &Path, items: &[(&str, &str)]) {
+    use rusty_leveldb::env::Env;
+    let dir = root.join("Default/Local Storage/leveldb");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Made in the crate's in-memory env, then written out file by file.
+    let env: std::rc::Rc<Box<dyn Env>> = std::rc::Rc::new(Box::new(rusty_leveldb::MemEnv::new()));
+    let mut options = rusty_leveldb::Options::default();
+    options.env = env.clone();
+    let mut db = rusty_leveldb::DB::open("leveldb", options).unwrap();
+    db.put(b"VERSION", b"1").unwrap();
+    for (key, value) in items {
+        let key = [b"_http://tauri.localhost\0\x01".as_slice(), key.as_bytes()].concat();
+        let value = [b"\x01".as_slice(), value.as_bytes()].concat();
+        db.put(&key, &value).unwrap();
+    }
+    db.close().unwrap();
+    drop(db);
+    for name in env.children(Path::new("leveldb")).unwrap() {
+        let mut bytes = Vec::new();
+        env.open_sequential_file(&Path::new("leveldb").join(&name)).unwrap().read_to_end(&mut bytes).unwrap();
+        std::fs::write(dir.join(&name), bytes).unwrap();
+    }
+}
+
 /// Runs the app with no `--data-dir` and `home` standing in for the user's, until it prints its
 /// first-run state (`--demo first-run-check`). Returns that line and what it wrote to stderr.
 fn run(home: &Path) -> (String, String) {
@@ -100,7 +126,12 @@ fn the_production_identity_opens_the_desktop_mailbox_and_leaves_it_for_the_deskt
     std::fs::write(data.join("attachments/demo/kept.txt"), "synthetic").unwrap();
     testing::desktop_launch(&data).unwrap();
     // Its WebView saw the welcome and the tour.
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "windows") {
+        webview2_storage(&home.join("AppData/Local/app.waftmail.desktop/EBWebView"), &[
+            ("waftmail.firstRun.intro", "1"),
+            ("waftmail.firstRun.tour", "1"),
+        ]);
+    } else if cfg!(target_os = "macos") {
         desktop_storage(&home.join("Library/WebKit/app.waftmail.desktop/WebsiteData"), &[
             ("waftmail.firstRun.intro", "1"),
             ("waftmail.firstRun.tour", "1"),
@@ -122,10 +153,8 @@ fn the_production_identity_opens_the_desktop_mailbox_and_leaves_it_for_the_deskt
     assert_eq!(Path::new(opened).canonicalize().unwrap(), data.canonicalize().unwrap());
     assert!(errors.lines().any(|l| l == "account secrets: Memory"), "secrets must stay in memory here:\n{errors}");
     assert!(data.join("native-instance.lock").is_file(), "one Waft per data directory, on the desktop's");
-    // The WebView's memory of the first run came over (Windows: WebView2's LevelDB is not read).
-    if !cfg!(target_os = "windows") {
-        assert!(state.contains("intro false tour false"), "{state}");
-    }
+    // The WebView's memory of the first run came over.
+    assert!(state.contains("intro false tour false"), "{state}");
 
     // Nothing of the desktop's is gone or changed; the native client only added its own.
     let native = testing::snapshot(&data).unwrap();

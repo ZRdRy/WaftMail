@@ -243,6 +243,52 @@ impl ComposeWindow {
         window.focus(&handle, cx);
     }
 
+    /// Simulate a platform input method marking, then cancelling, a Chinese candidate.
+    pub(crate) fn mark_subject_candidate(&self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        self.subject.update(cx, |input, cx| {
+            if active {
+                input.replace_and_mark_text_in_range(None, "草稿", None, window, cx);
+            } else {
+                input.replace_text_in_range(None, "", window, cx);
+            }
+        });
+    }
+
+    /// The To field while composing a Chinese contact name, as platform text input reports it.
+    pub(crate) fn type_contact(&mut self, marked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        self.focus_field(0, window, cx);
+        self.fields[0].input.update(cx, |input, cx| {
+            if marked {
+                input.replace_and_mark_text_in_range(None, "linxiao", None, window, cx);
+            } else {
+                input.replace_text_in_range(None, "林晓", window, cx);
+            }
+        });
+    }
+
+    pub(crate) fn contact_ime_active(&self, cx: &gpui::App) -> bool {
+        let field = &self.fields[0];
+        field.input.read(cx).composing() && !field.needs_address && field.list.is_empty() && self.toast_list().is_empty()
+    }
+
+    pub(crate) fn contact_choices(&self, cx: &gpui::App) -> Vec<String> {
+        self.fields[0].suggestions(cx).into_iter().map(|s| s.email).collect()
+    }
+
+    pub(crate) fn paste_addresses(&self, cx: &mut Context<Self>) {
+        self.fields[0].input.update(cx, |input, cx| {
+            input.set_text("替换", cx);
+            input.select_all(cx);
+            input.paste_text("kim@example.test，ops@example.test；KIM@example.test\nops@example.test".into(), cx);
+        });
+    }
+
+    pub(crate) fn remove_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_chip(0, at, window, cx);
+    }
+
     /// The middles of the To field and of the body as last drawn, in the window: where a file
     /// dragged from the Finder or Explorer is dropped on them.
     pub(crate) fn drop_points(&self, cx: &gpui::App) -> Option<[gpui::Point<gpui::Pixels>; 2]> {

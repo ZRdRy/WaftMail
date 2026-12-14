@@ -25,10 +25,19 @@ if [[ ! -f "$zed/crates/gpui/examples/image/exif-orientation-rotate-180.jpg" ]];
   git -C "$zed" sparse-checkout set --no-cone /assets/fonts/ibm-plex-sans /assets/fonts/lilex \
     /crates/gpui/examples/image/exif-orientation-rotate-180.jpg
 fi
-# rsync keeps the copy's timestamps, so a second run only rebuilds what changed.
-mkdir -p "$work/crates/gpui" "$work/assets"
-rsync -a --delete --exclude /target "$vendor/gpui/" "$work/crates/gpui/"
-rsync -a --delete "$zed/assets/fonts/" "$work/assets/fonts/"
+# rsync keeps the copy's timestamps, so a second run only rebuilds what changed; without it
+# (Git Bash on Windows) the copy is made afresh.
+mkdir -p "$work/assets"
+if command -v rsync >/dev/null; then
+  mkdir -p "$work/crates/gpui"
+  rsync -a --delete --exclude /target "$vendor/gpui/" "$work/crates/gpui/"
+  rsync -a --delete "$zed/assets/fonts/" "$work/assets/fonts/"
+else
+  rm -rf "$work/crates/gpui" "$work/assets/fonts"
+  mkdir -p "$work/crates"
+  cp -R "$vendor/gpui" "$work/crates/gpui"
+  cp -R "$zed/assets/fonts" "$work/assets/fonts"
+fi
 mkdir -p "$work/crates/gpui/examples/image"
 cp "$zed/crates/gpui/examples/image/exif-orientation-rotate-180.jpg" "$work/crates/gpui/examples/image/"
 cp Cargo.lock "$work/crates/gpui/Cargo.lock"
@@ -53,5 +62,7 @@ if (cd "$work/crates/gpui" && CARGO_TARGET_DIR="$work/target" \
   grep -E '^test result' "$log"
 else
   grep -E '^test result|FAILED|panicked|^error' "$log" | head -60 || tail -20 "$log"
+  # On CI the runner (and the log with it) is gone after the job: the whole log, then.
+  if [ -n "${CI:-}" ]; then echo "== gpui: full log"; cat "$log"; fi
   exit 1
 fi

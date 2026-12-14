@@ -26,6 +26,8 @@ use waftmail_mail_html::{Glyph, Paint, RenderCommand, Scene};
 /// A scene with a precomputed bounding box per command, for culling.
 pub struct PreparedScene {
     pub scene: Arc<Scene>,
+    /// Decoded pixels shared by the document and GPUI. Count repeated tiles only once.
+    pub(crate) image_bytes: usize,
     bounds: Vec<Option<kurbo::Rect>>,
     /// The pieces of each underline that skips the glyph ink it crosses (by command index): from
     /// and to, along the line's own x axis (see [`underline_pieces`]).
@@ -38,16 +40,28 @@ impl PreparedScene {
     }
 
     fn prepare(scene: Arc<Scene>) -> Self {
+        let mut blobs = std::collections::HashSet::new();
+        let mut image_bytes = 0usize;
+        let mut count_image = |brush: &Paint| {
+            if let Paint::Image(image) = brush {
+                let data = &image.image.data;
+                if blobs.insert(data.id()) {
+                    image_bytes = image_bytes.saturating_add(data.data().len());
+                }
+            }
+        };
         let bounds = scene
             .commands
             .iter()
             .map(|cmd| match cmd {
-                RenderCommand::Fill(f) => Some(f.transform.transform_rect_bbox(f.shape.bounding_box())),
-                RenderCommand::Stroke(s) => Some(
-                    s.transform
-                        .transform_rect_bbox(s.shape.bounding_box())
-                        .inflate(s.style.width, s.style.width),
-                ),
+                RenderCommand::Fill(f) => {
+                    count_image(&f.brush);
+                    Some(f.transform.transform_rect_bbox(f.shape.bounding_box()))
+                }
+                RenderCommand::Stroke(s) => {
+                    count_image(&s.brush);
+                    Some(s.transform.transform_rect_bbox(s.shape.bounding_box()).inflate(s.style.width, s.style.width))
+                }
                 RenderCommand::GlyphRun(g) => {
                     let mut rect: Option<kurbo::Rect> = None;
                     let fs = g.font_size as f64;
@@ -67,7 +81,7 @@ impl PreparedScene {
             })
             .collect();
         let underlines = underline_pieces(&scene);
-        Self { scene, bounds, underlines }
+        Self { scene, image_bytes, bounds, underlines }
     }
 }
 

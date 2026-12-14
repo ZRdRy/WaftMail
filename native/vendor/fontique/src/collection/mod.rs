@@ -264,6 +264,10 @@ struct Inner {
     #[allow(unused)]
     shared_version: CounterInt,
     fallback_cache: FallbackCache,
+    /// WAFTMAIL: the font files the system scan skipped that `platform_family` registered in
+    /// this collection (each is registered once per collection, never again).
+    #[cfg(all(feature = "system", target_vendor = "apple"))]
+    platform_files: hashbrown::HashSet<std::path::PathBuf>,
 }
 
 impl Inner {
@@ -343,16 +347,14 @@ impl Inner {
         &mut self,
         (family, path): (String, Option<std::path::PathBuf>),
     ) -> Option<FamilyId> {
-        std::thread_local! {
-            static REGISTERED: core::cell::RefCell<hashbrown::HashSet<std::path::PathBuf>> =
-                core::cell::RefCell::new(hashbrown::HashSet::new());
-        }
         if let Some(id) = self.family_id(&family) {
             return Some(id);
         }
         let path = path?;
-        let fresh = REGISTERED.with(|set| set.borrow_mut().insert(path.clone()));
-        if fresh {
+        // Once per collection: a set kept per thread instead left every later collection made
+        // on that thread without the family (the next mail's document, or another thread's
+        // copy of the same one), so which font a mail got depended on what was laid out before.
+        if self.platform_files.insert(path.clone()) {
             let file = std::fs::File::open(&path).ok()?;
             // SAFETY: system font files are not modified while mapped.
             let mapped = unsafe { memmap2::Mmap::map(&file) }.ok()?;
@@ -372,6 +374,8 @@ impl Inner {
             shared,
             shared_version: 0,
             fallback_cache: FallbackCache::default(),
+            #[cfg(all(feature = "system", target_vendor = "apple"))]
+            platform_files: hashbrown::HashSet::new(),
         }
     }
 

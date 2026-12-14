@@ -384,6 +384,20 @@ impl Driver {
         Ok(())
     }
 
+    async fn settings_hold(&self, cx: &mut AsyncWindowContext, secs: f64) -> Step<()> {
+        pause(cx, (secs * 1000.) as u64).await;
+        log("mark", "label=before-held");
+        for (open, event) in [(true, "settings-open"), (false, "settings-close")] {
+            let t0 = epoch_ms();
+            key(cx, "cmd-,").await?;
+            let t1 = frame_when(&self.this, cx, event, LIMIT, move |app, _, now| (app.settings.open == open).then_some(now)).await?;
+            log_at(t1, event, &format!("ms={:.1}", t1 - t0));
+            pause(cx, (secs * 1000.) as u64).await;
+            log("mark", &format!("label={event}-held"));
+        }
+        Ok(())
+    }
+
     /// Sets the stand-in model as the custom engine, as Settings › 翻译 saves it, unless the
     /// database already names it.
     async fn engine(&self, cx: &mut AsyncWindowContext) -> Step<()> {
@@ -552,6 +566,9 @@ impl Driver {
             "accounts" => self.accounts(cx, count.unwrap_or(10)).await?,
             "compose" => self.compose(cx, count.unwrap_or(20)).await?,
             "settings" => self.settings(cx, count.unwrap_or(30)).await?,
+            // Settings held open, then closed, for `arg` seconds each (GPU memory with the
+            // sheet's backdrop blur on screen and after it).
+            "settings-hold" => self.settings_hold(cx, arg.unwrap_or(20.)).await?,
             "translate" => {
                 self.engine(cx).await?;
                 self.translate(cx, count.unwrap_or(20)).await?

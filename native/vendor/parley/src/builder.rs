@@ -166,6 +166,7 @@ impl<'b, B: Brush> RangedBuilder<'b, B> {
 /// This builder does not collapse whitespace. For whitespace collapsing, use the [`TreeBuilder`]
 #[must_use]
 pub struct StyleRunBuilder<'a, B: Brush> {
+    pub(crate) minimum_logical_font_size: f32,
     pub(crate) options: BuilderOptions<'a>,
     pub(crate) lcx: &'a mut LayoutContext<B>,
     pub(crate) fcx: &'a mut FontContext,
@@ -173,6 +174,12 @@ pub struct StyleRunBuilder<'a, B: Brush> {
 }
 
 impl<'b, B: Brush> StyleRunBuilder<'b, B> {
+    /// WAFTMAIL: keep text that started at or above this size from dropping
+    /// below it when fitting the document. Smaller authored sizes stay small.
+    pub fn set_minimum_logical_font_size(&mut self, size: f32) {
+        self.minimum_logical_font_size = size;
+    }
+
     /// Reserves additional capacity for styles and runs.
     ///
     /// This is an optional optimization for callers that know counts
@@ -203,6 +210,11 @@ impl<'b, B: Brush> StyleRunBuilder<'b, B> {
             self.lcx
                 .rcx
                 .resolve_entire_style_set(self.fcx, &style, self.options.scale);
+        if style.font_size >= self.minimum_logical_font_size
+            && resolved.font_size < self.minimum_logical_font_size
+        {
+            resolved.font_size = self.minimum_logical_font_size;
+        }
         if let Some(parent_style_index) = parent {
             assert!(
                 usize::from(parent_style_index) < self.lcx.style_table.len(),

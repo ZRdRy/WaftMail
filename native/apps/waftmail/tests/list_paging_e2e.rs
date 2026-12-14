@@ -55,9 +55,11 @@ fn run_demo(demo: &str, extra: &[&str]) -> Vec<String> {
 fn the_list_pages_scopes_filters_and_refreshes_like_the_app() {
     let lines = run_demo("list-e2e", &[]);
     let has = |prefix: &str| lines.iter().any(|l| l.starts_with(prefix));
-    // Paging went past the first page by scrolling and by J.
-    assert!(has("[list-e2e] after scrolling to the end: 300 of"), "{lines:#?}");
+    // A failed automatic page is retried with the button. J and a normal scroll
+    // still page on their own, including after changing the mailbox.
+    assert!(has("[list-e2e] after retrying the second page with the button: 300 of"), "{lines:#?}");
     assert!(has("[list-e2e] after J at the end: 450 of"), "{lines:#?}");
+    assert!(has("[list-e2e] acct-team Inbox, two pages: 300 of"), "{lines:#?}");
     // Wide, the first conversation opens as the list loads and after each switch; a filter
     // keeps the open one while it lists it. Narrow, nothing opens by itself.
     assert!(has("[list-e2e] unified Inbox at start: opened acct-"), "{lines:#?}");

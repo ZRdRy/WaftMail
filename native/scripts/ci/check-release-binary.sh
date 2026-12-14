@@ -76,6 +76,8 @@ if [ "$packaged" = 1 ]; then
   check "$drivers: app/updater/e2e.rs (with a certificate fingerprint)" "WAFT_UPDATE_E2E_DAV_"
   check "$drivers: app.rs and app/thread_reader.rs probes" "WAFT_PROBE_"
   check "$drivers: app/bench.rs (--demo bench:…)" "WAFT_BENCH_PLAN"
+  # Nothing in a packaged build reads the source tree (main.rs `source_root`, behind e2e-drivers).
+  check "$drivers: the source tree's fixtures (main.rs source_root: --seed, --seed-large, the sample mailbox)" "fixtures/"
 fi
 
 identity=""

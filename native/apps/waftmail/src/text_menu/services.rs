@@ -19,7 +19,7 @@ pub fn offer(view: *mut c_void, selection: &str, kind: super::FieldKind, returne
     let text = if kind == super::FieldKind::Password { String::new() } else { selection.replace('\0', "") };
     let text = CString::new(text).unwrap_or_default();
     // SAFETY: the window's own NSView on the main thread; the string outlives the call.
-    unsafe { waft_text_menu_services_offer(view, text.as_ptr(), kind != super::FieldKind::Password, RETURNED_TAG, returned) };
+    unsafe { waft_text_menu_services_offer(view, text.as_ptr(), !matches!(kind, super::FieldKind::Password | super::FieldKind::ReadOnly), RETURNED_TAG, returned) };
 }
 
 /// The text the service gave back, once.

@@ -270,7 +270,7 @@ impl MailDocument {
                 }
             }
         }
-        let scale = self.layout.scale.max(1e-3);
+        let scale = self.viewport.2.max(1e-3);
         let mut matches = Vec::new();
         for range in find_all(&text.chars, &self.find.query, MAX_MATCHES) {
             let (first, last) = (text.from[range.start], text.from[range.end - 1]);

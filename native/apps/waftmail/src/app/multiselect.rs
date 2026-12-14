@@ -11,7 +11,7 @@
 //! 45%, clipped at the sides by the row's `overflow-hidden` wrapper.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -285,10 +285,20 @@ impl MultiState {
     /// Something of the selection still moving at `now` (for frames).
     pub fn moving(&self, now: Instant) -> bool {
         let reduce = reduced_motion();
-        self.morphs.borrow().values().any(|m| face(*m, now, reduce).is_some())
-            || self.tints.borrow().values().any(|t| !t.sample(now).1)
-            || self.presses.borrow().values().any(|p| !p.press.sample(now).1 || p.press.target() != p.held as u8 as f32)
-            || self.bar.moving(now)
+        // A virtualized row may never be drawn again after this tick. Finish its
+        // transitions here as well, so changing folders can't leave old avatars resident.
+        let mut morphs = self.morphs.borrow_mut();
+        let mut tints = self.tints.borrow_mut();
+        morphs.retain(|_, m| face(*m, now, reduce).is_some());
+        tints.retain(|_, t| !t.sample(now).1);
+        let mut animating_press = false;
+        self.presses.borrow_mut().retain(|_, p| {
+            p.press.retarget(if p.held { 1. } else { 0. }, now);
+            let done = p.press.sample(now).1;
+            animating_press |= !done;
+            !done || p.held
+        });
+        !morphs.is_empty() || !tints.is_empty() || animating_press || self.bar.moving(now)
     }
 
     /// Everything at rest where it is going (screenshots).
@@ -299,39 +309,47 @@ impl MultiState {
         self.bar.settle(self.selection.len());
     }
 
-    /// After the selection changed from `before`: the avatars and tints of the rows ticked
-    /// or unticked set off, and the bar comes or goes.
-    fn changed(&mut self, before: &[String], now: Instant) {
-        let was: HashSet<&str> = before.iter().map(String::as_str).collect();
-        let is: HashSet<&str> = self.selection.ids().iter().map(String::as_str).collect();
+    /// The list only mounts rows in or near the viewport. Keep selection semantics
+    /// for the entire mailbox but animate only those mounted rows.
+    fn change<'a>(&mut self, rows: impl Iterator<Item = &'a str>, change: impl FnOnce(&mut Selection), now: Instant) {
+        let before: Vec<_> = rows.map(|id| (id, self.selection.contains(id))).collect();
+        change(&mut self.selection);
         let mut morphs = self.morphs.borrow_mut();
         let mut tints = self.tints.borrow_mut();
-        for (id, checked) in was.symmetric_difference(&is).map(|id| (*id, is.contains(id))) {
+        for (id, was) in before {
+            let checked = self.selection.contains(id);
+            if checked == was {
+                continue;
+            }
             morphs.insert(id.to_owned(), Morph { checked, at: now });
             let tint = tints.entry(id.to_owned()).or_insert_with(|| Transition::at_rest(TINT, if checked { 0. } else { 1. }));
             tint.retarget(if checked { 1. } else { 0. }, now);
         }
-        drop((morphs, tints));
         self.bar.follow(self.selection.len(), now);
     }
 }
 
 impl WaftApp {
-    /// Changes the selection with `change`, and sets off what follows from it.
+    /// Range selection needs every listed id. A single click or Escape does not.
     pub(super) fn change_selection(&mut self, change: impl FnOnce(&mut Selection, &[String], Option<&str>)) {
-        let before = self.multi.selection.ids().to_vec();
         let list = self.visible_ids();
         let open = self.selected.clone();
-        change(&mut self.multi.selection, &list, open.as_deref());
-        if self.multi.selection.ids() != before.as_slice() {
-            self.multi.changed(&before, Instant::now());
-        }
+        self.change_ticks(|s| change(s, &list, open.as_deref()));
+    }
+
+    fn change_ticks(&mut self, change: impl FnOnce(&mut Selection)) {
+        let threads = &self.mailbox.threads;
+        let rows = self.rows[self.drawn_row_range()].iter().filter_map(|row| match row {
+            Row::Thread(ix) => threads.get(*ix).map(|t| t.id.as_str()),
+            _ => None,
+        });
+        self.multi.change(rows, change, Instant::now());
     }
 
     /// `clearSelection`, and `mutateThreads` as it applies an action.
     pub(super) fn clear_selection(&mut self) {
         if !self.multi.selection.is_empty() {
-            self.change_selection(|s, _, _| s.clear());
+            self.change_ticks(Selection::clear);
         } else {
             self.multi.selection.clear();
         }
@@ -339,7 +357,7 @@ impl WaftApp {
 
     /// `selectedIds: [], selectionCursor: null` (another folder or mailbox, a search hit).
     pub(super) fn drop_selection(&mut self) {
-        self.change_selection(|s, _, _| s.drop_ids());
+        self.change_ticks(Selection::drop_ids);
     }
 
     /// The selection, when there is one; else the open conversation (`targetIds`).
@@ -370,7 +388,7 @@ impl WaftApp {
     pub(super) fn click_row(&mut self, id: &str, m: Modifiers, cx: &mut Context<Self>) {
         match row_click(m.shift, m.platform, m.control, cfg!(target_os = "macos")) {
             RowClick::Range => self.change_selection(|s, list, open| s.select_range(id, list, open)),
-            RowClick::Toggle => self.change_selection(|s, _, _| s.toggle(id)),
+            RowClick::Toggle => self.change_ticks(|s| s.toggle(id)),
             RowClick::Open => {
                 self.clear_selection();
                 self.select_thread(id);
@@ -383,7 +401,7 @@ impl WaftApp {
     fn click_avatar(&mut self, id: &str, shift: bool, cx: &mut Context<Self>) {
         match avatar_click(shift) {
             RowClick::Range => self.change_selection(|s, list, open| s.select_range(id, list, open)),
-            _ => self.change_selection(|s, _, _| s.toggle(id)),
+            _ => self.change_ticks(|s| s.toggle(id)),
         }
         cx.notify();
     }
@@ -425,7 +443,7 @@ impl WaftApp {
         .on_action(cx.listener(|app, _: &ExtendSelectionUp, _, cx| app.extend_selection(-1, cx)))
         .on_action(cx.listener(|app, _: &ToggleChecked, _, cx| {
             let Some(id) = app.selected.clone().filter(|_| app.in_list()) else { return cx.propagate() };
-            app.change_selection(|s, _, _| s.toggle(&id));
+            app.change_ticks(|s| s.toggle(&id));
             cx.notify();
         }))
         .on_action(cx.listener(|app, _: &FocusNextRow, window, cx| app.tab_rows(true, window, cx)))
@@ -500,13 +518,13 @@ impl WaftApp {
         row.map(|f| TabStop::Row(f.id.clone()))
     }
 
-    /// The stops in document order (see [`TabStop`]). From a row, every conversation listed:
-    /// focused, a row is scrolled into view, so the rows on either side are always drawn. Coming
-    /// from elsewhere, the rows drawn now: those in view and 8 either side.
-    fn tab_stops(&self, from_row: bool) -> Vec<TabStop> {
+    /// The stops in document order (see [`TabStop`]). Every focused row is scrolled into
+    /// view, so its neighbours are already mounted (8 extra rows either side). Walking the
+    /// list with Tab should not copy thousands of off-screen conversation ids at every step.
+    pub(super) fn tab_stops(&self) -> Vec<TabStop> {
         let mut stops: Vec<TabStop> = self.label_summaries().into_iter().map(TabStop::Summary).collect();
         if self.list_shown() {
-            let range = if from_row { 0..self.rows.len() } else { self.drawn_row_range() };
+            let range = self.drawn_row_range();
             stops.extend(self.rows[range].iter().filter_map(|r| match r {
                 Row::Thread(i) => self.mailbox.threads.get(*i).map(|t| TabStop::Row(t.id.clone())),
                 _ => None,
@@ -526,7 +544,7 @@ impl WaftApp {
 
     /// The rows (indices of `self.rows`) the virtualizer would have drawn: from the first in
     /// view to the last whose top is above the list's bottom, and 8 either side.
-    fn drawn_row_range(&self) -> std::ops::Range<usize> {
+    pub(super) fn drawn_row_range(&self) -> std::ops::Range<usize> {
         let count = self.rows.len();
         let first = self.list_state.logical_scroll_top().item_ix.min(count.saturating_sub(1));
         let bottom = self.list_state.viewport_bounds().bottom();
@@ -551,7 +569,7 @@ impl WaftApp {
         if current.is_none() && !self.focus.is_focused(window) && !lost {
             return cx.propagate();
         }
-        let stops = self.tab_stops(matches!(current, Some(TabStop::Row(_))));
+        let stops = self.tab_stops();
         let next = next_stop(&stops, current.as_ref(), forward);
         self.clear_link_focus();
         if let Some(TabStop::Link(ix, k)) = next {
@@ -731,9 +749,8 @@ impl WaftApp {
                 app.press_row(&id, window, cx);
                 app.click_avatar(&id, e.modifiers().shift, cx);
             }))
-            // `title="多选"`, as the app's other `title`s are drawn (compose/tooltip.rs).
-            .tooltip(crate::compose::tooltip::tip(self.lang.t("多选"), t, t.dark))
-            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            // `title="多选"`: the system's tool tip (app/title_tip.rs).
+            .map(|d| super::title_tip::title(d, self.lang.t("多选").into(), t))
     }
 }
 
@@ -749,6 +766,23 @@ fn on_circle(drawn: Option<gpui::Bounds<gpui::Pixels>>, at: gpui::Point<gpui::Pi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_a_large_mailbox_only_animates_mounted_rows_and_releases_them_offscreen() {
+        let mut state = MultiState::default();
+        let ids: Vec<_> = (0..10_000).map(|n| format!("mail-{n}")).collect();
+        let now = Instant::now();
+        let mounted = || ids[5_000..5_024].iter().map(String::as_str);
+        state.change(mounted(), |s| s.select_all(&ids), now);
+        assert_eq!(state.selection.len(), 10_000);
+        assert_eq!(state.morphs.borrow().len(), 24);
+        assert_eq!(state.tints.borrow().len(), 24);
+        assert_eq!(state.face(&ids[0], true, now), AvatarFace::still(true));
+        assert!(state.moving(now));
+        assert!(!state.moving(now + Duration::from_secs(5)));
+        assert!(state.morphs.borrow().is_empty());
+        assert!(state.tints.borrow().is_empty());
+    }
 
     #[test]
     fn the_avatars_corners_are_the_rows() {

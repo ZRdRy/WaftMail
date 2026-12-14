@@ -13,18 +13,32 @@ use crate::dark::descendant_elements;
 /// rule's index in the document's generated user-agent sheet.
 pub(crate) const HR_COLOR_ATTR: &str = "data-waftmail-hr-color";
 
-pub(crate) fn apply(doc: &mut BaseDocument) {
-    unload_inert_style_sheets(doc);
-    map_hr_colors(doc);
+/// Inspect the tree once, before layout. Opening history changes only the class on
+/// the root, so the reader can keep the result for the lifetime of the document.
+pub(crate) fn apply(doc: &mut BaseDocument) -> bool {
+    let elements = descendant_elements(doc, doc.root_node().id);
+    unload_inert_style_sheets(doc, &elements);
+    let has_quotes = elements.iter().any(|&id| {
+        doc.get_node(id)
+            .and_then(|node| node.element_data())
+            .and_then(|element| element.attr(local_name!("class")))
+            .is_some_and(|classes| classes.split_ascii_whitespace().any(|c| c == "waftmail-quote-block"))
+    });
+    map_hr_colors(doc, &elements);
+    has_quotes
 }
 
 /// A `<style>` inside a `<template>` is inert in a browser (template contents are not in the
 /// document); Blitz loads every `<style>` it parses. Unloads the style sheets whose element is
 /// not in the document tree by removing the element from its template contents.
-fn unload_inert_style_sheets(doc: &mut BaseDocument) {
-    let root = doc.root_node().id;
-    let in_tree: HashSet<NodeId> = descendant_elements(doc, root).into_iter().collect();
-    let inert: Vec<NodeId> = doc.stylesheet_owner_nodes().filter(|id| !in_tree.contains(id)).collect();
+fn unload_inert_style_sheets(doc: &mut BaseDocument, elements: &[NodeId]) {
+    let mut inert: HashSet<NodeId> = doc.stylesheet_owner_nodes().collect();
+    for id in elements {
+        if inert.is_empty() {
+            return;
+        }
+        inert.remove(id);
+    }
     if inert.is_empty() {
         return;
     }
@@ -46,11 +60,10 @@ fn unload_inert_style_sheets(doc: &mut BaseDocument) {
 /// hints are. A value that is not a legacy colour (empty, `transparent`) still makes the border
 /// solid, as in WebKit. The other half, `noshade` without `color`, is static and lives in
 /// [`crate::frame::PRESENTATIONAL_SUPPLEMENT`]. Mail CSS selecting `hr[color]` no longer matches.
-fn map_hr_colors(doc: &mut BaseDocument) {
-    let root = doc.root_node().id;
-    let hrs: Vec<(NodeId, String)> = descendant_elements(doc, root)
-        .into_iter()
-        .filter_map(|id| {
+fn map_hr_colors(doc: &mut BaseDocument, elements: &[NodeId]) {
+    let hrs: Vec<(NodeId, String)> = elements
+        .iter()
+        .filter_map(|&id| {
             let element = doc.get_node(id)?.element_data()?;
             if element.name.ns != ns!(html) || element.name.local != local_name!("hr") {
                 return None;

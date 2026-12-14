@@ -25,7 +25,7 @@ use super::list_view::pulse_opacity;
 use super::toast::ToastKind;
 use super::WaftApp;
 use crate::model::{Thread, ThreadAction};
-use crate::widgets::{icon_pill, Hairline};
+use crate::widgets::icon_pill;
 
 /// `DETAIL_CACHE_MAX` / `DETAIL_MESSAGE_BUDGET`.
 const CACHE_MAX: usize = 12;
@@ -41,10 +41,6 @@ type Key = (bool, String);
 pub(crate) struct DetailCache(VecDeque<ThreadDetail>);
 
 impl DetailCache {
-    fn key(detail: &ThreadDetail) -> Key {
-        (detail.summary.is_spam, detail.summary.id.clone())
-    }
-
     pub fn get(&self, id: &str, spam: bool) -> Option<&ThreadDetail> {
         self.0.iter().find(|d| d.summary.id == id && d.summary.is_spam == spam)
     }
@@ -52,8 +48,7 @@ impl DetailCache {
     /// `cacheDetail`: the newest last; one over the budget isn't kept, and the oldest go while
     /// there are more than 12 or more than 500 messages.
     pub fn put(&mut self, detail: ThreadDetail) {
-        let key = Self::key(&detail);
-        self.0.retain(|d| Self::key(d) != key);
+        self.forget(&detail.summary.id, detail.summary.is_spam);
         if detail.messages.len() > MESSAGE_BUDGET {
             return;
         }
@@ -65,6 +60,10 @@ impl DetailCache {
 
     pub fn forget(&mut self, id: &str, spam: bool) {
         self.0.retain(|d| !(d.summary.id == id && d.summary.is_spam == spam));
+    }
+
+    fn trim(&mut self, selected: Option<&str>) {
+        self.0.retain(|d| Some(d.summary.id.as_str()) == selected);
     }
 
     /// `forgetAccounts`: the details of removed mailboxes go.
@@ -89,11 +88,15 @@ struct Read {
 pub(crate) struct DetailState {
     /// `detailVersion`.
     version: u64,
+    /// Reads through this version may still finish opening the selected conversation,
+    /// but must not repopulate the cache or schedule a new neighbour read after a trim.
+    trimmed_through: u64,
     /// The conversation the reader waits for with nothing to show (ReaderSkeleton).
     waiting: Option<String>,
     pub cache: DetailCache,
     reads: UnboundedSender<Read>,
     prefetch: Option<Task<()>>,
+    idle_trim: Option<Task<()>>,
     /// The detail a search hit was just checked with: shown without reading it again
     /// (`matched`).
     fresh: Option<Key>,
@@ -113,6 +116,13 @@ pub(crate) struct DetailState {
 }
 
 impl DetailState {
+    pub(super) fn trim(&mut self, selected: Option<&str>) {
+        self.trimmed_through = self.version;
+        self.prefetch = None;
+        self.idle_trim = None;
+        self.cache.trim(selected);
+    }
+
     pub fn new(cx: &mut Context<WaftApp>) -> Self {
         let (reads, mut asked) = unbounded::<Read>();
         cx.spawn(async move |this, cx| {
@@ -137,10 +147,12 @@ impl DetailState {
         .detach();
         DetailState {
             version: 0,
+            trimmed_through: 0,
             waiting: None,
             cache: DetailCache::default(),
             reads,
             prefetch: None,
+            idle_trim: None,
             fresh: None,
             painted: false,
             skeleton_since: Cell::new(None),
@@ -256,16 +268,19 @@ impl WaftApp {
         }
     }
 
-    /// A background read came back. Kept in memory whatever it was for; shown only while it is
-    /// the newest read and its conversation is still open.
+    /// A background read came back. The selected mail must still open even if the cache was
+    /// trimmed while the database was busy.
     fn detail_read(&mut self, read: Read, result: Result<Option<ThreadDetail>, String>, cx: &mut Context<Self>) {
         let current = read.version == self.detail.version && self.selected.as_deref() == Some(read.thread_id.as_str());
-        match &result {
-            Ok(Some(detail)) => self.detail.cache.put(detail.clone()),
-            Ok(None) => self.detail.cache.forget(&read.thread_id, read.spam),
-            Err(_) => {}
-        }
+        let cacheable = read.version > self.detail.trimmed_through;
         if !current {
+            if cacheable {
+                match result {
+                    Ok(Some(detail)) => self.detail.cache.put(detail),
+                    Ok(None) => self.detail.cache.forget(&read.thread_id, read.spam),
+                    Err(_) => {}
+                }
+            }
             return;
         }
         let started = Instant::now();
@@ -273,10 +288,14 @@ impl WaftApp {
             Ok(Some(detail)) => {
                 self.opened(&detail);
                 self.mark_opened(&read.thread_id, Some(detail.summary.is_unread));
-                self.prefetch_neighbours(&read.thread_id, read.spam, cx);
+                if cacheable {
+                    self.detail.cache.put(detail.clone());
+                    self.prefetch_neighbours(&read.thread_id, read.spam, cx);
+                }
                 detail.messages
             }
             Ok(None) => {
+                self.detail.cache.forget(&read.thread_id, read.spam);
                 eprintln!("[reader] conversation {} is gone", read.thread_id);
                 self.detail.mark_on_open = None;
                 Vec::new()
@@ -304,6 +323,16 @@ impl WaftApp {
     fn prefetch_neighbours(&mut self, id: &str, spam: bool, cx: &mut Context<Self>) {
         self.detail.prefetch = None;
         let Some(core) = self.mailbox.core.clone() else { return };
+        // One cancellable deadline per navigation burst, including a search hit with
+        // no neighbours. Do not scan either cache in the frame or scrolling paths.
+        self.detail.idle_trim = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(15)).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.trim_reader_history() {
+                    cx.background_spawn(async { crate::system::memory::give_back_free_pages() }).detach();
+                }
+            });
+        }));
         let Some(ix) = self.mailbox.threads.iter().position(|t| t.id == id) else { return };
         let ids: Vec<String> = [ix + 1, ix.wrapping_sub(1)]
             .into_iter()
@@ -357,7 +386,7 @@ impl WaftApp {
                     Some(thread)
                 });
                 app.search_hit_found(&item, found, cx);
-                if app.selected.as_deref() == Some(item.thread_id.as_str()) {
+                if request > app.detail.trimmed_through && app.selected.as_deref() == Some(item.thread_id.as_str()) {
                     app.prefetch_neighbours(&item.thread_id, spam, cx);
                 }
             });
@@ -544,6 +573,19 @@ mod tests {
         }))
         .unwrap_or_else(|e| panic!("message: {e}"));
         ThreadDetail { summary, messages: vec![message; messages] }
+    }
+
+    #[test]
+    fn hidden_only_keeps_the_open_conversation_and_release_keeps_none() {
+        let mut cache = DetailCache::default();
+        cache.put(detail("before", false, 2));
+        cache.put(detail("open", true, 3));
+        cache.put(detail("after", false, 1));
+        cache.trim(Some("open"));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.get("open", true).unwrap().messages.len(), 3);
+        cache.trim(None);
+        assert_eq!(cache.len(), 0);
     }
 
     #[test]

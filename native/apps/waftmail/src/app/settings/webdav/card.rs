@@ -241,7 +241,8 @@ impl WaftApp {
             .flex_1()
             .child(div().text_size(px(13.)).line_height(px(17.875)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("WebDAV 同步")))
             .child(div().mt(px(2.)).text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(note))
-            .when_some(url, |d, url| d.tooltip(crate::compose::tooltip::tip(SharedString::from(url), t, t.dark)).tooltip_show_delay(crate::compose::tooltip::DELAY));
+            // `title={status?.url}`: the system's tool tip.
+            .when_some(url, |d, url| crate::app::title_tip::title(d, SharedString::from(url), t));
         let actions = if connected {
             let off = busy || state.preview.is_some() || state.disconnecting;
             div()

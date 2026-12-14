@@ -350,8 +350,10 @@ pub fn compute_replaced_layout(
         Violation::None
     };
 
-    // Without an intrinsic aspect ratio, each axis is clamped independently
-    let Some(aspect_ratio) = aspect_ratio else {
+    // WAFTMAIL: the ratio only supplies a missing dimension. WebKit clamps
+    // a definite width and height independently, even if the image has a ratio.
+    let both_specified = style_size.width.is_some() && style_size.height.is_some();
+    let Some(aspect_ratio) = aspect_ratio.filter(|_| !both_specified) else {
         let size = size.maybe_clamp(min_size, max_size);
         return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
     };

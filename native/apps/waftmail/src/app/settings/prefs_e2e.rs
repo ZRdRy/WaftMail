@@ -153,18 +153,54 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
         app.choose_setting("zoom", "1.25".into(), window, cx);
         Instant::now()
     })?;
-    wait(cx, 50).await;
-    let sample = |app: &WaftApp| app.settings.preview.get().map(|t| (t.target(), t.sample(Instant::now()).0));
-    let mid = this.update(cx, |app, _| sample(app))?;
-    let mid_at = set_at.elapsed();
-    wait(cx, 400).await;
-    let end = this.update(cx, |app, _| sample(app))?;
+    // Judged by time, not by frames: a slow machine may draw few frames (or none) inside the
+    // 150 ms, and the size at a given time is what matters. Polled until the preview has the
+    // new size as its target, then the transition itself is read: it must have set off when
+    // the size was chosen (by the next frame), last 150 ms (0 would mean Reduce Motion), be
+    // between the two sizes halfway through and at the new size at the end. Any poll that
+    // lands while it moves must see a size between the two as well.
     let target = values::preview_size(1.25);
-    ok &= say(
-        matches!(mid, Some((t, v)) if t == target && v > 13.5 && v < target) && end == Some((target, target)),
-        "preview size",
-        format!("{mid:?} after {mid_at:?}, then {end:?}"),
-    );
+    let mut transition = None;
+    let mut moving_seen = Vec::new();
+    for _ in 0..200 {
+        let (t, at) = this.update(cx, |app, _| (app.settings.preview.get(), Instant::now()))?;
+        if let Some(t) = t.filter(|t| t.target() == target) {
+            if t.remaining(at) > Duration::ZERO {
+                moving_seen.push((at - t.started(), t.sample(at).0));
+            }
+            transition.get_or_insert(t);
+            if t.remaining(at) == Duration::ZERO {
+                break;
+            }
+        }
+        wait(cx, 5).await;
+    }
+    wait(cx, 200).await;
+    let end = this.update(cx, |app, _| app.settings.preview.get().map(|t| (t.target(), t.sample(Instant::now()).0)))?;
+    let verdict = match transition {
+        None => Err("the preview never took the new size as its target".to_string()),
+        Some(t) => {
+            let start = t.started();
+            let from = t.sample(start).0;
+            let half = t.sample(start + Duration::from_millis(75)).0;
+            let last = t.sample(start + Duration::from_millis(150)).0;
+            let between = |v: f32| (from.min(target) < v) && (v < from.max(target));
+            let lag = start.saturating_duration_since(set_at);
+            if t.span() != Duration::from_millis(150) {
+                Err(format!("lasts {:?}, not 150 ms (Reduce Motion on?)", t.span()))
+            } else if start < set_at || lag > Duration::from_millis(500) {
+                Err(format!("set off {lag:?} after the size was chosen"))
+            } else if !(between(half) && last == target) {
+                Err(format!("from {from} at 75 ms {half}, at 150 ms {last}"))
+            } else if let Some(bad) = moving_seen.iter().find(|(_, v)| !between(*v)) {
+                Err(format!("at {:?} it showed {}", bad.0, bad.1))
+            } else {
+                Ok(format!("from {from}: {half} at 75 ms, {last} at 150 ms; set off {lag:?} after the choice; {} polls while moving: {moving_seen:?}", moving_seen.len()))
+            }
+        }
+    };
+    let verdict = verdict.and_then(|v| if end == Some((target, target)) { Ok(v) } else { Err(format!("then {end:?}")) });
+    ok &= say(verdict.is_ok(), "preview size", match verdict { Ok(v) | Err(v) => v });
 
     // 界面语言: each of the six, saved and shown at once, the menu bar item's words too.
     #[cfg(target_os = "macos")]

@@ -14,6 +14,13 @@ use gpui::{
 use super::field::FieldStyle;
 use super::values::{self, Change, Page};
 use super::{SelectPopup, WaftApp};
+
+thread_local! {
+    /// The selects drawn in the frame being made: with the fields, the dialog's Tab stops.
+    static DRAWN_SELECTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Their choices and values, for opening one from the keyboard.
+    static SELECT_CHOICES: std::cell::RefCell<Vec<(&'static str, Vec<(String, String)>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 use crate::compose::exact::{exact_box, text_width};
 use crate::i18n::Lang;
 use crate::motion::{Spring, Transition, Tween, EASE_TAILWIND, SPRING_GENTLE, TRANSITION_FAST};
@@ -317,10 +324,23 @@ impl WaftApp {
         let index = choices.iter().position(|(v, _)| v == current).unwrap_or(0);
         let shown = labels.get(index).cloned().unwrap_or_default();
         let bounds = self.settings.select_bounds.clone();
+        DRAWN_SELECTS.with(|d| {
+            let mut d = d.borrow_mut();
+            if !d.contains(&id) {
+                d.push(id);
+                SELECT_CHOICES.with(|c| c.borrow_mut().push((id, choices.clone(), current.to_string())));
+            }
+        });
+        // `focus-visible:outline-2 outline-offset-2 outline-[var(--waftmail-accent)]`, the
+        // outline following the 7px corners out by its offset.
+        let ring = self.settings.tab_select == Some((id, true)) && self.settings.focus.as_ref().is_some_and(|f| f.is_focused(window));
         div().flex_none().child(
             div()
                 .id(id)
                 .relative()
+                .when(ring, |d| {
+                    d.child(div().absolute().top(px(-4.)).left(px(-4.)).right(px(-4.)).bottom(px(-4.)).rounded(px(11.)).border_2().border_color(t.accent))
+                })
                 .w(px(width))
                 .h(px(28.))
                 .rounded(px(7.))
@@ -342,6 +362,8 @@ impl WaftApp {
                     let anchor = app.settings.select_bounds.borrow().get(id).copied().unwrap_or_default();
                     let current = choices.get(index).map(|(v, _)| v.clone()).unwrap_or_default();
                     app.settings.select = Some(SelectPopup { id, choices: choices.clone(), current, highlighted: index, anchor });
+                    // A click gives the select focus without the ring.
+                    app.settings.tab_select = Some((id, false));
                     if let Some(focus) = &app.settings.focus {
                         window.focus(focus, cx);
                     }
@@ -1004,6 +1026,14 @@ impl WaftApp {
             self.close_settings(window, cx);
         }
         let m = event.keystroke.modifiers;
+        // A focused `<select>` opens its menu on Space or an arrow, as WebKit's does on macOS.
+        if matches!(key, "space" | "up" | "down") && !m.platform && !m.control && !m.alt && self.focused_select(window).is_some() {
+            if let Some(id) = self.focused_select(window) {
+                cx.stop_propagation();
+                self.open_select_by_key(id, cx);
+            }
+            return;
+        }
         if key == "tab" && !m.platform && !m.control && !m.alt {
             cx.stop_propagation();
             self.settings_tab(m.shift, window, cx);
@@ -1013,15 +1043,45 @@ impl WaftApp {
     /// Tab / Shift-Tab: WebKit with full keyboard access off moves between the dialog's text
     /// fields only, in document order, selecting the text of the one it moves to and scrolling
     /// it into view; past either end focus stays (Radix's FocusScope keeps it in the dialog).
+    /// Selects (`<select>`, which WebKit's Tab stops on with full keyboard access off) join
+    /// the fields in document order: by where the last frame drew them.
     fn settings_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = super::field::tab_order();
-        let focused = fields.iter().position(|f| f.read(cx).is_focused(window));
-        let Some(next) = super::field::tab_target(fields.len(), focused, back).and_then(|ix| fields.get(ix).cloned()) else { return };
-        let handle = gpui::Focusable::focus_handle(next.read(cx), cx);
-        window.focus(&handle, cx);
-        next.update(cx, |f, cx| f.select_all(cx));
-        // Into view, as little as it takes, with the field's own height.
-        if let (Some(field), Some(view)) = (next.read(cx).drawn_bounds(), Some(self.settings.scroll.bounds())) {
+        enum Stop {
+            Field(gpui::Entity<super::field::Field>),
+            Select(&'static str),
+        }
+        let selects = DRAWN_SELECTS.with(|d| d.borrow().clone());
+        let drawn = self.settings.select_bounds.borrow().clone();
+        let mut stops: Vec<(Stop, Option<gpui::Bounds<gpui::Pixels>>)> =
+            super::field::tab_order().into_iter().map(|f| { let b = f.read(cx).drawn_bounds(); (Stop::Field(f), b) }).collect();
+        stops.extend(selects.into_iter().map(|id| (Stop::Select(id), drawn.get(id).copied())));
+        let order = super::field::document_order(&stops.iter().map(|(_, b)| *b).collect::<Vec<_>>());
+        let stops: Vec<(Stop, Option<gpui::Bounds<gpui::Pixels>>)> = {
+            let mut slots: Vec<Option<(Stop, Option<gpui::Bounds<gpui::Pixels>>)>> = stops.into_iter().map(Some).collect();
+            order.into_iter().filter_map(|ix| slots[ix].take()).collect()
+        };
+        let select = self.focused_select(window);
+        let focused = stops.iter().position(|(stop, _)| match stop {
+            Stop::Field(f) => f.read(cx).is_focused(window),
+            Stop::Select(id) => select == Some(id),
+        });
+        let Some((next, bounds)) = super::field::tab_target(stops.len(), focused, back).and_then(|ix| stops.into_iter().nth(ix)) else { return };
+        match next {
+            Stop::Field(field) => {
+                self.settings.tab_select = None;
+                let handle = gpui::Focusable::focus_handle(field.read(cx), cx);
+                window.focus(&handle, cx);
+                field.update(cx, |f, cx| f.select_all(cx));
+            }
+            Stop::Select(id) => {
+                self.settings.tab_select = Some((id, true));
+                if let Some(focus) = self.settings.focus.clone() {
+                    window.focus(&focus, cx);
+                }
+            }
+        }
+        // Into view, as little as it takes, with the stop's own height.
+        if let (Some(field), Some(view)) = (bounds, Some(self.settings.scroll.bounds())) {
             let mut offset = self.settings.scroll.offset();
             if field.top() < view.top() {
                 offset.y += view.top() - field.top();
@@ -1030,6 +1090,23 @@ impl WaftApp {
             }
             self.settings.scroll.set_offset(offset);
         }
+        cx.notify();
+    }
+
+    /// The select with focus: the one Tab or a click last reached while the dialog itself
+    /// still has focus (a field taking it, or a click elsewhere, ends it).
+    fn focused_select(&self, window: &Window) -> Option<&'static str> {
+        let (id, _) = self.settings.tab_select?;
+        self.settings.focus.as_ref().is_some_and(|f| f.is_focused(window)).then_some(id)
+    }
+
+    /// The focused select's menu, opened from the keyboard: as a click opens it.
+    fn open_select_by_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let Some((choices, current)) = SELECT_CHOICES.with(|c| c.borrow().iter().find(|(i, _, _)| *i == id).map(|(_, c, v)| (c.clone(), v.clone()))) else { return };
+        let anchor = self.settings.select_bounds.borrow().get(id).copied().unwrap_or_default();
+        let index = choices.iter().position(|(v, _)| *v == current).unwrap_or(0);
+        let current = choices.get(index).map(|(v, _)| v.clone()).unwrap_or_default();
+        self.settings.select = Some(SelectPopup { id, choices, current, highlighted: index, anchor });
         cx.notify();
     }
 
@@ -1137,6 +1214,8 @@ impl WaftApp {
         }
         // The fields drawn in this frame make the Tab order (`settings_tab`).
         super::field::begin_tab_order();
+        DRAWN_SELECTS.with(|d| d.borrow_mut().clear());
+        SELECT_CHOICES.with(|c| c.borrow_mut().clear());
         let t = self.theme();
         let p = self.settings_palette();
         // Theme changes reach the fields' colours.
@@ -1291,6 +1370,8 @@ impl WaftApp {
                     .key_context("Settings")
                     .track_focus(&focus)
                     .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.settings_key_down(e, window, cx)))
+                    // A click anywhere takes focus from a select (one on a select gives it back).
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, _, _| app.settings.tab_select = None))
                     .on_action(cx.listener(|app, _: &super::super::Copy, window, cx| {
                         // ⌘C in a field copies its selection, not the mail's.
                         if let Some(editor) = &app.settings.signature {

@@ -197,6 +197,9 @@ fn ask(cx: &mut App) -> bool {
 fn release(main: &super::MainWindow, cx: &mut App) {
     let Ok((view, frame, gone)) = main.handle.update(cx, |app, window, cx| {
         super::window::save_frame(window, cx);
+        // The bodies read and laid out go with the window, as the desktop's go with its
+        // WebView; the window built again reads the open conversation's again.
+        app.drop_body_caches();
         (app.capture_view(), window.window_bounds(), cx.entity().downgrade())
     }) else {
         return;

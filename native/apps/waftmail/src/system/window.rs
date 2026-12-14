@@ -5,6 +5,7 @@
 //! between runs (the desktop keeps them only while it runs) and put back on a screen that is
 //! still there.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{point, px, size, App, Bounds, Entity, Pixels, Window, WindowBounds};
@@ -100,8 +101,62 @@ pub fn hide(main: &MainWindow, cx: &mut App) {
     super::release::hidden(cx);
 }
 
+/// Whether the main window being opened was asked to stay out of sight (main.rs), and
+/// whether it was asked to show since.
+static OPENING_HIDDEN: AtomicBool = AtomicBool::new(false);
+static SHOWN_SINCE: AtomicBool = AtomicBool::new(false);
+
+/// main.rs: the main window about to be opened is shown, or kept out of sight.
+pub fn opening(show: bool) {
+    OPENING_HIDDEN.store(!show, Ordering::SeqCst);
+    SHOWN_SINCE.store(false, Ordering::SeqCst);
+}
+
+/// The main window was just opened (`attach_main_window`). Linux: GPUI's X11 window maps
+/// every window it opens, so one asked to stay out of sight is on screen all the same. It
+/// is withdrawn once the window manager has it, as the desktop hides its window at a
+/// background start where the tray icon is a way back, and minimized to the taskbar where
+/// there is none (lib.rs `setup`).
+pub(super) fn opened(main: &MainWindow, cx: &mut App) {
+    if !OPENING_HIDDEN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (handle, xid) = (main.handle, main.xid);
+        cx.spawn(async move |cx| {
+            for _ in 0..60 {
+                if xid == 0 || super::linux::viewable(xid) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+            // The tray icon may come a moment after the window.
+            for _ in 0..40 {
+                if cx.update(|cx| super::shell::tray_ready(cx)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+            let _ = cx.update(|cx| {
+                let still = super::main_window(cx).is_some_and(|m| m.handle == handle);
+                if !still || SHOWN_SINCE.load(Ordering::SeqCst) {
+                    return;
+                }
+                if !(super::shell::tray_ready(cx) && super::linux::hide(xid)) {
+                    let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                }
+            });
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (main, cx);
+}
+
 /// Shows, restores and focuses the main window.
 pub fn show(main: &MainWindow, cx: &mut App) {
+    SHOWN_SINCE.store(true, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     super::macos::window_show(main.view as *mut _);
     #[cfg(target_os = "windows")]

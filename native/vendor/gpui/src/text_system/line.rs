@@ -1623,6 +1623,27 @@ mod tests {
             None,
         );
         line.decoration_runs = SmallVec::from(decorations.to_vec());
+        // WAFTMAIL: the test text system gives every character the glyph it gives a space,
+        // and alignment leaves out a line's hanging spaces (`without_hanging_spaces`), which
+        // it tells by their glyph; so every glyph but a space's gets a glyph of its own here.
+        let mut runs = line.layout.runs.clone();
+        for run in &mut runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                if !text[glyph.index..].starts_with(' ') {
+                    glyph.id = crate::GlyphId(100);
+                }
+            }
+            run.glyphs = crate::ShapedGlyphs::from_vec(glyphs);
+        }
+        line.layout = Arc::new(LineLayout {
+            font_size: line.layout.font_size,
+            width: line.layout.width,
+            ascent: line.layout.ascent,
+            descent: line.layout.descent,
+            runs,
+            len: line.layout.len,
+        });
         with_glyph_advance(line, if zero_advance { px(0.) } else { px(8.) })
     }
 

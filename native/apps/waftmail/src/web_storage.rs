@@ -30,12 +30,18 @@
 //! - Linux (WebKitGTK): the same files under the app's data directory,
 //!   `$XDG_DATA_HOME/app.waftmail.desktop` (`localstorage/…` or `storage/<hash>/<hash>/…`).
 //! - Windows (WebView2): `%LOCALAPPDATA%\app.waftmail.desktop\EBWebView\Default\Local
-//!   Storage\leveldb`, a LevelDB of Chromium's (keys `_http://tauri.localhost\0\x01<key>`,
-//!   Snappy-compressed tables). Not read: the client has no LevelDB reader, so on Windows
-//!   these are not brought over and the first run shows again (see the inventory).
+//!   Storage\leveldb`, a LevelDB of Chromium's (Snappy-compressed tables and a write-ahead
+//!   log), read with `rusty-leveldb`. An item's key is `_` + the page's origin
+//!   (`http://tauri.localhost`, the desktop's: no `useHttpsScheme`; `https://` is taken too) +
+//!   `\0` + the item's key; the key after the `\0` and the value each start with Chromium's
+//!   format byte, `0` for UTF-16 (little-endian) and `1` for Latin-1 (`StorageFormat` in
+//!   Blink's cached_storage_area.cc). `VERSION`, `META:…` and other pages' items are skipped.
 //!
-//! The store is copied to a scratch directory and read from the copy, read-only: the desktop
-//! app may be running, and its files are never opened. A test (or `--web-storage DIR`) names
+//! The store is copied (WebKit's to a scratch directory, WebView2's into memory) and read from
+//! the copy, read-only: the desktop app may be running, and its files are only ever read
+//! (LevelDB's `LOCK` is not). A store
+//! that can't be copied (locked) or read (damaged) is an error: nothing is written and the
+//! next start tries again. A test (or `--web-storage DIR`) names
 //! the directory; the installed app's own is only looked at for the installed app's data
 //! directory, which this build refuses to open.
 
@@ -115,10 +121,71 @@ fn decode(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+/// WebView2's localStorage directory under its data directory (`EBWebView`), if there is one.
+fn find_chromium_store(root: &Path) -> Option<PathBuf> {
+    let dir = root.join("Default").join("Local Storage").join("leveldb");
+    dir.join("CURRENT").is_file().then_some(dir)
+}
+
+/// The origins of the desktop's page, as Chromium starts the page's item keys with them.
+const CHROMIUM_PREFIXES: &[&[u8]] = &[b"_http://tauri.localhost\x00", b"_https://tauri.localhost\x00"];
+
+/// A key or value as Chromium's localStorage stores it: a format byte, then UTF-16 (`0`) or
+/// Latin-1 (`1`).
+fn chromium_string(bytes: &[u8]) -> Option<String> {
+    match bytes.split_first()? {
+        (0, rest) if rest.len() % 2 == 0 => {
+            let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            String::from_utf16(&units).ok()
+        }
+        (1, rest) => Some(rest.iter().map(|&b| char::from(b)).collect()),
+        _ => None,
+    }
+}
+
+/// The page's items in WebView2's LevelDB: its files (all but `LOCK`) are read into the reader's
+/// in-memory env and the database is opened there, so nothing is written on disk at all.
+fn read_chromium_store(store: &Path) -> anyhow::Result<HashMap<String, String>> {
+    use rusty_leveldb::env::Env;
+    use std::io::Write;
+    let env = rusty_leveldb::MemEnv::new();
+    let copy = Path::new("leveldb");
+    for entry in std::fs::read_dir(store)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.file_name() != "LOCK" {
+            let bytes = std::fs::read(entry.path())?;
+            let mut file = env.open_writable_file(&copy.join(entry.file_name())).map_err(|e| anyhow::anyhow!("{e}"))?;
+            file.write_all(&bytes)?;
+        }
+    }
+    // The reader opens the copy as a database of its own (it may write its recovery there, in
+    // memory). A damaged file must not take the app down: a panic in it is an error too.
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> anyhow::Result<HashMap<String, String>> {
+        let mut options = rusty_leveldb::Options::default();
+        options.env = std::rc::Rc::new(Box::new(env));
+        options.create_if_missing = false;
+        let mut db = rusty_leveldb::DB::open(copy, options).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut items = HashMap::new();
+        let mut iter = db.new_iter().map_err(|e| anyhow::anyhow!("{e}"))?;
+        use rusty_leveldb::LdbIterator;
+        while let Some((key, value)) = iter.next() {
+            let Some(rest) = CHROMIUM_PREFIXES.iter().find_map(|p| key.strip_prefix(*p)) else { continue };
+            if let (Some(key), Some(value)) = (chromium_string(rest), chromium_string(&value)) {
+                items.insert(key, value);
+            }
+        }
+        Ok(items)
+    }));
+    read.unwrap_or_else(|_| Err(anyhow::anyhow!("the LevelDB reader stopped on {}", store.display())))
+}
+
 /// The desktop app's localStorage items under `root` (its WebView data directory), read from a
 /// copy made in `scratch`. `Ok(None)` when there is none to read on this system.
 pub fn read_local_storage(root: &Path, scratch: &Path) -> anyhow::Result<Option<HashMap<String, String>>> {
-    let Some(store) = find_webkit_store(root) else { return Ok(None) };
+    let Some(store) = find_webkit_store(root) else {
+        let Some(store) = find_chromium_store(root) else { return Ok(None) };
+        return read_chromium_store(&store).map(Some);
+    };
     std::fs::create_dir_all(scratch)?;
     let copy = scratch.join("localstorage.sqlite3");
     std::fs::copy(&store, &copy)?;
@@ -219,6 +286,147 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("waftmail-web-storage-test-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A string as Chromium's localStorage stores it: the format byte, then Latin-1 (`1`) when
+    /// every character fits, else UTF-16 (`0`), as Blink's `StringToUint8Vector` chooses.
+    fn chromium(text: &str) -> Vec<u8> {
+        if text.chars().all(|c| (c as u32) < 0x100) {
+            std::iter::once(1u8).chain(text.chars().map(|c| c as u8)).collect()
+        } else {
+            std::iter::once(0u8).chain(utf16(text)).collect()
+        }
+    }
+
+    /// A WebView2 localStorage LevelDB made here (synthetic, in the layout Chromium uses): some
+    /// items compacted into a Snappy-compressed table, the rest left in the write-ahead log,
+    /// one item deleted, and another page's items and Chromium's own records beside them.
+    pub(crate) fn chromium_store(root: &Path, items: &[(&str, &str)]) {
+        let dir = root.join("Default/Local Storage/leveldb");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Made in the crate's in-memory env, then written out file by file.
+        let env: std::rc::Rc<Box<dyn rusty_leveldb::env::Env>> = std::rc::Rc::new(Box::new(rusty_leveldb::MemEnv::new()));
+        let mut options = rusty_leveldb::Options::default();
+        options.env = env.clone();
+        options.compressor = <rusty_leveldb::compressor::SnappyCompressor as rusty_leveldb::compressor::CompressorId>::ID;
+        let mut db = rusty_leveldb::DB::open("leveldb", options).unwrap();
+        let item = |origin: &str, key: &str| [format!("_{origin}\0").into_bytes(), chromium(key)].concat();
+        db.put(b"VERSION", b"1").unwrap();
+        db.put(b"META:http://tauri.localhost", b"\x08\x80\x80\x80\x80\x10\x10\x2a").unwrap();
+        db.put(&item("https://example.test", "waftmail.snooze.last"), &chromium("wrong page")).unwrap();
+        db.put(&item("http://tauri.localhost", "waftmail.moveTargets.v1"), &chromium("[\"deleted\"]")).unwrap();
+        let (first, rest) = items.split_at(items.len() / 2);
+        for (key, value) in first {
+            db.put(&item("http://tauri.localhost", key), &chromium(value)).unwrap();
+        }
+        db.compact_range(b"\x00", b"\xff").unwrap();
+        db.delete(&item("http://tauri.localhost", "waftmail.moveTargets.v1")).unwrap();
+        for (key, value) in rest {
+            db.put(&item("http://tauri.localhost", key), &chromium(value)).unwrap();
+        }
+        // Closed without compacting, as a WebView2 that quit leaves it: the last writes are in
+        // the log only.
+        db.close().unwrap();
+        drop(db);
+        for name in env.children(Path::new("leveldb")).unwrap() {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut env.open_sequential_file(&Path::new("leveldb").join(&name)).unwrap(), &mut bytes).unwrap();
+            std::fs::write(dir.join(&name), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn chromium_strings_read_in_both_formats() {
+        assert_eq!(chromium_string(&chromium("waftmail.layout.v1")).as_deref(), Some("waftmail.layout.v1"));
+        assert_eq!(chromium_string(&chromium("稍后 · 周末")).as_deref(), Some("稍后 · 周末"));
+        assert_eq!(chromium_string(b"\x01caf\xe9").as_deref(), Some("café"));
+        assert_eq!(chromium_string(b"\x00\x41\x00").as_deref(), Some("A"));
+        // An odd UTF-16 length, an unknown format byte, nothing at all.
+        assert_eq!(chromium_string(b"\x00\x41"), None);
+        assert_eq!(chromium_string(b"\x02abc"), None);
+        assert_eq!(chromium_string(b""), None);
+    }
+
+    #[test]
+    fn webview2_s_store_is_read_from_a_copy() {
+        let root = temp("webview2");
+        let web = root.join("EBWebView");
+        chromium_store(&web, &[
+            ("waftmail.firstRun.intro", "1"),
+            ("waftmail.layout.v1", "{\"listWidth\":420,\"sidebarCollapsed\":true}"),
+            ("waftmail.snooze.last", "weekend"),
+            ("waftmail.collapsedLabels", "[\"账户-1:标签\"]"),
+        ]);
+        let before: Vec<(String, u64)> = std::fs::read_dir(web.join("Default/Local Storage/leveldb"))
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len()))
+            .collect();
+        assert!(before.iter().any(|(name, _)| name.ends_with(".ldb")), "a compacted table: {before:?}");
+        assert!(before.iter().any(|(name, size)| name.ends_with(".log") && *size > 0), "items in the log: {before:?}");
+
+        let items = read_local_storage(&web, &root.join("scratch")).unwrap().unwrap();
+        assert_eq!(items.get("waftmail.firstRun.intro").map(String::as_str), Some("1"));
+        assert_eq!(items.get("waftmail.layout.v1").map(String::as_str), Some("{\"listWidth\":420,\"sidebarCollapsed\":true}"));
+        assert_eq!(items.get("waftmail.snooze.last").map(String::as_str), Some("weekend"));
+        assert_eq!(items.get("waftmail.collapsedLabels").map(String::as_str), Some("[\"账户-1:标签\"]"));
+        // Deleted, and another page's: not there. Chromium's own records are not items.
+        assert_eq!(items.get("waftmail.moveTargets.v1"), None);
+        assert_eq!(items.len(), 4, "{items:?}");
+
+        // The store itself is as it was: read from the copy only.
+        let after: Vec<(String, u64)> = std::fs::read_dir(web.join("Default/Local Storage/leveldb"))
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len()))
+            .collect();
+        assert_eq!(after, before);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_damaged_webview2_store_is_an_error_and_the_import_waits() {
+        let root = temp("webview2-damaged");
+        let web = root.join("EBWebView");
+        chromium_store(&web, &[("waftmail.firstRun.intro", "1"), ("waftmail.firstRun.tour", "1")]);
+        let dir = web.join("Default/Local Storage/leveldb");
+        let manifest = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+        std::fs::write(dir.join(manifest.trim()), b"not a manifest at all").unwrap();
+        assert!(read_local_storage(&web, &root.join("scratch")).is_err());
+        // Tables full of noise: an error too, never a panic.
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "ldb" || e == "log") {
+                std::fs::write(&path, vec![0xa5u8; 4096]).unwrap();
+            }
+        }
+        let _ = read_local_storage(&web, &root.join("scratch2"));
+
+        // Nothing is marked done, so a later start tries again.
+        let core = waftmail_core::Core::open(root.join("data")).unwrap();
+        assert!(import_once(&core, &web).is_err());
+        assert_eq!(core.ui_value(IMPORTED_KEY).unwrap(), None);
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_import_takes_webview2_s_items_too() {
+        let root = temp("import-webview2");
+        chromium_store(&root.join("EBWebView"), &[
+            ("waftmail.firstRun.intro", "1"),
+            ("waftmail.firstRun.tour", "1"),
+            ("waftmail.aiReviewConsent", "[\"https://ai.example.test/v1\"]"),
+            ("waftmail.theme", "dark"),
+        ]);
+        let core = waftmail_core::Core::open(root.join("data")).unwrap();
+        let done = import_once(&core, &root.join("EBWebView")).unwrap().unwrap();
+        assert!(done.found);
+        assert_eq!(done.written, vec!["firstRun.intro", "firstRun.tour", "aiReviewConsent"]);
+        assert_eq!(core.ui_value("aiReviewConsent").unwrap().as_deref(), Some("[\"https://ai.example.test/v1\"]"));
+        assert_eq!(core.ui_value("theme").unwrap(), None);
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

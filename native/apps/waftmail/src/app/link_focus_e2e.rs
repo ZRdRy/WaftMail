@@ -146,6 +146,126 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     if link {
         return Err("a press in the body left the focus on the link".into());
     }
+    wide_links(this, cx).await?;
+    quoted_links(this, cx).await?;
+    #[cfg(all(feature = "e2e-drivers", target_os = "macos"))]
+    answered_marks(this, cx).await?;
+    Ok(())
+}
+
+/// The sample has no replies. Toggle the flag on its row and its open message,
+/// then inspect the native tool tip rectangles handed to the window.
+#[cfg(all(feature = "e2e-drivers", target_os = "macos"))]
+async fn answered_marks(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
+    for answered in [true, false] {
+        let label = this.update(cx, |app, cx| {
+            let view = app.reader.thread.as_mut()?;
+            let row = app.mailbox.threads.iter_mut().find(|t| t.id == view.thread_id)?;
+            row.answered = answered;
+            view.cards.last_mut()?.msg.is_answered = answered;
+            cx.notify();
+            Some(app.lang.t("已回复"))
+        }).map_err(gone)?.ok_or("no selected row and message")?;
+        let mut count = 0;
+        for _ in 0..30 {
+            pause(cx, 50).await;
+            count = cx.update(|window, _| super::title_tip::applied(window).iter()
+                .filter(|(_, text)| text.as_ref() == label).count()).map_err(gone)?;
+            if count == usize::from(answered) * 2 {
+                break;
+            }
+        }
+        if count != usize::from(answered) * 2 {
+            return Err(format!("answered={answered}: found {count} reply markers in the list and reader"));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the sample through the normal sanitizer and background layout queue.
+async fn replace_body(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, html: String) -> Step<()> {
+    this.update(cx, |app, cx| {
+        let mut view = app.reader.thread.take().ok_or("no conversation")?;
+        let card = view.cards.last_mut().ok_or("no card")?;
+        app.set_card_body(card, html);
+        app.reader.thread = Some(view);
+        cx.notify();
+        Ok::<_, String>(())
+    }).map_err(gone)??;
+    for _ in 0..150 {
+        pause(cx, 30).await;
+        if this.update(cx, |app, _| app.primary_card().is_some_and(|c| {
+            !c.building && c.body.as_ref().is_some_and(|b| b.borrow().first_painted().is_some())
+        })).map_err(gone)? {
+            return Ok(());
+        }
+    }
+    Err("replacement body did not paint".into())
+}
+
+async fn wide_links(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
+    let table = |first: &str, last: &str| format!(
+        r#"<table width="2400" style="min-width:2400px;width:2400px;table-layout:fixed"><tr>
+        <td><a href="{first}">First</a></td>
+        <td style="text-align:right"><a href="{last}">Last</a></td></tr></table>"#
+    );
+    replace_body(this, cx, table(PRICING, BILLING)).await?;
+    this.update_in(cx, |app, window, cx| {
+        if let Some(handle) = app.primary_card().and_then(|c| c.focus.as_ref()) {
+            window.focus(handle, cx);
+        }
+    }).map_err(gone)?;
+    for (key_name, i, href) in [("tab", 0, PRICING), ("tab", 1, BILLING), ("shift-tab", 0, PRICING)] {
+        key(cx, key_name).await?;
+        on_link(&at(this, cx).await?, i, href)?;
+        let (layout, rect, x) = this.update(cx, |app, _| {
+            let body = app.primary_card()?.body.as_ref()?.borrow();
+            let rect = body.link_ring?.rect;
+            let layout = body.doc.reader_layout();
+            Some((layout, rect, body.scroll_x()))
+        }).map_err(gone)?.ok_or("missing body or link ring")?;
+        if !layout.overflows() {
+            return Err(format!("wide table should overflow the column: {layout:?}"));
+        }
+        if rect.x0 < x - 1. || rect.x1 > x + layout.column_width + 1. || (i == 1 && x < 1.) {
+            return Err(format!("wide table: link {i} at {rect:?} with scroll {x} in {layout:?}"));
+        }
+    }
+    // Same message, same element positions, different targets: no stale Enter action.
+    replace_body(this, cx, table(BILLING, PRICING)).await?;
+    let stale = this.update(cx, |app, _| app.reader.link_focus.is_some() || app.link_preview.is_some()).map_err(gone)?;
+    if stale {
+        return Err("the old link stayed focused after the body changed".into());
+    }
+    println!("[reader-link-tab-e2e] wide links scroll both ways and replacement clears focus");
+    Ok(())
+}
+
+async fn quoted_links(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
+    use super::mail::probe;
+    probe::start();
+    let html = format!(r#"<p>Reply</p><div class="gmail_quote"><p><a href="{BILLING}">History</a></p></div>"#);
+    replace_body(this, cx, html).await?;
+    let body = this.update(cx, |app, _| app.primary_card()?.body.clone())
+        .map_err(gone)?.ok_or("missing reply body")?;
+    for (click, expected) in [(false, false), (true, true), (true, false)] {
+        if click {
+            probe::click(cx, "reader-quote-toggle").await?;
+            pause(cx, 250).await;
+        }
+        let same = this.update(cx, |app, _| {
+            app.primary_card().and_then(|c| c.body.as_ref()).is_some_and(|b| std::rc::Rc::ptr_eq(b, &body))
+        }).map_err(gone)?;
+        let state = body.borrow();
+        let doc = &state.doc;
+        let links = doc.focusable_links();
+        if !same || !doc.has_quote_marker() || doc.quotes_open() != expected
+            || links.len() != usize::from(expected) || links.first().is_some_and(|l| l.href != BILLING)
+        {
+            return Err(format!("quoted history: expected open {expected}, same body {same}, open {}, links {}", doc.quotes_open(), links.len()));
+        }
+    }
+    println!("[reader-link-tab-e2e] history kept the same body and exposed links only when open");
     Ok(())
 }
 

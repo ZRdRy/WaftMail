@@ -277,11 +277,23 @@ impl CodeSwap {
 
     /// How long it keeps moving after `now`, if it does.
     pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
-        let end = match self.cleared {
+        let end = self.end();
+        (end > now).then(|| end - now)
+    }
+
+    /// If it still moves at `now`, how long its current step lasts from where the step began
+    /// (copied, or cleared): the duration for the `with_animation` drawing the step, the same
+    /// at every render (see `Spring::span`).
+    pub(crate) fn span(&self, now: Instant) -> Option<Duration> {
+        let end = self.end();
+        (end > now).then(|| end - self.cleared.unwrap_or(self.copied))
+    }
+
+    fn end(&self) -> Instant {
+        match self.cleared {
             None => self.ok_rest(),
             Some(_) => self.ok_rest() + TRANSITION_FAST.duration,
-        };
-        (end > now).then(|| end - now)
+        }
     }
 }
 
@@ -300,15 +312,12 @@ fn chevron_icon(card: &Card, ix: usize, ink_2: gpui::Rgba, ink: gpui::Rgba, grou
     if done {
         return at_rest(angle).group_hover(group, move |s| s.text_color(ink)).into_any_element();
     }
-    let left = (1..=2000u64)
-        .map(|ms| Duration::from_millis(ms))
-        .find(|d| spring.sample(now + *d).2)
-        .unwrap_or(Duration::from_secs(2));
     icon("chevron-down", 14., ink_2)
         .group_hover(group, move |s| s.text_color(ink))
         .with_animation(
             SharedString::from(format!("chevron-{ix}-{}", card.chevron_turns)),
-            Animation::new(left + FRAME),
+            // The spring's whole run, not the time left: see `Spring::span`.
+            Animation::new(spring.span() + FRAME),
             move |svg, _| {
                 let (angle, _, done) = spring.sample(Instant::now());
                 // WAFT_MOTION_TRACE=1: each frame's angle, for the frame-by-frame check.
@@ -907,13 +916,32 @@ impl WaftApp {
         }
     }
 
-    /// `trimInactiveCaches`, 15 s after the window was hidden: the bodies read and laid out
-    /// for other conversations than the open one go (`trimMessageBodyCache`).
+    /// Lets every body kept go (the bodies read and those kept laid out), as when memory is
+    /// short.
+    pub(crate) fn drop_body_caches(&mut self) {
+        self.detail.trim(None);
+        self.mailbox.bodies.borrow_mut().trim(&Default::default());
+        self.reader.kept_bodies.borrow_mut().clear();
+        waftmail_mail_html::clear_dark_html_cache();
+    }
+
+    /// No new conversation for a while, even with the reader still visible.
+    pub(super) fn trim_reader_history(&mut self) -> bool {
+        let layouts = self.reader.kept_bodies.borrow_mut().trim_idle();
+        let sources = self.mailbox.bodies.borrow_mut().trim_idle();
+        layouts || sources
+    }
+
+    /// 15 s after the window was hidden (`trimInactiveCaches`): only the open conversation's
+    /// bodies read stay, and none laid out is kept (the open conversation's cards hold their
+    /// own).
     pub(crate) fn trim_inactive_caches(&mut self) {
-        let open: Vec<String> = self.reader.thread.iter().flat_map(|v| v.cards.iter().map(|c| c.msg.id.clone())).collect();
-        let keep: std::collections::HashSet<&str> = open.iter().map(String::as_str).collect();
+        self.detail.trim(self.selected.as_deref());
+        let view = self.reader.thread.as_ref().or_else(|| self.reader.pending.as_ref().map(|pending| &pending.view));
+        let keep = view.into_iter().flat_map(|v| v.cards.iter().map(|c| c.msg.id.as_str())).collect();
         self.mailbox.bodies.borrow_mut().trim(&keep);
-        self.reader.kept_bodies.borrow_mut().retain(&keep);
+        self.reader.kept_bodies.borrow_mut().clear();
+        waftmail_mail_html::clear_dark_html_cache();
     }
 
     /// What a card's body would be made from now, remote pictures `allow`ed or not.
@@ -1338,7 +1366,8 @@ impl WaftApp {
         Some(
             body.with_animation(
                 SharedString::from(format!("card-body-{ix}-{}", card.fades)),
-                Animation::new(fade.remaining(now) + FRAME),
+                // The whole fade, not the time left: see `Spring::span`.
+                Animation::new(fade.span() + FRAME),
                 move |d, _| {
                     let opacity = fade.sample(Instant::now()).0;
                     // WAFT_MOTION_TRACE=1: each frame's opacity, for the frame-by-frame check.
@@ -1505,12 +1534,26 @@ impl WaftApp {
             .line_height(px(18.))
             .font_features(tabular_nums())
             .text_color(t.ink_3)
-            .when(msg.is_answered, |d| d.child(icon("reply", 14., t.ink_3)))
+            .when(msg.is_answered, |d| d.child(self.answered_mark()))
             .children(replies.into_iter().flatten())
             .when(!flat && !card.expanded && attachments > 0, |d| d.child(icon("paperclip", 14., t.ink_3)))
             .child(div().flex_none().child(reader_date(msg.date, self.mailbox.now_ms, lang)))
             .children(chevron);
         div().flex().items_center().justify_between().gap(px(8.)).min_h(px(20.)).child(left).child(right)
+    }
+
+    /// The same non-interactive status icon appears beside a sender and in a message header.
+    pub(super) fn answered_mark(&self) -> impl IntoElement + use<> {
+        let t = self.theme();
+        let label = gpui::SharedString::from(self.lang.t("已回复"));
+        div()
+            .id("answered")
+            .flex_none()
+            .size(px(14.))
+            .role(gpui::Role::Image)
+            .aria_label(label.clone())
+            .map(|d| super::title_tip::title(d, label, t))
+            .child(icon("reply", 14., t.ink_3))
     }
 
     /// MessageRecipients: "收件人 Priya Raman · 抄送 2 ⌄", and the details below it when open.
@@ -1755,11 +1798,11 @@ impl WaftApp {
         };
         let swap = *swap;
         let now = Instant::now();
-        let Some(left) = swap.remaining(now) else { return label(swap.at(now).0, 1., 1.).into_any_element() };
+        let Some(span) = swap.span(now) else { return label(swap.at(now).0, 1., 1.).into_any_element() };
         div()
             .with_animation(
                 SharedString::from(format!("copy-swap-{id}-{}", swap.generation)),
-                Animation::new(left + FRAME),
+                Animation::new(span + FRAME),
                 move |d, _| {
                     let (ok, scale, opacity) = swap.at(Instant::now());
                     d.relative().child(label(ok, 1., 0.)).child(
@@ -1931,7 +1974,7 @@ impl WaftApp {
     /// message i), `thread-memory:<n>` (the newest folded and expanded n times, 300ms apart,
     /// printing "thread-memory start" and "thread-memory done" to stderr for a footprint), and
     /// `thread-reply:<i>` (回复 on card i), `thread-recipients:<i>` (card i's recipients open),
-    /// `thread-body-cache-e2e:<n>` (thread_reader/body_cache_e2e.rs).
+    /// `thread-body-cache-e2e:<n>[:<mode>]` (thread_reader/body_cache_e2e.rs).
     pub(super) fn thread_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (name, arg) = demo.split_once(':').unwrap_or((demo, ""));
         let arg: Option<usize> = arg.parse().ok();
@@ -1939,7 +1982,7 @@ impl WaftApp {
         match name {
             "thread-expand" => self.toggle_card(arg.unwrap_or(3), window, cx),
             "thread-open-timing" => self.open_timing(arg, window, cx),
-            "thread-body-cache-e2e" => self.body_cache_e2e(arg, window, cx),
+            "thread-body-cache-e2e" => self.body_cache_e2e(demo, window, cx),
             "thread-collapse" => self.toggle_card(count.saturating_sub(1), window, cx),
             "thread-focus" => {
                 let id = self.reader.thread.as_ref().and_then(|v| v.cards.get(arg.unwrap_or(2))).map(|c| c.msg.id.clone());

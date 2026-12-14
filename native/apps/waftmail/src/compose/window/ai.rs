@@ -21,7 +21,7 @@
 //! not drawn); the instruction field isn't greyed out while a rewrite runs (it takes no
 //! submission then).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -137,7 +137,29 @@ pub(super) struct ComposeAi {
     /// (SPRING_GENTLE) to it when the content changes.
     bar_content_width: Rc<Cell<Option<f32>>>,
     bar_width: Cell<Option<crate::motion::Spring>>,
+    /// AiDraftBar's `AnimatePresence mode="popLayout"`: the content shown, since when (none:
+    /// there from the start, `initial={false}`), and the one leaving.
+    bar_swap: RefCell<Option<BarSwap>>,
 }
+
+/// What the draft bar shows (its `data-state`), with what the row needs while it leaves.
+#[derive(Clone)]
+enum BarKind {
+    Busy(Revision),
+    Failed(AiFailure, Revision),
+    Idle,
+}
+
+struct BarSwap {
+    kind: BarKind,
+    since: Option<Instant>,
+    gone: Option<BarKind>,
+}
+
+/// `SWAP`'s `transition`: 140ms EASE_APPLE.
+const SWAP: Duration = Duration::from_millis(140);
+/// The version switcher's `transition`: 180ms EASE_APPLE.
+const SWITCHER_IN: Duration = Duration::from_millis(180);
 
 /// The drawer's `transition`.
 const DRAWER: crate::motion::Tween = crate::motion::Tween { duration: Duration::from_millis(160), ease: crate::motion::EASE_APPLE };
@@ -823,6 +845,41 @@ impl ComposeWindow {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                             }
                         }))
+                        // A secondary click on the selection: WebKit's menu for selected page text
+                        // (Look Up, Translate, Search, Copy, Share…, Speech), as the desktop's
+                        // compose window, which keeps WebKit's own menu, shows it.
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|view, e: &gpui::MouseDownEvent, window, cx| {
+                                let (text, bounds) = {
+                                    let selection = view.ai.preview_selection.borrow();
+                                    if !selection.selected_at(e.position) {
+                                        return;
+                                    }
+                                    (selection.selected().unwrap_or_default(), selection.selection_bounds())
+                                };
+                                cx.stop_propagation();
+                                let request = crate::text_menu::Request {
+                                    at: e.position,
+                                    selected: 0..text.len(),
+                                    text,
+                                    kind: crate::text_menu::FieldKind::ReadOnly,
+                                    selection_bounds: bounds.unwrap_or_default(),
+                                    font_size: super::super::quote_view::SIZE,
+                                    marks: [false; 3],
+                                    spellcheck: false,
+                                    can_undo: false,
+                                    can_redo: false,
+                                };
+                                crate::text_menu::open(request, window, cx, |view, choice, _, cx| {
+                                    if choice == crate::text_menu::Choice::Command(crate::text_menu::Command::Copy) {
+                                        if let Some(text) = view.ai.preview_selection.borrow().selected() {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                        }
+                                    }
+                                });
+                            }),
+                        )
                         .on_mouse_down_out({
                             let selection = self.ai.preview_selection.clone();
                             move |_, window, _| {
@@ -1051,171 +1108,56 @@ impl ComposeWindow {
             // The next bar comes at its own width.
             self.ai.bar_width.set(None);
             self.ai.bar_content_width.set(None);
+            self.ai.bar_swap.borrow_mut().take();
             return None;
         }
-        let lang = self.lang();
-        let bar_button = |id: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .rounded_full()
-                .px(px(8.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink_2)
+        let kind = match (self.ai.redo, self.ai.redo_failure.clone()) {
+            (Some(revision), _) => BarKind::Busy(revision),
+            (None, Some((failure, revision))) => BarKind::Failed(failure, revision),
+            (None, None) => BarKind::Idle,
         };
-        let divider = |mx: (f32, f32)| div().flex_none().ml(px(mx.0)).mr(px(mx.1)).h(px(14.)).w(px(1.)).bg(t.border);
-        let inner = if let Some(revision) = self.ai.redo {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .whitespace_nowrap()
-                .child(div().flex_none().with_animation("compose-ai-breathe", Animation::new(Duration::from_millis(1600)).repeat(), {
-                    let accent = t.accent;
-                    move |d, delta| {
-                        // `.waftmail-ai-breathe` is off under Reduce Motion.
-                        let k = if crate::motion::reduced_motion() { 0. } else { 1. - pulse(delta, 0.) };
-                        let scale = 1. - 0.12 * k;
-                        d.opacity(1. - 0.45 * k).child(icon("sparkles", 14., accent).with_transformation(Transformation::scale(gpui::size(scale, scale))))
-                    }
-                }))
-                .child(shimmer("compose-ai-shimmer", lang.t(revision.working()), t))
-                .child(
-                    bar_button("compose-ai-draft-stop")
-                        .ml(px(4.))
-                        .hover(|s| s.bg(t.wash_strong).text_color(t.ink))
-                        .child(div().size(px(8.)).rounded(px(1.)).bg(t.ink_2))
-                        .child(lang.t("停止"))
-                        .on_click(cx.listener(|view, _, _, cx| view.stop_ai_draft(cx))),
-                )
-                .into_any_element()
-        } else if let Some((failure, revision)) = self.ai.redo_failure.clone() {
-            let setup = ai_ui::needs_setup(failure.kind);
-            let retry = !setup && ai_ui::worth_retrying(failure.kind);
-            let red = t.red;
-            let red_button = |id: &'static str, label: String| {
-                bar_button(id).text_color(red).hover(|s| s.bg(t.wash_strong).text_color(red)).child(label)
-            };
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .whitespace_nowrap()
-                .text_color(red)
-                .child(div().flex_none().child(icon("alert-circle", 14., red)))
-                .child(div().min_w_0().max_w(px(300.)).overflow_hidden().text_ellipsis().text_size(px(11.5)).child(lang.diagnostic(&failure.message)))
-                .when(setup, |d| {
-                    let label = lang.t(if failure.kind == AiFailureKind::Key { "更新密钥" } else { "修改 AI 设置" });
-                    d.child(red_button("compose-ai-draft-setup", label).on_click(cx.listener(|view, _, _, cx| {
-                        view.ai.redo_failure = None;
-                        view.ai_open = true;
-                        view.ai.fixing = true;
-                        cx.notify();
-                    })))
-                })
-                .when(retry, |d| {
-                    d.child(
-                        red_button("compose-ai-draft-retry", lang.t("重试"))
-                            .on_click(cx.listener(move |view, _, window, cx| view.redo_ai_draft(revision, window, cx))),
-                    )
-                })
-                .child(
-                    bar_button("compose-ai-draft-dismiss-failure")
-                        .w(px(24.))
-                        .px_0()
-                        .justify_center()
-                        .hover(|s| s.bg(t.wash_strong))
-                        .child(icon("x", 12., t.ink_2))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.ai.redo_failure = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        } else {
-            let count = self.ai.versions.len();
-            let at = self.ai.at;
-            let redo = |id: &'static str, revision: Revision, label: String, leading: Option<AnyElement>, cx: &mut Context<Self>| {
-                bar_button(id)
-                    .hover(|s| s.bg(t.wash_strong).text_color(t.ink))
-                    .children(leading)
-                    .child(label)
-                    .on_click(cx.listener(move |view, _, window, cx| view.redo_ai_draft(revision, window, cx)))
-            };
-            let step = |id: &'static str, name: &'static str, by: isize, enabled: bool, cx: &mut Context<Self>| {
-                bar_button(id)
-                    .w(px(24.))
-                    .px_0()
-                    .justify_center()
-                    .child(icon(name, 14., t.ink_2))
-                    .when(!enabled, |d| d.opacity(0.4))
-                    .when(enabled, |d| {
-                        d.hover(|s| s.bg(t.wash_strong)).on_click(cx.listener(move |view, _, window, cx| view.step_ai_draft(by, window, cx)))
-                    })
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .whitespace_nowrap()
-                .child(div().flex_none().child(icon("sparkles", 14., t.accent)))
-                .child(
-                    div()
-                        .ml(px(4.))
-                        .mr(px(6.))
-                        .text_size(px(11.5))
-                        .line_height(px(17.25))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.ink_3)
-                        .child(lang.t("AI 草稿")),
-                )
-                .child(divider((0., 4.)))
-                .child(redo("compose-ai-draft-different", Revision::Different, lang.t("换一版"), Some(icon("rotate-ccw", 12., t.ink_2).into_any_element()), cx))
-                .child(redo("compose-ai-draft-shorter", Revision::Shorter, lang.t("更短"), None, cx))
-                .child(redo("compose-ai-draft-longer", Revision::Longer, lang.t("更长"), None, cx))
-                .when(count > 1, |d| {
-                    d.child(
-                        div()
-                            .ml(px(2.))
-                            .flex()
-                            .items_center()
-                            .child(divider((0., 2.)))
-                            .child(step("compose-ai-draft-previous", "chevron-left", -1, at > 0, cx))
-                            .child(
-                                div()
-                                    .min_w(px(36.))
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.5))
-                                    .text_color(t.ink_3)
-                                    .child(format!("{}/{}", at + 1, count)),
-                            )
-                            .child(step("compose-ai-draft-next", "chevron-right", 1, at + 1 < count, cx)),
-                    )
-                })
-                .child(divider((2., 2.)))
-                .child(
-                    bar_button("compose-ai-draft-dismiss")
-                        .w(px(24.))
-                        .px_0()
-                        .justify_center()
-                        .hover(|s| s.bg(t.wash_strong))
-                        .child(icon("x", 12., t.ink_3))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.ai.draft_hidden = true;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
+        let (swapped, gone) = {
+            let mut swap = self.ai.bar_swap.borrow_mut();
+            let swap = swap.get_or_insert_with(|| BarSwap { kind: kind.clone(), since: None, gone: None });
+            if std::mem::discriminant(&swap.kind) != std::mem::discriminant(&kind) {
+                swap.gone = Some(std::mem::replace(&mut swap.kind, kind.clone()));
+                swap.since = Some(now);
+            } else {
+                swap.kind = kind.clone();
+            }
+            let k = swap.since.map_or(1., |since| ease_from(since, SWAP, now));
+            if k >= 1. {
+                swap.gone = None;
+            }
+            (swap.since, swap.gone.clone())
         };
+        let k = swapped.map_or(1., |since| ease_from(since, SWAP, now));
+        // The switcher comes in with the idle row (not on the bar's first showing).
+        let switcher = swapped.map_or(1., |since| ease_from(since, SWITCHER_IN, now));
+        if k < 1. || switcher < 1. {
+            window.request_animation_frame();
+        }
+        let still = crate::motion::reduced_motion();
+        let lift = |y: f32| if still { 0. } else { y };
+        // `SWAP`: the new row rises 4px into place as it fades in, at its own place (`layout=
+        // "position"`: it goes where the bar's edge takes it); the old one, out of the layout
+        // (`popLayout`), rises 4px more as it fades out.
+        let inner = div()
+            .relative()
+            .opacity(k)
+            .top(px(lift(4. * (1. - k))))
+            .child(self.bar_content(&kind, switcher, t, cx));
+        let leaving = gone.map(|gone| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .opacity(1. - k)
+                .child(div().relative().top(px(lift(-4. * k))).child(self.bar_content(&gone, 1., t, cx)))
+        });
         // `layout`: the bar's width follows its content's on a spring. The content is measured
         // where it is drawn (at its own width, the bar clipping it), so the bar starts from the
         // width it had and moves to the new one from the next frame.
@@ -1224,6 +1166,7 @@ impl ComposeWindow {
             .flex_none()
             .relative()
             .child(inner)
+            .children(leaving)
             .child(
                 gpui::canvas(
                     move |b, window, _| {
@@ -1290,6 +1233,201 @@ impl ComposeWindow {
                 .into_any_element(),
         )
     }
+
+    /// The bar's row for `kind`: busy, failed or idle; `switcher` how far the version
+    /// switcher has come in.
+    fn bar_content(&self, kind: &BarKind, switcher: f32, t: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang();
+        let bar_button = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .px(px(8.))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink_2)
+        };
+        let divider = |mx: (f32, f32)| div().flex_none().ml(px(mx.0)).mr(px(mx.1)).h(px(14.)).w(px(1.)).bg(t.border);
+        match kind {
+            BarKind::Busy(revision) => {
+                let revision = *revision;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .whitespace_nowrap()
+                .child(div().flex_none().with_animation("compose-ai-breathe", Animation::new(Duration::from_millis(1600)).repeat(), {
+                    let accent = t.accent;
+                    move |d, delta| {
+                        // `.waftmail-ai-breathe` is off under Reduce Motion.
+                        let k = if crate::motion::reduced_motion() { 0. } else { 1. - pulse(delta, 0.) };
+                        let scale = 1. - 0.12 * k;
+                        d.opacity(1. - 0.45 * k).child(icon("sparkles", 14., accent).with_transformation(Transformation::scale(gpui::size(scale, scale))))
+                    }
+                }))
+                .child(shimmer("compose-ai-shimmer", lang.t(revision.working()), t))
+                .child(
+                    bar_button("compose-ai-draft-stop")
+                        .ml(px(4.))
+                        .hover(|s| s.bg(t.wash_strong).text_color(t.ink))
+                        .child(div().size(px(8.)).rounded(px(1.)).bg(t.ink_2))
+                        .child(lang.t("停止"))
+                        .on_click(cx.listener(|view, _, _, cx| view.stop_ai_draft(cx))),
+                )
+                .into_any_element()
+            }
+            BarKind::Failed(failure, revision) => {
+                let (failure, revision) = (failure.clone(), *revision);
+            let setup = ai_ui::needs_setup(failure.kind);
+            let retry = !setup && ai_ui::worth_retrying(failure.kind);
+            let red = t.red;
+            let red_button = |id: &'static str, label: String| {
+                bar_button(id).text_color(red).hover(|s| s.bg(t.wash_strong).text_color(red)).child(label)
+            };
+            div()
+                .id("compose-ai-draft-failure")
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .whitespace_nowrap()
+                .text_color(red)
+                // `title={failure.detail || undefined}`: the system's tool tip.
+                .when(!failure.detail.is_empty(), |d| crate::app::title_tip::title(d, failure.detail.clone().into(), t))
+                .child(div().flex_none().child(icon("alert-circle", 14., red)))
+                .child(div().min_w_0().max_w(px(300.)).overflow_hidden().text_ellipsis().text_size(px(11.5)).child(lang.diagnostic(&failure.message)))
+                .when(setup, |d| {
+                    let label = lang.t(if failure.kind == AiFailureKind::Key { "更新密钥" } else { "修改 AI 设置" });
+                    d.child(red_button("compose-ai-draft-setup", label).on_click(cx.listener(|view, _, _, cx| {
+                        view.ai.redo_failure = None;
+                        view.ai_open = true;
+                        view.ai.fixing = true;
+                        cx.notify();
+                    })))
+                })
+                .when(retry, |d| {
+                    d.child(
+                        red_button("compose-ai-draft-retry", lang.t("重试"))
+                            .on_click(cx.listener(move |view, _, window, cx| view.redo_ai_draft(revision, window, cx))),
+                    )
+                })
+                .child(
+                    bar_button("compose-ai-draft-dismiss-failure")
+                        // `title={label}` (BarButton): the system's tool tip.
+                        .map(|d| crate::app::title_tip::title(d, lang.t("关闭").into(), t))
+                        .w(px(24.))
+                        .px_0()
+                        .justify_center()
+                        .hover(|s| s.bg(t.wash_strong))
+                        .child(icon("x", 12., t.ink_2))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.ai.redo_failure = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+            }
+            BarKind::Idle => {
+            let count = self.ai.versions.len();
+            let at = self.ai.at;
+            let redo = |id: &'static str, revision: Revision, label: String, leading: Option<AnyElement>, cx: &mut Context<Self>| {
+                bar_button(id)
+                    .hover(|s| s.bg(t.wash_strong).text_color(t.ink))
+                    .children(leading)
+                    .child(label)
+                    .on_click(cx.listener(move |view, _, window, cx| view.redo_ai_draft(revision, window, cx)))
+            };
+            let step = |id: &'static str, name: &'static str, by: isize, enabled: bool, cx: &mut Context<Self>| {
+                bar_button(id)
+                    // `title={label}` (BarButton): the system's tool tip.
+                    .map(|d| crate::app::title_tip::title(d, lang.t(if by < 0 { "上一版" } else { "下一版" }).into(), t))
+                    .w(px(24.))
+                    .px_0()
+                    .justify_center()
+                    .child(icon(name, 14., t.ink_2))
+                    .when(!enabled, |d| d.opacity(0.4))
+                    .when(enabled, |d| {
+                        d.hover(|s| s.bg(t.wash_strong)).on_click(cx.listener(move |view, _, window, cx| view.step_ai_draft(by, window, cx)))
+                    })
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .whitespace_nowrap()
+                .child(div().flex_none().child(icon("sparkles", 14., t.accent)))
+                .child(
+                    div()
+                        .ml(px(4.))
+                        .mr(px(6.))
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.ink_3)
+                        .child(lang.t("AI 草稿")),
+                )
+                .child(divider((0., 4.)))
+                .child(redo("compose-ai-draft-different", Revision::Different, lang.t("换一版"), Some(icon("rotate-ccw", 12., t.ink_2).into_any_element()), cx))
+                .child(redo("compose-ai-draft-shorter", Revision::Shorter, lang.t("更短"), None, cx))
+                .child(redo("compose-ai-draft-longer", Revision::Longer, lang.t("更长"), None, cx))
+                .when(count > 1, |d| {
+                    d.child(
+                        div()
+                            .ml(px(2.))
+                            // `initial={{ opacity: 0, x: -4 }}` over 180ms EASE_APPLE.
+                            .relative()
+                            .opacity(switcher)
+                            .left(px(if crate::motion::reduced_motion() { 0. } else { -4. * (1. - switcher) }))
+                            .flex()
+                            .items_center()
+                            .child(divider((0., 2.)))
+                            .child(step("compose-ai-draft-previous", "chevron-left", -1, at > 0, cx))
+                            .child(
+                                div()
+                                    .min_w(px(36.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.5))
+                                    .text_color(t.ink_3)
+                                    .child(format!("{}/{}", at + 1, count)),
+                            )
+                            .child(step("compose-ai-draft-next", "chevron-right", 1, at + 1 < count, cx)),
+                    )
+                })
+                .child(divider((2., 2.)))
+                .child(
+                    bar_button("compose-ai-draft-dismiss")
+                        // `title={label}` (BarButton): the system's tool tip.
+                        .map(|d| crate::app::title_tip::title(d, lang.t("收起").into(), t))
+                        .w(px(24.))
+                        .px_0()
+                        .justify_center()
+                        .hover(|s| s.bg(t.wash_strong))
+                        .child(icon("x", 12., t.ink_3))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.ai.draft_hidden = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        }
+        }
+    }
+}
+
+/// How far an EASE_APPLE move of `duration` begun at `since` has come.
+fn ease_from(since: Instant, duration: Duration, now: Instant) -> f32 {
+    use crate::motion::{Transition, Tween, EASE_APPLE};
+    let mut t = Transition::at_rest(Tween { duration, ease: EASE_APPLE }, 0.);
+    t.animate(1., since);
+    t.sample(now).0
 }
 
 /// AiDraftBar's `initial={{ opacity: 0, y: 10, scale: 0.97 }}` sprung (SPRING_GENTLE) to rest

@@ -537,6 +537,37 @@ impl WaftApp {
             .map(|m| (th.account_id.clone(), m.id.clone()))
     }
 
+    /// ThreadReader's menu content renders again with `todoMessage`: 更多操作 opened before the
+    /// conversation's messages had come gains 提取待办 (after 转发) once they have, the
+    /// highlighted item and the open 移到 staying on the same entries.
+    pub(super) fn offer_todo_in_open_menu(&mut self) {
+        use super::menu::{Entry, Item, MenuStyle};
+        let Some(menu) = self.menu.as_ref().filter(|m| m.style == MenuStyle::Reader) else { return };
+        let Some(th) = self.selected_thread() else { return };
+        let is_more = matches!(
+            menu.entries.get(1),
+            Some(Entry::Item(Item { action: super::MenuAction::Compose(super::composing::ComposeAction::Reply(id, crate::compose::ReplyMode::Forward)), .. })) if *id == th.id
+        );
+        let offered = menu.entries.iter().any(|e| matches!(e, Entry::Item(Item { action: super::MenuAction::Todos(TodoAction::Extract { .. }), .. })));
+        if !is_more || offered {
+            return;
+        }
+        let Some((account_id, message_id)) = self.todo_message() else { return };
+        let item = Entry::Item(Item {
+            icon: Some(("list-todo", self.theme().ink)),
+            label: self.lang.t("提取待办"),
+            hint: None,
+            danger: false,
+            action: super::MenuAction::Todos(TodoAction::Extract { account_id, message_id }),
+            submenu: None,
+        });
+        let Some(menu) = self.menu.as_mut() else { return };
+        menu.entries.insert(2, item);
+        let after = |ix: usize| if ix >= 2 { ix + 1 } else { ix };
+        menu.highlighted = menu.highlighted.map(after);
+        menu.sub = menu.sub.map(|(ix, at)| (after(ix), at));
+    }
+
     // ------------------------------------------------------------------ drawing
 
     /// The list's column: 待办事项 in its view mode (App.tsx `isTodoView`), else the list.

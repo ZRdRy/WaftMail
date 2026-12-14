@@ -118,8 +118,8 @@ impl WaftApp {
                             .hover(move |s| s.bg(border))
                             .child(icon("arrow-down-to-line", 14., t.accent))
                             .children(probe("update-collapsed"))
-                            .tooltip(crate::compose::tooltip::tip(SharedString::from(title), t, t.dark))
-                            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                            // `title={title}`: the system's tool tip.
+                            .map(|d| crate::app::title_tip::title(d, SharedString::from(title), t))
                             .on_click(cx.listener(|app, _, _, cx| app.open_update_notes(cx))),
                     )
                     .into_any_element(),

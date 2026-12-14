@@ -897,14 +897,14 @@ mod tests {
                 .into_any_element()
         });
 
-        let (rendered_bounds, rendered_tile_bounds, scale_factor) = window.update(|window, _| {
+        let (rendered_bounds, rendered_tile_bounds, scale_factor, insets) = window.update(|window, _| {
             let sprite = window
                 .rendered_frame
                 .scene
                 .polychrome_sprites
                 .last()
                 .expect("cover image should paint a sprite");
-            (sprite.bounds, sprite.tile.bounds, window.scale_factor())
+            (sprite.bounds, sprite.tile.bounds, window.scale_factor(), (sprite.pad, sprite.tile.padding))
         });
         assert_eq!(
             rendered_bounds,
@@ -920,8 +920,18 @@ mod tests {
                 rendered_tile_bounds.size.width.0,
                 rendered_tile_bounds.size.height.0,
             ),
-            (50, 0, 100, 100),
+            if cfg!(any(target_os = "macos", target_os = "ios")) {
+                // WAFTMAIL: on macOS the tile takes in the bilinear neighbours of the part shown
+                // (`exact_sub_tile`), and the shader is told the part shown lies one image pixel
+                // inside it on the left and on the right (insets in 1/16384 of a pixel).
+                (49, 0, 102, 100)
+            } else {
+                (50, 0, 100, 100)
+            },
         );
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            assert_eq!(insets, (16384 | 16384 << 16, 0));
+        }
     }
 
     #[gpui::test]

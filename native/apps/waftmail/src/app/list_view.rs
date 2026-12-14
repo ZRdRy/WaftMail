@@ -390,8 +390,8 @@ impl WaftApp {
                 .hover(|s| s.bg(t.wash).text_color(t.ink_2))
                 .child(icon("check-check", 14., t.ink_3))
                 .when(!icon_only, |d| d.child(self.lang.t("全部已读")))
-                .tooltip(crate::compose::tooltip::tip(hint, t, t.dark))
-                .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                // `title=…` (MessageList.tsx): the system's tool tip.
+                .map(|d| super::title_tip::title(d, hint.into(), t))
                 .on_click(cx.listener(|app, _, _, cx| app.mark_all_read(cx)))
                 .into_any_element()
         })

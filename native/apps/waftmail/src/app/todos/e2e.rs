@@ -104,6 +104,8 @@ impl WaftApp {
             println!("[todos-e2e] FAIL: the mail code is not running (needs a new --data-dir)");
             std::process::exit(1);
         };
+        // Menu items are clicked where they are drawn (app/mail/probe.rs).
+        crate::app::mail::probe::start();
         cx.spawn_in(window, async move |this, cx| {
             let mut driver = Driver { this, acks, step: 0 };
             match run(&mut driver, core, imap, smtp, model, cx).await {
@@ -212,11 +214,23 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         api_key: Some("sk-e2e-todos".into()),
     })
     .map_err(|e| e.to_string())?;
-    let while_asked = d.act(cx, |app, window, cx| {
-        app.settings.ai.config = None;
-        app.run_menu_action(action.clone(), window, cx);
-        app.toast_titles()
-    })?;
+    // Clicked in 更多操作, where React has it: third, after 转发.
+    let at = d
+        .act(cx, |app, window, cx| {
+            app.settings.ai.config = None;
+            app.open_more_menu(window, cx);
+            app.menu.as_ref().and_then(|m| m.entries.iter().position(|e| matches!(e, Entry::Item(Item { action: MenuAction::Todos(TodoAction::Extract { .. }), .. }))))
+        })?
+        .ok_or("no 提取待办 in the open 更多操作 menu")?;
+    if at != 2 {
+        return Err(format!("提取待办 is item {at} of 更多操作, not the third"));
+    }
+    crate::app::mail::probe::click(cx, &format!("reader-menu-main-{at}")).await?;
+    let while_asked = d.act(cx, |app, _, _| (app.menu.is_none(), app.toast_titles()))?;
+    if !while_asked.0 {
+        return Err("the menu stayed open after 提取待办".into());
+    }
+    let while_asked = while_asked.1;
     let report = d
         .wait("the to-dos added", 30, cx, |app, _, _| {
             let toasts = app.toast_titles();

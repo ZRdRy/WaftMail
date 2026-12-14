@@ -21,6 +21,11 @@ fn main() {
         return;
     }
     let src = desktop.join("src");
+    if std::env::var_os("CARGO_FEATURE_E2E_DRIVERS").is_some() {
+        let ime = manifest.join("src/app/compose_ime.m");
+        println!("cargo:rerun-if-changed={}", ime.display());
+        cc::Build::new().file(ime).flag("-fobjc-arc").compile("waft_compose_ime_test");
+    }
     let ours = manifest.join("src/system/macos");
     for file in [
         src.join("sign_in_notch/notch.m"),

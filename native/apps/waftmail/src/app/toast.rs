@@ -31,7 +31,7 @@ const OFFSET: f32 = 24.;
 const GAP: f32 = 14.;
 const VISIBLE: usize = 3;
 const LIFETIME: Duration = Duration::from_millis(4000);
-const TRANSITION: Duration = Duration::from_millis(400);
+pub(crate) const TRANSITION: Duration = Duration::from_millis(400);
 const UNMOUNT: Duration = Duration::from_millis(200);
 const TITLE_SIZE: f32 = 12.5;
 const TITLE_LINE: f32 = 18.75;
@@ -170,7 +170,7 @@ fn spinner_canvas(t: f32) -> gpui::AnyElement {
 }
 
 /// CSS `ease`: cubic-bezier(0.25, 0.1, 0.25, 1).
-fn ease(t: f32) -> f32 {
+pub(crate) fn ease(t: f32) -> f32 {
     if t <= 0. || t >= 1. {
         return t.clamp(0., 1.);
     }
@@ -185,7 +185,7 @@ fn ease(t: f32) -> f32 {
     bez((lo + hi) / 2., y1, y2)
 }
 
-fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
+pub(crate) fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
     // sonner's `prefers-reduced-motion` rule: `transition: none` on the toasts.
     if crate::motion::reduced_motion() {
         return 1.;

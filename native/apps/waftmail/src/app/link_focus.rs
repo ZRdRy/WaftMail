@@ -17,9 +17,12 @@
 //! The focus leaves the link when it leaves the body, when the body is clicked (the frame takes
 //! it), or when the link is gone (its quote folded, the body made again).
 
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
 use gpui::{actions, point, px, Context, Window};
 use waftmail_mail_html::{FocusLink, LinkHit};
-use waftmail_mail_view::LinkRing;
+use waftmail_mail_view::{LinkRing, MailBodyState};
 
 use super::WaftApp;
 
@@ -27,6 +30,9 @@ actions!(link_focus, [OpenFocusedLink]);
 
 /// The link the keyboard focus is on.
 pub(crate) struct LinkFocus {
+    // Node numbers are local to one document. A replacement body of the same message
+    // can have an unrelated link at exactly the same node number.
+    body: Weak<RefCell<MailBodyState>>,
     /// The message whose body holds it.
     pub message_id: String,
     /// Its place among the body's links.
@@ -48,10 +54,14 @@ impl WaftApp {
         let Some(card) = self.reader.thread.as_ref().and_then(|v| v.cards.get(ix)) else { return };
         let (Some(focus), Some(body)) = (card.focus.clone(), card.body.clone()) else { return };
         window.focus(&focus, cx);
-        body.borrow_mut().link_ring = Some(LinkRing { rect: link.rect, color: self.theme().accent });
+        {
+            let mut state = body.borrow_mut();
+            state.link_ring = Some(LinkRing { rect: link.rect, color: self.theme().accent });
+            state.reveal_x(link.rect.x0, link.rect.x1);
+        }
         self.link_preview = waftmail_core::link_preview(&link.href).ok().map(|p| (link.href.clone(), p));
         let message_id = card.msg.id.clone();
-        self.reader.link_focus = Some(super::link_focus::LinkFocus { message_id, index, link });
+        self.reader.link_focus = Some(LinkFocus { body: Rc::downgrade(&body), message_id, index, link });
         self.reveal_focused_link();
         cx.notify();
     }
@@ -59,11 +69,8 @@ impl WaftApp {
     /// The focus off the link it was on, if any: its ring and where it leads go.
     pub(super) fn clear_link_focus(&mut self) {
         let Some(focused) = self.reader.link_focus.take() else { return };
-        let cards = self.reader.thread.iter().flat_map(|v| v.cards.iter());
-        for card in cards.filter(|c| c.msg.id == focused.message_id) {
-            if let Some(body) = card.body.as_ref() {
-                body.borrow_mut().link_ring = None;
-            }
+        if let Some(body) = focused.body.upgrade() {
+            body.borrow_mut().link_ring = None;
         }
         if self.link_preview.as_ref().is_some_and(|(href, _)| *href == focused.link.href) {
             self.link_preview = None;
@@ -73,20 +80,28 @@ impl WaftApp {
     /// Before each frame: the focus is still on the link (its body has the focus and still has
     /// the link), and the ring follows the link's box as the body is laid out again.
     pub(super) fn note_link_focus(&mut self, window: &Window) {
-        let Some((message_id, node)) = self.reader.link_focus.as_ref().map(|f| (f.message_id.clone(), f.link.node)) else { return };
-        let card = self.reader.thread.iter().flat_map(|v| v.cards.iter()).find(|c| c.msg.id == message_id);
-        let focused = card.filter(|c| c.focus.as_ref().is_some_and(|f| f.is_focused(window)));
-        let Some(body) = focused.and_then(|c| c.body.clone()) else { return self.clear_link_focus() };
-        let Some(rect) = body.borrow().doc.link_rect(node) else { return self.clear_link_focus() };
+        let Some(focus) = self.reader.link_focus.as_ref() else { return };
+        let Some(body) = focus.body.upgrade() else { return self.clear_link_focus() };
+        let active = self.reader.thread.iter().flat_map(|v| &v.cards).any(|c| {
+            c.body.as_ref().is_some_and(|b| Rc::ptr_eq(b, &body)) && c.focus.as_ref().is_some_and(|f| f.is_focused(window))
+        });
+        if !active {
+            return self.clear_link_focus();
+        }
+        let rect = body.borrow().doc.link_rect(focus.link.node);
+        let Some(rect) = rect else { return self.clear_link_focus() };
         let ring = Some(LinkRing { rect, color: self.theme().accent });
         let mut body = body.borrow_mut();
         if body.link_ring != ring {
+            body.reveal_x(rect.x0, rect.x1);
             body.link_ring = ring;
         }
     }
 
     /// Enter or Space on a body: the link the focus is on opens, after its checks.
     pub(super) fn open_focused_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A replacement may have arrived since the last paint.
+        self.note_link_focus(window);
         let Some(focused) = self.reader.link_focus.as_ref() else { return cx.propagate() };
         let hit = LinkHit { href: focused.link.href.clone(), label: focused.link.label.clone() };
         // The link warning checks the link against the message it is in.

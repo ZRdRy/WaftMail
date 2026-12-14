@@ -11,6 +11,7 @@
 //! unconfirmed, say) the window says so and stays.
 
 use gpui::{Context, Window};
+use waftmail_core::models::ComposeRequest;
 
 use super::super::checks::{concerns_recipients, incomplete_address, send_warnings, Opened, SendWarning, Sending};
 use super::super::reply::ui_text;
@@ -21,6 +22,19 @@ use crate::i18n::Lang;
 
 /// `ATTACHMENT_THRESHOLD` (lib/triage.ts).
 const ATTACHMENT_THRESHOLD: f64 = 0.7;
+
+/// What was checked before waiting for a model answer or a confirmation. Starting a
+/// file read invalidates it even if the draft still has the same list of attachments.
+pub(super) struct SendCheck {
+    draft: String,
+    attachment_revision: u64,
+}
+
+impl SendCheck {
+    fn still_current(&self, draft: &str, revision: u64, reading: usize) -> bool {
+        reading == 0 && self.attachment_revision == revision && self.draft == draft
+    }
+}
 
 /// `modelFlagsMissingAttachment`: the decision model thinks an attachment is spoken of, none
 /// is attached and the keyword check didn't say so already.
@@ -61,7 +75,7 @@ impl ComposeWindow {
             self.toast(ToastKind::Error, lang.t("此账号仅收信，请选择其他发件账号"), cx);
             return;
         }
-        let request = self.build_request(cx);
+        let request = self.request_fields(cx);
         let everyone: Vec<&String> = request.to.iter().chain(&request.cc).chain(&request.bcc).collect();
         if let Some(bad) = everyone.iter().find(|a| incomplete_address(a)) {
             let text = ui_text(lang, "请核对收件地址「{0}」", &[bad]);
@@ -102,7 +116,7 @@ impl ComposeWindow {
         let already_warned = warnings.contains(&SendWarning::MissingAttachment);
         let check = self.env.decision_check.clone();
         if let Some(check) = check.filter(|_| self.attachments.is_empty() && !already_warned && !authored.trim().is_empty()) {
-            let snapshot = fingerprint(&request);
+            let snapshot = self.send_check(&request);
             self.checking = true;
             let asked = check(subject, authored);
             cx.spawn_in(window, async move |this, cx| {
@@ -112,31 +126,46 @@ impl ComposeWindow {
                     if view.submitting {
                         return;
                     }
-                    if fingerprint(&view.build_request(cx)) != snapshot {
-                        let text = view.lang().t("草稿已更改，请核对后重新发送。");
-                        view.toast(ToastKind::Info, text, cx);
-                        return;
-                    }
+                    let Some(request) = view.checked_request(snapshot, cx) else { return };
                     let mut warnings = warnings;
                     if model_flags_missing_attachment(probability, view.attachments.len(), already_warned) {
                         warnings.push(SendWarning::MissingAttachment);
                     }
-                    view.confirm_then_send(warnings, window, cx);
+                    view.confirm_then_send(request, warnings, window, cx);
                 });
             })
             .detach();
             return;
         }
-        self.confirm_then_send(warnings, window, cx);
+        self.confirm_then_send(request, warnings, window, cx);
+    }
+
+    fn send_check(&self, request: &ComposeRequest) -> SendCheck {
+        SendCheck { draft: fingerprint(request, &self.attachments), attachment_revision: self.attachment_revision }
+    }
+
+    fn checked_request(&mut self, check: SendCheck, cx: &mut Context<Self>) -> Option<ComposeRequest> {
+        let request = self.request_fields(cx);
+        if check.still_current(&fingerprint(&request, &self.attachments), self.attachment_revision, self.reading_files) {
+            Some(request)
+        } else {
+            self.toast(ToastKind::Info, self.lang().t("草稿已更改，请核对后重新发送。"), cx);
+            None
+        }
+    }
+
+    pub(super) fn send_confirmed(&mut self, check: SendCheck, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = self.checked_request(check, cx) {
+            self.queue_send(request, window, cx);
+        }
     }
 
     /// The confirmation, if anything is worth a second look, then the outbox.
-    fn confirm_then_send(&mut self, warnings: Vec<SendWarning>, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_then_send(&mut self, request: ComposeRequest, warnings: Vec<SendWarning>, window: &mut Window, cx: &mut Context<Self>) {
         if warnings.is_empty() {
-            return self.queue_send(window, cx);
+            return self.queue_send(request, window, cx);
         }
         let lang = self.lang();
-        let request = self.build_request(cx);
         let rows: Vec<(String, String)> = [
             (lang.t("发件账号"), self.account_email(&request.account_id)),
             (lang.t("收件人"), request.to.join("\n")),
@@ -154,7 +183,7 @@ impl ComposeWindow {
                 rows,
                 cancel: Some(lang.t("返回编辑")),
                 accept: lang.t("确认发送"),
-                on_accept: ConfirmAction::Send,
+                on_accept: ConfirmAction::Send(self.send_check(&request)),
                 focused: 0,
                 keyboard: false,
                 focus: cx.focus_handle(),
@@ -169,8 +198,8 @@ impl ComposeWindow {
     /// 撤销发送 and archives the conversation if asked (`reportComposeFinished` "queued"), and
     /// this window closes. Without the mail code running (sample mode) nothing can be sent,
     /// and the window says so.
-    pub(super) fn queue_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting {
+    fn queue_send(&mut self, mut request: ComposeRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting || self.send_disabled() {
             return;
         }
         if !self.env.store.mail_started() {
@@ -187,7 +216,7 @@ impl ComposeWindow {
         self.saving = true;
         self.autosave = None;
         cx.notify();
-        let mut request = self.build_request(cx);
+        request.attachments = self.attachments.clone();
         let subject = request.subject.trim().to_owned();
         request.subject = if subject.is_empty() { lang.t("(无主题)") } else { subject };
         let thread_id = request.thread_id.clone();
@@ -256,6 +285,16 @@ impl ComposeWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_a_draft_or_starting_a_file_read_invalidates_the_pending_send() {
+        let check = SendCheck { draft: "first".into(), attachment_revision: 3 };
+        assert!(check.still_current("first", 3, 0));
+        assert!(!check.still_current("edited", 3, 0));
+        assert!(!check.still_current("first", 3, 1));
+        // Reading failed or a different file of the same name and length was added.
+        assert!(!check.still_current("first", 4, 0));
+    }
 
     #[test]
     fn the_model_flags_an_attachment_as_the_app_does() {

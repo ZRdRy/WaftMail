@@ -26,6 +26,7 @@ use waftmail_core::{DataChange, PageCursor};
 
 use super::toast::ToastKind;
 
+mod otp;
 mod row_hover;
 pub(crate) use row_hover::{RowHover, RowHovers};
 use super::{Row, WaftApp};
@@ -37,7 +38,7 @@ const REVEAL_FRAMES: u8 = 30;
 /// The list's top padding (`py(px(6.))` in `render_list`, the scroller's `py-1.5`).
 const LIST_PAD_TOP: f32 = 6.;
 /// What a read made to fail says (`ListData::fail`).
-const FAILED_READ: &str = "list_threads failed (a test made it fail)";
+pub(super) const FAILED_READ: &str = "list_threads failed (a test made it fail)";
 
 /// `listStatus`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +151,9 @@ pub(crate) struct ListData {
     more_waiting: bool,
     /// A frame asked for more and it hasn't started yet.
     more_scheduled: bool,
+    /// MessageList's nearEnd effect only runs again once its inputs change. A failed
+    /// request must not feed back into itself as its error toast repaints the footer.
+    failed_more_at: Option<usize>,
     /// `detachedSelection`: the open conversation stays open across refreshes even if the
     /// list doesn't hold it; with a scope, only while the list shows that scope.
     pub detached: Option<(String, Option<u64>)>,
@@ -178,19 +182,13 @@ pub(crate) struct ListData {
     /// Where the last of those frames left the list: scrolled from there by anything else
     /// (the user, a page loaded at the end), it stops, as `scrollToIndex` runs only once.
     reveal_at: std::cell::Cell<Option<ListOffset>>,
-    /// The window's scale factor at the last frame (`reveal_shift` lands rows on its pixels).
-    scale: std::cell::Cell<f32>,
-    /// Where the last reveal scrolled the list to (pixels from its top), where WebKit's whole
-    /// pixel `scrollTop` would be, and where the row's top was there (`rescale_list`).
-    revealed: std::cell::Cell<Option<(f32, f32, f32)>>,
     /// The filter chips' width with their gaps and 全部已读's with its words, measured each
     /// frame (`note_filter_widths`) for `useTooNarrow`.
     pub filter_widths: std::cell::Cell<(f32, f32)>,
     /// How far below the title's line box the count's starts, so their baselines meet,
     /// measured each frame (`note_title_baseline`).
     pub count_drop: std::cell::Cell<f32>,
-    /// `otpCopied`: the list's code card says 已复制 for 600 ms after 复制.
-    pub otp_copied: bool,
+    otp: otp::Otp,
     /// The pointer over the rows, eased as the app's CSS eases it (list/row_hover.rs).
     pub row_hover: RowHovers,
 }
@@ -212,6 +210,7 @@ impl ListData {
             more: None,
             more_waiting: false,
             more_scheduled: false,
+            failed_more_at: None,
             detached: None,
             generation: 0,
             accounts_version: 0,
@@ -225,11 +224,9 @@ impl ListData {
             reveal: std::cell::Cell::new(0),
             reveal_last: std::cell::Cell::new(None),
             reveal_at: std::cell::Cell::new(None),
-            scale: std::cell::Cell::new(1.),
-            revealed: std::cell::Cell::new(None),
             filter_widths: std::cell::Cell::new((0., 0.)),
             count_drop: std::cell::Cell::new(0.),
-            otp_copied: false,
+            otp: otp::Otp::default(),
             row_hover: RowHovers::default(),
         }
     }
@@ -248,6 +245,7 @@ impl ListData {
         self.more = None;
         self.more_waiting = false;
         self.more_scheduled = false;
+        self.failed_more_at = None;
     }
 
     /// The list changed in place (a conversation taken out at once).
@@ -292,6 +290,7 @@ impl ListData {
         self.has_more
             && !self.loading_more()
             && !self.more_scheduled
+            && self.failed_more_at.is_none()
             && self.status == Status::Ready
             && self.reading.is_none()
             && self.loaded_scope == Some(self.scope_version)
@@ -430,6 +429,7 @@ impl ListData {
         if self.loading_more() {
             return MoreStep::Busy;
         }
+        self.failed_more_at = None;
         self.more = Some(self.scope_version);
         self.next_more(scope)
     }
@@ -467,6 +467,7 @@ impl ListData {
             Ok(rows) => rows,
             Err(e) => {
                 self.more = None;
+                self.failed_more_at = Some(threads.len());
                 return Done::MoreFailed(e);
             }
         };
@@ -531,12 +532,6 @@ fn has_changed_threads(c: &DataChange) -> bool {
     c.thread_ids.as_ref().is_none_or(|ids| !ids.is_empty())
 }
 
-/// `y` on the display's pixels, a half pixel rounded down the screen, as WebKit paints a box.
-fn snap_to_device(y: f32, scale: f32) -> f32 {
-    let scale = scale.max(1.);
-    (y * scale + 0.5).floor() / scale
-}
-
 impl WaftApp {
     /// `threadListQuery`: what the list shows (mailbox, folder or label, the 未读 / 有附件
     /// filters), as every read of the list asks `list_threads` for it. None in 待办事项, which
@@ -565,7 +560,7 @@ impl WaftApp {
 
     /// The list's rows: a date heading where the date group changes, each conversation, and
     /// 加载更早的邮件 while there are more.
-    fn build_rows(&self) -> Vec<Row> {
+    fn build_rows(&mut self) -> Vec<Row> {
         let mut rows = Vec::with_capacity(self.mailbox.threads.len() + 8);
         let mut last_group: Option<String> = None;
         self.push_rows(0, &mut last_group, &mut rows);
@@ -575,7 +570,8 @@ impl WaftApp {
         rows
     }
 
-    fn push_rows(&self, from: usize, last_group: &mut Option<String>, rows: &mut Vec<Row>) {
+    fn push_rows(&mut self, from: usize, last_group: &mut Option<String>, rows: &mut Vec<Row>) {
+        self.list.otp.index(&self.mailbox.threads, from);
         push_day_rows(&self.mailbox.threads, from, self.mailbox.now_ms, self.lang, last_group, rows);
     }
 
@@ -701,22 +697,16 @@ impl WaftApp {
     /// row reaching into the last 8px ends 8px above the bottom, one in the first 12px starts
     /// 12px below the top, any other stays. None while the row isn't drawn.
     ///
-    /// As in WebKit: the scroller's size is its snapped height (`offsetHeight`, whole CSS
-    /// pixels from its rounded edges), so with the list starting at y 141.5 the 678.5px list
-    /// counts as 678; and the rows land on device pixels, a half pixel rounded down the
-    /// screen as WebKit paints them. At 1x that is where the list stopped before; at 2x the
-    /// rows of a revealed row's list now sit where WebKit's do (they were a device pixel
-    /// lower, t16).
-    ///
-    /// Returns the scroll, the scroll before landing on device pixels, and where the row's top
-    /// is after that one.
-    fn reveal_shift(&self, row: usize) -> Option<(f32, f32, f32)> {
+    /// As in WebKit: the scroller's size is its `clientHeight` (whole pixels between its edges
+    /// rounded half up, as the list scrolls, see `client_height` in vendor/gpui list.rs), and
+    /// it stops at a whole pixel `scrollTop`.
+    fn reveal_shift(&self, row: usize) -> Option<f32> {
         let view = self.list_state.viewport_bounds();
         let item = self.list_state.bounds_for_item(row)?;
         if view.size.height <= px(0.) || item.size.height <= px(0.) {
             return None;
         }
-        let size = f32::from(view.bottom()).round() - f32::from(view.top()).round();
+        let size = (f32::from(view.bottom()) + 0.5).floor() - (f32::from(view.top()) + 0.5).floor();
         // `bounds_for_item` leaves out the list's top padding, which the rows are drawn below.
         let top = f32::from(item.top() - view.top()) + LIST_PAD_TOP;
         let bottom = top + f32::from(item.size.height);
@@ -725,27 +715,10 @@ impl WaftApp {
         } else if top <= 12. {
             top - 12.
         } else {
-            return Some((0., 0., 0.));
+            return Some(0.);
         };
-        let landed = f32::from(view.top()) + top - shift;
-        Some((shift + landed - snap_to_device(landed, self.list.scale.get()), shift, landed))
-    }
-
-    /// The window moved to a display of another scale factor (`render_window`): a list a reveal
-    /// left alone since lands its rows on the new display's pixels, as WebKit paints its whole
-    /// pixel `scrollTop` there.
-    pub(super) fn rescale_list(&self, scale: f32) {
-        if self.list.scale.replace(scale) == scale {
-            return;
-        }
-        let Some((left_at, webkit, landed)) = self.list.revealed.get() else { return };
         let now = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
-        if (now - left_at).abs() > 0.01 {
-            return;
-        }
-        let target = webkit - (snap_to_device(landed, scale) - landed);
-        self.list.revealed.set(Some((target, webkit, landed)));
-        self.list_state.scroll_by(px(target - now));
+        Some((now + shift).round() - now)
     }
 
     /// One step toward the row: exactly when it is drawn, else toward where it would be.
@@ -757,14 +730,11 @@ impl WaftApp {
             return false;
         }
         match self.reveal_shift(row) {
-            Some((shift, ..)) if shift.abs() < 0.5 => true,
-            Some((shift, ..)) if self.list.reveal_last.get().is_some_and(|last| (last - shift).abs() < 0.5) => true,
-            Some((shift, raw, landed)) => {
+            Some(shift) if shift.abs() < 0.5 => true,
+            Some(shift) if self.list.reveal_last.get().is_some_and(|last| (last - shift).abs() < 0.5) => true,
+            Some(shift) => {
                 self.list.reveal_last.set(Some(shift));
-                let now = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
                 self.list_state.scroll_by(px(shift));
-                let left_at = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
-                self.list.revealed.set(Some((left_at, now + raw, landed)));
                 false
             }
             None => {
@@ -796,6 +766,15 @@ impl WaftApp {
         cx.notify();
     }
 
+    /// The user can retry at once with the button, or scroll away and return to the end.
+    pub(super) fn resume_automatic_paging(&mut self) {
+        let Some(count) = self.list.failed_more_at else { return };
+        let end = self.rows.len() - usize::from(matches!(self.rows.last(), Some(Row::More)));
+        if count != self.mailbox.threads.len() || self.drawn_row_range().end + 5 < end {
+            self.list.failed_more_at = None;
+        }
+    }
+
     /// From a row being drawn: the end of the list in view loads more (MessageList: the last
     /// row drawn, overscan included, within six of the end).
     pub(super) fn row_drawn(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -823,6 +802,10 @@ impl WaftApp {
             .child(
                 div()
                     .id("load-more")
+                    .relative()
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .children(super::mail::probe::probe("list-load-more"))
                     .rounded(px(9999.))
                     .bg(t.wash)
                     .px(px(16.))
@@ -1198,25 +1181,6 @@ impl WaftApp {
         }
     }
 
-    /// MessageList's `copyOtp`: the code copied, 验证码 … 已复制, and after 600 ms the card
-    /// says 复制 again and the conversation is marked read without a toast of its own.
-    pub(super) fn copy_list_otp(&mut self, id: String, code: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-        self.list.otp_copied = true;
-        let title = self.lang.tf("验证码 {0} 已复制", &[&code]);
-        self.toast(ToastKind::Success, title, None, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(600)).await;
-            let _ = this.update(cx, |app, cx| {
-                app.list.otp_copied = false;
-                app.apply_quietly(vec![id], ThreadAction::Read, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// `bootstrap`'s `refreshFolders`: the folders and their counts, read off the UI thread
     /// once the window shows the list (Mailbox::open leaves them out). The sidebar shows its
     /// counts and labels when they arrive, as the app's do after its list.
@@ -1414,7 +1378,7 @@ mod tests {
     }
 
     /// `n` conversations, newest first, from `start`.
-    fn page(start: usize, n: usize) -> Vec<Thread> {
+    pub(super) fn page(start: usize, n: usize) -> Vec<Thread> {
         (start..start + n).map(|i| thread(&format!("t{i:05}"), 1_000_000 - i as i64)).collect()
     }
 
@@ -1436,17 +1400,6 @@ mod tests {
     fn opened() -> (ListData, Vec<Thread>) {
         let threads = page(0, PAGE_SIZE);
         (ListData::new(&threads, true), threads)
-    }
-
-    /// t16: the list starts at y 141.5, so WebKit's whole pixel `scrollTop` leaves the rows
-    /// at half pixels, drawn a half pixel lower at 1x and where they are at 2x.
-    #[test]
-    fn revealed_rows_land_on_device_pixels_as_webkit_paints_them() {
-        assert_eq!(snap_to_device(727.5, 1.), 728.);
-        assert_eq!(snap_to_device(727.5, 2.), 727.5);
-        assert_eq!(snap_to_device(727.25, 2.), 727.5);
-        assert_eq!(snap_to_device(727.2, 1.), 727.);
-        assert_eq!(snap_to_device(727.5, 0.), 728.);
     }
 
     #[test]
@@ -1531,6 +1484,21 @@ mod tests {
         let (rows, _) = replaced(list.finish(&r, Ok(page(0, PAGE_SIZE)), &rows));
         assert_eq!(rows.len(), PAGE_SIZE);
         assert!(!list.has_more);
+    }
+
+    #[test]
+    fn a_failed_page_waits_for_a_retry_instead_of_loading_on_every_paint() {
+        let (mut list, threads) = opened();
+        let request = read(list.begin_more(Some(ListScope::inbox())));
+        let done = list.finish(&request, Err("temporarily unavailable".into()), &threads);
+        assert!(matches!(done, Done::MoreFailed(_)));
+        assert!(list.settled() && list.has_more);
+        assert!(!list.wants_more(), "redrawing the same footer must not send another request");
+        let retry = read(list.begin_more(Some(ListScope::inbox())));
+        assert_eq!(retry.before(), request.before());
+        let done = list.finish(&retry, Ok(page(PAGE_SIZE, PAGE_SIZE + 1)), &threads);
+        assert!(matches!(done, Done::Appended(ref rows) if rows.len() == PAGE_SIZE));
+        assert!(list.wants_more());
     }
 
     #[test]

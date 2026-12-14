@@ -477,6 +477,14 @@ pub(crate) fn style(
 
     // Convert font size and line height
     let font_size = font_styles.font_size.used_size.0.px();
+    // WAFTMAIL: WebKit's minimum logical font size applies only to text
+    // originally 9px and up that has fallen below 9px through CSS zoom.
+    #[cfg(target_os = "macos")]
+    let font_size = if font_size < 9.0 && style.effective_zoom.unzoom(font_size) >= 9.0 {
+        9.0
+    } else {
+        font_size
+    };
     let line_height = match font_styles.line_height {
         stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
         stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),

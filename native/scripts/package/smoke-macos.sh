@@ -2,7 +2,7 @@
 # Checks a native client DMG made by scripts/package/package.sh, as the desktop's
 # .github/scripts/verify-macos-installer.sh checks the desktop's:
 #
-#   scripts/package/smoke-macos.sh DMG ARCH [--branded] [--ci-install OUT]
+#   scripts/package/smoke-macos.sh DMG ARCH [--branded] [--ci-install OUT | --isolated-install OUT]
 #
 # Always (any Mac, nothing installed or started): the disk image holds one app and the
 # Applications link, the app is ARCH (arm64 or x86_64) with the system icon and the ICNS
@@ -12,8 +12,14 @@
 # --ci-install OUT (GitHub-hosted runners only, test flavour only): the app is installed by
 # copying it out of the image into a folder of the runner's temporary directory (never
 # /Applications), started on a new data directory until its window shows, started again with no
-# arguments, when an installed copy opens <Application Support>/app.waft.native, then removed
-# with its data. Screenshots go to OUT.
+# arguments, when an installed copy opens <Application Support>/app.waft.native; then upgraded
+# over the top as the native updater upgrades it (the updater archive next to the DMG, unpacked
+# beside the installed app and swapped in for it: waftmail-core's install_app_bundle), which
+# must leave both data directories as they were and start on the same data; then removed with
+# its data. Screenshots go to OUT.
+# --isolated-install OUT: a local test of the same install, swap, restart and removal.
+# Every launch uses an explicit temporary --data-dir and credentials in memory. The
+# no-argument launch and checks of the real platform directories remain CI-only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
@@ -22,17 +28,19 @@ repo=$(cd "$native/.." && pwd)
 fail() { echo "::error::$*" >&2; exit 1; }
 dmg=${1:-}
 arch=${2:-}
-[[ -f "$dmg" && "$arch" =~ ^(arm64|x86_64)$ ]] || fail "usage: $0 DMG arm64|x86_64 [--branded] [--ci-install OUT]"
+[[ -f "$dmg" && "$arch" =~ ^(arm64|x86_64)$ ]] || fail "usage: $0 DMG arm64|x86_64 [--branded] [--ci-install OUT | --isolated-install OUT]"
 shift 2
-branded=0 install_out=""
+branded=0 install_out="" install_mode=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --branded) branded=1; shift ;;
-    --ci-install) install_out=${2:?}; shift 2 ;;
+    --ci-install|--isolated-install)
+      [ -z "$install_mode" ] || fail "choose one install mode"
+      install_mode=$1 install_out=${2:?}; shift 2 ;;
     *) fail "unknown option $1" ;;
   esac
 done
-if [ -n "$install_out" ] && [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted || ! -d "${RUNNER_TEMP:-}" || "$(uname -m)" != "$arch" ]]; then
+if [ "$install_mode" = --ci-install ] && [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted || ! -d "${RUNNER_TEMP:-}" || "$(uname -m)" != "$arch" ]]; then
   fail "--ci-install runs on a GitHub-hosted runner of the package's architecture only"
 fi
 
@@ -101,19 +109,26 @@ else
 fi
 
 [ -n "$install_out" ] || exit 0
-[ "$flavour" = test ] || fail "only the test flavour is installed and started on a runner"
+[ "$flavour" = test ] || fail "only the test flavour can be installed and started"
+[ "$(uname -m)" = "$arch" ] || fail "install tests must run on the package's architecture"
 
 mkdir -p "$install_out"
-data_home="$HOME/Library/Application Support"
-default_dir="$data_home/$identifier"
-[ ! -e "$default_dir" ] || fail "$default_dir exists already; use a fresh runner"
-desktop_before=$([ -e "$data_home/app.waftmail.desktop" ] && echo yes || echo no)
-install_dir=$(mktemp -d "$RUNNER_TEMP/waft-native-installed.XXXXXX")
+work=${TMPDIR:-/tmp}
+if [ "$install_mode" = --ci-install ]; then
+  work="$RUNNER_TEMP"
+  data_home="$HOME/Library/Application Support"
+  default_dir="$data_home/$identifier"
+  [ ! -e "$default_dir" ] || fail "$default_dir exists already; use a fresh runner"
+  desktop_before=$([ -e "$data_home/app.waftmail.desktop" ] && echo yes || echo no)
+fi
+install_dir=$(mktemp -d "$work/waft-native-installed.XXXXXX")
+data="$install_dir/data"
+mkdir "$data" "$install_dir/home"
 ditto "$app" "$install_dir/$product.app"
 installed="$install_dir/$product.app/Contents/MacOS/$bin"
 pid=""
 stop() { if [ -n "$pid" ]; then kill "$pid" 2> /dev/null || true; wait "$pid" 2> /dev/null || true; pid=""; fi; }
-trap 'stop; cleanup' EXIT
+trap 'stop; rm -rf "$install_dir"; cleanup' EXIT
 
 # Started from its installed place, until its window is on screen; then a screenshot.
 await_window() {
@@ -131,14 +146,14 @@ await_window() {
   echo "$name: the installed app showed its window $window"
 }
 
-data=$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")
-"$installed" --data-dir "$data" > "$install_out/data-dir.log" 2>&1 &
+HOME="$install_dir/home" CFFIXED_USER_HOME="$install_dir/home" "$installed" --data-dir "$data" > "$install_out/data-dir.log" 2>&1 &
 pid=$!
 await_window data-dir
 stop
 [ -s "$data/waftmail.sqlite" ] || fail "the installed app made no database in its --data-dir"
 
-# No arguments: an installed copy of the test flavour keeps its mail in its own folder.
+# No arguments: only on a fresh CI runner.
+if [ "$install_mode" = --ci-install ]; then
 "$installed" > "$install_out/default.log" 2>&1 &
 pid=$!
 await_window default
@@ -147,8 +162,39 @@ stop
 desktop_after=$([ -e "$data_home/app.waftmail.desktop" ] && echo yes || echo no)
 [ "$desktop_before" = "$desktop_after" ] || fail "the test flavour created the desktop app's data directory"
 echo "Verified the installed copy opens $default_dir and leaves the desktop app's data alone."
+fi
+
+# Upgraded over the top, as the native updater does it: the updater archive made with this DMG
+# (`<Product>.app.tar.gz`, `<Product>_x64.app.tar.gz` on Intel) unpacked next to the installed
+# app, then swapped in for it. The data directories are checked before anything starts again.
+archive="$(dirname "$dmg")/$product.app.tar.gz"
+[ "$arch" = x86_64 ] && archive="$(dirname "$dmg")/${product}_x64.app.tar.gz"
+[ -s "$archive" ] || fail "no updater archive $archive next to the DMG"
+snapshot() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256); }
+data_before=$(snapshot "$data")
+if [ "$install_mode" = --ci-install ]; then default_before=$(snapshot "$default_dir"); fi
+staging=$(mktemp -d "$install_dir/.update.XXXXXX")
+tar -xzf "$archive" -C "$staging"
+[ -x "$staging/$product.app/Contents/MacOS/$bin" ] || fail "the updater archive has no $product.app/Contents/MacOS/$bin"
+mv "$install_dir/$product.app" "$staging/replaced.app"
+mv "$staging/$product.app" "$install_dir/$product.app"
+rm -rf "$staging"
+installed_apps=("$install_dir"/*.app)
+[ "${#installed_apps[@]}" = 1 ] || fail "the upgrade left ${#installed_apps[@]} apps where one was installed"
+codesign --verify --deep --strict "$install_dir/$product.app"
+[ "$(snapshot "$data")" = "$data_before" ] || fail "the upgrade changed the --data-dir"
+if [ "$install_mode" = --ci-install ]; then
+  [ "$(snapshot "$default_dir")" = "$default_before" ] || fail "the upgrade changed $default_dir"
+fi
+HOME="$install_dir/home" CFFIXED_USER_HOME="$install_dir/home" "$installed" --data-dir "$data" > "$install_out/upgraded.log" 2>&1 &
+pid=$!
+await_window upgraded
+stop
+[ -s "$data/waftmail.sqlite" ] || fail "the upgraded app lost the database in its --data-dir"
+echo "Verified the upgrade over the installed copy: one app, data untouched, starts on the same data."
 
 # Removed, with what it made.
-rm -rf "$install_dir" "$data" "$default_dir"
+rm -rf "$install_dir"
+if [ "$install_mode" = --ci-install ]; then rm -rf "$default_dir"; fi
 [ ! -e "$installed" ] || fail "the app could not be removed"
 echo "Removed the installed copy and its data."

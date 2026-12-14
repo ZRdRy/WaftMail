@@ -204,6 +204,12 @@ pub(crate) struct AddAccount {
     focused: Option<Field>,
     /// A screenshot: the steps shown without their entrance.
     still: bool,
+    /// The close button has the focus, as Radix's dialog gives it on opening (its first
+    /// tabbable element), until a field takes it or the pointer goes down.
+    close_focused: bool,
+    /// Its tooltip, 关闭添加邮箱, which Radix opens as the button takes that focus; the
+    /// pointer going down anywhere or Escape closes it (Escape then goes no further).
+    close_tip: bool,
     popup: Option<Popup>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -556,6 +562,8 @@ impl WaftApp {
             inputs,
             focused: None,
             still: false,
+            close_focused: true,
+            close_tip: true,
             popup: None,
             scroll: ScrollHandle::new(),
             focus,
@@ -594,6 +602,8 @@ impl WaftApp {
             }
             InputEvent::Focused => {
                 state.focused = Some(field);
+                state.close_focused = false;
+                state.close_tip = false;
                 cx.notify();
             }
             InputEvent::Blurred => {
@@ -1163,8 +1173,25 @@ impl WaftApp {
         }
         if key == "escape" {
             cx.stop_propagation();
+            // The tooltip is the topmost layer: Escape closes only it.
+            if state.close_tip {
+                state.close_tip = false;
+                cx.notify();
+                return;
+            }
+            self.close_add_account(window, cx);
+            return;
+        }
+        // The focused close button takes Return and Space as a button does.
+        if state.close_focused && matches!(key, "enter" | "space") && state.focus.is_focused(window) {
+            cx.stop_propagation();
             self.close_add_account(window, cx);
         }
+    }
+
+    /// Whether 关闭添加邮箱's tooltip shows (the close button focused as the dialog opened).
+    pub(crate) fn add_account_close_tip(&self) -> bool {
+        self.mail.add_account.as_ref().is_some_and(|s| s.close_tip)
     }
 
     fn open_add_account_popup(&mut self, id: &'static str, choices: Vec<(String, String)>, current: String, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1233,6 +1260,11 @@ impl WaftApp {
             .child(header)
             .child(body);
         let popup = self.render_add_account_popup(window, cx);
+        let close_tip = self.render_close_tip();
+        // The button's place is known once it has been drawn: draw again for the tooltip.
+        if close_tip.is_none() && self.mail.add_account.as_ref().is_some_and(|s| s.close_tip) {
+            window.request_animation_frame();
+        }
         let focus = state.focus.clone();
         Some(
             deferred(
@@ -1251,13 +1283,73 @@ impl WaftApp {
                     .key_context("AddAccount")
                     .track_focus(&focus)
                     .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.add_account_key_down(e, window, cx)))
+                    // The pointer going down anywhere closes the close button's tooltip (its
+                    // trigger's `onPointerDown`, or the layer's outside press) and, as WebKit
+                    // gives the focus to no button on a click, takes the focus off the button.
+                    .capture_any_mouse_down(cx.listener(|app, _: &MouseDownEvent, _, cx| {
+                        if let Some(state) = app.mail.add_account.as_mut() {
+                            if state.close_tip || state.close_focused {
+                                state.close_tip = false;
+                                state.close_focused = false;
+                                cx.notify();
+                            }
+                        }
+                    }))
                     // A press beside the dialog closes it (Radix's outside press).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, window, cx| app.close_add_account(window, cx)))
                     .child(panel)
+                    .children(close_tip)
                     .children(popup),
             )
             .with_priority(2)
             .into_any_element(),
+        )
+    }
+
+    /// 关闭添加邮箱 over the focused close button: PressButton's Radix tooltip (`side="top"`,
+    /// `sideOffset={6}`, centred; `rounded-md border border-strong surface-elevated px-2 py-1
+    /// text-[11px] font-medium shadow-md`), drawn as the compose tooltips are.
+    fn render_close_tip(&self) -> Option<AnyElement> {
+        let state = self.mail.add_account.as_ref()?;
+        if !state.close_tip {
+            return None;
+        }
+        let button = state.bounds.borrow().get("close").copied()?;
+        let t = self.theme();
+        let shadow = if t.dark {
+            [Shadow(0., 10., 28., 0., rgba(0, 0, 0, 0.40), false), Shadow(0., 0., 0., 0.5, rgba(255, 255, 255, 0.08), true)]
+        } else {
+            [Shadow(0., 8., 24., 0., rgba(15, 18, 28, 0.08), false), Shadow(0., 0., 0., 0.5, rgba(15, 18, 28, 0.06), false)]
+        };
+        // 16.5px of text, 4px above and below it and a 1px border: 26.5px tall.
+        let height = 26.5;
+        let center = f32::from(button.center().x);
+        let tip = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border_strong)
+            .bg(t.surface_elevated)
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(11.))
+            .line_height(px(16.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.ink)
+            .shadow(shadows(&shadow))
+            .child(self.lang.t("关闭添加邮箱"));
+        Some(
+            div()
+                .absolute()
+                .left(px(center - 200.))
+                .top(px(f32::from(button.top()) - 6. - height))
+                .w(px(400.))
+                .flex()
+                .justify_center()
+                .child(tip)
+                .into_any_element(),
         )
     }
 
@@ -1313,6 +1405,10 @@ impl WaftApp {
             .child(left)
             .child(
                 icon_button(t, "add-account-close", "x", 16., lang.t("关闭添加邮箱"), false, None, false)
+                    .child({
+                        let bounds = state.bounds.clone();
+                        canvas(move |b, _, _| { bounds.borrow_mut().insert("close", b); }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+                    })
                     .on_click(cx.listener(|app, _, window, cx| app.close_add_account(window, cx))),
             )
     }

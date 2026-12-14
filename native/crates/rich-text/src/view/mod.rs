@@ -244,6 +244,26 @@ fn is_image_path(p: &std::path::Path) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "svg" | "ico" | "avif")
 }
 
+/// The editor models WebKit's Mac keymap. Windows and Linux use Ctrl for commands and
+/// for word navigation, and Ctrl+Home/End for the document edges. Leave AltGr alone.
+fn editing_key(ks: &Keystroke, mac: bool) -> std::borrow::Cow<'_, Keystroke> {
+    let m = ks.modifiers;
+    if mac || !m.control || m.alt || m.platform {
+        return std::borrow::Cow::Borrowed(ks);
+    }
+    let mut key = ks.clone();
+    key.modifiers.control = false;
+    match ks.key.as_str() {
+        "left" | "right" | "up" | "down" | "backspace" | "delete" => key.modifiers.alt = true,
+        "home" | "end" => {
+            key.key = if ks.key == "home" { "up" } else { "down" }.into();
+            key.modifiers.platform = true;
+        }
+        _ => key.modifiers.platform = true,
+    }
+    std::borrow::Cow::Owned(key)
+}
+
 /// The DOM `KeyboardEvent` a GPUI keystroke corresponds to on macOS (US layout).
 fn key_event_for(ks: &Keystroke) -> Option<KeyEvent> {
     let m = &ks.modifiers;
@@ -594,9 +614,10 @@ impl RichTextEditor {
         if self.marked.is_some() {
             return;
         }
-        let ks = &ev.keystroke;
+        let key = editing_key(&ev.keystroke, cfg!(target_os = "macos"));
+        let ks = key.as_ref();
         let m = ks.modifiers;
-        if ks.key == "enter" && m.platform && !m.control && !m.alt {
+        if ks.key == "enter" && (m.platform || m.control) && !m.alt {
             cx.stop_propagation();
             cx.emit(RichTextEvent::Send);
             return;
@@ -1366,6 +1387,29 @@ mod tests {
 
     fn cmd() -> Modifiers {
         Modifiers { platform: true, ..Default::default() }
+    }
+
+    #[test]
+    fn pc_keyboard_uses_ctrl_for_the_same_editing_commands() {
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        let mut e = Editor::new("<p>draft</p>");
+        e.set_selection(Selection::text(1, 6));
+        let bold = keystroke("b", ctrl, None);
+        let ev = key_event_for(&editing_key(&bold, false)).unwrap();
+        assert!(e.key_event(&ev, None).handled);
+        assert_eq!(e.html(), "<p><strong>draft</strong></p>");
+        let undo = keystroke("z", ctrl, None);
+        assert!(e.key_event(&key_event_for(&editing_key(&undo, false)).unwrap(), None).handled);
+        assert_eq!(e.html(), "<p>draft</p>");
+        for key in ["enter", "c", "v", "x", "a"] {
+            let stroke = keystroke(key, ctrl, None);
+            assert_eq!(editing_key(&stroke, false).modifiers, cmd());
+            assert_eq!(editing_key(&stroke, true).modifiers, ctrl);
+        }
+        let altgr = keystroke("q", Modifiers { alt: true, ..ctrl }, Some("@"));
+        assert_eq!(editing_key(&altgr, false).modifiers, altgr.modifiers);
+        assert!(editing_key(&keystroke("left", ctrl, None), false).modifiers.alt);
+        assert_eq!(editing_key(&keystroke("end", ctrl, None), false).key, "down");
     }
 
     #[test]

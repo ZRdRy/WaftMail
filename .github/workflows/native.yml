@@ -7,7 +7,7 @@ name: Native client
 
 on:
   push:
-    branches: [codex/gpui-native-rewrite]
+    branches: [codex/gpui-native-rewrite, codex/gpui-acceptance-20261214]
     paths:
       - "native/**"
       # waftmail-core compiles the desktop app's own sources in place, and the desktop job
@@ -38,6 +38,7 @@ jobs:
             runner: macos-26
             target: aarch64-apple-darwin
             compare: true
+            gpui_tests: true
           # The Intel runner lost its connection to GitHub while building with as many
           # compilers as cores (run 49114078088): two at a time, with more time to do it.
           - name: macOS (Intel)
@@ -54,6 +55,7 @@ jobs:
           - name: Linux (x64)
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            gpui_tests: true
     defaults:
       run:
         shell: bash
@@ -183,7 +185,7 @@ jobs:
           cargo test --release --locked --no-fail-fast \
             -p waftmail-core -p waftmail-mail-html -p waftmail-mail-view \
             -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
-            -p waftmail-keychain -p waftmail-dirs \
+            -p waftmail-keychain -p waftmail-dirs -p waftmail-mail-print -p waftmail-avif \
             -- --exact $skip 2>&1 | tee "$RESULTS/unit.log"
 
       # The app started against loopback servers, driving its own window: Metal on the macOS
@@ -197,6 +199,14 @@ jobs:
       - name: Known failures
         if: (success() || failure()) && steps.build.outcome == 'success'
         run: scripts/ci/test-lists.sh known "$RUNNER_OS" 2>&1 | tee "$RESULTS/known.log"
+
+      # The vendored GPUI's own unit tests (`--lib --features test-support`), WaftMail's patches
+      # among them, in a copy that is a workspace of its own (scripts/test-gpui.sh; it fetches
+      # three test files from github.com/zed-industries/gpui). Apple silicon and Linux only: the
+      # Windows runner's Git Bash has no rsync, and the Intel runner is already the slowest job.
+      - name: Vendored GPUI unit tests
+        if: matrix.gpui_tests && (success() || failure()) && steps.build.outcome == 'success'
+        run: scripts/test-gpui.sh 2>&1 | tee "$RESULTS/gpui.log"
 
       - name: Start the app and take screenshots
         if: (success() || failure()) && steps.build.outcome == 'success'
@@ -535,6 +545,7 @@ jobs:
           scripts/package/package.sh --flavour test --target "$TARGET" --out "$PACKAGES/test"
 
       - name: Install, start and uninstall the test flavour
+        id: smoke
         env:
           ARCH: ${{ matrix.arch }}
           SHOTS: ${{ runner.temp }}/waft-native-package-shots
@@ -552,6 +563,7 @@ jobs:
           esac
 
       - name: Build, bundle and inspect the production flavour
+        id: production-package
         if: (success() || failure()) && steps.test-package.outcome == 'success'
         env:
           TARGET: ${{ matrix.target }}
@@ -587,6 +599,27 @@ jobs:
           name: waftmail-native-package-screenshots-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-package-shots
           if-no-files-found: ignore
+          retention-days: 7
+
+      # The package steps' outcomes for the summary of all jobs (no test logs: results.sh writes
+      # only the job and outcome lines).
+      - name: Record the results for the summary of all jobs
+        if: always()
+        env:
+          JOB_NAME: Package (${{ matrix.name }})
+          OUTCOME_TEST_PACKAGE: ${{ steps.test-package.outcome }}
+          OUTCOME_INSTALL_SMOKE: ${{ steps.smoke.outcome }}
+          OUTCOME_PRODUCTION_PACKAGE: ${{ steps.production-package.outcome }}
+        run: |
+          results="$(cd "$RUNNER_TEMP" && pwd)/waft-package-results"
+          mkdir -p "$results"
+          sh scripts/ci/results.sh "$results" > "$results/results.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-package-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-package-results/results.tsv
+          if-no-files-found: warn
           retention-days: 7
 
   # One table for the whole run: every job's result, build, release-binary check and test

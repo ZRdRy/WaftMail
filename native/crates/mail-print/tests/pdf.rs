@@ -492,9 +492,18 @@ fn pictures_of_pages_look_like_the_vector_pdf() {
     for index in 0..printed.pages {
         let (Some(a), Some(b)) = (pdf_page_pixels(&vector, index, 2.0), pdf_page_pixels(&pictures, index, 2.0)) else { return };
         let (mean, worst, at) = page_difference(&a, &b);
-        eprintln!("page {}: mean difference {mean:.3}, worst 12px block {worst:.1} at {at:?}", index + 1);
-        assert!(mean < 1.5, "page {}: the pictures differ from the vector page by {mean:.3} on average", index + 1);
-        assert!(worst < 24.0, "page {}: the 12 px block at {at:?} differs by {worst:.1}", index + 1);
+        // All the ink each page has (how far from white): the same text, rules and pictures.
+        let ink = |p: &(usize, usize, Vec<u8>)| p.2.iter().map(|v| 255 - *v as u64).sum::<u64>() as f64;
+        let ratio = ink(&b) / ink(&a);
+        eprintln!("page {}: mean difference {mean:.3}, worst 12px block {worst:.1} at {at:?}, ink {ratio:.3} of the vector page's", index + 1);
+        // Measured (2026-12-14): page 1 1.79 on average, 32 at worst, 0.95 of the ink; page 2
+        // (all text) 4.14, 35, 0.84 - from glyph edges alone: Quartz draws glyphs heavier than
+        // their outlines filled, the pictures are the outlines (as Chromium and Cairo draw
+        // them). A glyph a pixel off, or missing, gives blocks over 100 (PingFang's missing
+        // CJK gave 174), and a missing line of text takes several per cent of the ink.
+        assert!(mean < 5.0, "page {}: the pictures differ from the vector page by {mean:.3} on average", index + 1);
+        assert!(worst < 48.0, "page {}: the 12 px block at {at:?} differs by {worst:.1}", index + 1);
+        assert!((0.8..1.2).contains(&ratio), "page {}: the pictures have {ratio:.3} of the vector page's ink", index + 1);
     }
 }
 

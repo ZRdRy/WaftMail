@@ -580,6 +580,10 @@ impl MetalRenderer {
         // exactly as before, in one pass.
         let mut backdrops = backdrop_work(scene, texture, viewport_size);
         let command_buffer = if backdrops.is_empty() {
+            // The filtered path retires unused textures at the end of a frame. Do the
+            // same on the first plain frame after a sheet closes. In-flight command
+            // buffers retain their own references until the GPU has finished with them.
+            self.backdrop_textures.clear();
             self.draw_primitives_to_texture(
                 scene,
                 &instance_bindings,
@@ -2967,6 +2971,28 @@ mod tests {
         assert!(backdrop.order <= order(0x00ff00));
         assert!(order(0x00ff00) < backdrop.composite_order);
         assert!(backdrop.composite_order <= order(0xffffff));
+    }
+
+    #[test]
+    fn a_plain_frame_releases_backdrop_textures_and_a_new_sheet_can_blur_again() {
+        let pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
+        let mut renderer = MetalRenderer::new_headless(pool).unwrap();
+        for blurred in [true, false, true] {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(device_bounds(0., 0., 32., 32.), 0x000000));
+            scene.insert_primitive(solid_quad(device_bounds(32., 0., 32., 32.), 0xffffff));
+            if blurred {
+                scene.start_backdrop(backdrop(device_bounds(0., 0., 64., 32.), 4., 1.));
+                scene.end_backdrop();
+                scene.end_backdrop_root();
+            }
+            scene.finish();
+            let image = renderer
+                .render_scene_to_image(&scene, size(DevicePixels(64), DevicePixels(32)))
+                .unwrap();
+            assert_eq!(renderer.backdrop_textures.is_empty(), !blurred);
+            assert_near(rgb_at(&image, 31, 16), [if blurred { 115 } else { 0 }; 3], 6, "sheet edge");
+        }
     }
 
     #[test]

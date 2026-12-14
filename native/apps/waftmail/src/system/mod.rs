@@ -181,6 +181,9 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         .detach();
     }
     // Like Tauri's: the app ends when its last window has closed (a hidden one still counts).
+    // Not GPUI's own rule, which on Windows and Linux quits when the last window is gone,
+    // the main window let go in the background included (release.rs).
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
     cx.on_window_closed(|cx, _| {
         let released = cx.try_global::<System>().is_some_and(|s| s.released);
         if cx.windows().is_empty() && !released {
@@ -258,6 +261,7 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
     };
     #[cfg(target_os = "linux")]
     linux::forget();
+    window::opened(&main, cx);
     if let Some(system) = system_mut(cx) {
         system.main = Some(main);
     }

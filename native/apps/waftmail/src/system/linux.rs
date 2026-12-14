@@ -81,3 +81,15 @@ pub fn hidden() -> bool {
 pub fn forget() {
     HIDDEN.store(false, Ordering::SeqCst);
 }
+
+/// Whether the window is mapped and seen by the window manager (map state Viewable): a
+/// window GPUI opens is mapped whether or not it was asked to show, and is withdrawn only
+/// once it is there (`window::opened`).
+pub fn viewable(xid: u32) -> bool {
+    use x11rb::protocol::xproto::MapState;
+    let Some((conn, _)) = connection() else { return false };
+    conn.get_window_attributes(xid)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+}

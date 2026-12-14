@@ -1,8 +1,9 @@
 //! The compose window's toasts: its own sonner `<Toaster>` (ComposeWindowRoot), with the
 //! options and look of the main window's (bottom-right, rich colours, a close button, 12px
 //! corners, 12.5px text; see `app/toast.rs`). Compose toasts carry no actions. Simplified:
-//! the newest toast in front and up to two behind it, shrunk 5% each and raised 14px, without
-//! the hover spread or the enter and leave animations. Their timers stop as sonner's do, while
+//! the newest toast in front and up to two behind it, shrunk 5% each and raised 14px; hovering
+//! the stack spreads it out 14px apart, with the main window's transition. Without the enter and
+//! leave animations. Their timers stop as sonner's do, while
 //! the pointer is over the stack or down on it, or the window isn't shown, and go on with the
 //! time they had left (`expanded`, `interacting`, `visibilitychange`).
 
@@ -44,6 +45,8 @@ pub struct Toasts {
     hidden: bool,
     /// The pointer is over the stack (`expanded`).
     hovered: bool,
+    /// When `hovered` last changed, for the spread-out transition.
+    hover_changed: Option<Instant>,
     /// The pointer went down on the stack and hasn't come up on it again (`interacting`).
     pressed: bool,
 }
@@ -139,8 +142,10 @@ impl ComposeWindow {
     /// The pointer over the stack or off it; sonner's `onMouseLeave` keeps it expanded while
     /// the pointer is down.
     fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if hovered || !self.toasts.pressed {
+        if (hovered || !self.toasts.pressed) && self.toasts.hovered != hovered {
+            self.toasts.hover_changed = Some(Instant::now());
             self.set_toasts_paused_by(|toasts| toasts.hovered = hovered, cx);
+            cx.notify();
         }
     }
 
@@ -183,12 +188,24 @@ impl ComposeWindow {
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let height = 2. * PADDING + 2. + 18.75;
+        // How spread out the stack is: 0 collapsed, 1 hovered (app/toast.rs).
+        let spread = {
+            use crate::app::toast::{ease, progress, TRANSITION};
+            let p = self.toasts.hover_changed.map_or(1., |c| ease(progress(c, Instant::now(), TRANSITION)));
+            if self.toasts.hovered { p } else { 1. - p }
+        };
+        if spread > 0. && spread < 1. {
+            window.request_animation_frame();
+        }
         let mut layers = Vec::new();
         for (rank, toast) in self.toasts.list.iter().rev().take(3).enumerate() {
-            let scale = 1. - 0.05 * rank as f32;
+            let scale = 1. - 0.05 * rank as f32 * (1. - spread);
             let (w, h) = (WIDTH * scale, height * scale);
             let x = vw - OFFSET - WIDTH + (WIDTH - w) / 2.;
-            let center = vh - OFFSET - height / 2. - GAP * rank as f32;
+            // Collapsed, 14px up per toast in front; spread, a whole toast and 14px.
+            let lift = GAP * rank as f32 * (1. - spread) + (height + GAP) * rank as f32 * spread;
+            let center = vh - OFFSET - height / 2. - lift;
+            let content_opacity = if rank == 0 { 1. } else { spread };
             let y = center - h / 2.;
             let (bg, border, text) = colors(toast.kind);
             let id = toast.id;
@@ -201,10 +218,11 @@ impl ComposeWindow {
                     .border_color(border)
                     .bg(bg)
                     .shadow(shadows(&shadow))
-                    .when(rank == 0, |d| {
+                    .when(content_opacity > 0., |d| {
                         d.child(
                             div()
                                 .size_full()
+                                .opacity(content_opacity)
                                 .px(px(PADDING))
                                 .flex()
                                 .items_center()
@@ -228,7 +246,7 @@ impl ComposeWindow {
                         )
                     }),
             );
-            if rank == 0 {
+            if content_opacity > 0. {
                 card = card.child(
                     div()
                         .id(gpui::SharedString::from(format!("compose-toast-close-{id}")))
@@ -244,6 +262,7 @@ impl ComposeWindow {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .opacity(content_opacity)
                         .child(icon("toast-close", 12., text))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |view, _, _, cx| view.close_toast(id, cx))),
@@ -255,13 +274,14 @@ impl ComposeWindow {
         // The area the stack covers, for the pointer: the front toast and the edges of the two
         // behind it. Not occluding, so the toasts under it still take their clicks.
         let behind = self.toasts.list.len().min(3).saturating_sub(1) as f32;
+        let span = if self.toasts.hovered { height + (height + GAP) * behind } else { height + GAP * behind };
         let area = div()
             .id("compose-toaster")
             .absolute()
             .left(px(vw - OFFSET - WIDTH))
-            .top(px(vh - OFFSET - height - GAP * behind))
+            .top(px(vh - OFFSET - span))
             .w(px(WIDTH))
-            .h(px(height + GAP * behind))
+            .h(px(span))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| view.set_toasts_hovered(*hovered, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, cx| view.set_toasts_pressed(true, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| view.set_toasts_pressed(false, cx)));

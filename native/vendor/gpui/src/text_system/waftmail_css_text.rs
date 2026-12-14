@@ -85,7 +85,9 @@ mod waftmail_css_text_tests {
     fn rounds_up_to_layout_units() {
         assert_eq!(ceil_to_layout_unit(19.5), 19.5);
         assert_eq!(ceil_to_layout_unit(18.75), 18.75);
-        assert_eq!(ceil_to_layout_unit(79.95508), 80.0);
+        // 79.95508 is 5117.125 units of 1/64: up to 5118, 79.96875 (not 80).
+        assert_eq!(ceil_to_layout_unit(79.95508), 79.96875);
+        assert_eq!(ceil_to_layout_unit(79.99), 80.0);
         assert_eq!(ceil_to_layout_unit(37.20817), 37.21875);
         assert_eq!(ceil_to_layout_unit(0.0), 0.0);
     }

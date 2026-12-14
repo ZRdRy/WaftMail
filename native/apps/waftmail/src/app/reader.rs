@@ -246,8 +246,9 @@ impl WaftApp {
         if done {
             return style(toolbar, value).into_any_element();
         }
-        // Frames until it comes to rest, and one more to draw it there.
-        let left = fade.remaining(now) + std::time::Duration::from_millis(8);
+        // Frames until it comes to rest, and one more to draw it there: the whole transition,
+        // not the time left (see `Spring::span`).
+        let left = fade.span() + std::time::Duration::from_millis(8);
         gpui::AnimationExt::with_animation(
             toolbar,
             SharedString::from(format!("toolbar-glass-{generation}")),
@@ -569,6 +570,8 @@ impl WaftApp {
             div().mt(px(8.)).flex().child(
                 div()
                     .id(("quote-toggle", ix))
+                    .relative()
+                    .children(super::mail::probe::probe("reader-quote-toggle"))
                     .flex()
                     .items_center()
                     .gap(px(4.))

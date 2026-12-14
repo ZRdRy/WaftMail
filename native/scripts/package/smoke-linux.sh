@@ -9,8 +9,11 @@
 # The .deb: installed with apt (its Depends must be satisfiable), its binary, desktop entry and
 # icons checked, started in an X session (scripts/ci/x11-session.sh: Xvfb, D-Bus, Openbox) on a
 # new data directory until its window shows, started again with no arguments, when an installed
-# copy opens $XDG_DATA_HOME/app.waft.native, then removed with dpkg. The AppImage: unpacked and
-# started on a new data directory until its window shows. Screenshots go to OUT.
+# copy opens $XDG_DATA_HOME/app.waft.native; then installed again over itself (apt --reinstall:
+# dpkg unpacks the package over the installed one, as an upgrade does), which must leave one
+# package and the data directory as it was, and start on the same data; then removed with dpkg.
+# The AppImage: unpacked and started on a new data directory until its window shows.
+# Screenshots go to OUT.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
@@ -45,8 +48,24 @@ if [ -z "${WAFT_X11_SESSION:-}" ]; then
   echo "Installed $package: $binary, $desktop"
 
   status=0
-  WAFT_SMOKE_BINARY="$binary" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=deb \
+  data=$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")
+  WAFT_SMOKE_BINARY="$binary" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=deb WAFT_SMOKE_DATA="$data" \
     "$native/scripts/ci/x11-session.sh" "$0" || status=$?
+
+  # Installed again over itself, as an upgrade unpacks a package over the installed one.
+  if [ "$status" = 0 ]; then
+    snapshot() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+    before=$(snapshot "$data")
+    sudo apt-get install -y --reinstall "$deb"
+    [ "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed' ] || fail "$package is not installed after the upgrade"
+    [ "$(dpkg-query -W -f='${Package}\n' 'waft*' 2> /dev/null | grep -c .)" = 1 ] || fail "more than one Waft package after the upgrade"
+    [ -x "$binary" ] && [ -e "$desktop" ] || fail "the upgrade lost $binary or $desktop"
+    [ "$(snapshot "$data")" = "$before" ] || fail "the upgrade changed the data directory"
+    WAFT_SMOKE_BINARY="$binary" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=deb-upgraded WAFT_SMOKE_DATA="$data" \
+      "$native/scripts/ci/x11-session.sh" "$0" || status=$?
+    [ "$status" = 0 ] && echo "Verified the upgrade over the installed package: one package, data untouched, starts on the same data."
+  fi
+  rm -rf "$data"
 
   sudo dpkg --remove "$package"
   [ ! -e "$binary" ] || fail "$binary is still there after removal"
@@ -82,13 +101,14 @@ await_window() {
   echo "$shot: the installed app showed its window $window"
 }
 
-data=$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")
+# A data directory from outside (kept for the upgrade) or a new one.
+data=${WAFT_SMOKE_DATA:-$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")}
 "$binary" --data-dir "$data" > "$out/$name-data-dir.log" 2>&1 &
 pid=$!
 await_window "$name-data-dir"
 stop
 [ -s "$data/waftmail.sqlite" ] || fail "no database in the --data-dir"
-rm -rf "$data"
+[ -n "${WAFT_SMOKE_DATA:-}" ] || rm -rf "$data"
 
 if [ "$name" = deb ]; then
   # No arguments: an installed copy of the test flavour keeps its mail in its own folder.

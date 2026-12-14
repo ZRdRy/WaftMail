@@ -95,6 +95,13 @@ struct AppleTextSystemState {
     /// WAFTMAIL: by (font key, index of the face in its family), that face with the key's
     /// features and fallbacks. Only the face a font resolves to is made.
     featured_faces: FxHashMap<(FontKey, usize), FontId>,
+    /// WAFTMAIL: the font keys asked for so far, and by `native_font_key` of a face, the
+    /// face (family, index) with the key last asked for of a family holding it. A run CoreText
+    /// shapes with such a face (a fallback, another weight) is drawn from it with that key's
+    /// features and fallbacks, as when each new key made all its family's faces and their
+    /// PostScript names led to the latest.
+    font_keys_seen: FxHashSet<FontKey>,
+    run_faces: FxHashMap<String, ((String, Option<String>), usize, FontKey)>,
     has_color_glyphs: Vec<bool>,
     tab_paragraph_styles: FxHashMap<(FontId, Pixels), TabParagraphStyle>,
     /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
@@ -206,6 +213,8 @@ impl AppleTextSystem {
             system_ui_weights: FxHashMap::default(),
             family_faces: FxHashMap::default(),
             featured_faces: FxHashMap::default(),
+            font_keys_seen: FxHashSet::default(),
+            run_faces: FxHashMap::default(),
             has_color_glyphs: Vec::new(),
             tab_paragraph_styles: FxHashMap::default(),
             sized_fonts: FxHashMap::default(),
@@ -304,7 +313,7 @@ impl PlatformTextSystem for AppleTextSystem {
                     _ => lock.read_family(name)?,
                 };
                 let faces = std::sync::Arc::new(faces);
-                lock.family_faces.insert(family_key, faces.clone());
+                lock.family_faces.insert(family_key.clone(), faces.clone());
                 faces
             }
         };
@@ -323,6 +332,24 @@ impl PlatformTextSystem for AppleTextSystem {
                 stretch: Default::default(),
             },
         )?;
+        // A new key: its family's faces' PostScript names lead to this key's faces from now
+        // on (made when a run asks for one, `face_for_run`).
+        if lock.font_keys_seen.insert(font_key.clone()) {
+            for (face_ix, (face, postscript_name)) in faces.iter().enumerate() {
+                let key = native_font_key(&face.native_font(), postscript_name.clone());
+                lock.font_ids_by_postscript_name.remove(&key);
+                lock.run_faces.insert(key, (family_key.clone(), face_ix, font_key.clone()));
+            }
+            // TEMPORARY-FACES-AB: every face made at once, as before the cache (A/B check).
+            if std::env::var_os("WAFT_TEMP_FONT_ALL_FACES").is_some() {
+                for (face_ix, (face, postscript_name)) in faces.iter().enumerate() {
+                    let mut face = face.clone();
+                    apply_features_and_fallbacks(&mut face, &font.features, font.fallbacks.as_ref())?;
+                    let font_id = lock.register_face(name, face, postscript_name.clone());
+                    lock.featured_faces.insert((font_key.clone(), face_ix), font_id);
+                }
+            }
+        }
         let base = match lock.featured_faces.get(&(font_key.clone(), ix)) {
             Some(font_id) => *font_id,
             None => {
@@ -351,6 +378,14 @@ impl PlatformTextSystem for AppleTextSystem {
         Ok(font_id)
     }
 
+    fn forget_layout_caches(&self) {
+        let mut state = self.0.write();
+        state.sized_fonts = FxHashMap::default();
+        state.kana_fallbacks = FxHashMap::default();
+        state.cjk_fallbacks = FxHashMap::default();
+        state.tab_paragraph_styles = FxHashMap::default();
+    }
+
     /// WAFTMAIL: the system UI font made for `language` from now on (see
     /// `font_for_language`). Fonts already resolved keep their ids; families are loaded
     /// again for the new language.
@@ -363,6 +398,8 @@ impl PlatformTextSystem for AppleTextSystem {
         lock.font_selections.clear();
         lock.family_faces.clear();
         lock.featured_faces.clear();
+        lock.font_keys_seen.clear();
+        lock.run_faces.clear();
         lock.kana_fallbacks.clear();
         lock.cjk_fallbacks.clear();
     }
@@ -493,14 +530,20 @@ impl AppleTextSystemState {
     }
 
     /// WAFTMAIL: the face of a family already read whose `native_font_key` is `key`, with
-    /// its family's name.
-    fn read_face(&self, key: &str) -> Option<(String, FontKitFont, String)> {
-        self.family_faces.iter().find_map(|((name, _), faces)| {
-            faces.iter().find_map(|(face, postscript_name)| {
-                (native_font_key(&face.native_font(), postscript_name.clone()) == key)
-                    .then(|| (name.clone(), face.clone(), postscript_name.clone()))
-            })
-        })
+    /// the features and fallbacks of the key the family was last asked with, given an id.
+    fn face_for_run(&mut self, key: &str) -> Option<FontId> {
+        let (family_key, ix, font_key) = self.run_faces.get(key)?.clone();
+        if let Some(font_id) = self.featured_faces.get(&(font_key.clone(), ix)) {
+            let font_id = *font_id;
+            self.font_ids_by_postscript_name.insert(key.to_owned(), font_id);
+            return Some(font_id);
+        }
+        let (face, postscript_name) = self.family_faces[&family_key][ix].clone();
+        let mut face = face;
+        apply_features_and_fallbacks(&mut face, &font_key.font_features, font_key.font_fallbacks.as_ref()).ok()?;
+        let font_id = self.register_face(&family_key.0, face, postscript_name);
+        self.featured_faces.insert((font_key, ix), font_id);
+        Some(font_id)
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
@@ -521,12 +564,12 @@ impl AppleTextSystemState {
         let key = native_font_key(&requested_font, requested_font.postscript_name());
         if let Some(font_id) = self.font_ids_by_postscript_name.get(&key) {
             *font_id
-        } else if let Some((name, face, postscript_name)) = self.read_face(&key) {
+        } else if let Some(font_id) = self.face_for_run(&key) {
             // WAFTMAIL: a face of a family already read (a CoreText fallback such as the
             // reader's PingFang SC Semibold) is drawn from that face, as when every face of
             // a read family was registered, rather than from a Core Graphics copy of the run's
             // font, whose glyphs rasterise differently.
-            self.register_face(&name, face, postscript_name)
+            font_id
         } else {
             let font_id = FontId(self.fonts.len());
             self.font_ids_by_postscript_name.insert(key, font_id);
@@ -753,6 +796,9 @@ impl AppleTextSystemState {
         }
         let key = (font_id, f32::from(size).to_bits());
         if !self.kana_fallbacks.contains_key(&key) {
+            if self.kana_fallbacks.len() >= MAX_SIZED_FONTS {
+                self.kana_fallbacks.clear();
+            }
             let fallback = self.kana_fallback(font_id, size);
             self.kana_fallbacks.insert(key, fallback);
         }
@@ -793,6 +839,9 @@ impl AppleTextSystemState {
         }
         let key = (font_id, f32::from(size).to_bits());
         if !self.cjk_fallbacks.contains_key(&key) {
+            if self.cjk_fallbacks.len() >= MAX_SIZED_FONTS {
+                self.cjk_fallbacks.clear();
+            }
             let fallback = self.cjk_fallback(font_id, size);
             self.cjk_fallbacks.insert(key, fallback);
         }
@@ -978,9 +1027,15 @@ impl AppleTextSystemState {
             }
         }
         if let Some(first_run) = font_runs.first() {
+            let key = (first_run.font_id, font_size);
+            if self.tab_paragraph_styles.len() >= MAX_SIZED_FONTS
+                && !self.tab_paragraph_styles.contains_key(&key)
+            {
+                self.tab_paragraph_styles.clear();
+            }
             let paragraph_style = self
                 .tab_paragraph_styles
-                .entry((first_run.font_id, font_size))
+                .entry(key)
                 .or_insert_with(|| {
                     let mut space = CFMutableAttributedString::new();
                     space.replace_str(&CFString::new(" "), CFRange::init(0, 0));
@@ -1832,6 +1887,27 @@ mod tests {
             fonts.layout_line("a", size, &[FontRun { letter_spacing: Default::default(), font_id, len: 1 }]);
         }
         assert!(fonts.0.read().sized_fonts.len() <= MAX_SIZED_FONTS);
+        assert!(fonts.0.read().tab_paragraph_styles.len() <= MAX_SIZED_FONTS);
+    }
+
+    #[test]
+    fn forgetting_size_caches_preserves_existing_font_ids_and_metrics() {
+        let fonts = AppleTextSystem::new();
+        let font_id = fonts.font_id(&font("Helvetica")).unwrap();
+        let text = "a\t邮件かな";
+        let runs = [FontRun { letter_spacing: Default::default(), font_id, len: text.len() }];
+        let before = fonts.layout_line(text, px(16.), &runs);
+        assert!(!fonts.0.read().sized_fonts.is_empty());
+        fonts.forget_layout_caches();
+        {
+            let state = fonts.0.read();
+            assert!(state.sized_fonts.is_empty());
+            assert!(state.kana_fallbacks.is_empty());
+            assert!(state.cjk_fallbacks.is_empty());
+            assert!(state.tab_paragraph_styles.is_empty());
+        }
+        let after = fonts.layout_line(text, px(16.), &runs);
+        assert_eq!(after.width, before.width);
     }
 
     #[test]

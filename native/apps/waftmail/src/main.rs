@@ -29,9 +29,11 @@
 //!
 //! The end-to-end, screenshot and benchmark drivers (`--demo …`, the `*_e2e` and `demo`
 //! modules, `WAFT_E2E_ACK_DIR`, `WAFT_WEBDAV_E2E_*`, `WAFT_UPDATE_E2E_DAV_*`, `WAFT_PROBE_*`)
-//! are the default feature `e2e-drivers`. Packaged builds leave it off
-//! (`--no-default-features`, scripts/package/package.sh); the code only those drivers reach is
-//! then dead, never linked, and allowed as such here.
+//! are the default feature `e2e-drivers`, and so is everything that reads the source tree's
+//! fixtures: `--seed`, `--seed-large` and the sample mailbox of a run with no data directory.
+//! Packaged builds leave it off (`--no-default-features`, scripts/package/package.sh), so they
+//! never read the build machine's files; the code only those drivers reach is then dead, never
+//! linked, and allowed as such here.
 #![cfg_attr(not(feature = "e2e-drivers"), allow(dead_code, unused_imports, unused_variables))]
 
 mod app;
@@ -110,7 +112,6 @@ fn open_data_dir(
     dir: &std::path::Path,
     seed: bool,
     seed_large: Option<usize>,
-    root: &std::path::Path,
     web_storage: Option<&std::path::Path>,
     own: bool,
 ) -> anyhow::Result<model::Mailbox> {
@@ -130,8 +131,10 @@ fn open_data_dir(
     refuse(&dir)?;
     let core = waftmail_core::Core::open_at_startup(&dir)?;
     app::list_perf_phase("database open");
+    // Seeding reads the source tree's fixtures: only builds with the test drivers can.
+    #[cfg(feature = "e2e-drivers")]
     if !own && (seed || seed_large.is_some()) && core.list_accounts().map_err(|e| anyhow::anyhow!(e.message().to_owned()))?.is_empty() {
-        let (fixture, mail) = waftmail_core::sample::fixture_paths(root);
+        let (fixture, mail) = waftmail_core::sample::fixture_paths(&source_root());
         if let Some(count) = seed_large {
             let started = std::time::Instant::now();
             let seeded = waftmail_core::sample::seed_large_mailbox(&core, &fixture, &mail, count)
@@ -173,21 +176,32 @@ fn open_data_dir(
 
 /// Whether every account in the database is one of the seeded sample mailbox's (`--seed`):
 /// made-up addresses whose servers don't exist, so the mail code isn't started for them.
-fn sample_accounts_only(mailbox: &model::Mailbox, root: &std::path::Path) -> bool {
-    let (fixture, _) = waftmail_core::sample::fixture_paths(root);
-    let mut sample: Vec<(String, String)> = std::fs::read_to_string(fixture)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|json| json.get("accounts").and_then(|a| a.as_array()).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|a| Some((a.get("id")?.as_str()?.to_owned(), a.get("email")?.as_str()?.to_owned())))
-        .collect();
-    // The made-up mailbox `--seed-large` adds.
-    let (id, email) = waftmail_core::sample::LARGE_EXTRA_ACCOUNT;
-    sample.push((id.to_owned(), email.to_owned()));
+// (The sample accounts are known to the code, not read from the fixture file: a packaged app
+// never reads the build machine's source tree.)
+fn sample_accounts_only(mailbox: &model::Mailbox) -> bool {
     !mailbox.accounts.is_empty()
-        && mailbox.accounts.iter().all(|a| sample.iter().any(|(id, email)| *id == a.id && *email == a.email))
+        && mailbox.accounts.iter().all(|a| waftmail_core::sample::is_sample_account(&a.id, &a.email))
+}
+
+/// The `native/` directory of the source tree this was built from, where the sample mailbox's
+/// fixtures are: for `--seed`, `--seed-large` and the sample mailbox of a run with no data
+/// directory. Only the builds with the test drivers have it; a packaged build (no
+/// `e2e-drivers`) never reads the build machine's files.
+#[cfg(feature = "e2e-drivers")]
+fn source_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A run with no data directory (and no installed location, identity.rs): the sample mailbox
+/// from the source tree's fixtures, in a build with the test drivers. A packaged build has no
+/// sample mailbox and needs a data directory.
+#[cfg(feature = "e2e-drivers")]
+fn sample_mailbox() -> anyhow::Result<model::Mailbox> {
+    model::Mailbox::sample(&source_root())
+}
+#[cfg(not(feature = "e2e-drivers"))]
+fn sample_mailbox() -> anyhow::Result<model::Mailbox> {
+    anyhow::bail!("no data directory: start the installed app, or pass --data-dir DIR")
 }
 
 /// Where single-key shortcuts apply.
@@ -221,7 +235,10 @@ fn main() {
     #[cfg_attr(not(feature = "e2e-drivers"), allow(unused_mut))]
     let mut demo: Option<String> = None;
     let mut data_dir: Option<PathBuf> = None;
+    // `--seed`, `--seed-large`: only with the test drivers (they read the source tree).
+    #[cfg_attr(not(feature = "e2e-drivers"), allow(unused_mut))]
     let mut seed = false;
+    #[cfg_attr(not(feature = "e2e-drivers"), allow(unused_mut))]
     let mut seed_large: Option<usize> = None;
     let mut web_storage: Option<PathBuf> = None;
     let mut keychain = false;
@@ -253,7 +270,9 @@ fn main() {
             #[cfg(feature = "e2e-drivers")]
             "--demo" => demo = args.next(),
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
+            #[cfg(feature = "e2e-drivers")]
             "--seed" => seed = true,
+            #[cfg(feature = "e2e-drivers")]
             "--seed-large" => seed_large = args.next().and_then(|n| n.parse().ok()),
             // The desktop app's WebView data directory, to bring its localStorage over from.
             "--web-storage" => web_storage = args.next().map(PathBuf::from),
@@ -297,8 +316,6 @@ fn main() {
         system::single_instance::Claim::First(instance) => Some(instance),
         system::single_instance::Claim::Alone => None,
     };
-    // The sample data lives next to the crate in the source tree.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     // `--demo startup-failure` / `startup-locate`: the startup card with the reference page's
     // failure (native/ui-reference/startup-setup.ts), for screenshots.
     #[cfg(feature = "e2e-drivers")]
@@ -308,8 +325,8 @@ fn main() {
     }
     app::list_perf_phase("arguments read, single instance claimed");
     let loaded = match &data_dir {
-        None => model::Mailbox::sample(&root),
-        Some(dir) => open_data_dir(dir, seed, seed_large, &root, web_storage.as_deref(), location.is_some()),
+        None => sample_mailbox(),
+        Some(dir) => open_data_dir(dir, seed, seed_large, web_storage.as_deref(), location.is_some()),
     };
     let mailbox = match loaded {
         Ok(m) => m,
@@ -331,7 +348,7 @@ fn main() {
     // The mail code runs for a real data directory, not for the seeded sample mailbox.
     let mail = match &mailbox.core {
         None => None,
-        Some(_) if sample_accounts_only(&mailbox, &root) => {
+        Some(_) if sample_accounts_only(&mailbox) => {
             eprintln!("sample mailbox: mail sync and sending are off");
             None
         }
@@ -454,6 +471,8 @@ fn main() {
                     app_id: Some(crate::identity::IDENTIFIER.into()),
                     ..Default::default()
                 };
+                // GPUI's X11 window shows even when asked not to (src/system/window.rs).
+                system::window::opening(show);
                 cx.open_window(options, move |window, cx| {
                     let view = cx.new(|cx| WaftApp::new(mailbox, opts, window, cx));
                     window.focus(&view.read(cx).focus.clone(), cx);

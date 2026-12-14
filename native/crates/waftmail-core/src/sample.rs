@@ -357,6 +357,18 @@ fn sample_attachments(message_id: &str, fixture: &str) -> Vec<AttachmentInfo> {
 /// The mailbox [`seed_large_mailbox`] adds to the fixture's two: (id, address).
 pub const LARGE_EXTRA_ACCOUNT: (&str, &str) = ("acct-team", "team@lumen.example");
 
+/// The fixture's accounts (`fixtures/ui/main-window.json`), (id, address), known without
+/// reading the file: a packaged app must never read the build machine's source tree at start.
+/// The test below keeps the two the same.
+pub const FIXTURE_ACCOUNTS: [(&str, &str); 2] =
+    [("acct-personal", "alex.chen@example.test"), ("acct-work", "alex@lumen.example")];
+
+/// Whether an account is one the sample mailbox seeds (`--seed`, `--seed-large`): made-up
+/// addresses whose servers don't exist.
+pub fn is_sample_account(id: &str, email: &str) -> bool {
+    FIXTURE_ACCOUNTS.iter().chain([&LARGE_EXTRA_ACCOUNT]).any(|(i, e)| *i == id && *e == email)
+}
+
 /// What [`seed_large_mailbox`] stored besides the fixture.
 #[derive(Debug, Clone, Copy)]
 pub struct LargeSeed {
@@ -580,4 +592,26 @@ pub fn seed_large_mailbox(core: &Core, fixture_json: &Path, mail_dir: &Path, con
     }
     db.upsert_received_messages_batch(batch)?;
     Ok(LargeSeed { conversations, messages })
+}
+
+#[cfg(test)]
+mod fixture_account_tests {
+    use super::*;
+
+    #[test]
+    fn the_fixture_accounts_are_the_fixture_files() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (fixture, _) = fixture_paths(&root);
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+        let accounts: Vec<(String, String)> = json["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| (a["id"].as_str().unwrap().to_owned(), a["email"].as_str().unwrap().to_owned()))
+            .collect();
+        let known: Vec<(String, String)> = FIXTURE_ACCOUNTS.iter().map(|(i, e)| (i.to_string(), e.to_string())).collect();
+        assert_eq!(accounts, known, "FIXTURE_ACCOUNTS must list fixtures/ui/main-window.json's accounts");
+        assert!(is_sample_account(LARGE_EXTRA_ACCOUNT.0, LARGE_EXTRA_ACCOUNT.1));
+        assert!(!is_sample_account("acct-personal", "someone@else.example"));
+    }
 }

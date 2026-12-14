@@ -11,12 +11,12 @@
 //! body being made, one in another state than the one it opened in (translated, quoted history
 //! open), or one that failed isn't kept. Its selection and find marks go when it is kept.
 //!
-//! At most [`MAX_KEPT`] bodies, and [`MAX_KEPT_CHARS`] of their HTML, oldest out first.
-//! [`KeptBodies::retain`] keeps only the open conversation's when the window has been hidden
-//! for a while (`trimInactiveCaches`).
+//! At most [`MAX_KEPT`] bodies, with separate budgets for source and pixels, oldest out first.
+//! None are kept once the window has been hidden for a while (`trimInactiveCaches`), or when
+//! memory is short (`WaftApp::drop_body_caches`).
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use waftmail_mail_html::FrameTheme;
@@ -26,9 +26,30 @@ use super::Card;
 
 /// How many laid-out bodies are kept.
 pub(crate) const MAX_KEPT: usize = 8;
-/// How much HTML they may hold together (in UTF-8 bytes): a laid-out body weighs some times
-/// its HTML.
-pub(crate) const MAX_KEPT_CHARS: usize = 4 * 1024 * 1024;
+/// HTML and inline preview strings, in UTF-8 bytes.
+const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+/// A small JPEG can expand into many MB. Allow a return to the previous picture newsletter
+/// (the benchmark's eight photos use ~10 MiB) without keeping eight full sets of pixels.
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// After a pause keep quick backtracking for two small messages. A photo newsletter
+/// may be cheap to fetch again but expensive to keep decoded while reading other mail.
+const IDLE_KEPT: usize = 2;
+
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    source: usize,
+    images: usize,
+}
+
+impl Cost {
+    fn fits(self) -> bool {
+        self.source <= MAX_SOURCE_BYTES && self.images <= MAX_IMAGE_BYTES
+    }
+
+    fn light(self) -> bool {
+        self.source <= 256 * 1024 && self.images <= 1024 * 1024
+    }
+}
 
 /// What a body was made from (`BodyJob`): one is used again only for the same.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +62,7 @@ pub(crate) struct MadeWith {
 }
 
 struct Kept {
+    cost: Cost,
     id: String,
     made_with: MadeWith,
     body: Rc<RefCell<MailBodyState>>,
@@ -52,10 +74,16 @@ struct Kept {
 }
 
 /// The bodies kept, oldest first.
-#[derive(Default)]
 pub(crate) struct KeptBodies {
     entries: VecDeque<Kept>,
-    chars: usize,
+    /// How many may be kept ([`MAX_KEPT`]; 0 keeps none).
+    max: usize,
+}
+
+impl Default for KeptBodies {
+    fn default() -> Self {
+        KeptBodies { entries: VecDeque::new(), max: MAX_KEPT }
+    }
 }
 
 impl KeptBodies {
@@ -63,20 +91,26 @@ impl KeptBodies {
     pub fn put_away(&mut self, card: &mut Card) {
         let (body, caches, html) = (card.body.take(), card.caches.take(), card.html.take());
         let (Some(body), Some(caches), Some(html), Some(made_with)) = (body, caches, html, card.made_with) else { return };
-        if card.building || card.error.is_some() || html.len() > MAX_KEPT_CHARS {
+        if self.max == 0 || card.building || card.error.is_some() {
             return;
         }
-        {
+        let cost = {
             let Ok(mut state) = body.try_borrow_mut() else { return };
             if state.doc.is_translated() || state.doc.quotes_open() {
                 return;
             }
-            state.doc.clear_selection();
-            state.doc.set_find_query("");
-            state.find_marks = None;
-        }
+            let Some(images) = state.prepared_image_bytes() else { return };
+            let previews = card.inline_images.iter().flatten().map(|(id, data)| id.len() + data.len()).sum::<usize>();
+            let cost = Cost { source: html.len() + previews, images };
+            if !cost.fits() {
+                return;
+            }
+            state.reset_for_reopen();
+            cost
+        };
         self.entries.retain(|k| k.id != card.msg.id);
         self.entries.push_back(Kept {
+            cost,
             id: card.msg.id.clone(),
             made_with,
             body,
@@ -86,11 +120,8 @@ impl KeptBodies {
             blocked_images: card.blocked_images,
             inline_images: card.inline_images.take(),
         });
-        self.recount();
-        while self.entries.len() > MAX_KEPT || self.chars > MAX_KEPT_CHARS {
-            self.entries.pop_front();
-            self.recount();
-        }
+        let keep = retained_count(self.entries.iter().rev().map(|k| k.cost), self.max);
+        self.entries.drain(..self.entries.len() - keep);
     }
 
     /// Puts the body kept for `card`, made from `made_with`, back in it. Whether there was one.
@@ -99,11 +130,9 @@ impl KeptBodies {
         if self.entries[at].made_with != made_with {
             // Made from something else: it won't be shown again.
             self.entries.remove(at);
-            self.recount();
             return false;
         }
         let Some(kept) = self.entries.remove(at) else { return false };
-        self.recount();
         card.body = Some(kept.body);
         card.caches = Some(kept.caches);
         card.html = Some(kept.html);
@@ -119,22 +148,58 @@ impl KeptBodies {
         true
     }
 
-    /// Keeps only the bodies of the messages in `keep`.
-    pub fn retain(&mut self, keep: &HashSet<&str>) {
-        self.entries.retain(|k| keep.contains(k.id.as_str()));
-        self.recount();
+    /// Keeps at most `max` bodies from now on (the memory measurement compares without).
+    pub fn set_max(&mut self, max: usize) {
+        self.max = max;
+        while self.entries.len() > max {
+            self.entries.pop_front();
+        }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.chars = 0;
+    }
+
+    /// Only off-screen layouts live here. Leave the active card, scroll position,
+    /// selection and the normal budget for the next sequence of opens alone.
+    pub fn trim_idle(&mut self) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|k| k.cost.light());
+        self.entries.drain(..self.entries.len().saturating_sub(IDLE_KEPT));
+        before != self.entries.len()
     }
 
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    fn recount(&mut self) {
-        self.chars = self.entries.iter().map(|k| k.html.len()).sum();
+}
+
+fn retained_count(newest_first: impl Iterator<Item = Cost>, max: usize) -> usize {
+    let mut total = Cost::default();
+    newest_first.take(max).take_while(|cost| {
+        total.source += cost.source;
+        total.images += cost.images;
+        total.fits()
+    }).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_photo_runs_are_bounded_by_pixels_even_with_tiny_html() {
+        let photo = Cost { source: 300_000, images: (1200 * 800 + 7 * 600 * 400) * 4 };
+        let text = Cost { source: 512, images: 0 };
+        assert!(text.light());
+        assert!(!photo.light());
+        assert!(!Cost { source: 300_000, images: 0 }.light());
+        assert_eq!(retained_count(std::iter::repeat(photo), MAX_KEPT), 1);
+        assert_eq!(retained_count([photo, text, photo].into_iter(), MAX_KEPT), 2);
+        assert_eq!(retained_count(std::iter::repeat(text), MAX_KEPT), MAX_KEPT);
+        assert_eq!(retained_count(std::iter::repeat(text), 0), 0);
+        assert!(!Cost { source: 50, images: MAX_IMAGE_BYTES + 1 }.fits());
+        assert_eq!(retained_count([Cost { source: MAX_SOURCE_BYTES, images: 0 }, text].into_iter(), MAX_KEPT), 1);
     }
 }

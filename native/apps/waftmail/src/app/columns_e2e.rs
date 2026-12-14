@@ -188,14 +188,14 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     say!("drag regions: the list's title and the sidebar's header move the window; 同步邮箱, the density button and the toggle keep their presses");
 
     // ---------------------------------------------------------------- the sidebar's fold
+    let clicked = Instant::now();
     probe::click(cx, "sidebar-toggle").await?;
     expect("a click on the toggle stays its own", drags_since(before), 2)?;
     expect("folded", this.update(cx, |app, _| app.sidebar_collapsed).map_err(gone)?, true)?;
-    pause(cx, 60).await;
-    let mid = this.update(cx, |app, cx| {
-        cx.notify();
-        app.sidebar_width()
-    }).map_err(gone)?;
+    // 60ms after it set off by the clock, whenever the frames come (a slow runner may draw
+    // none then).
+    wait_until(this, cx, "the sidebar to set off", |app| app.layout.columns.sidebar_set_off(Duration::ZERO).is_some_and(|(at, _)| at >= clicked)).await?;
+    let (_, mid) = this.update(cx, |app, _| app.layout.columns.sidebar_set_off(Duration::from_millis(60))).map_err(gone)?.ok_or("no fold")?;
     if !(mid > COLLAPSED_SIDEBAR_WIDTH && mid < SIDEBAR_WIDTH) {
         return Err(format!("60ms into the fold the sidebar is {mid}px, not on its way"));
     }
@@ -240,14 +240,13 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     expect("dragged past the reader's room: as wide as it leaves", this.update(cx, |app, _| app.list_width).map_err(gone)?, max)?;
     // A double click puts it back to 368px, easing there.
     let at = probe::bounds(cx, "list-divider", 10).await?.center();
+    let clicked = Instant::now();
     press(cx, at, 1).await?;
     mouse(cx, down(at, 2))?;
     mouse(cx, up(at, 2))?;
-    pause(cx, 50).await;
-    let easing = this.update(cx, |app, cx| {
-        cx.notify();
-        app.list_pane_width()
-    }).map_err(gone)?;
+    // 50ms after it began easing by the clock, whenever the frames come.
+    wait_until(this, cx, "the list to begin easing back", |app| app.layout.columns.reset_set_off(Duration::ZERO).is_some_and(|(at, _)| at >= clicked)).await?;
+    let (_, easing) = this.update(cx, |app, _| app.layout.columns.reset_set_off(Duration::from_millis(50))).map_err(gone)?.ok_or("no reset")?;
     if !(easing < max && easing > 368.) {
         return Err(format!("50ms into the reset the list is {easing}px"));
     }
@@ -263,13 +262,14 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         ThemeChoice::Light => ThemeChoice::Dark,
         ThemeChoice::Dark => ThemeChoice::System,
     };
+    let clicked = Instant::now();
     probe::click(cx, "theme").await?;
-    pause(cx, 30).await;
-    let turning = this.update(cx, |app, cx| {
-        cx.notify();
-        (app.theme_choice == next(theme), app.sidebar.theme_turning())
-    }).map_err(gone)?;
-    expect("切换主题: the next theme, its icon turning", turning, (true, true))?;
+    expect("切换主题: the next theme", this.update(cx, |app, _| app.theme_choice == next(theme)).map_err(gone)?, true)?;
+    // The icon's turn as it began, whenever the frames come (a slow runner may draw none
+    // while it turns).
+    wait_until(this, cx, "the icon to turn", |app| app.sidebar.theme_turned().is_some_and(|(_, _, at)| at >= clicked)).await?;
+    let turned = this.update(cx, |app, _| app.sidebar.theme_turned().map(|(from, to, _)| (from, to))).map_err(gone)?;
+    expect("切换主题: its icon turning from the old theme's to the new one's", turned == Some((theme, next(theme))), true)?;
     wait_until(this, cx, "the icon to settle", |app| !app.sidebar.theme_turning()).await?;
     probe::click(cx, "theme").await?;
     probe::click(cx, "theme").await?;
@@ -281,15 +281,22 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     say!("footer: 切换主题 cycled the theme with its icon turning; the gear opened 设置");
 
     // ---------------------------------------------------------------- the folder pill
-    let archive = row_point(this, cx, "nav-archive")?;
-    press(cx, archive, 1).await?;
-    let (key, (dx, dy, _)) = this.update(cx, |app, cx| {
+    let inbox_row = this.update(cx, |app, _| app.sidebar.pill_row("nav-inbox")).map_err(gone)?.ok_or("row nav-inbox is not drawn")?;
+    let archive_row = this.update(cx, |app, _| app.sidebar.pill_row("nav-archive")).map_err(gone)?.ok_or("row nav-archive is not drawn")?;
+    let pressed = std::time::Instant::now();
+    press(cx, archive_row.center(), 1).await?;
+    let (key, _) = this.update(cx, |app, cx| {
         cx.notify();
         app.sidebar.pill_state()
     }).map_err(gone)?;
     expect("the pill's row", key.as_deref(), Some("nav-archive"))?;
-    if dy >= 0. || dx != 0. {
-        return Err(format!("the pill should set off from the Inbox above: {dx}, {dy}"));
+    // Where it set off from, as the pill recorded it when it changed rows (a slow runner may
+    // draw the next frame when the spring has nearly arrived): the Inbox's row, straight
+    // above, and the springs there at that moment.
+    let (set_off, (dx, dy, dw), at) = this.update(cx, |app, _| app.sidebar.pill_set_off()).map_err(gone)?.ok_or("the pill never set off")?;
+    let above = f32::from(inbox_row.origin.y - archive_row.origin.y);
+    if set_off < pressed || dx != 0. || dw != 0. || dy >= 0. || (dy - above).abs() > 0.5 || at != (dx, dy, dw) {
+        return Err(format!("the pill should set off from the Inbox {above}px above: {dx}, {dy}, {dw} (springs at {at:?})"));
     }
     wait_until(this, cx, "the pill at rest", |app| app.sidebar.pill_state().1 == (0., 0., 0.)).await?;
     let inbox = row_point(this, cx, "nav-inbox")?;

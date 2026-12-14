@@ -19,10 +19,9 @@ blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = [
     # Vertical writing modes, and the layout pass that keeps text at its unrounded position
     # (only box edges snap to whole pixels, as in WebKit).
     "writing-mode",
-    # Shapes the text of a body's paragraphs on rayon's threads, each keeping its Parley
-    # layout context (and its shaper caches) from one body to the next: about half of a
-    # complex mail's layout time was shaping on one thread.
-    "parallel-construct",
+    # Not "parallel-construct": shaping on rayon's threads saved about 5 ms of the complex
+    # mail, but a table's column widths then depended on which thread had shaped what before
+    # (the dark samples' tables came out differently from run to run).
 ] }
 blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"

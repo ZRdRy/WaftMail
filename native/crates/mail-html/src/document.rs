@@ -136,6 +136,7 @@ pub struct MailDocument {
     selection_color: [f32; 4],
     /// Device pixels per display px, which the highlight snaps to.
     device_scale: f32,
+    has_quotes: bool,
     /// Whether quoted history is shown (`html.waftmail-quotes-open`).
     quotes_open: bool,
     /// Resources answered when they were last applied (see [`Self::poll_resources`]).
@@ -190,7 +191,7 @@ impl MailDocument {
             ..Default::default()
         };
         let mut doc = HtmlDocument::from_html(html, config);
-        crate::parity::apply(&mut doc);
+        let has_quotes = crate::parity::apply(&mut doc);
         crate::perf::measure_since("waft:mail-parse", perf_start);
         // Box edges snap to the device pixels of the display the body is expected on (the one
         // its pictures are chosen for), so a body laid out ahead of time needn't be laid out
@@ -211,6 +212,7 @@ impl MailDocument {
             selection: None,
             selection_color: selection_color(options.appearance),
             device_scale,
+            has_quotes,
             quotes_open: false,
             answered_seen: 0,
             translation: Default::default(),
@@ -290,6 +292,11 @@ impl MailDocument {
         let perf_start = crate::perf::now();
 
         // 1. Natural width at zoom 1.
+        #[cfg(target_os = "macos")]
+        if self.layout.scale < 1.0 {
+            let root = self.doc.root_element().id;
+            self.doc.remove_style_property(root, "zoom");
+        }
         let has_content = self.doc.find_body_node().is_some_and(|body| !body.children.is_empty());
         match self.dark_layer2.take().filter(|_| has_content) {
             Some(declares_dark_scheme) => {
@@ -311,8 +318,7 @@ impl MailDocument {
         }
         // `keepWideTablesReachable`: a wide table is not cut off by an ancestor, nor pushed
         // past the start of the scroll area by a centring flex parent.
-        // TEMPORARY A/B switch (WAFTMAIL_KEEPWIDE_AB_OFF), removed after use.
-        if std::env::var_os("WAFTMAIL_KEEPWIDE_AB_OFF").is_none() && self.keep_wide_tables_reachable(column) {
+        if self.keep_wide_tables_reachable(column) {
             self.resolve_autosized(column, 1.0);
         }
         // `scrollWidth` counts a right-to-left body's overflow to the left as well.
@@ -330,15 +336,26 @@ impl MailDocument {
         };
         let scale = if fit >= MIN_ZOOM { fit } else { 1.0 };
         if scale != 1.0 {
+            // The desktop reader zooms the document element before layout. This
+            // makes the zoomed fonts, border widths and line wraps participate in
+            // automatic table sizing. Keep the viewport in display coordinates.
+            #[cfg(target_os = "macos")]
+            {
+                let root = self.doc.root_element().id;
+                self.doc.set_style_property(root, "zoom", &scale.to_string());
+                self.resolve_autosized(column, 1.0);
+            }
+            #[cfg(not(target_os = "macos"))]
             self.resolve_autosized(column, scale);
         }
 
+        let paint_scale = self.viewport.2;
         let (body_height, body_scroll_height) = self.body_heights();
         let frame_height =
-            (40.0f32).max((body_height * scale).max(body_scroll_height * scale).ceil() + 16.0);
+            (40.0f32).max((body_height * paint_scale).max(body_scroll_height * paint_scale).ceil() + 16.0);
         let natural_now = self.natural_width();
-        let left_now = self.natural_left() * scale;
-        let painted_width = (natural_now * scale).max(column);
+        let left_now = self.natural_left() * paint_scale;
+        let painted_width = (natural_now * paint_scale).max(column);
         let overflow = painted_width - column;
         let max_scroll_x = if overflow > OVERFLOW_TOLERANCE { overflow } else { 0.0 };
         let min_scroll_x = if -left_now > OVERFLOW_TOLERANCE { left_now } else { 0.0 };
@@ -384,10 +401,6 @@ impl MailDocument {
     /// media query on the height, orientation or aspect ratio, a container query, an import, or
     /// an escape (which could spell any of them). Only a guess on the safe side.
     fn styles_may_depend_on_height(&self) -> bool {
-        // TEMPORARY A/B switch (WAFTMAIL_DARKEARLY_AB_OFF), removed after use.
-        if std::env::var_os("WAFTMAIL_DARKEARLY_AB_OFF").is_some() {
-            return true;
-        }
         let root = self.doc.root_element().id;
         crate::dark::descendant_elements(&self.doc, root).into_iter().any(|id| {
             self.doc.get_node(id).is_some_and(|node| {
@@ -403,8 +416,7 @@ impl MailDocument {
         for _ in 0..MAX_AUTOSIZE_PASSES {
             self.doc.set_viewport(viewport(column, height, zoom, self.appearance));
             let now = self.now();
-            // TEMPORARY (pass timing probe): remove before handing in.
-            crate::perf::time("waft:tmp-resolve-pass", || self.doc.resolve_frame(now));
+            self.doc.resolve_frame(now);
             let (body, scroll) = self.body_heights();
             let next = ((body.max(scroll)) * zoom).ceil().max(1.0) + 16.0;
             if (next - height).abs() < 0.5 {
@@ -565,7 +577,7 @@ impl MailDocument {
         self.doc.selection_paint = paint.map(Arc::new);
         let w = self.layout.content_width.ceil().max(1.0) as u32;
         let h = self.layout.content_height.ceil().max(1.0) as u32;
-        blitz_paint::paint_scene(&mut scene, &mut self.doc, self.layout.scale as f64, w, h, 0, 0);
+        blitz_paint::paint_scene(&mut scene, &mut self.doc, self.viewport.2 as f64, w, h, 0, 0);
         let scene = Arc::new(scene);
         self.scene = Some(scene.clone());
         log_slow("paint", started);
@@ -609,6 +621,15 @@ impl MailDocument {
         }
         let mut out = Vec::new();
         walk(&self.doc, self.doc.root_node().id, false, &mut out);
+        let zoom = f64::from(self.layout.scale / self.viewport.2);
+        if zoom != 1.0 {
+            for b in &mut out {
+                b.x /= zoom;
+                b.y /= zoom;
+                b.width /= zoom;
+                b.height /= zoom;
+            }
+        }
         out
     }
 
@@ -636,7 +657,7 @@ impl MailDocument {
     // ----- interaction (points are display px relative to the body's top-left) -----------
 
     fn css(&self, x: f32, y: f32) -> (f32, f32) {
-        let s = self.layout.scale.max(1e-3);
+        let s = self.viewport.2.max(1e-3);
         (x / s, y / s)
     }
 
@@ -841,7 +862,7 @@ impl MailDocument {
     /// top-left, in the order WebKit lists them.
     pub fn selection_rects(&self) -> Vec<Rect> {
         let Some((start, end)) = self.range() else { return Vec::new() };
-        let s = self.layout.scale.max(1e-3);
+        let s = self.viewport.2.max(1e-3);
         let whole = self.selection.is_some_and(|sel| sel.whole);
         self.model()
             .client_rects(&self.doc, start, end, whole)
@@ -915,7 +936,7 @@ impl MailDocument {
 
     fn selection_paint(&self) -> Option<blitz_dom::selection_paint::SelectionPaint> {
         let (start, end) = self.range()?;
-        let device = self.device_scale * self.layout.scale.max(1e-3);
+        let device = self.device_scale * self.viewport.2.max(1e-3);
         Some(self.model().paint(&self.doc, start, end, self.selection_color, device))
     }
 
@@ -979,14 +1000,7 @@ impl MailDocument {
 
     /// Whether the body has quoted history the reader collapses (`hasQuoteMarker`).
     pub fn has_quote_marker(&self) -> bool {
-        fn walk(doc: &blitz_dom::BaseDocument, id: blitz_dom::NodeId) -> bool {
-            let Some(node) = doc.get_node(id) else { return false };
-            if node.element_data().is_some_and(|e| e.attr(blitz_dom::local_name!("class")).is_some_and(|c| c.split_ascii_whitespace().any(|c| c == "waftmail-quote-block"))) {
-                return true;
-            }
-            node.children.iter().any(|&c| walk(doc, c))
-        }
-        walk(&self.doc, self.doc.root_node().id)
+        self.has_quotes
     }
 
     pub fn quotes_open(&self) -> bool {
@@ -1119,15 +1133,6 @@ fn font_context() -> blitz_dom::FontContext {
         ctx.collection.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
         std::sync::Mutex::new(ctx)
     });
-    // TEMPORARY A/B switch for measuring (removed after use).
-    if std::env::var_os("WAFTMAIL_FONTCTX_AB_OFF").is_some() {
-        let mut ctx = blitz_dom::FontContext {
-            source_cache: SourceCache::new_shared(),
-            collection: Collection::new(CollectionOptions { shared: false, system_fonts: true }),
-        };
-        ctx.collection.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
-        return ctx;
-    }
     match TEMPLATE.lock() {
         Ok(template) => template.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),

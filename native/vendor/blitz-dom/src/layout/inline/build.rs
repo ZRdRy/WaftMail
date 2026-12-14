@@ -77,6 +77,12 @@ pub(crate) fn build_inline_layout_into(
         .unwrap_or(CaseTransform::NONE);
 
     let mut runs = layout_ctx.style_run_builder(font_ctx, scale, true);
+    // WAFTMAIL: a wide message fitted to a narrow reader keeps WebKit's
+    // minimum logical font size. Deliberately tiny text still shrinks.
+    #[cfg(target_os = "macos")]
+    if scale < 1.0 {
+        runs.set_minimum_logical_font_size(9.0);
+    }
     // WAFTMAIL: break lines as the WebView the reader replaces does: WebView2 (Chromium) on
     // Windows, WebKit elsewhere.
     #[cfg(target_os = "windows")]

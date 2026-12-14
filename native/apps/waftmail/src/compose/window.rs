@@ -44,8 +44,8 @@ use crate::scrollbar::{gutter_px, scrollbar, Source};
 use crate::theme::{parse_hex, shadows, Shadow, Theme, DARK, LIGHT};
 use crate::widgets::icon;
 
-/// `SEND_SHORTCUT` on a Mac.
-const SEND_SHORTCUT: &str = "⌘↩";
+/// `SEND_SHORTCUT` (src/components/KeyCap.tsx), shared by the button and placeholder.
+const SEND_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘↩" } else { "Ctrl+Enter" };
 /// The largest file the window takes (`handleAttachFiles`).
 const MAX_ATTACHMENT: u64 = 20 * 1024 * 1024;
 /// `8ch` of the 12.5px interface font.
@@ -65,6 +65,7 @@ pub struct Field {
     needs_address: bool,
     matches: Option<(String, Vec<ContactSuggestion>)>,
     highlighted: Option<usize>,
+    scroll: ScrollHandle,
     /// The chip the keyboard is on (Backspace in an empty field moves there).
     chip: Option<usize>,
     chips_focus: FocusHandle,
@@ -86,10 +87,9 @@ impl Field {
 }
 
 /// What a confirmation does when accepted.
-#[derive(Clone)]
 enum ConfirmAction {
-    /// The checks before sending were confirmed: go on to (not) sending.
-    Send,
+    /// Verify that the message being approved is still the one that was checked.
+    Send(sending::SendCheck),
     /// Only closes the dialog.
     Dismiss,
 }
@@ -136,6 +136,8 @@ pub struct ComposeWindow {
     closing: bool,
     /// Files picked, pasted or dropped and not yet attached, the one being read included.
     reading_files: usize,
+    /// Includes files that are still being read, or failed to stage during a pending send.
+    attachment_revision: u64,
     /// Those waiting to be read, one after another (`attachmentQueue`).
     incoming: VecDeque<attachments::Incoming>,
     /// A file is being read and staged.
@@ -177,9 +179,8 @@ fn input_style(t: &Theme, size: f32, line: f32, weight: FontWeight) -> InputStyl
 }
 
 /// `draftFingerprint`.
-pub fn fingerprint(req: &ComposeRequest) -> String {
-    let attachments: Vec<serde_json::Value> = req
-        .attachments
+fn fingerprint(req: &ComposeRequest, attachments: &[ComposeAttachment]) -> String {
+    let attachments: Vec<serde_json::Value> = attachments
         .iter()
         .map(|a| {
             let token = match &a.staged_id {
@@ -189,7 +190,8 @@ pub fn fingerprint(req: &ComposeRequest) -> String {
             serde_json::json!([a.filename, token])
         })
         .collect();
-    serde_json::json!([req.account_id, req.to, req.cc, req.bcc, req.subject, req.html_body, attachments]).to_string()
+    serde_json::to_string(&(&req.account_id, &req.to, &req.cc, &req.bcc, &req.subject, &req.html_body, attachments))
+        .expect("the draft fingerprint contains only strings and numbers")
 }
 
 /// The type a browser gives a picked file (`File.type`), by its extension.
@@ -252,7 +254,7 @@ impl ComposeWindow {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }
 
-    pub fn new(draft: ComposeDraft, env: Rc<ComposeEnv>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut draft: ComposeDraft, env: Rc<ComposeEnv>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lang = env.lang;
         let dark = match env.theme {
             ThemeChoice::System => is_dark(window.appearance()),
@@ -287,6 +289,7 @@ impl ComposeWindow {
                 needs_address: false,
                 matches: None,
                 highlighted: None,
+                scroll: ScrollHandle::new(),
                 chip: None,
                 chips_focus: cx.focus_handle(),
                 lookup: None,
@@ -342,7 +345,7 @@ impl ComposeWindow {
             from_focus: cx.focus_handle(),
             show_cc: !draft.cc.is_empty(),
             show_bcc: !draft.bcc.is_empty(),
-            attachments: draft.attachments.clone(),
+            attachments: std::mem::take(&mut draft.attachments),
             fields,
             subject,
             editor,
@@ -356,6 +359,7 @@ impl ComposeWindow {
             checking: false,
             closing: false,
             reading_files: 0,
+            attachment_revision: 0,
             incoming: VecDeque::new(),
             reading: false,
             revision: 0,
@@ -374,7 +378,7 @@ impl ComposeWindow {
             body_spelling: Default::default(),
             _subscriptions: subscriptions,
         };
-        view.initial = Some(fingerprint(&view.build_request(cx)));
+        view.initial = Some(view.draft_fingerprint(cx));
         // With recipients filled in (a reply) the caret starts in the body; otherwise in To.
         if view.compose.to.is_empty() {
             let handle = view.fields[0].input.read(cx).focus_handle(cx);
@@ -437,8 +441,18 @@ impl ComposeWindow {
         self.env.accounts.iter().find(|a| a.id == id)
     }
 
+    /// Only copy an inline attachment's base64 when handing off to the store. A draft
+    /// comparison needs the filename and token (or length) alone.
+    fn draft_fingerprint(&self, cx: &App) -> String {
+        fingerprint(&self.request_fields(cx), &self.attachments)
+    }
+
     /// `buildRequest`.
     fn build_request(&self, cx: &App) -> ComposeRequest {
+        ComposeRequest { attachments: self.attachments.clone(), ..self.request_fields(cx) }
+    }
+
+    fn request_fields(&self, cx: &App) -> ComposeRequest {
         let editor = self.editor.read(cx);
         let pending = |ix: usize| with_pending_addresses(&self.fields[ix].list, self.fields[ix].input.read(cx).text());
         ComposeRequest {
@@ -453,7 +467,7 @@ impl ComposeWindow {
             references: self.compose.references.clone(),
             thread_id: self.compose.thread_id.clone(),
             draft_id: Some(self.compose.draft_id.clone()),
-            attachments: self.attachments.clone(),
+            attachments: Vec::new(),
         }
     }
 
@@ -481,6 +495,8 @@ impl ComposeWindow {
         }
         field.needs_address = false;
         field.highlighted = None;
+        field.lookup = None;
+        field.scroll.set_offset(Default::default());
         field.input.update(cx, |i, cx| i.set_text("", cx));
         self.changed(cx);
     }
@@ -514,6 +530,7 @@ impl ComposeWindow {
                     return;
                 }
                 let field = &mut view.fields[ix];
+                field.scroll.set_offset(Default::default());
                 field.matches = Some((query, items));
                 field.highlighted = None;
                 cx.notify();
@@ -558,6 +575,9 @@ impl ComposeWindow {
         match event {
             InputEvent::Changed => {
                 let field = &mut self.fields[ix];
+                // A new window may focus To before the first frame attaches the focus
+                // listener. Use the actual focus on input, including the first IME edit.
+                field.focused = field.input.read(cx).focus_handle(cx).is_focused(window);
                 field.needs_address = false;
                 field.highlighted = None;
                 self.lookup(ix, cx);
@@ -603,17 +623,20 @@ impl ComposeWindow {
                 let count = self.fields[ix].suggestions(cx).len();
                 if count > 0 {
                     let field = &mut self.fields[ix];
-                    field.highlighted = Some(match (field.highlighted, event) {
+                    let next = match (field.highlighted, event) {
                         (None, InputEvent::Down) => 0,
                         (None, _) => count - 1,
                         (Some(h), InputEvent::Down) => (h + 1).min(count - 1),
                         (Some(h), _) => h.saturating_sub(1),
-                    });
+                    };
+                    field.highlighted = Some(next);
+                    field.scroll.scroll_to_item(next);
                     cx.notify();
                 }
             }
             InputEvent::Escape => {
                 let field = &mut self.fields[ix];
+                field.lookup = None;
                 field.matches = None;
                 field.highlighted = None;
                 cx.notify();
@@ -822,8 +845,8 @@ impl ComposeWindow {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
         cx.notify();
         if accepted {
-            if let ConfirmAction::Send = confirm.on_accept {
-                self.queue_send(window, cx);
+            if let ConfirmAction::Send(check) = confirm.on_accept {
+                self.send_confirmed(check, window, cx);
             }
         }
     }
@@ -850,6 +873,11 @@ impl ComposeWindow {
         let ks = &event.keystroke;
         let m = ks.modifiers;
         if (m.platform || m.control) && ks.key == "enter" && !self.editor.read(cx).is_focused(window) {
+            // Input methods may use the same key to commit a candidate in the subject or
+            // an address field. Keep this guard in the window so the field stays editable.
+            if super::input::focused(window, cx).is_some_and(|field| field.read(cx).composing()) {
+                return;
+            }
             cx.stop_propagation();
             self.send(window, cx);
         } else if m.platform && !m.shift && ks.key == "w" {
@@ -1665,6 +1693,7 @@ impl ComposeWindow {
                 anchored().position(origin).snap_to_window_with_margin(px(12.)).child(
                     div()
                         .id("suggestions")
+                        .track_scroll(&field.scroll)
                         .occlude()
                         .w(px(width))
                         .max_h(px(max_height))
@@ -1821,6 +1850,8 @@ impl ComposeWindow {
             .children(toasts)
             .children(confirm)
             .children(ai_menu)
+            // Last: the `title`s drawn this frame to the system's tool tips (app/title_tip.rs).
+            .child(crate::app::title_tip::apply())
     }
 }
 

@@ -59,6 +59,12 @@ impl std::fmt::Debug for ListState {
 }
 
 struct StateInner {
+    /// WAFTMAIL: with CSS text boxes, the height the list scrolls by, as WebKit's
+    /// `clientHeight`: whole pixels between its edges rounded half up. A list from y 141.625
+    /// to 820 scrolls as 678px high, so at its end WebKit's `scrollTop` is a whole 782 and
+    /// its rows sit 0.375px above where the 678.375px would put them (a device pixel higher
+    /// at 2x; t16 in the mail list).
+    client_height: Option<Pixels>,
     last_layout_bounds: Option<Bounds<Pixels>>,
     last_padding: Option<Edges<Pixels>>,
     items: SumTree<ListItem>,
@@ -313,6 +319,7 @@ impl ListState {
     pub fn new(item_count: usize, alignment: ListAlignment, overdraw: Pixels) -> Self {
         Self(Rc::new(RefCell::new(StateInner {
             last_layout_bounds: None,
+            client_height: None,
             last_padding: None,
             items: Self::unmeasured_items(item_count, None),
             scroll_anchor: None,
@@ -707,9 +714,11 @@ impl ListState {
         let state = &mut *self.0.borrow_mut();
 
         let mut scroll_top = state.logical_scroll_top();
-        let height = state
-            .last_layout_bounds
-            .map_or(px(0.), |bounds| bounds.size.height);
+        let height = state.client_height.unwrap_or_else(|| {
+            state
+                .last_layout_bounds
+                .map_or(px(0.), |bounds| bounds.size.height)
+        });
         let padding = state.last_padding.unwrap_or_default();
 
         if ix <= scroll_top.item_ix {
@@ -885,7 +894,8 @@ impl StateInner {
         // (`scroll`) and in a scrollbar drag (`set_offset_from_scrollbar`); upstream left it
         // out here only, so the scrollbar saw a shorter list than the one it scrolls.
         let padding = self.last_padding.unwrap_or_default();
-        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
+        let client_height = self.client_height.unwrap_or(bounds.size.height);
+        (height + padding.top + padding.bottom - client_height).max(px(0.))
     }
 
     fn visible_range(
@@ -1169,10 +1179,12 @@ impl StateInner {
 
         // If the rendered items do not fill the visible region, then adjust
         // the scroll top upward.
-        if !provisional && rendered_height - scroll_top.offset_in_item < available_height {
+        // WAFTMAIL: the region as WebKit scrolls it (`client_height`).
+        let fill_height = self.client_height.unwrap_or(available_height);
+        if !provisional && rendered_height - scroll_top.offset_in_item < fill_height {
             let forward_layout_count = item_layouts.len();
             let forward_focused = rendered_focused_item;
-            while rendered_height < available_height {
+            while rendered_height < fill_height {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
                     let item_index = cursor.start().0;
@@ -1204,7 +1216,7 @@ impl StateInner {
             } else {
                 scroll_top = ListOffset {
                     item_ix: cursor.start().0,
-                    offset_in_item: rendered_height - available_height,
+                    offset_in_item: rendered_height - fill_height,
                 };
 
                 match self.alignment {
@@ -1622,6 +1634,11 @@ impl Element for List {
             state.measuring_behavior.reset();
         }
 
+        // WAFTMAIL: see `client_height`.
+        state.client_height = crate::text_system::css_text_boxes().then(|| {
+            let half_up = |v: Pixels| px((v.0 + 0.5).floor());
+            half_up(bounds.bottom()) - half_up(bounds.top() + unsnapped_shift.y)
+        });
         let mut autoscroll = true;
         let layout = loop {
             match state.prepaint_items(

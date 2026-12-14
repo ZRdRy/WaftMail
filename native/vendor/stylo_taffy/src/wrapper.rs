@@ -316,11 +316,25 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return taffy::Rect::length(0.0);
         }
         let margin_styles = self.style.get_margin();
+        // WAFTMAIL: the paragraph's standard one-em margins use the same
+        // post-zoom font size as its text, including the minimum logical size.
+        let block_margin = |value: &stylo::MarginVal| {
+            #[cfg(target_os = "macos")]
+            if let stylo::MarginVal::LengthPercentage(value) = value
+                && let stylo::UnpackedLengthPercentage::Length(length) = value.unpack()
+            {
+                let em = self.style.get_font().font_size.used_size.0.px();
+                if em < 9.0 && length.px() == em && self.style.effective_zoom.unzoom(em) >= 9.0 {
+                    return taffy::style_helpers::length(9.0);
+                }
+            }
+            convert::margin(value)
+        };
         self.rect(taffy::Rect {
             left: convert::margin(&margin_styles.margin_left),
             right: convert::margin(&margin_styles.margin_right),
-            top: convert::margin(&margin_styles.margin_top),
-            bottom: convert::margin(&margin_styles.margin_bottom),
+            top: block_margin(&margin_styles.margin_top),
+            bottom: block_margin(&margin_styles.margin_bottom),
         })
     }
 

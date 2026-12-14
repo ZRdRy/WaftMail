@@ -205,8 +205,21 @@ fn a_text_fields_menu_holds_webkits_items_and_edits_as_they_do() {
         assert_eq!(share, word_menu("HELLOworld", &engine));
     }
     assert!(out.contains("[text-menu] field share: \"HELLOworld\" 0..10"));
-    let pickers: i32 = out.lines().find_map(|l| l.strip_prefix("[text-menu] share pickers: ")).expect("the share step").parse().unwrap();
-    assert!(pickers >= 1, "Share… opened no picker");
+    // Performing Share… needs the system's sharing service, which the app asks synchronously;
+    // on a machine where it never answers the demo checks the item in the menu only, and the
+    // run is marked with a warning rather than hanging.
+    if out.contains("[text-menu] share service silent") {
+        // Written past the test harness's capture, which hides a passing test's prints: the
+        // warning for the run's page, and the line scripts/ci/results.sh lists as not verified
+        // (not a pass).
+        use std::io::Write;
+        let mut stdout = std::io::stdout();
+        let _ = writeln!(stdout, "::warning::text_menu_e2e: the sharing service didn't answer on this machine; Share… was checked in the menu but didn't open the picker");
+        let _ = writeln!(stdout, "ci-skipped: text_menu_e2e share_picker: environment: the system sharing service didn't answer");
+    } else {
+        let pickers: i32 = out.lines().find_map(|l| l.strip_prefix("[text-menu] share pickers: ")).expect("the share step").parse().unwrap();
+        assert!(pickers >= 1, "Share… opened no picker");
+    }
 
     let empty = menu(&out, "empty");
     if defaults {

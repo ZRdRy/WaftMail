@@ -811,6 +811,10 @@ impl X11WindowState {
                 bounds.size.width.0,
                 bounds.size.height.0,
             ));
+            // WAFTMAIL: we save the client origin in root coordinates. With the default
+            // NorthWest gravity a reparenting WM puts the *decoration* there, adding
+            // its border and title bar on every restart (+1,+22 on Openbox).
+            size_hints.win_gravity = Some(xproto::Gravity::STATIC);
             check_reply(
                 || {
                     format!(

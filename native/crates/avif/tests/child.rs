@@ -10,6 +10,18 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(CHILD_ARG) {
         std::process::exit(serve());
     }
+    // Reported as libtest reports one test, for CI's summary.
+    let name = "decodes_in_a_child_that_may_abort";
+    let passed = std::panic::catch_unwind(run).is_ok();
+    println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+    let (ok, failed) = if passed { (1, 0) } else { (0, 1) };
+    println!("\ntest result: {}. {ok} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out", if passed { "ok" } else { "FAILED" });
+    if !passed {
+        std::process::exit(101);
+    }
+}
+
+fn run() {
     let me: PathBuf = std::env::current_exe().unwrap();
     let child = |bytes: &[u8]| decode_in_child(bytes, &me, &[CHILD_ARG]);
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -34,6 +46,7 @@ fn main() {
         *b ^= 0x5a;
     }
     let result = child(&damaged);
+    assert!(matches!(result, Err(Error::Child(_))), "the damaged file: {result:?}");
     println!("ok: damaged: {result:?}");
     // A program that isn't a decoder.
     let missing = decode_in_child(&real, &me.with_file_name("no-such-program"), &[]);

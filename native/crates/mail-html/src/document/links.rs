@@ -27,13 +27,13 @@ pub struct FocusLink {
     pub rect: Rect,
 }
 
-fn is_link(doc: &BaseDocument, id: NodeId) -> Option<String> {
+fn link_href(doc: &BaseDocument, id: NodeId) -> Option<&str> {
     let element = doc.get_node(id)?.element_data()?;
     let local = &*element.name.local;
     if local != "a" && local != "area" {
         return None;
     }
-    element.attrs().iter().find(|a| &*a.name.local == "data-waftmail-link").map(|a| a.value.to_string())
+    element.attrs().iter().find(|a| &*a.name.local == "data-waftmail-link").map(|a| a.value.as_ref())
 }
 
 /// `getComputedStyle`: shown, seen and clickable.
@@ -47,11 +47,11 @@ fn reachable(doc: &BaseDocument, id: NodeId) -> bool {
 }
 
 /// The descendants of `id` in document order.
-fn descendants(doc: &BaseDocument, id: NodeId, out: &mut Vec<NodeId>) {
+fn visit_descendants(doc: &BaseDocument, id: NodeId, visit: &mut impl FnMut(NodeId)) {
     let Some(node) = doc.get_node(id) else { return };
     for &child in node.children.iter() {
-        out.push(child);
-        descendants(doc, child, out);
+        visit(child);
+        visit_descendants(doc, child, visit);
     }
 }
 
@@ -59,61 +59,60 @@ impl MailDocument {
     /// The links Tab stops at, in document order, each with its first box.
     pub fn focusable_links(&self) -> Vec<FocusLink> {
         let doc = &self.doc;
-        let mut nodes = Vec::new();
-        descendants(doc, doc.root_element().id, &mut nodes);
-        nodes
-            .into_iter()
-            .filter_map(|id| {
-                let href = is_link(doc, id)?;
-                if !reachable(doc, id) {
-                    return None;
-                }
-                let rect = self.link_rect(id)?;
-                let label = self.link_label(id, &href);
-                Some(FocusLink { node: id, href, label, rect })
-            })
-            .collect()
+        let mut links = Vec::new();
+        visit_descendants(doc, doc.root_element().id, &mut |id| {
+            let Some(href) = link_href(doc, id) else { return };
+            let Some(rect) = self.first_link_box(id) else { return };
+            let label = self.link_label(id, href);
+            links.push(FocusLink { node: id, href: href.to_owned(), label, rect });
+        });
+        links
     }
 
     /// The first box of the link `node`, in display px; none when it has none (any more).
     pub fn link_rect(&self, node: NodeId) -> Option<Rect> {
+        link_href(&self.doc, node)?;
+        self.first_link_box(node)
+    }
+
+    fn first_link_box(&self, node: NodeId) -> Option<Rect> {
         let doc = &self.doc;
-        is_link(doc, node)?;
-        let mut inside = Vec::new();
-        descendants(doc, node, &mut inside);
-        let texts: Vec<NodeId> = inside
-            .iter()
-            .copied()
-            .filter(|&id| doc.get_node(id).and_then(|n| n.text_data()).is_some_and(|t| !t.content.is_empty()))
-            .collect();
-        let rects: Vec<Rect> = match (texts.first(), texts.last()) {
-            (Some(&first), Some(&last)) => {
-                let model = self.model();
-                let end = doc.get_node(last).and_then(|n| n.text_data()).map_or(0, |t| t.content.len());
-                let start = model.pos_pub(doc, DomPoint { node: first, offset: 0 });
-                let end = model.pos_pub(doc, DomPoint { node: last, offset: end });
-                match (start, end) {
-                    (Some(start), Some(end)) => model.client_rects(doc, start, end, false),
-                    _ => Vec::new(),
+        if !reachable(doc, node) {
+            return None;
+        }
+        // This runs on every frame while a link has focus. Keep only the endpoints and
+        // the first picture with a box, without copying the href or listing every node.
+        let mut first = None;
+        let mut last = None;
+        let mut picture = None;
+        visit_descendants(doc, node, &mut |id| {
+            let Some(n) = doc.get_node(id) else { return };
+            if let Some(text) = n.text_data() {
+                // Indentation around a linked image isn't a text label. In particular
+                // it mustn't build the document's selection model for a picture link.
+                if !text.content.trim().is_empty() {
+                    first.get_or_insert(DomPoint { node: id, offset: 0 });
+                    last = Some(DomPoint { node: id, offset: text.content.len() });
+                }
+            } else if picture.is_none() && n.element_data().is_some_and(|e| &*e.name.local == "img") {
+                let size = n.final_layout().size;
+                if size.width > 0.0 && size.height > 0.0 {
+                    let p = n.absolute_position(0.0, 0.0);
+                    picture = Some(Rect::new(p.x, p.y, p.x + size.width, p.y + size.height));
                 }
             }
-            // Only pictures: theirs.
-            _ => inside
-                .iter()
-                .filter_map(|&id| doc.get_node(id))
-                .filter(|n| n.element_data().is_some_and(|e| &*e.name.local == "img"))
-                .map(|n| {
-                    let p = n.absolute_position(0.0, 0.0);
-                    let size = n.final_layout().size;
-                    Rect::new(p.x, p.y, p.x + size.width, p.y + size.height)
-                })
-                .collect(),
-        };
-        let scale = self.layout.scale.max(1e-3);
-        rects
-            .into_iter()
-            .find(|r| r.width() > 0.0 && r.height() > 0.0)
-            .map(|r| Rect::new(r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale))
+        });
+        // renderedLinks prefers the first nonempty text box, then falls back to a
+        // picture even for a mixed link whose text is hidden.
+        let text_box = first.zip(last).and_then(|(first, last)| {
+            let model = self.model();
+            let start = model.pos_pub(doc, first)?;
+            let end = model.pos_pub(doc, last)?;
+            model.client_rects(doc, start, end, false).into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0)
+        });
+        let r = text_box.or(picture)?;
+        let scale = self.viewport.2.max(1e-3);
+        Some(Rect::new(r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale))
     }
 
     /// The label the WebView reader gave a link (`renderedLinks`): its visible text, else its
@@ -195,6 +194,32 @@ mod tests {
         let r = links[0].rect;
         // Only the part on the first line: it starts after "Go " and ends within the 120px.
         assert!(r.x0 > 10.0 && r.x1 <= 121.0 && r.height() < 30.0, "{r:?}");
+    }
+
+    #[test]
+    fn whitespace_around_a_picture_does_not_hide_its_tab_stop() {
+        let doc = laid_out(
+            r#"<a data-waftmail-link="https://a.example.test/">
+                   <span><img alt="Open invoice" width="120" height="48" style="display:block"></span>
+               </a>"#,
+        );
+        let links = doc.focusable_links();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].label, "Open invoice");
+        let r = links[0].rect;
+        assert_eq!((r.width(), r.height()), (120.0, 48.0));
+        assert!(doc.model.borrow().is_none());
+    }
+
+    #[test]
+    fn a_picture_link_with_no_visible_text_still_has_a_tab_stop() {
+        let doc = laid_out(
+            r#"<a data-waftmail-link="https://a.example.test/"><span style="display:none">hidden</span><img width="40" height="30" style="display:block"></a>"#,
+        );
+        let links = doc.focusable_links();
+        assert_eq!(links.len(), 1);
+        let r = links[0].rect;
+        assert_eq!((r.width(), r.height()), (40.0, 30.0));
     }
 
     #[test]

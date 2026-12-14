@@ -5,7 +5,7 @@
 //! |-----------------------------------------|------------------------|-------------------------------------------|-----------------|
 //! | production (`production-identity`)      | `app.waftmail.desktop` | the desktop's data directory              | keychain service `app.waftmail.desktop` (Windows: its DPAPI files) |
 //! | installed test copy (packaged, no feature) | `app.waft.native`   | `<platform data dir>/app.waft.native`     | keychain service `app.waftmail.native-dev` |
-//! | anything run where cargo built it       | `app.waft.native`      | the sample mailbox, as always             | memory          |
+//! | anything run where cargo built it       | `app.waft.native`      | the sample mailbox, as always (a build without `e2e-drivers` has none and asks for `--data-dir`) | memory          |
 //! | test build with `WAFT_TEST_PRODUCTION_HOME` | `app.waftmail.desktop` (paths only) | the desktop's data directory laid out under that folder | memory |
 //!
 //! The production build also brings the desktop's WebView `localStorage` over once

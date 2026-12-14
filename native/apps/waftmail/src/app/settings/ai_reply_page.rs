@@ -512,14 +512,19 @@ impl WaftApp {
             executor.timer(step(150)).await;
             let mut order = Vec::new();
             for (ix, key) in ["", "tab", "tab", "tab", "shift-tab"].into_iter().enumerate() {
-                let _ = this.update_in(cx, |app, window, cx| {
-                    if ix == 0 {
+                if ix == 0 {
+                    let _ = this.update_in(cx, |app, window, cx| {
                         if let Some((_, Some((label, _)))) = app.ai_reply_page_fields() {
                             window.focus(&gpui::Focusable::focus_handle(label.read(cx), cx), cx);
                         }
-                    } else if let Ok(keystroke) = gpui::Keystroke::parse(key) {
-                        window.dispatch_keystroke(keystroke, cx);
-                    }
+                    });
+                } else if let Ok(keystroke) = gpui::Keystroke::parse(key) {
+                    // Through the window, as the system sends it (not inside an update of the
+                    // app, whose handlers update it).
+                    let _ = cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+                }
+                executor.timer(step(30)).await;
+                let _ = this.update_in(cx, |app, window, cx| {
                     let Some((guidance, editing)) = app.ai_reply_page_fields() else { return };
                     let focused = |f: &Entity<Field>| f.read(cx).is_focused(window);
                     let name = match editing {
@@ -691,15 +696,17 @@ impl WaftApp {
                                 let k = crate::motion::EASE_APPLE.at(d);
                                 if opening { k } else { 1. - k }
                             };
-                            let start = since.elapsed().as_secs_f32() / FOLD.as_secs_f32();
+                            // Timed from `since`, with the whole fold (and a frame to draw its
+                            // end) as the duration on every render: a duration of the time left
+                            // shrinks while the animation's clock runs and ends it early.
                             div()
                                 .overflow_hidden()
                                 .child(fields)
                                 .with_animation(
                                     SharedString::from(format!("ai-reply-fold-{}-{}-{key}", list.key(), item.id)),
-                                    gpui::Animation::new(FOLD.mul_f32(1. - start)),
-                                    move |el, d| {
-                                        let k = shown(start + (1. - start) * d);
+                                    gpui::Animation::new(FOLD + std::time::Duration::from_millis(8)),
+                                    move |el, _| {
+                                        let k = shown((since.elapsed().as_secs_f32() / FOLD.as_secs_f32()).min(1.));
                                         el.h(px(FIELDS_HEIGHT * k)).opacity(k)
                                     },
                                 )

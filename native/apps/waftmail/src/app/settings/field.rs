@@ -127,6 +127,15 @@ pub fn tab_target(count: usize, focused: Option<usize>, back: bool) -> Option<us
     }
 }
 
+/// Tab stops in document order, by where they were last drawn: top to bottom, then left to
+/// right on one line (a stop not drawn yet goes last, in the order given).
+pub fn document_order(drawn: &[Option<Bounds<Pixels>>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..drawn.len()).collect();
+    let key = |ix: &usize| drawn[*ix].map(|b| ((f32::from(b.top()) * 2.).round() as i64, (f32::from(b.left()) * 2.).round() as i64)).unwrap_or((i64::MAX, i64::MAX));
+    order.sort_by_key(key);
+    order
+}
+
 /// The first characters of `text` that fit in `room` UTF-16 units (a character never split).
 pub fn fitting(text: &str, room: usize) -> String {
     let mut units = 0;
@@ -1137,12 +1146,20 @@ impl Render for Field {
 
 #[cfg(test)]
 mod tests {
-    use super::{accepted_text, fitting, tab_target};
+    use super::{accepted_text, document_order, fitting, tab_target};
 
     #[test]
     fn line_breaks_stay_only_in_the_signature() {
         assert_eq!(accepted_text("此致\r\nAlex\rChen", true), "此致\nAlex\nChen");
         assert_eq!(accepted_text("Alex\nChen", false), "AlexChen");
+    }
+
+    #[test]
+    fn selects_and_fields_take_their_turns_down_the_page() {
+        let at = |x: f32, y: f32| Some(gpui::Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(100.), gpui::px(28.))));
+        // Fields (drawn after the selects) then selects, as `settings_tab` gathers them.
+        let drawn = [at(20., 300.), at(20., 120.), at(500., 80.), None, at(500., 200.), at(400., 120.)];
+        assert_eq!(document_order(&drawn), vec![2, 1, 5, 4, 0, 3]);
     }
 
     #[test]

@@ -271,6 +271,68 @@ bool waft_date_picker_day_point(void *handle, int year, int month, int day, doub
     NSInteger index = (weekday - (NSInteger)calendar.firstWeekday + 7) % 7 + day - 1;
     *x = 15 + 18 * (index % 7);
     *y = 47 + 18 * (index / 7);
+    // Those cells are this system's; AppKit's calendar is laid out differently on others (CI's
+    // macOS 15). Where the day is drawn is found as AppKit draws it: the calendar is drawn with
+    // the day chosen and with the same weekday two weeks off, and the day is the middle of the
+    // pixels that differ in the first group of rows (or the second, for the later day).
+    NSDatePicker *view = picker.picker;
+    NSDate *keptValue = view.dateValue, *keptMin = view.minDate, *keptMax = view.maxDate;
+    NSDateComponents *at = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute
+                                       fromDate:keptValue];
+    at.year = year;
+    at.month = month;
+    NSInteger other = day <= 14 ? day + 14 : day - 14;
+    NSBitmapImageRep * (^drawn)(NSInteger) = ^NSBitmapImageRep *(NSInteger d) {
+        at.day = d;
+        view.dateValue = [calendar dateFromComponents:at];
+        NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+        return rep;
+    };
+    view.minDate = nil;
+    view.maxDate = nil;
+    NSBitmapImageRep *a = drawn(day), *b = drawn(other);
+    view.minDate = keptMin;
+    view.maxDate = keptMax;
+    view.dateValue = keptValue;
+    if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh || a.bitsPerPixel != b.bitsPerPixel || a.bitsPerPixel < 24)
+        return true;
+    NSInteger w = a.pixelsWide, h = a.pixelsHigh, bpp = a.bitsPerPixel / 8;
+    NSInteger rowFirst[2] = {-1, -1}, rowLast[2] = {-1, -1}, colFirst[2] = {w, w}, colLast[2] = {-1, -1};
+    int group = -1;
+    NSInteger lastRow = -10;
+    for (NSInteger r = 0; r < h; r++) {
+        unsigned char *pa = a.bitmapData + r * a.bytesPerRow, *pb = b.bitmapData + r * b.bytesPerRow;
+        BOOL any = NO;
+        for (NSInteger c = 0; c < w; c++) {
+            BOOL differs = NO;
+            for (NSInteger k = 0; k < 3; k++)
+                differs |= abs((int)pa[c * bpp + k] - (int)pb[c * bpp + k]) > 24;
+            if (!differs)
+                continue;
+            if (!any) {
+                any = YES;
+                if (r > lastRow + 1) {
+                    if (++group > 1)
+                        return true;
+                    rowFirst[group] = r;
+                }
+            }
+            colFirst[group] = MIN(colFirst[group], c);
+            colLast[group] = MAX(colLast[group], c);
+        }
+        if (any) {
+            rowLast[group] = r;
+            lastRow = r;
+        }
+    }
+    if (group != 1)
+        return true;
+    int mine = day < other ? 0 : 1;
+    CGFloat scale = (CGFloat)w / NSWidth(view.bounds);
+    NSPoint origin = [view convertPoint:NSMakePoint(0, view.isFlipped ? 0 : NSHeight(view.bounds)) toView:nil];
+    *x = origin.x + (colFirst[mine] + colLast[mine] + 1) / 2.0 / scale;
+    *y = NSHeight(picker.window.frame) - origin.y + (rowFirst[mine] + rowLast[mine] + 1) / 2.0 / scale;
     return true;
 }
 

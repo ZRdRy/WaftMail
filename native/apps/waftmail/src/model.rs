@@ -930,7 +930,7 @@ pub fn list_time(ms: i64, now_ms: i64, lang: Lang) -> String {
             Lang::ZhHant => format!("{m} 分鐘前"),
             Lang::Ja => format!("{m} 分前"),
             Lang::En => format!("{m} min. ago"),
-            Lang::Fr => format!("il y a {m} min"),
+            Lang::Fr => format!("il y a {m}\u{a0}min"),
             Lang::Es => format!("hace {m} min"),
         };
     }
@@ -954,6 +954,28 @@ pub fn list_time(ms: i64, now_ms: i64, lang: Lang) -> String {
         Lang::Fr => format!("{day:02}/{m:02}"),
         Lang::Es => format!("{day}/{m}"),
         _ => format!("{m}/{day}"),
+    }
+}
+
+/// Reference strings from src/lib/listTime.ts::formatListTime and the six UI
+/// catalogs, with local dates so the test follows the machine's time zone.
+#[test]
+fn list_time_matches_the_desktop_in_all_ui_languages() {
+    let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).single().unwrap().timestamp_millis();
+    let now = at(2026, 5, 14, 12, 34);
+    let dates = [
+        now - 59_999, now - 60_000, now - 3_599_999, now - 3_600_000,
+        at(2026, 5, 14, 0, 5), at(2026, 5, 13, 12, 0), at(2026, 2, 3, 12, 0), at(2025, 2, 3, 12, 0),
+    ];
+    for (lang, expected) in [
+        (Lang::ZhCn, ["刚刚", "1分钟前", "59分钟前", "11:34", "00:05", "昨天", "2/3", "2025/2/3"]),
+        (Lang::ZhHant, ["剛剛", "1 分鐘前", "59 分鐘前", "11:34", "00:05", "昨天", "2/3", "2025/2/3"]),
+        (Lang::En, ["Just now", "1 min. ago", "59 min. ago", "11:34", "00:05", "Yesterday", "2/3", "2/3/2025"]),
+        (Lang::Ja, ["たった今", "1 分前", "59 分前", "11:34", "00:05", "昨日", "2/3", "2025/2/3"]),
+        (Lang::Fr, ["À l’instant", "il y a 1\u{a0}min", "il y a 59\u{a0}min", "11:34", "00:05", "Hier", "03/02", "03/02/2025"]),
+        (Lang::Es, ["Ahora mismo", "hace 1 min", "hace 59 min", "11:34", "00:05", "Ayer", "3/2", "3/2/2025"]),
+    ] {
+        assert_eq!(dates.map(|ms| list_time(ms, now, lang)), expected, "{lang:?}");
     }
 }
 

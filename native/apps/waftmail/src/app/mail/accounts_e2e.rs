@@ -337,11 +337,19 @@ impl Run {
         Ok(())
     }
 
-    /// Escape closes 添加邮箱账号 (it has the keyboard as it opens).
+    /// Escape closes 添加邮箱账号 (it has the keyboard as it opens). As in the app, the dialog
+    /// opens with its close button focused and that button's tooltip (关闭添加邮箱) shown:
+    /// the first Escape closes only the tooltip, the second the dialog.
     async fn close_add_account(&self, cx: &mut AsyncWindowContext, way: &str) -> Result<(), String> {
         self.wait(cx, &format!("{way} opened 添加邮箱账号"), 10, |app| app.add_account_open()).await?;
+        self.wait(cx, "关闭添加邮箱's tooltip shows", 10, |app| app.add_account_close_tip()).await?;
         probe::key(cx, "escape").await?;
-        self.wait(cx, "Escape closed it", 10, |app| !app.add_account_open()).await
+        self.wait(cx, "the first Escape closed the tooltip", 10, |app| !app.add_account_close_tip()).await?;
+        if !self.update(cx, |app, _, _| app.add_account_open())? {
+            return Err("the first Escape closed 添加邮箱账号 under its tooltip".into());
+        }
+        probe::key(cx, "escape").await?;
+        self.wait(cx, "the second Escape closed it", 10, |app| !app.add_account_open()).await
     }
 
     /// Waits until the syncs started so far are over: the background sync has picked the

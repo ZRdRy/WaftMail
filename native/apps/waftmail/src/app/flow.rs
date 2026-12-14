@@ -1073,11 +1073,12 @@ impl WaftApp {
         let now = Instant::now();
         let shown = match self.flow.otp_swap.as_ref().filter(|(id, _)| id == thread_id).map(|(_, s)| *s) {
             Some(swap) if swap.remaining(now).is_some() => {
-                let left = swap.remaining(now).unwrap_or_default();
+                // The step's whole run, not the time left (see `Spring::span`).
+                let span = swap.span(now).unwrap_or_default();
                 div()
                     .with_animation(
                         SharedString::from(format!("flow-code-{thread_id}-{}", swap.generation)),
-                        gpui::Animation::new(left + Duration::from_millis(17)),
+                        gpui::Animation::new(span + Duration::from_millis(17)),
                         move |d, _| {
                             let (ok, scale, opacity) = swap.at(Instant::now());
                             d.relative().child(label(ok, 1., 0.)).child(

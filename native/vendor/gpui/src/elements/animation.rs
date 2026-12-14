@@ -1182,4 +1182,52 @@ mod tests {
         assert_eq!(simulate_next_frame(&window, cx), 0);
         assert_eq!(*rendered_deltas.borrow(), vec![0.0]);
     }
+
+    /// WAFTMAIL: an animation keeps the window's frames coming to its end when what it draws is
+    /// all but invisible (a fold's body at opacity 0.004), and when another animation in the
+    /// window (the fold's chevron) has already ended.
+    struct FadedAnimationView {
+        frames: Rc<RefCell<usize>>,
+    }
+
+    impl Render for FadedAnimationView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let frames = self.frames.clone();
+            div()
+                .size_full()
+                .child(div().size(px(10.)).with_animation(
+                    "short",
+                    Animation::new(Duration::from_millis(100)),
+                    |this, _| this,
+                ))
+                .child(div().opacity(0.004).child(div().size(px(10.)).with_animation(
+                    "faded",
+                    Animation::new(Duration::from_secs(1)),
+                    move |this, delta| {
+                        *frames.borrow_mut() += 1;
+                        this.opacity(1. - delta)
+                    },
+                )))
+        }
+    }
+
+    #[gpui::test]
+    fn test_an_animation_under_a_nearly_transparent_parent_keeps_requesting_frames(
+        cx: &mut TestAppContext,
+    ) {
+        let frames = Rc::new(RefCell::new(0));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let frames = frames.clone();
+            move |_, _| FadedAnimationView { frames }
+        });
+        cx.run_until_parked();
+        for step in 1..=10 {
+            cx.executor().advance_clock(Duration::from_millis(99));
+            assert!(simulate_next_frame(&window, cx) > 0, "no frame after {} ms", step * 99);
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        assert!(simulate_next_frame(&window, cx) > 0);
+        assert_eq!(simulate_next_frame(&window, cx), 0, "it ends after its second");
+        assert_eq!(*frames.borrow(), 12);
+    }
 }

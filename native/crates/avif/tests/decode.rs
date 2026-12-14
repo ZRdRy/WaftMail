@@ -98,6 +98,6 @@ fn pictures_match_what_image_io_shows() {
         assert_eq!((ours.width, ours.height), (w, h), "{name}");
         let (colour, largest, alpha) = difference(&ours.rgba, &theirs);
         println!("{name} vs ImageIO: colour {colour:.3} (largest {largest}), alpha {alpha:.3}");
-        assert!(colour <= 1.0 && alpha <= 1.0, "{name} vs ImageIO: colour {colour:.3} (largest {largest}), alpha {alpha:.3}");
+        assert!(colour <= 1.0 && largest <= 8 && alpha <= 1.0, "{name} vs ImageIO: colour {colour:.3} (largest {largest}), alpha {alpha:.3}");
     }
 }

@@ -262,6 +262,20 @@ void waft_text_menu_free(char *text)
     free(text);
 }
 
+/// Whether the system's sharing service answers within `seconds`, asked off the main thread
+/// (for the e2e driver before it performs Share…). Performing the item asks the service
+/// synchronously on the main thread (ShareKit `requestSessionForConfiguration:`), and on a
+/// machine where it never replies (seen on CI's Intel runner) the app would wait for good.
+bool waft_text_menu_share_service_answers(double seconds)
+{
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        (void)[NSSharingService sharingServicesForItems:@[ @"probe" ]];
+        dispatch_semaphore_signal(done);
+    });
+    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) == 0;
+}
+
 /// How many popovers (the share picker is one) the app shows; with `close`, closes them.
 int waft_text_menu_popovers(int close)
 {

@@ -495,10 +495,8 @@ blitz-paint draws it (`render/broken_image.rs`).
   lays nothing out. The mail reader's dark layer 2 reads and edits computed colours only, so
   when no style sheet can tell the viewport's height apart, it runs on these styles and the
   body is laid out once, after it, instead of once before and once after
-  (`MailDocument::layout`). This saves about 10 ms of the complex mail's 44 ms in dark mode.
-- WaftMail also turns on blitz-dom's own `parallel-construct` feature (in `crates/mail-html`).
-  It builds the inline layouts (text shaping) on rayon's threads, each with its thread-local
-  Parley `LayoutContext`, and its shaper caches then carry over from one body to the next.
+  (`MailDocument::layout`). On the complex sample in dark mode this took the headless open
+  from 29.9 to 26.4 ms (median of 15, scale 2).
 
 ## stylo_taffy
 - `TaffyStyloStyle::border_override` holds the collapsed-border halves of table cells.
@@ -917,7 +915,11 @@ blitz-paint draws it (`render/broken_image.rs`).
   hvgl outlines. Parley only needs their metrics and shaping tables, and the reader draws
   glyphs through CoreText.
 - **CoreText cascade lookup** (`backend/coretext.rs`, `collection/mod.rs`) behind the two
-  Parley fallbacks above. A font file the system scan skipped is registered on first use.
+  Parley fallbacks above. A font file the system scan skipped is registered on first use,
+  once per collection (`Inner::platform_files`). A set kept per thread instead left later
+  collections on that thread without the family, so with one font context per document and
+  per rayon thread a mail's fonts (and its table column widths) depended on what was laid
+  out before it.
 - **`ui-*` generic families** map to `.SF NS`, `.SF NS Mono`, `.New York` and
   `.SF NS Rounded`, as in WebKit.
 - **Slanted faces count as italic** (`font.rs`). A face whose `post` table has a non-zero
@@ -1333,12 +1335,10 @@ blitz-paint draws it (`render/broken_image.rs`).
     device pixels, masks, rotations, path curves, quads); `window.rs`
     `test_paint_scale_moves_what_is_painted` (at 1, 1.25, 1.5, 2 and 3x) and
     `test_scaled_elements_are_hit_where_they_are_drawn` (a click beside the drawn box misses,
-    one inside it hits; at rest the layout box is hit). GPUI isn't a workspace member, so
-    these run in a standalone copy (`[workspace]` plus `[patch.crates-io]` for the vendored
-    parley_engine, parley, fontique, harfrust and taffy; empty stand-ins for the Zed-repo files
-    `include_bytes!` reads), with `cargo test --release --lib --features test-support --
-    paint_scale scaled_elements`. In that copy the `line_layout.rs` tests also need the
-    `WrapOptions` argument added to their `layout_wrapped_line` calls; they predate it.
+    one inside it hits; at rest the layout box is hit). GPUI's own unit tests, these among them, run with
+    `scripts/test-gpui.sh` (a standalone copy of the crate with the workspace's patched crates
+    and lock file, and the fonts and photo some tests read fetched from zed-industries/gpui;
+    arguments filter the tests, e.g. `scripts/test-gpui.sh paint_scale scaled_elements`).
 - **Files dropped right after typing land** (`window.rs` `dispatch_event`). A file drag from
   the system entering, moving over or released on the window makes the input modality the
   mouse's, as a mouse move does. Upstream left it on the keyboard after a key press, so no
@@ -1718,3 +1718,48 @@ patched gpui above; nothing they draw is changed.
   sample (corpus-random-10) is 33px shorter natively, with every element box matching.
 - In a table whose height is set, a cell's percentage height makes WebKit give the table's
   extra height to that row first; native shares it among the rows without a fixed height.
+
+## Responsive pictures in narrow mail columns
+
+- `taffy/src/compute/block.rs` applies the replaced element's min-content width cap even
+  when the element already has a preferred width. A block image with `width="450"` and
+  `max-width:100%` in an auto-sized table can therefore fit a 375px cell. Previously the
+  cell insisted on 450px and the reader shrank the entire mail to 83% of its original size.
+- `blitz-dom/src/layout/replaced.rs` clamps two explicit dimensions independently, as
+  WebKit does. An image with an automatic height still follows its intrinsic ratio.
+  `crates/mail-html/tests/wide_mail.rs` covers the two sizing modes, a minimum width
+  and resizing a column back and forth.
+- On macOS 27 arm64 at 1x, a 375px light reader comparison against WebKit with the
+  desktop reader's fit calculation reduced the order confirmation sample's pixel
+  difference from 18.385% to 0.051% and the rich signature's from 19.222% to 0.293%.
+  Both frame heights now match. The 28 samples at 521px and 85 samples at 716px
+  had unchanged difference percentages. Mail that still requires zoom can differ in
+  text layout because WebKit scales the CSS before laying out the text.
+
+## Minimum logical font size in fitted macOS mail
+
+The macOS reader opts into a minimum logical font size in the inline text builder
+(`blitz-dom/src/layout/inline/build.rs`, `parley/src/builder.rs` and `context.rs`). It applies
+only when automatically fitting a wide body. Styles starting at 9px or more keep at least
+9px after zoom. Smaller text, including zero-sized preheaders, scales normally. All other
+builders retain their default behaviour.
+
+Measured in a WKWebView with the desktop reader's zoom calculation on macOS 27 arm64 at
+1x, fitting 668px into 375px with a 1.7 line height gives 15.296875px lines for 9px through
+16px text and 7.59375px for 8px text. The `wide_mail` test records three reader widths.
+Across 28 light fixtures at 375px, the mean pixel difference after the responsive image fix
+went from 4.80% to 2.97%. The nested report's height difference went from −119px to −6px
+and the long link sample's from −30px to −1px. At 521px the mean went from 1.91% to 1.89%.
+Two differences grew slightly (broken HTML by 0.004 percentage points at 375px and
+the minimal receipt by 0.006 at 521px). All 85 results at 716px were unchanged.
+
+## Releasing reader resources and restoring the X11 client origin
+
+- GPUI's existing layout-cache reset also calls a default no-op platform hook. Core Text
+  discards sized fonts, kana/CJK fallbacks and tab styles, keeping stable font identifiers.
+  Each size-dependent map is bounded even while the window remains visible.
+- The Metal renderer retires the sheet's backdrop pool on the first plain frame. The
+  headless regression draws a blurred, a plain and a blurred frame on the same renderer.
+- X11 supplies StaticGravity alongside the existing position and size hints. The saved
+  origin refers to the client in root coordinates. Run 49288665433 showed Openbox adding
+  (1, 22) on each launch. The native window placement test now runs in the blocking suite.

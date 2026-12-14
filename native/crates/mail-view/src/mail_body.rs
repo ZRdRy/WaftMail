@@ -344,6 +344,29 @@ impl MailBodyState {
         }
     }
 
+    /// A reopened message starts like a fresh frame, even if the previous view disappeared
+    /// midway through a press or a horizontal drag. Keep the expensive layout and scene.
+    pub fn reset_for_reopen(&mut self) {
+        self.doc.clear_selection();
+        self.doc.set_find_query("");
+        self.find_marks = None;
+        self.scroll_x = 0.;
+        self.slider_drag = None;
+        self.selecting = false;
+        self.press = None;
+        self.hover = Hover::None;
+        self.hovered_href = None;
+        self.frame_origin = None;
+        self.link_ring = None;
+        self.height = None;
+    }
+
+    /// Bytes of image pixels in the last prepared scene, including pictures below the fold.
+    /// Without a scene we cannot budget this body for reuse yet.
+    pub fn prepared_image_bytes(&self) -> Option<usize> {
+        self.prepared.as_ref().map(|scene| scene.image_bytes)
+    }
+
     /// Scrolls a body wider than the column sideways so that `x0..x1` (display px from its
     /// left edge) is in view, with a little room around it. Returns whether it moved.
     pub fn reveal_x(&mut self, x0: f32, x1: f32) -> bool {
@@ -849,6 +872,42 @@ fn ready_bodies_move_between_threads() {
 #[cfg(test)]
 mod slider_tests {
     use super::*;
+
+    #[test]
+    fn reopening_a_wide_mail_discards_the_previous_view_but_keeps_the_pixels() {
+        use waftmail_mail_html::{Appearance, MailDocumentOptions, ResourcePolicy};
+        // A 6×6 PNG below the fold of a wide message. Its compressed size is immaterial.
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAYAAADgzO9IAAAAHElEQVR42mNk+M9Qz0AEYBxVSF+FjKMKBqVCAAOgDQkhFzWQAAAAAElFTkSuQmCC";
+        let html = format!(r#"<!doctype html><div style="width:1300px;height:1200px">Test</div><img src="{png}">"#);
+        let mut doc = MailDocument::new(&html, MailDocumentOptions {
+            appearance: Appearance::Light,
+            policy: ResourcePolicy::default(),
+            fetcher: None,
+            on_resource: Arc::new(|| {}),
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            doc.poll_resources();
+            doc.layout(500.);
+            if doc.element_boxes().iter().any(|b| b.tag == "img" && b.width == 6.) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "inline image did not load");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut state = MailBodyState::from_ready(ReadyBody::new(doc, Some(500.)));
+        assert_eq!(state.prepared_image_bytes(), Some(6 * 6 * 4));
+        state.scroll_x = 150.;
+        state.selecting = true;
+        state.slider_drag = Some(2.);
+        state.hovered_href = Some("https://example.test".to_string());
+        state.doc.select_all();
+        state.reset_for_reopen();
+        assert!(!state.doc.has_selection());
+        assert_eq!(state.scroll_x(), 0.);
+        assert!(!state.selecting && state.slider_drag.is_none() && state.hovered_href.is_none());
+        assert_eq!(state.prepared_image_bytes(), Some(6 * 6 * 4));
+    }
 
     #[test]
     fn the_thumb_follows_the_scroll_and_a_drag_scrolls_back() {

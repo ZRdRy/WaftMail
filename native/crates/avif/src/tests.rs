@@ -103,17 +103,22 @@ fn anything_else_is_refused_without_a_panic() {
 fn halved_chroma_is_brought_to_full_size_between_its_neighbours() {
     // 4:2:0, a 2 × 2 chroma plane for a 4 × 4 picture.
     let plane: [u8; 4] = [0, 160, 80, 240];
-    let full = upsample(&plane, 2, 4, 4, 1, 1);
-    // The corners are their sample's own value (edges repeated); between two samples ¾ / ¼.
-    assert_eq!(full[0], 0);
-    assert_eq!(full[3], 160);
-    assert_eq!(full[12], 80);
-    assert_eq!(full[15], 240);
-    // Row 0, x 1: ¾ of 0 and ¼ of 160 across, the same sample above and below.
-    assert_eq!(full[1], 40);
-    // (1, 1): 9/16 of 0, 3/16 of 160 and of 80, 1/16 of 240.
-    assert_eq!(full[5], (3 * 160 + 3 * 80 + 240 + 8) / 16);
+    // Top-left siting: each sample on its block's first pixel, halves between two.
+    let full = upsample(&plane, 2, 4, 4, 1, 1, Siting::TopLeft);
+    assert_eq!(&full[0..4], &[0, 80, 160, 160]);
+    assert_eq!(&full[4..8], &[40, 120, 200, 200]);
+    assert_eq!(&full[8..12], &[80, 160, 240, 240]);
+    assert_eq!(&full[12..16], &[80, 160, 240, 240]);
+    // Left siting: halfway down, so ¾ the nearer row and ¼ the other (edges repeated).
+    let full = upsample(&plane, 2, 4, 4, 1, 1, Siting::Left);
+    assert_eq!(&full[0..4], &[0, 80, 160, 160]);
+    assert_eq!(&full[4..8], &[20, 100, 180, 180]);
+    assert_eq!(&full[8..12], &[60, 140, 220, 220]);
+    assert_eq!(&full[12..16], &[80, 160, 240, 240]);
     // 4:2:2 halves only across; 16 bits too.
     let wide: [u16; 2] = [100, 500];
-    assert_eq!(upsample(&wide, 2, 4, 1, 1, 0), vec![100, 200, 400, 500]);
+    assert_eq!(upsample(&wide, 2, 4, 1, 1, 0, Siting::Left), vec![100, 300, 500, 500]);
+    // The sequence header's position picks the siting; unknown is read as ImageIO reads it.
+    assert_eq!(Siting::of(DAV1D_CHR_VERTICAL), Siting::Left);
+    assert_eq!(Siting::of(0), Siting::TopLeft);
 }

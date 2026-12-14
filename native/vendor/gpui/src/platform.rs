@@ -1683,6 +1683,9 @@ pub trait PlatformTextSystem: Send + Sync {
     /// text and the symbols it draws itself are that language's; font ids resolved before
     /// stay valid. `None`: the user's language. See [`crate::TextSystem::set_language`].
     fn set_language(&self, _language: Option<&str>) {}
+    /// WAFTMAIL: release rebuildable layout data when the last window goes away.
+    /// Font and glyph IDs already handed to the application must stay valid.
+    fn forget_layout_caches(&self) {}
     /// Get metrics for a font.
     fn font_metrics(&self, font_id: FontId) -> FontMetrics;
     /// Get typographic bounds for a glyph.

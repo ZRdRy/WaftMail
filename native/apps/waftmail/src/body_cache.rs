@@ -80,10 +80,29 @@ impl BodyCache {
         }
         self.entries.push_back(Entry { id: id.to_owned(), version, body, bytes });
         self.bytes += bytes;
-        while self.bytes > self.max_bytes || self.entries.len() > self.max_entries {
+        self.evict_to(self.max_bytes, self.max_entries);
+    }
+
+    fn evict_to(&mut self, max_bytes: usize, max_entries: usize) {
+        while self.bytes > max_bytes || self.entries.len() > max_entries {
             let Some(old) = self.entries.pop_front() else { break };
             self.bytes -= old.bytes;
         }
+    }
+
+    /// Once navigation pauses, shrink the reusable copies. The open reader owns
+    /// its own bodies and the next read can grow the LRU back to its usual limits.
+    pub fn trim_idle(&mut self) -> bool {
+        let before = self.entries.len();
+        self.evict_to(1024 * 1024, 8);
+        before != self.entries.len()
+    }
+
+    /// Keeps at most `max_bytes` and `max_entries` from now on (the memory measurement compares
+    /// without).
+    pub fn set_limits(&mut self, max_bytes: usize, max_entries: usize) {
+        (self.max_bytes, self.max_entries) = (max_bytes, max_entries);
+        self.evict_to(max_bytes, max_entries);
     }
 
     /// Lets every body go but those of the messages in `keep`; returns how many went.
@@ -120,6 +139,25 @@ mod tests {
         b.inline_previews.insert("cid".into(), "😀".into());
         // 2 + 1 + 2 units.
         assert_eq!(body_byte_size(&b), 10);
+    }
+
+    #[test]
+    fn idle_trim_respects_recency_and_bytes_without_lowering_future_limits() {
+        let mut cache = BodyCache::default();
+        for version in 0..12 {
+            cache.set("m", version, body("small"));
+        }
+        assert!(cache.get("m", 0).is_some());
+        assert!(cache.trim_idle());
+        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.bytes(), 80);
+        assert!(cache.get("m", 0).is_some());
+        assert!(cache.get("m", 4).is_none());
+        assert!(!cache.trim_idle());
+        cache.set("big", 0, body(&"a".repeat(600_000)));
+        assert_eq!(cache.len(), 9);
+        assert!(cache.trim_idle());
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
     }
 
     #[test]

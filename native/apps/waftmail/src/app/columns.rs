@@ -68,6 +68,11 @@ pub(crate) struct Columns {
     sidebar: Cell<Option<Spring>>,
     /// The sidebar's width this frame.
     sidebar_now: Cell<f32>,
+    /// For the e2e, which can't count on drawing a frame at a given moment on a slow machine:
+    /// when the sidebar last set off for another width, and when the list last began easing
+    /// back (with where from, and how).
+    sidebar_set_off: Cell<Option<Instant>>,
+    reset_set_off: Cell<Option<(Instant, f32, Transition)>>,
 }
 
 impl Default for Columns {
@@ -80,6 +85,8 @@ impl Default for Columns {
             reset: Cell::new(None),
             sidebar: Cell::new(None),
             sidebar_now: Cell::new(SIDEBAR_WIDTH),
+            sidebar_set_off: Cell::new(None),
+            reset_set_off: Cell::new(None),
         }
     }
 }
@@ -96,11 +103,27 @@ impl Columns {
     /// The sidebar's width to draw this frame, heading for `target`; true while it moves.
     fn sample_sidebar(&self, target: f32, now: Instant) -> (f32, bool) {
         let mut spring = self.sidebar.get().unwrap_or_else(|| Spring::at_rest(SPRING_GENTLE, target));
+        if spring.target() != target {
+            self.sidebar_set_off.set(Some(now));
+        }
         spring.retarget(target, now);
         self.sidebar.set(Some(spring));
         let (width, _, rest) = spring.sample(now);
         self.sidebar_now.set(width);
         (width, !rest)
+    }
+
+    /// When the sidebar last set off, and its width `after` that by the clock (for the e2e).
+    pub(crate) fn sidebar_set_off(&self, after: std::time::Duration) -> Option<(Instant, f32)> {
+        let at = self.sidebar_set_off.get()?;
+        Some((at, self.sidebar.get()?.sample(at + after).0))
+    }
+
+    /// When the list last began easing back to 368px, and its width `after` that by the clock
+    /// (for the e2e).
+    pub(crate) fn reset_set_off(&self, after: std::time::Duration) -> Option<(Instant, f32)> {
+        let (at, from, progress) = self.reset_set_off.get()?;
+        Some((at, from + (DEFAULT_LIST_WIDTH - from) * progress.sample(at + after).0))
     }
 
     /// The sidebar has come to rest (for the e2e).
@@ -182,8 +205,10 @@ impl WaftApp {
     pub(super) fn reset_list_width(&mut self, cx: &mut Context<Self>) {
         let from = self.list_width_now();
         let mut progress = Transition::at_rest(RESET_TWEEN, 0.);
-        progress.animate(1., Instant::now());
+        let now = Instant::now();
+        progress.animate(1., now);
         self.layout.columns.reset.set(Some((from, progress)));
+        self.layout.columns.reset_set_off.set(Some((now, from, progress)));
         self.set_list_width(DEFAULT_LIST_WIDTH);
         cx.notify();
     }
@@ -261,8 +286,8 @@ impl WaftApp {
             .on_mouse_down(MouseButton::Left, cx.listener(|app, e: &MouseDownEvent, _, cx| app.divider_down(e, cx)))
             // A release before the next frame (whose listeners follow the drag) ends it here.
             .on_mouse_up(MouseButton::Left, cx.listener(|app, _: &MouseUpEvent, _, cx| app.divider_up(cx)))
-            .tooltip(crate::compose::tooltip::tip(self.lang.t("拖拽调整列宽，双击恢复默认宽度"), t, t.dark))
-            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            // `title=…` (App.tsx): the system's tool tip.
+            .map(|d| crate::app::title_tip::title(d, self.lang.t("拖拽调整列宽，双击恢复默认宽度").into(), t))
             // While dragged, the pointer anywhere in the window moves it (`window` listeners).
             .when(dragging, |d| {
                 d.child(

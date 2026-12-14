@@ -54,3 +54,70 @@ fn a_wrapper_that_scrolls_vertically_is_left_clipping() {
     assert!(!doc.mail_wide(), "{layout:?}");
     assert_eq!(layout.scale, 1.0);
 }
+
+#[test]
+fn a_responsive_picture_fits_the_cell_without_shrinking_the_whole_mail() {
+    // The reader gives pictures max-width:100%. A legacy width attribute is a
+    // preferred size and should only take effect when the column is wide enough.
+    let mut doc = document(
+        r#"<table style="border-spacing:0"><tr><td style="padding:0">
+             <img width="450" height="60" style="display:block;max-width:100%"
+                  src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22450%22 height=%2260%22/%3E">
+           </td></tr></table>"#,
+    );
+    for (column, expected) in [(375.0, 375.0), (716.0, 450.0), (230.0, 230.0)] {
+        let layout = doc.layout(column);
+        assert_eq!(layout.scale, 1.0, "{layout:?}");
+        assert!(!doc.mail_wide(), "{layout:?}");
+        let image = doc.element_boxes().into_iter().find(|item| item.tag == "img").unwrap();
+        assert_eq!((image.width, image.height), (expected, 60.0));
+    }
+}
+
+#[test]
+fn a_picture_with_auto_height_keeps_its_ratio_and_respects_a_minimum_width() {
+    let mut doc = document(
+        r#"<table style="border-spacing:0"><tr><td style="padding:0">
+             <img width="450" style="display:block;max-width:100%;min-width:300px"
+                  src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22450%22 height=%2260%22/%3E">
+           </td></tr></table>"#,
+    );
+    let fit = doc.layout(375.0);
+    assert_eq!(fit.scale, 1.0);
+    let image = doc.element_boxes().into_iter().find(|item| item.tag == "img").unwrap();
+    assert_eq!((image.width, image.height), (375.0, 50.0));
+    let narrow = doc.layout(240.0);
+    assert_eq!(narrow.natural_width, 300.0);
+    assert!((narrow.scale - 0.8).abs() < 1e-3, "{narrow:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fitting_a_wide_mail_preserves_webkits_minimum_logical_font_size() {
+    let mut doc = document(
+        r#"<main style="width:668px;font-family:-apple-system;line-height:1.7">
+             <div style="font-size:0">hidden</div>
+             <div style="font-size:8px">small</div>
+             <div style="font-size:9px">threshold</div>
+             <div style="font-size:14.5px">reader</div>
+             <div style="font-size:18px">large</div>
+           </main>"#,
+    );
+    // WKWebView measurements with the desktop reader's documentElement.style.zoom.
+    // Authored sizes below 9px still shrink, including a zero-sized preheader.
+    for (column, expected) in [
+        (375.0, [0.0, 7.59, 15.30, 15.30, 17.16]),
+        (521.0, [0.0, 10.59, 15.30, 19.20, 23.84]),
+        (716.0, [0.0, 13.59, 15.30, 24.64, 30.59]),
+    ] {
+        let scale = f64::from(doc.layout(column).scale);
+        let heights: Vec<_> = doc.element_boxes().into_iter()
+            .filter(|item| item.tag == "div")
+            .map(|item| item.height * scale)
+            .collect();
+        assert_eq!(heights.len(), expected.len());
+        for (actual, expected) in heights.iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.04, "column {column}, expected {expected}, got {actual}");
+        }
+    }
+}

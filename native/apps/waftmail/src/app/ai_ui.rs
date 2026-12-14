@@ -215,6 +215,8 @@ pub fn failure_notice<E: 'static>(
             .child(div().min_w_0().flex_1().break_words().child(lang.diagnostic(&failure.message)))
             .when_some(setup, |d, run| d.child(action("ai-failure-setup", setup_label, run, cx)))
             .when_some(retry, |d, run| d.child(action("ai-failure-retry", lang.t("重试"), run, cx)))
+            // `title={failure.detail || undefined}`: the system's tool tip.
+            .when(!failure.detail.is_empty(), |d| crate::app::title_tip::title(d, failure.detail.clone().into(), if t.dark { &crate::theme::DARK } else { &crate::theme::LIGHT }))
             .into_any_element(),
     )
 }
@@ -640,6 +642,9 @@ pub trait QuickSetupHost: AiHost {
             .when(can_connect, |d| d.on_click(cx.listener(move |app, _, window, cx| app.connect_quick_setup(slot, None, window, cx))));
         let failed = setup.result.as_ref().filter(|r| !r.ok).map(|r| {
             div()
+                .id(("ai-setup-failure", id.len()))
+                // `title={result.detail || undefined}`: the system's tool tip.
+                .when(!r.detail.is_empty(), |d| crate::app::title_tip::title(d, r.detail.clone().into(), t))
                 .flex()
                 .items_start()
                 .gap(px(6.))

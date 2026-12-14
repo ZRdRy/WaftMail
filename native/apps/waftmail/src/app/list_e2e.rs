@@ -220,9 +220,27 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     }
     println!("[list-e2e] content {content:.0}px for {estimate:.0}px of estimates, list at the top");
 
-    // The end of the list scrolled into view reads the next page.
-    scroll_to_end(this, cx, "the second page", 2 * PAGE_SIZE).await?;
-    check(this, &core, cx, "after scrolling to the end", 2 * PAGE_SIZE).await?;
+    // Fail the first automatic read at the bottom. Repainting the error must leave
+    // the button usable and not silently start a new read at the same cursor.
+    super::mail::probe::start();
+    update(cx, &mut |app, _, cx| {
+        app.list.fail = true;
+        app.list.delay = Some(Duration::from_millis(150));
+        let last = app.rows.len().saturating_sub(1);
+        app.list_state.scroll_to(ListOffset { item_ix: last, offset_in_item: px(0.) });
+        cx.notify();
+    })?;
+    wait_until(this, cx, "automatic second page started", |app| app.list.loading_more()).await?;
+    update(cx, &mut |app, _, _| {
+        app.list.fail = false;
+        app.list.delay = None;
+    })?;
+    wait_until(this, cx, "the failed page was reported", |app| {
+        app.toasts_saying(super::list::FAILED_READ) == 1 && app.list.settled()
+    }).await?;
+    super::mail::probe::click(cx, "list-load-more").await?;
+    wait_until(this, cx, "the retry button loaded page two", |app| app.mailbox.threads.len() == 2 * PAGE_SIZE).await?;
+    check(this, &core, cx, "after retrying the second page with the button", 2 * PAGE_SIZE).await?;
 
     // J on the last conversation loaded reads the next page too.
     let mut last = String::new();
@@ -766,6 +784,20 @@ async fn reader_reads(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWin
         return Err(format!("J to a neighbour read ahead was not shown at once: {at_once:?}"));
     }
     println!("[list-e2e] reader: opened again from memory; neighbours read ahead, J shows the next at once");
+
+    // Hide during the fresh read started by J. The open mail stays visible, but the old
+    // prefetch and the reply to that read must not warm the neighbours back up.
+    update(cx, &mut |app, _, _| app.trim_inactive_caches())?;
+    pause(cx, 400).await;
+    let trimmed = this.update(cx, |app, _| {
+        reader_shows(app).as_deref() == Some(below.as_str())
+            && app.detail.cache.get(&below, false).is_some()
+            && [&a, &b, &above, &ids[42]].iter().all(|id| app.detail.cache.get(id, false).is_none())
+    }).map_err(gone)?;
+    if !trimmed {
+        return Err("hidden reader lost the open conversation or kept inactive neighbours".into());
+    }
+    println!("[list-e2e] reader: trimming during a read keeps only the open conversation");
 
     // A search hit overtaken by a click on another conversation: the hit is dropped.
     let other = ids[5].clone();

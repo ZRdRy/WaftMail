@@ -191,6 +191,9 @@ pub(crate) struct SidebarState {
     was_collapsed: Cell<Option<bool>>,
     /// 切换主题's icon: the theme it shows, and the one leaving with when it changed.
     theme_icon: Cell<Option<(ThemeChoice, Option<(ThemeChoice, Instant)>)>>,
+    /// The icon's last turn, from and to, and when it began (for the e2e: a slow machine may
+    /// draw no frame while it turns).
+    theme_turned: Cell<Option<(ThemeChoice, ThemeChoice, Instant)>>,
     /// The label menu's colours growing under the pointer (0 → 1 each).
     swatches: Cell<[Transition; 6]>,
 }
@@ -208,6 +211,9 @@ pub(crate) struct FolderPill {
     now: Cell<(f32, f32, f32)>,
     /// Every row's bounds as last laid out, by key.
     rows: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// When it last set off for another row and the offsets it set off from (for the e2e,
+    /// which can't count on drawing a frame near that moment on a slow machine).
+    set_off: Cell<Option<(Instant, (f32, f32, f32))>>,
 }
 
 impl FolderPill {
@@ -225,6 +231,7 @@ impl FolderPill {
                         f32::from(old.origin.y - new.origin.y) + dy,
                         f32::from(old.size.width - new.size.width) + dw,
                     ];
+                    self.set_off.set(Some((now, (from[0], from[1], from[2]))));
                     Some(from.map(|v| {
                         let mut spring = Spring::at_rest(SPRING_SNAPPY, v);
                         spring.retarget(0., now);
@@ -280,6 +287,11 @@ impl FolderPill {
     pub(crate) fn state(&self) -> (Option<String>, (f32, f32, f32)) {
         (self.key.borrow().clone(), self.at(Instant::now()))
     }
+
+    /// When it last set off and from where, and where its springs put it at that moment.
+    pub(crate) fn set_off(&self) -> Option<(Instant, (f32, f32, f32), (f32, f32, f32))> {
+        self.set_off.get().map(|(at, from)| (at, from, self.at(at)))
+    }
 }
 
 /// For the e2e (app/columns_e2e.rs).
@@ -292,9 +304,18 @@ impl SidebarState {
         self.pill.state()
     }
 
+    pub(crate) fn pill_set_off(&self) -> Option<(Instant, (f32, f32, f32), (f32, f32, f32))> {
+        self.pill.set_off()
+    }
+
     /// 切换主题's icon is turning.
     pub(crate) fn theme_turning(&self) -> bool {
         self.theme_icon.get().is_some_and(|(_, leaving)| leaving.is_some())
+    }
+
+    /// 切换主题's icon's last turn: from, to, and when it began.
+    pub(crate) fn theme_turned(&self) -> Option<(ThemeChoice, ThemeChoice, Instant)> {
+        self.theme_turned.get()
     }
 
     pub(crate) fn account_menu_open(&self) -> bool {
@@ -331,6 +352,7 @@ impl SidebarState {
             title_in: Cell::new(None),
             was_collapsed: Cell::new(None),
             theme_icon: Cell::new(None),
+            theme_turned: Cell::new(None),
             swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); 6]),
         }
     }
@@ -1441,7 +1463,10 @@ impl WaftApp {
             None => (current, None),
             Some((shown, leaving)) if shown == current => (shown, leaving),
             // Changed: what was shown leaves from where it is (an entry cut short leaves too).
-            Some((shown, _)) => (current, Some((shown, now))),
+            Some((shown, _)) => {
+                self.sidebar.theme_turned.set(Some((shown, current, now)));
+                (current, Some((shown, now)))
+            }
         };
         let elapsed = leaving.map(|(_, start)| now.saturating_duration_since(start).as_secs_f32());
         let leaving = leaving.filter(|_| elapsed.is_some_and(|e| e < 2. * STEP));
@@ -2472,6 +2497,38 @@ impl WaftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pill's path is set by the clock, not by how many frames are drawn: one drawn every
+    /// 8ms and one drawn only twice in 600ms are in the same place at the same moments.
+    #[test]
+    fn the_pill_moves_by_the_clock_however_few_frames_are_drawn() {
+        crate::motion::with_reduced_motion(false, || {
+            let pills = [FolderPill::default(), FolderPill::default()];
+            let t0 = Instant::now();
+            for pill in &pills {
+                let mut rows = pill.rows.borrow_mut();
+                rows.insert("nav-inbox".into(), Bounds::new(gpui::point(px(8.), px(100.)), gpui::size(px(200.), px(32.))));
+                rows.insert("nav-archive".into(), Bounds::new(gpui::point(px(8.), px(200.)), gpui::size(px(200.), px(32.))));
+                drop(rows);
+                pill.follow("nav-inbox", t0);
+                assert!(pill.follow("nav-archive", t0));
+                assert_eq!(pill.set_off().map(|(_, from, at)| (from, at)), Some(((0., -100., 0.), (0., -100., 0.))));
+            }
+            let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+            for n in (8..=600).step_by(8) {
+                pills[0].follow("nav-archive", ms(n));
+            }
+            pills[1].follow("nav-archive", ms(300));
+            pills[1].follow("nav-archive", ms(600));
+            for n in [0, 40, 120, 300, 600] {
+                assert_eq!(pills[0].at(ms(n)), pills[1].at(ms(n)));
+            }
+            // Under way after 40ms, at rest by 600ms.
+            assert!(pills[0].at(ms(40)).1 < -20.);
+            assert!(!pills[1].follow("nav-archive", ms(600)));
+            assert_eq!(pills[1].at(ms(600)), (0., 0., 0.));
+        });
+    }
 
     #[test]
     fn the_account_popover_opens_below_the_button_where_each_platform_puts_it() {

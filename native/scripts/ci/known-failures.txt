@@ -9,18 +9,12 @@
 # These are not skipped tests: every one of them still runs on every push. Each entry says what
 # the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
 # 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7),
-# 49231525414 (8), 49243933301 (9), 49266508162 (10).
+# 49231525414 (8), 49243933301 (9), 49266508162 (10),
+# 49288665433 (11).
 # Results: docs/native-rewrite/06-platform-ci.md.
 #
 # Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
 # (`bin` is a unit test of the package's binary, named with its module path).
-
-# --- Linux ------------------------------------------------------------------------------------
-# Under the window manager (Openbox, from run 3) the window opens where Openbox places it, not
-# where it was: "frame windowed 220 138 1000 700" for a kept "100 200 1000 700". GPUI's X11
-# backend (gpui_platform_linux 0.3.0, x11/window.rs) sets no position in WM_NORMAL_HINTS, so a
-# window manager is free to place the window (runs 3 to 10). Under bare Xvfb (run 2) it passed.
-Linux waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_is_there
 
 # --- macOS ------------------------------------------------------------------------------------
 # The WebKit boxes were recorded on a Mac with other fonts installed (宋体-简, 冬青黑体 and the
@@ -29,8 +23,3 @@ Linux waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_
 # runner's own WebKit and compares against those ("WebKit boxes recorded on this runner"); that
 # differs too (anonymous-tables: 306.3px against WebKit's 299.5, runs 2 to 4).
 macOS waftmail-mail-html webkit_boxes native_layout_matches_webkit
-# Fails on Apple silicon in runs 2 to 8, at different steps: a mark's count lower than expected
-# (0 for 1 at reader_ai_e2e.rs:177 in run 2, 1 for 2 at :178 in run 3, 0 for 1 at :231 in run
-# 8), or "timed out waiting for: set up again and answered" (:125, run 4). It passed on Intel in
-# runs 3, 4 and 6 to 8, and on Linux and Windows. Cause not established.
-macOS waftmail-native reader_ai_e2e the_reader_asks_ai_about_selected_text

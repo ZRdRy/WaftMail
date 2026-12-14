@@ -22,7 +22,7 @@ use std::ptr::NonNull;
 
 use rav1d::include::dav1d::data::Dav1dData;
 use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
-use rav1d::include::dav1d::headers::{DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I422};
+use rav1d::include::dav1d::headers::{DAV1D_CHR_VERTICAL, DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I422};
 use rav1d::include::dav1d::picture::Dav1dPicture;
 use rav1d::src::lib::{
     dav1d_close, dav1d_data_create, dav1d_data_unref, dav1d_default_settings, dav1d_get_picture, dav1d_open, dav1d_picture_unref,
@@ -258,33 +258,58 @@ fn subsampling(picture: &Dav1dPicture, index: usize) -> (usize, usize) {
     }
 }
 
-/// A chroma plane subsampled by `sx` / `sy` (1: halved) brought to `width × height`, each
-/// sample bilinear between its centred neighbours (¾ the nearer, ¼ the other, edges repeated),
-/// as libavif's default upsampling (libyuv's bilinear filter) does.
-fn upsample<T: Copy + Into<u32> + TryFrom<u32>>(plane: &[T], stride: usize, width: usize, height: usize, sx: usize, sy: usize) -> Vec<T> {
+/// Where a subsampled chroma sample sits against the luma samples it covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Siting {
+    /// On the first luma sample across and down (AV1's "colocated"; ImageIO, which WebKit
+    /// on macOS shows AVIF with, reads an unknown position so too).
+    TopLeft,
+    /// On the first luma sample across, halfway down (AV1's "vertical", MPEG-2's).
+    Left,
+}
+
+impl Siting {
+    /// The sequence header's `chroma_sample_position`.
+    fn of(position: u32) -> Siting {
+        if position == DAV1D_CHR_VERTICAL { Siting::Left } else { Siting::TopLeft }
+    }
+}
+
+/// The two chroma samples around full-size position `i` along one axis, with their weights
+/// and the weights' sum: on a co-sited axis the sample itself at even positions and the two
+/// halves at odd ones; on a centred axis ¾ the nearer and ¼ the other. Edges repeat.
+fn taps(i: usize, halved: bool, cosited: bool, len: usize) -> [(usize, u32); 2] {
+    if !halved {
+        return [(i, 4), (i, 0)];
+    }
+    let c = i >> 1;
+    if cosited {
+        if i & 1 == 0 { [(c, 4), (c, 0)] } else { [(c, 2), ((c + 1).min(len - 1), 2)] }
+    } else {
+        let other = if i & 1 == 0 { c.saturating_sub(1) } else { (c + 1).min(len - 1) };
+        [(c, 3), (other, 1)]
+    }
+}
+
+/// A chroma plane subsampled by `sx` / `sy` (1: halved) brought to `width × height`,
+/// bilinear between its neighbours where `siting` puts them (as ImageIO does; compared in
+/// tests/decode.rs).
+fn upsample<T: Copy + Into<u32> + TryFrom<u32>>(plane: &[T], stride: usize, width: usize, height: usize, sx: usize, sy: usize, siting: Siting) -> Vec<T> {
     let (cw, ch) = ((width + sx) >> sx, (height + sy) >> sy);
     let at = |x: usize, y: usize| -> u32 { plane[y.min(ch - 1) * stride + x.min(cw - 1)].into() };
-    // The two chroma samples around a full-size position, the nearer first.
-    let pair = |i: usize, shift: usize, len: usize| -> (usize, usize) {
-        if shift == 0 {
-            return (i, i);
-        }
-        let c = i >> 1;
-        let other = if i & 1 == 0 { c.saturating_sub(1) } else { (c + 1).min(len - 1) };
-        (c, other)
-    };
     let mut out = Vec::with_capacity(width * height);
     for y in 0..height {
-        let (y0, y1) = pair(y, sy, ch);
+        let down = taps(y, sy == 1, siting == Siting::TopLeft, ch);
         for x in 0..width {
-            let (x0, x1) = pair(x, sx, cw);
-            // Weights in sixteenths: 9 3 3 1 (both halved), 12 4 (one halved).
-            let value = match (sx, sy) {
-                (0, _) => (3 * at(x0, y0) + at(x0, y1) + 2) / 4,
-                (_, 0) => (3 * at(x0, y0) + at(x1, y0) + 2) / 4,
-                _ => (9 * at(x0, y0) + 3 * at(x1, y0) + 3 * at(x0, y1) + at(x1, y1) + 8) / 16,
-            };
-            out.push(T::try_from(value).unwrap_or_else(|_| plane[0]));
+            let across = taps(x, sx == 1, true, cw);
+            // Weights in sixteenths.
+            let mut value = 8;
+            for (yy, a) in down {
+                for (xx, b) in across {
+                    value += a * b * at(xx, yy);
+                }
+            }
+            out.push(T::try_from(value / 16).unwrap_or_else(|_| plane[0]));
         }
     }
     out
@@ -338,6 +363,7 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
             return Ok(Picture { width, height, rgba });
         }
         let (sx, sy) = subsampling(picture, 1);
+        let siting = Siting::of(sequence.chr);
         if (sx, sy) != (0, 0) && coefficients == 0 {
             return Err(Error::Unsupported("a subsampled picture with the identity matrix"));
         }
@@ -348,8 +374,8 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
             let ((u, us), (v, vs)) = if (sx, sy) == (0, 0) {
                 ((u, us), (v, vs))
             } else {
-                u_full = upsample(u, us, width as usize, height as usize, sx, sy);
-                v_full = upsample(v, vs, width as usize, height as usize, sx, sy);
+                u_full = upsample(u, us, width as usize, height as usize, sx, sy, siting);
+                v_full = upsample(v, vs, width as usize, height as usize, sx, sy, siting);
                 ((&u_full[..], width as usize), (&v_full[..], width as usize))
             };
             let image = YuvPlanarImage { y_plane: y, y_stride: ys as u32, u_plane: u, u_stride: us as u32, v_plane: v, v_stride: vs as u32, width, height };
@@ -368,8 +394,8 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
             let ((u, us), (v, vs)) = if (sx, sy) == (0, 0) {
                 ((u, us), (v, vs))
             } else {
-                u_full = upsample(u, us, width as usize, height as usize, sx, sy);
-                v_full = upsample(v, vs, width as usize, height as usize, sx, sy);
+                u_full = upsample(u, us, width as usize, height as usize, sx, sy, siting);
+                v_full = upsample(v, vs, width as usize, height as usize, sx, sy, siting);
                 ((&u_full[..], width as usize), (&v_full[..], width as usize))
             };
             let image = YuvPlanarImage { y_plane: y, y_stride: ys as u32, u_plane: u, u_stride: us as u32, v_plane: v, v_stride: vs as u32, width, height };

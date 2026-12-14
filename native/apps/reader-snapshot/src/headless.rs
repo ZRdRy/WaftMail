@@ -29,6 +29,18 @@ pub(crate) fn run(jobs: Vec<Job>, width: f32, max_height: f32, appearance: Appea
     let mut results = Vec::new();
     for job in jobs {
         let Prepared { body, height, record } = prepare(&job, width, max_height, appearance, scale);
+        if height * scale > max_strip_device_px() {
+            match capture_in_strips(&mut cx, &body, &caches, background, width, height, scale) {
+                Ok(image) => {
+                    if let Err(e) = image.save(&job.output) {
+                        eprintln!("could not write {}: {e}", job.output.display());
+                    }
+                }
+                Err(e) => eprintln!("render_to_image failed for {}: {e}", job.slug),
+            }
+            results.push(record);
+            continue;
+        }
         let window = match cx.open_window(size(px(width), px(height)), {
             let caches = caches.clone();
             move |_, cx| cx.new(|_| Snap { body, caches, background })
@@ -61,6 +73,91 @@ pub(crate) fn run(jobs: Vec<Job>, width: f32, max_height: f32, appearance: Appea
         cx.run_until_parked();
     }
     write_summary(&results, &caches.borrow(), out);
+}
+
+/// The tallest frame drawn in one piece, in device pixels. Metal textures are at most 16384
+/// pixels high on the GPUs of most Macs (CI's included), so a taller frame (a long mail at 2x)
+/// is drawn in strips this high, which are put together. `WAFT_SNAPSHOT_STRIP_PX=N` sets
+/// another height, to check that the strips put together are the frame drawn in one piece.
+fn max_strip_device_px() -> f32 {
+    std::env::var("WAFT_SNAPSHOT_STRIP_PX").ok().and_then(|v| v.parse().ok()).filter(|&v: &f32| v >= 1.0).unwrap_or(8192.0)
+}
+
+/// The frame drawn as [`run`] draws it, as a column of windows of at most
+/// [`max_strip_device_px`]: each shows the same view (the frame's full size, moved up by the
+/// strip's offset), and each offset is a whole number of device pixels, so the strips put
+/// together are the pixels of one window of the frame's height.
+fn capture_in_strips(
+    cx: &mut HeadlessAppContext,
+    body: &Rc<RefCell<waftmail_mail_view::MailBodyState>>,
+    caches: &Rc<RefCell<PaintCaches>>,
+    background: u32,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<image::RgbaImage, Box<dyn std::error::Error + Send + Sync>> {
+    let mut strip = (max_strip_device_px() / scale).floor().max(1.0);
+    while (strip * scale).fract() != 0.0 && strip > 1.0 {
+        strip -= 1.0;
+    }
+    let mut pieces: Vec<image::RgbaImage> = Vec::new();
+    let mut offset = 0.0f32;
+    while offset < height {
+        let h = strip.min(height - offset);
+        let window = cx.open_window(size(px(width), px(h)), {
+            let (body, caches) = (body.clone(), caches.clone());
+            move |_, cx| cx.new(|_| Strip { body, caches, background, offset, full: (width, height) })
+        })?;
+        cx.simulate_window_scale_factor_change(window.into(), scale);
+        for _ in 0..3 {
+            let _ = cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        let piece = cx.capture_screenshot(window.into());
+        let _ = cx.update_window(window.into(), |_, window, _| window.remove_window());
+        cx.run_until_parked();
+        pieces.push(piece?);
+        offset += strip;
+    }
+    let image_width = pieces.first().map_or(0, |p| p.width());
+    let mut image = image::RgbaImage::new(image_width, pieces.iter().map(|p| p.height()).sum());
+    let mut y = 0;
+    for piece in &pieces {
+        image::imageops::replace(&mut image, piece, 0, y as i64);
+        y += piece.height();
+    }
+    Ok(image)
+}
+
+/// One strip of a tall frame: [`Snap`]'s view at the frame's full size, moved up by `offset`
+/// CSS px and cut to the strip's window.
+struct Strip {
+    body: Rc<RefCell<waftmail_mail_view::MailBodyState>>,
+    caches: Rc<RefCell<PaintCaches>>,
+    background: u32,
+    offset: f32,
+    full: (f32, f32),
+}
+
+impl gpui::Render for Strip {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{div, rgb, IntoElement as _, ParentElement as _, Styled as _};
+        div().size_full().relative().overflow_hidden().child(
+            div()
+                .absolute()
+                .top(px(-self.offset))
+                .left_0()
+                .w(px(self.full.0))
+                .h(px(self.full.1))
+                .bg(rgb(self.background))
+                .child(crate::MailFrame(
+                    waftmail_mail_view::MailBody { state: self.body.clone(), caches: self.caches.clone() }.into_any_element(),
+                )),
+        )
+    }
 }
 
 /// `--time-open N` (with `--raw-mail` and `--scale`): how long opening each mail takes, step by

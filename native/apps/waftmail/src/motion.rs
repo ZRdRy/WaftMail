@@ -177,6 +177,20 @@ impl Spring {
             (self.target - offset as f32, speed as f32, false)
         }
     }
+
+    /// How long after it set off it comes to rest (at most 2 s); zero at rest.
+    ///
+    /// The duration for a `with_animation` that draws it: the same on every render, so the
+    /// animation runs to the end. GPUI counts an animation's time from its first render, which
+    /// is never before the spring set off, so this covers the whole motion. (A duration taken
+    /// as the time left at each render shrinks while the animation's clock runs, and so ends it
+    /// about halfway, leaving the window without frames for the rest.)
+    pub fn span(&self) -> Duration {
+        (0..=2000u64)
+            .map(Duration::from_millis)
+            .find(|d| self.sample(self.start + *d).2)
+            .unwrap_or(Duration::from_secs(2))
+    }
 }
 
 /// ModalDialog's panel scale (`initial={{ scale: 0.96 }}` → 1 on `SPRING_GENTLE`) at `now`
@@ -239,6 +253,17 @@ impl Transition {
         self.from = value;
         self.to = to;
         self.start = now;
+    }
+
+    /// How long it moves from where it set off: the duration for a `with_animation` that draws
+    /// it (see [`Spring::span`]; not `remaining`, which shrinks at each render).
+    pub fn span(&self) -> Duration {
+        self.duration
+    }
+
+    /// When it set off (or was put at rest).
+    pub fn started(&self) -> Instant {
+        self.start
     }
 
     /// How long it keeps moving after `now`.
@@ -412,6 +437,43 @@ mod tests {
         assert!(moving && s > 0.96 && s < 1., "{s}");
         assert_eq!(modal_scale(opened, opened + Duration::from_secs(2)), (1., false));
         with_reduced_motion(true, || assert_eq!(modal_scale(opened, opened), (1., false)));
+    }
+
+    /// A card's chevron and body stopped getting frames about halfway through folding (the
+    /// window drew nothing for 65–80 ms): their animations' durations were the time left at
+    /// each render, while GPUI times an animation from its first render. A span is the same
+    /// at every render and reaches past the end of the motion from any first render after the
+    /// motion set off.
+    #[test]
+    fn an_animations_span_is_the_whole_run_at_every_render() {
+        with_reduced_motion(false, || {
+            let start = Instant::now();
+            let mut chevron = Spring::at_rest(SPRING_SNAPPY, 0.);
+            chevron.retarget(-90., start);
+            let span = chevron.span();
+            assert!(span > Duration::from_millis(200) && span < Duration::from_millis(400), "{span:?}");
+            assert!(!chevron.sample(start + span - Duration::from_millis(1)).2);
+            assert!(chevron.sample(start + span).2);
+            let mut fade = Transition::at_rest(TRANSITION_BASE, 1.);
+            fade.animate(0., start);
+            assert_eq!(fade.span(), Duration::from_millis(200));
+            // GPUI's animation ends once the time since its first render (at `first`) passes
+            // the duration it is given at that render (`at`).
+            let ends = |duration: &dyn Fn(Instant) -> Duration, first: Instant| {
+                (0..1000u64).map(|ms| first + Duration::from_millis(ms)).find(|at| *at - first > duration(*at)).unwrap()
+            };
+            for first in [start, start + Duration::from_millis(16)] {
+                assert!(ends(&|_| chevron.span(), first) >= start + span);
+                assert!(ends(&|_| fade.span(), first) >= start + Duration::from_millis(200));
+            }
+            // The time left, as before: ended about halfway.
+            assert!(ends(&|at| fade.remaining(at), start) <= start + Duration::from_millis(101));
+        });
+        with_reduced_motion(true, || {
+            let mut chevron = Spring::at_rest(SPRING_SNAPPY, 0.);
+            chevron.retarget(-90., Instant::now());
+            assert_eq!(chevron.span(), Duration::ZERO);
+        });
     }
 
     #[test]

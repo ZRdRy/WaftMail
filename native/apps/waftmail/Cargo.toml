@@ -76,6 +76,11 @@ sys-locale = "0.3"
 # src/web_storage.rs: reads a copy of the desktop app's WebView localStorage (SQLite), once
 # (the core's version, already in the build).
 rusqlite = { version = "0.41", features = ["bundled"] }
+# The same for WebView2 on Windows, whose localStorage is Chromium's LevelDB: its files are read into
+# the crate's in-memory env, once. Pure Rust, MIT (snappy through `snap`, BSD-3-Clause). Without
+# the default `fs` feature (its disk env, which needs the unmaintained `fs2` and `errno` 0.2).
+# Built everywhere, so the reader's tests run on every system.
+rusty-leveldb = { version = "4.0.2", default-features = false }
 
 # tests/mail_app_e2e.rs: the window run against waftmail-core's loopback IMAP/SMTP servers
 # (crates/waftmail-core/tests/support). `test-tls-roots` makes the mail code trust the test's own

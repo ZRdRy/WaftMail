@@ -17,6 +17,11 @@
 //! the vibrancy behind a translucent window (`--backdrop` paints the capture backdrop instead, as
 //! for the on-screen captures). It is never the active window, which only changes the colour of a
 //! text selection.
+//!
+//! Windows the main window opens meanwhile (a compose window, from `--demo compose:…` or
+//! `--demo compose-reply:…`) are drawn at the same scale and saved next to OUT as
+//! `<OUT stem>-1.png`, `-2.png`, … in the order they opened
+//! (`scripts/compare-compose-2x.sh`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -47,23 +52,50 @@ pub fn run(out: &Path, scale: f32, window_size: (f32, f32), mailbox: Mailbox, op
         view
     })?;
     cx.simulate_window_scale_factor_change(window.into(), scale);
+    // `WAFT_SNAPSHOT_SETTINGS=1`: with Settings open (its sheet's backdrop blur), for checking
+    // that the renderer's backdrop filters draw the same pixels.
+    if std::env::var_os("WAFT_SNAPSHOT_SETTINGS").is_some() {
+        window.update(&mut cx, |app, window, cx| app.open_general_settings(window, cx))?;
+    }
+    let main_window: gpui::AnyWindowHandle = window.into();
+    // Every window, the main one first, each set to the scale as soon as it is open.
+    let mut windows: Vec<gpui::AnyWindowHandle> = vec![main_window];
+    let draw_all = |cx: &mut HeadlessAppContext, windows: &mut Vec<gpui::AnyWindowHandle>| -> anyhow::Result<()> {
+        let mut open = cx.update(|cx| cx.windows());
+        open.sort_by_key(|w| w.window_id().as_u64());
+        windows.retain(|w| open.iter().any(|o| o.window_id() == w.window_id()));
+        for handle in open {
+            if !windows.iter().any(|w| w.window_id() == handle.window_id()) {
+                cx.simulate_window_scale_factor_change(handle, scale);
+                windows.push(handle);
+            }
+        }
+        for &handle in windows.iter() {
+            cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+        }
+        Ok(())
+    };
     // Timers run on GPUI's test clock and animations on the real one, so both move on.
     let started = std::time::Instant::now();
     while started.elapsed() < SETTLE {
         cx.advance_clock(FRAME);
         cx.run_until_parked();
-        cx.update_window(window.into(), |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })?;
+        draw_all(&mut cx, &mut windows)?;
         std::thread::sleep(FRAME);
     }
     cx.run_until_parked();
-    cx.update_window(window.into(), |_, window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    })?;
-    let image = cx.capture_screenshot(window.into())?;
-    image.save(out)?;
+    draw_all(&mut cx, &mut windows)?;
+    for (index, &handle) in windows.iter().enumerate() {
+        let image = cx.capture_screenshot(handle)?;
+        if index == 0 {
+            image.save(out)?;
+        } else {
+            let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            image.save(out.with_file_name(format!("{stem}-{index}.png")))?;
+        }
+    }
     Ok(())
 }

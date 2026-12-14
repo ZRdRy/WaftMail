@@ -110,7 +110,8 @@ impl WaftApp {
         let blocked = text::blocked_label(lang, m.mount.blocked, &m.mount.vendors);
         let vendor_title = text::vendor_title(lang, m.mount.blocked, &m.mount.vendors);
         let tip = |d: Stateful<Div>, title: Option<String>| match title {
-            Some(title) => d.tooltip(crate::compose::tooltip::tip(title, t, t.dark)).tooltip_show_delay(crate::compose::tooltip::DELAY),
+            // `title={vendorTitle}`: the system's tool tip.
+            Some(title) => crate::app::title_tip::title(d, title.into(), t),
             None => d,
         };
         let id = m.mount.id.clone();
@@ -232,7 +233,7 @@ impl WaftApp {
             .on_mouse_down(MouseButton::Left, keep_press)
             .on_click(cx.listener(move |app, _, window, cx| app.open_security_modal(mount.clone(), window, cx)));
         let button = match title {
-            Some(title) => button.tooltip(crate::compose::tooltip::tip(title, t, t.dark)).tooltip_show_delay(crate::compose::tooltip::DELAY),
+            Some(title) => crate::app::title_tip::title(button, title.into(), t),
             None => button,
         };
         div().flex().child(button).into_any_element()
@@ -758,8 +759,8 @@ impl WaftApp {
         let lookup = press_button(t, "security-lookup", lang.t("查询域名记录"), Some(refresh), Variant::Ghost, Size::Sm, false, None, m.loading)
             .relative()
             .when(ringed(text::Control::Lookup), |d| d.child(press_ring(t)))
-            .tooltip(crate::compose::tooltip::tip(lang.t("通过公共 DNS 解析器查询发件域名的 MX、SPF 和 DMARC 记录"), t, t.dark))
-            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            // `title=…` (SecurityCard.tsx): the system's tool tip.
+            .map(|d| crate::app::title_tip::title(d, lang.t("通过公共 DNS 解析器查询发件域名的 MX、SPF 和 DMARC 记录").into(), t))
             .on_click(cx.listener(|app, _, window, cx| app.press_modal_control(text::Control::Lookup, window, cx)));
         let configure = (!m.ai_enabled).then(|| {
             press_button(
