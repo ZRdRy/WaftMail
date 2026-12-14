@@ -20,8 +20,9 @@
 //!   switched or the window is resized (each relayout finds them again).
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use gpui::{actions, div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, KeyBinding, Role, Subscription, Window};
+use gpui::{actions, div, prelude::*, px, AnyElement, App, Context, Entity, Focusable, FontWeight, KeyBinding, Role, Subscription, Window};
 use waftmail_mail_view::FindMarks;
 
 use crate::app::WaftApp;
@@ -35,12 +36,21 @@ actions!(reader_find, [FindInMail, FindNext, FindPrevious]);
 /// Where the find keys work: the main window, unless a dialog, the palette or Settings has them.
 const WHERE: &str = "MailWindow && !Confirm && !Palette && !Settings";
 
+/// The find field's key context.
+const FIELD: &str = "ReaderFind";
+
+/// How long a match waits for its body to be laid out and painted to be scrolled into view.
+const REVEAL_WAIT: Duration = Duration::from_secs(5);
+
 pub(crate) fn bind_keys(cx: &mut App) {
     let mac = cfg!(target_os = "macos");
     cx.bind_keys([
         KeyBinding::new(if mac { "cmd-f" } else { "ctrl-f" }, FindInMail, Some(WHERE)),
         KeyBinding::new(if mac { "cmd-g" } else { "ctrl-g" }, FindNext, Some(WHERE)),
         KeyBinding::new(if mac { "cmd-shift-g" } else { "ctrl-shift-g" }, FindPrevious, Some(WHERE)),
+        // In the field, ⇧↩ goes back. A binding, not the input's Enter event and the window's
+        // modifiers: a key sent to the window (tests, assistive tools) doesn't change those.
+        KeyBinding::new("shift-enter", FindPrevious, Some(FIELD)),
     ]);
 }
 
@@ -108,7 +118,7 @@ impl WaftApp {
         let input = cx.new(|cx| TextInput::new(words(self.lang).field, style, window, cx));
         let events = cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| match event {
             InputEvent::Changed => app.find_changed(window, cx),
-            InputEvent::Enter => app.find_step(!window.modifiers().shift, window, cx),
+            InputEvent::Enter => app.find_step(true, window, cx),
             InputEvent::Down => app.find_step(true, window, cx),
             InputEvent::Up => app.find_step(false, window, cx),
             InputEvent::Escape => app.close_find(true, window, cx),
@@ -216,7 +226,7 @@ impl WaftApp {
             bar.current = first;
         }
         self.sync_find();
-        self.reveal_find(8, window, cx);
+        self.reveal_find(Instant::now() + REVEAL_WAIT, window, cx);
         cx.notify();
     }
 
@@ -249,7 +259,7 @@ impl WaftApp {
             bar.current = Some((id, k));
         }
         self.sync_find();
-        self.reveal_find(30, window, cx);
+        self.reveal_find(Instant::now() + REVEAL_WAIT, window, cx);
         cx.notify();
     }
 
@@ -292,11 +302,12 @@ impl WaftApp {
     }
 
     /// Brings the current match into view once its body is laid out and painted, trying again
-    /// over the next `tries` frames (a card just opened is laid out at its first frame).
-    fn reveal_find(&mut self, tries: u32, window: &mut Window, cx: &mut Context<Self>) {
+    /// each frame until `until`: a card just opened has its body made off the UI thread, which
+    /// takes longer on a slow machine than any fixed number of frames.
+    fn reveal_find(&mut self, until: Instant, window: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(window, move |app, window, cx| {
-            if !app.reveal_find_now(cx) && tries > 0 {
-                app.reveal_find(tries - 1, window, cx);
+            if !app.reveal_find_now(cx) && Instant::now() < until {
+                app.reveal_find(until, window, cx);
                 window.refresh();
             }
         });
@@ -386,7 +397,7 @@ impl WaftApp {
                 .shadow(shadows(&t.menu_shadow))
                 .text_color(t.ink)
                 .child(icon("search", 14., t.ink_3))
-                .child(div().id("reader-find-field").role(Role::SearchInput).aria_label(w.field).w(px(180.)).child(bar.input.clone()))
+                .child(div().id("reader-find-field").key_context(FIELD).role(Role::SearchInput).aria_label(w.field).w(px(180.)).child(bar.input.clone()))
                 .child(div().min_w(px(44.)).flex_none().text_size(px(12.)).text_color(t.ink_3).whitespace_nowrap().child(count))
                 .child(div().w(px(1.)).h(px(16.)).bg(t.border))
                 .child(button("reader-find-previous", "chevron-up", w.previous.to_owned()).on_click(cx.listener(|app, _, window, cx| app.find_step(false, window, cx))))

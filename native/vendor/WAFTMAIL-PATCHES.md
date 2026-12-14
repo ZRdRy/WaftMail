@@ -861,12 +861,21 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
   unit with every measured size (above), not up to a whole pixel. Upstream's whole pixel moved
   right-aligned text left by up to a pixel ("18分钟前", 48.17px, started at 510 instead of
   WebKit's 510.83 in a list row) and centred text left by up to half a pixel (the list
-  avatars' letters).
+  avatars' letters). Lines are aligned (`text-align: center`, `right`) within the element's
+  unsnapped bounds, as WebKit aligns within the exact width of its box: aligned within the
+  snapped width, the empty list's 没有符合筛选条件的邮件 (141.89px in a box snapped to 141) sat
+  0.44px left.
 - **List items placed from the list's unsnapped origin** (`elements/list.rs` `prepaint`,
-  `prepaint_items`). With CSS text boxes on, items are prepainted at the list's unsnapped
-  origin plus their offsets, as WebKit places a scroller's children; upstream used the
-  snapped origin, so the mail list (at y = 141.625) put everything in it 0.375px low at 1x and
-  0.125px high at 2x, which moved the senders' names a device pixel up at 2x. The list's own
+  `prepaint_items`; `window.rs` `with_layout_shift`, `layout_bounds`). With CSS text boxes on,
+  items are laid out from the list's unsnapped origin, as WebKit places a scroller's children;
+  upstream used the snapped origin, so the mail list (at y = 141.625) put everything in it
+  0.375px low at 1x and 0.125px high at 2x, which moved the senders' names a device pixel up
+  at 2x. The fraction the snapped origin dropped is not added to the element offset, which is
+  snapped on its own: `with_layout_shift` adds it to each box's unsnapped place, and the
+  box's edges are snapped half up where they land, as WebKit snaps absolute edges. Snapping
+  the item's offset and the card's 1.5px inset separately put the focused row's card on
+  y = 176 instead of WebKit's 175 (173.625 + 1.5), so the focus ring showed 2px above the card
+  and 1px below. Text and SVGs get the unsnapped bounds with the shift. The list's own
   arithmetic (scrolling, autoscroll, hit testing) keeps the snapped bounds.
 - **SVG icons at their exact size** (`elements/svg.rs`, `window.rs` `paint_animated_svg`,
   `unsnapped_bounds_of`; `taffy.rs` `unsnapped_size`). WebKit snaps an `<svg>`'s origin to a
@@ -973,10 +982,9 @@ checks the URLs requested and the pictures' sizes against WebKit at 1x and 2x.
     text input (the handler it registered with `handle_input`) inside an update, `None` when
     the focus is not in such an element.
   - **Result.** The native Edit menu enables its items as WebKit does (the app's
-    `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`:
-    a compose field with the caret and with a selection, and the compose body after typing
-    and after ⌘Z, match on this Mac; the step with a mail body's selection waits on the
-    reader's select-all, which returned nothing in that run).
+    `src/system/menu.rs`; `tests/system_e2e.rs` `the_edit_menu_is_enabled_as_webkit_enables_it`
+    passes on this Mac: nothing selected, a mail body's selection, a compose field with the
+    caret and with a selection, the compose body after typing and after ⌘Z).
 
 ## gpui_platform_apple
 - **Font smoothing off** (`text_system.rs` `rasterize_glyph`). A glyph asked for with

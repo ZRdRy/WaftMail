@@ -22,6 +22,8 @@ use waftmail_mail_view::{LinkEvent, MailBodyState, TextEvent};
 
 use super::{toast, WaftApp};
 
+pub(crate) mod find;
+mod find_e2e;
 mod keys_e2e;
 // The 更多 menu's export, print and unsubscribe actions, the 退订 chip, and attachments.
 pub(crate) mod attachments;
@@ -55,6 +57,8 @@ pub(crate) fn bind_keys(cx: &mut App, list: &str) {
         // useHotkeys.ts: I opens AiReplyPopover for the open conversation.
         KeyBinding::new("i", super::ai_reply::AiReply, Some(list)),
     ]);
+    // ⌘F, ⌘G and ⇧⌘G: find in the open mail (reader/find.rs).
+    find::bind_keys(cx);
 }
 
 pub(crate) struct ReaderState {
@@ -80,13 +84,28 @@ pub(crate) struct ReaderState {
     pub toolbar_glass: std::cell::Cell<(crate::motion::Transition, u32)>,
     /// The mail's translation and the selection's translation panel (`reader/translation.rs`).
     pub translation: translation::TranslationState,
+    /// The find bar, while it is open (`reader/find.rs`).
+    pub find: Option<find::FindBar>,
     /// 查看导出正文, the image preview, and the attachments and 退订 at work (`reader/export.rs`).
     pub files: export::FilesState,
+    /// A conversation opened after the skeleton, kept back until its bodies are made
+    /// (`thread_reader::PendingView`).
+    pub pending: Option<super::thread_reader::PendingView>,
+    /// Bodies to make on the background thread, and the number of the last one asked for.
+    pub body_jobs: futures::channel::mpsc::UnboundedSender<super::thread_reader::BodyJob>,
+    pub builds: std::cell::Cell<u64>,
+    /// The widths the last bodies were shown at (in a card, flat), which the next is laid out
+    /// for while it is made.
+    pub body_widths: std::cell::Cell<[f32; 2]>,
 }
 
 impl ReaderState {
-    pub fn new(_cx: &mut App) -> Self {
+    pub fn new(cx: &mut Context<WaftApp>) -> Self {
         ReaderState {
+            pending: None,
+            body_jobs: super::thread_reader::body_maker(cx),
+            builds: std::cell::Cell::new(0),
+            body_widths: std::cell::Cell::new([0.0; 2]),
             text_menu: None,
             ai_reply: Default::default(),
             thread: None,
@@ -99,6 +118,7 @@ impl ReaderState {
             translation: Default::default(),
             files: Default::default(),
             toolbar_glass: std::cell::Cell::new((crate::motion::Transition::at_rest(TOOLBAR_FADE, 0.), 0)),
+            find: None,
         }
     }
 }
@@ -592,6 +612,7 @@ impl WaftApp {
                             body.borrow_mut().doc.select_all();
                         }
                         "reader-keys-e2e" => app.reader_keys_e2e(window, cx),
+                        "reader-find-e2e" => app.reader_find_e2e(window, cx),
                         "reader-quotes-open" => app.toggle_quotes(&Rc::downgrade(&body), cx),
                         "reader-translate" => app.translation_demo(cx),
                         "reader-translate-auto" => app.translation_auto_demo(window, cx),

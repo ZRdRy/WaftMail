@@ -336,7 +336,7 @@ fn keep_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App) {
 }
 
 /// The header's drag region (`data-tauri-drag-region`).
-fn drag(e: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
+pub(super) fn drag(e: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
     if e.click_count >= 2 {
         window.titlebar_double_click()
     } else {
@@ -715,7 +715,8 @@ impl WaftApp {
             // Side by side, or one at a time in a narrow window (app/layout.rs).
             self.render_inbox(window, cx)
         };
-        let wrap = div().relative().flex_1().min_w_0().h_full().flex();
+        // Where the panes are, for the tour's list and reader steps (app/tour.rs).
+        let wrap = div().relative().flex_1().min_w_0().h_full().flex().child(super::tour::anchor(&self.tour.anchors, "panes"));
         match place {
             None => wrap.child(panes).into_any_element(),
             Some((opacity, y)) => wrap.top(px(y)).opacity(opacity).child(panes).into_any_element(),

@@ -94,6 +94,12 @@ jobs:
             echo "$family: $(fc-match "$family")"
           done
 
+      # Some window tests change the app's database with the sqlite3 command-line tool, which
+      # the macOS and Ubuntu runners have and the Windows runner does not (run 49191048566).
+      - name: Install the sqlite3 command-line tool
+        if: runner.os == 'Windows'
+        run: choco install sqlite --no-progress -y && sqlite3 --version
+
       - name: Limit parallel compilers
         if: matrix.jobs
         run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"

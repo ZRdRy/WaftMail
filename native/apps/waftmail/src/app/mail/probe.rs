@@ -43,6 +43,8 @@ pub(crate) fn probe(name: impl Into<SharedString>) -> Option<AnyElement> {
 }
 
 /// Where `name` is drawn now: what was recorded is forgotten and the window drawn again.
+/// When no frame comes (the system stops asking a window hidden behind others for frames),
+/// the window draws one itself; clicks are hit-tested against it as against any frame.
 pub(crate) async fn bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64) -> Result<Bounds<Pixels>, String> {
     DRAWN.with(|d| d.borrow_mut().remove(name));
     cx.update(|window, _| window.refresh()).map_err(|_| "the window closed".to_owned())?;
@@ -55,7 +57,14 @@ pub(crate) async fn bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64
             return Err(format!("{name} is not drawn"));
         }
         cx.background_executor().timer(Duration::from_millis(30)).await;
-        cx.update(|window, _| window.refresh()).map_err(|_| "the window closed".to_owned())?;
+        let unprompted = started.elapsed() > Duration::from_millis(300);
+        cx.update(|window, cx| {
+            window.refresh();
+            if unprompted {
+                window.draw(cx).clear(cx);
+            }
+        })
+        .map_err(|_| "the window closed".to_owned())?;
     }
 }
 
@@ -110,11 +119,17 @@ pub(crate) async fn click(cx: &mut AsyncWindowContext, name: &str) -> Result<(),
     Ok(())
 }
 
-/// A keystroke (`cmd-k`, `escape`, `t`) as the keyboard sends it.
+/// A keystroke (`cmd-k`, `escape`, `t`) as the keyboard sends it, to what the window shows
+/// now (it is drawn first: the focus and key bindings are read from the last frame, and a
+/// hidden window may not have been asked for one since).
 pub(crate) async fn key(cx: &mut AsyncWindowContext, keys: &'static str) -> Result<(), String> {
     for stroke in keys.split(' ') {
         let keystroke = gpui::Keystroke::parse(stroke).map_err(|e| format!("{stroke}: {e}"))?;
-        cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx)).map_err(|_| "the window closed".to_owned())?;
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_keystroke(keystroke, cx)
+        })
+        .map_err(|_| "the window closed".to_owned())?;
         cx.background_executor().timer(Duration::from_millis(40)).await;
     }
     Ok(())

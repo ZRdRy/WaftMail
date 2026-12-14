@@ -13,7 +13,8 @@ drivers read (PROTOCOL.md). Both clients are later given byte-identical copies o
    the unified Inbox (past the 1000 mails the reading run opens) it makes:
    - one complex HTML mail (six of the fixtures' bodies and styles in one document),
    - 30 image-heavy mails (8 distinct JPEG photos each, inline as data: URIs),
-   - 30 English mails to translate (fixture 21) and one short simple mail.
+   - 30 English mails to translate (fixture 21, each sentence made unique to its mail, as
+     translations are cached by their text) and one short simple mail.
 3. The settings row both clients read: remote images blocked (the fixtures name made-up
    remote hosts; WebKit would otherwise try them through the system proxy), close to the
    background on, everything else the defaults.
@@ -92,7 +93,7 @@ def jpeg(rng: random.Random, width: int, height: int) -> bytes:
         128 + 100 * np.cos(y / rng.uniform(30, 120) + rng.uniform(0, 6)),
     ], axis=-1)
     noise = np.random.default_rng(rng.randrange(1 << 30)).normal(0, 18, (height, width, 3))
-    img = Image.fromarray(np.clip(base + noise, 0, 255).astype(np.uint8), "RGB")
+    img = Image.fromarray(np.clip(base + noise, 0, 255).astype(np.uint8))
     draw = ImageDraw.Draw(img)
     for _ in range(12):
         x0, y0 = rng.randrange(width), rng.randrange(height)
@@ -135,6 +136,15 @@ def complex_mail() -> str:
         body = re.search(r"(?is)<body[^>]*>(.*)</body>", html)
         bodies.append(f"<section data-part=\"{name}\">{body.group(1) if body else html}</section>")
     return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" + "".join(styles) + "</head><body>" + "<hr>".join(bodies) + "</body></html>"
+
+
+def distinct_english(html: str, n: int) -> str:
+    """Fixture 21 with every sentence of its body made unique to mail `n`. Translations are
+    cached by their segments, so identical mails would be translated once and then come
+    from the cache; each of these goes to the model."""
+    head, sep, body = html.partition("<body")
+    body = re.sub(r">([^<>]*[A-Za-z]{3,}[^<>]*)<", lambda m: f">{m.group(1).rstrip()} (issue {n + 1})<", body)
+    return head + sep + body
 
 
 def set_body(db: sqlite3.Connection, message_id: str, html: str) -> None:
@@ -192,8 +202,8 @@ def main() -> None:
         set_body(db, newest_message(db, tid), image_mail(n))
     translate = inbox[1300:1330]
     english = (FIXTURES / "21-translation-sample-en.html").read_text(encoding="utf-8")
-    for tid in translate:
-        set_body(db, newest_message(db, tid), english)
+    for n, tid in enumerate(translate):
+        set_body(db, newest_message(db, tid), distinct_english(english, n))
 
     db.execute("INSERT OR REPLACE INTO kv_settings (key, value_json) VALUES ('app_settings', ?)", (json.dumps(SETTINGS, separators=(",", ":")),))
     # No window frame from the seeding run: both clients open at their default 1280×820.
@@ -202,7 +212,8 @@ def main() -> None:
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.execute("VACUUM")
     db.close()
-    for extra in ("waftmail.sqlite-wal", "waftmail.sqlite-shm"):
+    # Nor the seeding run's single-instance files.
+    for extra in ("waftmail.sqlite-wal", "waftmail.sqlite-shm", "native-instance", "native-instance.lock"):
         try:
             os.remove(data / extra)
         except FileNotFoundError:

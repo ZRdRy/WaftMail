@@ -23,6 +23,13 @@ use super::theme::{parse_css_color, EditorTheme};
 
 pub const FONT_SIZE: f32 = 14.0;
 pub const LINE_HEIGHT: f32 = 14.0 * 1.65;
+/// ProseMirror's `word-wrap: break-word; white-space: break-spaces` (prosemirror.css): spaces
+/// at the end of a line take room, and a word too long for a line is broken.
+const PROSEMIRROR_WRAP: gpui::WrapOptions = gpui::WrapOptions {
+    word_break: gpui::WordBreak::Normal,
+    overflow_wrap: gpui::OverflowWrap::BreakWord,
+    break_spaces: true,
+};
 const QUOTE_MARGIN: f32 = 8.0;
 const QUOTE_BAR: f32 = 2.5;
 const QUOTE_PADDING: f32 = 12.0;
@@ -295,7 +302,7 @@ impl Builder<'_> {
         let lines: Vec<WrappedLine> = self
             .window
             .text_system()
-            .shape_text(SharedString::from(text.clone()), px(FONT_SIZE), &runs, Some(width), None)
+            .shape_text_with_options(SharedString::from(text.clone()), px(FONT_SIZE), &runs, Some(width), None, PROSEMIRROR_WRAP)
             .map(|l| l.into_vec())
             .unwrap_or_default();
         let align = align_of(node);
@@ -402,7 +409,7 @@ impl DocLayout {
                 strikethrough: None,
                 letter_spacing: Default::default(),
             };
-            let lines = b.window.text_system().shape_text(SharedString::from(text.to_string()), px(FONT_SIZE), &[run], Some(w), None).ok()?;
+            let lines = b.window.text_system().shape_text_with_options(SharedString::from(text.to_string()), px(FONT_SIZE), &[run], Some(w), None, PROSEMIRROR_WRAP).ok()?;
             Some((lines.into_vec(), origin, w))
         });
         DocLayout { height, blocks: b.blocks, bars: b.bars, placeholder }

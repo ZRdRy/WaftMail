@@ -157,6 +157,12 @@ pub(crate) mod desktop_update {
         crate::DELIVERY_CHANGED.notify_one();
     }
 
+    /// Whether a send, an account change or a sync holds the gate now (read only; the
+    /// desktop has no such command).
+    pub(crate) fn activity_running() -> bool {
+        UPDATE_GATE.0.lock().is_ok_and(|state| state.active != 0)
+    }
+
     /// The `.app` an executable runs from (`app_bundle`).
     pub(crate) fn bundle_of(executable: &std::path::Path) -> Option<&std::path::Path> {
         app_bundle(executable)

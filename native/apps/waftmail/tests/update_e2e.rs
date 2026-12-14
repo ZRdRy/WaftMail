@@ -7,8 +7,8 @@
 //!
 //! - The first download is served with one byte changed: the signature check refuses it and
 //!   the card offers 重新下载. The signed package is then served and verified.
-//! - A WebDAV account sync preview (the core's mock WebDAV server, slowed down) holds the
-//!   update gate: 重启更新 closes the compose window with its draft saved, then is refused, and
+//! - A WebDAV account sync preview (the core's mock WebDAV server, which keeps its requests
+//!   waiting until the test has checked this step) holds the update gate: 重启更新 closes the compose window with its draft saved, then is refused, and
 //!   nothing is installed.
 //! - Then it installs. macOS: a throwaway `Waft.app` in this test's own folder is swapped for
 //!   the one in the package, and after Waft quits the restart helper opens it (a stand-in for
@@ -222,8 +222,10 @@ fn the_update_is_found_verified_held_back_and_installed_like_the_app() {
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let dav = runtime.block_on(MockWebDav::start(DAV_USER, DAV_PASSWORD));
-    // Slow enough that the preview still holds the gate when 重启更新 is pressed.
-    dav.state().delay = Duration::from_secs(3);
+    // The sync's requests wait at the server until the `busy` step has been checked: the
+    // preview surely still holds the gate when 重启更新 is pressed (the app waits until it holds
+    // it) and the install is tried.
+    dav.state().held = true;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_waftmail-native"))
         .arg("--data-dir")
@@ -279,12 +281,21 @@ fn the_update_is_found_verified_held_back_and_installed_like_the_app() {
                             format!("asked {asked:?}")
                         }
                     }
-                    // Refused while the sync ran: nothing installed or started.
+                    // Refused while the sync ran (its request still waits here): nothing
+                    // installed or started. Then the sync may finish.
                     "busy" => {
                         let untouched = std::fs::read_to_string(bundle.join("Contents/MacOS/Waft")).ok().as_deref() == Some("old")
                             && !launch_log.exists();
-                        dav_state.lock().unwrap().delay = Duration::ZERO;
-                        if untouched { "ok".to_owned() } else { "the update was installed while the sync ran".to_owned() }
+                        let mut dav = dav_state.lock().unwrap();
+                        let syncing = dav.waiting > 0;
+                        dav.held = false;
+                        if !syncing {
+                            "the account sync was not running any more".to_owned()
+                        } else if untouched {
+                            "ok".to_owned()
+                        } else {
+                            "the update was installed while the sync ran".to_owned()
+                        }
                     }
                     "unsupported" => if asked.is_empty() { "ok".to_owned() } else { format!("asked {asked:?}") },
                     other => format!("no such step {other}"),

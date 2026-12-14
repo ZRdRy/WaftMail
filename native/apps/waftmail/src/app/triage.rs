@@ -148,8 +148,6 @@ pub(crate) struct TriageState {
     /// Where the 分类 chip and the reader's tag were drawn (the drop-downs open below them).
     pub chip_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub tag_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The filter row's width and its chips' (`useTooNarrow` for 全部已读), and the full button's.
-    pub chip_row: Rc<Cell<(f32, f32, f32)>>,
     /// How the background pass is going (`getDecisionStatus`, then `decision-status`).
     pub status: Option<DecisionStatus>,
     /// Whether 补分拣 runs (`decisionBackfill()`, then `decision-backfill`), and how many

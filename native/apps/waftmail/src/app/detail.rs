@@ -364,7 +364,10 @@ impl WaftApp {
 
     /// Whether the reader waits for the open conversation with nothing to show.
     pub(super) fn reader_waits(&self) -> bool {
-        self.selected.is_some() && self.detail.waiting == self.selected
+        self.selected.is_some()
+            && (self.detail.waiting == self.selected
+                // Read, and kept back until its bodies are laid out (app/thread_reader.rs).
+                || self.reader.pending.as_ref().is_some_and(|p| self.selected.as_deref() == Some(p.thread_id())))
     }
 
     /// The toolbar without a detail (ThreadReader.tsx, `!activeDetail`): 写邮件 on the left,

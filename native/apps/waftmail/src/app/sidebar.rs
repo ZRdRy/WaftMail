@@ -1058,6 +1058,8 @@ impl WaftApp {
                         .child(icon("plus", 14., t.ink_3))
                         .child(lang.t("添加邮箱"))
                         .children(super::mail::probe::probe("add-account"))
+                        // Where the tour's last step points (app/tour.rs).
+                        .child(super::tour::anchor(&self.tour.anchors, "add-account"))
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.run_menu_action(MenuAction::Mail(super::mail::MailAction::OpenAddAccount), window, cx)
                         })),

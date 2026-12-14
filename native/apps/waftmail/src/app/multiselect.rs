@@ -71,22 +71,21 @@ impl AvatarFace {
 }
 
 /// How long the check mark takes to leave: until both its springs (scale 1 → 0.5, opacity
-/// 1 → 0, `SPRING_TACTILE`) are at rest, as motion waits for them before the letter comes.
+/// 1 → 0, `SPRING_TACTILE`) are done, as motion waits for them before the letter comes. Motion
+/// runs the opacity in the browser (WAAPI, an accelerated value) for the spring's length
+/// rounded up to 50 ms (`calcGeneratorDuration` steps by 50 ms until the spring is at rest),
+/// and the scale itself until it is at rest.
 fn check_exit(reduce: bool) -> Duration {
     static TIMES: OnceLock<[Duration; 2]> = OnceLock::new();
     let times = TIMES.get_or_init(|| {
         let start = Instant::now();
-        let rest = |positional: bool| {
-            let mut scale = Spring::at_rest(SPRING_TACTILE, 1.);
-            let mut opacity = Spring::at_rest(SPRING_TACTILE, 1.).fading();
-            scale.retarget(0.5, start);
-            opacity.retarget(0., start);
-            (1..=3000u64)
-                .map(Duration::from_millis)
-                .find(|d| opacity.sample(start + *d).2 && (!positional || scale.sample(start + *d).2))
-                .unwrap_or(Duration::from_secs(3))
-        };
-        [rest(true), rest(false)]
+        let mut scale = Spring::at_rest(SPRING_TACTILE, 1.);
+        let mut opacity = Spring::at_rest(SPRING_TACTILE, 1.).fading();
+        scale.retarget(0.5, start);
+        opacity.retarget(0., start);
+        let faded = (0..=60u64).map(|k| Duration::from_millis(50 * k)).find(|d| opacity.sample(start + *d).2).unwrap_or(Duration::from_secs(3));
+        let shrunk = (1..=3000u64).map(Duration::from_millis).find(|d| scale.sample(start + *d).2).unwrap_or(Duration::from_secs(3));
+        [faded.max(shrunk), faded]
     });
     times[reduce as usize]
 }
@@ -513,6 +512,15 @@ mod tests {
         let f = face(m, m.at + exit, false).unwrap();
         assert_eq!(f, AvatarFace { check: false, scale: 0.8, opacity: 0. });
         assert_eq!(face(m, m.at + exit + TRANSITION_FAST.duration, false), None);
+    }
+
+    #[test]
+    fn the_letter_returns_when_motions_exit_of_the_check_mark_ends() {
+        // WebKit (ui-reference's "motion-list" demo, step `untick`): the letter is first drawn
+        // 531 ms after the click at opacity 0.40, about 20 ms into its 140 ms fade, so motion
+        // ended the check mark's exit at about 0.5 s (its opacity's 50 ms-rounded length).
+        let exit = check_exit(false);
+        assert!(exit >= Duration::from_millis(480) && exit <= Duration::from_millis(510), "{exit:?}");
     }
 
     #[test]

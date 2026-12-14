@@ -356,7 +356,7 @@ impl WaftApp {
     /// The problem in amber (`role="alert"`), with 打开隐私与安全性 when macOS refused.
     fn webdav_issue(&self, source: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
-        let text = div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(self.lang.diagnostic(source));
+        let text = div().break_words().text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(self.lang.diagnostic(source));
         if source == LOCAL_NETWORK_DENIED {
             div()
                 .flex()
@@ -438,7 +438,7 @@ impl WaftApp {
                                 .child(div().min_w_0().text_size(px(11.5)).line_height(px(17.25)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(shown))
                                 .child(buttons),
                         )
-                        .child(div().text_size(px(10.5)).line_height(px(14.4375)).font_family(crate::app::MONO).text_color(t.ink_2).child(url.to_string())),
+                        .child(div().break_words().text_size(px(10.5)).line_height(px(14.4375)).font_family(crate::app::MONO).text_color(t.ink_2).child(url.to_string())),
                 );
             }
             services = services.child(
@@ -532,7 +532,7 @@ impl WaftApp {
         let lang = self.lang;
         let busy = self.settings.webdav.busy;
         let mut terms: Vec<(String, AnyElement)> = Vec::new();
-        let dd = |text: String| div().min_w_0().text_color(t.ink).child(text).into_any_element();
+        let dd = |text: String| div().min_w_0().break_words().text_color(t.ink).child(text).into_any_element();
         if let Some(name) = &found.name {
             terms.push((lang.t("名称"), dd(name.clone())));
         }
@@ -579,7 +579,7 @@ impl WaftApp {
                             .flex_col()
                             .gap(px(4.))
                             .child(div().text_size(px(12.)).line_height(px(16.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("确认这台设备的证书")))
-                            .child(div().text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(lang.tf(
+                            .child(div().break_words().text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(lang.tf(
                                 "{0} 使用自己签发的证书，Waft 无法自动核实。如果这是你自己的 NAS，信任后 Waft 只接受这一张证书；证书一变就停止同步。",
                                 &[&found.host],
                             ))),
@@ -692,7 +692,7 @@ impl WaftApp {
                     .items_baseline()
                     .justify_between()
                     .gap_x(px(8.))
-                    .child(div().min_w_0().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(item.email.clone()))
+                    .child(div().min_w_0().break_all().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(item.email.clone()))
                     .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t(label))),
             );
         if item.keep_local_server {
@@ -749,6 +749,7 @@ impl WaftApp {
             .child(
                 div()
                     .mt(px(4.))
+                    .break_words()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -764,6 +765,7 @@ impl WaftApp {
             choice = choice.child(
                 div()
                     .mt(px(2.))
+                    .break_all()
                     .flex()
                     .flex_col()
                     .text_size(px(10.5))

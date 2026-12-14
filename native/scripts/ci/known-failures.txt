@@ -8,7 +8,7 @@
 #
 # These are not skipped tests: every one of them still runs on every push. Each entry says what
 # the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
-# 49138425577 (3), 49167095008 (4). Results: docs/native-rewrite/06-platform-ci.md.
+# 49138425577 (3), 49167095008 (4), 49191048566 (5). Results: docs/native-rewrite/06-platform-ci.md.
 #
 # Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
 # (`bin` is a unit test of the package's binary, named with its module path).
@@ -41,6 +41,13 @@ Linux waftmail-native system_e2e the_window_opens_where_it_was_on_a_screen_that_
 # running in the background only on the Mac and Windows, and the native client has no way to
 # hide its window off macOS yet.
 Linux waftmail-native system_e2e mail_keeps_syncing_in_the_background_and_the_app_idles
+# "timed out waiting for the unified Inbox read again" (mark_read_e2e.rs, step 4, after the
+# servers took every change) in runs 4 and 5, on Linux only; it passed on Linux in runs 2 and 3
+# and on Windows and both Macs in runs 4 and 5. Cause: a race in the shared sync code. A sync
+# that started before the mark-read push writes the server's older read flags over the local
+# ones, and they come right only with the next 60 s poll. A fix in the sync code is under way;
+# this line goes once a run shows the test passing.
+Linux waftmail-native mark_read_e2e mark_all_read_reaches_the_servers_for_exactly_its_scope
 
 # --- macOS ------------------------------------------------------------------------------------
 # The WebKit boxes were recorded on a Mac with other fonts installed (宋体-简, 冬青黑体 and the

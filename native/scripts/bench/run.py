@@ -4,7 +4,8 @@
   run.py <native|desktop> <scenario> <rep> --out RESULTS --golden GOLDEN --work WORK
          [--native-bin PATH] [--desktop-bin PATH] [--cooldown S] [--idle S] [--interval MS]
 
-Run it under the build lock (`scripts/locked.sh`), one run at a time; `bench.sh` does.
+One run at a time, nothing else of the benchmark beside it; bench.py runs them in order (under
+the build lock, scripts/locked.sh, with --locked).
 
 What it does:
 1. A fresh copy of the golden data directory (seed.py) for this run; for the desktop copy its
@@ -17,7 +18,7 @@ What it does:
 5. Waits for the driver's `done` line, then the cool-down (--cooldown seconds; `idle` waits
    --idle seconds after the first list frame instead). `footprint` (all processes the client is
    responsible for, by category) when the activity ends and at the end of the cool-down;
-   `vmmap --summary` of the main process at the end.
+   `vmmap --summary` of the main process at the end (and `leaks` with --leaks).
 6. SIGTERM, then a summary of the machine state, data-directory sizes and the files.
 Everything goes to RESULTS/<app>/<scenario>/rep<rep>/.
 """
@@ -100,6 +101,7 @@ def main() -> None:
     ap.add_argument("--idle", type=float, default=300)
     ap.add_argument("--interval", type=int, default=500)
     ap.add_argument("--limit", type=float, default=840, help="give up on the scenario after this many seconds")
+    ap.add_argument("--leaks", action="store_true", help="run `leaks` on the main process after the cool-down")
     args = ap.parse_args()
 
     name = args.scenario.replace(":", "-")
@@ -187,6 +189,10 @@ def main() -> None:
         footprint(proc.pid, out / "footprint-end.json")
         vm = subprocess.run(["vmmap", "--summary", str(proc.pid)], capture_output=True, text=True, timeout=120)
         (out / "vmmap-main.txt").write_text(vm.stdout + vm.stderr)
+        if args.leaks:
+            # Unreachable malloc blocks in the main process (no stack logging, so no backtraces).
+            lk = subprocess.run(["leaks", str(proc.pid)], capture_output=True, text=True, timeout=600)
+            (out / "leaks-main.txt").write_text("\n".join((lk.stdout + lk.stderr).splitlines()[:600]) + "\n")
     meta["after"] = machine_state()
     meta["exit_code_before_kill"] = proc.poll()
     if proc.poll() is None:

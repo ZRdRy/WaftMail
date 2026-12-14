@@ -408,6 +408,7 @@ impl WaftApp {
         match change {
             Change::Language(tag) => {
                 self.lang = Lang::parse(values::ui_language(tag));
+                cx.text_system().set_language(Some(self.lang.tag()));
                 self.rebuild_rows();
                 // The signature's placeholder is in the interface language.
                 if let Some(editor) = &self.settings.signature {

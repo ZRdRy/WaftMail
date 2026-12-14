@@ -1751,7 +1751,7 @@ impl WaftApp {
                     .line_height(px(16.675))
                     .text_color(color)
                     .child(div().mt(px(1.)).child(icon(if tone == Tone::Success { "check-circle2" } else { "alert-circle" }, 14., color)))
-                    .child(div().min_w_0().child(text))
+                    .child(div().min_w_0().break_words().child(text))
             });
             let detected = state.detected(cx).cloned();
             let use_pop3 = (custom && !pop3)

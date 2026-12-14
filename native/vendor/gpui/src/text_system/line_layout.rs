@@ -482,7 +482,8 @@ impl LineLayout {
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let clusters = self.clusters();
-        if clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
+        if crate::text_system::ab_upstream_text() || clusters.windows(2).any(|pair| pair[0].1 > pair[1].1) {
             return self.upstream_compute_wrap_boundaries(text, wrap_width, max_lines, scratch);
         }
         let break_indices = &mut scratch.break_indices;
@@ -530,6 +531,17 @@ impl LineLayout {
         out: &mut Vec<usize>,
     ) {
         crate::text_system::soft_wrap_opportunities(text, options.word_break, out);
+        // `white-space: break-spaces`: an opportunity after every space, not only after the
+        // last of several.
+        if options.break_spaces {
+            out.extend(
+                text.char_indices()
+                    .filter(|(index, c)| *c == ' ' && index + 1 < text.len())
+                    .map(|(index, _)| index + 1),
+            );
+            out.sort_unstable();
+            out.dedup();
+        }
         out.retain(|&index| clusters.binary_search_by_key(&index, |(_, start, _)| *start).is_ok());
     }
 

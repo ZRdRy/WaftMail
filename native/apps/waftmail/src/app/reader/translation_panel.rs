@@ -552,7 +552,7 @@ impl WaftApp {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(t.ink_2)
-                    .child(div().child(panel.error.clone()))
+                    .child(div().break_words().child(panel.error.clone()))
                     .child(
                         div().flex().child(
                             div()
@@ -576,6 +576,7 @@ impl WaftApp {
             body = body.child(
                 div()
                     .text_size(px(14.))
+                    .break_words()
                     .line_height(px(22.75))
                     .text_color(t.ink)
                     .when(!translating, |d| d.border_t_1().border_color(t.border).pt(px(10.)))

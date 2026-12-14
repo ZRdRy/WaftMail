@@ -70,21 +70,22 @@ pub struct WrapOptions {
 /// WebKit's `LayoutUnit::epsilon()`, which its line builder adds to the room a line has.
 const FIT_TOLERANCE: f32 = 1.0 / 64.0;
 
-static LANGUAGE: RwLock<Option<String>> = RwLock::new(None);
-
-/// The content language soft wrap opportunities are found for (see
-/// [`TextSystem::set_language`](crate::TextSystem::set_language)).
-pub(crate) fn text_language() -> Option<String> {
-    LANGUAGE.read().clone()
+// TEMPORARY-AB: before/after measurement switch, removed after measuring.
+pub(crate) fn ab_upstream_text() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WAFT_AB_UPSTREAM_TEXT").is_some())
 }
 
-pub(crate) fn set_text_language(language: Option<&str>) -> bool {
+static LANGUAGE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Sets the content language soft wrap opportunities are found for (see
+/// [`TextSystem::set_language`](crate::TextSystem::set_language)). Process-wide: an app shows
+/// one interface language.
+pub(crate) fn set_text_language(language: Option<&str>) {
     let mut current = LANGUAGE.write();
-    if current.as_deref() == language {
-        return false;
+    if current.as_deref() != language {
+        *current = language.map(str::to_owned);
     }
-    *current = language.map(str::to_owned);
-    true
 }
 
 /// The byte positions of `text`'s soft wrap opportunities, as WebKit finds them, neither 0 nor

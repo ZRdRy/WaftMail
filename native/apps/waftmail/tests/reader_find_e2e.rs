@@ -39,7 +39,9 @@ fn find_in_the_mail_steps_through_every_card() {
                 }
             }
             Ok(_) => {}
-            Err(_) if started.elapsed() > Duration::from_secs(120) => break "timed out".to_owned(),
+            // Above the demo's own limits (10 s a step on a slow runner), so a failing step
+            // reports what it saw rather than timing out here.
+            Err(_) if started.elapsed() > Duration::from_secs(240) => break "timed out".to_owned(),
             Err(_) => {}
         }
     };

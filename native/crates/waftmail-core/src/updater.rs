@@ -201,6 +201,12 @@ pub fn release() {
     crate::desktop_update::release();
 }
 
+/// Whether a send, an account change or a sync holds the update gate now, so that
+/// [`reserve`] would refuse. Only reads it.
+pub fn activity_running() -> bool {
+    crate::desktop_update::activity_running()
+}
+
 /// The plugin's `updater_os`.
 fn updater_os() -> Option<&'static str> {
     if cfg!(target_os = "linux") {

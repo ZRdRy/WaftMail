@@ -213,7 +213,9 @@ fn the_reader_asks_ai_about_selected_text() {
     let stopped: Vec<serde_json::Value> = asked[at("replied").1..at("reply-stopped").1].iter().filter_map(reply_payload).collect();
     assert_eq!(stopped.len(), 1);
     assert_eq!(stopped[0]["userInstruction"], "hang");
-    assert_eq!(stopped[0]["requestedIntent"], "custom");
+    // The popover asks with intent "custom" (AiReplyPopover.tsx); ai.rs describes it to the
+    // model as its catch-all wording.
+    assert_eq!(stopped[0]["requestedIntent"], "根据用户补充要求撰写回复");
     assert_eq!(at("reply-stopped").2, 3, "{marks:?}");
 
     // 9. One closed question about the draft, to the decision model's address, with its key.

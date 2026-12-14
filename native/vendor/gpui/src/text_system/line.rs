@@ -555,6 +555,7 @@ fn paint_line(
                 &align,
                 layout,
                 wraps.peek(),
+                &text_system,
             ),
             origin.y,
         );
@@ -621,6 +622,7 @@ fn paint_line(
                         &align,
                         layout,
                         wraps.peek(),
+                        &text_system,
                     );
                     glyph_origin.y += line_height;
                     anchor_x = glyph_origin.x;
@@ -816,6 +818,7 @@ fn paint_line_background(
                 &align,
                 layout,
                 wraps.peek(),
+                &text_system,
             ),
             origin.y,
         );
@@ -859,6 +862,7 @@ fn paint_line_background(
                         &align,
                         layout,
                         wraps.peek(),
+                        &text_system,
                     );
                     glyph_origin.y += line_height;
                     anchor_x = glyph_origin.x;
@@ -944,12 +948,17 @@ fn aligned_origin_x(
     align: &TextAlign,
     layout: &LineLayout,
     wrap_boundary: Option<&&WrapBoundary>,
+    text_system: &crate::TextSystem,
 ) -> Pixels {
+    if *align == TextAlign::Left {
+        return origin.x;
+    }
     let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
         layout.runs[*run_ix].glyphs[*glyph_ix].position.x
     } else {
         layout.width
     };
+    let end_of_line = without_hanging_spaces(layout, wrap_boundary, end_of_line, last_glyph_x, text_system);
 
     let line_width = end_of_line - last_glyph_x;
 
@@ -958,6 +967,41 @@ fn aligned_origin_x(
         TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
         TextAlign::Right => origin.x + align_width - line_width,
     }
+}
+
+/// WAFTMAIL: where a line ends without the spaces it ends with, which hang (CSS Text
+/// `white-space: normal`): WebKit centres or right-aligns a wrapped line without them, where
+/// upstream counted the space a line wrapped after and put it half a space (right: a space)
+/// left of WebKit's. The line's glyphs from `line_start_x` on, up to the wrap `boundary` (the
+/// line's end without one); a space is a glyph that is its font's glyph for " ".
+fn without_hanging_spaces(
+    layout: &LineLayout,
+    boundary: Option<&&WrapBoundary>,
+    end_of_line: Pixels,
+    line_start_x: Pixels,
+    text_system: &crate::TextSystem,
+) -> Pixels {
+    // TEMPORARY-AB: before/after measurement switch, removed after measuring.
+    if crate::text_system::ab_upstream_text() {
+        return end_of_line;
+    }
+    let (end_run, end_glyph) = match boundary {
+        Some(WrapBoundary { run_ix, glyph_ix }) => (*run_ix, *glyph_ix),
+        None => (layout.runs.len(), 0),
+    };
+    let mut end = end_of_line;
+    for run_ix in (0..layout.runs.len().min(end_run + 1)).rev() {
+        let run = &layout.runs[run_ix];
+        let glyphs = if run_ix == end_run { &run.glyphs[..end_glyph] } else { &run.glyphs[..] };
+        let space = text_system.platform_text_system.glyph_for_char(run.font_id, ' ');
+        for glyph in glyphs.iter().rev() {
+            if glyph.position.x < line_start_x || Some(glyph.id) != space {
+                return end;
+            }
+            end = glyph.position.x;
+        }
+    }
+    end
 }
 
 #[cfg(test)]

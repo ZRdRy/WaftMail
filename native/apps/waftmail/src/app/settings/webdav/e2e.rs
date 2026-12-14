@@ -51,6 +51,14 @@ fn report(app: &WaftApp, step: &str, cx: &gpui::App) {
     let _ = cx;
 }
 
+/// How far the page is scrolled down (`scrollTop`), never "-0".
+fn scrolled_by(scroll: &gpui::ScrollHandle) -> f32 {
+    // A page at the top can sit a few thousandths of a pixel off zero, which `{:.2}` would
+    // print as "-0.00"; anything under half a hundredth is the top.
+    let by = 0.0 - f32::from(scroll.offset().y);
+    if by.abs() < 0.005 { 0.0 } else { by }
+}
+
 /// Waits (up to 20 s) until `done` holds, then reports `step`.
 async fn settle(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, step: &str, done: impl Fn(&WaftApp) -> bool) -> bool {
     let start = Instant::now();
@@ -86,7 +94,7 @@ impl WaftApp {
 
             // 连接: the form opens, and its button row scrolls into view (`block: "nearest"`,
             // with the row's 24 px scroll margin below it).
-            let _ = this.update(cx, |app, _| println!("{LINE} before 连接: offset={:.2}", -f32::from(app.settings.scroll.offset().y)));
+            let _ = this.update(cx, |app, _| println!("{LINE} before 连接: offset={:.2}", scrolled_by(&app.settings.scroll)));
             let _ = this.update_in(cx, |app, window, cx| app.webdav_toggle(window, cx));
             settle(&this, cx, "连接", |app| app.settings.webdav.show_setup() && app.settings.scroll.offset().y < px(0.)).await;
             // Drawn where it scrolled to.
@@ -97,7 +105,7 @@ impl WaftApp {
                 let gap = app.settings.webdav.setup_actions.get().map(|row| f32::from(view.bottom() - (row.bottom() + px(24.))));
                 println!(
                     "{LINE} scrolled: offset={:.2} max={:.2} gap={}",
-                    -f32::from(scroll.offset().y),
+                    scrolled_by(scroll),
                     f32::from(scroll.max_offset().y),
                     gap.map_or("none".into(), |g| format!("{g:.2}")),
                 );

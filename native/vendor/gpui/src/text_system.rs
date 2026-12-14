@@ -9,6 +9,8 @@ mod waftmail_autospace;
 mod waftmail_css_text;
 // WAFTMAIL: where interface text wraps, as WebKit wraps it
 mod waftmail_line_break;
+// TEMPORARY-AB: before/after measurement switch, removed after measuring.
+pub(crate) use waftmail_line_break::ab_upstream_text;
 
 pub use font_fallbacks::*;
 pub use font_features::*;
@@ -262,6 +264,8 @@ pub struct TextSystem {
     font_generation: Arc<AtomicUsize>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
+    /// WAFTMAIL: the content language set with `set_language`.
+    language: RwLock<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -278,6 +282,7 @@ impl TextSystem {
         let missing_glyph_generation = Arc::<AtomicUsize>::default();
         TextSystem {
             platform_text_system,
+            language: RwLock::default(),
             font_metrics: RwLock::default(),
             raster_bounds: RwLock::default(),
             font_ids_by_font: RwLock::default(),
@@ -337,8 +342,17 @@ impl TextSystem {
     /// falls back to Hiragino's interface face as in WebKit, not to the fonts of the user's
     /// language. Cached font resolution and line layouts are invalidated when it changes.
     pub fn set_language(&self, language: Option<&str>) {
-        if !waftmail_line_break::set_text_language(language) {
+        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
+        if ab_upstream_text() {
             return;
+        }
+        waftmail_line_break::set_text_language(language);
+        {
+            let mut current = self.language.write();
+            if current.as_deref() == language {
+                return;
+            }
+            *current = language.map(str::to_owned);
         }
         self.platform_text_system.set_language(language);
         self.font_ids_by_font.write().clear();

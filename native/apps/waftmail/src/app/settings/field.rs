@@ -43,6 +43,13 @@ pub struct FieldStyle {
     pub selection_inactive: Rgba,
 }
 
+/// A textarea's `overflow-wrap: break-word` (WebKit's user agent stylesheet).
+const TEXTAREA_WRAP: gpui::WrapOptions = gpui::WrapOptions {
+    word_break: gpui::WordBreak::Normal,
+    overflow_wrap: gpui::OverflowWrap::BreakWord,
+    break_spaces: false,
+};
+
 pub struct Field {
     focus: FocusHandle,
     content: String,
@@ -636,6 +643,8 @@ impl Element for FieldElement {
             .text_size(px(style.size))
             .line_height(px(style.line_height))
             .when(!field.multiline, |d| d.whitespace_nowrap())
+            // A textarea's `overflow-wrap: break-word` (WebKit's user agent stylesheet).
+            .when(field.multiline, |d| d.break_words())
             .child(gpui::StyledText::new(text).with_runs(runs))
             .into_any_element();
         let child = text.request_layout(window, cx);
@@ -663,7 +672,7 @@ impl Element for FieldElement {
         let wrap = field.multiline.then_some(bounds.size.width);
         let shaped = window
             .text_system()
-            .shape_text(content.clone().into(), px(style.size), &runs, wrap, None)
+            .shape_text_with_options(content.clone().into(), px(style.size), &runs, wrap, None, TEXTAREA_WRAP)
             .map(|lines| lines.into_iter().collect::<Vec<_>>())
             .unwrap_or_default();
         let mut lines = Vec::new();

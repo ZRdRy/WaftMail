@@ -10,8 +10,9 @@
 //!    the card says 下载或验证失败，可以重新下载. The test then serves the signed package.
 //! 2. 重新下载: downloaded again in chunks, verified, 更新已下载，可在侧栏重启更新; the card
 //!    offers 重启更新, which opens the notes.
-//! 3. `busy`: a WebDAV account sync preview (against the test's WebDAV server, slowed down)
-//!    holds the update gate; a compose window has text in it. 重启更新 in the dialog closes the
+//! 3. `busy`: a WebDAV account sync preview (account sync started as 设置 › 账号同步 starts it;
+//!    the test's WebDAV server keeps its requests waiting until this step is checked) holds
+//!    the update gate; a compose window has text in it. 重启更新 in the dialog closes the
 //!    compose window (its draft saved) and is refused: 正在发信或处理邮箱账号，请稍后重启更新.
 //!    The test checks that nothing was installed.
 //! 4. Once the sync is done, 重启更新 installs (macOS: the throwaway bundle the test named is
@@ -158,7 +159,8 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 
     // 3. An account sync holds the gate: the install is refused, after the compose window
     //    was closed with its draft saved.
-    let core = this.update(cx, |app, _| app.mailbox.core.clone()).map_err(gone)?.ok_or("no data directory")?;
+    // The sample mailbox doesn't run account sync: started as 设置 › 账号同步 starts it.
+    let core = this.update_in(cx, |app, window, cx| app.webdav_core(window, cx)).map_err(gone)?.ok_or("account sync did not start")?;
     let setup = waftmail_core::webdav::WebDavSetup {
         url: env("WAFT_UPDATE_E2E_DAV_URL")?,
         username: env("WAFT_UPDATE_E2E_DAV_USER")?,
@@ -167,6 +169,14 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         certificate: Some(env("WAFT_UPDATE_E2E_DAV_FINGERPRINT")?),
     };
     let preview = cx.background_executor().spawn(core.preview_webdav_sync(setup));
+    let started = Instant::now();
+    while !waftmail_core::updater::activity_running() {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("the account sync preview never held the update gate".into());
+        }
+        pause(cx, 20).await;
+    }
+    println!("[update-e2e] the account sync preview holds the update gate");
     let before = cx.update(|_, cx| compose::open_windows(cx)).map_err(gone)?;
     this.update_in(cx, |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx)).map_err(gone)?;
     let mut composing = None;

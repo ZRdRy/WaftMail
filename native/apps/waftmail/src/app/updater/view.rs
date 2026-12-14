@@ -138,7 +138,7 @@ impl WaftApp {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.ink)
             .child(icon("arrow-down-to-line", 14., t.accent).flex_none())
-            .child(div().min_w_0().child(title));
+            .child(div().min_w_0().break_words().child(title));
         // `inline-flex min-h-6` in a line of the card's 16px text: the line is a little taller
         // than the button, which sits on its baseline.
         let notes_link = div().h(px(25.6)).pt(px(1.6)).ml(px(-6.)).mt(px(2.)).flex().child(
@@ -546,6 +546,7 @@ impl WaftApp {
         div()
             .relative()
             .pl(px(16.))
+            .break_words()
             .text_size(px(POINT_SIZE))
             .line_height(px(POINT_LINE))
             .text_color(t.ink)
@@ -589,7 +590,9 @@ fn last_line_end(window: &Window, text: &str, width: f32) -> (f32, f32, usize) {
         strikethrough: None,
         letter_spacing: Default::default(),
     };
-    let Ok(lines) = window.text_system().shape_text(text.to_owned().into(), px(POINT_SIZE), &[run], Some(px(width)), None) else {
+    // `break-words`, as the point is drawn.
+    let options = gpui::WrapOptions { overflow_wrap: gpui::OverflowWrap::BreakWord, ..Default::default() };
+    let Ok(lines) = window.text_system().shape_text_with_options(text.to_owned().into(), px(POINT_SIZE), &[run], Some(px(width)), None, options) else {
         return (text_width(window, text, POINT_SIZE, FontWeight::NORMAL), 0., 1);
     };
     let Some(line) = lines.last() else { return (0., 0., 1) };

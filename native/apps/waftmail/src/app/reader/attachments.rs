@@ -46,6 +46,13 @@ pub(crate) struct PreviewView {
     opened: Instant,
 }
 
+impl PreviewView {
+    /// The picture's size in pixels, once decoded.
+    pub(crate) fn picture_size(&self) -> Option<(f32, f32)> {
+        self.picture.as_ref().map(|p| p.1)
+    }
+}
+
 /// `canPreviewImage`: a raster picture's data URL (`/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i`).
 pub(crate) fn can_preview_image(data_url: &str) -> bool {
     picture_format(data_url).is_some()

@@ -38,8 +38,6 @@ const USER: &str = "triage@example.test";
 const PASSWORD: &str = "loopback-app-password";
 pub const CONTRACT: &str = "Can you review the contract?";
 pub const INVOICE: &str = "Your invoice is ready";
-pub const DIGEST: &str = "Weekly digest";
-pub const NOTICE: &str = "Your password was changed";
 pub const LUNCH: &str = "Lunch on Friday?";
 
 type Run = Result<(), String>;

@@ -129,7 +129,8 @@ pub(crate) struct Look {
 enum Phase {
     Still,
     Leaving { start: Instant, from: Pose },
-    Coming { start: Instant, from: Pose },
+    /// `mounted`: frames drawn since the child was mounted, up to 2 (see `Presence::frame`).
+    Coming { start: Instant, from: Pose, mounted: u8 },
 }
 
 /// `AnimatePresence mode="wait" initial={false}` around one keyed child: a new key waits for
@@ -163,7 +164,7 @@ impl<K: Copy + PartialEq> Presence<K> {
         self.wanted = key;
         self.phase = if key == self.shown {
             // Back before it had gone: it comes in again from where it is.
-            Phase::Coming { start: now, from: pose }
+            Phase::Coming { start: now, from: pose, mounted: 2 }
         } else {
             match self.phase {
                 // Already leaving: what comes after it is `key`.
@@ -179,12 +180,26 @@ impl<K: Copy + PartialEq> Presence<K> {
             let duration = look(self.shown).duration;
             if now.saturating_duration_since(start) >= duration {
                 self.shown = self.wanted;
-                self.phase = Phase::Coming { start: start + duration, from: Pose { opacity: 0., offset: look(self.wanted).initial } };
+                self.phase = Phase::Coming { start: start + duration, from: Pose { opacity: 0., offset: look(self.wanted).initial }, mounted: 0 };
             }
         }
         if let Phase::Coming { start, .. } = self.phase {
             if now.saturating_duration_since(start) >= look(self.shown).duration {
                 self.phase = Phase::Still;
+            }
+        }
+    }
+
+    /// A frame is being drawn at `now`. A child that has just been mounted is drawn at its
+    /// `initial` pose, and its entry starts with the frame after: motion starts an animation
+    /// on the frame after the commit that mounted its element, so a first frame that takes
+    /// long to lay out (the reader's) doesn't eat into the entry.
+    pub fn frame(&mut self, now: Instant, look: impl Fn(K) -> Look) {
+        self.advance(now, &look);
+        if let Phase::Coming { start, mounted, .. } = &mut self.phase {
+            if *mounted < 2 {
+                *start = now;
+                *mounted += 1;
             }
         }
     }
@@ -197,7 +212,7 @@ impl<K: Copy + PartialEq> Presence<K> {
         let (start, from, to) = match at.phase {
             Phase::Still => return (at.shown, Pose::SHOWN, false),
             Phase::Leaving { start, from } => (start, from, Pose { opacity: 0., offset: l.exit }),
-            Phase::Coming { start, from } => (start, from, Pose::SHOWN),
+            Phase::Coming { start, from, .. } => (start, from, Pose::SHOWN),
         };
         let p = EASE_APPLE.at(now.saturating_duration_since(start).as_secs_f32() / l.duration.as_secs_f32());
         let opacity = from.opacity + (to.opacity - from.opacity) * p;
@@ -393,6 +408,7 @@ impl WaftApp {
             return div().flex_1().min_w_0().h_full().flex().child(self.render_list_pane(window, cx)).child(self.render_reader(cx)).into_any_element();
         }
         self.layout.pane.want(wanted, now, pane_look, reduce);
+        self.layout.pane.frame(now, pane_look);
         let (pane, pose, moving) = self.layout.pane.sample(now, &pane_look, reduce);
         if moving {
             window.request_animation_frame();
@@ -506,6 +522,28 @@ mod tests {
         let e = EASE_APPLE.at(90. / 180.);
         assert!((pose.offset - 20. * (1. - e)).abs() < 1e-3 && (pose.opacity - e).abs() < 1e-4, "{pose:?}");
         assert_eq!(p.sample(at(start, 340), &pane_look, false), (Pane::Reader, Pose::SHOWN, false));
+    }
+
+    #[test]
+    fn the_reader_starts_coming_in_on_the_frame_after_the_one_it_is_mounted_in() {
+        let start = Instant::now();
+        let mut p = Presence::still(Pane::List);
+        p.want(Pane::Reader, start, pane_look, false);
+        p.frame(start, pane_look);
+        p.frame(at(start, 100), pane_look);
+        assert_eq!(p.sample(at(start, 100), &pane_look, false).0, Pane::List);
+        // The frame that mounts the reader (at 170 ms) takes 80 ms to draw: it shows the
+        // reader at x 20, transparent, and the entry runs from the next frame (250 ms).
+        p.frame(at(start, 170), pane_look);
+        assert_eq!(p.sample(at(start, 170), &pane_look, false), (Pane::Reader, Pose { opacity: 0., offset: 20. }, true));
+        p.frame(at(start, 250), pane_look);
+        assert_eq!(p.sample(at(start, 250), &pane_look, false), (Pane::Reader, Pose { opacity: 0., offset: 20. }, true));
+        p.frame(at(start, 340), pane_look);
+        let (_, pose, _) = p.sample(at(start, 340), &pane_look, false);
+        let e = EASE_APPLE.at(90. / 180.);
+        assert!((pose.offset - 20. * (1. - e)).abs() < 1e-3 && (pose.opacity - e).abs() < 1e-4, "{pose:?}");
+        p.frame(at(start, 430), pane_look);
+        assert_eq!(p.sample(at(start, 430), &pane_look, false), (Pane::Reader, Pose::SHOWN, false));
     }
 
     #[test]

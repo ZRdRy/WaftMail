@@ -1563,7 +1563,7 @@ impl ComposeWindow {
                 .line_height(px(18.))
                 .when(field.highlighted == Some(i), |d| d.bg(t.wash))
                 .when(!s.name.is_empty(), |d| d.child(div().font_weight(FontWeight::MEDIUM).text_color(t.ink).child(s.name.clone())))
-                .child(div().text_color(t.ink_2).child(s.email.clone()))
+                .child(div().break_all().text_color(t.ink_2).child(s.email.clone()))
                 .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
                     if *hovered {
                         view.fields[ix].highlighted = Some(i);

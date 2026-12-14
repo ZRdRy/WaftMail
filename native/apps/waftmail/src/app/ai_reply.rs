@@ -632,6 +632,7 @@ impl WaftApp {
                         .child(
                             div()
                                 .id("ai-reply-written")
+                                .break_words()
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
                                 .track_scroll(&p.written_scroll)

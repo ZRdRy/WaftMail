@@ -1,0 +1,397 @@
+//! The welcome scene the first time Waft opens (`src/lib/launchIntro/index.ts`): a letter carried
+//! in on a breeze over the whole window, the 开始使用 button once it has arrived, then the sky
+//! blown aside to uncover the mailbox. The scene is drawn by `waftmail-launch-intro` (Core
+//! Graphics, call for call as WebKit's canvas draws `drawIntro`) into a bitmap each frame.
+//!
+//! As in the app: the scene's clock advances by the frames actually shown (a stall pauses it);
+//! a click or a key before the button has come plays it 3.4 times as fast; the scene leans
+//! toward the pointer and the wind quickens while the button is hovered; Enter or Space presses
+//! the button; with reduced motion the settled scene shows and fades. The mailbox behind takes
+//! no keys while it shows. Pressing the button ends the welcome at once (`finishIntro`: the
+//! window asks for a mailbox under the clearing sky), and the scene goes when the sky is clear.
+//!
+//! Where the scene can't be drawn (other systems than macOS), the mailbox is reached at once.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, ChannelOrder, Context, FontWeight, KeyDownEvent,
+    MouseButton, MouseMoveEvent, ObjectFit, RenderImage, Rgba, SharedPixels, Window,
+};
+use waftmail_launch_intro as scene;
+
+use super::tour::Phase;
+use super::WaftApp;
+use crate::motion::{CubicBezier, EASE_APPLE};
+use crate::theme::{shadows, Shadow};
+
+/// Someone who clicks or types before the scene has finished arriving wants it sooner.
+const HURRY_RATE: f32 = 3.4;
+const REDUCED_FADE: f32 = 0.28;
+/// The button's transitions (`.waftmail-intro-enter`).
+const BUTTON_IN: Duration = Duration::from_millis(520);
+const BUTTON_HOVER: Duration = Duration::from_millis(220);
+const BUTTON_FADE_OUT: Duration = Duration::from_millis(240);
+const BUTTON_CARRIED: Duration = Duration::from_millis(320);
+const EASE_IN: CubicBezier = CubicBezier(0.42, 0., 1., 1.);
+const CARRIED: CubicBezier = CubicBezier(0.5, 0., 0.9, 0.4);
+
+/// The scene while it shows.
+pub struct IntroState {
+    renderer: scene::Renderer,
+    image: Option<Arc<RenderImage>>,
+    time: f32,
+    rate: f32,
+    exit_at: f32,
+    last: Instant,
+    pointer: (f32, f32),
+    target: (f32, f32),
+    hovering: bool,
+    /// When the button was last hovered or left.
+    hover_since: Option<(bool, Instant)>,
+    quicken: f32,
+    drift: f32,
+    shown_at: Option<Instant>,
+    entered_at: Option<Instant>,
+    reduced: bool,
+    /// `--demo first-run-seek:<at>[:<exitAt>]`: the scene held on one frame (`seek`).
+    frozen: bool,
+}
+
+impl IntroState {
+    fn new(reduced: bool) -> Self {
+        IntroState {
+            renderer: scene::Renderer::new(),
+            image: None,
+            time: 0.,
+            rate: 1.,
+            exit_at: f32::INFINITY,
+            last: Instant::now(),
+            pointer: (0., 0.),
+            target: (0., 0.),
+            hovering: false,
+            hover_since: None,
+            quicken: 0.,
+            drift: 0.,
+            shown_at: None,
+            entered_at: None,
+            reduced,
+            frozen: false,
+        }
+    }
+
+    fn button_shown(&self) -> bool {
+        self.shown_at.is_some()
+    }
+
+    fn hurry(&mut self) {
+        if !self.button_shown() {
+            self.rate = HURRY_RATE;
+        }
+    }
+
+    /// The clock and the eased pointer and wind, by the time since the last frame (`step`).
+    fn advance(&mut self, now: Instant) {
+        if self.frozen {
+            return;
+        }
+        let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
+        self.last = now;
+        self.time += dt * if self.time < scene::BUTTON_AT { self.rate } else { 1. };
+        let follow = 1. - (-dt * 4.5).exp();
+        self.pointer.0 += (self.target.0 - self.pointer.0) * follow;
+        self.pointer.1 += (self.target.1 - self.pointer.1) * follow;
+        let hovered = if self.hovering && self.entered_at.is_none() { 1. } else { 0. };
+        self.quicken += (hovered - self.quicken) * (1. - (-dt * 3.5).exp());
+        self.drift += dt * self.quicken * 1.5;
+        if (self.reduced || self.time >= scene::BUTTON_AT) && self.shown_at.is_none() {
+            self.shown_at = Some(now);
+        }
+    }
+
+    /// The scene is over: the sky has cleared (or faded).
+    fn finished(&self) -> bool {
+        self.time >= self.exit_at + if self.reduced { REDUCED_FADE } else { scene::EXIT_DURATION }
+    }
+}
+
+fn eased(curve: CubicBezier, since: Instant, over: Duration, now: Instant) -> f32 {
+    curve.at((now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32()).clamp(0., 1.))
+}
+
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
+    Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a }
+}
+
+impl WaftApp {
+    /// The first run's part of each frame: the welcome scene while its phase lasts, then the
+    /// tour's (app/tour.rs).
+    pub(super) fn sync_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tour.phase == Phase::Intro && self.intro.is_none() {
+            if cfg!(target_os = "macos") {
+                self.intro = Some(IntroState::new(crate::motion::reduced_motion()));
+            } else {
+                // Reaching the mailbox never depends on the scene.
+                self.finish_intro(cx);
+            }
+        }
+        self.sync_tour(window, cx);
+    }
+
+    /// The welcome scene or the tour over the window.
+    pub(super) fn render_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.render_intro(window, cx) {
+            Some(intro) => Some(intro),
+            None => self.render_tour(window, cx),
+        }
+    }
+
+    /// The keys of whichever covers the window: true when it took the key.
+    pub(super) fn first_run_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.intro.is_some() {
+            return self.intro_key(e, cx);
+        }
+        self.tour_key(e, window, cx)
+    }
+
+    /// The window's key context while the scene or the tour covers it: none of the mailbox's.
+    pub(super) fn first_run_key_context(&self) -> Option<&'static str> {
+        (self.intro.is_some() || self.tour.showing()).then_some("Onboarding")
+    }
+
+    /// `onKey`: Enter and Space press the button (or hurry the scene before it), Tab keeps to
+    /// the button, anything else hurries; nothing reaches the mailbox but ⌘Q.
+    fn intro_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let m = &e.keystroke.modifiers;
+        if m.platform || m.control || m.alt {
+            return !(m.platform && e.keystroke.key == "q");
+        }
+        let Some(intro) = self.intro.as_mut() else { return false };
+        match e.keystroke.key.as_str() {
+            "tab" => {}
+            "enter" | "space" => {
+                if e.is_held {
+                    return true;
+                }
+                if intro.button_shown() {
+                    self.enter_intro(cx);
+                } else {
+                    intro.hurry();
+                }
+            }
+            _ => intro.hurry(),
+        }
+        true
+    }
+
+    /// The button pressed (`enter`): the sky starts to clear and the welcome is over.
+    fn enter_intro(&mut self, cx: &mut Context<Self>) {
+        let Some(intro) = self.intro.as_mut() else { return };
+        if intro.frozen || intro.entered_at.is_some() || !intro.button_shown() {
+            return;
+        }
+        intro.entered_at = Some(Instant::now());
+        intro.exit_at = intro.time;
+        self.finish_intro(cx);
+    }
+
+    fn render_intro(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = Instant::now();
+        let lang = self.lang;
+        let dark = self.theme().dark;
+        let intro = self.intro.as_mut()?;
+        intro.advance(now);
+        if intro.finished() {
+            if let Some(image) = self.intro.take().and_then(|i| i.image) {
+                let _ = window.drop_image(image);
+            }
+            return None;
+        }
+        let size = window.viewport_size();
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        let tagline = lang.t("让邮件轻一点");
+        let frame = if intro.reduced {
+            scene::Frame {
+                width,
+                height,
+                dpr: window.scale_factor().min(2.),
+                time: scene::SETTLED_AT,
+                exit_at: f32::INFINITY,
+                drift: 0.,
+                pointer_x: 0.,
+                pointer_y: 0.,
+                tagline: &tagline,
+                dark,
+            }
+        } else {
+            scene::Frame {
+                width,
+                height,
+                dpr: window.scale_factor().min(2.),
+                time: intro.time,
+                exit_at: intro.exit_at,
+                drift: intro.drift,
+                pointer_x: intro.pointer.0,
+                pointer_y: intro.pointer.1,
+                tagline: &tagline,
+                dark,
+            }
+        };
+        let bitmap = intro.renderer.render(&frame);
+        let fresh = SharedPixels::new(bitmap.width, bitmap.height, Arc::new(bitmap.bgra), ChannelOrder::Bgra, true)
+            .map(|pixels| Arc::new(RenderImage::from_shared(pixels)));
+        if let Some(old) = std::mem::replace(&mut intro.image, fresh) {
+            let _ = window.drop_image(old);
+        }
+        // With reduced motion the settled scene fades out instead of blowing away.
+        let host_opacity = if intro.reduced { 1. - ((intro.time - intro.exit_at) / REDUCED_FADE).clamp(0., 1.) } else { 1. };
+        if !intro.frozen {
+            window.request_animation_frame();
+        }
+
+        // The button (`.waftmail-intro-enter`): in from 12px below, lifted 2px while hovered,
+        // carried 64px downwind when pressed.
+        let layout = scene::layout(width, height);
+        let font = (15. * layout.unit).max(13.);
+        let latin = !lang.is_cjk();
+        let (mut opacity, mut dx, mut dy) = (0., 0., 12.);
+        if let Some(shown) = intro.shown_at {
+            let p = if intro.frozen { 1. } else { eased(EASE_APPLE, shown, BUTTON_IN, now) };
+            opacity = p;
+            dy = 12. * (1. - p);
+        }
+        let hover = match intro.hover_since {
+            Some((on, since)) => {
+                let p = eased(EASE_APPLE, since, BUTTON_HOVER, now);
+                if on { p } else { 1. - p }
+            }
+            None => 0.,
+        };
+        if intro.shown_at.is_some() && intro.entered_at.is_none() {
+            dy -= 2. * hover;
+        }
+        if let Some(gone) = intro.entered_at {
+            opacity = 1. - eased(EASE_IN, gone, BUTTON_FADE_OUT, now);
+            dx = 64. * eased(CARRIED, gone, BUTTON_CARRIED, now);
+            dy = 0.;
+        }
+        let shadow = if hover > 0.5 && intro.entered_at.is_none() {
+            [Shadow(0., 18., 40., 0., rgba(0, 18, 100, 0.4), false), Shadow(0., 3., 8., 0., rgba(0, 18, 100, 0.2), false), Shadow(0., 1., 0., 0., rgba(255, 255, 255, 1.), true)]
+        } else {
+            [Shadow(0., 12., 30., 0., rgba(0, 18, 100, 0.34), false), Shadow(0., 2., 6., 0., rgba(0, 18, 100, 0.18), false), Shadow(0., 1., 0., 0., rgba(255, 255, 255, 1.), true)]
+        };
+        let ink = scene::palette(dark).button_text.to_f32();
+        let ink = Rgba { r: ink[0], g: ink[1], b: ink[2], a: ink[3] };
+        let button_h = 3.05 * font;
+        let clickable = intro.shown_at.is_some() && intro.entered_at.is_none();
+        let image = intro.image.clone();
+        let button = div()
+            .id("intro-enter")
+            .flex()
+            .items_center()
+            .h(px(button_h))
+            .px(px(2.1 * font))
+            // `text-indent: 0.1em` before the first character of a CJK label.
+            .when(!latin, |d| d.pl(px(2.1 * font + 0.1 * font)))
+            .rounded(px(999.))
+            .bg(linear_gradient(180., linear_color_stop(rgba(255, 255, 255, 1.), 0.), linear_color_stop(rgba(0xed, 0xf3, 0xff, 1.), 1.)))
+            .shadow(shadows(&shadow))
+            .text_size(px(font))
+            .line_height(px(font))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(px(if latin { 0.02 * font } else { 0.1 * font }))
+            .whitespace_nowrap()
+            .text_color(ink)
+            .opacity(opacity)
+            .child(lang.t("开始使用"))
+            .when(clickable, |d| {
+                d.on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                    if let Some(intro) = app.intro.as_mut() {
+                        intro.hovering = *hovered;
+                        intro.hover_since = Some((*hovered, Instant::now()));
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|app, _, _, cx| app.enter_intro(cx)))
+            });
+        Some(
+            div()
+                .id("launch-intro")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .opacity(host_opacity)
+                .on_mouse_move(cx.listener(move |app, e: &MouseMoveEvent, _, _| {
+                    if let Some(intro) = app.intro.as_mut() {
+                        let x = f32::from(e.position.x) / width * 2. - 1.;
+                        let y = f32::from(e.position.y) / height * 2. - 1.;
+                        intro.target = (x.clamp(-1., 1.), y.clamp(-1., 1.));
+                    }
+                }))
+                .on_hover(cx.listener(|app, hovered: &bool, _, _| {
+                    if !*hovered {
+                        if let Some(intro) = app.intro.as_mut() {
+                            intro.target = (0., 0.);
+                        }
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, _| {
+                    if let Some(intro) = app.intro.as_mut() {
+                        intro.hurry();
+                    }
+                }))
+                .children(image.map(|image| img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
+                // The title-bar strip still moves the window.
+                .child(div().absolute().top_0().left_0().right_0().h(px(52.)).on_mouse_down(MouseButton::Left, |e, window, cx| {
+                    cx.stop_propagation();
+                    super::flow::drag(e, window, cx);
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(dx))
+                        .w_full()
+                        .top(px(layout.button_y - button_h / 2. + dy))
+                        .flex()
+                        .justify_center()
+                        .child(button),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `--demo tour…` / `first-run…`:
+    /// - `tour` or `tour-<n>`: the tour at step n (1 to 6), drawn at rest;
+    /// - `first-run`: the first run from the welcome scene, live;
+    /// - `first-run-seek:<at>[:<exitAt>]`: the scene held at `at` seconds (`__waftIntro.seek`).
+    pub(super) fn first_run_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(step) = demo.strip_prefix("tour") {
+            let n = step.trim_start_matches('-').parse::<usize>().unwrap_or(1).clamp(1, super::tour::STEP_COUNT);
+            self.run_tour_action(super::tour::TourAction::Replay, window, cx);
+            self.tour_demo_step(n - 1);
+            return;
+        }
+        self.tour.phase = Phase::Intro;
+        if let Some(seek) = demo.strip_prefix("first-run-seek:") {
+            let mut parts = seek.split(':').map(|v| v.parse::<f32>().ok());
+            let at = parts.next().flatten().unwrap_or(scene::SETTLED_AT);
+            let exit_at = parts.next().flatten().unwrap_or(f32::INFINITY);
+            let mut intro = IntroState::new(false);
+            intro.frozen = true;
+            intro.time = at;
+            intro.exit_at = exit_at;
+            if exit_at.is_finite() {
+                intro.entered_at = Some(Instant::now() - Duration::from_secs(1));
+            }
+            if at >= scene::BUTTON_AT {
+                intro.shown_at = Some(Instant::now() - Duration::from_secs(1));
+            }
+            self.intro = Some(intro);
+        }
+        cx.notify();
+    }
+}

@@ -18,6 +18,12 @@ use crate::theme::{shadows, Shadow};
 use crate::widgets::icon;
 
 const WIDTH: f32 = 356.;
+/// Sonner's `[data-sonner-toast] { overflow-wrap: anywhere }`.
+const SONNER_WRAP: gpui::WrapOptions = gpui::WrapOptions {
+    word_break: gpui::WordBreak::Normal,
+    overflow_wrap: gpui::OverflowWrap::Anywhere,
+    break_spaces: false,
+};
 const OFFSET: f32 = 24.;
 const GAP: f32 = 14.;
 const VISIBLE: usize = 3;
@@ -373,7 +379,7 @@ impl WaftApp {
         };
         let lines = window
             .text_system()
-            .shape_text(toast.title.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None)
+            .shape_text_with_options(toast.title.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None, SONNER_WRAP)
             .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
             .unwrap_or(1)
             .max(1);
@@ -392,7 +398,7 @@ impl WaftApp {
             };
             let lines = window
                 .text_system()
-                .shape_text(d.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None)
+                .shape_text_with_options(d.clone().into(), px(TITLE_SIZE), &[run], Some(px(room)), None, SONNER_WRAP)
                 .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
                 .unwrap_or(1)
                 .max(1);
@@ -527,6 +533,7 @@ impl WaftApp {
                 .items_center()
                 .gap(px(6.))
                 .opacity(content_opacity)
+                .overflow_wrap(SONNER_WRAP.overflow_wrap)
                 .font_family(".SystemUIFont")
                 .text_color(text)
                 .children(icon_name(toast.kind).map(|name| {

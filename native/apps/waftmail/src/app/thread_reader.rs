@@ -24,7 +24,7 @@ use waftmail_mail_html::{
     mail_frame_document, sanitize_email_html, FrameTheme, MailDocument, MailDocumentOptions, RemoteFetcher, ResourcePolicy,
     SanitizeOptions,
 };
-use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches};
+use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches, ReadyBody};
 
 use super::{toast::ToastKind, MenuAction, WaftApp, MONO};
 use crate::compose::ReplyMode;
@@ -86,6 +86,13 @@ pub(crate) struct Card {
     pub error: Option<String>,
     /// The body's focus (the frame's in the app). Made at the first render after the card.
     pub focus: Option<FocusHandle>,
+    /// The newest body asked for (`BodyJob`, numbered by `ReaderState::builds`; 0 none) and
+    /// whether it is still being made. The body shown stays until it lands; one asked for
+    /// before it is dropped when it lands.
+    build: u64,
+    pub building: bool,
+    /// Whether it is the conversation's only message (the flat layout, a wider body).
+    flat: bool,
 }
 
 impl Card {
@@ -106,6 +113,9 @@ impl Card {
             fades: 0,
             error: None,
             focus: None,
+            build: 0,
+            building: false,
+            flat: false,
         }
     }
 
@@ -118,6 +128,9 @@ impl Card {
         self.remote_images = false;
         self.blocked_images = 0;
         self.error = None;
+        // A body still being made for it is dropped when it lands.
+        self.build = 0;
+        self.building = false;
     }
 
     /// `msg.bodyVersion ?? 0`, what 显示这封邮件的图片 allows.
@@ -270,10 +283,119 @@ fn chevron_icon(card: &Card, ix: usize, ink_2: gpui::Rgba, ink: gpui::Rgba, grou
 }
 
 /// A body made for the reader, with what the sanitizer counted.
-struct MadeBody {
-    state: Rc<RefCell<MailBodyState>>,
+/// What a body is made from, taken on the UI thread (`body_job`): the body is sanitized,
+/// parsed, styled, laid out and its scene prepared on a background thread (`make`), as WebKit
+/// does all of that away from the app's main thread, and the UI thread only puts it in place
+/// (`body_made`).
+pub(crate) struct BodyJob {
+    message_id: String,
+    /// `ReaderState::builds` when it was asked for: only the card's newest is shown.
+    build: u64,
+    raw: String,
+    policy: ResourcePolicy,
+    block_trackers: bool,
+    theme: FrameTheme,
+    text_zoom: f32,
+    fetcher: Option<RemoteFetcher>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+    /// The width it will be shown at, as far as is known: laid out for it there.
+    width: Option<f32>,
+}
+
+/// A body made on a background thread, ready to be shown.
+pub(crate) struct MadeBody {
+    message_id: String,
+    build: u64,
+    ready: ReadyBody,
     trackers: (usize, Vec<String>),
     blocked_images: usize,
+}
+
+impl BodyJob {
+    /// As SandboxedEmailFrame does: the body sanitized, then put in the reader's document.
+    /// Remote pictures are fetched only when allowed (otherwise the sanitizer puts its
+    /// placeholders in their place and counts them); trackers are removed while 阻止跟踪器
+    /// (`blockTrackers`) is on.
+    fn make(self) -> MadeBody {
+        let allow_remote = self.policy.allow_remote;
+        let sanitized = sanitize_email_html(
+            &self.raw,
+            &SanitizeOptions { allow_remote_images: allow_remote, block_trackers: self.block_trackers, attachments: &[] },
+        );
+        if let Some(error) = sanitized.error {
+            // The WebView reader showed no body for these; neither does this one.
+            eprintln!("[reader] {} could not be sanitized: {error}", self.message_id);
+        }
+        let html = mail_frame_document(&sanitized, self.theme, self.text_zoom, allow_remote);
+        let wake = Arc::new(Mutex::new(self.wake));
+        let mut doc = MailDocument::new(
+            &html,
+            MailDocumentOptions {
+                appearance: self.theme.into(),
+                policy: self.policy,
+                fetcher: if allow_remote { self.fetcher } else { None },
+                on_resource: Arc::new(move || {
+                    if let Ok(tx) = wake.lock() {
+                        let _ = tx.unbounded_send(());
+                    }
+                }),
+            },
+        );
+        if self.theme == FrameTheme::DarkDimmed {
+            doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
+        }
+        MadeBody {
+            message_id: self.message_id,
+            build: self.build,
+            ready: ReadyBody::new(doc, self.width),
+            trackers: (sanitized.blocked_tracker_count, sanitized.blocked_tracker_vendors.clone()),
+            blocked_images: sanitized.blocked_image_count,
+        }
+    }
+}
+
+/// A conversation opened while the reader showed the skeleton, kept back until its bodies are
+/// made (or [`PENDING_AT_MOST`] has passed), so the skeleton gives way to the whole
+/// conversation at once.
+pub(crate) struct PendingView {
+    view: ThreadView,
+    since: Instant,
+    focus_ix: Option<usize>,
+    timer: bool,
+}
+
+impl PendingView {
+    pub(crate) fn thread_id(&self) -> &str {
+        &self.view.thread_id
+    }
+}
+
+/// The longest the skeleton stays for bodies being made; after it the conversation shows with
+/// the bodies still to come (as a frame still loading shows nothing).
+const PENDING_AT_MOST: Duration = Duration::from_millis(150);
+
+/// Makes the bodies sent to it on the background executor, one at a time and in order, and
+/// hands each to the app. A job whose card is gone or wants a newer body by the time its turn
+/// comes is skipped.
+pub(crate) fn body_maker(cx: &mut Context<WaftApp>) -> futures::channel::mpsc::UnboundedSender<BodyJob> {
+    use futures::StreamExt;
+    let (jobs, mut asked) = futures::channel::mpsc::unbounded::<BodyJob>();
+    cx.spawn(async move |this, cx| {
+        while let Some(job) = asked.next().await {
+            let wanted = this.read_with(cx, |app, _| app.wants_body(&job.message_id, job.build)).unwrap_or(false);
+            if !wanted {
+                continue;
+            }
+            // High: the user is waiting for it (GCD's user-initiated queue on macOS, where the
+            // default one starts it later and on slower cores).
+            let made = cx.background_executor().spawn_with_priority(gpui::Priority::High, async move { job.make() }).await;
+            if this.update(cx, |app, cx| app.body_made(made, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    jobs
 }
 
 fn paint_caches() -> Rc<RefCell<PaintCaches>> {
@@ -410,6 +532,9 @@ impl WaftApp {
         self.reader.link_source = None;
         self.reader.recipients = None;
         let open_at = self.reader.open_at.take();
+        if self.reader.pending.as_ref().is_some_and(|p| self.selected.as_deref() != Some(p.view.thread_id.as_str())) {
+            self.reader.pending = None;
+        }
         // Read in the background with the mail database (app/detail.rs), which shows them.
         let Some(messages) = self.read_detail(&open_at) else { return };
         let Some(thread) = self.selected_thread().cloned() else {
@@ -422,7 +547,16 @@ impl WaftApp {
     /// The conversation's messages read: its cards, those it showed kept as they are.
     pub(super) fn show_messages(&mut self, thread: Thread, open_at: Option<String>, messages: Vec<waftmail_core::MessageDetail>) {
         let focused = open_at.filter(|id| messages.iter().any(|m| &m.id == id));
-        if let Some(mut view) = self.reader.thread.take().filter(|v| v.thread_id == thread.id && v.focused == focused) {
+        // A conversation still kept back for its bodies counts as the one shown.
+        let (shown, pending) = match self.reader.thread.take() {
+            Some(view) => (Some(view), None),
+            None => match self.reader.pending.take() {
+                Some(p) => (Some(p.view), Some((p.since, p.focus_ix))),
+                None => (None, None),
+            },
+        };
+        let showed = shown.is_some();
+        if let Some(mut view) = shown.filter(|v| v.thread_id == thread.id && v.focused == focused) {
             let n = messages.len();
             let mut old: Vec<Card> = std::mem::take(&mut view.cards);
             view.cards = messages
@@ -442,20 +576,42 @@ impl WaftApp {
                     None => Card::new(msg, ix + 1 == n),
                 })
                 .collect();
-            self.reader.thread = Some(view);
-            self.load_bodies(&thread);
+            for card in &mut view.cards {
+                card.flat = n == 1;
+            }
+            self.load_view_bodies(&thread, &mut view);
+            match pending {
+                Some((since, focus_ix)) => self.reader.pending = Some(PendingView { view, since, focus_ix, timer: false }),
+                None => self.reader.thread = Some(view),
+            }
             // A verdict or the spam state that changed can allow or block pictures.
             self.refresh_remote_images();
             return;
         }
-        self.reader_scroll.set_offset(point(px(0.), px(0.)));
         let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
         let expanded = default_expanded(&ids, focused.as_deref());
         let focus_ix = focused.as_ref().and_then(|f| ids.iter().position(|id| id == f));
         let n = messages.len();
-        let cards = messages.into_iter().zip(expanded).map(|(msg, expanded)| Card::new(msg, expanded)).collect();
-        self.reader.thread = Some(ThreadView { thread_id: thread.id.clone(), focused, cards });
-        self.load_bodies(&thread);
+        let mut cards: Vec<Card> = messages.into_iter().zip(expanded).map(|(msg, expanded)| Card::new(msg, expanded)).collect();
+        for card in &mut cards {
+            card.flat = n == 1;
+        }
+        let mut view = ThreadView { thread_id: thread.id.clone(), focused, cards };
+        self.load_view_bodies(&thread, &mut view);
+        // After the skeleton (nothing shown), the conversation shows once its bodies are made;
+        // replacing one shown (from memory, at once) it shows now, its bodies as they come.
+        if !showed && view.cards.iter().any(|c| c.building) {
+            self.reader.pending = Some(PendingView { view, since: Instant::now(), focus_ix, timer: false });
+            return;
+        }
+        self.present_view(view, focus_ix);
+    }
+
+    /// Shows a conversation just opened, scrolled to its top or to the message it was opened at.
+    fn present_view(&mut self, view: ThreadView, focus_ix: Option<usize>) {
+        let n = view.cards.len();
+        self.reader_scroll.set_offset(point(px(0.), px(0.)));
+        self.reader.thread = Some(view);
         // Below the subject (the scroller's first child), each card is the child after it,
         // with 8px of its own above the card.
         if let Some(ix) = focus_ix.filter(|_| n > 1) {
@@ -471,14 +627,13 @@ impl WaftApp {
         }
     }
 
-    /// The bodies of the expanded cards (or of the one flat message) that aren't laid out yet.
-    fn load_bodies(&mut self, thread: &Thread) {
-        let Some(mut view) = self.reader.thread.take() else { return };
+    /// The bodies of the expanded cards (or of the one flat message) that aren't laid out or
+    /// being made yet.
+    fn load_view_bodies(&self, thread: &Thread, view: &mut ThreadView) {
         let flat = view.flat();
-        for card in view.cards.iter_mut().filter(|c| (c.expanded || flat) && c.body.is_none()) {
+        for card in view.cards.iter_mut().filter(|c| (c.expanded || flat) && c.body.is_none() && !c.building) {
             self.fill_card(thread, card);
         }
-        self.reader.thread = Some(view);
     }
 
     fn fill_card(&self, thread: &Thread, card: &mut Card) {
@@ -518,21 +673,79 @@ impl WaftApp {
     }
 
     /// Lays a card's body out again from the body it read, as the frame reloads in the app
-    /// when what it is made from changes (the old body and its pictures go).
+    /// when what it is made from changes. It is made on a background thread (`BodyJob`); the
+    /// body shown, if any, stays until the new one lands, then it and its pictures go.
     fn rebuild_card_body(&self, card: &mut Card) {
-        let Some(html) = card.html.as_ref() else { return };
+        let Some(html) = card.html.clone() else { return };
+        let started = Instant::now();
         let allow = self.allows_remote_images(card);
         if std::env::var_os("WAFT_READER_LOG").is_some() {
-            eprintln!("[reader] body of {} made, remote pictures {}", card.msg.id, if allow { "allowed" } else { "blocked" });
+            eprintln!("[reader] body of {} asked for, remote pictures {}", card.msg.id, if allow { "allowed" } else { "blocked" });
         }
-        let started = Instant::now();
-        let made = self.make_body(html, &card.msg.id, allow);
+        let build = self.reader.builds.get() + 1;
+        self.reader.builds.set(build);
+        card.build = build;
+        card.building = true;
+        card.remote_images = allow;
+        let job = self.body_job(html, &card.msg.id, build, allow, card.flat);
+        if self.reader.body_jobs.unbounded_send(job).is_err() {
+            card.building = false;
+        }
         waftmail_mail_view::add_body_time(started.elapsed());
-        card.body = Some(made.state);
+    }
+
+    /// Whether a card still waits for the body numbered `build`.
+    fn wants_body(&self, message_id: &str, build: u64) -> bool {
+        let pending = self.reader.pending.as_ref().map(|p| &p.view);
+        self.reader.thread.iter().chain(pending).flat_map(|v| v.cards.iter()).any(|c| c.msg.id == message_id && c.build == build)
+    }
+
+    /// A body made on the background thread: shown if its card still wants it, else dropped.
+    fn body_made(&mut self, made: MadeBody, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let mut made = Some(made);
+        for pending in [true, false] {
+            let view = if pending { self.reader.pending.as_mut().map(|p| std::mem::replace(&mut p.view.cards, Vec::new())) } else { self.reader.thread.as_mut().map(|v| std::mem::take(&mut v.cards)) };
+            let Some(mut cards) = view else { continue };
+            if let Some(card) = cards.iter_mut().find(|c| made.as_ref().is_some_and(|m| c.msg.id == m.message_id && c.build == m.build)) {
+                if let Some(made) = made.take() {
+                    self.install_body(card, made);
+                }
+            }
+            if pending {
+                if let Some(p) = self.reader.pending.as_mut() {
+                    p.view.cards = cards;
+                }
+            } else if let Some(v) = self.reader.thread.as_mut() {
+                v.cards = cards;
+            }
+        }
+        waftmail_mail_view::add_body_time(started.elapsed());
+        cx.notify();
+    }
+
+    /// Puts a body made on the background thread in its card, in place of the one shown.
+    fn install_body(&self, card: &mut Card, made: MadeBody) {
+        let mut state = MailBodyState::from_ready(made.ready);
+        // Pictures that came in after it was laid out.
+        state.doc.poll_resources();
+        let me = self.me.clone();
+        let source = made.message_id.clone();
+        state.on_link = Some(Rc::new(move |event, window, cx| {
+            if let Some(view) = me.upgrade() {
+                view.update(cx, |app, cx| {
+                    // The link warning checks the link against the message it is in.
+                    app.reader.link_source = Some(source.clone());
+                    app.on_link_event(event, window, cx)
+                });
+            }
+        }));
+        self.attach_reader(&mut state);
+        card.body = Some(Rc::new(RefCell::new(state)));
         card.caches = Some(paint_caches());
         card.trackers = made.trackers;
         card.blocked_images = made.blocked_images;
-        card.remote_images = allow;
+        card.building = false;
     }
 
     /// The bodies whose remote pictures are now allowed or blocked when they weren't before
@@ -575,75 +788,69 @@ impl WaftApp {
         self.reader.thread = Some(view);
     }
 
-    /// As SandboxedEmailFrame does: the body sanitized, then put in the reader's document.
-    /// Remote pictures are fetched only when `allow_remote` (otherwise the sanitizer puts its
-    /// placeholders in their place and counts them); trackers are removed while 阻止跟踪器
-    /// (`blockTrackers`) is on.
-    fn make_body(&self, raw: &str, message_id: &str, allow_remote: bool) -> MadeBody {
+    /// What a card's body is made from now (`BodyJob`).
+    fn body_job(&self, raw: String, message_id: &str, build: u64, allow_remote: bool, flat: bool) -> BodyJob {
         // `srcset` is chosen for the column and display the last body was painted in; before
         // any was, for the window's display and the default column.
         let (column_width, display_density) = waftmail_mail_view::last_painted_display().unwrap_or((0.0, 1.0));
         let policy = ResourcePolicy { allow_remote, column_width, display_density, ..ResourcePolicy::default() };
-        let sanitized = sanitize_email_html(
-            raw,
-            &SanitizeOptions {
-                allow_remote_images: policy.allow_remote,
-                block_trackers: self.settings.values.block_trackers,
-                attachments: &[],
-            },
-        );
-        if let Some(error) = sanitized.error {
-            // The WebView reader showed no body for these; neither does this one.
-            eprintln!("[reader] {message_id} could not be sanitized: {error}");
-        }
         // Dark mode dims the mail as the app does by default ("dim mail" on): dark layer 1
-        // rewrites the body's colours here, layer 2 lifts what is still too dark once styled.
+        // rewrites the body's colours, layer 2 lifts what is still too dark once styled.
         let theme = match (self.theme().dark, self.darken_messages) {
             (false, _) => FrameTheme::Light,
             (true, true) => FrameTheme::DarkDimmed,
             (true, false) => FrameTheme::DarkPaper,
         };
-        let html = mail_frame_document(&sanitized, theme, self.settings.values.text_zoom as f32, policy.allow_remote);
-        let wake = Arc::new(Mutex::new(self.wake.clone()));
-        let mut doc = MailDocument::new(
-            &html,
-            MailDocumentOptions {
-                appearance: theme.into(),
-                policy,
-                fetcher: if allow_remote { remote_fetcher() } else { None },
-                on_resource: Arc::new(move || {
-                    if let Ok(tx) = wake.lock() {
-                        let _ = tx.unbounded_send(());
-                    }
-                }),
-            },
-        );
-        if theme == FrameTheme::DarkDimmed {
-            doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
-        }
-        let mut state = MailBodyState::new(doc);
-        let me = self.me.clone();
-        let source = message_id.to_owned();
-        state.on_link = Some(Rc::new(move |event, window, cx| {
-            if let Some(view) = me.upgrade() {
-                view.update(cx, |app, cx| {
-                    // The link warning checks the link against the message it is in.
-                    app.reader.link_source = Some(source.clone());
-                    app.on_link_event(event, window, cx)
-                });
-            }
-        }));
-        self.attach_reader(&mut state);
-        MadeBody {
-            state: Rc::new(RefCell::new(state)),
-            trackers: (sanitized.blocked_tracker_count, sanitized.blocked_tracker_vendors.clone()),
-            blocked_images: sanitized.blocked_image_count,
+        // Laid out for the width the last body of its kind (flat or in a card) was shown at.
+        let width = self.reader.body_widths.get()[flat as usize];
+        BodyJob {
+            message_id: message_id.to_owned(),
+            build,
+            raw,
+            policy,
+            block_trackers: self.settings.values.block_trackers,
+            theme,
+            text_zoom: self.settings.values.text_zoom as f32,
+            fetcher: if allow_remote { remote_fetcher() } else { None },
+            wake: self.wake.clone(),
+            width: (width > 0.0).then_some(width),
         }
     }
 
     /// The bodies' focus handles, made before the reader is drawn (cards are made where there
     /// is no context to make them).
     pub(super) fn prepare_reader(&mut self, cx: &mut Context<Self>) {
+        // A conversation kept back for its bodies: shown once they are made, or once it has
+        // waited long enough (a frame is asked for then).
+        if let Some(pending) = self.reader.pending.as_mut() {
+            let waited = pending.since.elapsed();
+            if waited >= PENDING_AT_MOST || !pending.view.cards.iter().any(|c| c.building) {
+                if let Some(pending) = self.reader.pending.take() {
+                    self.present_view(pending.view, pending.focus_ix);
+                }
+            } else if !pending.timer {
+                pending.timer = true;
+                let left = PENDING_AT_MOST - waited;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(left).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+        }
+        // The widths bodies are shown at, flat and in cards, which the next is laid out for.
+        if let Some(view) = self.reader.thread.as_ref() {
+            let mut widths = self.reader.body_widths.get();
+            for card in &view.cards {
+                if let Some(body) = card.body.as_ref() {
+                    let width = body.borrow().doc.reader_layout().column_width;
+                    if width > 0.0 {
+                        widths[card.flat as usize] = width;
+                    }
+                }
+            }
+            self.reader.body_widths.set(widths);
+        }
         if let Some(view) = self.reader.thread.as_mut() {
             for card in view.cards.iter_mut().filter(|c| c.focus.is_none()) {
                 card.focus = Some(cx.focus_handle());
@@ -651,6 +858,8 @@ impl WaftApp {
         }
         // Bodies shown since the mail was translated are translated too (`reader/translation.rs`).
         self.sync_translation(cx);
+        // The find bar's query and marks on every body shown (reader/find.rs).
+        self.sync_find();
     }
 
     /// A click on a card's header or its chevron: expands it (reading and laying out its body)
@@ -1201,6 +1410,8 @@ impl WaftApp {
                             .flex()
                             .flex_col()
                             .text_color(t.ink)
+                            // `[overflow-wrap:anywhere]` (MessageRecipients.tsx).
+                            .overflow_wrap(gpui::OverflowWrap::Anywhere)
                             .when(!p.name.is_empty() && p.name != p.email, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(p.name.clone())))
                             .when(!p.email.is_empty(), |d| d.child(div().text_color(t.ink_2).child(p.email.clone())))
                     })))
@@ -1261,6 +1472,8 @@ impl WaftApp {
                 let element = Smoothed(MailBody { state: body.clone(), caches: caches.clone() }.into_any_element()).into_any_element();
                 div().child(self.reader_body(focus, body, ix, element, cx)).children(self.quote_toggle(body, ix, cx)).into_any_element()
             }
+            // Being made on the background thread: nothing yet, as a frame still loading.
+            _ if card.building && card.error.is_none() => div().into_any_element(),
             _ => div()
                 .text_size(px(12.))
                 .line_height(px(16.))

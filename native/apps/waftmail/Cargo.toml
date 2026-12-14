@@ -32,6 +32,8 @@ waftmail-core = { path = "../../crates/waftmail-core" }
 waftmail-remote-images = { path = "../../crates/remote-images" }
 # 导出为 PDF / 打印: the print document laid out by the reader's renderer as a PDF (app/reader/export.rs).
 waftmail-mail-print = { path = "../../crates/mail-print" }
+# The welcome scene of the first run, drawn frame by frame (app/intro.rs).
+waftmail-launch-intro = { path = "../../crates/launch-intro" }
 url = "2"
 futures = "0.3"
 anyhow = "1"

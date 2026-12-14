@@ -59,12 +59,10 @@ pub fn run(out: &Path, scale: f32, window_size: (f32, f32), mailbox: Mailbox, op
         std::thread::sleep(FRAME);
     }
     cx.run_until_parked();
-    if std::env::var_os("WAFT_TMP_DEBUG_GLYPHS").is_some() { unsafe { std::env::set_var("WAFT_TMP_DEBUG_GLYPHS_NOW", "1") }; }
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     })?;
-    unsafe { std::env::remove_var("WAFT_TMP_DEBUG_GLYPHS_NOW") };
     let image = cx.capture_screenshot(window.into())?;
     image.save(out)?;
     Ok(())

@@ -73,10 +73,32 @@ async fn wait_until(
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err(format!("timed out waiting for {what}"));
+            let state = this.update(cx, |app, _| window_state(app)).map_err(gone)?;
+            return Err(format!("timed out waiting for {what} ({state})"));
         }
         cx.background_executor().timer(Duration::from_millis(50)).await;
     }
+}
+
+/// What the window showed when a wait gave up: the list, the Inbox counts and each account's
+/// sync, so a failure on a CI runner says which part was still wrong.
+fn window_state(app: &WaftApp) -> String {
+    let unread: Vec<&str> = app.mailbox.threads.iter().filter(|t| t.unread).map(|t| t.subject.as_str()).collect();
+    let counts: Vec<String> = app
+        .mailbox
+        .folders
+        .iter()
+        .filter(|f| f.unread > 0)
+        .map(|f| format!("{}/{} {}", f.account_id, f.role, f.unread))
+        .collect();
+    let syncs: Vec<String> =
+        app.mail.statuses.iter().map(|s| format!("{} {} pending {}", s.account_id, s.state, s.pending_ops_count)).collect();
+    format!(
+        "settled {}, {} rows, unread {unread:?}, 全部已读 offered {}, unread counts {counts:?}, syncs {syncs:?}",
+        app.list_settled(),
+        app.mailbox.threads.len(),
+        app.can_mark_all_read()
+    )
 }
 
 /// The change has reached the servers: nothing waits in `pending_ops`.

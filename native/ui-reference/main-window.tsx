@@ -16,12 +16,16 @@ import providerPresets from "./provider-presets.json";
 import nativeCargo from "../apps/waftmail/Cargo.toml?raw";
 /** Settings › 账号's WebDAV 同步 card in each of its states (`settings-webdav…`). */
 import { openWebDavDemo, webdavAnswer } from "./webdav-demos";
+// The first run: the tour's steps and the welcome scene (first-run-demos.ts).
+import { isFirstRunDemo, openFirstRunDemo } from "./first-run-demos";
 /** The reader's SecurityCard in each of its states and the list's shields (`security-…`). */
 import { openSecurityDemo, prepareSecurityDemo, securityAnswer, securityRiskFor } from "./security-demos";
 /** The decision model's filters, badges, tags and settings, and 待办事项 (`triage-…`, `todos…`). */
 import { isTriageDemo, isTriageSettingsDemo, openTriageDemo, triageIpc } from "./triage-demos";
 /** The in-app update's card, notes and 检查更新 (`update-…`). */
 import { isUpdateDemo, openUpdateDemo, updateAnswer } from "./update-demos";
+/** The reader's 更多 menu export actions and attachment sheets (`reader-export-…`). */
+import { exportAnswer, exportDetail, isExportDemo, openExportDemo } from "./reader-export-demos";
 
 const bodies = import.meta.glob("../fixtures/mail/*.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const body = (name: string) => bodies[`../fixtures/mail/${name}.html`] ?? "";
@@ -226,6 +230,8 @@ export interface MountOptions {
      * ("flow-long", the newsletter), every card done ("flow-done"), and L after one ("flow-snooze").
      */
     | "flow" | "flow-mid" | "flow-long" | "flow-done" | "flow-snooze"
+    /** The first run (first-run-demos.ts): `tour-<n>`, `first-run-seek:<at>[:<exitAt>]`. */
+    | `tour-${number}` | `first-run-seek:${string}`
     /**
      * Ticking (the native client's app/multiselect_e2e.rs): the second to fourth rows ⌘-clicked
      * ("multiselect"), ⌘A ("multiselect-all"); "row-focus" focuses the first row as Tab does;
@@ -233,12 +239,18 @@ export interface MountOptions {
      * person resizing it does, so a width of 740 or less folds the sidebar.
      */
     | "multiselect" | "multiselect-all" | "row-focus" | "resized"
-    /** The list's motion run, for timing it (`LIST_MOTION`, `window.__waftListMotion`). */
-    | "motion-list"
+    /**
+     * The list's motion run, for timing it (`LIST_MOTION`, `window.__waftListMotion`); "-reduced"
+     * with the system's Reduce motion reported on to motion (`matchMedia` answers it), which the
+     * app follows through `MotionConfig reducedMotion="user"`, without changing the setting.
+     */
+    | "motion-list" | "motion-list-reduced"
     /** The reader's SecurityCard, its dialog, its confirmations and the list's shields (security-demos.ts). */
     | `security-${string}`
     /** The in-app update's sidebar card, its notes and Settings › 关于's 检查更新 (update-demos.ts). */
-    | `update-${string}`;
+    | `update-${string}`
+    /** The reader's 更多 menu export actions and attachment sheets (reader-export-demos.ts). */
+    | `reader-export-${string}`;
 }
 
 /** `list_threads` fails from now on (the "list-error" demos). */
@@ -700,6 +712,10 @@ const SHORT_TITLES: Record<string, string> = {
 /** Opens what `--demo` opens in the native client, the same way a person would. */
 async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string | undefined) {
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (isFirstRunDemo(demo)) {
+    await openFirstRunDemo(demo);
+    return;
+  }
   if (isTriageDemo(demo)) {
     await openTriageDemo(demo);
     return;
@@ -733,7 +749,7 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     }
     return;
   }
-  if (demo === "multiselect" || demo === "multiselect-all" || demo === "row-focus" || demo === "resized" || demo === "motion-list") {
+  if (demo === "multiselect" || demo === "multiselect-all" || demo === "row-focus" || demo === "resized" || demo === "motion-list" || demo === "motion-list-reduced") {
     // The rows in list order (the virtualizer places them by translateY).
     const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-id] > [role=button]")]
       .sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top);
@@ -956,6 +972,10 @@ async function openDemo(demo: NonNullable<MountOptions["demo"]>, select: string 
     await openTranslationDemo(demo);
     return;
   }
+  if (isExportDemo(demo)) {
+    await openExportDemo(demo);
+    return;
+  }
   if (demo.startsWith("security-")) {
     await openSecurityDemo(demo);
     return;
@@ -1095,7 +1115,22 @@ export function mount(options: MountOptions) {
   // Captures show every motion animation at its end state; the "motion-" demos run them.
   MotionGlobalConfig.skipAnimations = !options.demo?.startsWith("motion-");
   if (options.demo?.startsWith("motion-")) (window as { __waftMotion?: unknown }).__waftMotion = MOTION;
-  if (options.demo === "motion-list") (window as { __waftListMotion?: unknown }).__waftListMotion = LIST_MOTION;
+  if (options.demo === "motion-list" || options.demo === "motion-list-reduced") (window as { __waftListMotion?: unknown }).__waftListMotion = LIST_MOTION;
+  if (options.demo === "motion-list-reduced") {
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query: string) => {
+      const list = matchMedia(query);
+      if (!query.includes("prefers-reduced-motion")) return list;
+      // The real list (its listeners and all), answering that Reduce motion is on.
+      return new Proxy(list, {
+        get: (target, key) => {
+          if (key === "matches") return true;
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+  }
   try {
     localStorage.setItem("waftmail.firstRun.intro", "1");
     localStorage.setItem("waftmail.firstRun.tour", "1");
@@ -1120,7 +1155,7 @@ export function mount(options: MountOptions) {
     prepareSecurityDemo(options.demo ?? "", {
       id: opened.id + "-m1", accountId: opened.account, bodyVersion: 1, fromEmail: opened.from[1],
       subject: opened.subject, rfcMessageId: opened.id + "@example.test",
-    });
+    }, { language: options.language, theme: options.theme });
   }
   mockIPC(triageIpc(options.demo ?? "", async (command, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -1129,6 +1164,11 @@ export function mount(options: MountOptions) {
       return t ? detail(t) : null;
     });
     if (security !== undefined) return security;
+    const exported = exportAnswer(options.demo ?? "", command, a, (id) => {
+      const t = data.threads.find((x) => x.id === id);
+      return t ? detail(t) : null;
+    });
+    if (exported !== undefined) return exported;
     const update = updateAnswer(command, options.demo ?? "", NATIVE_VERSION);
     if (update !== undefined) return update;
     if (settingsDemo) {
@@ -1175,7 +1215,7 @@ export function mount(options: MountOptions) {
       case "get_thread_detail": {
         if (options.demo === "list-reader-loading") return new Promise(() => {});
         const t = data.threads.find((x) => x.id === a.threadId);
-        return t ? (threadDemo && (t.count ?? 1) > 1 ? conversation(t) : detail(t)) : null;
+        return t ? exportDetail(options.demo ?? "", threadDemo && (t.count ?? 1) > 1 ? conversation(t) : detail(t)) : null;
       }
       case "get_message_body": {
         if (threadDemo) {

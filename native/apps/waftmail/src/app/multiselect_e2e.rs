@@ -446,7 +446,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("740: the list fills the window right of the folded sidebar", at740.list, 740. - super::COLLAPSED_SIDEBAR_WIDTH)?;
     let at = row_point(this, cx, &ids[2]).await?;
     click(this, cx, at, Modifiers::default()).await?;
-    wait_until(this, cx, "the reader to come in", |app| app.layout.pane.wanted() == Pane::Reader).await?;
+    // The list leaves (160 ms), then the reader slides in (180 ms); 返回列表 is there after.
+    wait_until(this, cx, "the reader to come in", |app| {
+        let (pane, _, moving) = app.layout.pane.sample(Instant::now(), &super::layout::pane_look, false);
+        pane == Pane::Reader && !moving
+    })
+    .await?;
     opened(this, &core, cx, &ids[2], &ids, &mut before_all).await?;
     let pill = this.update(cx, |app, _| search_pill(app.reader_width())).map_err(gone)?;
     expect("740: the reader's 搜索 (648px wide)", pill, SearchPill::TextAndKey)?;

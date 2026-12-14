@@ -1,6 +1,6 @@
 // Samples every process an app is responsible for, without root (macOS).
 //
-//   sampler <root pid> <interval ms> <out.csv>
+//   sampler <root pid> <interval ms> <out.csv>      (interval 0: one tick, then exit)
 //
 // Each tick it lists all processes and keeps those whose responsible process is <root pid>
 // (responsibility_get_pid_responsible_for_pid: how WebKit's WebContent, Networking and GPU
@@ -139,6 +139,7 @@ int main(int argc, char **argv) {
               ri.ri_diskio_byteswritten, ri.ri_energy_nj, gpu_of(pid), ri.ri_resident_size);
     }
     fflush(out);
+    if (interval <= 0) break;
     double spent = now_ms() - t;
     double wait = interval - spent;
     if (wait > 0) usleep((useconds_t)(wait * 1000));

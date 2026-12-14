@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{prelude::*, AsyncWindowContext, Context, Entity, WeakEntity, Window};
+use gpui::{AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use waftmail_core::models::{AddPasswordAccountRequest, ProviderKind, SaveAiConfigRequest, ServerConfig};
 
 use super::TodoAction;

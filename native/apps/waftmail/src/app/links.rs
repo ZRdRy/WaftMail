@@ -147,6 +147,7 @@ impl WaftApp {
         Some(
             div()
                 .absolute()
+                .break_all()
                 .bottom(px(12.))
                 .right(px(12.))
                 .max_w(px(max_w))

@@ -52,6 +52,11 @@ pub struct DavState {
     pub faults: Vec<Fault>,
     /// How long every answer takes (a slow NAS).
     pub delay: std::time::Duration,
+    /// While set, requests wait at the server (read, not answered) until it is cleared: a
+    /// sync that is surely still running, for as long as the test needs.
+    pub held: bool,
+    /// Requests waiting while `held`.
+    pub waiting: usize,
 }
 
 impl DavState {
@@ -151,6 +156,13 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut stre
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
 
+    if state.lock().unwrap().held {
+        state.lock().unwrap().waiting += 1;
+        while state.lock().unwrap().held {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        state.lock().unwrap().waiting -= 1;
+    }
     let delay = state.lock().unwrap().delay;
     tokio::time::sleep(delay).await;
     let (status, extra, reply) = {

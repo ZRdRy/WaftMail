@@ -9021,6 +9021,7 @@ dependencies = [
  "url",
  "uuid",
  "waftmail-core",
+ "waftmail-launch-intro",
  "waftmail-mail-html",
  "waftmail-mail-print",
  "waftmail-mail-view",

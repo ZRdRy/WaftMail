@@ -14,6 +14,7 @@ run options:
                       pairs packed into stretches of at most --stretch seconds
   --stretch S         longest locked stretch (default 840)
   --tag NAME          results subdirectory (default: "unlocked" or "locked")
+  --cooldown S        override every scenario's cool-down (seconds)
 """
 import argparse
 import json
@@ -39,7 +40,10 @@ SCENARIOS = {
     "translate": ("translate:20", ["--cooldown", "90"], 150),
     "scroll": ("scroll:10", ["--cooldown", "30"], 70),
     "background": ("background", ["--cooldown", "30"], 380),
-    "stability": ("stability:30", ["--cooldown", "120", "--interval", "1000", "--limit", "2100"], 2050),
+    "stability": ("stability:30", ["--cooldown", "120", "--interval", "1000", "--limit", "2100", "--leaks"], 2080),
+    # Shorter forms for the locked stretches (CPU and latency; memory comes from the full forms).
+    "idle-cpu": ("idle", ["--idle", "180"], 210),
+    "read-300": ("read:300", ["--cooldown", "30"], 140),
 }
 DEFAULT = ["idle", "read", "complex", "images", "accounts", "compose", "settings", "translate", "scroll", "background"]
 
@@ -76,9 +80,28 @@ def setup() -> None:
         sh([py, HERE / "seed.py", golden, bin_dir / "waftmail-native"])
 
 
+COOLDOWN = None  # --cooldown
+
+
+def scenario(key: str):
+    """(scenario, run.py args, expected seconds), with --cooldown applied."""
+    name, extra, cost = SCENARIOS[key]
+    if COOLDOWN is None or name == "idle":
+        return name, extra, cost
+    extra = list(extra)
+    if "--cooldown" in extra:
+        i = extra.index("--cooldown")
+        cost += COOLDOWN - int(extra[i + 1])
+        extra[i + 1] = str(COOLDOWN)
+    else:
+        cost += COOLDOWN - 120  # run.py's default
+        extra += ["--cooldown", str(COOLDOWN)]
+    return name, extra, cost
+
+
 def run_args(app: str, key: str, rep: int, results: Path) -> list:
-    scenario, extra, _ = SCENARIOS[key]
-    return [sys.executable, HERE / "run.py", app, scenario, str(rep), "--out", results, "--golden", WORK / "golden",
+    scenario_name, extra, _ = scenario(key)
+    return [sys.executable, HERE / "run.py", app, scenario_name, str(rep), "--out", results, "--golden", WORK / "golden",
             "--work", WORK / "runs", "--tools", tools_dir(), "--native-bin", WORK / "bin" / "waftmail-native",
             "--desktop-bin", WORK / "desktop" / "target" / "release" / "WaftBench", *extra]
 
@@ -102,7 +125,7 @@ def run(opts) -> None:
     # Locked: pairs packed into stretches no longer than --stretch seconds.
     batches, current, length = [], [], 0
     for pair in pairs:
-        cost = sum(SCENARIOS[k][2] for _, k, _ in pair)
+        cost = sum(scenario(k)[2] for _, k, _ in pair)
         if current and length + cost > opts.stretch:
             batches.append(current)
             current, length = [], 0
@@ -114,7 +137,10 @@ def run(opts) -> None:
         spec = WORK / "runs" / "batch.json"
         spec.parent.mkdir(parents=True, exist_ok=True)
         spec.write_text(json.dumps({"results": str(results), "runs": batch}))
-        subprocess.run([str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)])
+        cmd = [str(NATIVE / "scripts" / "locked.sh"), sys.executable, str(HERE / "bench.py"), "_batch", str(spec)]
+        if COOLDOWN is not None:
+            cmd += ["--cooldown", str(COOLDOWN)]
+        subprocess.run(cmd)
 
 
 def batch(spec_path: str) -> None:
@@ -132,7 +158,10 @@ def main() -> None:
     ap.add_argument("--locked", action="store_true")
     ap.add_argument("--stretch", type=int, default=840)
     ap.add_argument("--tag")
+    ap.add_argument("--cooldown", type=int)
     opts = ap.parse_args()
+    global COOLDOWN
+    COOLDOWN = opts.cooldown
     if opts.command == "setup":
         setup()
     elif opts.command == "run":

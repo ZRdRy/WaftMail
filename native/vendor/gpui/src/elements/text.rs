@@ -598,9 +598,10 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
-    /// WAFTMAIL: where lines are painted from (waftmail_css_text.rs); `bounds.origin` unless
-    /// CSS text boxes are on.
-    paint_origin: Option<Point<Pixels>>,
+    /// WAFTMAIL: where lines are painted from and aligned in (waftmail_css_text.rs): the
+    /// unsnapped bounds, as WebKit centres text in the exact width of its box; `bounds`
+    /// unless CSS text boxes are on.
+    paint_bounds: Option<Bounds<Pixels>>,
 }
 
 /// What a text element's size depends on, and where its measurement is stored for
@@ -693,7 +694,9 @@ impl TextMeasure {
         // WAFTMAIL: CSS's min-content width of wrapping text is its widest piece between soft
         // wrap opportunities, not the whole line (upstream measured it unwrapped), so a flex
         // item holding text shrinks and wraps as in WebKit.
-        let min_content = text_style.white_space == WhiteSpace::Normal
+        // TEMPORARY-AB: before/after measurement switch, removed after measuring.
+        let min_content = !crate::text_system::ab_upstream_text()
+            && text_style.white_space == WhiteSpace::Normal
             && known_dimensions.width.is_none()
             && available_space.width == crate::AvailableSpace::MinContent;
 
@@ -756,6 +759,8 @@ impl TextMeasure {
                 // already measured untruncated this frame.
                 (text.clone(), Cow::Borrowed(runs.as_slice()))
             } else if truncate_from == TruncateFrom::End
+                // TEMPORARY-AB: before/after measurement switch, removed after measuring.
+                && !crate::text_system::ab_upstream_text()
                 && let Some(truncated) = truncate_end_shaped(
                     text,
                     runs,
@@ -834,7 +839,7 @@ impl TextMeasure {
                 truncate_width,
                 size: Some(size),
                 bounds: None,
-                paint_origin: None,
+                paint_bounds: None,
             });
         }
         size
@@ -908,7 +913,7 @@ impl TextLayoutInner {
             truncate_width: self.truncate_width,
             size: self.size,
             bounds: None,
-            paint_origin: None,
+            paint_bounds: None,
         }
     }
 }
@@ -971,7 +976,8 @@ impl TextLayout {
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
-        element_state.paint_origin = Some(window.unsnapped_origin_of(bounds));
+        element_state.paint_bounds = Some(window.unsnapped_bounds_of(bounds));
+        if crate::text_system::tmp_old() { element_state.paint_bounds = Some(Bounds { origin: window.unsnapped_origin_of(bounds), size: bounds.size }); } // TMP-AB
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -1007,7 +1013,8 @@ impl TextLayout {
             .context("prepaint has not been performed")?;
 
         let line_height = element_state.line_height;
-        let mut line_origin = element_state.paint_origin.unwrap_or(bounds.origin);
+        let bounds = element_state.paint_bounds.unwrap_or(bounds);
+        let mut line_origin = bounds.origin;
         let text_style = window.text_style();
         for line in &element_state.lines {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {

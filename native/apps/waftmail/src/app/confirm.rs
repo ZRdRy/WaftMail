@@ -140,7 +140,7 @@ impl WaftApp {
                                     .children(state.rows.iter().map(|(label, value)| {
                                         div()
                                             .child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.ink_3).child(label.clone()))
-                                            .child(div().child(display_text(value)))
+                                            .child(div().break_all().child(display_text(value)))
                                     })),
                             )
                             .child(

@@ -29,6 +29,9 @@ mod multiselect_e2e;
 mod detail;
 // 逐封处理, the Inbox one conversation at a time (FlowView.tsx).
 pub(crate) mod flow;
+// The first run: the welcome scene and the guided tour (app/tour.rs, app/intro.rs).
+pub(crate) mod intro;
+pub(crate) mod tour;
 mod mark_read_e2e;
 mod list_e2e;
 mod list_perf;
@@ -117,6 +120,8 @@ pub(crate) enum MenuAction {
     List(list_view::ListAction),
     /// 逐封处理: entering and leaving it (`app/flow.rs`).
     Flow(flow::FlowAction),
+    /// The guided tour (app/tour.rs): ⌘K 新手引导.
+    Tour(tour::TourAction),
     /// The security card's confirmed moves, AI review and 撤销 (`app/security.rs`).
     Security(security::SecurityAction),
     /// The decision model's filters and filing (`app/triage.rs`).
@@ -213,6 +218,9 @@ pub struct WaftApp {
     detail: detail::DetailState,
     /// 逐封处理: whether it shows, its card and its counts (`app/flow.rs`).
     flow: flow::FlowState,
+    /// The first run's welcome and tour (app/tour.rs, app/intro.rs).
+    tour: tour::TourState,
+    intro: Option<intro::IntroState>,
     /// The security cards drawn, their dialog and the session's sender checks (`app/security.rs`).
     security: security::SecurityState,
     /// The ticked conversations, row focus and the batch bar (`app/multiselect.rs`).
@@ -243,6 +251,8 @@ impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The display the first bodies choose their `srcset` pictures for (app/thread_reader.rs).
         waftmail_mail_view::note_display_scale(window.scale_factor());
+        // The interface font and line breaking follow the document's `lang`, as in WebKit.
+        cx.text_system().set_language(Some(options.lang.tag()));
         // Read before the first body is laid out, so a dark reader never shows the other way first.
         let darken_messages = mailbox.core.as_ref().and_then(|core| core.settings().ok()).map_or(true, |s| s.darken_messages);
         let settings_state = settings::SettingsState::new(mailbox.core.as_ref(), options.lang, options.theme);
@@ -278,6 +288,7 @@ impl WaftApp {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         let list = list::ListData::new(&mailbox.threads, mailbox.first_page_more);
+        let tour = tour::TourState::new(mailbox.core.as_ref(), options.demo.as_deref(), options.mail.is_none());
         let mut app = Self {
             mailbox,
             lang: options.lang,
@@ -311,6 +322,8 @@ impl WaftApp {
             mail: mail::MailState::new(cx),
             detail: detail::DetailState::new(cx),
             flow: Default::default(),
+            tour,
+            intro: None,
             security: Default::default(),
             multi: Default::default(),
             layout: layout::LayoutState::new(f32::from(window.viewport_size().width)),
@@ -568,6 +581,8 @@ impl WaftApp {
                 demo if demo.starts_with("list-") => app.list_state_demo(demo, window, cx),
                 // 逐封处理: its card, the queue part done, finished, and against a data dir (app/flow.rs).
                 demo if demo.starts_with("flow") => app.flow_demo(demo, window, cx),
+                // The welcome scene and the tour's steps (app/intro.rs, app/tour.rs).
+                demo if demo.starts_with("tour") || demo.starts_with("first-run") => app.first_run_demo(demo, window, cx),
                 // The error card of a window that failed to draw (startup.rs).
                 "render-error" => crate::startup::fail_next_render(cx.entity_id(), crate::startup::RENDER_ERROR_DEMO.into()),
                 // Ticking, the batch bar, row focus and the window's widths (app/multiselect_e2e.rs).
@@ -916,6 +931,7 @@ impl WaftApp {
             MenuAction::List(action) => self.run_list_action(action, cx),
             MenuAction::Security(action) => self.run_security_action(action, window, cx),
             MenuAction::Flow(action) => self.run_flow_action(action, window, cx),
+            MenuAction::Tour(action) => self.run_tour_action(action, window, cx),
             MenuAction::Triage(action) => self.run_triage_action(action, cx),
             MenuAction::Todos(action) => self.run_todo_action(action, window, cx),
             MenuAction::ReaderFile(action) => self.run_file_action(action, window, cx),
@@ -1141,6 +1157,8 @@ impl WaftApp {
                                 .hover(|s| s.text_color(t.ink))
                                 .child(icon("list-todo", 14., t.ink_2))
                                 .when(self.flow_button_text(), |d| d.child(lang.t("逐封处理")))
+                                // Where the tour's 逐封处理 step points (app/tour.rs).
+                                .child(tour::anchor(&self.tour.anchors, "flow"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|app, _, _, cx| app.enter_flow(true, cx))),
                         )
@@ -1690,6 +1708,8 @@ impl WaftApp {
             .child(self.toolbar_glass(toolbar, scrolled))
             .child(content)
             .when(self.selected.is_some(), |d| d.children(scrollbar(t, Source::Div(&self.reader_scroll), 52.)))
+            // The find bar over the reader's top right (app/reader/find.rs).
+            .children(self.find_bar_view(_cx))
     }
 }
 
@@ -1707,6 +1727,8 @@ impl WaftApp {
         self.detail.painted = true;
         // 逐封处理's card is the reader's conversation while it shows (app/flow.rs).
         self.sync_flow(window, cx);
+        // The welcome scene, then the mailbox asked for, then the tour (app/intro.rs, app/tour.rs).
+        self.sync_first_run(window, cx);
         // The window's width (`setViewportWidth`) and the rows' focus ring (app/layout.rs,
         // app/multiselect.rs).
         self.note_viewport(window);
@@ -1731,6 +1753,7 @@ impl WaftApp {
         let palette = self.render_palette(window, cx);
         let move_picker = self.render_move_picker(window, cx);
         let sidebar_layers = self.render_sidebar_layers(window, cx);
+        let first_run = self.render_first_run(window, cx);
         let update_notes = self.render_update_notes(window, cx);
         div()
             .relative()
@@ -1740,7 +1763,8 @@ impl WaftApp {
             .text_color(t.ink)
             .when(self.backdrop, |d| d.bg(t.backdrop))
             // None of the window's keys while an update installs (app/updater.rs).
-            .key_context(self.updater.key_context().unwrap_or(if self.flow.active { "MailWindow Flow" } else { "MailWindow" }))
+            // Nor while the welcome scene or the tour covers it (app/tour.rs).
+            .key_context(self.updater.key_context().or(self.first_run_key_context()).unwrap_or(if self.flow.active { "MailWindow Flow" } else { "MailWindow" }))
             .track_focus(&self.focus)
             // Escape ends a drag before anything else sees it.
             .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
@@ -1748,8 +1772,18 @@ impl WaftApp {
                     cx.stop_propagation();
                 }
             }))
+            // The welcome scene's and the tour's keys, before the mailbox sees them.
+            .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, window, cx| {
+                if app.first_run_key(e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|app, _: &reader::ToggleTranslate, window, cx| app.toggle_translate(window, cx)))
+            // Find in the open mail (app/reader/find.rs).
+            .on_action(cx.listener(|app, _: &reader::find::FindInMail, window, cx| app.open_find(window, cx)))
+            .on_action(cx.listener(|app, _: &reader::find::FindNext, window, cx| app.find_step(true, window, cx)))
+            .on_action(cx.listener(|app, _: &reader::find::FindPrevious, window, cx| app.find_step(false, window, cx)))
             .on_action(cx.listener(|app, _: &NextMail, _, cx| app.step(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousMail, _, cx| app.step(-1, cx)))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
@@ -1792,6 +1826,7 @@ impl WaftApp {
             .children(palette)
             .children(move_picker)
             .children(sidebar_layers)
+            .children(first_run)
             .children(update_notes)
             .children(self.render_install_shield())
     }

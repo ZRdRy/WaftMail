@@ -252,7 +252,7 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let small = |text: String, color| {
-            div().text_size(px(11.)).line_height(px(17.875)).text_color(color).child(text)
+            div().break_words().text_size(px(11.)).line_height(px(17.875)).text_color(color).child(text)
         };
         // The provider's own words on which password it wants; the custom server's hint is
         // about finding servers, which is not the question here.

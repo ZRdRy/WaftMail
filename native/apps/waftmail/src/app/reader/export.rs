@@ -94,7 +94,7 @@ pub(crate) struct SourceView {
     /// The conversation it was opened in; it closes when another one is opened.
     pub thread_id: String,
     pub text: String,
-    /// The text as drawn: a break allowed between any two characters (`break-all`).
+    /// The text as drawn (`whitespace-pre-wrap`, lines broken anywhere with `break-all`).
     shown: SharedString,
     /// 已复制 since then (`rawCopied`, 1.5 s).
     copied: Option<Instant>,
@@ -119,7 +119,8 @@ pub(crate) fn captured_opens() -> Vec<String> {
     CAPTURED.lock().unwrap().clone().unwrap_or_default()
 }
 
-fn captured(what: String) -> bool {
+/// Records `what` while recording (and says so on stdout); `false` when not recording.
+pub(super) fn captured(what: String) -> bool {
     match CAPTURED.lock().unwrap().as_mut() {
         Some(list) => {
             println!("[reader-files] would {what}");
@@ -212,10 +213,9 @@ pub(crate) fn unsubscribe_url(message: &MessageDetail) -> Option<String> {
     HTTPS.find(message.list_unsubscribe.as_deref()?).map(|m| m.as_str().to_owned())
 }
 
-/// `break-all`: a break allowed after every character (a zero-width space, drawn as nothing).
-/// (The CR of each CRLF is left out: a `<pre>` shows CRLF as one line break.)
-fn break_all(text: &str) -> String {
-    text.chars().filter(|&c| c != '\r').flat_map(|c| [c, '\u{200B}']).collect()
+/// The text as a `<pre>` shows it: each CRLF one line break.
+fn pre_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 /// The modals' entrance: the backdrop fades in over `TRANSITION_FAST`, the sheet comes in on
@@ -338,7 +338,7 @@ impl WaftApp {
                 window.focus(&focus, cx);
                 self.reader.files.source = Some(SourceView {
                     thread_id: thread.id.clone(),
-                    shown: break_all(&text).into(),
+                    shown: pre_text(&text).into(),
                     text,
                     copied: None,
                     scroll: ScrollHandle::new(),
@@ -375,11 +375,11 @@ impl WaftApp {
         .detach();
     }
 
-    /// ⌘C in the preview: the selected source, without the breaks it is drawn with.
+    /// ⌘C in the preview: the selected source.
     fn copy_source_selection(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.reader.files.source.as_ref() else { return };
         if let Some(text) = source.selection.borrow().selected() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.replace('\u{200B}', "")));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -663,6 +663,7 @@ impl WaftApp {
                     .text_size(px(11.5))
                     .line_height(px(18.4))
                     .text_color(t.ink_2)
+                    .break_all()
                     .child(selectable_text("source-selectable", &source.selection, source.shown.clone(), &source.focus, t, window)),
             )
             .children(scrollbar(t, scroll, 0.));
@@ -775,8 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn break_all_text_copies_back_without_its_breaks() {
-        let text = "From: a\r\n中文";
-        assert_eq!(break_all(text).replace('\u{200B}', ""), "From: a\n中文");
+    fn the_source_shows_each_crlf_as_one_line_break() {
+        assert_eq!(pre_text("From: a\r\n\r\n中文\r\n"), "From: a\n\n中文\n");
     }
 }

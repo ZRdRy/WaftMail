@@ -13,6 +13,7 @@
 // sender check failed before), `security-list` (the list's shields).
 import { uiText } from "@/i18n";
 import { checksFor } from "@/lib/senderChecks";
+import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { SecurityAnalysis, ThreadDetail } from "@/types/mail";
 import fixture from "../fixtures/ui/security.json";
 
@@ -20,6 +21,7 @@ import fixture from "../fixtures/ui/security.json";
 const LIST_RISKS: Record<string, "danger" | "caution"> = { t09: "danger", t05: "caution", t13: "caution" };
 
 let current = "";
+let look = { language: "zh-CN", theme: "light" };
 
 function parts(demo: string): { tone: string; step: string } {
   const rest = demo.slice("security-".length);
@@ -38,8 +40,13 @@ function verdict(tone: string): SecurityAnalysis | null {
 }
 
 /** Before the window renders: which demo, and for `security-fail` the earlier failed check. */
-export function prepareSecurityDemo(demo: string, message: { id: string; accountId: string; bodyVersion: number; fromEmail: string; subject: string; rfcMessageId: string }) {
+export function prepareSecurityDemo(
+  demo: string,
+  message: { id: string; accountId: string; bodyVersion: number; fromEmail: string; subject: string; rfcMessageId: string },
+  options: { language: string; theme: string },
+) {
   current = demo.startsWith("security-") ? demo : "";
+  look = options;
   try {
     localStorage.removeItem("waftmail.aiReviewConsent");
   } catch {}
@@ -60,6 +67,11 @@ export function securityAnswer(command: string, args: Record<string, unknown>, d
   const { tone, step } = parts(current);
   const analysis = verdict(tone);
   switch (command) {
+    // The settings a fresh database answers (阻止远程图片 off), as the native client's sample
+    // has them: the main window's own answer keeps the store's defaults, which block pictures
+    // until the saved value arrives. A safe or caution verdict then shows the pictures.
+    case "get_settings":
+      return { ...useWaftmailStore.getState().settings, blockRemoteImages: false, language: look.language, theme: look.theme };
     case "get_thread_detail": {
       if (!analysis) return undefined;
       const d = detail(String(args.threadId));

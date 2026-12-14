@@ -7,7 +7,8 @@
 # Usage: scripts/compare-triage.sh <out-dir> [demo...]
 # WAFT_BIN picks the client (default ./target/release/waftmail-native); WAFT_VARIANTS the looks
 # (default "light-zh-CN dark-zh-CN light-en dark-en"); WAFT_TRIAGE_REFDIR a reference directory
-# already exported. Needs target/ui-snapshot and target/ui-compare (see compare-ui.sh).
+# already exported; WAFT_TRIAGE_REUSE_REFS=1 keeps reference PNGs already in <out-dir> (render
+# them first without the build lock, then capture the client under it). Needs target/ui-snapshot and target/ui-compare (see compare-ui.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?usage: scripts/compare-triage.sh <out-dir> [demo...]}
@@ -40,7 +41,9 @@ for demo in "${demos[@]}"; do
     lang=${v#*-}
     dark=()
     if [ "$theme" = dark ]; then dark=(--dark); fi
-    ./target/ui-snapshot "$refdir/demo-$demo-$v.html" "$out/ref-$demo-$v.png" 1280 820 1 ${dark[@]+"${dark[@]}"} >/dev/null 2>&1
+    if [ -z "${WAFT_TRIAGE_REUSE_REFS:-}" ] || [ ! -s "$out/ref-$demo-$v.png" ]; then
+      ./target/ui-snapshot "$refdir/demo-$demo-$v.html" "$out/ref-$demo-$v.png" 1280 820 1 ${dark[@]+"${dark[@]}"} >/dev/null 2>&1
+    fi
     scripts/capture-native.sh --theme "$theme" --lang "$lang" --select t01 --demo "$demo" --backdrop "$out/gpui-$demo-$v.png"
     echo "== $demo $v"
     # shellcheck disable=SC2086

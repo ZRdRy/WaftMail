@@ -1541,6 +1541,9 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     /// WAFTMAIL: the last bounds `layout_bounds` returned and their unsnapped origin.
     pub(crate) last_unsnapped_layout_origin: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    /// WAFTMAIL: how much further than the element offset `layout_bounds` places boxes
+    /// (`with_layout_shift`).
+    pub(crate) layout_shift: Point<Pixels>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2805,6 +2808,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             last_unsnapped_layout_origin: None,
+            layout_shift: Point::default(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
@@ -5100,6 +5104,24 @@ impl Window {
         self.with_absolute_element_offset(abs_offset, f)
     }
 
+    /// WAFTMAIL: lays out what `f` prepaints `shift` further than the element offset, with
+    /// CSS text boxes on (waftmail_css_text.rs). Each box's edges are snapped where they land,
+    /// as WebKit snaps a box's absolute edges: snapping the offset and the box's place in its
+    /// layout separately puts a box 1.5px into an item at y = 173.625 on 176, not 175. The
+    /// element offset (scrolling) is still snapped on its own. The list uses it for the
+    /// fraction of a pixel its snapped bounds dropped.
+    pub(crate) fn with_layout_shift<R>(
+        &mut self,
+        shift: Point<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.layout_shift;
+        self.layout_shift = previous + shift;
+        let result = f(self);
+        self.layout_shift = previous;
+        result
+    }
+
     /// Updates the global element offset based on the given offset. This is used to implement
     /// drag handles and other manual painting of elements. This method should only be called during
     /// the prepaint phase of element drawing.
@@ -5846,7 +5868,6 @@ impl Window {
             glyph_origin.x.0,
             font_size.0 * scale_factor,
         );
-        if std::env::var_os("WAFT_TMP_DEBUG_GLYPHS_NOW").is_some() { eprintln!("TMPGLYPH {} {} {} {:?}", font_size.0, glyph_origin.x.0, glyph_origin.y.0, glyph_id); }
         let glyph_y = round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
             / SUBPIXEL_VARIANTS_Y as f32;
         let subpixel_variant = Point::new(
@@ -6476,9 +6497,24 @@ impl Window {
         // WAFTMAIL: CSS text boxes paint text from the unsnapped origin (waftmail_css_text.rs).
         if crate::text_system::css_text_boxes() {
             let engine = self.layout_engine.as_ref().unwrap();
-            let unsnapped = engine.unsnapped_origin(layout_id).map(|o| Bounds {
-                origin: point(px(o.x / scale_factor), px(o.y / scale_factor)) + self.element_offset(),
-                size: engine.unsnapped_size(layout_id).map(|d| px(d / scale_factor)),
+            let shift = self.layout_shift;
+            let unsnapped = engine.unsnapped_origin(layout_id).map(|o| (o, engine.unsnapped_size(layout_id)));
+            if let Some((o, size)) = unsnapped
+                && !shift.is_zero()
+            {
+                // `with_layout_shift`: the edges snapped half up where they land, as above.
+                let x = o.x + shift.x.0 * scale_factor;
+                let y = o.y + shift.y.0 * scale_factor;
+                let half_up = |v: f32| (v + 0.5).floor() / scale_factor;
+                bounds = Bounds::from_corners(
+                    point(px(half_up(x)), px(half_up(y))),
+                    point(px(half_up(x + size.width)), px(half_up(y + size.height))),
+                );
+                bounds.origin += snapped_offset;
+            }
+            let unsnapped = unsnapped.map(|(o, size)| Bounds {
+                origin: point(px(o.x / scale_factor), px(o.y / scale_factor)) + self.element_offset() + shift,
+                size: size.map(|d| px(d / scale_factor)),
             });
             self.last_unsnapped_layout_origin = unsnapped.map(|u| (bounds, u));
         }

@@ -172,6 +172,7 @@ pub fn run_failure(issue: StartupIssue, lang: Lang, theme: ThemeChoice, window_s
     gpui::set_css_text_boxes(true);
     gpui::set_font_smoothing(false);
     gpui_platform::application().run(move |cx: &mut App| {
+        cx.text_system().set_language(Some(lang.tag()));
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-c", Copy, None),

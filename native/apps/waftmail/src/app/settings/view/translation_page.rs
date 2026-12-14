@@ -143,7 +143,7 @@ impl WaftApp {
                     .line_height(px(15.125))
                     .text_color(color)
                     .child(div().mt(px(1.)).flex_none().child(glyph))
-                    .child(div().min_w_0().child(note.message.clone()))
+                    .child(div().min_w_0().break_words().child(note.message.clone()))
                     .when_some(note.latency_ms.filter(|ms| *ms > 0), |d, ms| {
                         d.child(div().flex_none().font_features(tabular_nums()).opacity(0.8).child(format!("{ms}ms")))
                     })

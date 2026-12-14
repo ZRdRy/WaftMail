@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use gpui::{AsyncWindowContext, Keystroke, Modifiers, WeakEntity, Window};
+use gpui::{AsyncWindowContext, Focusable, Keystroke, Modifiers, WeakEntity, Window};
 
 use super::find::FIND_BAND_TOP as FIND_TEST_BAND;
 use crate::app::WaftApp;
@@ -51,6 +51,10 @@ async fn type_text(cx: &mut AsyncWindowContext, text: &str) -> Step<()> {
     pause(cx, 200).await;
     Ok(())
 }
+
+/// How long a step may take on a slow machine (a hosted CI runner): each wait ends as soon as
+/// its condition holds, so this only bounds a failing run.
+const STEP_MS: u64 = 10_000;
 
 /// Waits (up to `ms`) until `done` holds.
 async fn until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, ms: u64, done: impl Fn(&WaftApp, &Window) -> bool) -> Step<bool> {
@@ -105,7 +109,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         Ok::<_, String>(())
     })
     .map_err(gone)??;
-    let painted = until(this, cx, 10_000, |app, _| {
+    let painted = until(this, cx, 3 * STEP_MS, |app, _| {
         app.reader.thread.as_ref().is_some_and(|v| {
             v.cards.len() == 2 && !v.cards[0].expanded && v.cards[1].body.as_ref().is_some_and(|b| b.borrow().first_painted().is_some())
         })
@@ -114,7 +118,9 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     if !painted {
         return Err("the conversation of two (the older folded) was not shown".into());
     }
-    println!("[reader-find-e2e] conversation: ok");
+    // The window the run got (a small screen gives a smaller one than the 1280×820 asked for).
+    let reader = this.update_in(cx, |app, window, _| (window.viewport_size(), app.reader_scroll.bounds().size)).map_err(gone)?;
+    println!("[reader-find-e2e] conversation: ok (window {:?}, reader {:?})", reader.0, reader.1);
 
     key(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" }).await?;
     let focused = this.update_in(cx, |app, window, cx| app.reader.find.as_ref().map(|b| b.input.read(cx).focus_handle(cx).is_focused(window))).map_err(gone)?;
@@ -125,7 +131,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 
     type_text(cx, "lumen").await?;
     // The folded card's text is read off the UI thread.
-    until(this, cx, 3000, |app, _| app.find_counts().first().is_some_and(|c| c.1 > 0)).await?;
+    until(this, cx, STEP_MS, |app, _| app.find_counts().first().is_some_and(|c| c.1 > 0)).await?;
     let (typed, counts, position) = this
         .update_in(cx, |app, _, cx| {
             let bar = app.reader.find.as_ref();
@@ -139,7 +145,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     if folded == 0 || open < 2 || position.1 != folded + open || position.0.is_none() {
         return Err(format!("typing: counts {counts:?}, position {position:?}"));
     }
-    if !until(this, cx, 2000, |app, _| current(app).is_some_and(|c| c.0 == 1) && in_view(app)).await? {
+    if !until(this, cx, STEP_MS, |app, _| current(app).is_some_and(|c| c.0 == 1) && in_view(app)).await? {
         return Err(format!("typing: the first match is not in view: {:?}", this.update_in(cx, |app, _, _| current(app)).map_err(gone)?));
     }
     println!("[reader-find-e2e] typing: ok ({folded} in the folded card, {open} in the open one, at {:?})", position.0);
@@ -149,14 +155,14 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     let mut seen_scroll = Vec::new();
     for k in start + 1..open {
         key(cx, "enter").await?;
-        if !until(this, cx, 2000, |app, _| current(app).is_some_and(|c| c.0 == 1 && c.1 == k) && in_view(app)).await? {
+        if !until(this, cx, STEP_MS, |app, _| current(app).is_some_and(|c| c.0 == 1 && c.1 == k) && in_view(app)).await? {
             return Err(format!("enter to match {k}: {:?}", this.update_in(cx, |app, _, _| current(app)).map_err(gone)?));
         }
         seen_scroll.push(this.update_in(cx, |app, _, _| f32::from(app.reader_scroll.offset().y)).map_err(gone)?);
     }
     println!("[reader-find-e2e] enter through the open card: ok (reader scrolled to {seen_scroll:?})");
     key(cx, "enter").await?;
-    let opened = until(this, cx, 5000, |app, _| {
+    let opened = until(this, cx, STEP_MS, |app, _| {
         app.reader.thread.as_ref().is_some_and(|v| v.cards[0].expanded) && current(app).is_some_and(|c| c.0 == 0 && c.1 == 0) && in_view(app)
     })
     .await?;
@@ -167,12 +173,12 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 
     key(cx, "shift-enter").await?;
     let last = open - 1;
-    if !until(this, cx, 2000, |app, _| current(app).is_some_and(|c| c.0 == 1 && c.1 == last) && in_view(app)).await? {
+    if !until(this, cx, STEP_MS, |app, _| current(app).is_some_and(|c| c.0 == 1 && c.1 == last) && in_view(app)).await? {
         return Err(format!("shift-enter: {:?}", this.update_in(cx, |app, _, _| current(app)).map_err(gone)?));
     }
     println!("[reader-find-e2e] shift-enter: ok");
     key(cx, if cfg!(target_os = "macos") { "cmd-g" } else { "ctrl-g" }).await?;
-    if !until(this, cx, 2000, |app, _| current(app).is_some_and(|c| c.0 == 0 && c.1 == 0) && in_view(app)).await? {
+    if !until(this, cx, STEP_MS, |app, _| current(app).is_some_and(|c| c.0 == 0 && c.1 == 0) && in_view(app)).await? {
         return Err(format!("cmd-g: {:?}", this.update_in(cx, |app, _, _| current(app)).map_err(gone)?));
     }
     println!("[reader-find-e2e] cmd-g: ok");
@@ -180,7 +186,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     // Translated, the English word is gone and its translation is found.
     let before = this.update_in(cx, |app, _, _| total(app)).map_err(gone)?;
     this.update_in(cx, |app, window, cx| app.toggle_translate(window, cx)).map_err(gone)?;
-    let translated = until(this, cx, 10_000, |app, _| {
+    let translated = until(this, cx, STEP_MS, |app, _| {
         app.reader.thread.as_ref().is_some_and(|v| v.cards.iter().all(|c| c.body.as_ref().is_some_and(|b| b.borrow().doc.is_translated()))) && total(app) == 0
     })
     .await?;
@@ -207,7 +213,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         app.find_changed(window, cx);
     })
     .map_err(gone)?;
-    if !until(this, cx, 10_000, |app, _| total(app) == before).await? {
+    if !until(this, cx, STEP_MS, |app, _| total(app) == before).await? {
         return Err(format!("back from the translation: {} matches, {before} before", this.update_in(cx, |app, _, _| total(app)).map_err(gone)?));
     }
     println!("[reader-find-e2e] translation: ok (lumen 0, {shown_translated} {found}, back to {before})");

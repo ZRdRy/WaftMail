@@ -59,6 +59,9 @@ impl WaftApp {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Shown {
     has_body: bool,
+    /// The body shown is the one last asked for: a card made again in the background shows
+    /// the body before until the new one lands (`remote` is what was asked for).
+    made: bool,
     remote: bool,
     blocked: usize,
     requests: usize,
@@ -72,6 +75,7 @@ fn shown(app: &WaftApp, subject: &str) -> Option<Shown> {
     let body = card.body.as_ref().map(|b| b.borrow());
     Some(Shown {
         has_body: body.is_some(),
+        made: !card.building,
         remote: card.remote_images,
         blocked: card.blocked_images,
         requests: body.as_ref().map_or(0, |b| b.doc.remote_image_requests()),
@@ -159,7 +163,7 @@ async fn settled(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, subjec
         }
         last = now;
         let answered = last.is_some_and(|s| s.answers == s.requests);
-        if let Some(s) = last.filter(|s| answered && !pending && s.has_body && s.height > 0. && since.elapsed() > Duration::from_millis(600)) {
+        if let Some(s) = last.filter(|s| answered && !pending && s.has_body && s.made && s.height > 0. && since.elapsed() > Duration::from_millis(600)) {
             return Ok(s);
         }
         if started.elapsed() > Duration::from_secs(30) {
@@ -237,7 +241,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     //    they arrive.
     set_block(cx, false)?;
     let early = wait_for(this, cx, "A is made again with its pictures allowed", 20, |app| {
-        shown(app, "Pictures A").filter(|s| s.has_body && s.remote && s.height > 0.)
+        shown(app, "Pictures A").filter(|s| s.has_body && s.made && s.remote && s.height > 0.)
     })
     .await?;
     let loaded = settled(this, cx, "Pictures A").await?;

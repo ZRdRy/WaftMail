@@ -516,7 +516,7 @@ impl WaftApp {
         let issue = state.error.clone().or_else(|| state.step.is_none().then(|| state.status.as_ref().and_then(|s| s.issue.clone())).flatten());
         if let Some(issue) = issue {
             section = section.child(
-                div().px(px(16.)).pb(px(8.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(lang.diagnostic(&issue)),
+                div().break_words().px(px(16.)).pb(px(8.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(lang.diagnostic(&issue)),
             );
         }
 
@@ -553,6 +553,7 @@ impl WaftApp {
                             .child(
                                 div()
                                     .min_w_0()
+                                    .break_all()
                                     .flex()
                                     .flex_wrap()
                                     .when(name != account.email, |d| {
@@ -781,7 +782,7 @@ impl WaftApp {
                     .py(px(8.))
                     .text_size(px(11.5))
                     .line_height(px(17.25))
-                    .child(div().min_w_0().text_color(t.ink).child(row.email.clone()))
+                    .child(div().min_w_0().break_all().text_color(t.ink).child(row.email.clone()))
                     .child(
                         div()
                             .flex()

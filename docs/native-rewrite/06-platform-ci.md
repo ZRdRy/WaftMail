@@ -19,6 +19,7 @@
 | 2 | `99c2b17` | https://github.com/peng2132/WaftMail/actions/runs/49126223163 | 四个平台的非窗口测试全部通过；窗口测试步骤在四个平台都有失败 |
 | 3 | `4fbd8cc` | https://github.com/peng2132/WaftMail/actions/runs/49138425577 | Windows 回环邮件测试通过；四个平台都因 WebDAV 半成品失败（第 3 节） |
 | 4 | `b59361f` | https://github.com/peng2132/WaftMail/actions/runs/49167095008 | 平台相关的修复全部生效；四个平台都因其他模块新加的、在 macOS 托管机上同样失败的测试而失败（第 3 节） |
+| 5 | `5b36d4b` | https://github.com/peng2132/WaftMail/actions/runs/49191048566 | 四个平台的非窗口测试全部通过；窗口测试的失败几乎都是在 Mac 托管机上同样失败的半成品（第 3 节） |
 
 ## 2. 工作流设计（`.github/workflows/native.yml`）
 
@@ -37,6 +38,7 @@
 - **缓存**：`Swatinem/rust-cache`（工作区 `native -> target`，键 `native-<目标>`，失败时也保存）。动作的版本与桌面端工作流钉在同一提交。
 - **步骤**（工作目录 `native`）：
   1. Linux：安装 GPUI 的 X11/Wayland/wgpu 依赖（libxkbcommon、wayland、x11-xcb、vulkan、fontconfig 等）、托盘需要的 GTK 3/AppIndicator/libxdo、Secret Service 用的 D-Bus、OpenSSL，以及 Xvfb、Openbox、Mesa 的软件 Vulkan/OpenGL 驱动和 Noto 字体；打印 Vulkan 设备和 fontconfig 为 `sans-serif`、600 字重、中文、`monospace` 选中的字体。
+  1a. Windows：用 `choco install sqlite` 安装 `sqlite3` 命令行工具（有几个窗口测试用它改应用的数据库；macOS 和 Ubuntu 托管机自带）。
   2. 删掉缓存带回的导出目录（`target/frames`、`target/sanitize`、`target/dark`、`target/compare`）。rust-cache 会保留 `target/` 下的其他目录，但会清空里面的文件，空的 `target/frames` 会被测试当成“导出了，但没有帧”。
   3. `scripts/ci/test-lists.sh check`：窗口测试清单和已知失败清单必须与源码一致（见下）。
   4. `cargo build --release --locked -p waftmail-native`，上传可执行文件（保留 3 天）。
@@ -52,6 +54,31 @@
   - `known-failures.txt`：按平台列出在托管机上失败的测试，每条写明运行里看到的现象、原因是否查明。
 
 ## 3. 各平台结果
+
+### 第 5 次运行（`5b36d4b`）【VM】
+
+https://github.com/peng2132/WaftMail/actions/runs/49191048566
+
+| 平台 | 任务 | 用时 | 构建 | 非窗口测试 | 窗口测试 | 已知失败 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49191048566/job/151326031391) | 22 分钟 | 通过（5 分 41 秒） | **728 通过，0 失败**，11 忽略 | 20 通过，6 失败 | 2 个仍失败 |
+| Windows x64 | [job](https://github.com/peng2132/WaftMail/actions/runs/49191048566/job/151326031321) | 30 分钟 | 通过（8 分 56 秒） | **728 通过，0 失败**，10 忽略 | 18 通过，7 失败 | 3 个仍失败 |
+| macOS Apple 芯片 | [job](https://github.com/peng2132/WaftMail/actions/runs/49191048566/job/151326031010) | 59 分钟 | 通过（10 分 28 秒） | **755 通过，0 失败**，10 忽略 | 26 通过，6 失败 | 4 个仍失败 |
+| macOS Intel | [job](https://github.com/peng2132/WaftMail/actions/runs/49191048566/job/151326031372) | 50 分钟 | 通过（13 分 52 秒） | **755 通过，0 失败**，10 忽略 | 26 通过，6 失败 | 3 个仍失败，1 个通过 |
+
+- `native/.gitattributes` 生效：Windows 上 `security::demo` 一项通过，Windows 的非窗口测试全部通过。
+- 窗口测试的失败几乎都是其他模块新加、在两台 Mac 托管机上同样失败的测试，与平台无关，已转给负责人：
+  - `multiselect_e2e`；
+  - `reader_find_e2e`（“timed out”）；
+  - `todos_e2e`（多出一条“新增 2 项待办”）；
+  - `webdav_settings_e2e`（“offset=-0.00”，负零）；
+  - `update_e2e`（Mac 和 Windows）；
+  - `reader_ai_e2e`（自定义语气的取值）；
+  - Mac 上的 `the_hidden_window_lets_its_surfaces_go_and_comes_back_whole`。
+- 平台相关的两项：
+  - **Windows 托管机没有 `sqlite3` 命令行工具**，`todos_e2e`、`triage_e2e` 和 `system_e2e` 的一项调用它时报 “program not found”。下一次运行起，Windows 任务先用 `choco install sqlite` 安装。
+  - **`mark_read_e2e` 只在 Linux 上失败**（第 4、5 次运行；第 2、3 次运行通过）：服务器收下了全部改动之后，等“统一收件箱再次全部已读”超时。原因已经查明，是共享同步代码里的竞争：如果一次同步在“全部已读”推送之前就开始了，它会用服务器上旧的已读标记覆盖本地的，要等下一次 60 秒轮询才恢复。列表那边正在修，期间列为 Linux 的已知失败。
+- 阅读器样本比较与第 3、4 次运行的数字完全相同。
 
 ### 第 4 次运行（`b59361f`）【VM】
 
@@ -87,10 +114,10 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 
 | 测试 | 平台 | 现象 | 原因 |
 | --- | --- | --- | --- |
-| `security::demo::tests::the_fixture_is_the_rules_verdicts` | Windows | 夹具 JSON 带 CRLF | Windows 默认按 CRLF 检出。已加 `native/.gitattributes`（`eol=lf`，`vendor/` 保持原样），待第 5 次运行确认 |
+| `security::demo::tests::the_fixture_is_the_rules_verdicts` | Windows | 夹具 JSON 带 CRLF | Windows 默认按 CRLF 检出。已加 `native/.gitattributes`（`eol=lf`，`vendor/` 保持原样），第 5 次运行确认通过 |
 | `startup_e2e::a_data_directory_that_cannot_be_made_shows_where_it_failed` | Windows | 期望 “Not a directory (os error 20)”，Windows 给的是 “(os error 183)” | 测试写死了 Unix 的错误文字，已告知负责人 |
 | `accounts_app_e2e::ways_in_storage_and_review` | Linux、Windows | 分别在“清理附件缓存”和“去处理”两步超时 | 没查明，已告知负责人 |
-| `mark_read_e2e` | Linux | “timed out waiting for the unified Inbox read again” | 没查明；第 2、3 次运行在 Linux 上通过 |
+| `mark_read_e2e` | Linux | “timed out waiting for the unified Inbox read again” | 同步代码里的竞争（见第 5 次运行）；第 2、3 次运行在 Linux 上通过，第 5 次运行再次失败 |
 | `remote-images` 的 `bodies_asking_for_the_same_picture_at_once_share_one_download` | Intel | 下载了 2 次，应为 1 次 | 没查明 |
 
 阅读器样本比较（Apple 芯片）的结果与第 3 次运行完全相同（表格见下）。Linux 的字体（第 4 次运行新加的输出）：`sans-serif` 是 Noto Sans Regular，600 字重是 Noto Sans **Bold**，中文是 Noto Sans CJK SC，`monospace` 是 DejaVu Sans Mono。
@@ -196,7 +223,8 @@ https://github.com/peng2132/WaftMail/actions/runs/49167095008
 - **Linux 窗口管理器**【VM】：第 2 次运行的 Xvfb 里没有窗口管理器，没有窗口能成为活动窗口，`new_mail_is_announced_only_in_the_background_and_a_click_opens_it` 因此失败。`scripts/ci/x11-session.sh` 在 Xvfb 里先启动 Openbox。
   第 3 次运行里这个测试在 Linux 上通过。
 - **测试里“不受信任”的颁发机构**【VM】：`mail_e2e` 要确认邮件代码拒绝来自另一个颁发机构的证书，原来也用 `TestTls::new()` 造这个机构，在 Windows 托管机上它同样被加进根证书库，于是拒绝失效（第 3 次运行）。`mock_servers.rs` 现在分成 `TestTls::new()`（本次受信任的机构）和 `TestTls::untrusted()`（谁都不信任的机构），`mail_e2e` 的陌生服务器用后者。本机 `cargo test --release -p waftmail-core --test mail_e2e` 通过，Windows 交叉检查通过。第 4 次运行里 `mail_e2e` 在 Windows 上通过。
-- **所有平台都按 LF 检出**【VM 待第 5 次运行】：Windows 默认按 CRLF 检出，逐字节比较夹具的测试因此失败（第 4 次运行的 `security::demo` 一项）。`native/.gitattributes` 设为 `* text=auto eol=lf`，`vendor/**` 设为 `-text`，保持上游原样（harfrust 有几个 CRLF 文件）。
+- **所有平台都按 LF 检出**【VM】：Windows 默认按 CRLF 检出，逐字节比较夹具的测试因此失败（第 4 次运行的 `security::demo` 一项）。`native/.gitattributes` 设为 `* text=auto eol=lf`，`vendor/**` 设为 `-text`，保持上游原样（harfrust 有几个 CRLF 文件）。
+- **Windows 托管机装上 `sqlite3`**【VM 待第 6 次运行】：几个窗口测试调用 `sqlite3` 命令行工具，macOS 和 Ubuntu 镜像自带，Windows 镜像没有（第 5 次运行）。工作流在 Windows 上先安装它。
 - **已知失败清单可以写二进制里的单元测试**：`test-lists.sh` 接受 `bin` 作为目标（`cargo test --bins`），测试名写完整的模块路径。
 
 ## 5. 截图

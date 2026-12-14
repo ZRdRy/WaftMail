@@ -793,7 +793,7 @@ impl WaftApp {
         let previous = self.todos.order.borrow().clone();
         if previous != ids {
             let (old, new) = (self.todo_tops(&previous), self.todo_tops(&ids));
-            let mut n = || {
+            let n = || {
                 let n = self.todos.changes.get() + 1;
                 self.todos.changes.set(n);
                 n
@@ -960,7 +960,7 @@ impl WaftApp {
                     .into_any_element(),
             );
         }
-        let title = |text: String| div().text_size(px(13.)).line_height(px(17.875)).font_weight(FontWeight::MEDIUM).child(text);
+        let title = |text: String| div().break_words().text_size(px(13.)).line_height(px(17.875)).font_weight(FontWeight::MEDIUM).child(text);
         let content: AnyElement = match (&self.todos.rename, editing) {
             (Some((_, input)), true) => div()
                 .min_w_0()

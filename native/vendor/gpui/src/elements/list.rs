@@ -1336,7 +1336,9 @@ impl StateInner {
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
                 for item in &mut layout_response.item_layouts {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        item.element.prepaint_at(item_origin + unsnapped_shift, window, cx);
+                        window.with_layout_shift(unsnapped_shift, |window| {
+                            item.element.prepaint_at(item_origin, window, cx);
+                        });
                     });
 
                     if let Some(autoscroll_bounds) = window.take_autoscroll()
@@ -1583,8 +1585,9 @@ impl Element for List {
         // WAFTMAIL: with CSS text boxes (waftmail_css_text.rs) items are placed from the list's
         // unsnapped origin, as the list's children would be in WebKit: from its snapped origin,
         // everything in a list at y = 147.625 was 0.125px higher, which moved text a whole
-        // device pixel up at 2x. Their boxes' edges are still snapped. The list's own
-        // arithmetic (scrolling, autoscroll) keeps the snapped bounds.
+        // device pixel up at 2x. Their boxes' edges are snapped where they land
+        // (`Window::with_layout_shift`). The list's own arithmetic (scrolling, autoscroll)
+        // keeps the snapped bounds.
         let unsnapped_shift = if crate::text_system::tmp_old() { Point::default() /* TMP-AB */ } else { window.unsnapped_origin_of(bounds) - bounds.origin };
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);

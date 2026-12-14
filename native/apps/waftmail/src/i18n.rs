@@ -26,6 +26,20 @@ impl Lang {
         }
     }
 
+    /// The document's `lang` (src/i18n/index.ts), which WebKit picks the system font's
+    /// fallbacks and line breaking for; the native text system is given the same
+    /// (`TextSystem::set_language`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Lang::ZhCn => "zh-CN",
+            Lang::ZhHant => "zh-Hant",
+            Lang::En => "en",
+            Lang::Ja => "ja",
+            Lang::Fr => "fr",
+            Lang::Es => "es",
+        }
+    }
+
     fn catalog(self) -> Option<&'static HashMap<String, String>> {
         static CATALOGS: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
         let catalogs = CATALOGS.get_or_init(|| {

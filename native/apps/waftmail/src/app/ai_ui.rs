@@ -171,7 +171,7 @@ pub fn failure_notice(
             .line_height(px(15.8125))
             .text_color(t.red)
             .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
-            .child(div().min_w_0().flex_1().child(lang.diagnostic(&failure.message)))
+            .child(div().min_w_0().flex_1().break_words().child(lang.diagnostic(&failure.message)))
             .when_some(setup, |d, run| d.child(action("ai-failure-setup", setup_label, run, cx)))
             .when_some(retry, |d, run| d.child(action("ai-failure-retry", lang.t("重试"), run, cx)))
             .into_any_element(),
@@ -537,7 +537,7 @@ impl WaftApp {
                 .line_height(px(15.8125))
                 .text_color(t.red)
                 .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
-                .child(div().min_w_0().child(lang.diagnostic(&r.message)))
+                .child(div().min_w_0().break_words().child(lang.diagnostic(&r.message)))
         });
         let more = setup.more;
         let toggle = div()

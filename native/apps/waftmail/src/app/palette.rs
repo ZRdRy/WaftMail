@@ -509,7 +509,7 @@ impl WaftApp {
             lang.t("新手引导"),
             &["新手引导", "引导", "教程", "帮助", "tour", "guide", "onboarding", "getting started", "help", "tutorial", "xsyd"],
             "compass",
-            Run::Menu(MenuAction::Pending("tour")),
+            Run::Menu(super::tour::replay_action()),
         ));
         let active = self.active_account();
         if active.is_some() {

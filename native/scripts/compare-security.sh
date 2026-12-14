@@ -8,7 +8,7 @@
 # Usage: scripts/compare-security.sh <out-dir> [demo...]
 # WAFT_BIN picks the client (default ./target/release/waftmail-native); WAFT_VARIANTS the looks
 # (default "light-zh-CN dark-zh-CN light-en dark-en"); WAFT_SECURITY_REFDIR a reference
-# directory already exported (with t09 selected; security-list with t01). Needs
+# directory already exported (with t09 selected; security-list with t01, in its t01/). Needs
 # target/ui-snapshot and target/ui-compare (see compare-ui.sh). Launches the client: run it
 # under scripts/locked.sh.
 set -euo pipefail
@@ -44,7 +44,7 @@ regions_of() {
 for demo in "${demos[@]}"; do
   select=$(select_of "$demo")
   ref=$refdir
-  if [ "$select" = t01 ] && [ -z "${WAFT_SECURITY_REFDIR:-}" ]; then ref=$refdir/t01; fi
+  if [ "$select" = t01 ]; then ref=$refdir/t01; fi
   for v in ${WAFT_VARIANTS:-light-zh-CN dark-zh-CN light-en dark-en}; do
     theme=${v%%-*}
     lang=${v#*-}
