@@ -261,7 +261,6 @@ jobs:
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
       - name: Export the reader samples
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
-        continue-on-error: true
         working-directory: .
         run: |
           pnpm install --frozen-lockfile
@@ -312,7 +311,7 @@ jobs:
       - name: Measure WebKit and native line heights at both display scales
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         run: |
-          python3 scripts/ci/line-metrics.py --out target/compare/line-metrics.json
+          python3 scripts/ci/line-metrics.py --check --out target/compare/line-metrics.json
       - name: Compare fitted mail at 375 and 521 pixels
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         run: |
@@ -328,16 +327,22 @@ jobs:
             done
           done
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import json, statistics
+          import json, re, statistics
           from pathlib import Path
           root = Path("target/compare")
+          # The export itself can be incomplete. Compare with the source mail
+          # names using the same slug rule as scripts/export-frames.mjs.
+          fixtures = list(Path("fixtures/mail").glob("*.html"))
+          expected = {re.sub("[^a-z0-9]+", "-", "fixture " + p.stem.lower()).strip("-") for p in fixtures}
+          if not fixtures or len(expected) != len(fixtures):
+              raise SystemExit("Missing or colliding source fixtures")
           print("| Narrow column | compared | same size | under 1% | mean % | worst % |")
           print("| --- | ---: | ---: | ---: | ---: | ---: |")
           for theme in ("light", "dark"):
-              expected = {p.name.removesuffix(f".{theme}.html")
-                          for p in Path("target/frames").glob(f"fixture-*.{theme}.html")}
-              if not expected:
-                  raise SystemExit(f"No {theme} fixture frames")
+              frames = {p.name.removesuffix(f".{theme}.html")
+                        for p in Path("target/frames").glob(f"fixture-*.{theme}.html")}
+              if frames != expected:
+                  raise SystemExit(f"Incomplete {theme} export: {sorted(expected ^ frames)}")
               for width in (375, 521):
                   for scale in (1, 2):
                       key = f"{theme}-{width}-{scale}x"

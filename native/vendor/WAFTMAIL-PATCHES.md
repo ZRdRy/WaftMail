@@ -315,6 +315,12 @@ three named unit tests that check the changed behaviour directly. Any other fail
   page and table parts, table `border`/`bordercolor` (also on the cells), per-element
   `align`, list `type`. Colours use the HTML legacy colour parser (named colours, hex
   without `#`). `bgcolor` applies only to the body, table parts and `<marquee>`.
+- **Explicit line height on macOS 26** (`text/parley/stylo_to_parley.rs`). The
+  system reader on 26.7.3 advances each line by a whole number of CSS pixels
+  at both display scales. Round down after resolving the element's font size
+  and inherited line height. Keep fractional advances on macOS 27 and leave
+  font-derived normal spacing alone. Recheck with `scripts/ci/line-metrics.py`
+  when the hosted system image changes.
 - **`ui-*` generic families** (`text/parley/stylo_to_parley.rs`). `ui-sans-serif`,
   `ui-serif`, `ui-monospace` and `ui-rounded` map to Parley's generic families. Stylo
   parses them as names.

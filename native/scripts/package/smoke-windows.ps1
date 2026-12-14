@@ -85,9 +85,24 @@ function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
     Step "$Label`: $File $Arguments"
     $setup = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
     $null = $setup.Handle  # keeps the exit code readable after WaitForExit
-    if (!$setup.WaitForExit(300000)) {
-        Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue
-        throw "${Label}: did not finish within 5 minutes."
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        while (!$setup.WaitForExit(500)) {
+            $setup.Refresh()
+            if ($setup.HasExited) { break }
+            $title = $setup.MainWindowTitle
+            if ($Label -eq 'update' -and $title -like '*Installer language') {
+                throw 'Passive update blocked on the NSIS language selector.'
+            }
+            if ($timer.Elapsed.TotalMinutes -ge 5) {
+                throw "${Label}: did not finish within 5 minutes. Installer window '$title'."
+            }
+        }
+    } finally {
+        if (!$setup.HasExited) {
+            $setup.Kill()
+            [void]$setup.WaitForExit(10000)
+        }
     }
     Step "$Label`: exit code $($setup.ExitCode)"
     return $setup.ExitCode
@@ -182,6 +197,13 @@ try {
     }
     if (!(Test-Path -LiteralPath $uninstallKey)) { throw "No uninstall entry at $uninstallKey." }
     if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne $previous) { throw 'Wrong baseline version installed.' }
+    # MUI uses HKCU\Software\<manufacturer>\<product>. Read the actual
+    # installer's choice after /S, without seeding or dismissing any dialog.
+    $publisher = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher
+    $muiKey = "HKCU:\Software\$publisher\$product"
+    $muiLanguage = Get-ItemPropertyValue -LiteralPath $muiKey -Name 'Installer Language'
+    if ([int]$muiLanguage -le 0) { throw 'Silent installation did not remember the installer language.' }
+    Write-Host "Silent install saved MUI language $muiLanguage."
     $oldHash = (Get-FileHash -LiteralPath $binary).Hash
     Write-Host "Uninstall entry: $((Get-ItemProperty -LiteralPath $uninstallKey).DisplayName) $((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion)"
     $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
@@ -270,6 +292,9 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     })
     if ($entries.Count -ne 1) { throw "After the update there are $($entries.Count) uninstall entries for $product, not one." }
     if ($entries[0].DisplayVersion -ne $version) { throw "Installation did not advance from $previous to $version." }
+    if ((Get-ItemPropertyValue -LiteralPath $muiKey -Name 'Installer Language') -ne $muiLanguage) {
+        throw 'The passive update lost the installer language.'
+    }
     if ((Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName) -ne $product) {
         throw "The update lost the notification identity $identifier."
     }

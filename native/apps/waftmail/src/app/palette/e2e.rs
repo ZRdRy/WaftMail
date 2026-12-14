@@ -41,9 +41,14 @@ async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, wha
 }
 
 /// A key pressed through the window, as the keyboard sends it.
-async fn key(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
+fn dispatch(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
     let stroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
     cx.update(|window, cx| window.dispatch_keystroke(stroke, cx)).map_err(gone)?;
+    Ok(())
+}
+
+async fn key(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
+    dispatch(cx, key)?;
     pause(cx, 30).await;
     Ok(())
 }
@@ -172,17 +177,22 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 
     // ⌘K: every command, in its group, with its key hint. The panel comes in scaled from 0.97
     // and rests at exactly 1 (drawn as without the transform).
+    let pressed = Instant::now();
     open(this, cx).await?;
-    let scale = |this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext| {
-        this.update(cx, |app, _| app.palette.as_ref().map(|p| super::presence(p.opened, p.closed, Instant::now()).scale)).map_err(gone)
-    };
-    let entering = scale(this, cx)?;
-    pause(cx, 1000).await;
-    let resting = scale(this, cx)?;
+    // A busy runner can resume the 30 ms key timer after the entire spring.
+    // Sample the real opening at that offset, then wait for this same panel to settle.
+    let opened = this.update(cx, |app, _| app.palette.as_ref().map(|p| p.opened)).map_err(gone)?
+        .filter(|at| *at >= pressed).ok_or("no new palette after the shortcut")?;
+    let entering = super::presence(opened, None, opened + Duration::from_millis(30)).scale;
+    wait_until(this, cx, "the palette's entrance ends", |app, _| {
+        app.palette.as_ref().is_some_and(|p| p.opened == opened && p.closed.is_none() && !super::presence(p.opened, p.closed, Instant::now()).moving)
+    }).await?;
+    let resting = this.update(cx, |app, _| app.palette.as_ref().map(|p| super::presence(p.opened, p.closed, Instant::now()).scale)).map_err(gone)?;
     // With Reduce Motion the scale is at 1 at once (positional, as motion's reducedMotion="user").
     let reduced = crate::motion::reduced_motion();
     println!("[palette-check] scale entering {entering:?}, at rest {resting:?}; Reduce Motion {reduced}");
-    if !entering.is_some_and(|s| if reduced { s == 1. } else { s < 1. }) || resting != Some(1.) {
+    let started = if reduced { entering == 1. } else { (0.97..1.).contains(&entering) };
+    if !started || resting != Some(1.) {
         return Err(format!("the panel's scale: entering {entering:?}, at rest {resting:?}"));
     }
     let shown = lines(this, cx)?;
@@ -239,11 +249,11 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
 
     // Esc: closed at once, on screen until its exit has played.
-    key(cx, "escape").await?;
+    dispatch(cx, "escape")?;
     let (open_now, shown_now) = this.update(cx, |app, _| (app.palette_open(), app.palette.is_some())).map_err(gone)?;
     println!("[palette-check] Esc: open {open_now}, still drawn {shown_now}");
-    if open_now {
-        return Err("Esc left the palette open".into());
+    if open_now || !shown_now {
+        return Err("Esc should close the palette while its exit is still drawn".into());
     }
     wait_until(this, cx, "the palette's exit ends", |app, _| app.palette.is_none()).await?;
     // ⌘K twice: open, then closed.

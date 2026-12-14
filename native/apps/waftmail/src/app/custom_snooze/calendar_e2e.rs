@@ -86,9 +86,17 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
         .ok_or("the calendar closed")?
         .ok_or_else(|| format!("the calendar doesn't show {day}"))?;
     let (how, picked) = this
-        .update(cx, |app, _| calendar(app, |c| (c.click(point.0, point.1), c.shown_value())))
+        .update(cx, |app, _| {
+            calendar(app, |c| {
+                if c.shown_value() != before || value(app) != before {
+                    return Err(format!("selection changed while locating {day}"));
+                }
+                let how = c.click(point.0, point.1);
+                Ok((how, c.shown_value()))
+            })
+        })
         .map_err(gone)?
-        .ok_or("the calendar closed")?;
+        .ok_or("the calendar closed")??;
     println!("[calendar-e2e] click {how}, picker {picked:?}");
     let started = Instant::now();
     loop {

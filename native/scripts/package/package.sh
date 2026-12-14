@@ -222,6 +222,26 @@ const env = process.env;
 const desktop = JSON.parse(readFileSync(join(env.REPO, "src-tauri/tauri.conf.json"), "utf8"));
 const src = (p) => join(env.REPO, "src-tauri", p);
 const bundle = desktop.bundle;
+// NSIS's /P progress UI is not /S. Tauri calls MUI_LANGDLL_DISPLAY
+// even for /P /UPDATE. Keep the initial six-language selector, but let MUI
+// reuse the language saved by the previous installer (including /S).
+// Keep the desktop hook intact and change only the native package's copy.
+const desktopHook = readFileSync(src(bundle.windows.nsis.installerHooks), "utf8");
+const postInstall = "!macro NSIS_HOOK_POSTINSTALL";
+if (desktopHook.split(postInstall).length !== 2) throw new Error("Expected one NSIS post-install hook");
+// The automatic MUI save runs on the InstFiles page, which /S can skip.
+// Use the template's own key. This is separate from the app's initial language.
+const nativeHook = desktopHook
+  .replace(/^[ \t]*!define[ \t]+MUI_LANGDLL_ALWAYSSHOW[ \t]*\r?$/gm, "")
+  .replace(postInstall, () => [
+    postInstall,
+    '  WriteRegStr "${MUI_LANGDLL_REGISTRY_ROOT}" "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}" $LANGUAGE',
+  ].join("\n"));
+if (/^[ \t]*!define[ \t]+MUI_LANGDLL_ALWAYSSHOW\b/m.test(nativeHook)) {
+  throw new Error("The NSIS installer must not force a language dialog during updates");
+}
+const installerHooks = join(env.STAGE, "language-selector.nsh");
+writeFileSync(installerHooks, nativeHook);
 const config = {
   productName: env.PRODUCT,
   mainBinaryName: env.BIN,
@@ -250,7 +270,7 @@ const config = {
       webviewInstallMode: { type: "skip" },
       nsis: {
         ...bundle.windows.nsis,
-        installerHooks: src(bundle.windows.nsis.installerHooks),
+        installerHooks,
         installerIcon: src(bundle.windows.nsis.installerIcon),
         uninstallerIcon: src(bundle.windows.nsis.uninstallerIcon),
         headerImage: src(bundle.windows.nsis.headerImage),

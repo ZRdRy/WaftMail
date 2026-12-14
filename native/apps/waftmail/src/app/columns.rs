@@ -126,9 +126,10 @@ impl Columns {
         Some((at, from + (DEFAULT_LIST_WIDTH - from) * progress.sample(at + after).0))
     }
 
-    /// The sidebar has come to rest (for the e2e).
+    /// The last drawn width must also have reached the target. A slow frame can
+    /// leave the layout on the penultimate spring sample after the clock settles.
     pub(crate) fn sidebar_still(&self) -> bool {
-        self.sidebar.get().is_none_or(|s| s.sample(Instant::now()).2)
+        self.sidebar.get().is_some_and(|s| self.sidebar_now.get() == s.target() && s.sample(Instant::now()).2)
     }
 
     /// The line's opacity and how far it has grown, now (for the e2e).
@@ -331,6 +332,22 @@ mod tests {
         assert_eq!(dragged_width(800., 220., 900.), 304.);
         // Folded (92 on the Mac, 64 elsewhere), the main area is wider.
         assert_eq!(dragged_width(1200., COLLAPSED_SIDEBAR_WIDTH, 1280.), 1280. - COLLAPSED_SIDEBAR_WIDTH - 440.);
+    }
+
+    #[test]
+    fn a_delayed_final_frame_keeps_the_sidebar_unsettled() {
+        crate::motion::with_reduced_motion(false, || {
+            let columns = Columns::default();
+            let now = Instant::now();
+            let start = now - Duration::from_secs(2);
+            columns.sample_sidebar(SIDEBAR_WIDTH, start);
+            columns.sample_sidebar(COLLAPSED_SIDEBAR_WIDTH, start);
+            let (_, moving) = columns.sample_sidebar(COLLAPSED_SIDEBAR_WIDTH, start + Duration::from_millis(80));
+            assert!(moving && columns.sidebar.get().unwrap().sample(now).2);
+            assert!(!columns.sidebar_still());
+            assert_eq!(columns.sample_sidebar(COLLAPSED_SIDEBAR_WIDTH, now), (COLLAPSED_SIDEBAR_WIDTH, false));
+            assert!(columns.sidebar_still());
+        });
     }
 
     #[test]

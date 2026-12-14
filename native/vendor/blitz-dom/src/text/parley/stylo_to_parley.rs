@@ -407,6 +407,29 @@ pub(crate) fn white_space_collapse(input: stylo::WhiteSpaceCollapse) -> parley::
     }
 }
 
+// WAFTMAIL: on macOS 26 the system reader (WebKit 21624) truncates each
+// explicit line advance to CSS pixels, even on Retina. On macOS 27 (22625)
+// it keeps fractions. Apply this after inheritance and zoom, before Parley
+// scales the text. Normal line spacing still comes from the font.
+#[inline]
+fn whole_css_lines() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2::available!(macos = 26.0) && !objc2::available!(macos = 27.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+fn line_style(font_size: f32, height: parley::LineHeight, whole: bool) -> parley::LineHeight {
+    use parley::LineHeight::{Absolute, FontSizeRelative};
+    match height {
+        FontSizeRelative(factor) if whole => Absolute((font_size * factor).floor()),
+        Absolute(px) if whole => Absolute(px.floor()),
+        _ => height,
+    }
+}
+
 /// Map the css-inline-3 `alignment-baseline` and `baseline-shift` longhands (which Stylo
 /// stores in place of the `vertical-align` shorthand) to Parley's `VerticalAlign`.
 ///
@@ -485,11 +508,15 @@ pub(crate) fn style(
     } else {
         font_size
     };
-    let line_height = match font_styles.line_height {
-        stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
-        stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
-        stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
-    };
+    let line_height = line_style(
+        font_size,
+        match font_styles.line_height {
+            stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
+            stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
+            stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
+        },
+        whole_css_lines(),
+    );
     let vertical_align = self::vertical_align(style);
 
     let letter_spacing = itext_styles
@@ -645,6 +672,31 @@ pub(crate) fn collapsed_space(text_transform: stylo::TextTransform) -> parley::C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_line_height_matches_both_system_readers() {
+        use super::parley::LineHeight::{self, Absolute, FontSizeRelative};
+        // scripts/ci/line-metrics.py, measured at both 1x and 2x.
+        for (size, heights) in [
+            (11., [13., 16., 18.]),
+            (12.5, [15., 18., 21.]),
+            (14., [16., 21., 23.]),
+            (14.25, [17., 21., 24.]),
+            (14.5, [17., 21., 24.]),
+            (14.75, [17., 22., 25.]),
+            (16., [19., 24., 27.]),
+            (16.965, [20., 25., 28.]),
+        ] {
+            for (factor, expected) in [1.2, 1.5, 1.7].into_iter().zip(heights) {
+                // Stylo resolves percentages to lengths at the originating element.
+                for input in [FontSizeRelative(factor), Absolute(size * factor)] {
+                    assert_eq!(line_style(size, input, true), Absolute(expected));
+                    assert_eq!(line_style(size, input, false), input);
+                }
+            }
+            assert_eq!(line_style(size, LineHeight::NORMAL, true), LineHeight::NORMAL);
+        }
+    }
     use style::values::generics::font::{FeatureTagValue, FontSettings, FontTag};
 
     /// Collect the (tag, value) pairs from a feature list for easy assertions.

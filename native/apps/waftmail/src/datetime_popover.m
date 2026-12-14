@@ -234,18 +234,32 @@ int waft_date_picker_click(void *handle, double x, double y)
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
     NSWindow *window = picker.window;
     NSPoint point = NSMakePoint(x, NSHeight(window.frame) - y);
+#ifdef WAFT_CALENDAR_TEST
+    // The older AppKit tracker can also read the *screen* pointer directly.
+    // Align only this test child window for the duration of sendEvent: so a
+    // poll of either coordinate system sees the very same cell. No cursor
+    // warping, global event injection or accessibility permission required.
+    NSPoint original = window.frame.origin;
+    NSPoint pointer = NSEvent.mouseLocation;
+#endif
     NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
-    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now
-                                   windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    static NSInteger pressNumber = 0;
+    NSInteger number = ++pressNumber;
+    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now - 0.04
+                                   windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:1];
     NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0 timestamp:now
-                                 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+                                 windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:0];
     // The picker follows the press in a loop of its own that waits for the release, as AppKit
     // controls do: the release is queued first, for that loop to find, or the press never
     // returns (where the system reports no button down, as on CI's machines, the loop waits).
-#ifdef WAFT_CALENDAR_TEST
-    picker.window.testPress = down;
-#endif
     @try {
+#ifdef WAFT_CALENDAR_TEST
+        [window setFrameOrigin:NSMakePoint(pointer.x - point.x, pointer.y - point.y)];
+        picker.window.testPress = down;
+        NSEvent *hover = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:point modifierFlags:0 timestamp:now - 0.05
+                                        windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+        [window sendEvent:hover];
+#endif
         [NSApp postEvent:up atStart:YES];
         [window sendEvent:down];
         // If the press didn't start a tracking loop, dispatch our release through
@@ -258,6 +272,7 @@ int waft_date_picker_click(void *handle, double x, double y)
     } @finally {
 #ifdef WAFT_CALENDAR_TEST
         picker.window.testPress = nil;
+        [window setFrameOrigin:original];
 #endif
     }
 }
@@ -292,33 +307,43 @@ bool waft_date_picker_day_point(void *handle, int year, int month, int day, doub
     NSInteger index = (weekday - (NSInteger)calendar.firstWeekday + 7) % 7 + day - 1;
     *x = 15 + 18 * (index % 7);
     *y = 47 + 18 * (index / 7);
-    // Those cells are this system's; AppKit's calendar is laid out differently on others (CI's
-    // macOS 15). Where the day is drawn is found as AppKit draws it: the calendar is drawn with
+    // AppKit's calendar is laid out differently on other releases. To locate
+    // the day as AppKit draws it, draw a separate control with
     // the day chosen and with the same weekday two weeks off, and the day is the middle of the
     // pixels that differ in the first group of rows (or the second, for the later day).
-    NSDatePicker *view = picker.picker;
-    NSDate *keptValue = view.dateValue, *keptMin = view.minDate, *keptMax = view.maxDate;
+    // Never change the live picker's selection, min/max or target while
+    // locating a cell. That could perturb tracking or deliver a stale action.
+    NSDatePicker *live = picker.picker;
+    NSDatePicker *view = [[WaftCalendarView alloc] initWithFrame:live.frame];
+    view.bezeled = live.isBezeled;
+    view.drawsBackground = live.drawsBackground;
+    view.datePickerStyle = live.datePickerStyle;
+    view.datePickerElements = live.datePickerElements;
+    view.locale = live.locale;
+    view.calendar = live.calendar;
+    view.timeZone = live.timeZone;
+    view.focusRingType = live.focusRingType;
     NSDateComponents *at = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute
-                                       fromDate:keptValue];
+                                       fromDate:live.dateValue];
     at.year = year;
     at.month = month;
     NSInteger other = day <= 14 ? day + 14 : day - 14;
     NSBitmapImageRep * (^drawn)(NSInteger) = ^NSBitmapImageRep *(NSInteger d) {
         at.day = d;
         view.dateValue = [calendar dateFromComponents:at];
+        [view layoutSubtreeIfNeeded];
         NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
         [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
         return rep;
     };
-    view.minDate = nil;
-    view.maxDate = nil;
-    NSBitmapImageRep *a = drawn(day), *b = drawn(other);
-    view.minDate = keptMin;
-    view.maxDate = keptMax;
-    view.dateValue = keptValue;
-    // Restore the live calendar's layout after rendering the two probe days.
-    [view layoutSubtreeIfNeeded];
-    [view displayIfNeeded];
+    NSBitmapImageRep *a, *b;
+    [live.superview addSubview:view positioned:NSWindowBelow relativeTo:live];
+    @try {
+        a = drawn(day);
+        b = drawn(other);
+    } @finally {
+        [view removeFromSuperview];
+    }
     if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh || a.bitsPerPixel != b.bitsPerPixel || a.bitsPerPixel < 24)
         return true;
     NSInteger w = a.pixelsWide, h = a.pixelsHigh, bpp = a.bitsPerPixel / 8;
@@ -354,7 +379,7 @@ bool waft_date_picker_day_point(void *handle, int year, int month, int day, doub
         return true;
     int mine = day < other ? 0 : 1;
     CGFloat scale = (CGFloat)w / NSWidth(view.bounds);
-    NSPoint origin = [view convertPoint:NSMakePoint(0, view.isFlipped ? 0 : NSHeight(view.bounds)) toView:nil];
+    NSPoint origin = [live convertPoint:NSMakePoint(0, live.isFlipped ? 0 : NSHeight(live.bounds)) toView:nil];
     *x = origin.x + (colFirst[mine] + colLast[mine] + 1) / 2.0 / scale;
     *y = NSHeight(picker.window.frame) - origin.y + (rowFirst[mine] + rowLast[mine] + 1) / 2.0 / scale;
     return true;
