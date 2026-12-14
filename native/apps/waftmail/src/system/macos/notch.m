@@ -57,6 +57,10 @@ bool waft_native_notch_showing(void) {
     return current != nil && current.panel.isVisible;
 }
 
+bool waft_native_notch_hovered(void) {
+    return current.hovered;
+}
+
 // ---- For tests/system_e2e.rs: the live panel's button pressed as a click presses it --------
 
 // Clicks the open panel's button (复制 or 打开链接): NSButton's own `performClick:`, which

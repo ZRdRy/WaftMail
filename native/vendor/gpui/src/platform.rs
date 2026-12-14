@@ -1936,10 +1936,16 @@ pub trait PlatformAtlas {
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool);
 
+    /// Discard glyphs outside the last scene only on per-window atlases.
+    /// Shared atlases cannot infer other windows' usage and keep all tiles.
+    /// The caller trims its lookup with the same predicate, so this operation
+    /// must leave the existing invalidation flag unchanged.
+    fn retain_window_glyphs(&self, _keep: &mut dyn FnMut(&AtlasTile) -> bool) {}
+
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize;
 
-    /// Returns `true` if the atlas was cleared or any glyph tile was removed
-    /// since the last call.
+    /// Returns `true` if the atlas was cleared or a glyph tile was removed
+    /// outside a coordinated window trim since the last call.
     fn take_glyphs_invalidated(&self) -> bool;
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
@@ -2047,10 +2053,23 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
     }
 
     pub fn remove_where(&mut self, mut predicate: impl FnMut(&AtlasKey) -> bool) {
+        if self.remove_tiles(|key, _| predicate(key)) {
+            self.glyphs_invalidated.mark();
+        }
+    }
+
+    pub fn retain_window_glyphs(&mut self, mut keep: impl FnMut(&AtlasTile) -> bool) {
+        self.remove_tiles(|key, tile| matches!(key, AtlasKey::Glyph(_)) && !keep(tile));
+        if self.tiles_by_key.capacity() > self.tiles_by_key.len().saturating_mul(2) {
+            self.tiles_by_key.shrink_to_fit();
+        }
+    }
+
+    fn remove_tiles(&mut self, mut predicate: impl FnMut(&AtlasKey, &AtlasTile) -> bool) -> bool {
         let backend = &mut self.backend;
         let mut removed_glyph = false;
         self.tiles_by_key.retain(|key, tile| {
-            if predicate(key) {
+            if predicate(key, tile) {
                 removed_glyph |= matches!(key, AtlasKey::Glyph(_));
                 backend.remove(*tile);
                 false
@@ -2058,9 +2077,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                 true
             }
         });
-        if removed_glyph {
-            self.glyphs_invalidated.mark();
-        }
+        removed_glyph
     }
 
     pub fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
@@ -2152,6 +2169,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
         self.state.lock().remove_where(predicate);
+    }
+
+    fn retain_window_glyphs(&self, keep: &mut dyn FnMut(&AtlasTile) -> bool) {
+        self.state.lock().retain_window_glyphs(keep);
     }
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
@@ -4115,7 +4136,18 @@ mod atlas_tests {
         assert!(invalidated.take());
         assert!(!invalidated.take());
 
+        let tile = state.get_or_insert_with(glyph.clone(), &mut build_tile)?.unwrap();
+        state.get_or_insert_with(image.clone(), &mut build_tile)?;
+        state.retain_window_glyphs(|candidate| *candidate == tile);
+        assert!(state.contains(&glyph));
+        assert!(!invalidated.take());
+        state.retain_window_glyphs(|_| false);
+        assert!(!invalidated.take());
+        assert!(!state.contains(&glyph));
+        assert!(state.contains(&image));
+
         state.clear(|_| {});
+        state.retain_window_glyphs(|_| false);
         assert!(invalidated.take());
         assert!(!invalidated.take());
         Ok(())

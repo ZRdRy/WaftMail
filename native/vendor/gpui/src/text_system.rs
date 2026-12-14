@@ -285,6 +285,16 @@ impl TextSystem {
         self.platform_text_system.forget_layout_caches();
     }
 
+    pub(crate) fn trim_raster_bounds(&self, mut keep: impl FnMut(&RenderGlyphParams) -> bool) {
+        let Some(mut bounds) = self.raster_bounds.try_write() else {
+            return;
+        };
+        bounds.retain(|params, _| keep(params));
+        if bounds.capacity() > bounds.len().saturating_mul(2) {
+            bounds.shrink_to_fit();
+        }
+    }
+
     /// Create a new TextSystem with the given platform text system.
     pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
         let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);

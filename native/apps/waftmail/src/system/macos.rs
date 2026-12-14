@@ -83,6 +83,8 @@ unsafe extern "C" {
     // macos/notch.m, for tests
     fn waft_native_notch_click() -> bool;
     fn waft_native_notch_hover(inside: bool);
+    #[cfg(feature = "e2e-drivers")]
+    fn waft_native_notch_hovered() -> bool;
     fn waft_native_notch_button_word() -> *mut c_char;
     fn waft_native_capture_opened_links(capture: bool);
     fn waft_native_opened_links() -> *mut c_char;
@@ -345,6 +347,11 @@ pub fn notch_click() -> bool {
 /// The pointer onto the live notch panel (`inside`) or off it.
 pub fn notch_hover(inside: bool) {
     unsafe { waft_native_notch_hover(inside) }
+}
+
+#[cfg(feature = "e2e-drivers")]
+pub fn notch_hovered() -> bool {
+    unsafe { waft_native_notch_hovered() }
 }
 
 /// The word on the live notch panel's button.

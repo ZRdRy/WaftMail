@@ -95,7 +95,12 @@ impl WaftApp {
             // 连接: the form opens, and its button row scrolls into view (`block: "nearest"`,
             // with the row's 24 px scroll margin below it).
             let _ = this.update(cx, |app, _| println!("{LINE} before 连接: offset={:.2}", scrolled_by(&app.settings.scroll)));
-            let _ = this.update_in(cx, |app, window, cx| app.webdav_toggle(window, cx));
+            let _ = this.update_in(cx, |app, window, cx| {
+                // Exercise a click during the page entrance even on a runner where
+                // loading the status took longer than the animation.
+                app.settings.page_shown = Instant::now();
+                app.webdav_toggle(window, cx);
+            });
             settle(&this, cx, "连接", |app| app.settings.webdav.show_setup() && app.settings.scroll.offset().y < px(0.)).await;
             // Drawn where it scrolled to.
             cx.background_executor().timer(Duration::from_millis(300)).await;

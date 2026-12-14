@@ -508,14 +508,21 @@ impl ElementCx<'_, '_> {
             frame_h - bg_size.height as f32,
         );
 
-        let transform = base_transform
-            * kurbo::Affine::translate((
+        // The outer background-clip still clips this layer to the CSS box.
+        // The SVG itself clips at its own positioned image viewport, even
+        // when a shape extends beyond the edge of its viewBox.
+        let placement = base_transform
+            * Affine::translate((
                 origin_rect.x0 + bg_pos.x * self.scale,
                 origin_rect.y0 + bg_pos.y * self.scale,
-            ))
-            * viewport;
-
-        self.context.draw_svg_image(scene, &svg.tree, transform);
+            ));
+        let image_rect = Rect::new(0.0, 0.0, bg_size.width * self.scale, bg_size.height * self.scale);
+        self.context.draw_svg_image(
+            scene,
+            &svg.tree,
+            placement * viewport,
+            Some((placement, image_rect)),
+        );
     }
 
     fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {

@@ -3102,6 +3102,39 @@ impl Window {
         }
     }
 
+    /// Reclaim glyphs after a navigation burst, without forcing a new frame.
+    /// Keep every tile the rendered scene can replay, even if its lookup was
+    /// already evicted from the bounded CPU cache. A tile ID is texture-local.
+    pub fn trim_idle_glyphs(&mut self, cx: &App) {
+        if !self.invalidator.not_drawing() || self.glyph_cache.entries.capacity() < 4096 {
+            return;
+        }
+        let scene = &self.rendered_frame.scene;
+        let mut visible = FxHashSet::default();
+        let mut record = |tile: &AtlasTile| {
+            visible.insert((tile.texture_id, tile.tile_id.0));
+        };
+        for sprite in &scene.monochrome_sprites {
+            record(&sprite.tile);
+        }
+        for sprite in &scene.subpixel_sprites {
+            record(&sprite.tile);
+        }
+        for sprite in &scene.polychrome_sprites {
+            record(&sprite.tile);
+        }
+        let keep = |tile: &AtlasTile| visible.contains(&(tile.texture_id, tile.tile_id.0));
+        self.sprite_atlas.retain_window_glyphs(&mut |tile| keep(tile));
+        let entries = &mut self.glyph_cache.entries;
+        entries.retain(|_, glyph| glyph.tile.as_ref().is_some_and(keep));
+        entries.shrink_to_fit();
+        // Raster bounds are shared. A separate compose window may still use them.
+        if cx.windows().len() == 1 {
+            self.text_system
+                .trim_raster_bounds(|params| entries.contains_key(params));
+        }
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;
@@ -12456,6 +12489,56 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, 0)));
         drop(image);
+    }
+
+    #[gpui::test]
+    fn idle_trim_preserves_replay_tiles_after_glyph_lookup_eviction(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+        cx.update(|window, cx| {
+            window.sprite_atlas = Arc::new(crate::HeadlessAtlas::default());
+            let key = |id| {
+                AtlasKey::Glyph(RenderGlyphParams {
+                    font_id: FontId(0),
+                    glyph_id: GlyphId(id),
+                    font_size: px(14.),
+                    subpixel_variant: Point::default(),
+                    scale_factor: 1.,
+                    is_emoji: false,
+                    subpixel_rendering: false,
+                    dilation: 0,
+                })
+            };
+            let tile = |id| {
+                window
+                    .sprite_atlas
+                    .get_or_insert_with(key(id), &mut || {
+                        Ok(Some((
+                            size(DevicePixels(8), DevicePixels(8)),
+                            Cow::Owned(vec![255; 64]),
+                        )))
+                    })
+                    .unwrap()
+                    .unwrap()
+            };
+            let visible = tile(1);
+            tile(2);
+            // A replayed view still owns this tile after the bounded map cleared.
+            window.rendered_frame.scene.monochrome_sprites.push(crate::MonochromeSprite {
+                order: 0,
+                tile: visible,
+                bounds: Default::default(),
+                content_mask: Default::default(),
+                animation: Default::default(),
+                color: Default::default(),
+                transformation: Default::default(),
+            });
+            window.glyph_cache.entries.reserve(8192);
+            window.trim_idle_glyphs(cx);
+            assert!(!window.sprite_atlas.take_glyphs_invalidated());
+            assert!(window.has_atlas_key(&key(1)));
+            assert!(!window.has_atlas_key(&key(2)));
+            assert_eq!(window.glyph_cache.entries.capacity(), 0);
+        });
     }
 
     #[gpui::test]

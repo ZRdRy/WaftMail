@@ -99,7 +99,8 @@ fn a_reply_archived_as_it_goes_out_ends_up_in_the_archive_under_its_subject() {
         .flat_map(|pause| [(true, pause), (false, pause)])
         .collect();
     let mut problems = Vec::new();
-    for (round, (archive_first, pause)) in orders.into_iter().enumerate() {
+    let held_round = orders.len();
+    for (round, (archive_first, pause)) in orders.into_iter().chain([(true, 0)]).enumerate() {
         let subject = format!("Budget question {round}");
         let id = format!("budget-{round}@example.test");
         imap.deliver_to_inbox(mail(&id, &subject));
@@ -126,7 +127,18 @@ fn a_reply_archived_as_it_goes_out_ends_up_in_the_archive_under_its_subject() {
             attachments: vec![],
         };
         let archive_it = || core.mutate_threads(&[thread.id.clone()], ThreadChange::Archive, false).unwrap();
-        if archive_first {
+        if round == held_round {
+            // The server moved the original. The sync has read Inbox but not yet read the
+            // new Archive UID. A reply queued in this gap can be stored before the original.
+            let (reached, waiting) = std::sync::mpsc::channel();
+            let (resume, paused) = tokio::sync::oneshot::channel();
+            imap.state.lock().unwrap().archive_fetch = Some((round + 1, reached, paused));
+            archive_it();
+            waiting.recv_timeout(Duration::from_secs(20)).expect("Archive fetch after MOVE");
+            assert!(core.get_thread_detail(&thread.id, false).unwrap().is_none(), "Inbox UID still present");
+            core.queue_delivery(reply, 0).unwrap();
+            resume.send(()).unwrap();
+        } else if archive_first {
             archive_it();
             std::thread::sleep(Duration::from_millis(pause));
             core.queue_delivery(reply, 0).unwrap();
@@ -138,7 +150,7 @@ fn a_reply_archived_as_it_goes_out_ends_up_in_the_archive_under_its_subject() {
         // Well under the background sync's minute: only the follow-ups of the two changes count.
         let settled = wait_for(&subject, Duration::from_secs(20), || {
             let waiting = core.count_pending_ops(Some(&account.id)).unwrap();
-            let in_inbox = core.list_threads(&inbox).unwrap().iter().any(|t| t.id == thread.id);
+            let in_inbox = core.list_threads(&inbox).unwrap().iter().any(|t| t.id == thread.id || t.subject == subject);
             let archived = core.list_threads(&archive).unwrap();
             let on_server = {
                 let state = imap.state.lock().unwrap();
@@ -158,6 +170,39 @@ fn a_reply_archived_as_it_goes_out_ends_up_in_the_archive_under_its_subject() {
             problems.push(format!(
                 "round {round} (archive first {archive_first}, pause {pause} ms): archive lists {archived:?}, the conversation holds {held:?}, sync {status:?}"
             ));
+        } else if round == held_round {
+            let archived_id = wait_for("the original and its newer sent reply together", Duration::from_secs(20), || {
+                let archived = core.list_threads(&archive).unwrap().into_iter().find(|t| t.subject == subject)?;
+                let detail = core.get_thread_detail(&archived.id, false).unwrap()?;
+                let original = detail.messages.iter().any(|m| !m.is_sent && m.remote_uid.is_some() && m.subject == subject);
+                let sent = detail.messages.last().is_some_and(|m| m.is_sent && m.subject == format!("Re: {subject}"));
+                (original && sent && core.count_pending_ops(Some(&account.id)).unwrap() == 0).then_some(archived.id)
+            }).unwrap();
+
+            // Inbox takes precedence over the original's Archive folder during the
+            // optimistic local change, and after the server gives it a fresh Inbox UID.
+            core.mutate_threads(&[archived_id], ThreadChange::Unarchive, false).unwrap();
+            let restored = || {
+                core.list_threads(&inbox).unwrap().iter().any(|t| t.subject == subject)
+                    && !core.list_threads(&archive).unwrap().iter().any(|t| t.subject == subject)
+            };
+            assert!(restored());
+            wait_for("the restored thread in Inbox", Duration::from_secs(20), || {
+                let new_uid = {
+                    let state = imap.state.lock().unwrap();
+                    let message_id = format!("Message-ID: <{id}>");
+                    let uid = |folder: &str| state.folder(folder).unwrap().messages.iter()
+                        .find(|m| String::from_utf8_lossy(&m.raw).contains(&message_id)).map(|m| m.uid);
+                    if uid("Archive").is_some() {
+                        return None;
+                    }
+                    uid("INBOX")?
+                };
+                let thread = core.list_threads(&inbox).unwrap().into_iter().find(|t| t.subject == subject)?;
+                let detail = core.get_thread_detail(&thread.id, false).unwrap()?;
+                let original = detail.messages.iter().any(|m| m.remote_uid == Some(i64::from(new_uid)) && m.subject == subject);
+                (original && core.count_pending_ops(Some(&account.id)).unwrap() == 0 && restored()).then_some(())
+            }).unwrap();
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");

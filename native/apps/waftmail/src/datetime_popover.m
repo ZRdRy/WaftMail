@@ -19,6 +19,9 @@ static const CGFloat kWindowBorderSize = 0.5;
 typedef void (*WaftDateChosen)(double ms);
 
 @interface WaftDatePickerWindow : NSWindow
+#ifdef WAFT_CALENDAR_TEST
+@property (nonatomic, strong) NSEvent *testPress;
+#endif
 @end
 
 @implementation WaftDatePickerWindow
@@ -47,6 +50,16 @@ typedef void (*WaftDateChosen)(double ms);
 {
     return YES;
 }
+
+#ifdef WAFT_CALENDAR_TEST
+// AppKit can poll the pointer between mouseDown and mouseUp while tracking a day.
+// The test posts window events without moving the system cursor. Keep polls in
+// this window consistent with those events for the duration of that press.
+- (NSPoint)mouseLocationOutsideOfEventStream
+{
+    return self.testPress ? self.testPress.locationInWindow : [super mouseLocationOutsideOfEventStream];
+}
+#endif
 @end
 
 @interface WaftDatePickerBackdrop : NSView
@@ -229,16 +242,24 @@ int waft_date_picker_click(void *handle, double x, double y)
     // The picker follows the press in a loop of its own that waits for the release, as AppKit
     // controls do: the release is queued first, for that loop to find, or the press never
     // returns (where the system reports no button down, as on CI's machines, the loop waits).
-    [NSApp postEvent:up atStart:YES];
-    [window sendEvent:down];
-    // Where the press was taken without such a loop (a click recogniser, which waits for the
-    // release through the window), the release is still queued: it goes the same way now.
-    // 1: the press's loop took the release; 2: it was handed over here.
-    NSEvent *left = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
-    if (!left)
-        return 1;
-    [window sendEvent:left];
-    return 2;
+#ifdef WAFT_CALENDAR_TEST
+    picker.window.testPress = down;
+#endif
+    @try {
+        [NSApp postEvent:up atStart:YES];
+        [window sendEvent:down];
+        // If the press didn't start a tracking loop, dispatch our release through
+        // the window. Never dequeue a different window's or a user's mouse-up.
+        NSEvent *left = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:NO];
+        if (left != up)
+            return 1;
+        [window sendEvent:[NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]];
+        return 2;
+    } @finally {
+#ifdef WAFT_CALENDAR_TEST
+        picker.window.testPress = nil;
+#endif
+    }
 }
 
 // The class of the view under `x`, `y` (from the calendar's top left), for the test's log.
@@ -295,6 +316,9 @@ bool waft_date_picker_day_point(void *handle, int year, int month, int day, doub
     view.minDate = keptMin;
     view.maxDate = keptMax;
     view.dateValue = keptValue;
+    // Restore the live calendar's layout after rendering the two probe days.
+    [view layoutSubtreeIfNeeded];
+    [view displayIfNeeded];
     if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh || a.bitsPerPixel != b.bitsPerPixel || a.bitsPerPixel < 24)
         return true;
     NSInteger w = a.pixelsWide, h = a.pixelsHigh, bpp = a.bitsPerPixel / 8;

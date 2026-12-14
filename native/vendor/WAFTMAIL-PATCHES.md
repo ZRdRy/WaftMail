@@ -521,6 +521,13 @@ blitz-paint draws it (`render/broken_image.rs`).
     spacing and list indents.
 
 ## stylo
+
+- **Bounded scratch buffers** (`traversal_buffer.rs`, `sharing/mod.rs`, `bloom.rs`).
+  GCD workers may exit after a single message. Each traversal owns its buffers
+  until the existing destructors clear the entries, even on a different thread.
+  Each pool keeps at most eight idle allocations across all workers. Contended
+  and unwinding returns free their storage. This removes the permanent per-worker
+  allocations from the upstream thread-local caches.
 - **Exact font sizes** (`values/specified/font.rs` `FontSize::quantize_font_size`). Gecko
   snaps a computed font size under 1024px to whole 1/60px app units; WebKit keeps it as
   computed. An `<h3>` (`1.17em`) in 14.5px text was 16.9667px instead of 16.965px, so its
@@ -677,6 +684,9 @@ blitz-paint draws it (`render/broken_image.rs`).
   font at 14.5, 16 and 20px with no `lang`, `zh-CN` and `en`: 135 of 135 match (54 before;
   Thai was 18px instead of 22px at 16px).
 
+- **ICU iterator lifetime** (`webkit_line_break.rs`). The Apple line breaker
+  closes each handle on eviction, error or worker exit. Each thread caches at
+  most eight language variants, detached from the caller's UTF-16 storage.
 - **WebKit's line breaking** (`webkit_line_break.rs`, `webkit_break_table.rs`,
   `AnalysisOptions::line_breaking`). With `LineBreaking::WebKit`, soft wrap opportunities
   are found as WebKit's `BreakablePositions` does: a break before each breakable space run
@@ -968,6 +978,12 @@ blitz-paint draws it (`render/broken_image.rs`).
   axis before it is compared with the default, so a pinned instance keeps its weight.
 
 ## gpui
+
+- **Idle glyph trimming** (`window.rs`, `platform.rs`, `text_system.rs`,
+  `gpui_platform_apple/src/metal_atlas.rs`). When the reader evicts old bodies,
+  large glyph maps shrink to the current scene. The per-window Metal atlas
+  keeps the texture and tile IDs of all three sprite lists, including emoji
+  and cached views. Only glyphs can be evicted. Shared atlases opt out.
 - **Glyphs where WebKit draws them on macOS** (`text_system/waftmail_glyph_position.rs`,
   `window.rs` `paint_glyph`). Core Graphics, as WebKit uses it, rounds each glyph's horizontal
   position down to one of `n` evenly spaced positions in its device pixel, `n` being
@@ -1348,6 +1364,12 @@ blitz-paint draws it (`render/broken_image.rs`).
   run's `documents` step drops files after the From picker's keystrokes.
 
 ## gpui_platform_apple
+
+- **Core Text descriptor ownership** (`text_system.rs`). Per-family lookups
+  use the same Create-rule wrapper as `all_font_names`. The attributes,
+  face order and native handle type match zed-font-kit 0.3.0. A regression
+  compares the set and order of PostScript names with the original source,
+  including Chinese, UI, emoji and missing families.
 - **Shaders for older macOS** (`shaders.metal`, `build.rs`). `QuadFragmentInput` and
   `PathTileFragmentInput` carry the prepared background as three flat fields
   (`background_color0`, `background_color1`, `background_tag`) instead of a nested
@@ -1764,6 +1786,24 @@ and 2x, gave 224 matching heights and 223 pixel differences below 1%. The dark
 521px 1x case for fixture 04 measured 1.020%. The table frame and scroll width
 corrections reduced six differences at 2x and left the other 218 unchanged.
 
+## SVG background edges, inline shadows and overlapping table rows
+
+In `blitz-paint/src/render/background.rs` and `render.rs`, the SVG background's
+existing isolation layer clips to its positioned CSS image viewport. This keeps
+shapes inside the image even on a taller table cell. The surrounding CSS box
+still applies its own clip. The image's viewBox mapping stays inside that
+viewport, and ordinary image elements keep their existing clip.
+
+`render/inline_box.rs` draws shadows on inline fragments, including transparent
+spans. `render/box_shadow.rs` paints a spread-only outer shadow that needs its
+centre cut out as one even-odd ring. An in-flow block extending above its cell
+can overlap a preceding row. In that case `render.rs` paints block backgrounds
+before inline content in the table subtree. Positioned elements and composited
+groups stay intact, and ordinary tables retain a single pass.
+
+The `inline_backgrounds` mail-html tests inspect the recorded clip, shadow
+centre and command order, including positioned and translucent overlaps.
+
 ## Releasing reader resources and restoring the X11 client origin
 
 - GPUI's existing layout-cache reset also calls a default no-op platform hook. Core Text
@@ -1773,7 +1813,14 @@ corrections reduced six differences at 2x and left the other 218 unchanged.
   headless regression draws a blurred, a plain and a blurred frame on the same renderer.
 - X11 supplies StaticGravity alongside the existing position and size hints. The saved
   origin refers to the client in root coordinates. Run 49288665433 showed Openbox adding
-  (1, 22) on each launch. The native window placement test now runs in the blocking suite.
+  (1, 22) on each launch. With gravity alone, a later real ConfigureNotify could replace
+  the requested (100, 200) with the client's (1, 22) inside its decoration frame.
+  `src/linux/x11/client.rs` passes the full event to `window.rs`. Synthetic notifications
+  supply root coordinates directly. For real notifications, TranslateCoordinates maps
+  the client origin to the root, queued alongside GetGeometry. A failed translation
+  retains the last valid origin. A move and resize in one event update both values.
+  The blocking regression is `the_window_opens_where_it_was_on_a_screen_that_is_there`
+  in the native system tests, running under Openbox on Linux.
 
 ## Deterministic scaled bounds
 

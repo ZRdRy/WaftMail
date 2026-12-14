@@ -21,7 +21,8 @@ fn main() {
         return;
     }
     let src = desktop.join("src");
-    if std::env::var_os("CARGO_FEATURE_E2E_DRIVERS").is_some() {
+    let test_drivers = std::env::var_os("CARGO_FEATURE_E2E_DRIVERS").is_some();
+    if test_drivers {
         let ime = manifest.join("src/app/compose_ime.m");
         println!("cargo:rerun-if-changed={}", ime.display());
         cc::Build::new().file(ime).flag("-fobjc-arc").compile("waft_compose_ime_test");
@@ -56,7 +57,11 @@ fn main() {
     // The date field's calendar, AppKit's NSDatePicker as WebKit shows it (src/datetime_popover.m).
     let picker = manifest.join("src/datetime_popover.m");
     println!("cargo:rerun-if-changed={}", picker.display());
-    cc::Build::new().file(&picker).flag("-fobjc-arc").compile("waft_native_date_picker");
+    let mut calendar = cc::Build::new();
+    if test_drivers {
+        calendar.define("WAFT_CALENDAR_TEST", "1");
+    }
+    calendar.file(&picker).flag("-fobjc-arc").compile("waft_native_date_picker");
     // A text field's menu, as WebKit shows it (src/text_menu.m).
     let text_menu = manifest.join("src/text_menu.m");
     println!("cargo:rerun-if-changed={}", text_menu.display());

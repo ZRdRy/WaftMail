@@ -64,7 +64,7 @@ use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
+    RequestFrameOptions, ScrollDelta, TouchPhase, WindowButtonLayout, WindowParams,
     WindowVisibility, point, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
@@ -1042,19 +1042,9 @@ impl X11Client {
                 }
             }
             Event::ConfigureNotify(event) => {
-                let bounds = Bounds {
-                    origin: Point {
-                        x: event.x.into(),
-                        y: event.y.into(),
-                    },
-                    size: Size {
-                        width: event.width.into(),
-                        height: event.height.into(),
-                    },
-                };
                 let window = self.get_window(event.window)?;
                 window
-                    .set_bounds(bounds)
+                    .configure_notify(event)
                     .context("X11: Failed to set window bounds")
                     .log_err();
             }

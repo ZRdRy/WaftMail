@@ -329,6 +329,7 @@ impl WaftApp {
             cx.background_executor().timer(Duration::from_secs(15)).await;
             let _ = this.update(cx, |app, cx| {
                 if app.trim_reader_history() {
+                    app.with_main_window(cx, |_, window, cx| window.trim_idle_glyphs(cx));
                     // Reading many distinct bodies also warms the database page caches.
                     // Only shrink after actually evicting history, never per message.
                     // A busy connection can delay this work, so keep it off the UI thread.

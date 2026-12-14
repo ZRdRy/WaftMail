@@ -491,7 +491,6 @@ mod system_icu {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::ffi::{c_char, c_void};
-    use std::collections::HashMap;
 
     use parlance::LineBreak;
 
@@ -510,17 +509,26 @@ mod system_icu {
             status: *mut i32,
         ) -> *mut c_void;
         fn ubrk_setText(iterator: *mut c_void, text: *const u16, length: i32, status: *mut i32);
+        fn ubrk_close(iterator: *mut c_void);
         fn ubrk_first(iterator: *mut c_void) -> i32;
         fn ubrk_next(iterator: *mut c_void) -> i32;
     }
 
     struct Iterator(*mut c_void);
 
+    impl Drop for Iterator {
+        fn drop(&mut self) {
+            // SAFETY: sole owner of a non-null handle returned by ubrk_open.
+            unsafe { ubrk_close(self.0) };
+        }
+    }
+
+    // Language tags come from arbitrary messages. Keep the most recently used
+    // locales and close their ICU handles on eviction or worker exit.
+    const MAX_ITERATORS: usize = 8;
     std::thread_local! {
-        // One iterator per locale, reused with `ubrk_setText`. Never closed: there are few
-        // locales, and they live as long as the thread.
-        static ITERATORS: core::cell::RefCell<HashMap<String, Iterator>> =
-            core::cell::RefCell::new(HashMap::new());
+        static ITERATORS: core::cell::RefCell<Vec<(String, Iterator)>> =
+            const { core::cell::RefCell::new(Vec::new()) };
     }
 
     /// The ICU locale WebKit gives its line break iterator (`makeLocaleWithBreakKeyword`):
@@ -557,8 +565,10 @@ mod system_icu {
         let locale = locale(config);
         ITERATORS.with(|iterators| {
             let mut iterators = iterators.borrow_mut();
-            let iterator = match iterators.get(&locale) {
-                Some(iterator) => iterator.0,
+            // A checked-out handle must be dropped before the text on any
+            // error or panic. Cache it only after detaching the borrowed slice.
+            let handle = match iterators.iter().position(|(key, _)| *key == locale) {
+                Some(index) => iterators.remove(index).1,
                 None => {
                     let mut name: Vec<u8> = locale.as_bytes().to_vec();
                     name.push(0);
@@ -573,13 +583,17 @@ mod system_icu {
                             &mut status,
                         )
                     };
-                    if status > 0 || iterator.is_null() {
+                    if iterator.is_null() {
                         return None;
                     }
-                    iterators.insert(locale.clone(), Iterator(iterator));
-                    iterator
+                    let handle = Iterator(iterator);
+                    if status > 0 {
+                        return None;
+                    }
+                    handle
                 }
             };
+            let iterator = handle.0;
             let mut status = 0;
             // SAFETY: `utf16` outlives the iteration below; the iterator is this thread's.
             unsafe { ubrk_setText(iterator, utf16.as_ptr(), length, &mut status) };
@@ -595,11 +609,42 @@ mod system_icu {
                 boundary = unsafe { ubrk_next(iterator) };
             }
             // Don't leave a pointer to the freed text behind.
-            let empty = [0_u16; 1];
-            // SAFETY: a valid (empty) text.
-            unsafe { ubrk_setText(iterator, empty.as_ptr(), 0, &mut status) };
+            static EMPTY: [u16; 1] = [0];
+            // SAFETY: static storage remains valid between calls.
+            unsafe { ubrk_setText(iterator, EMPTY.as_ptr(), 0, &mut status) };
+            if status <= 0 {
+                if iterators.len() == MAX_ITERATORS {
+                    iterators.remove(0);
+                }
+                iterators.push((locale, handle));
+            }
             Some(boundaries)
         })
+    }
+
+    #[test]
+    fn language_churn_evicts_old_handles_and_preserves_character_indices() {
+        std::thread::spawn(|| {
+            let text = ['中', '🌊', '文'];
+            for tag in ["zh", "fr", "es", "ar", "de", "th", "ja", "en", "ko", "zh"] {
+                let config = LineBreakConfig {
+                    language: Some(parlance::Language::parse(tag).unwrap()),
+                    ..Default::default()
+                };
+                let split = boundaries(&text, &config).unwrap();
+                assert_eq!(split.first(), Some(&0));
+                assert_eq!(split.last(), Some(&text.len()));
+                assert!(split.windows(2).all(|pair| pair[0] < pair[1]));
+            }
+            ITERATORS.with(|cache| {
+                let cache = cache.borrow();
+                assert_eq!(cache.len(), MAX_ITERATORS);
+                assert_eq!(cache.last().unwrap().0, "zh");
+                assert!(!cache.iter().any(|(name, _)| name == "fr"));
+            });
+        })
+        .join()
+        .unwrap();
     }
 }
 

@@ -77,7 +77,8 @@ impl ElementCx<'_, '_> {
                     border.border_right_style,
                     border.border_right_width.0.to_f32_px(),
                 );
-            if background == Color::TRANSPARENT && !has_border {
+            let has_shadow = !style.get_effects().box_shadow.0.is_empty();
+            if background == Color::TRANSPARENT && !has_border && !has_shadow {
                 continue;
             }
 
@@ -199,10 +200,36 @@ impl ElementCx<'_, '_> {
                 .0
                 .iter()
                 .any(|image| !matches!(image, style::values::generics::image::GenericImage::None));
-            if has_image {
+            if has_image || has_shadow {
                 let mut cx = self.context.element_cx(node, *node.final_layout(), self.transform, None);
                 cx.frame = frame.clone();
+                // WAFTMAIL: an inline's shadow belongs to the fragment's font
+                // box, including padding and borders. Slice the shadow at open
+                // edges when the same inline continues on another line.
+                if has_shadow {
+                    let reach = super::UNCLIPPED_REACH;
+                    let slice = Rect::new(
+                        border_box.x0 - if left_present { reach } else { 0.0 },
+                        border_box.y0 - reach,
+                        border_box.x1 + if right_present { reach } else { 0.0 },
+                        border_box.y1 + reach,
+                    );
+                    self.context.layer_manager.maybe_with_layer(
+                        scene,
+                        !left_present || !right_present,
+                        peniko::BlendMode::default(),
+                        1.0,
+                        self.transform,
+                        &slice,
+                        None,
+                        None,
+                        |scene| cx.draw_outset_box_shadow(scene),
+                    );
+                }
                 cx.draw_background(scene);
+                if has_shadow {
+                    cx.draw_inset_box_shadow(scene);
+                }
             } else if background != Color::TRANSPARENT {
                 scene.fill(
                     Fill::NonZero,

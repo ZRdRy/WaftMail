@@ -175,7 +175,9 @@ and incomplete rounds even if the process stayed up.
 
 The default regression limit is 1 MiB/min over the second half, for both the main process
 and the total. Set `--max-growth` to use a different slope limit. This is a screening threshold.
-Inspect `leaks-main.txt`, peak, five-minute medians and the tail after activity separately.
+The audit also requires a readable `leaks-main.txt` from the standard stability run and
+reports its block and byte counts separately. Inspect allocation stacks, peak, five-minute
+medians and the tail after activity before drawing conclusions about retained memory.
 Run `python3 -m unittest discover -s scripts/bench -p test_check_stability.py` for synthetic tests.
 
 ### 7. `nobrowser.py`

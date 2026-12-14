@@ -181,19 +181,24 @@ pub(super) fn row_bounds(app: &WaftApp, id: &str) -> Option<gpui::Bounds<Pixels>
 
 /// The row scrolled into view (as a person scrolls to it), and its bounds once drawn there.
 pub(super) async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, id: &str) -> Step<gpui::Bounds<Pixels>> {
-    let ix = this
-        .update(cx, |app, cx| {
+    // A completed move can replace the Inbox rows before the virtual list
+    // measures them. Wait for a frame and look up the same thread again,
+    // since a refresh may also have changed its index in the meantime.
+    let painted = std::rc::Rc::new(std::cell::Cell::new(false));
+    this
+        .update_in(cx, |app, window, cx| {
             let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)));
             if let Some(ix) = ix {
                 app.list_state.scroll_to_reveal_item(ix);
+                let painted = painted.clone();
+                window.on_next_frame(move |_, _| painted.set(true));
                 cx.notify();
             }
             ix
         })
         .map_err(gone)?
         .ok_or_else(|| format!("row {id} isn't listed"))?;
-    pause(cx, 80).await;
-    let _ = ix;
+    wait_until(this, cx, &format!("row {id} to be drawn"), |app| painted.get() && row_bounds(app, id).is_some()).await?;
     this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))
 }
 

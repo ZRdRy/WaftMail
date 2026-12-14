@@ -85,8 +85,11 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
         .map_err(gone)?
         .ok_or("the calendar closed")?
         .ok_or_else(|| format!("the calendar doesn't show {day}"))?;
-    let how = this.update(cx, |app, _| calendar(app, |c| c.click(point.0, point.1))).map_err(gone)?.ok_or("the calendar closed")?;
-    println!("[calendar-e2e] click {how}");
+    let (how, picked) = this
+        .update(cx, |app, _| calendar(app, |c| (c.click(point.0, point.1), c.shown_value())))
+        .map_err(gone)?
+        .ok_or("the calendar closed")?;
+    println!("[calendar-e2e] click {how}, picker {picked:?}");
     let started = Instant::now();
     loop {
         cx.background_executor().timer(Duration::from_millis(50)).await;

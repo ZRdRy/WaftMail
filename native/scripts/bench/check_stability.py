@@ -3,10 +3,19 @@ import argparse
 from collections import Counter
 import json
 import math
+import re
 from pathlib import Path
 import sys
 
 import analyze
+
+
+def leak_summary(report):
+    """Return only Apple's aggregate counts. Never print raw memory or paths."""
+    match = re.search(r"(?m)^Process [0-9]+: ([0-9]+) leaks? for ([0-9]+) total leaked bytes?\.", report)
+    if not match:
+        raise ValueError("leaks report has no process summary")
+    return dict(blocks=int(match[1]), bytes=int(match[2]))
 
 
 def audit(metrics, events, ticks, max_growth):
@@ -42,6 +51,8 @@ def audit(metrics, events, ticks, max_growth):
             loops.append(Counter())
         if loops:
             key = fields.get("kind") if name == "open" else name
+            if name == "open":
+                loops[-1]["opens"] += 1
             if name == "translate":
                 key += "-" + fields.get("dir", "")
             loops[-1][key] += 1
@@ -49,7 +60,7 @@ def audit(metrics, events, ticks, max_growth):
                 problems.append(f"round {len(loops)} did not load all eight photos")
     if not loops:
         problems.append("no workload rounds")
-    expected = {"read": 40, "complex": 3, "simple": 3, "compose-open": 2, "compose-close": 2,
+    expected = {"opens": 53, "image": 5, "translate": 2, "read": 40, "complex": 3, "simple": 3, "compose-open": 2, "compose-close": 2,
                 "settings-open": 2, "settings-close": 2, "translate-on": 2, "translate-off": 2,
                 "images": 5, "scroll": 1}
     for index, counts in enumerate(loops, 1):
@@ -58,7 +69,9 @@ def audit(metrics, events, ticks, max_growth):
                 problems.append(f"round {index}: {counts[name]} {name} events, expected {count}")
         if counts["account"] < 2:
             problems.append(f"round {index} did not switch accounts")
-    result = {"rounds": len(loops), "samples": len(samples), "max_growth_mib_min": max_growth}
+    result = {"rounds": len(loops), "samples": len(samples), "max_growth_mib_min": max_growth,
+              "opens": sum(counts["opens"] for counts in loops),
+              "photo_messages": sum(counts["images"] for counts in loops)}
     for name in ("activity_s", "first5", "last5", "peak", "fallback", "trend_second_half", "main_trend_second_half"):
         value = metrics.get(name)
         if value is None or not math.isfinite(value):
@@ -82,6 +95,7 @@ def main():
     try:
         result = audit(analyze.run_metrics(d, "audit"), analyze.parse_events(d / "stderr.log"),
                        analyze.load_samples(d / "samples.csv", "native"), args.max_growth)
+        result["leaks_report"] = leak_summary((d / "leaks-main.txt").read_text())
     except (OSError, ValueError, KeyError, IndexError) as e:
         parser.error(str(e))
     print(json.dumps(result, indent=2))

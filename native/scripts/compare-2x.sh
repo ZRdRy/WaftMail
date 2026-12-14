@@ -8,7 +8,7 @@
 # Usage: scripts/compare-2x.sh <theme> [filter] [--scale S] [--width W]
 # Pass --width for narrow mail. It enables WebKit fitting at the final column width.
 # WAFT_COMPARE_OUT=dir writes there instead of target/compare-2x.
-# --scale 1 gives compare.sh's numbers (the off-screen drawing adds no difference of its own).
+# compare.sh delegates here at --scale 1.
 # Uses waftmail-reader-snapshot and image-diff as built, from target/release, or from
 # $WAFT_ARTIFACTS when set (the test lane's own build: it opens no window, so it may run there
 # with WAFT_LANE=test); WAFT_READER_BIN=<path> picks another reader-snapshot. The run holds a

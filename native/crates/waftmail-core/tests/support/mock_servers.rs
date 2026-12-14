@@ -172,6 +172,8 @@ pub struct ImapState {
     pub lose_next_append_reply: bool,
     /// The next UID MOVE is carried out but the connection drops before its confirmation.
     pub lose_next_move_reply: bool,
+    /// Pause the first UID FETCH in Archive after a MOVE has populated it.
+    pub archive_fetch: Option<(usize, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     /// UID STORE is refused (`NO`) while set, changing nothing.
     pub refuse_store: bool,
     /// The password LOGIN takes from now on, in place of the one the server started with (a
@@ -420,6 +422,17 @@ async fn imap_session(
             }
             "CLOSE" | "UNSELECT" => selected = None,
             "UID FETCH" => {
+                if selected.as_deref() == Some("Archive") {
+                    let pause = {
+                        let mut st = state.lock().unwrap();
+                        let count = st.folder("Archive").unwrap().messages.len();
+                        st.archive_fetch.take_if(|(min, _, _)| count >= *min)
+                    };
+                    if let Some((_, reached, resume)) = pause {
+                        let _ = reached.send(());
+                        let _ = resume.await;
+                    }
+                }
                 let st = state.lock().unwrap();
                 let folder = st.folder(selected.as_deref().unwrap_or_default()).unwrap();
                 let max = folder.uid_next.saturating_sub(1);

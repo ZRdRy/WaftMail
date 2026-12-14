@@ -904,6 +904,14 @@ async fn watch_notch(core: waftmail_core::Core, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(Duration::from_millis(100)).await;
         let now = super::macos::notch_showing();
+        // This case measures the 15-second unattended notification. A real pointer
+        // resting over the panel pauses its timer indefinitely. Send a local exit
+        // only on actual hover: every exit gives the panel another kAfterLeave.
+        #[cfg(feature = "e2e-drivers")]
+        if now && super::macos::notch_hovered() {
+            super::macos::notch_hover(false);
+            println!("system: background notch pointer exited");
+        }
         if now == was {
             continue;
         }

@@ -1,9 +1,10 @@
 use super::ElementCx;
 use super::background::get_cyclic;
 use crate::color::{Color, ToColorColor as _};
-use anyrender::{BoxShadowKind, NonUniformRoundedRect, PaintScene};
+use anyrender::{AntiAliasing, BoxShadowKind, NonUniformRoundedRect, PaintScene};
 use blitz_dom::CopyStyleGetters;
-use kurbo::Vec2;
+use kurbo::{Shape, Vec2};
+use peniko::Fill;
 use style::properties::generated::longhands::background_clip::single_value::computed_value::T as StyloBackgroundClip;
 use style::values::computed::BoxShadow;
 
@@ -84,6 +85,25 @@ impl ElementCx<'_, '_> {
         let spread = shadow.spread.px() as f64 * self.scale;
         // The standard deviation of a CSS shadow's blur is half of its blur radius
         let std_dev = shadow.base.blur.px() as f64 * self.scale / 2.0;
+
+        // WAFTMAIL: the centre of a spread-only shadow must stay transparent.
+        // A single ring works on renderers whose shadow primitive assumes
+        // that the box's own background will cover the centre.
+        if matches!(kind, BoxShadowKind::Outset) && std_dev == 0.0 && offset == Vec2::ZERO {
+            if spread > 0.0 {
+                let mut ring = box_shape.spread(spread).to_path(0.1);
+                ring.extend(box_shape.path_elements(0.1));
+                scene.fill(
+                    Fill::EvenOdd,
+                    self.transform,
+                    shadow_color,
+                    None,
+                    &ring,
+                    AntiAliasing::Enabled,
+                );
+            }
+            return;
+        }
 
         scene.draw_box_shadow(
             self.transform,

@@ -149,6 +149,13 @@ jobs:
       - name: Check the test lists
         run: scripts/ci/test-lists.sh check
 
+      - name: Test the traversal buffer pool and stability checks
+        if: matrix.gpui_tests
+        run: |
+          rustc --edition=2024 --test vendor/stylo/traversal_buffer.rs -o "$RUNNER_TEMP/traversal-buffer"
+          "$RUNNER_TEMP/traversal-buffer"
+          python3 -B -m unittest discover -s scripts/bench -p test_check_stability.py
+
       # The updater compares this version with the release's (scripts/ci/check-version.sh).
       - name: Check the version is the desktop app's
         run: sh scripts/ci/check-version.sh
@@ -260,9 +267,8 @@ jobs:
           pnpm install --frozen-lockfile
           npx -y playwright@1.65.1 install webkit
           node native/scripts/export-frames.mjs
-      # One sample at a time, so that a sample the tool cannot draw (run 49126223163: a frame
-      # taller than the paravirtual GPU's 16384px textures at the runner's 1x scale) is
-      # reported as such and the others are still compared. Every sample is in the summary.
+      # The full-width comparison uses strips above the Metal texture limit.
+      # Preserve the per-sample result even if another sample fails to render.
       - name: Compare the reader samples with WebKit
         if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
         continue-on-error: true
@@ -301,11 +307,58 @@ jobs:
           for theme, slug, error in failed:
               print(f"- {theme} `{slug}`: {error}")
           PY
+      # Keep the runner's actual WebKit metrics with the comparisons. The
+      # hosted macOS 26 and local macOS 27 engines can differ in line height.
+      - name: Measure WebKit and native line heights at both display scales
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          python3 scripts/ci/line-metrics.py --out target/compare/line-metrics.json
+      - name: Compare fitted mail at 375 and 521 pixels
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          mkdir -p target/compare/columns
+          for theme in light dark; do
+            for width in 375 521; do
+              for scale in 1 2; do
+                key="$theme-$width-${scale}x"
+                out="target/compare/columns/$key"
+                WAFT_COMPARE_OUT="$out" scripts/compare-2x.sh "$theme" fixture- --width "$width" --scale "$scale"
+                cp "$out/summary.$theme.jsonl" "target/compare/summary.$key.jsonl"
+              done
+            done
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, statistics
+          from pathlib import Path
+          root = Path("target/compare")
+          print("| Narrow column | compared | same size | under 1% | mean % | worst % |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for theme in ("light", "dark"):
+              expected = {p.name.removesuffix(f".{theme}.html")
+                          for p in Path("target/frames").glob(f"fixture-*.{theme}.html")}
+              if not expected:
+                  raise SystemExit(f"No {theme} fixture frames")
+              for width in (375, 521):
+                  for scale in (1, 2):
+                      key = f"{theme}-{width}-{scale}x"
+                      rows = [json.loads(s) for s in (root / f"summary.{key}.jsonl").read_text().splitlines()]
+                      if len(rows) != len(expected) or {r["slug"] for r in rows} != expected:
+                          raise SystemExit(f"Incomplete comparison for {key}")
+                      diffs = [r["differingPct"] for r in rows]
+                      same = sum(r["baseline"] == r["native"] for r in rows)
+                      print(f"| {key} | {len(rows)} | {same} | {sum(d < 1 for d in diffs)} | "
+                            f"{statistics.mean(diffs):.3f} | {max(diffs):.3f} |")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.compare && (success() || failure())
         with:
           name: reader-compare-${{ matrix.target }}
-          path: native/target/compare/summary.*.jsonl
+          path: |
+            native/target/compare/summary.*.jsonl
+            native/target/compare/line-metrics.json
+            native/target/compare/each/corpus-text-only/*.boxes.json
+            native/target/compare/each/corpus-plain-paragraphs/*.boxes.json
+            native/target/compare/each/corpus-declares-a-dark-scheme/*.boxes.json
           if-no-files-found: ignore
           retention-days: 7
 

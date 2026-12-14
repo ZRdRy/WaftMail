@@ -19,7 +19,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'This installs the app for the current user: GitHub-hosted runners only.'
 }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
@@ -53,6 +53,9 @@ $binary = Join-Path $installDir 'waftmail-native.exe'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $senderClass = "HKCU:\Software\Classes\AppUserModelId\$identifier"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $senderClass)) {
+    throw 'The test flavour is already registered on this runner.'
+}
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -190,7 +193,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The installed binary has test features or e2e drivers.' }
     Step "Installed $product into $installDir."
 
-    Wait-Window 'data-dir' @('--data-dir', $data)
+    Wait-Window 'data-dir' @('--data-dir', ('"{0}"' -f $data))
     if (!(Test-Path -LiteralPath (Join-Path $data 'waftmail.sqlite') -PathType Leaf)) { throw 'No database in the --data-dir.' }
 
     # No arguments: an installed copy of the test flavour keeps its mail in its own folder.
@@ -204,11 +207,12 @@ try {
 import json, pathlib, sqlite3, sys
 mode, directory, version = sys.argv[1:]
 db = pathlib.Path(directory) / 'waftmail.sqlite'
+marker = {'version': version, 'directory': db.parent.name}
 with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     if mode == 'write':
-        conn.execute('INSERT INTO kv_settings(key,value_json) VALUES (?,?)', ('ci.windows_upgrade', json.dumps(version)))
+        conn.execute('INSERT INTO kv_settings(key,value_json) VALUES (?,?)', ('ci.windows_upgrade', json.dumps(marker)))
     row = conn.execute("SELECT value_json FROM kv_settings WHERE key='ci.windows_upgrade'").fetchone()
-    if not row or json.loads(row[0]) != version or conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
+    if not row or json.loads(row[0]) != marker or conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
         raise RuntimeError("test data missing or damaged after " + mode)
 '@
     foreach ($dir in @($data, $defaultData)) {
@@ -222,7 +226,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     # the installer left them.
     $snapshot = {
         param([string]$Directory)
-        Get-ChildItem -LiteralPath $Directory -Recurse -File | Sort-Object FullName |
+        Get-ChildItem -LiteralPath $Directory -Recurse -File -Force | Sort-Object FullName |
             ForEach-Object { "$($_.FullName.Substring($Directory.Length)) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
     }
     $dataBefore = (& $snapshot $data) -join "`n"
@@ -234,15 +238,19 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     $updaterDir = Join-Path ([IO.Path]::GetTempPath()) "$product-$version-updater-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
     New-Item -ItemType Directory -Force -Path $updaterDir | Out-Null
     $downloaded = Join-Path $updaterDir "$product-$version-installer.exe"
-    Copy-Item -LiteralPath $Installer -Destination $downloaded
     $env:WAFT_NSIS_TEST_PACKAGE = $Installer
     $env:WAFT_NSIS_DOWNLOAD = $downloaded
     $env:WAFT_NSIS_VERSION = $version
     $env:WAFT_NSIS_PREVIOUS = $previous
     $env:CARGO_PROFILE_RELEASE_STRIP = 'true'
     Step 'Verify the actual NSIS bytes with a disposable minisign key and the native updater'
-    & cargo test --release --locked -p waftmail-core --features test-updater --test windows_package_upgrade -- --ignored --exact verify_windows_test_installer --nocapture
-    if ($LASTEXITCODE -ne 0) { throw 'Installer signature or version verification failed.' }
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot '..\..')
+    try {
+        & cargo test --release --locked -p waftmail-core --features test-updater --test windows_package_upgrade -- --ignored --exact verify_windows_test_installer --nocapture
+    } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $downloaded -PathType Leaf)) {
+        throw 'The updater test did not stage and verify the NSIS installer.'
+    }
     # Only the installer is waited for (not Start-Process -Wait, which also waits for the app it starts).
     $code = Invoke-Setup 'update' $downloaded "/P /UPDATE /R /ARGS --data-dir `"$restartData`""
     if ($code -ne 0) { throw "The update failed (exit code $code)." }
@@ -262,6 +270,9 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     })
     if ($entries.Count -ne 1) { throw "After the update there are $($entries.Count) uninstall entries for $product, not one." }
     if ($entries[0].DisplayVersion -ne $version) { throw "Installation did not advance from $previous to $version." }
+    if ((Get-ItemPropertyValue -LiteralPath $senderClass -Name DisplayName) -ne $product) {
+        throw "The update lost the notification identity $identifier."
+    }
     if ((Get-FileHash -LiteralPath $binary).Hash -eq $oldHash) { throw 'The update did not replace the previous executable.' }
     & sh $check --packaged --identity development $binary.Replace('\', '/')
     if ($LASTEXITCODE -ne 0) { throw 'Updated binary is not a packaged test flavour.' }
@@ -277,7 +288,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     if (!$restarted) { throw 'The update (/R) did not start the app again.' }
     Confirm-Window 'updated' $restarted ''
     if (!(Test-Path -LiteralPath (Join-Path $restartData 'waftmail.sqlite') -PathType Leaf)) { throw 'The app the update started did not get its /ARGS.' }
-    Wait-Window 'updated-same-data' @('--data-dir', $data)
+    Wait-Window 'updated-same-data' @('--data-dir', ('"{0}"' -f $data))
     Wait-Window 'updated-default' @()
     foreach ($dir in @($data, $defaultData)) {
         & python -c $probe read $dir $previous
@@ -286,22 +297,26 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     if ((Test-Path -LiteralPath $desktopData) -ne $desktopDataBefore) { throw 'The update touched the desktop data directory.' }
     Write-Host 'Verified the update over the installation: one uninstall entry, data untouched, started again with its arguments and on the same data.'
 } finally {
-    # Whatever still runs from the installation (the copy the update started, on a failure):
-    # only processes of exactly the installed binary's path.
-    Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | ForEach-Object {
-        Step "stopping pid $($_.Id) ($($_.Path))"
-        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    try {
+        # Whatever still runs from the installation (the copy the update started, on a failure):
+        # only processes of exactly the installed binary's path.
+        Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | ForEach-Object {
+            Step "stopping pid $($_.Id) ($($_.Path))"
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            if (!$_.WaitForExit(30000)) { throw "The installed application did not stop before uninstall." }
+        }
+        if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+            # _?= keeps the uninstaller in place so its exit can be awaited.
+            $code = Invoke-Setup 'uninstall' $uninstaller "/S _?=$installDir"
+            if ($code -ne 0 -or (Test-Path -LiteralPath $binary)) { throw "Uninstallation failed (exit code $code)." }
+            if (Test-Path -LiteralPath $senderClass) { throw 'The uninstaller left the notification identity registered.' }
+            if (Test-Path -LiteralPath $uninstallKey) { throw 'The uninstaller left its uninstall entry.' }
+            Write-Host "Uninstalled $product."
+        }
+    } finally {
+        Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
-        # _?= keeps the uninstaller in place so its exit can be awaited.
-        $code = Invoke-Setup 'uninstall' $uninstaller "/S _?=$installDir"
-        if ($code -ne 0 -or (Test-Path -LiteralPath $binary)) { throw "Uninstallation failed (exit code $code)." }
-        if (Test-Path -LiteralPath $senderClass) { throw 'The uninstaller left the notification identity registered.' }
-        if (Test-Path -LiteralPath $uninstallKey) { throw 'The uninstaller left its uninstall entry.' }
-        Write-Host "Uninstalled $product."
-    }
-    Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
-    if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
-    if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }

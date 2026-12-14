@@ -1332,27 +1332,41 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
-    pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
-        let (is_resize, content_size, scale_factor) = {
+    pub fn configure_notify(&self, event: xproto::ConfigureNotifyEvent) -> anyhow::Result<()> {
+        let (moved, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();
-            let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
-
-            let is_resize = bounds.size.width != state.bounds.size.width
-                || bounds.size.height != state.bounds.size.height;
-
-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
-                state.bounds.size = bounds.size;
-            } else {
-                state.bounds = bounds;
-            }
-
+            // WAFTMAIL: real ConfigureNotify coordinates are relative to the
+            // client's parent, which can be a WM decoration frame. Only the
+            // WM's synthetic events carry root coordinates (ICCCM 4.1.5).
+            // Queue translation before GetGeometry so both share a round trip.
+            let synthetic = event.response_type & 0x80 != 0;
+            let translation = (!synthetic).then(|| {
+                self.xcb.translate_coordinates(self.x_window, state.x_root_window, 0, 0)
+            });
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
+            let origin = match translation {
+                None => Some((event.x, event.y)),
+                Some(cookie) => get_reply(|| "X11 TranslateCoordinates failed.", cookie)
+                    .log_err()
+                    .filter(|reply| reply.same_screen)
+                    .map(|reply| (reply.dst_x, reply.dst_y)),
+            };
+            let scale = state.scale_factor;
+            let origin = origin
+                .map(|(x, y)| Point::new(px(f32::from(x) / scale), px(f32::from(y) / scale)))
+                .unwrap_or(state.bounds.origin);
+            let moved = origin != state.bounds.origin;
+            state.bounds = Bounds {
+                origin,
+                size: Size {
+                    width: px(f32::from(event.width) / scale),
+                    height: px(f32::from(event.height) / scale),
+                },
+            };
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(gpu_size);
             }
-            let result = (is_resize, state.content_size(), state.scale_factor);
+            let result = (moved, state.content_size(), state.scale_factor);
             if let Some(value) = state.last_sync_counter.take() {
                 check_reply(
                     || "X11 sync SetCounter failed.",
@@ -1367,7 +1381,7 @@ impl X11WindowStatePtr {
             fun(content_size, scale_factor)
         }
 
-        if !is_resize && let Some(ref mut fun) = callbacks.moved {
+        if moved && let Some(ref mut fun) = callbacks.moved {
             fun();
         }
 

@@ -52,6 +52,16 @@ use style::computed_values::position::T as Position;
 use style::values::generics::color::GenericColor;
 use taffy::Layout;
 
+/// WAFTMAIL: when a block projects into an earlier table row, its background
+/// precedes the inline content of both rows (CSS 2, Appendix E). Ordinary
+/// tables still paint in one traversal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintPhase {
+    All,
+    BlockBackgrounds,
+    Foreground,
+}
+
 /// An opacity just below 1.0, used to force the renderer to allocate an isolated
 /// buffer for mask and text-clip isolation layers. Renderers (e.g. vello_cpu) may optimize
 /// layers with `Mix::Normal`/`Compose::SrcOver` and an opacity of exactly 1.0 into
@@ -267,6 +277,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 y: self.initial_y - (viewport_scroll.y * self.scale),
             }),
             viewport_clip_rect,
+            PaintPhase::All,
         );
 
         // Render debug overlay
@@ -324,20 +335,39 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         scene: &mut impl PaintScene,
         tree: &anyrender_svg::usvg::Tree,
         transform: Affine,
+        image_clip: Option<(Affine, Rect)>,
     ) {
+        // WAFTMAIL: a CSS background's image viewport can be smaller than the
+        // area it paints into. Reuse the isolation layer for that clip. The
+        // viewport is in image coordinates, before any SVG viewBox mapping.
+        let canvas = Rect::new(
+            self.initial_x,
+            self.initial_y,
+            self.initial_x + self.width as f64,
+            self.initial_y + self.height as f64,
+        );
+        let (clip_transform, clip) = match image_clip {
+            Some((placement, viewport)) => {
+                let visible = placement.inverse().transform_rect_bbox(canvas);
+                if !visible.is_finite() || !viewport.is_finite() {
+                    return;
+                }
+                let clip = viewport.intersect(visible);
+                if clip.is_zero_area() {
+                    return;
+                }
+                (placement, clip)
+            }
+            None => (Affine::IDENTITY, canvas),
+        };
         // `1.0 - EPSILON` stops the layer from being demoted to a non-isolating clip layer.
         self.layer_manager.maybe_with_layer(
             scene,
             true,
             BlendMode::default(),
             1.0 - f32::EPSILON,
-            Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            clip_transform,
+            &clip,
             None,
             None,
             |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
@@ -464,6 +494,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        phase: PaintPhase,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
@@ -499,6 +530,22 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let clipped_axes = self.clipped_axes(node, &styles);
         let should_clip = clipped_axes.x || clipped_axes.y;
+        // Keep positioned content, atomic inlines and composited groups intact.
+        // Their backgrounds belong to their own painting context.
+        let phase = if phase != PaintPhase::All
+            && (node.position() != Position::Static
+                || styles.clone_display().outside() == DisplayOutside::Inline
+                || styles.clone_float().is_floating()
+                || !effects.backdrop_filter.0.is_empty()
+                || node.is_stacking_context_root(false))
+        {
+            if phase == PaintPhase::BlockBackgrounds {
+                return;
+            }
+            PaintPhase::All
+        } else {
+            phase
+        };
         let is_text_input = node
             .element_data()
             .and_then(|el| el.text_input_data())
@@ -640,9 +687,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         );
 
         // WAFTMAIL: a split inline paints on its line fragments only (see render/inline_box.rs)
-        let paints_own_box = !node.is_inline_with_only_block_children() && !node.is_split_inline();
+        let paints_own_box = phase != PaintPhase::Foreground
+            && !node.is_inline_with_only_block_children()
+            && !node.is_split_inline();
 
-        cx.draw_outline(scene);
+        if phase != PaintPhase::Foreground {
+            cx.draw_outline(scene);
+        }
         // WAFTMAIL: a table with captions paints its background, borders and box shadows
         // around its grid only (see `table_decoration_frame`)
         let decoration_frame = self.table_decoration_frame(node, &cx.style, node.final_layout());
@@ -712,7 +763,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_inset_box_shadow(scene);
                             });
                         }
-                        cx.draw_table_row_backgrounds(scene);
+                        if phase != PaintPhase::Foreground {
+                            cx.draw_table_row_backgrounds(scene);
+                        }
                         // WAFTMAIL: tables and cells in the collapsing border model don't
                         // paint their own borders: the table paints the collapsed borders
                         // after its cells (see `draw_collapsed_table_borders`)
@@ -721,7 +774,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_border(scene)
                             });
                         }
-                        cx.stroke_devtools(scene);
+                        if phase != PaintPhase::BlockBackgrounds {
+                            cx.stroke_devtools(scene);
+                        }
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
@@ -748,22 +803,33 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 };
 
                                 cx.transform = self.scrolled_transform(node, cx.transform);
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                if phase != PaintPhase::BlockBackgrounds {
+                                    cx.draw_image(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    #[cfg(feature = "custom-widget")]
+                                    cx.draw_custom_widget(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                    cx.draw_inline_layout(scene, content_position);
+                                    cx.draw_marker(scene, content_position);
+                                }
+                                if phase == PaintPhase::All && cx.has_overlapping_table_rows() {
+                                    cx.draw_children(scene, cx.transform, child_clip_rect, PaintPhase::BlockBackgrounds);
+                                    cx.draw_children(scene, cx.transform, child_clip_rect, PaintPhase::Foreground);
+                                } else {
+                                    cx.draw_children(scene, cx.transform, child_clip_rect, phase);
+                                }
                                 // WAFTMAIL: collapsed borders paint over the cells' backgrounds
-                                cx.draw_collapsed_table_borders(scene);
+                                if phase != PaintPhase::Foreground {
+                                    cx.draw_collapsed_table_borders(scene);
+                                }
                                 // WAFTMAIL: the embedder's selection gaps and the tint over
                                 // a selected image, over the content
-                                cx.draw_selection_rects(scene, |p| &p.over_content);
+                                if phase != PaintPhase::BlockBackgrounds {
+                                    cx.draw_selection_rects(scene, |p| &p.over_content);
+                                }
                             },
                         );
 
@@ -772,7 +838,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         #[cfg(feature = "scrollbars")]
                         {
                             cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
+                            if phase != PaintPhase::BlockBackgrounds {
+                                cx.draw_scrollbars(scene);
+                            }
                         }
                     },
                 );
@@ -795,12 +863,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        phase: PaintPhase,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
+                self.render_element(scene, node_id, parent_style_transform, clip_rect, phase)
             }
             NodeData::Text(TextNodeData { .. }) => {
                 // Text nodes should never be rendered directly
@@ -1371,15 +1440,41 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// A negative margin can pull an in-flow block above its cell. Its
+    /// background must stay behind the text in the preceding row. Check the
+    /// actual layout so a negative margin absorbed by padding costs no pass.
+    fn has_overlapping_table_rows(&self) -> bool {
+        let blitz_dom::node::SpecialElementData::TableRoot(table) = &self.element.special_data else {
+            return false;
+        };
+        let tree = self.context.dom.as_ref().tree();
+        table.cells.iter().any(|cell| {
+            if cell.row == 0 {
+                return false;
+            }
+            let node = &tree[cell.node_id];
+            if node.flags.is_inline_root() {
+                return false;
+            }
+            node.paint_children.borrow().as_ref().is_some_and(|children| {
+                children.iter().any(|&id| {
+                    let block = &tree[id];
+                    block.final_layout().location.y < 0.0 && block.position() == Position::Static
+                })
+            })
+        })
+    }
+
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        phase: PaintPhase,
     ) {
         // Negative z_index hoisted nodes
 
-        if let Some(hoisted) = &self.node.stacking_context {
+        if phase != PaintPhase::Foreground && let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
@@ -1391,6 +1486,7 @@ impl ElementCx<'_, '_> {
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     clip_rect,
+                    PaintPhase::All,
                 );
             }
         }
@@ -1419,12 +1515,12 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+                self.render_node(scene, *child_id, child_transform, clip_rect, phase);
             }
         }
 
         // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
+        if phase != PaintPhase::BlockBackgrounds && let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
@@ -1436,6 +1532,7 @@ impl ElementCx<'_, '_> {
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     clip_rect,
+                    PaintPhase::All,
                 );
             }
         }
@@ -1502,7 +1599,7 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    self.draw_svg_image(scene, &svg.tree, transform);
+                    self.draw_svg_image(scene, &svg.tree, transform, None);
                 },
             );
             return;
@@ -1540,7 +1637,7 @@ impl ElementCx<'_, '_> {
                     None,
                     None,
                     |scene| {
-                        self.draw_svg_image(scene, &svg.tree, transform);
+                        self.draw_svg_image(scene, &svg.tree, transform, None);
                     },
                 );
             },

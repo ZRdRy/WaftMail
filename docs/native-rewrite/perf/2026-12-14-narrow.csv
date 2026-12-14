@@ -2,7 +2,7 @@ theme,width_css_px,scale,fixture,width_px,height_px,height_delta_px,differing_pc
 dark,375,1x,fixture-01-bank-statement-zh,375,868,0,0.015,0.41
 dark,375,1x,fixture-02-credit-card-bill-zh,375,1129,0,0.221,1.212
 dark,375,1x,fixture-03-order-confirmation-en,375,1708,0,0.038,0.367
-dark,375,1x,fixture-04-shipping-notice-zh,375,567,0,0.927,1.698
+dark,375,1x,fixture-04-shipping-notice-zh,375,567,0,0.271,0.729
 dark,375,1x,fixture-05-e-invoice-fapiao-zh,375,972,0,0.035,0.718
 dark,375,1x,fixture-06-dev-platform-pr-notification,375,971,0,0.029,0.876
 dark,375,1x,fixture-07-minimal-receipt-en,375,582,0,0.03,0.241
@@ -30,7 +30,7 @@ dark,375,1x,fixture-28-plain-text-pre-short-zh,375,313,0,0.0,0.484
 dark,375,2x,fixture-01-bank-statement-zh,750,1726,0,0.065,0.39
 dark,375,2x,fixture-02-credit-card-bill-zh,750,2258,0,0.203,1.077
 dark,375,2x,fixture-03-order-confirmation-en,750,3416,0,0.038,0.128
-dark,375,2x,fixture-04-shipping-notice-zh,750,1130,0,0.817,1.513
+dark,375,2x,fixture-04-shipping-notice-zh,750,1130,0,0.145,0.519
 dark,375,2x,fixture-05-e-invoice-fapiao-zh,750,1944,0,0.02,0.07
 dark,375,2x,fixture-06-dev-platform-pr-notification,750,1942,0,0.0,0.109
 dark,375,2x,fixture-07-minimal-receipt-en,750,1162,0,0.02,0.188
@@ -58,7 +58,7 @@ dark,375,2x,fixture-28-plain-text-pre-short-zh,750,626,0,0.001,0.057
 dark,521,1x,fixture-01-bank-statement-zh,521,1147,0,0.095,0.449
 dark,521,1x,fixture-02-credit-card-bill-zh,521,1061,0,0.253,1.081
 dark,521,1x,fixture-03-order-confirmation-en,521,1522,0,0.016,0.323
-dark,521,1x,fixture-04-shipping-notice-zh,521,773,0,1.02,1.85
+dark,521,1x,fixture-04-shipping-notice-zh,521,773,0,0.374,0.876
 dark,521,1x,fixture-05-e-invoice-fapiao-zh,521,734,0,0.158,0.787
 dark,521,1x,fixture-06-dev-platform-pr-notification,521,826,0,0.017,0.787
 dark,521,1x,fixture-07-minimal-receipt-en,521,781,0,0.013,0.194
@@ -86,7 +86,7 @@ dark,521,1x,fixture-28-plain-text-pre-short-zh,521,370,0,0.001,0.413
 dark,521,2x,fixture-01-bank-statement-zh,1042,2286,0,0.1,0.209
 dark,521,2x,fixture-02-credit-card-bill-zh,1042,2122,0,0.18,0.944
 dark,521,2x,fixture-03-order-confirmation-en,1042,3044,0,0.011,0.121
-dark,521,2x,fixture-04-shipping-notice-zh,1042,1542,0,0.852,1.376
+dark,521,2x,fixture-04-shipping-notice-zh,1042,1542,0,0.188,0.385
 dark,521,2x,fixture-05-e-invoice-fapiao-zh,1042,1470,0,0.195,0.384
 dark,521,2x,fixture-06-dev-platform-pr-notification,1042,1652,0,0.002,0.112
 dark,521,2x,fixture-07-minimal-receipt-en,1042,1560,0,0.005,0.082
@@ -114,7 +114,7 @@ dark,521,2x,fixture-28-plain-text-pre-short-zh,1042,740,0,0.022,0.066
 light,375,1x,fixture-01-bank-statement-zh,375,868,0,0.026,0.153
 light,375,1x,fixture-02-credit-card-bill-zh,375,1129,0,0.227,1.107
 light,375,1x,fixture-03-order-confirmation-en,375,1708,0,0.051,0.144
-light,375,1x,fixture-04-shipping-notice-zh,375,567,0,0.253,0.52
+light,375,1x,fixture-04-shipping-notice-zh,375,567,0,0.197,0.325
 light,375,1x,fixture-05-e-invoice-fapiao-zh,375,972,0,0.041,0.15
 light,375,1x,fixture-06-dev-platform-pr-notification,375,971,0,0.027,0.211
 light,375,1x,fixture-07-minimal-receipt-en,375,582,0,0.038,0.193
@@ -142,7 +142,7 @@ light,375,1x,fixture-28-plain-text-pre-short-zh,375,313,0,0.0,0.084
 light,375,2x,fixture-01-bank-statement-zh,750,1726,0,0.07,0.18
 light,375,2x,fixture-02-credit-card-bill-zh,750,2258,0,0.212,1.124
 light,375,2x,fixture-03-order-confirmation-en,750,3416,0,0.059,0.122
-light,375,2x,fixture-04-shipping-notice-zh,750,1130,0,0.166,0.411
+light,375,2x,fixture-04-shipping-notice-zh,750,1130,0,0.111,0.212
 light,375,2x,fixture-05-e-invoice-fapiao-zh,750,1944,0,0.024,0.085
 light,375,2x,fixture-06-dev-platform-pr-notification,750,1942,0,0.0,0.131
 light,375,2x,fixture-07-minimal-receipt-en,750,1162,0,0.026,0.164
@@ -170,7 +170,7 @@ light,375,2x,fixture-28-plain-text-pre-short-zh,750,626,0,0.0,0.058
 light,521,1x,fixture-01-bank-statement-zh,521,1147,0,0.132,0.259
 light,521,1x,fixture-02-credit-card-bill-zh,521,1061,0,0.256,1.0
 light,521,1x,fixture-03-order-confirmation-en,521,1522,0,0.039,0.154
-light,521,1x,fixture-04-shipping-notice-zh,521,773,0,0.298,0.598
+light,521,1x,fixture-04-shipping-notice-zh,521,773,0,0.238,0.4
 light,521,1x,fixture-05-e-invoice-fapiao-zh,521,734,0,0.155,0.277
 light,521,1x,fixture-06-dev-platform-pr-notification,521,826,0,0.018,0.192
 light,521,1x,fixture-07-minimal-receipt-en,521,781,0,0.017,0.145
@@ -198,7 +198,7 @@ light,521,1x,fixture-28-plain-text-pre-short-zh,521,370,0,0.0,0.071
 light,521,2x,fixture-01-bank-statement-zh,1042,2286,0,0.118,0.219
 light,521,2x,fixture-02-credit-card-bill-zh,1042,2122,0,0.192,0.978
 light,521,2x,fixture-03-order-confirmation-en,1042,3044,0,0.035,0.13
-light,521,2x,fixture-04-shipping-notice-zh,1042,1542,0,0.175,0.427
+light,521,2x,fixture-04-shipping-notice-zh,1042,1542,0,0.124,0.23
 light,521,2x,fixture-05-e-invoice-fapiao-zh,1042,1470,0,0.205,0.284
 light,521,2x,fixture-06-dev-platform-pr-notification,1042,1652,0,0.002,0.133
 light,521,2x,fixture-07-minimal-receipt-en,1042,1560,0,0.007,0.119

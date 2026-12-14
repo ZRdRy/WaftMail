@@ -189,9 +189,6 @@ pub fn fingerprint_pairs(fingerprint: &str) -> String {
 impl WaftApp {
     /// The card (`WebDavSettings`).
     pub(crate) fn webdav_card(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Div {
-        if !measuring {
-            self.webdav_watch_setup(window, cx);
-        }
         let t = self.theme();
         let p = self.settings_palette();
         let state = &self.settings.webdav;
@@ -513,9 +510,8 @@ impl WaftApp {
     }
 
     /// `useEffect(…, [showSetup])`: when the setup form appears, `requestAnimationFrame` scrolls
-    /// its button row into view, in the frame after the one that first draws it (whose layout
-    /// says where the row is).
-    fn webdav_watch_setup(&self, window: &Window, cx: &mut Context<Self>) {
+    /// its button row into view after the first frame drawn in its final position.
+    pub(in crate::app::settings) fn webdav_watch_setup(&self, window: &Window, cx: &mut Context<Self>) {
         let state = &self.settings.webdav;
         let shown = state.show_setup();
         if state.setup_drawn.replace(shown) == shown || !shown {

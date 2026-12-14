@@ -74,7 +74,7 @@ use crate::selector_map::RelevantAttributes;
 use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
 use crate::stylist::Stylist;
 use crate::values::AtomIdent;
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use crate::traversal_buffer::{Buffer, BufferPool};
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
 use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
@@ -537,14 +537,14 @@ impl<E: TElement> SharingCache<E> {
     }
 }
 
-/// Style sharing caches are are large allocations, so we store them in thread-local
-/// storage such that they can be reused across style traversals. Ideally, we'd just
+/// Style sharing caches are large allocations, so we pool them such that
+/// they can be reused across style traversals. Ideally, we'd just
 /// stack-allocate these buffers with uninitialized memory, but right now rustc can't
 /// avoid memmoving the entire cache during setup, which gets very expensive. See
 /// issues like [1] and [2].
 ///
 /// Given that the cache stores entries of type TElement, we transmute to usize
-/// before storing in TLS. This is safe as long as we make sure to empty the cache
+/// when pooling storage. This is safe as long as we make sure to empty the cache
 /// before we let it go.
 ///
 /// [1] https://github.com/rust-lang/rust/issues/42763
@@ -552,11 +552,8 @@ impl<E: TElement> SharingCache<E> {
 type SharingCache<E> = SharingCacheBase<StyleSharingCandidate<E>>;
 type TypelessSharingCache = SharingCacheBase<StyleSharingCandidate<usize>>;
 
-thread_local! {
-    // See the comment on bloom.rs about why do we leak this.
-    static SHARING_CACHE_KEY: &'static AtomicRefCell<[TypelessSharingCache; SHARING_MAX_LEVELS]> =
-        Box::leak(Default::default());
-}
+static SHARING_CACHE_KEY: BufferPool<[TypelessSharingCache; SHARING_MAX_LEVELS]> =
+    BufferPool::new();
 
 /// A set of LRU caches of the last few nodes seen, one per DOM depth, so that we can try to
 /// aggressively try to share their styles.
@@ -570,7 +567,7 @@ thread_local! {
 pub struct StyleSharingCache<E: TElement> {
     /// The per-depth LRU caches, with the type cast away to allow persisting the allocation across
     /// traversals.
-    cache_typeless: AtomicRefMut<'static, [TypelessSharingCache; SHARING_MAX_LEVELS]>,
+    cache_typeless: Buffer<[TypelessSharingCache; SHARING_MAX_LEVELS]>,
     /// Bind this structure to the lifetime of E, since that's what we effectively store.
     marker: PhantomData<SendElement<E>>,
 }
@@ -609,7 +606,7 @@ impl<E: TElement> StyleSharingCache<E> {
             mem::align_of::<SharingCache<E>>(),
             mem::align_of::<TypelessSharingCache>()
         );
-        let cache = SHARING_CACHE_KEY.with(|c| c.borrow_mut());
+        let cache = SHARING_CACHE_KEY.checkout();
         debug_assert!(cache.iter().all(|c| c.is_empty()));
         StyleSharingCache {
             cache_typeless: cache,

@@ -14,6 +14,8 @@
 //! didn't make calls [`decode_in_child`], not [`decode`].
 
 mod child;
+#[cfg(target_os = "macos")]
+mod chroma;
 pub use child::{decode_in_child, serve, CHILD_ARG, MAX_FILE, TIME_LIMIT};
 
 use std::fmt;
@@ -261,15 +263,18 @@ fn subsampling(picture: &Dav1dPicture, index: usize) -> (usize, usize) {
 /// Where a subsampled chroma sample sits against the luma samples it covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Siting {
-    /// On the first luma sample across and down (AV1's "colocated"; ImageIO, which WebKit
-    /// on macOS shows AVIF with, reads an unknown position so too).
+    /// On the first luma sample across and down (AV1's "colocated").
     TopLeft,
     /// On the first luma sample across, halfway down (AV1's "vertical", MPEG-2's).
     Left,
+    /// Halfway across and down.
+    Center,
+    /// Replicate each chroma sample over its luma block.
+    Nearest,
 }
 
 impl Siting {
-    /// The sequence header's `chroma_sample_position`.
+    /// The sequence header's `chroma_sample_position`, with a co-sited fallback.
     fn of(position: u32) -> Siting {
         if position == DAV1D_CHR_VERTICAL { Siting::Left } else { Siting::TopLeft }
     }
@@ -292,16 +297,22 @@ fn taps(i: usize, halved: bool, cosited: bool, len: usize) -> [(usize, u32); 2] 
 }
 
 /// A chroma plane subsampled by `sx` / `sy` (1: halved) brought to `width × height`,
-/// bilinear between its neighbours where `siting` puts them (as ImageIO does; compared in
-/// tests/decode.rs).
+/// either by replication or by bilinear interpolation at the chosen sample positions.
 fn upsample<T: Copy + Into<u32> + TryFrom<u32>>(plane: &[T], stride: usize, width: usize, height: usize, sx: usize, sy: usize, siting: Siting) -> Vec<T> {
     let (cw, ch) = ((width + sx) >> sx, (height + sy) >> sy);
     let at = |x: usize, y: usize| -> u32 { plane[y.min(ch - 1) * stride + x.min(cw - 1)].into() };
     let mut out = Vec::with_capacity(width * height);
+    if siting == Siting::Nearest {
+        for y in 0..height {
+            let row = (y >> sy) * stride;
+            out.extend((0..width).map(|x| plane[row + (x >> sx)]));
+        }
+        return out;
+    }
     for y in 0..height {
         let down = taps(y, sy == 1, siting == Siting::TopLeft, ch);
         for x in 0..width {
-            let across = taps(x, sx == 1, true, cw);
+            let across = taps(x, sx == 1, siting != Siting::Center, cw);
             // Weights in sixteenths.
             let mut value = 8;
             for (yy, a) in down {
@@ -368,6 +379,14 @@ fn to_rgba(picture: &Dav1dPicture, colr_matrix: Option<u16>) -> Result<Picture, 
             return Err(Error::Unsupported("a subsampled picture with the identity matrix"));
         }
         if bits == 8 {
+            // ImageIO's interpretation of unspecified 4:2:0 chroma differs
+            // between systems. Only the built-in colour pattern reaches it.
+            #[cfg(target_os = "macos")]
+            let siting = if (sx, sy) == (1, 1) && sequence.chr == rav1d::include::dav1d::headers::DAV1D_CHR_UNKNOWN {
+                chroma::system_siting().unwrap_or(siting)
+            } else {
+                siting
+            };
             let ((y, ys), (u, us), (v, vs)) = (plane::<u8>(picture, 0)?, plane::<u8>(picture, 1)?, plane::<u8>(picture, 2)?);
             // Subsampled chroma brought to full size first (`upsample`), then 4:4:4.
             let (u_full, v_full);

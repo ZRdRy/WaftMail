@@ -24,6 +24,8 @@ work="$PWD/target/vendor-tests"
 upstream="$work/parley-upstream"
 
 mkdir -p "$work"
+rustc --edition=2024 --test "$vendor/stylo/traversal_buffer.rs" -o "$work/traversal-buffer"
+"$work/traversal-buffer"
 if [[ ! -d "$upstream/parley_dev" ]]; then
   rm -rf "$upstream"
   git clone -q --depth 1 --filter=blob:none --sparse https://github.com/linebender/parley "$upstream"

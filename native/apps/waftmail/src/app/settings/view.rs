@@ -1257,6 +1257,11 @@ impl WaftApp {
         let overflow = content_h > viewport_h + 0.5;
         let gutter = if overflow { GUTTER } else { 0. };
         let cards = self.settings_cards(false, window, cx);
+        // The page slides inside its stationary scroll viewport. Only measure
+        // the WebDAV button row once that temporary offset is gone.
+        if page == Page::Accounts && page_rise == 0. {
+            self.webdav_watch_setup(window, cx);
+        }
         let lang = self.lang;
         let handle = self.settings.scroll.clone();
         let thumb = overflow.then(|| page_thumb(t, viewport_h, content_h, -f32::from(handle.offset().y)));

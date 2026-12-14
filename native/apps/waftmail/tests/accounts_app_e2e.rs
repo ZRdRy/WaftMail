@@ -113,6 +113,11 @@ fn run(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> 
 /// Runs the app as `command` says until it quits, answering its requests (see `run`); it
 /// must print `[accounts-e2e] PASS` and exit successfully.
 fn run_app(mut command: Command, acks: &Path, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
+    // Another test's window taking focus sends FieldEvent::Blurred to 邮箱分组,
+    // dismissing its suggestions even when the typed text is still in the field.
+    // Keep the real windows exclusive and start each timeout after its turn begins.
+    static SCREEN: Mutex<()> = Mutex::new(());
+    let _screen = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut child = command.stdout(Stdio::piped()).spawn().expect("start the app");
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let reader = {

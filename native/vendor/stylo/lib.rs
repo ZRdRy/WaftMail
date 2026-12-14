@@ -117,6 +117,7 @@ pub mod stylist;
 pub mod substitution;
 pub mod thread_state;
 pub mod traversal;
+mod traversal_buffer;
 pub mod traversal_flags;
 pub mod typed_om;
 pub mod url;

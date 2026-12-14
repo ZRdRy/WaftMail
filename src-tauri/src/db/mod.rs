@@ -5177,9 +5177,17 @@ fn recompute_thread_aggregates(
     let mut any_starred = false;
     let mut any_draft = false;
     let last_sent = msgs.iter().rev().find(|m| m.is_sent && !m.is_spam && !m.is_trash && !m.is_draft);
-    let is_answered = msgs.iter().rev()
-        .find(|m| !m.is_sent && !m.is_draft && !m.is_trash && !m.is_spam)
-        .is_some_and(|m| m.is_answered);
+    let last_received = msgs.iter().rev()
+        .find(|m| !m.is_sent && !m.is_draft && !m.is_trash && !m.is_spam);
+    let is_answered = last_received.is_some_and(|m| m.is_answered);
+    // IMAP can remove the Inbox UID before reading the new Archive UID. If a reply
+    // recreated the thread in that gap, its Sent/Drafts folder hides the original's
+    // location. Recover the archive flag when the original arrives, unless in Inbox.
+    let replied_folder = if last.is_sent || last.is_draft {
+        last_received.map(|m| m.folder_id.as_str())
+    } else {
+        None
+    };
     let mut any_inbox = false;
     let mut total_trackers = 0_i64;
     let mut latest_otp: Option<String> = None;
@@ -5276,7 +5284,10 @@ fn recompute_thread_aggregates(
             otp_code = ?15,
             labels_json = ?16,
             folder_id = ?17,
-            is_archived = CASE WHEN ?8 THEN 0 WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1 ELSE is_archived END,
+            is_archived = CASE WHEN ?8 THEN 0
+                WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1
+                WHEN ?22 IS NOT NULL AND EXISTS(SELECT 1 FROM folders f WHERE f.id=?22 AND f.role='archive') THEN 1
+                ELSE is_archived END,
             last_sent_message_id = ?19,
             last_sent_date = ?20,
             is_answered = ?21
@@ -5304,6 +5315,7 @@ fn recompute_thread_aggregates(
             last_sent.map(|m| m.id.as_str()),
             last_sent.map(|m| m.date),
             is_answered,
+            replied_folder,
         ],
     )
     .map_err(|e| e.to_string())?;

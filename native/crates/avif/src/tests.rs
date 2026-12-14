@@ -118,7 +118,16 @@ fn halved_chroma_is_brought_to_full_size_between_its_neighbours() {
     // 4:2:2 halves only across; 16 bits too.
     let wide: [u16; 2] = [100, 500];
     assert_eq!(upsample(&wide, 2, 4, 1, 1, 0, Siting::Left), vec![100, 300, 500, 500]);
-    // The sequence header's position picks the siting; unknown is read as ImageIO reads it.
+    // The sequence header wins whenever the encoder specifies a position.
     assert_eq!(Siting::of(DAV1D_CHR_VERTICAL), Siting::Left);
+    assert_eq!(Siting::of(rav1d::include::dav1d::headers::DAV1D_CHR_COLOCATED), Siting::TopLeft);
     assert_eq!(Siting::of(0), Siting::TopLeft);
+}
+
+#[test]
+fn unspecified_chroma_reconstruction_handles_odd_edges_and_stride() {
+    // The third byte on each row is decoder padding.
+    let padded: [u8; 6] = [0, 160, 255, 80, 240, 255];
+    assert_eq!(upsample(&padded, 3, 3, 3, 1, 1, Siting::Nearest), [0, 0, 160, 0, 0, 160, 80, 80, 240]);
+    assert_eq!(upsample(&padded, 3, 3, 3, 1, 1, Siting::Center), [0, 40, 120, 20, 60, 140, 60, 100, 180]);
 }

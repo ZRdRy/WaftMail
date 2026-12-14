@@ -203,6 +203,22 @@ fn is_context_menu_key(event: &KeyDownEvent) -> bool {
     !m.alt && !m.control && !m.platform && matches!(event.keystroke.key.as_str(), "menu" | "contextmenu" | "apps" | "\u{f735}")
 }
 
+/// Windows drag regions use the window surface (the paper there). On Linux the
+/// wgpu backend also lacks backdrop blur, so keep text behind the toolbar covered.
+fn toolbar_background(t: &crate::theme::Theme, glass: f32, can_blur: bool) -> gpui::Rgba {
+    if !can_blur || glass <= 0. {
+        return t.paper;
+    }
+    if glass >= 1. {
+        return t.glass;
+    }
+    // Interpolate premultiplied colours as CSS does.
+    let (a, b) = (t.paper, t.glass);
+    let alpha = a.a + (b.a - a.a) * glass;
+    let channel = |x: f32, y: f32| (x * a.a + (y * b.a - x * a.a) * glass) / alpha;
+    gpui::Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }
+}
+
 impl WaftApp {
     /// The reader's toolbar: on the paper (`bg-paper border-transparent`) until the reader has
     /// scrolled more than 16px, then glass (`waftmail-glass border-b border-border`: 84% paper,
@@ -220,27 +236,14 @@ impl WaftApp {
             self.reader.toolbar_glass.set((fade, generation));
         }
         let style = move |d: gpui::Div, glass: f32| {
-            // Windows paints its drag regions in the window's surface (the paper there), without
-            // a backdrop filter, and transitions only the border colour (index.css,
-            // `:root[data-window-platform="windows"] [data-tauri-drag-region]`).
-            if cfg!(target_os = "windows") {
-                return d.border_color(crate::theme::Theme::alpha(t.border, glass.clamp(0., 1.))).bg(t.paper);
+            let can_blur = cfg!(target_os = "macos");
+            let glass = glass.clamp(0., 1.);
+            let d = d.border_color(crate::theme::Theme::alpha(t.border, glass)).bg(toolbar_background(t, glass, can_blur));
+            if can_blur && glass > 0. {
+                d.backdrop_blur(px(22. * glass)).backdrop_saturate(1. + 0.65 * glass)
+            } else {
+                d
             }
-            if glass <= 0. {
-                return d.border_color(gpui::transparent_black()).bg(t.paper);
-            }
-            if glass >= 1. {
-                return d.border_color(t.border).bg(t.glass).backdrop_blur(px(22.)).backdrop_saturate(1.65);
-            }
-            // Colours interpolated premultiplied, as CSS does; filters from none as blur(0)
-            // saturate(100%).
-            let mix = |a: gpui::Rgba, b: gpui::Rgba| {
-                let alpha = a.a + (b.a - a.a) * glass;
-                let channel = |x: f32, y: f32| if alpha > 0. { (x * a.a + (y * b.a - x * a.a) * glass) / alpha } else { y };
-                gpui::Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }
-            };
-            let clear = gpui::Rgba { a: 0., ..t.border };
-            d.border_color(mix(clear, t.border)).bg(mix(t.paper, t.glass)).backdrop_blur(px(22. * glass)).backdrop_saturate(1. + 0.65 * glass)
         };
         let (value, done) = fade.sample(now);
         if done {
@@ -674,7 +677,23 @@ impl WaftApp {
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::{place, toolbar_background};
+
+    #[test]
+    fn toolbar_stays_opaque_without_blur_and_fades_to_glass_with_blur() {
+        for theme in [crate::theme::LIGHT, crate::theme::DARK] {
+            for progress in [0., 0.25, 0.5, 0.75, 1.] {
+                let paper = toolbar_background(&theme, progress, false);
+                assert_eq!(paper, theme.paper);
+                assert_eq!(paper.a, 1.);
+            }
+            assert_eq!(toolbar_background(&theme, 0., true), theme.paper);
+            assert_eq!(toolbar_background(&theme, 1., true), theme.glass);
+            let half = toolbar_background(&theme, 0.5, true);
+            assert!((half.a - (theme.paper.a + theme.glass.a) * 0.5).abs() < 1e-6);
+            assert!(theme.glass.a < half.a && half.a < 1.);
+        }
+    }
 
     // Measured in the React reader (WebKit, 1x, 1280×820 window, reader from x 588): a right
     // click at (891, 419.25) puts the 128×110 menu at (891, 425); the ContextMenu key with the

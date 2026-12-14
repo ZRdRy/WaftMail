@@ -258,6 +258,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     expect("the submenu's highlighted time", sub, Some((snooze_ix, Some(3))))?;
     keys(this, cx, &["enter"]).await?;
     wait_until(this, cx, "the snoozed row gone", |app| app.list_settled() && app.mailbox.threads.len() == 1).await?;
+    // A refresh after the move may renumber rows. The right-click must
+    // snooze the other conversation and leave the one we opened in place.
+    let remaining = this.update(cx, |app, _| app.mailbox.threads.first().map(|t| t.id.clone())).map_err(gone)?;
+    expect("the conversation left in the Inbox after snoozing", remaining, Some(open.clone()))?;
     expect("the remembered choice", this.update(cx, |app, _| app.last_snooze).map_err(gone)?, Some(SnoozeId::Weekend))?;
     let started = Instant::now();
     loop {

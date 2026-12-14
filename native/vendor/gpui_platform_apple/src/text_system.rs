@@ -23,11 +23,12 @@ use core_text::{
     string_attributes::{kCTFontAttributeName, kCTParagraphStyleAttributeName},
 };
 use font_kit::{
+    error::SelectionError,
+    family_handle::FamilyHandle,
     font::Font as FontKitFont,
     handle::Handle,
     metrics::Metrics,
     properties::{Style as FontkitStyle, Weight as FontkitWeight},
-    source::SystemSource,
     sources::mem::MemSource,
 };
 use gpui::{
@@ -77,7 +78,6 @@ unsafe impl Sync for TabParagraphStyle {}
 
 struct AppleTextSystemState {
     memory_source: MemSource,
-    system_source: SystemSource,
     fonts: Vec<FontKitFont>,
     font_selections: FxHashMap<Font, FontId>,
     font_ids_by_postscript_name: FxHashMap<String, FontId>,
@@ -205,7 +205,6 @@ impl AppleTextSystem {
     pub fn new() -> Self {
         Self(RwLock::new(AppleTextSystemState {
             memory_source: MemSource::empty(),
-            system_source: SystemSource::new(),
             fonts: Vec::new(),
             font_selections: FxHashMap::default(),
             font_ids_by_postscript_name: FxHashMap::default(),
@@ -232,6 +231,46 @@ impl Default for AppleTextSystem {
     }
 }
 
+// Both family discovery and single-family lookups need the Create rule.
+// core-text 21's get_descriptors retains the result a second time.
+fn matching_descriptors(
+    collection: &core_text::font_collection::CTFontCollection,
+) -> Option<CFArray<CTFontDescriptor>> {
+    unsafe extern "C" {
+        fn CTFontCollectionCreateMatchingFontDescriptors(
+            collection: CTFontCollectionRef,
+        ) -> CFArrayRef;
+    }
+    // SAFETY: the collection stays alive during the call. A non-null result
+    // is an owned array of font descriptors, released once by CFArray.
+    unsafe {
+        let array = CTFontCollectionCreateMatchingFontDescriptors(collection.as_concrete_TypeRef());
+        (!array.is_null()).then(|| CFArray::wrap_under_create_rule(array))
+    }
+}
+
+// Match zed-font-kit's CoreTextSource query, face order and native handle
+// representation. Its family lookup otherwise calls get_descriptors too.
+fn system_family(name: &str) -> std::result::Result<FamilyHandle, SelectionError> {
+    let attributes = core_foundation::dictionary::CFDictionary::from_CFType_pairs(&[(
+        CFString::new("NSFontFamilyAttribute"),
+        CFString::new(name).as_CFType(),
+    )]);
+    let query = core_text::font_descriptor::new_from_attributes(&attributes);
+    let collection =
+        core_text::font_collection::new_from_descriptors(&CFArray::from_CFTypes(&[query]));
+    let faces = matching_descriptors(&collection).ok_or(SelectionError::NotFound)?;
+    if faces.is_empty() {
+        return Err(SelectionError::NotFound);
+    }
+    Ok(FamilyHandle::from_font_handles(faces.iter().map(|face| {
+        let native = core_text::font::new_from_descriptor(&face, 16.);
+        Handle::Native {
+            inner: Arc::new(native),
+        }
+    })))
+}
+
 impl PlatformTextSystem for AppleTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
@@ -240,25 +279,7 @@ impl PlatformTextSystem for AppleTextSystem {
     fn all_font_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         let collection = core_text::font_collection::create_for_all_families();
-        // NOTE: We intentionally avoid using `collection.get_descriptors()` here because
-        // it has a memory leak bug in core-text v21.0.0. The upstream code uses
-        // `wrap_under_get_rule` but `CTFontCollectionCreateMatchingFontDescriptors`
-        // follows the Create Rule (caller owns the result), so it should use
-        // `wrap_under_create_rule`. We call the function directly with correct memory management.
-        unsafe extern "C" {
-            fn CTFontCollectionCreateMatchingFontDescriptors(
-                collection: CTFontCollectionRef,
-            ) -> CFArrayRef;
-        }
-        let descriptors: Option<CFArray<CTFontDescriptor>> = unsafe {
-            let array_ref =
-                CTFontCollectionCreateMatchingFontDescriptors(collection.as_concrete_TypeRef());
-            if array_ref.is_null() {
-                None
-            } else {
-                Some(CFArray::wrap_under_create_rule(array_ref))
-            }
-        };
+        let descriptors = matching_descriptors(&collection);
         let Some(descriptors) = descriptors else {
             return names;
         };
@@ -293,7 +314,7 @@ impl PlatformTextSystem for AppleTextSystem {
             {
                 let language = lock.language.clone();
                 drop(lock);
-                let family = SystemSource::new().select_family_by_name(name)?;
+                let family = system_family(name)?;
                 let faces = family_faces(name, &family, language.as_deref())?;
                 read = Some((language, faces));
             }
@@ -512,7 +533,7 @@ impl AppleTextSystemState {
         let family = self
             .memory_source
             .select_family_by_name(name)
-            .or_else(|_| self.system_source.select_family_by_name(name))?;
+            .or_else(|_| system_family(name))?;
         family_faces(name, &family, self.language.as_deref())
     }
 
@@ -1566,6 +1587,32 @@ mod tests {
         FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn family_lookup_keeps_font_kit_face_order_and_missing_families() {
+        let names = |family: super::FamilyHandle| {
+            family
+                .fonts()
+                .iter()
+                .map(|handle| handle.load().unwrap().postscript_name())
+                .collect::<Vec<_>>()
+        };
+        let original = font_kit::source::SystemSource::new();
+        for name in [
+            "Helvetica",
+            ".AppleSystemUIFont",
+            "PingFang SC",
+            "Apple Color Emoji",
+            "Waft Missing Family 00000",
+        ] {
+            let expected = original.select_family_by_name(name).ok().map(names);
+            assert_eq!(
+                super::system_family(name).ok().map(names),
+                expected,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn color_glyph_support_is_detected_from_tables() {

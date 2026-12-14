@@ -132,6 +132,10 @@ impl PlatformAtlas for MetalAtlas {
         self.state.lock().remove_where(predicate);
     }
 
+    fn retain_window_glyphs(&self, keep: &mut dyn FnMut(&AtlasTile) -> bool) {
+        self.state.lock().retain_window_glyphs(keep);
+    }
+
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
         self.state.lock().texture_bytes(texture_id)
     }
