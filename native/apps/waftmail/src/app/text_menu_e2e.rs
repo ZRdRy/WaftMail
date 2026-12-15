@@ -57,6 +57,14 @@ async fn menu(cx: &mut AsyncWindowContext, at: Point<Pixels>, choose: &str) -> S
             cx,
         );
         window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position: at, modifiers, click_count: 1 }), cx);
+        // Capture the actual selection before the AppKit menu takes over. Keep
+        // the post-action assertion below even when this early snapshot matches.
+        if choose == "Share…" {
+            if let Some(input) = crate::compose::input::focused(window, cx) {
+                let field = input.read(cx);
+                eprintln!("[text-menu] share on press: fixture_match={} selected={:?}", field.text() == "HELLOworld", field.selected_range());
+            }
+        }
     })
     .map_err(gone)?;
     pause(cx, 250).await;

@@ -79,7 +79,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/waft-results"
           echo "RESULTS=$RUNNER_TEMP/waft-results" >> "$GITHUB_ENV"
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
-          rustc --version && cargo --version
+          # The first rustc invocation may need to download the pinned toolchain.
+          # A transient DNS failure here also prevents the cache restore below.
+          if probe=$(rustc --version 2>&1); then
+            printf '%s\n' "$probe"
+          else
+            status=$?
+            printf '%s\n' "$probe" >&2
+            if [[ "$RUNNER_OS-$RUNNER_ARCH" != macOS-X64 || "${{ contains(matrix.gaps, 'share') }}" != true ||
+                  "$probe" != *"could not download file from 'https://static.rust-lang.org/dist/"* ||
+                  "$probe" != *"dns error"* ]]; then
+              exit "$status"
+            fi
+            echo "Retrying the pinned Rust download once after a DNS failure"
+            rustc --version
+          fi
+          cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native -> target

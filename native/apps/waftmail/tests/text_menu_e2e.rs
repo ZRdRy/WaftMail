@@ -197,6 +197,22 @@ fn run_demo(share_only: bool) -> String {
             if let Ok(sampled) = Command::new("/usr/bin/sample").args([&child.id().to_string(), "2"]).output() {
                 let sample = String::from_utf8_lossy(&sampled.stdout);
                 println!("[text-menu] timeout sharekit={} session={}", sample.contains("ShareKit"), sample.contains("requestSessionForConfiguration"));
+                // The complete sample also contains worker threads and loaded images.
+                // Report only flags from the identified main thread's call tree.
+                let mut lines = sample.lines();
+                if lines.any(|line| line.contains("Thread_") && line.contains("com.apple.main-thread")) {
+                    let mut session = false;
+                    let mut queue = false;
+                    let mut picker = false;
+                    for line in lines.take_while(|line| !line.contains("Thread_") && !line.trim().is_empty()) {
+                        session |= line.contains("requestSessionForConfiguration");
+                        queue |= line.contains("_dispatch_main_queue_drain");
+                        picker |= line.contains("NSSharingServicePicker") || line.contains("presentSharePicker");
+                    }
+                    println!("[text-menu] timeout main_session={session} main_queue_drain={queue} main_picker={picker}");
+                } else {
+                    println!("[text-menu] timeout main_thread_unidentified");
+                }
             }
             let _ = child.kill();
             let _ = child.wait();

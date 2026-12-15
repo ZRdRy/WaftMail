@@ -447,6 +447,16 @@ bool waft_text_menu_look_up(void *viewPointer, double x, double y, double w, dou
     return false;
 }
 
+static void presentSharePicker(NSView *view, NSRect rect, NSString *selection, BOOL trace)
+{
+    NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ selection ]];
+    if (trace)
+        fprintf(stderr, "[text-menu] share picker initialized; presenting\n");
+    [picker showRelativeToRect:rect ofView:view preferredEdge:NSRectEdgeMinY];
+    if (trace)
+        fprintf(stderr, "[text-menu] share picker presentation returned\n");
+}
+
 void waft_text_menu_share(void *viewPointer, double x, double y, double w, double h, const char *text)
 {
     NSView *view = (__bridge NSView *)viewPointer;
@@ -454,10 +464,33 @@ void waft_text_menu_share(void *viewPointer, double x, double y, double w, doubl
     traceShareAction = NO;
     if (trace)
         fprintf(stderr, "[text-menu] share picker requested at selection\n");
-    NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ string(text) ]];
-    [picker showRelativeToRect:viewRect(view, x, y, w, h) ofView:view preferredEdge:NSRectEdgeMinY];
-    if (trace)
-        fprintf(stderr, "[text-menu] share picker presentation returned\n");
+    NSRect rect = viewRect(view, x, y, w, h);
+    NSString *selection = string(text);
+    if (!shareAtSelection()) {
+        presentSharePicker(view, rect, selection, trace);
+        return;
+    }
+
+    // GPUI polls the command on the main dispatch queue. ShareKit can wait
+    // synchronously for a session. Return that queue to AppKit before opening
+    // the picker so a nested run loop can service main-queue callbacks.
+    // Capture the NSString because the Rust buffer expires on return.
+    __weak NSView *weakView = view;
+    __weak NSWindow *weakWindow = view.window;
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, kCFRunLoopDefaultMode, ^{
+        NSView *anchor = weakView;
+        NSWindow *window = weakWindow;
+        if (!window.isVisible || anchor.window != window) {
+            if (trace)
+                fprintf(stderr, "[text-menu] share picker lost its window\n");
+            return;
+        }
+        if (trace)
+            fprintf(stderr, "[text-menu] share picker on main run loop\n");
+        presentSharePicker(anchor, rect, selection, trace);
+    });
+    CFRunLoopWakeUp(loop);
 }
 
 /// 0 the spelling panel, 1 substitutions, 2 fonts, 3 styles, 4 colours.
