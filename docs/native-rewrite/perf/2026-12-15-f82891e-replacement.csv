@@ -14,7 +14,7 @@ f82891e,macOS-26-arm64,49548646725/152556712015,pre,passed,4,cases,375/521 x lig
 f82891e,macOS-26-x64,49548646725/152556712208,takeover,pending,,,targeted checks only
 f82891e,macOS-26-x64,49548646725/152556712208,cold_credentials,pending,,,targeted checks only
 f82891e,macOS-26-x64,49548646725/152556712208,fonts,pending,,,targeted checks only
-f82891e,macOS-26-x64,49548646725/152556712208,share,pending,,,targeted checks only
+f82891e,macOS-26-x64,49548646725/152556712208,share,step_failed,2056,step_seconds,step 9 includes build; log HTTP 404 at initial review; no annotations; selection and picker unconfirmed
 f82891e,Windows-x64,49548646725/152556712291,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened
 f82891e,Windows-x64,49548646725/152556712291,cold_credentials,passed,3,synthetic entries,DPAPI; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,Windows-x64,49548646725/152556712291,explorer,failed,1,verified paste,"1920x1080; CF_HDROP and Ctrl+V confirmed; step 10 line 133 combined exit/proof failed; drop, final body and source retention unconfirmed"
@@ -33,4 +33,5 @@ f82891e,macOS-26-arm64,49548646725/152556712015,pre-light-521-1x,passed,0.0,perc
 f82891e,macOS-26-arm64,49548646725/152556712015,pre-dark-375-1x,passed,0.0,percent,WebKit=GPUI=375x721; earlier 6.67%
 f82891e,macOS-26-arm64,49548646725/152556712015,pre-dark-521-1x,passed,0.001,percent,WebKit=GPUI=521x721; earlier 6.081%
 f658040,Windows-x64,49554003332/152575638128,explorer,failed,0,clicks,"1920x1080; first Explorer point failed root window check before mouse down; no Ctrl+C, CF_HDROP, Ctrl+V, drop, name/content, body, exit, proof or source retention result"
-06d2d53,Windows-x64,49557281419/152587322601,explorer,pending,,,Windows Explorer only; require consecutive stable hits and verify both endpoints before press
+06d2d53,Windows-x64,49557281419/152587322601,explorer,passed,2,files,1920x1080; stable hits for both items; Ctrl+C CF_HDROP Ctrl+V paste=1 drop=1 names=2 contents=2 body=unchanged; exit=0 proof=True copyRetained=True dropRetained=True; PASS
+06d2d53,Windows-x64,49557281419/152587322601,explorer_build,passed,465,seconds,release build; Rust cache hit; Explorer only
