@@ -31,7 +31,11 @@ fbfafb5,macOS-26-x64,49573794022/152646343211,share_build,passed,2606,build_seco
 fbfafb5,macOS-26-x64,49573794022/152646343211,share_tracking,closed,2.3,seconds,1920x1080; synthetic mailbox with sync and sending off; fixture match and 0..10 on press; action reached picker on main run loop; initialized
 fbfafb5,macOS-26-x64,49573794022/152646343211,share_picker,timeout,90,timeout_seconds,process sharekit=true session=true; main_session=true main_queue_drain=false main_picker=true; no return or post-action selection or visible count or dismissal confirmed
 fbfafb5,macOS-26-x64,49573794022/152646343211,share,failed,111.69,test_seconds,child sampled and killed; 0 passed; 1 failed; 0 ignored; 1 filtered; Cargo exit 101; four full jobs skipped
-2df48f1,macOS-26-x64,49586595398/152692253053,share,in_progress,,,Intel share only; LaunchServices desktop session before GPUI test; four full jobs skipped; results pending
+2df48f1,macOS-26-x64,49586595398/152692253053,share_setup,passed,0,dns_retries,macOS 26.7.3; 1920x1080; rustc and cargo 1.100.1 installed on first attempt
+2df48f1,macOS-26-x64,49586595398/152692253053,share_cache,full_hit,139,step_seconds,1016143814 bytes restored; full match
+2df48f1,macOS-26-x64,49586595398/152692253053,share_appkit,timeout,90,app_timeout_seconds,standalone AppKit compiled and signed; strict verification passed; LaunchServices launch; active key window; initially zero popovers; last stage presenting; no return or visibility or dismissal proof
+2df48f1,macOS-26-x64,49586595398/152692253053,share_session,failed,111,step_seconds,step 9 exit 1 before Cargo; Intel job 344 s; four full jobs skipped
+2df48f1,macOS-26-x64,49586595398/152692253053,share,not_run,0,client_tests,no GPUI build or registration or launch; client picker assertions unverified; no client samples or exit code
 f82891e,Windows-x64,49548646725/152556712291,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened
 f82891e,Windows-x64,49548646725/152556712291,cold_credentials,passed,3,synthetic entries,DPAPI; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,Windows-x64,49548646725/152556712291,explorer,failed,1,verified paste,"1920x1080; CF_HDROP and Ctrl+V confirmed; step 10 line 133 combined exit/proof failed; drop, final body and source retention unconfirmed"
