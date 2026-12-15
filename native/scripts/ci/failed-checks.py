@@ -81,17 +81,32 @@ def outstanding(message):
         "windows": ("Windows (x64)", "windows-2025", "x86_64-pc-windows-msvc", {"upgrade", "explorer"}),
         "linux": ("Linux (x64)", "ubuntu-24.04", "x86_64-unknown-linux-gnu", {"upgrade"}),
     }
-    matrix = []
+    matrix, packages = [], []
     for key, (name, runner, target, checks) in platforms.items():
+        if f"{key}-package" in pending:
+            pending.remove(f"{key}-package")
+            package = dict(name=name, runner=runner, target=target)
+            if key == "apple":
+                package.update(arch="arm64")
+            elif key == "intel":
+                package.update(arch="x86_64", jobs=2, timeout=300)
+            elif key == "linux":
+                package.update(runner="ubuntu-22.04")
+            packages.append(package)
         selected = sorted(check for check in checks if f"{key}-{check}" in pending)
         if selected:
             pending.difference_update(f"{key}-{check}" for check in selected)
             matrix.append(dict(name=name, runner=runner, target=target, gaps=selected))
-    require(matrix and not pending, "Unknown or empty acceptance set")
+    require((matrix or packages) and not pending, "Unknown or empty acceptance set")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print("matrix=" + json.dumps({"include": matrix}), file=out)
+        if matrix:
+            print("matrix=" + json.dumps({"include": matrix}), file=out)
+        if packages:
+            print("packages=" + json.dumps({"include": packages}), file=out)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print("Only outstanding acceptance checks. No full matrix or release.", file=out)
+        for row in packages:
+            print(f"- {row['name']}: GPUI installers + installed app", file=out)
         for row in matrix:
             print(f"- {row['name']}: {', '.join(row['gaps'])}", file=out)
 

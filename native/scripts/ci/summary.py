@@ -55,7 +55,7 @@ def known(job):
 
 def main():
     artifacts, jobs_json = Path(sys.argv[1]), Path(sys.argv[2])
-    conclusions = {j["name"]: (j["conclusion"] or j["status"], j["html_url"]) for j in json.loads(jobs_json.read_text())["jobs"]}
+    conclusions = {j["name"].removeprefix("GPUI / "): (j["conclusion"] or j["status"], j["html_url"]) for j in json.loads(jobs_json.read_text())["jobs"]}
     native, desktop, package = [], [], []
     for results in sorted(artifacts.glob("results-*/results.tsv")):
         job = read(results)

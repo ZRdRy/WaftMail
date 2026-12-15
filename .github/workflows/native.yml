@@ -15,6 +15,7 @@ on:
       - "src-tauri/**"
       - ".github/workflows/native.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -35,6 +36,7 @@ jobs:
       actions: read
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      packages: ${{ steps.select.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +50,7 @@ jobs:
   regression:
     name: ${{ matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}
     needs: select
+    if: needs.select.outputs.matrix != ''
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
@@ -797,17 +800,17 @@ jobs:
           - name: Linux (x64)
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-    defaults:
+    defaults: &package-defaults
       run:
         shell: bash
         working-directory: native
-    env:
+    env: &package-env
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always
       # As release.yml builds the desktop: the OAuth client ids (repository variables, not secrets).
       WAFT_GMAIL_CLIENT_ID: ${{ vars.WAFT_GMAIL_CLIENT_ID }}
       WAFT_OUTLOOK_CLIENT_ID: ${{ vars.WAFT_OUTLOOK_CLIENT_ID }}
-    steps:
+    steps: &package-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -937,7 +940,7 @@ jobs:
         if: success() || failure()
         with:
           name: waftmail-native-package-screenshots-${{ matrix.target }}
-          path: ${{ runner.temp }}/waft-native-package-shots
+          path: ${{ runner.temp }}/waft-native-package-shots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
 
@@ -961,6 +964,20 @@ jobs:
           path: ${{ runner.temp }}/waft-package-results/results.tsv
           if-no-files-found: warn
           retention-days: 7
+
+  # Reuse the identical installation checks when only selected platforms are requested.
+  candidate:
+    needs: select
+    if: needs.select.outputs.packages != ''
+    name: GPUI installer (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout || 120 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.packages) }}
+    defaults: *package-defaults
+    env: *package-env
+    steps: *package-steps
 
   # One table for the whole run: every job's result, build, release-binary check and test
   # counts per step, the failed tests, the known failures and the reader comparison, from the

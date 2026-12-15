@@ -60,9 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
-          # The Apple silicon job also keeps the dependencies of its test disk image, which
-          # are built with other settings than a release, so it has a cache of its own.
-          key: ${{ matrix.target }}${{ matrix.arch == 'arm64' && '-test-image' || '' }}
+          key: ${{ matrix.target }}
           cache-on-failure: true
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -163,29 +161,6 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: ./.github/scripts/test-windows-mail-tls.ps1
-      - name: Build, install and launch the macOS test disk image
-        if: matrix.arch == 'arm64'
-        shell: bash
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
-          MAC_TARGET: ${{ matrix.target }}
-          MAC_ARCH: ${{ matrix.arch }}
-          # The optimised release configuration, minus the whole-program pass that takes most
-          # of its ten minutes. The Intel DMG job on main and every release build keep it.
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: |
-          test "$(uname -m)" = "$MAC_ARCH"
-          pnpm tauri build --target "$MAC_TARGET" --bundles app,dmg --ci --no-sign -- --locked
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/"$MAC_TARGET"/release/bundle/dmg/*.dmg "$MAC_ARCH" --ci-install
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.arch == 'arm64' && (success() || failure())
-        with:
-          name: macos-${{ matrix.arch }}-appearance
-          path: ${{ runner.temp }}/waft-macos-appearance/*.png
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Test the Linux system credential store
         if: runner.os == 'Linux'
         shell: bash
@@ -196,104 +171,24 @@ jobs:
             cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml linux_account_store_round_trips_credentials -- --ignored
             cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
           '
-      - name: Build a Windows test installer
-        if: runner.os == 'Windows'
-        run: pnpm tauri build --debug --target x86_64-pc-windows-msvc --bundles nsis --ci --no-sign -- --locked
-      - name: Build and check the Linux DEB and WebKitGTK appearance
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          pnpm tauri build --debug --target x86_64-unknown-linux-gnu --bundles deb --ci -- --locked
-          bash .github/scripts/smoke-linux-installers.sh src-tauri/target/x86_64-unknown-linux-gnu/debug/bundle "$RUNNER_TEMP/waft-linux-appearance" --deb-only
-      - name: Install, launch and uninstall on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./.github/scripts/smoke-windows-installer.ps1 -BundleDirectory src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis -VisualDirectory (Join-Path $env:RUNNER_TEMP 'waft-windows-appearance')
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Windows'
-        with:
-          name: windows-x64-test-installer
-          path: src-tauri/target/x86_64-pc-windows-msvc/debug/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Windows' && (success() || failure())
-        with:
-          name: windows-x64-appearance
-          path: ${{ runner.temp }}/waft-windows-appearance/*.png
-          if-no-files-found: ignore
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux' && (success() || failure())
-        with:
-          name: linux-x64-appearance
-          path: ${{ runner.temp }}/waft-linux-appearance/*.png
-          if-no-files-found: ignore
-          retention-days: 1
 
-  intel-installer:
-    name: macOS (Intel DMG)
-    if: github.event_name != 'pull_request'
-    runs-on: macos-26-intel
-    timeout-minutes: 90
-    env:
-      CARGO_INCREMENTAL: "0"
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - name: Install the pinned Rust toolchain
-        run: rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri -> target
-          shared-key: release-x86_64-apple-darwin
-          cache-on-failure: true
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build, install and launch the macOS test disk image
-        shell: bash
-        run: |
-          test "$(uname -m)" = x86_64
-          pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg --ci --no-sign -- --locked
-          bash .github/scripts/verify-macos-installer.sh src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg x86_64 --ci-install
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || failure()
-        with:
-          name: macos-x86_64-appearance
-          path: ${{ runner.temp }}/waft-macos-appearance/*.png
-          if-no-files-found: ignore
-          retention-days: 7
+  native-client:
+    name: GPUI
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/native.yml
 
   verify:
     name: verify
     if: always()
-    needs: [platform, intel-installer]
+    needs: [platform, native-client]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require all platform jobs to pass
+      - name: Require all platform checks and GPUI installations
         env:
-          EVENT_NAME: ${{ github.event_name }}
           PLATFORM_RESULT: ${{ needs.platform.result }}
-          INTEL_INSTALLER_RESULT: ${{ needs.intel-installer.result }}
+          NATIVE_RESULT: ${{ needs.native-client.result }}
         run: |
-          if [ "$PLATFORM_RESULT" != success ]; then
-            echo "::error::The macOS, Windows and Linux checks must all pass."
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = pull_request ]; then
-            if [ "$INTEL_INSTALLER_RESULT" != skipped ] && [ "$INTEL_INSTALLER_RESULT" != success ]; then
-              echo "::error::The Intel macOS DMG check failed ($INTEL_INSTALLER_RESULT)."
-              exit 1
-            fi
-          elif [ "$INTEL_INSTALLER_RESULT" != success ]; then
-            echo "::error::The Intel macOS DMG check must pass on main and manual runs."
-            exit 1
-          fi
+          test "$PLATFORM_RESULT" = success
+          test "$NATIVE_RESULT" = success
