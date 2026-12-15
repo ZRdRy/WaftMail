@@ -49,6 +49,8 @@
 ### Intel Mac 首装与官网发布状态
 
 - [Intel Mac 检查包 49605591361](https://github.com/peng2132/WaftMail/actions/runs/49605591361/job/152760669964) 使用 `d5846ef`，早于首次引导修正。第 16 步打包成功，第 17 步首次安装失败。附件 16917201289 的 DMG 和更新归档分别为 35,818,056 和 33,941,776 字节，SHA-256 均与清单相符。归档中的程序为 x86_64，版本 0.5.0，标识 `app.waftmail.desktop`，最低系统 10.14。未收到本轮窗口截图。先前 Intel 离线升级与回退通过的结果仅适用于当时的 `41ac974`。
+- 作业日志确认 DMG 布局、应用程序链接、命令行、架构、518 个强链接框架导入、DMG 与归档的程序及 Info.plist 一致性通过。安装后已在新库中加载至少 6 封合成邮件。第 17 步耗时 143 秒，窗口识别结果含英文收件箱、星标和草稿等项目，缺少欢迎按钮 `Get started`。旧代码将预置邮箱误判为已完成引导的用户，与同轮 Apple 芯片故障一致。尚未运行正文选区、右键、Ask AI、Control 点按、复制、侧栏、语言复开或后台窗口释放和重建。
+- [Intel 定向复测 49619589373](https://github.com/peng2132/WaftMail/actions/runs/49619589373) 以 `e41e042` 重打 Intel 检查包，纳入 `66938b6` 的新库引导修复及 `d4d3836` 的卡片识别修正。保留窗口交互和原有断言，增加只读核对新库来源、点击前未写入欢迎完成记录、交互完成后持久化及重启后保留。未请求其他平台或重复离线回退。
 - 12 月 16 日复核 [官网](https://waftmail.app/#download) 和 [www 入口](https://www.waftmail.app/#download)，两个页面都提供 Apple 芯片和 Intel 两种 DMG、Windows x64 安装器、Linux DEB 与 AppImage 五个入口。页面默认指向 GitHub 最新正式版，线上脚本在最新正式版包含五种文件后展示对应直链。当前 [GitHub 最新正式版](https://github.com/peng2132/WaftMail/releases/latest) 仍为 0.4.8，官网未切换到验收包。
 
 ## GPUI 正式接替 Tauri 的发布硬条件
