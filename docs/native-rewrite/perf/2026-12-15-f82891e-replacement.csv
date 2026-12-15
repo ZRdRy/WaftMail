@@ -29,7 +29,28 @@ f82891e,Linux-x64,49548646725/152556712163,cold_credentials,passed,3,synthetic e
 425eb76,macOS-26-arm64,49491592095,pre-light-521-1x,prior,5.822,percent,521x721
 425eb76,macOS-26-arm64,49491592095,pre-dark-375-1x,prior,6.67,percent,375x721
 425eb76,macOS-26-arm64,49491592095,pre-dark-521-1x,prior,6.081,percent,521x721
-f82891e,macOS-27.0.1-arm64,local,stability-60,started,e3290d5f867d23ff85612aa70081e43f8626b910412c131bad0e631eceb612e5,sha256,2026-12-15 21:15:44 +0800; no final measurements yet
+f82891e,macOS-27.0.1-arm64,local,stability-60,completed,e3290d5f867d23ff85612aa70081e43f8626b910412c131bad0e631eceb612e5,sha256,2026-12-15 21:15:44 to 22:18:25 +0800; rep1 only; exit 0; hash verified before and after and at review; audit matches; separate from 00:52
+f82891e,macOS-27.0.1-arm64,local,stability-60-activity,passed,3624.974,s,driver start to done; 3600 s required; synthetic mailbox and loopback translation; sync and send off
+f82891e,macOS-27.0.1-arm64,local,stability-60-cooldown,passed,120.745,s,meta activity end to t_end including footprint snapshot; 121.162 s since driver done; sampled past 120 s
+f82891e,macOS-27.0.1-arm64,local,stability-60-rounds,passed,131,rounds,524 account events; 262 open-close pairs each for compose and settings; 262 translation on-off pairs; 131 scrolls; no driver errors
+f82891e,macOS-27.0.1-arm64,local,stability-60-opens,passed,6943,opens,5240 read; 393 complex; 393 simple; 262 translation; 655 image
+f82891e,macOS-27.0.1-arm64,local,stability-60-images,passed,5240,image loads,655 photo message opens with 8 images each
+f82891e,macOS-27.0.1-arm64,local,stability-60-samples,passed,3293,activity samples,positive main footprint; maximum gap 1.150 s
+f82891e,macOS-27.0.1-arm64,local,stability-60-foreground,measured,100,percent,one recorded activation before activity; no later switches
+f82891e,macOS-27.0.1-arm64,local,stability-60-builders,measured,0,positive samples,1716 environment samples; max compiler CPU 0%; no test lane occupancy; before and after compiler count 0
+f82891e,macOS-27.0.1-arm64,local,stability-60-start-guard,observed,50,blocked starts,only existing guard notices in session stderr; one completed rep; transient launcher stopped
+f82891e,macOS-27.0.1-arm64,local,stability-60-main-first5,measured,258.494,MiB,median footprint over first 5 min of activity
+f82891e,macOS-27.0.1-arm64,local,stability-60-main-last5,measured,239.142,MiB,median footprint over last 5 min of activity
+f82891e,macOS-27.0.1-arm64,local,stability-60-main-peak,measured,366.002,MiB,maximum sampled footprint across run
+f82891e,macOS-27.0.1-arm64,local,stability-60-main-fallback,measured,140.439,MiB,median footprint over final 30 s of cooldown
+f82891e,macOS-27.0.1-arm64,local,stability-60-main-growth,passed,0.009878,MiB/min,second-half linear slope; limit 1.0; main process only
+f82891e,macOS-27.0.1-arm64,local,stability-60-total-first5,measured,270.963,MiB,median footprint over first 5 min of activity
+f82891e,macOS-27.0.1-arm64,local,stability-60-total-last5,measured,251.612,MiB,median footprint over last 5 min of activity
+f82891e,macOS-27.0.1-arm64,local,stability-60-total-peak,measured,378.408,MiB,maximum sampled footprint across run
+f82891e,macOS-27.0.1-arm64,local,stability-60-total-fallback,measured,152.908,MiB,median footprint over final 30 s of cooldown
+f82891e,macOS-27.0.1-arm64,local,stability-60-total-growth,passed,0.010420,MiB/min,second-half linear slope; limit 1.0; all sampled processes including helper
+f82891e,macOS-27.0.1-arm64,local,stability-60-leaks-main-blocks,nonzero,414,blocks,system leaks after cooldown; 3 root cycles involving NSXPCConnection; no allocation stacks
+f82891e,macOS-27.0.1-arm64,local,stability-60-leaks-main-bytes,nonzero,19920,bytes,main process end snapshot only; attribution and long-term accumulation unknown
 f82891e,macOS-26-arm64,49548646725/152556712015,font-matching,measured,36,boxes,native_live_vs_fixed=19; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=19; webkit_live_vs_fixed=19; webkit_only=0; webkit_width_changes=2
 f82891e,macOS-26-arm64,49548646725/152556712015,system-font-cjk-symbols,measured,246,boxes,native_live_vs_fixed=246; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=246; webkit_live_vs_fixed=246; webkit_only=0; webkit_width_changes=73
 f82891e,macOS-26-arm64,49548646725/152556712015,system-font-fallbacks,measured,290,boxes,native_live_vs_fixed=29; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=29; webkit_live_vs_fixed=29; webkit_only=0; webkit_width_changes=6
