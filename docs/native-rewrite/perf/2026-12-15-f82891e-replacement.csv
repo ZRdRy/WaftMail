@@ -1,0 +1,27 @@
+build,platform,source,check,status,value,unit,scope
+f82891e,macOS-27.0.1-arm64,local,identity::tests::takeover_keeps_accounts_and_drafts_across_reopens,passed,1,case,isolated targeted test during development
+f82891e,macOS-27.0.1-arm64,local,identity::tests::takeover_refuses_partial_restores_and_allows_retry,passed,1,case,isolated targeted test during development
+f82891e,macOS-27.0.1-arm64,local,identity::tests::takeover_rejects_unknown_and_future_databases,passed,1,case,isolated targeted test during development
+f82891e,macOS-27.0.1-arm64,local,scene_painter::preformatted_baselines_follow_the_pixel_grid_when_scrolled,passed,1,case,isolated targeted test during development
+f82891e,macOS-27.0.1-arm64,local,font-matching,passed,36,boxes,0 differences for all three comparisons on this machine
+f82891e,macOS-27.0.1-arm64,local,system-font-cjk-symbols,passed,246,boxes,0 differences for all three comparisons on this machine
+f82891e,macOS-27.0.1-arm64,local,system-font-fallbacks,passed,290,boxes,0 differences for all three comparisons on this machine
+f82891e,all,ledger,production_upgrades,blocked,5,paths,release evidence missing; both versions 0.4.8
+f82891e,macOS-26-arm64,49548646725/152556712015,takeover,pending,,,targeted checks only
+f82891e,macOS-26-arm64,49548646725/152556712015,cold_credentials,pending,,,targeted checks only
+f82891e,macOS-26-arm64,49548646725/152556712015,fonts,pending,,,targeted checks only
+f82891e,macOS-26-arm64,49548646725/152556712015,pre,pending,,,targeted checks only
+f82891e,macOS-26-x64,49548646725/152556712208,takeover,pending,,,targeted checks only
+f82891e,macOS-26-x64,49548646725/152556712208,cold_credentials,pending,,,targeted checks only
+f82891e,macOS-26-x64,49548646725/152556712208,fonts,pending,,,targeted checks only
+f82891e,macOS-26-x64,49548646725/152556712208,share,pending,,,targeted checks only
+f82891e,Windows-x64,49548646725/152556712291,takeover,pending,,,targeted checks only
+f82891e,Windows-x64,49548646725/152556712291,cold_credentials,pending,,,targeted checks only
+f82891e,Windows-x64,49548646725/152556712291,explorer,pending,,,targeted checks only
+f82891e,Linux-x64,49548646725/152556712163,takeover,pending,,,targeted checks only
+f82891e,Linux-x64,49548646725/152556712163,cold_credentials,pending,,,targeted checks only
+425eb76,macOS-26-arm64,49491592095,pre-light-375-1x,prior,6.41,percent,375x721
+425eb76,macOS-26-arm64,49491592095,pre-light-521-1x,prior,5.822,percent,521x721
+425eb76,macOS-26-arm64,49491592095,pre-dark-375-1x,prior,6.67,percent,375x721
+425eb76,macOS-26-arm64,49491592095,pre-dark-521-1x,prior,6.081,percent,521x721
+f82891e,macOS-27.0.1-arm64,local,stability-60,started,e3290d5f867d23ff85612aa70081e43f8626b910412c131bad0e631eceb612e5,sha256,2026-12-15 21:15:44 +0800; no final measurements yet
