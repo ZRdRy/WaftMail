@@ -80,9 +80,13 @@ def snapshot(db):
         return rows
 
 
+def mac_window_probe():
+    return Path(os.environ["RUNNER_TEMP"]) / "waft-transition-window-id"
+
+
 def window(pid):
     if sys.platform == "darwin":
-        cmd = ["swift", "native/scripts/window-id.swift", str(pid)]
+        cmd = [mac_window_probe(), str(pid)]
     elif sys.platform == "win32":
         cmd = ["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pid}).MainWindowHandle.ToInt64()"]
     else:
@@ -234,6 +238,10 @@ def main():
     installed.mkdir()
     stage.mkdir()
     if kind in ("apple", "intel"):
+        # Compile the same on-screen window probe once, outside the client's
+        # startup deadline. Each query still has the original 35-second limit.
+        run("swiftc", "native/scripts/window-id.swift", "-o", mac_window_probe())
+        print("Compiled the Mac window probe before launching either version", flush=True)
         name = "Waft.app.tar.gz" if kind == "apple" else "Waft_x64.app.tar.gz"
         current, before = install_mac(checked(old, name), installed)
         _, after = install_mac(checked(candidate, name), stage)
