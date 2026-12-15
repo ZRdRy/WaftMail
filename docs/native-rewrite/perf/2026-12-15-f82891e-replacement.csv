@@ -11,10 +11,15 @@ f82891e,macOS-26-arm64,49548646725/152556712015,takeover,passed,3,cases,reject p
 f82891e,macOS-26-arm64,49548646725/152556712015,cold_credentials,passed,3,synthetic entries,Keychain; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,macOS-26-arm64,49548646725/152556712015,fonts,passed_same_host,572,boxes,artifact 16884526856; 0 live; 294 shared live vs fixed; prior fixed policy 254 not rerun
 f82891e,macOS-26-arm64,49548646725/152556712015,pre,passed,4,cases,375/521 x light/dark 1x; equal dimensions; maximum difference 0.001%
-f82891e,macOS-26-x64,49548646725/152556712208,takeover,pending,,,targeted checks only
-f82891e,macOS-26-x64,49548646725/152556712208,cold_credentials,pending,,,targeted checks only
-f82891e,macOS-26-x64,49548646725/152556712208,fonts,pending,,,targeted checks only
-f82891e,macOS-26-x64,49548646725/152556712208,share,step_failed,2056,step_seconds,step 9 includes build; log HTTP 404 at initial review; no annotations; selection and picker unconfirmed
+f82891e,macOS-26-x64,49548646725/152556712208,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened; 0 failed or ignored
+f82891e,macOS-26-x64,49548646725/152556712208,cold_credentials,passed,3,synthetic entries,Keychain; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
+f82891e,macOS-26-x64,49548646725/152556712208,fonts,passed_same_host,572,boxes,artifact 16891220558; 0 live; 294 shared live vs fixed; prior fixed policy 254 not rerun
+f82891e,macOS-26-x64,49548646725/152556712208,font-matching,measured,36,boxes,native_live_vs_fixed=19; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=19; webkit_live_vs_fixed=19; webkit_only=0; webkit_width_changes=2
+f82891e,macOS-26-x64,49548646725/152556712208,system-font-cjk-symbols,measured,246,boxes,native_live_vs_fixed=246; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=246; webkit_live_vs_fixed=246; webkit_only=0; webkit_width_changes=73
+f82891e,macOS-26-x64,49548646725/152556712208,system-font-fallbacks,measured,290,boxes,native_live_vs_fixed=29; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=29; webkit_live_vs_fixed=29; webkit_only=0; webkit_width_changes=6
+f82891e,macOS-26-x64,49548646725/152556712208,share,failed,2056,step_seconds,build passed in 1949 s; 1 failed in 102.08 s; 0 ignored; 1 filtered; child killed after 90 s timeout and sampling; Cargo exit 101
+f82891e,macOS-26-x64,49548646725/152556712208,share_tracking,timeout,40,escape_posts,enabled Share item found; tracking began; ShareKit and session request sampled; no confirmed menu close/action/selection/picker open or dismissal
+410a468,macOS-26-x64,49562263760/152605027492,share,in_progress,,,Intel share only; isolated sample mailbox; new selection anchor after tracking; no result yet; four full jobs skipped
 f82891e,Windows-x64,49548646725/152556712291,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened
 f82891e,Windows-x64,49548646725/152556712291,cold_credentials,passed,3,synthetic entries,DPAPI; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,Windows-x64,49548646725/152556712291,explorer,failed,1,verified paste,"1920x1080; CF_HDROP and Ctrl+V confirmed; step 10 line 133 combined exit/proof failed; drop, final body and source retention unconfirmed"
