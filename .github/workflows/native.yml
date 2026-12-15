@@ -869,7 +869,7 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - name: Install the Tauri CLI
+      - name: Install the installer tooling for the GPUI executable
         working-directory: .
         run: |
           if ! pnpm install --frozen-lockfile; then
@@ -887,6 +887,7 @@ jobs:
 
       - name: Build and bundle the test flavour
         id: test-package
+        if: matrix.fresh != true
         env:
           TARGET: ${{ matrix.target }}
           DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
@@ -897,6 +898,7 @@ jobs:
 
       - name: Install, start and uninstall the test flavour
         id: smoke
+        if: matrix.fresh != true
         env:
           ARCH: ${{ matrix.arch }}
           SHOTS: ${{ runner.temp }}/waft-native-package-shots
@@ -915,7 +917,7 @@ jobs:
 
       - name: Build, bundle and inspect the production flavour
         id: production-package
-        if: (success() || failure()) && steps.test-package.outcome == 'success'
+        if: (success() && matrix.fresh == true) || ((success() || failure()) && steps.test-package.outcome == 'success')
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -930,8 +932,36 @@ jobs:
             scripts/package/smoke-macos.sh "${dmgs[0]}" "$ARCH" --branded
           fi
 
+      # The test identity never touches the production first-run path. Exercise
+      # this separately on a disposable runner without any release credentials.
+      - name: Check a fresh install of the GPUI inspection build
+        id: fresh
+        if: matrix.fresh == true
+        working-directory: .
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          shopt -s nullglob
+          bundles="$PACKAGES/production"
+          shots="$(cd "$RUNNER_TEMP" && pwd)/waft-native-package-shots"
+          case "$RUNNER_OS" in
+            macOS)
+              dmgs=("$bundles"/*.dmg)
+              archives=("$bundles"/*.app.tar.gz)
+              [[ ${#dmgs[@]} == 1 && ${#archives[@]} == 1 ]]
+              copy=$(mktemp -d "$RUNNER_TEMP/gpui-inspect.XXXXXX")
+              tar -xzf "${archives[0]}" -C "$copy"
+              GPUI_ARCHIVE_APP="$copy/Waft.app" bash .github/scripts/verify-macos-installer.sh "${dmgs[0]}" "$ARCH" --ci-install
+              ;;
+            Windows)
+              pwsh -NoProfile -File .github/scripts/smoke-gpui-windows.ps1 -Inspection -BundleDirectory "$(cygpath -m "$bundles")" -VisualDirectory "$(cygpath -m "$shots")"
+              ;;
+            Linux) bash .github/scripts/smoke-gpui-linux.sh "$bundles" "$shots" ;;
+            *) exit 1 ;;
+          esac
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || failure()
+        if: (success() || failure()) && matrix.fresh != true
         with:
           name: waftmail-native-package-test-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-packages/test
@@ -942,7 +972,7 @@ jobs:
         with:
           name: waftmail-native-package-production-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-packages/production
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
@@ -961,6 +991,7 @@ jobs:
           OUTCOME_TEST_PACKAGE: ${{ steps.test-package.outcome }}
           OUTCOME_INSTALL_SMOKE: ${{ steps.smoke.outcome }}
           OUTCOME_PRODUCTION_PACKAGE: ${{ steps.production-package.outcome }}
+          OUTCOME_FRESH_INSTALL: ${{ steps.fresh.outcome }}
         run: |
           results="$(cd "$RUNNER_TEMP" && pwd)/waft-package-results"
           mkdir -p "$results"

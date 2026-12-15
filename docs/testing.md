@@ -4,7 +4,7 @@
 
 ## 合并检查
 
-GitHub 的 `verify` 汇总 Apple 芯片 Mac、Intel 芯片 Mac、Windows x64 和 Linux x64 的检查。各平台按锁文件安装依赖、构建前端并运行 Rust 测试，也用合成邮件核对宽正文自适应、批量移至废纸篓、单独舍弃草稿、从废纸篓恢复到原位置，以及更新说明对话框。Linux 还会检查每个版本更新说明的格式。Apple 芯片 Mac 在每次检查中挂载 DMG，核对二进制架构、Applications 链接和品牌布局，复制应用后验证启动及原生右键操作，这个测试包按发布配置优化，但省去最耗时的全程序优化；Intel 芯片 Mac 在 PR 中运行前端、浏览器和原生测试，并在推送至 main 或手动触发 CI 时额外按完整发布配置打包和验收 Intel DMG。浏览器界面测试失败时会就地重跑一次该测试文件，两次都失败才算失败，每次重跑在运行摘要里留一条警告。Windows 会测试原生凭据存取与 NSIS 安装、启动和卸载。Linux 在隔离的 D-Bus 会话中验证 Secret Service 凭据读写，并安装 DEB 来检查实际 WebKitGTK 界面。Windows 和 Linux 运行会保存默认及窄窗的浅色、深色截图，并通过横向滚动条验证超宽正文的最后一列可见。截图和 Windows 测试安装包可在对应 Actions 运行的 Artifacts 下载。
+GitHub 的 `verify` 要求 Apple 芯片 Mac、Intel Mac、Windows x64 和 Linux x64 的检查通过。保留原有浏览器和 Rust 回归，并通过 `Native client` 检查 GPUI 窗口、邮件阅读和实际安装。安装矩阵覆盖两份 DMG、NSIS、DEB 和 AppImage。测试包与生产身份检查包分开，核对已安装程序启动、数据复开和移除。合成测试不能取代[旧版升级验收](automatic-updates.md#实施与验收)。
 
 本机常用检查从仓库根目录运行。首次准备环境见 [README](../README.zh-CN.md)。
 

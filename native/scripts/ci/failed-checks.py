@@ -83,9 +83,12 @@ def outstanding(message):
     }
     matrix, packages = [], []
     for key, (name, runner, target, checks) in platforms.items():
-        if f"{key}-package" in pending:
-            pending.remove(f"{key}-package")
+        fresh = f"{key}-installed" in pending
+        if fresh or f"{key}-package" in pending:
+            pending.remove(f"{key}-installed" if fresh else f"{key}-package")
             package = dict(name=name, runner=runner, target=target)
+            if fresh:
+                package.update(fresh=True)
             if key == "apple":
                 package.update(arch="arm64")
             elif key == "intel":
@@ -106,7 +109,8 @@ def outstanding(message):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print("Only outstanding acceptance checks. No full matrix or release.", file=out)
         for row in packages:
-            print(f"- {row['name']}: GPUI installers + installed app", file=out)
+            scope = "fresh production identity (inspection only)" if row.get("fresh") else "test install + production inspection"
+            print(f"- {row['name']}: GPUI {scope}", file=out)
         for row in matrix:
             print(f"- {row['name']}: {', '.join(row['gaps'])}", file=out)
 

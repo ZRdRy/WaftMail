@@ -15,7 +15,7 @@ jobs:
     name: Sign and notarize the ${{ matrix.name }} DMG
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.arch == 'x86_64' && 300 || 150 }}
     environment: macos-release
     strategy:
       fail-fast: false
@@ -30,31 +30,37 @@ jobs:
             target: x86_64-apple-darwin
             arch: x86_64
     env:
-      RUSTUP_TOOLCHAIN: '1.95.0'
       CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native/target
       MAC_TARGET: ${{ matrix.target }}
       MAC_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require the GPUI upgrade evidence before signing
+        run: python3 -I native/scripts/ci/check-upgrade-acceptance.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: '10.32.0'
       - run: pnpm install --frozen-lockfile
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal
+        working-directory: native
+        run: rustc --version && cargo --version
+      - name: Constrain the Intel package build
+        if: matrix.arch == 'x86_64'
+        run: |
+          echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+          echo 'CARGO_PROFILE_RELEASE_DEBUG=0' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: src-tauri -> ../target
-          shared-key: macos-package-${{ matrix.target }}
+          workspaces: native -> target
+          shared-key: gpui-macos-package-${{ matrix.target }}
           cache-on-failure: true
-      - name: Build and sign Waftmail
+      - name: Build, sign and notarize Waft GPUI
+        working-directory: native
         shell: bash
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -62,42 +68,41 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
           WAFT_GMAIL_CLIENT_ID: ${{ vars.WAFT_GMAIL_CLIENT_ID }}
           WAFT_OUTLOOK_CLIENT_ID: ${{ vars.WAFT_OUTLOOK_CLIENT_ID }}
         run: |
-          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
-            if [[ -z "${!setting}" ]]; then
+          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WAFT_UPDATER_PUBLIC_KEY; do
+            if [[ ! "${!setting}" =~ [^[:space:]] ]]; then
               echo "::error::Missing ${setting} in the macos-release environment."
               exit 1
             fi
           done
-          pnpm tauri build --ci --target "$MAC_TARGET" --bundles app,dmg -- --locked
-      - name: Verify the app and notarize the final DMG
+          scripts/package/package.sh --flavour production --target "$MAC_TARGET" --bundles app,dmg --out "$RUNNER_TEMP/gpui"
+      - name: Verify the signed GPUI app and installation from the final DMG
         shell: bash
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           shopt -s nullglob
-          bundle="$CARGO_TARGET_DIR/$MAC_TARGET/release/bundle"
-          app="$bundle/macos/Waft.app"
-          installers=("$bundle"/dmg/Waft_*.dmg)
-          if [[ ! -d "$app" || ${#installers[@]} -ne 1 ]]; then
-            echo "::error::Expected Waft.app and one $MAC_ARCH DMG."
+          installers=("$RUNNER_TEMP"/gpui/Waft_*.dmg)
+          if [[ ${#installers[@]} -ne 1 ]]; then
+            echo "::error::Expected one $MAC_ARCH DMG."
             exit 1
           fi
-          dmg="${installers[0]}"
-          codesign --verify --deep --strict "$app"
-          codesign --display --verbose=2 "$app" 2>&1 | grep -F 'Authority=Developer ID Application:' >/dev/null
-          bash .github/scripts/verify-macos-installer.sh "$dmg" "$MAC_ARCH"
-          bash .github/scripts/notarize-macos-dmg.sh "$dmg"
-          (cd "$bundle/dmg" && shasum -a 256 "$(basename "$dmg")") > "$bundle/dmg/SHA256SUMS.txt"
+          bash .github/scripts/verify-gpui-macos.sh "${installers[0]}" "$MAC_ARCH"
+          (cd "$RUNNER_TEMP/gpui" && shasum -a 256 -c SHA256SUMS.txt)
+          mkdir "$RUNNER_TEMP/dmg"
+          cp "${installers[0]}" "$RUNNER_TEMP/dmg/"
+          (cd "$RUNNER_TEMP/dmg" && shasum -a 256 Waft_*.dmg > SHA256SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Waft-macos-${{ matrix.arch }}
           path: |
-            target/${{ matrix.target }}/release/bundle/dmg/Waft_*.dmg
-            target/${{ matrix.target }}/release/bundle/dmg/SHA256SUMS.txt
+            ${{ runner.temp }}/dmg/Waft_*.dmg
+            ${{ runner.temp }}/dmg/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1

@@ -66,6 +66,22 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify interface translations
         run: pnpm test:i18n
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Enforce GPUI-only installers and consistent desktop versions
+        if: runner.os == 'Linux'
+        run: python -B .github/scripts/check-desktop-packaging.py
+      - name: Parse the installed Windows GPUI checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path .github/scripts/smoke-gpui-windows.ps1).Path
+          [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
       - name: Verify the release notes of every version
         if: runner.os == 'Linux'
         run: python3 .github/scripts/release_notes.py --check-all docs/releases
@@ -138,10 +154,13 @@ jobs:
           name: community-ui-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-community-ui
           retention-days: 7
-      - name: Run Rust tests
+      # native-client runs the same Cargo and OS store checks on the three
+      # other targets. Intel remains here so every architecture runs once.
+      - name: Run Intel desktop Rust tests
+        if: matrix.arch == 'x86_64'
         run: cargo test --locked --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml
-      - name: Test the macOS WebDAV credential in an isolated keychain
-        if: runner.os == 'macOS'
+      - name: Test the Intel macOS WebDAV credential in an isolated keychain
+        if: matrix.arch == 'x86_64'
         shell: bash
         env:
           MAC_TARGET: ${{ matrix.target }}
@@ -153,24 +172,14 @@ jobs:
           security default-keychain -d user -s "$keychain"
           security unlock-keychain -p waftmail-ci-keychain "$keychain"
           cargo test --locked --target "$MAC_TARGET" --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
-      - name: Test the Windows WebDAV credential store
+      - name: Build the Windows test executable before the timed TLS check
         if: runner.os == 'Windows'
-        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml --lib --no-run
       - name: Verify Windows mail TLS with trusted and rejected certificates
         if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: pwsh
         run: ./.github/scripts/test-windows-mail-tls.ps1
-      - name: Test the Linux system credential store
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/waftmail-keyring.XXXXXX")"
-          dbus-run-session -- bash -e -o pipefail -c '
-            printf "%s\n" waftmail-ci-keyring | gnome-keyring-daemon --unlock --components=secrets
-            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml linux_account_store_round_trips_credentials -- --ignored
-            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored
-          '
 
   native-client:
     name: GPUI
