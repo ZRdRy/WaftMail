@@ -50,7 +50,7 @@ pub fn all_presets() -> Vec<ProviderPreset> {
             name: "Gmail / Google Workspace".into(),
             category: "global".into(),
             auth_method: AuthMethod::Password,
-            oauth_configured: false,
+            oauth_configured: super::new_gmail_oauth_enabled(),
             imap_host: "imap.gmail.com".into(),
             imap_port: 993,
             imap_tls: true,

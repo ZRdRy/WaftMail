@@ -9,7 +9,7 @@
 //!   background and appears in the window.
 //! - Outlook: 继续使用 Microsoft 登录 in the default browser (`start_oauth_account`), when this
 //!   build has a Microsoft client id; otherwise the app's 当前版本未启用 Microsoft 登录。.
-//! - Gmail: an app password, with Google's two pages beside the form.
+//! - Gmail: Google sign-in when configured, or an app password with Google's guide.
 //!
 //! Opened from the sidebar's account menu and footer, the palette's 添加新邮箱账号, Settings ›
 //! 账号, and once as the window opens on a data directory without a mailbox.
@@ -182,6 +182,7 @@ pub(crate) struct AddAccount {
     local_part: String,
     email_touched: bool,
     show_password: bool,
+    gmail_app_password: bool,
     zoho_server: String,
     imap_tls: bool,
     /// `incomingProtocol`: POP3 rather than IMAP (自定义邮箱 only).
@@ -213,6 +214,10 @@ pub(crate) struct AddAccount {
     popup: Option<Popup>,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    webdav_focus: FocusHandle,
+    google_method_focus: FocusHandle,
+    imap_method_focus: FocusHandle,
+    google_sign_in_focus: FocusHandle,
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     _events: Vec<Subscription>,
 }
@@ -289,7 +294,62 @@ pub(crate) fn sync_range_days(value: &str) -> Option<u32> {
     value.parse::<u32>().ok().filter(|d| *d > 0)
 }
 
+// Outlook only supports the browser. A configured Gmail preset also offers IMAP
+// as an explicit alternative, and unconfigured builds go straight to IMAP.
+fn uses_browser(preset: &ProviderPreset, gmail_app_password: bool) -> bool {
+    preset.id == ProviderKind::Outlook
+        || (preset.id == ProviderKind::Gmail && preset.oauth_configured && !gmail_app_password)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GmailFocus {
+    Google,
+    Imap,
+    SignIn,
+    Email,
+    Password,
+}
+
+fn gmail_tab(current: Option<GmailFocus>, app_password: bool, back: bool) -> GmailFocus {
+    use GmailFocus::*;
+    let order: &[GmailFocus] = if app_password { &[Google, Imap, Email, Password] } else { &[Google, Imap, SignIn] };
+    let index = order.iter().position(|item| Some(*item) == current);
+    if back {
+        order[(index.unwrap_or(0) + order.len() - 1) % order.len()]
+    } else {
+        order[index.map_or(0, |i| (i + 1) % order.len())]
+    }
+}
+
 impl AddAccount {
+    fn gmail_methods(&self) -> bool {
+        self.preset.as_ref().is_some_and(|p| p.id == ProviderKind::Gmail && p.oauth_configured)
+    }
+
+    fn focus_gmail(&self, next: GmailFocus, window: &mut Window, cx: &mut Context<WaftApp>) {
+        match next {
+            GmailFocus::Google => window.focus(&self.google_method_focus, cx),
+            GmailFocus::Imap => window.focus(&self.imap_method_focus, cx),
+            GmailFocus::SignIn => window.focus(&self.google_sign_in_focus, cx),
+            GmailFocus::Email | GmailFocus::Password => {
+                let input = self.input(if next == GmailFocus::Email { Field::Email } else { Field::Password });
+                window.focus(&input.read(cx).focus_handle(cx), cx);
+                input.update(cx, |input, cx| input.select_all(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn browser_form(&self) -> bool {
+        self.preset.as_ref().is_some_and(|p| uses_browser(p, self.gmail_app_password))
+    }
+
+    fn sign_in_provider(&self) -> Option<ProviderKind> {
+        let preset = self.preset.as_ref()?;
+        (self.browser_form() && preset.oauth_configured && !self.submitting && !self.testing)
+            .then(|| preset.id.clone())
+    }
+
     fn input(&self, field: Field) -> &Entity<TextInput> {
         &self.inputs.iter().find(|(f, _)| *f == field).expect("every field has an input").1
     }
@@ -368,6 +428,9 @@ impl AddAccount {
 
     /// `canAddPassword`.
     fn can_add_password(&self, cx: &gpui::App) -> bool {
+        if self.preset.is_none() || self.browser_form() {
+            return false;
+        }
         let config = self.server_config(cx);
         let incoming = config.pop3.as_ref().map_or(config.imap_host.as_str(), |p| p.host.as_str());
         !self.submitting
@@ -474,7 +537,7 @@ impl AddAccount {
 
     /// The fields on screen, in the order Tab moves through them.
     fn visible_fields(&self) -> Vec<Field> {
-        if self.preset.is_none() || self.is("outlook") {
+        if self.preset.is_none() || self.browser_form() {
             return Vec::new();
         }
         let mut fields = vec![Field::Email, Field::Password];
@@ -543,6 +606,7 @@ impl WaftApp {
             local_part: String::new(),
             email_touched: false,
             show_password: false,
+            gmail_app_password: false,
             receive_only: false,
             zoho_server: "standard".into(),
             imap_tls: true,
@@ -567,6 +631,10 @@ impl WaftApp {
             popup: None,
             scroll: ScrollHandle::new(),
             focus,
+            webdav_focus: cx.focus_handle(),
+            google_method_focus: cx.focus_handle(),
+            imap_method_focus: cx.focus_handle(),
+            google_sign_in_focus: cx.focus_handle(),
             bounds: Default::default(),
             _events: events,
         });
@@ -622,6 +690,11 @@ impl WaftApp {
             }
             InputEvent::Escape => self.close_add_account(window, cx),
             InputEvent::Tab(back) => {
+                if state.gmail_methods() && state.gmail_app_password && matches!(field, Field::Email | Field::Password) {
+                    let current = if field == Field::Email { GmailFocus::Email } else { GmailFocus::Password };
+                    state.focus_gmail(gmail_tab(Some(current), true, *back), window, cx);
+                    return;
+                }
                 let fields = state.visible_fields();
                 if let Some(ix) = fields.iter().position(|f| *f == field) {
                     let next = if *back { (ix + fields.len() - 1) % fields.len() } else { (ix + 1) % fields.len() };
@@ -666,6 +739,7 @@ impl WaftApp {
             state.local_part = local;
         }
         state.show_password = false;
+        state.gmail_app_password = false;
         state.receive_only = false;
         state.zoho_server = "standard".into();
         state.imap_tls = preset.imap_tls;
@@ -1019,7 +1093,7 @@ impl WaftApp {
     /// 测试收发连接 (`handleTest`): both servers tried with the password; nothing is saved.
     fn test_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.mail.add_account.as_ref() else { return };
-        if !state.can_add_password(cx) || state.is("outlook") {
+        if !state.can_add_password(cx) {
             return;
         }
         let Some(core) = self.mail_running() else {
@@ -1056,7 +1130,7 @@ impl WaftApp {
     /// saved and syncs in the background; the window lists it.
     pub(crate) fn add_password_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.mail.add_account.as_ref() else { return };
-        if state.preset.is_none() || state.is("outlook") || !state.can_add_password(cx) {
+        if !state.can_add_password(cx) {
             return;
         }
         let Some(core) = self.mail_running() else {
@@ -1103,30 +1177,38 @@ impl WaftApp {
         .detach();
     }
 
-    /// 继续使用 Microsoft 登录 (`handleOAuth`): the sign-in in the default browser; the
-    /// mailbox is added once it comes back.
-    /// Whether the Outlook form's 继续使用 Microsoft 登录 can be pressed: this build has a
-    /// Microsoft client id and nothing is under way.
+    fn switch_gmail_method(&mut self, app_password: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.mail.add_account.as_mut() else { return };
+        if !state.gmail_methods() || state.testing || state.submitting || state.gmail_app_password == app_password {
+            return;
+        }
+        state.gmail_app_password = app_password;
+        state.test_result = None;
+        state.test_reveal = Reveal::new(false);
+        state.popup = None;
+        state.show_password = false;
+        state.input(Field::Password).update(cx, |input, cx| {
+            input.secret = true;
+            input.set_text("", cx);
+        });
+        state.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        state.focus_gmail(if app_password { GmailFocus::Imap } else { GmailFocus::Google }, window, cx);
+    }
+
     pub(crate) fn outlook_sign_in_available(&self) -> bool {
-        self.mail
-            .add_account
-            .as_ref()
-            .is_some_and(|s| s.is("outlook") && s.preset.as_ref().is_some_and(|p| p.oauth_configured) && !s.submitting && !s.testing)
+        self.mail.add_account.as_ref().and_then(AddAccount::sign_in_provider) == Some(ProviderKind::Outlook)
     }
 
     pub(crate) fn add_oauth_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.mail.add_account.as_ref() else { return };
-        if !state.is("outlook") || !state.preset.as_ref().is_some_and(|p| p.oauth_configured) || state.submitting {
-            return;
-        }
+        let Some(provider) = self.mail.add_account.as_ref().and_then(AddAccount::sign_in_provider) else { return };
         let Some(core) = self.mail_running() else {
-            return self.run_menu_action(MenuAction::Pending("Microsoft sign-in (sample mailbox)"), window, cx);
+            return self.run_menu_action(MenuAction::Pending("OAuth sign-in (sample mailbox)"), window, cx);
         };
         let Some(state) = self.mail.add_account.as_mut() else { return };
         state.submitting = true;
         let color = state.color.clone();
         cx.notify();
-        let task = core.start_oauth_account(ProviderKind::Outlook, Some(color), None);
+        let task = core.start_oauth_account(provider, Some(color), None);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -1182,6 +1264,60 @@ impl WaftApp {
             self.close_add_account(window, cx);
             return;
         }
+        let mods = event.keystroke.modifiers;
+        if state.gmail_methods() && !(mods.control || mods.platform || mods.alt) {
+            // Text inputs consume Tab themselves. Only handle buttons and the dialog here.
+            let current = if state.google_method_focus.is_focused(window) {
+                Some(GmailFocus::Google)
+            } else if state.imap_method_focus.is_focused(window) {
+                Some(GmailFocus::Imap)
+            } else if state.google_sign_in_focus.is_focused(window) {
+                Some(GmailFocus::SignIn)
+            } else {
+                None
+            };
+            if key == "tab" && (current.is_some() || state.focus.is_focused(window)) {
+                cx.stop_propagation();
+                window.prevent_default();
+                state.close_focused = false;
+                state.close_tip = false;
+                state.focus_gmail(gmail_tab(current, state.gmail_app_password, mods.shift), window, cx);
+                return;
+            }
+            if let Some(button) = current.filter(|_| matches!(key, "enter" | "space")) {
+                cx.stop_propagation();
+                window.prevent_default();
+                if !event.is_held && !state.submitting && !state.testing {
+                    match button {
+                        GmailFocus::Google => self.switch_gmail_method(false, window, cx),
+                        GmailFocus::Imap => self.switch_gmail_method(true, window, cx),
+                        GmailFocus::SignIn => self.add_oauth_account(window, cx),
+                        _ => {}
+                    }
+                }
+                return;
+            }
+        }
+        if state.preset.is_none() && !(mods.control || mods.platform || mods.alt) {
+            let webdav = state.webdav_focus.is_focused(window);
+            if key == "tab" && (webdav || state.focus.is_focused(window)) {
+                cx.stop_propagation();
+                window.prevent_default();
+                state.close_tip = false;
+                state.close_focused = webdav;
+                window.focus(if webdav { &state.focus } else { &state.webdav_focus }, cx);
+                cx.notify();
+                return;
+            }
+            if webdav && matches!(key, "enter" | "space") {
+                cx.stop_propagation();
+                window.prevent_default();
+                if !event.is_held {
+                    self.open_webdav_from_gallery(window, cx);
+                }
+                return;
+            }
+        }
         // The focused close button takes Return and Space as a button does.
         if state.close_focused && matches!(key, "enter" | "space") && state.focus.is_focused(window) {
             cx.stop_propagation();
@@ -1209,7 +1345,7 @@ impl WaftApp {
         let state = self.mail.add_account.as_ref()?;
         let t = self.theme();
         let viewport = window.viewport_size();
-        let gmail = state.is("gmail");
+        let gmail = state.is("gmail") && !state.browser_form();
         // `w-full max-w-[540px]` (Gmail's form `max-w-[720px]`) inside `p-4`, `max-h-[86vh]`.
         let width = (f32::from(viewport.width) - 32.).min(if gmail { 720. } else { 540. });
         let max_height = f32::from(viewport.height) * 0.86;
@@ -1403,6 +1539,21 @@ impl WaftApp {
             .border_b_1()
             .border_color(t.border_subtle)
             .child(left)
+            .when(state.preset.is_none(), |header| {
+                let label = if self.mailbox.accounts.iter().any(|a| a.provider != "demo") {
+                    lang.t("WebDAV 同步")
+                } else {
+                    lang.t("从 WebDAV 恢复")
+                };
+                header.child(
+                    press_button(t, "add-account-webdav", label, None, Variant::Ghost, Size::Sm, false, None, false)
+                        .ml_auto()
+                        .mr(px(4.))
+                        .track_focus(&state.webdav_focus)
+                        .focus_visible(|s| s.bg(t.wash).text_color(t.accent_text))
+                        .on_click(cx.listener(|app, _, window, cx| app.open_webdav_from_gallery(window, cx))),
+                )
+            })
             .child(
                 icon_button(t, "add-account-close", "x", 16., lang.t("关闭添加邮箱"), false, None, false)
                     .child({
@@ -1438,6 +1589,7 @@ impl WaftApp {
         let featured_cards = featured.into_iter().map(|p| {
             let id = provider_id(&p.id);
             let (title, sub) = short_label(&id).map_or((p.name.clone(), None), |(t, s)| (t.to_owned(), s));
+            let sub = if p.id == ProviderKind::Gmail && p.oauth_configured { Some("Google 浏览器登录") } else { sub };
             let choose = id.clone();
             card(format!("preset-{id}"))
                 .flex_1()
@@ -1775,7 +1927,7 @@ impl WaftApp {
         let preset = state.preset.clone().expect("a form has its preset");
         let id = provider_id(&preset.id);
         let gmail = id == "gmail";
-        let outlook = id == "outlook";
+        let browser = state.browser_form();
         let custom = id == "customImap";
         let pop3 = state.is_pop3();
         let label = |text: String| {
@@ -1805,7 +1957,11 @@ impl WaftApp {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(lang.t(&preset.auth_hint))
+                    .child(lang.t(if gmail && browser {
+                        "推荐使用 Google OAuth2 授权登录；也可在开启两步验证后使用 16 位应用专用密码走 IMAP。"
+                    } else {
+                        &preset.auth_hint
+                    }))
                     .when_some(help, |d, url| {
                         d.child(
                             div().flex().child(
@@ -1841,9 +1997,9 @@ impl WaftApp {
                 .child(self.form_select("sync-range", choices, &sync_range_value(saved), 32., 12.5, false, cx))
         };
         let mut column = div().min_w_0().flex().flex_col().gap(px(12.));
-        if outlook {
+        if browser {
             let busy = state.submitting;
-            let enabled = !busy && preset.oauth_configured;
+            let enabled = state.sign_in_provider().is_some();
             let leading = busy.then(|| spinner("oauth-spin", 14., gpui::white().into()));
             column = column
                 .when(!preset.oauth_configured, |d| {
@@ -1855,7 +2011,7 @@ impl WaftApp {
                         press_button(
                             t,
                             "add-account-oauth",
-                            lang.t(if busy { "等待浏览器完成授权…" } else { "继续使用 Microsoft 登录" }),
+                            lang.t(if busy { "等待浏览器完成授权…" } else if gmail { "继续使用 Google 登录" } else { "继续使用 Microsoft 登录" }),
                             leading,
                             Variant::Primary,
                             Size::Md,
@@ -1863,6 +2019,7 @@ impl WaftApp {
                             Some(20.),
                             !enabled,
                         )
+                        .when(gmail, |d| d.track_focus(&state.google_sign_in_focus).focus_visible(|s| s.border_2().border_color(t.ink)))
                         .when(enabled, |d| d.on_click(cx.listener(|app, _, window, cx| app.add_oauth_account(window, cx)))),
                     ),
                 );
@@ -1999,6 +2156,8 @@ impl WaftApp {
                     let domain = state.detection.as_ref().and_then(|(e, _)| mail_domain(e)).unwrap_or_default();
                     let text = if other_id == "outlook" {
                         lang.tf("{0} 的邮箱由 Microsoft 365 托管，通常需要用浏览器登录。", &[&domain])
+                    } else if other.oauth_configured {
+                        lang.tf("{0} 的邮箱由 Google Workspace 托管，建议用浏览器登录。", &[&domain])
                     } else {
                         lang.tf("{0} 的邮箱由 Google 托管，可以尝试使用 Gmail 应用专用密码。", &[&domain])
                     };
@@ -2269,8 +2428,31 @@ impl WaftApp {
             );
         }
         let _ = window;
-        let form = div().flex().flex_col().gap(px(16.)).text_size(px(13.)).line_height(px(19.5)).child(info);
-        if gmail {
+        let mut form = div().flex().flex_col().gap(px(16.)).text_size(px(13.)).line_height(px(19.5));
+        if gmail && preset.oauth_configured {
+            let mut methods = div().flex().flex_wrap().gap(px(6.));
+            for (app_password, button_id, title) in [
+                (false, "gmail-browser", "Google 浏览器登录"),
+                (true, "gmail-password", "应用专用密码 (IMAP)"),
+            ] {
+                let selected = state.gmail_app_password == app_password;
+                let busy = state.testing || state.submitting;
+                let variant = if selected { Variant::Subtle } else { Variant::Ghost };
+                methods = methods.child(
+                    press_button(t, button_id, lang.t(title), None, variant, Size::Sm, true, None, busy)
+                        .track_focus(if app_password { &state.imap_method_focus } else { &state.google_method_focus })
+                        .focus_visible(|s| s.border_1().border_color(t.accent).text_color(t.accent_text))
+                        .when(!busy && !selected, |d| {
+                            d.on_click(cx.listener(move |app, _, window, cx| app.switch_gmail_method(app_password, window, cx)))
+                        }),
+                );
+            }
+            form = form.child(methods);
+        } else if gmail {
+            form = form.child(div().text_size(px(12.)).text_color(t.ink_2).child(lang.t("当前版本未启用 Google 登录。")));
+        }
+        let form = form.child(info);
+        if gmail && !browser {
             form.child(div().flex().items_start().gap(px(16.)).child(column.flex_1()).child(self.gmail_guide(cx)))
         } else {
             form.child(column)
@@ -2582,6 +2764,31 @@ fn relative_width(share: f32) -> gpui::Length {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gmail_tab_cycles_through_only_the_visible_method_and_fields() {
+        use GmailFocus::*;
+        for (imap, order) in [(false, vec![Google, Imap, SignIn]), (true, vec![Google, Imap, Email, Password])] {
+            assert_eq!(gmail_tab(None, imap, false), Google);
+            assert_eq!(gmail_tab(None, imap, true), *order.last().unwrap());
+            for (index, &current) in order.iter().enumerate() {
+                let next = gmail_tab(Some(current), imap, false);
+                assert_eq!(next, order[(index + 1) % order.len()]);
+                assert_eq!(gmail_tab(Some(next), imap, true), current);
+            }
+        }
+    }
+
+    #[test]
+    fn gmail_defaults_to_google_when_configured_and_still_offers_imap() {
+        let mut gmail = waftmail_core::Core::provider_presets().into_iter().find(|p| p.id == ProviderKind::Gmail).unwrap();
+        gmail.oauth_configured = true;
+        assert!(uses_browser(&gmail, false));
+        assert!(!uses_browser(&gmail, true));
+        gmail.oauth_configured = false;
+        assert!(!uses_browser(&gmail, false));
+        assert!(!uses_browser(&gmail, true));
+    }
 
     /// 仅收信 sends the servers as AddAccountModal's `passwordServerConfig` does:
     /// `receiveOnly` and an empty outgoing server; clear, the config as filled in.

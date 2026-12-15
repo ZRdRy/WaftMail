@@ -171,11 +171,11 @@ pub(crate) fn filter_commands(commands: &[Command], typed: &str) -> Vec<usize> {
 /// The settings pages, each with the words that find it (`pages`).
 const SETTINGS_PAGES: [(&str, &str, &str, &[&str]); 8] = [
     ("general", "通用", "sliders", &["通用", "外观", "主题", "语言", "general", "appearance", "theme", "language", "ty"]),
-    ("accounts", "账号", "user", &["账号", "邮箱账号", "accounts", "zh"]),
+    ("accounts", "账号", "user", &["账号", "邮箱账号", "accounts", "webdav", "备份", "恢复邮箱", "backup", "restore", "zh"]),
     ("reading", "阅读", "eye", &["阅读", "隐私", "远程图片", "追踪", "reading", "privacy", "images", "trackers", "yd"]),
     ("compose", "撰写与签名", "pen-line", &["撰写与签名", "签名", "撤销发送", "compose", "signature", "qm", "zxyqm"]),
     ("ai", "AI 与安全", "sparkles", &["AI 与安全", "模型", "安全", "钓鱼", "ai", "model", "security", "phishing", "mx", "aiyaq"]),
-    ("translation", "翻译", "languages", &["翻译", "translation", "translate", "fy"]),
+    ("translation", "翻译", "languages", &["翻译", "translation", "translate", "免费翻译", "免密钥", "google translate", "free translation", "fy"]),
     ("shortcuts", "快捷键", "keyboard", &["快捷键", "键盘", "shortcuts", "keyboard", "hotkeys", "kjj"]),
     ("about", "关于", "info", &["关于", "版本", "更新", "about", "version", "update", "gy"]),
 ];
@@ -682,18 +682,19 @@ impl WaftApp {
             if Some(&account.id) == active.as_ref() {
                 continue;
             }
-            let name = if account.display_name.is_empty() { account.email.clone() } else { account.display_name.clone() };
+            let name = self.mail.visible_name(&account.id, &account.email, &account.display_name);
+            let address = self.mail.visible_address(&account.id, &account.email);
             let mut command = Command::new(
                 format!("account-{}", account.id),
                 Group::Accounts,
-                lang.tf("切换到 {0}", &[&name]),
-                &[&name, &account.email, "切换账号", "switch account", "account", "qhzh"],
+                lang.tf("切换到 {0}", &[name]),
+                &[name, address, &account.email, "切换账号", "switch account", "account", "qhzh"],
                 "layers",
                 Run::Menu(MenuAction::Sidebar(super::sidebar::SidebarAction::SelectAccount(Some(account.id.clone())))),
             );
             command.icon = None;
             command.dot = Some(account.color.clone());
-            command.hint = (name != account.email).then(|| account.email.clone());
+            command.hint = (name != address).then(|| address.to_owned());
             list.push(command);
         }
         list.push(
@@ -1680,6 +1681,21 @@ mod tests {
         assert_eq!(filter_commands(&commands, "snooze"), vec![0, 2]);
         assert_eq!(filter_commands(&commands, "sjx"), vec![1]);
         assert_eq!(filter_commands(&commands, "…"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn account_restore_and_keyless_translation_are_searchable() {
+        for (tab, queries) in [
+            ("accounts", ["WebDAV", "恢复邮箱", "backup", "szzh"]),
+            ("translation", ["免费翻译", "免密钥", "Google Translate", "szfy"]),
+        ] {
+            let (_, _, _, terms) = SETTINGS_PAGES.iter().find(|p| p.0 == tab).unwrap();
+            let terms = settings_terms(terms);
+            let texts: Vec<_> = terms.iter().map(String::as_str).collect();
+            for query in queries {
+                assert_eq!(match_score(&normalize(query), &texts), 4, "{query} missing from {tab}");
+            }
+        }
     }
 
     #[test]

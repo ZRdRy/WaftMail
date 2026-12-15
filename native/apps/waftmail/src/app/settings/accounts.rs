@@ -732,11 +732,12 @@ impl WaftApp {
         let lang = self.lang;
         let page = &self.mail.accounts_page;
         let organization = self.settings.values.account_organization.get(&account.id).cloned().unwrap_or_default();
-        let name = [&organization.alias, &account.display_name, &account.email]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_default();
+        let name = if organization.alias.is_empty() {
+            self.mail.visible_name(&account.id, &account.email, &account.display_name).to_owned()
+        } else {
+            organization.alias.clone()
+        };
+        let address = self.mail.visible_address(&account.id, &account.email);
         let id = account.id.clone();
         let badge = |text: String, bg: Rgba, color: Rgba, weight: FontWeight| {
             div()
@@ -868,7 +869,7 @@ impl WaftApp {
                                     .text_size(px(11.5))
                                     .line_height(px(17.25))
                                     .text_color(t.ink_3)
-                                    .child(format!("{}{synced}", account.email)),
+                                    .child(format!("{address}{synced}")),
                             ),
                     ),
             )

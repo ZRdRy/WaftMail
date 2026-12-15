@@ -122,10 +122,22 @@ fn answer(ms: &Shared, host: &str, method: &str, path: &str, headers: &HashMap<S
             }
         }
         (GRAPH, "GET", "/v1.0/me") => match signed_in {
-            Some(email) => json(
-                "200 OK",
-                serde_json::json!({ "mail": email, "userPrincipalName": email, "displayName": if email == OWNER { "Owner" } else { "New Mailbox" } }),
-            ),
+            Some(email) => {
+                // A linked sign-in address can differ from the Outlook mailbox.
+                // Only return proxyAddresses when the client actually requested it.
+                let mut profile = serde_json::json!({
+                    "mail": "linked@example.test",
+                    "userPrincipalName": "login@example.test",
+                    "displayName": if email == OWNER { "Owner" } else { "linked@example.test" },
+                });
+                let query = path.split_once('?').map(|(_, q)| q).unwrap_or_default();
+                if url::form_urlencoded::parse(query.as_bytes())
+                    .any(|(key, fields)| key == "$select" && fields.split(',').any(|f| f == "proxyAddresses"))
+                {
+                    profile["proxyAddresses"] = serde_json::json!(["smtp:linked@example.test", format!("SMTP:{email}")]);
+                }
+                json("200 OK", profile)
+            }
             None => json("401 Unauthorized", serde_json::json!({ "error": { "code": "InvalidAuthenticationToken" } })),
         },
         (GRAPH, "GET", "/v1.0/me/mailFolders/inbox") if signed_in.is_some() => {

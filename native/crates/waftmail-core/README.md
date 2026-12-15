@@ -119,9 +119,12 @@ listener on 127.0.0.1 (two minutes), the token exchange with Google/Microsoft. T
 is opened in the default browser (`open` on macOS, `xdg-open`, `rundll32 url.dll` on Windows,
 no shell, never a webview), or by whatever `set_url_opener` installed; only `https`, `http`
 and `mailto` URLs are handed over. The client ids are the desktop's: `WAFT_GMAIL_CLIENT_ID` /
-`WAFT_OUTLOOK_CLIENT_ID` at build time, or the one saved with an account. As in the desktop,
-new Gmail sign-ins are disabled (reauthorization only), and without a client id sign-in is
-reported as unavailable.
+`WAFT_OUTLOOK_CLIENT_ID` at build time, or the one saved with an account. The GPUI client
+offers Google sign-in first when a Gmail client ID is configured. App passwords remain
+available for IMAP. Builds without a Google client ID offer only the app password for
+new Gmail accounts. Reauthorization prefers the client ID saved with the account.
+New Outlook accounts prefer the primary SMTP address reported by Graph over a linked
+login address. Reauthorization keeps the original address for existing WebDAV identities.
 
 ### Credentials
 

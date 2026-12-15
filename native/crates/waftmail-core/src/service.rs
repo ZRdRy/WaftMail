@@ -270,7 +270,7 @@ impl Core {
         })
     }
 
-    /// `start_oauth_account`: Outlook (and, for an existing account, Gmail) sign-in in the
+    /// `start_oauth_account`: Outlook or Gmail sign-in in the
     /// default browser with PKCE and a loopback callback on 127.0.0.1, waiting up to two
     /// minutes. A new account is added and synced; with `reauthorize_id`, that account gets
     /// fresh tokens. The client ids are the desktop's (`WAFT_GMAIL_CLIENT_ID` /
@@ -610,14 +610,24 @@ mod tests {
             Ok(())
         })));
 
-        let answer = |path: String| {
+        let answer = |provider: ProviderKind, path: String| {
             let page = opened.recv_timeout(std::time::Duration::from_secs(10)).expect("sign-in page opened");
             let page = url::Url::parse(&page).unwrap();
-            assert_eq!(page.host_str(), Some("login.microsoftonline.com"));
             let query: std::collections::HashMap<_, _> = page.query_pairs().into_owned().collect();
-            assert_eq!(query["client_id"], "fixture-client");
+            if provider == ProviderKind::Gmail {
+                assert_eq!(page.host_str(), Some("accounts.google.com"));
+                assert_eq!(page.path(), "/o/oauth2/v2/auth");
+                assert!(!query["client_id"].is_empty());
+                assert_eq!(query["access_type"], "offline");
+                assert!(query["scope"].contains("https://www.googleapis.com/auth/gmail.modify"));
+                assert!(!query.contains_key("login_hint"));
+            } else {
+                assert_eq!(page.host_str(), Some("login.microsoftonline.com"));
+                assert_eq!(query["client_id"], "fixture-client");
+                assert_eq!(query["login_hint"], "owner@example.test");
+            }
             assert_eq!(query["code_challenge_method"], "S256");
-            assert_eq!(query["login_hint"], "owner@example.test");
+            assert!(!query["code_challenge"].is_empty());
             let callback = url::Url::parse(&query["redirect_uri"]).unwrap();
             assert_eq!(callback.host_str(), Some("127.0.0.1"));
             let state = query["state"].clone();
@@ -631,20 +641,31 @@ mod tests {
 
         // The user declined in the browser.
         let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()));
-        let reply = answer("/oauth/callback?error=access_denied&state={state}".into());
+        let reply = answer(ProviderKind::Outlook, "/oauth/callback?error=access_denied&state={state}".into());
         assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
         let error = futures::executor::block_on(signing_in).unwrap_err();
         assert!(error.message().contains("授权未完成"), "{error}");
 
         // A callback that does not carry this sign-in's state is refused.
         let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()));
-        answer("/oauth/callback?code=stolen&state=someone-else".into());
+        answer(ProviderKind::Outlook, "/oauth/callback?code=stolen&state=someone-else".into());
         let error = futures::executor::block_on(signing_in).unwrap_err();
         assert!(error.message().contains("state"), "{error}");
 
-        // New Gmail sign-ins are off, as in the desktop.
-        let error = futures::executor::block_on(core.start_oauth_account(ProviderKind::Gmail, None, None)).unwrap_err();
-        assert!(error.message().contains("Google"), "{error}");
+        let gmail = Core::provider_presets().into_iter().find(|p| p.id == ProviderKind::Gmail).unwrap();
+        assert_eq!(gmail.auth_method, AuthMethod::Password);
+        assert_eq!(gmail.oauth_configured, option_env!("WAFT_GMAIL_CLIENT_ID").is_some_and(|id| !id.trim().is_empty()));
+        let signing_in = core.start_oauth_account(ProviderKind::Gmail, None, None);
+        if gmail.oauth_configured {
+            let reply = answer(ProviderKind::Gmail, "/oauth/callback?error=access_denied&state={state}".into());
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+            let error = futures::executor::block_on(signing_in).unwrap_err();
+            assert!(error.message().contains("授权未完成"), "{error}");
+        } else {
+            let error = futures::executor::block_on(signing_in).unwrap_err();
+            assert!(error.message().contains("Google"), "{error}");
+            assert!(opened.try_recv().is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

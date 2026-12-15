@@ -204,6 +204,8 @@ const MAX_NEW_SIGN_IN_MAIL: usize = 8;
 pub(crate) enum DraftWrite<'a> {
     Upsert,
     SentCopy,
+    /// SMTP files its own Sent copy. Reconcile by Message-ID without queuing IMAP APPEND.
+    ServerFiledSent,
     Create,
     Update(&'a str),
 }
@@ -893,6 +895,45 @@ impl Database {
         Ok(self.read_accounts(Some(account_id))?.pop())
     }
 
+    // Local UI metadata only. Changing accounts.email or server_config_json would
+    // change the identity used for reauthorization and encrypted account sync.
+    pub(crate) fn remember_outlook_address(&self, account: &Account, primary: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let key = format!("outlook_primary:{}", account.id);
+        if let Some(address) = primary.filter(|v| !v.eq_ignore_ascii_case(&account.email)) {
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_settings(key,value_json)
+                 SELECT ?1,json_array(email,?2) FROM accounts WHERE id=?3 AND email=?4
+                 AND provider='outlook' AND auth_method='oauth'",
+                params![key, address, account.id, account.email],
+            ).map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("DELETE FROM kv_settings WHERE key=?1", [key]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn outlook_addresses(&self) -> Result<HashMap<String, String>, String> {
+        let conn = self.read.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT a.id,a.email,k.value_json FROM accounts a
+             JOIN kv_settings k ON k.key='outlook_primary:'||a.id
+             WHERE a.provider='outlook' AND a.auth_method='oauth'",
+        ).map_err(|e| e.to_string())?;
+        let mut labels = HashMap::new();
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let value: String = row.get(2).map_err(|e| e.to_string())?;
+            let Ok([login, address]) = serde_json::from_str::<[String; 2]>(&value) else { continue };
+            if login == row.get::<_, String>(1).map_err(|e| e.to_string())?
+                && address.len() <= 320 && address.parse::<lettre::Address>().is_ok()
+            {
+                labels.insert(row.get(0).map_err(|e| e.to_string())?, address);
+            }
+        }
+        Ok(labels)
+    }
+
     pub(crate) fn sync_account_ids(&self) -> Result<Vec<String>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare("SELECT id FROM accounts WHERE provider!='demo' AND needs_reauth=0")
@@ -1163,6 +1204,8 @@ impl Database {
             [account_id],
         ).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM accounts WHERE id=?1", [account_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM kv_settings WHERE key='outlook_primary:'||?1", [account_id])
             .map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM message_references WHERE account_id=?1",
@@ -2063,7 +2106,7 @@ impl Database {
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let id = input.id.clone();
         let valid = match write {
-            DraftWrite::Upsert | DraftWrite::SentCopy => true,
+            DraftWrite::Upsert | DraftWrite::SentCopy | DraftWrite::ServerFiledSent => true,
             DraftWrite::Create => !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
                 [&id],
@@ -2094,8 +2137,7 @@ impl Database {
         if locked {
             return Err("邮件已进入发送流程，请先查看发送状态".into());
         }
-        let server_copy = matches!(write, DraftWrite::SentCopy);
-        if server_copy && tx.query_row(
+        if matches!(write, DraftWrite::SentCopy | DraftWrite::ServerFiledSent) && tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM message_references r JOIN messages m ON m.thread_id=r.thread_id
                 WHERE r.account_id=?1 AND r.reference_id=?2 AND m.account_id=?1 AND m.rfc_message_id=?3
@@ -2111,7 +2153,7 @@ impl Database {
         tx.execute("INSERT INTO draft_payloads(message_id,request,state,send_at) VALUES (?1,?2,?3,?4)
             ON CONFLICT(message_id) DO UPDATE SET request=excluded.request,state=excluded.state,send_at=excluded.send_at,error=NULL",
             params![id,serde_json::to_string(request).map_err(|e|e.to_string())?,state,send_at]).map_err(|e|e.to_string())?;
-        if server_copy {
+        if matches!(write, DraftWrite::SentCopy) {
             enqueue_mutation(&tx, &request.account_id, MutationOpPayload {
                 thread_id: thread,
                 action: SAVE_SENT_COPY.into(),

@@ -37,6 +37,42 @@ struct GraphMe {
     mail: Option<String>,
     user_principal_name: Option<String>,
     display_name: Option<String>,
+    proxy_addresses: Option<Vec<String>>,
+}
+
+impl GraphMe {
+    fn mailbox(&self, saved: Option<&str>) -> Result<(String, String, Option<String>), String> {
+        // Graph marks the mailbox's primary SMTP address with uppercase SMTP:.
+        // Lowercase smtp: entries are aliases, and a sign-in name may be external.
+        let usable = |s: &&str| s.len() <= 320 && s.parse::<lettre::Address>().is_ok();
+        let mut primary = self.proxy_addresses.iter().flatten()
+            .filter_map(|s| s.strip_prefix("SMTP:"))
+            .map(str::trim)
+            .filter(usable);
+        let smtp = primary.next();
+        if let Some(first) = smtp {
+            if primary.any(|other| !other.eq_ignore_ascii_case(first)) {
+                return Err("Microsoft 账号未返回可用的邮箱地址".into());
+            }
+        }
+        let legacy = [self.mail.as_deref(), self.user_principal_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(usable);
+        // Pre-existing accounts use the old address as part of their WebDAV
+        // identity. Only preserve the exact previous /me result, never an
+        // arbitrary alias. The caller also checks the saved address before saving.
+        let email = legacy
+            .filter(|old| saved.is_some_and(|s| s.eq_ignore_ascii_case(old)))
+            .or(smtp)
+            .or(legacy)
+            .ok_or("Microsoft 账号未返回可用的邮箱地址")?;
+        let name = self.display_name.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty() && s.parse::<lettre::Address>().is_err())
+            .unwrap_or(email);
+        Ok((email.to_owned(), name.to_owned(), smtp.map(str::to_owned)))
+    }
 }
 
 pub(crate) fn configured_client_id(provider: &ProviderKind) -> Option<&'static str> {
@@ -63,7 +99,7 @@ pub async fn start_pkce_oauth_login(
     color: Option<String>,
     reauthorize_id: Option<String>,
 ) -> Result<Account, String> {
-    if provider == ProviderKind::Gmail && reauthorize_id.is_none() {
+    if provider == ProviderKind::Gmail && reauthorize_id.is_none() && !crate::providers::new_gmail_oauth_enabled() {
         return Err("当前版本未启用 Google 登录。".into());
     }
     let existing = if let Some(id) = reauthorize_id {
@@ -233,7 +269,7 @@ pub async fn start_pkce_oauth_login(
     let now = Utc::now().timestamp_millis();
     let expires_at = tok.expires_in.map(|sec| now + sec * 1000);
 
-    let (email, display_name) = match provider {
+    let (email, display_name, outlook_primary) = match provider {
         ProviderKind::Gmail => {
             client.get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
                 .bearer_auth(&tok.access_token)
@@ -251,32 +287,33 @@ pub async fn start_pkce_oauth_login(
                 .await
                 .map_err(|e| e.to_string())?;
             let name = info.name.unwrap_or_else(|| info.email.clone());
-            (info.email, name)
+            (info.email, name, None)
         }
         ProviderKind::Outlook => {
-            let me: GraphMe = client
-                .get("https://graph.microsoft.com/v1.0/me")
-                .bearer_auth(&tok.access_token)
+            let profile = || client.get("https://graph.microsoft.com/v1.0/me")
+                .bearer_auth(&tok.access_token);
+            let mut response = profile()
+                .query(&[("$select", "mail,userPrincipalName,displayName,proxyAddresses")])
                 .send()
                 .await
-                .and_then(|response| response.error_for_status())
+                .map_err(|e| e.to_string())?;
+            // Some Microsoft accounts do not support the extra projection.
+            if response.status() == StatusCode::BAD_REQUEST {
+                response = profile().send().await.map_err(|e| e.to_string())?;
+            }
+            let me: GraphMe = response.error_for_status()
                 .map_err(|e| e.to_string())?
                 .json()
                 .await
                 .map_err(|e| e.to_string())?;
-            let em = me
-                .mail
-                .or(me.user_principal_name)
-                .filter(|email| !email.trim().is_empty())
-                .ok_or("Microsoft 账号未返回可用的邮箱地址")?;
+            let mailbox = me.mailbox(existing.as_ref().map(|a| a.email.as_str()))?;
             client.get("https://graph.microsoft.com/v1.0/me/mailFolders/inbox")
                 .query(&[("$select", "id")])
                 .bearer_auth(&tok.access_token)
                 .send().await
                 .and_then(|response| response.error_for_status())
                 .map_err(|e| format!("无法访问这个 Outlook 邮箱的收件箱: {e}"))?;
-            let name = me.display_name.unwrap_or_else(|| em.clone());
-            (em, name)
+            mailbox
         }
         _ => unreachable!(),
     };
@@ -296,6 +333,13 @@ pub async fn start_pkce_oauth_login(
         let mut current = db.get_account(&account.id)?.ok_or("原邮箱已被移除")?;
         save_secret(&current.id, &secret)?;
         db.set_account_reauth(&current.id, false)?;
+        if provider == ProviderKind::Outlook {
+            // A previous client may have saved the login address. Keep the account
+            // identity intact and store only a local presentation hint after sign-in.
+            if db.remember_outlook_address(&current, outlook_primary.as_deref()).is_err() {
+                tracing::warn!("Could not update the Outlook mailbox label");
+            }
+        }
         current.needs_reauth = false;
         return Ok(current);
     }
@@ -436,6 +480,43 @@ fn refresh_requires_reauthorization(status: StatusCode, error: Option<&str>) -> 
 mod tests {
     use super::*;
     use reqwest::StatusCode;
+
+    #[test]
+    fn outlook_primary_smtp_wins_over_external_login_and_aliases() {
+        let me: GraphMe = serde_json::from_value(serde_json::json!({
+            "mail": "linked@example.test",
+            "userPrincipalName": "signin@example.test",
+            "displayName": "linked@example.test",
+            "proxyAddresses": ["smtp:other@example.test", "SMTP: inbox@example.test", "SIP:linked@example.test"]
+        })).unwrap();
+        let mailbox = ("inbox@example.test".to_owned(), "inbox@example.test".to_owned(), Some("inbox@example.test".to_owned()));
+        assert_eq!(me.mailbox(None).unwrap(), mailbox);
+        assert_eq!(me.mailbox(Some("INBOX@example.test")).unwrap(), mailbox);
+        let (login, _, primary) = me.mailbox(Some("LINKED@example.test")).unwrap();
+        assert_eq!(login, "linked@example.test");
+        assert_eq!(primary.as_deref(), Some("inbox@example.test"));
+        // A saved address matching only a secondary alias or sign-in name
+        // must still fail the caller's reauthorization address check.
+        for saved in ["other@example.test", "signin@example.test", "stranger@example.test"] {
+            assert!(!me.mailbox(Some(saved)).unwrap().0.eq_ignore_ascii_case(saved));
+        }
+    }
+
+    #[test]
+    fn outlook_without_a_primary_smtp_marker_keeps_mail_then_upn() {
+        let mut me: GraphMe = serde_json::from_value(serde_json::json!({
+            "mail": "work@example.test", "userPrincipalName": "login@example.test",
+            "displayName": "Mailbox Owner"
+        })).unwrap();
+        assert_eq!(me.mailbox(None).unwrap(), ("work@example.test".into(), "Mailbox Owner".into(), None));
+        me.mail = Some("  ".into());
+        me.proxy_addresses = Some(vec!["smtp:unrelated@example.test".into()]);
+        assert_eq!(me.mailbox(None).unwrap().0, "login@example.test");
+        me.user_principal_name = None;
+        assert!(me.mailbox(None).is_err());
+        me.proxy_addresses = Some(vec!["SMTP:one@example.test".into(), "SMTP:two@example.test".into()]);
+        assert!(me.mailbox(None).is_err());
+    }
 
     #[test]
     fn oauth_reauthorization_preserves_the_saved_client() {

@@ -102,6 +102,8 @@
   "已舍弃草稿": "Draft discarded",
   "恢复": "Restore",
   "收件服务器 {0} · 发件服务器 {1}": "Incoming server {0} · Outgoing server {1}",
+  "从 WebDAV 恢复": "Restore from WebDAV",
+  "复制并打开必应翻译": "Copy and open Bing Translator",
   "WebDAV 同步": "WebDAV sync",
   "保留本机": "Keep this device's version",
   "保留网盘": "Keep cloud version",

@@ -1185,7 +1185,10 @@ impl WaftApp {
             }))
             .when(!collapsed, |d| {
                 let (name, detail) = match account {
-                    Some(a) => (a.mailbox_name().to_owned(), a.email.clone()),
+                    Some(a) => (
+                        self.mail.visible_name(&a.id, &a.email, a.mailbox_name()).to_owned(),
+                        self.mail.visible_address(&a.id, &a.email).to_owned(),
+                    ),
                     None => (lang.t("全部邮箱"), lang.tf("{0} 个账号", &[&self.mailbox.accounts.len().to_string()])),
                 };
                 d.child(
@@ -1634,7 +1637,7 @@ impl WaftApp {
                     .hover(|s| s.bg(t.wash))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_2))
                     .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 14., t))
-                    .child(div().flex_1().min_w_0().truncate().child(account.mailbox_name().to_owned()))
+                    .child(div().flex_1().min_w_0().truncate().child(self.mail.visible_name(&account.id, &account.email, account.mailbox_name()).to_owned()))
                     .when(self.multi.summary_ring(&account.id), |d| d.shadow(super::multiselect::summary_ring()))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.sidebar.accounts_open.remove(&id) {
@@ -1998,14 +2001,15 @@ impl WaftApp {
                                                 .line_height(px(18.75))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(t.ink)
-                                                .child(account.mailbox_name().to_owned()),
+                                                .child(self.mail.visible_name(&account.id, &account.email, account.mailbox_name()).to_owned()),
                                         )
                                         // 需要重新授权.
                                         .when(account.needs_reauth, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(t.amber)))
                                         // Syncing (app/mail.rs).
                                         .children(self.account_sync_dot(&account.id)),
                                 )
-                                .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(account.email.clone())),
+                                .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3)
+                                    .child(self.mail.visible_address(&account.id, &account.email).to_owned())),
                         )
                         .when(active, |d| d.child(icon("check", 14., t.accent)))
                         .on_click(cx.listener(move |app, _, window, cx| app.select_account(Some(id.clone()), window, cx)))

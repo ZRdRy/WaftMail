@@ -27,7 +27,7 @@ mod samples_e2e;
 pub(crate) mod probe;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -144,6 +144,8 @@ pub(crate) struct MailState {
     pub(crate) presets: Vec<ProviderPreset>,
     /// The mailboxes as the account dialogs show them, read with the window's lists.
     pub(crate) details: Vec<AccountDetails>,
+    // Presentation only. Compose, OAuth and account sync retain the saved identity.
+    outlook_addresses: HashMap<String, String>,
     /// In sample mode, what the demos changed of the sample mailboxes' servers.
     pub(crate) sample_servers: SampleServers,
     /// 添加邮箱账号, while open.
@@ -167,6 +169,18 @@ pub(crate) struct MailState {
 }
 
 impl MailState {
+    pub(super) fn visible_address<'a>(&'a self, id: &str, saved: &'a str) -> &'a str {
+        self.outlook_addresses.get(id).map_or(saved, String::as_str)
+    }
+
+    pub(super) fn visible_name<'a>(&'a self, id: &str, saved: &'a str, name: &'a str) -> &'a str {
+        if name.is_empty() || name.eq_ignore_ascii_case(saved) {
+            self.visible_address(id, saved)
+        } else {
+            name
+        }
+    }
+
     /// The mailbox whose browser sign-in is under way (`reauthorizingId`).
     pub(crate) fn reauthorizing_id(&self) -> Option<String> {
         self.reauthorizing.clone()
@@ -198,6 +212,7 @@ impl MailState {
             e2e: false,
             presets: waftmail_core::Core::provider_presets(),
             details: Vec::new(),
+            outlook_addresses: HashMap::new(),
             sample_servers: SampleServers::default(),
             add_account: None,
             strip_password: None,
@@ -416,17 +431,21 @@ impl WaftApp {
     /// reference window serves them (synced a minute ago from example.test's servers).
     pub(crate) fn load_account_details(&mut self) {
         self.mail.details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
+        self.mail.outlook_addresses = self.mailbox.core.as_ref().and_then(|core| core.outlook_addresses().ok()).unwrap_or_default();
     }
 
     /// The accounts as the account page and the strip show them, read again in the
     /// background once the list has read the accounts (`refreshAccounts`).
     pub(super) fn reload_account_details(&mut self, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone() else { return self.load_account_details() };
-        let task = cx.background_spawn(async move { core.list_accounts().map_err(|e| e.to_string()) });
+        let task = cx.background_spawn(async move {
+            core.list_accounts().map(|list| (list, core.outlook_addresses().unwrap_or_default())).map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let accounts = task.await;
             let _ = this.update(cx, |app, cx| match accounts {
-                Ok(list) => {
+                Ok((list, addresses)) => {
+                    app.mail.outlook_addresses = addresses;
                     app.mail.details = list.into_iter().map(details_of).collect();
                     cx.notify();
                 }

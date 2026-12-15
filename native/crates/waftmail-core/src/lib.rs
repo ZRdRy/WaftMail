@@ -36,6 +36,10 @@ mod app {
         pub mod presets;
         // Website icons for accounts on their own domain (`get_domain_icon`).
         pub mod domain_icon;
+
+        pub(crate) fn new_gmail_oauth_enabled() -> bool {
+            crate::mail::oauth::configured_client_id(&crate::models::ProviderKind::Gmail).is_some()
+        }
     }
 }
 

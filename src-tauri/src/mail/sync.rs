@@ -781,6 +781,7 @@ async fn drain_batch(
         let mut payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json).map_err(|e| e.to_string());
         let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered"));
         let save_sent = payload.as_ref().is_ok_and(|p| p.action == SAVE_SENT_COPY);
+        let server_filed = save_sent && matches!(sent_copy_write(account), DraftWrite::ServerFiledSent);
         let mut group = vec![op];
         if uses_imap(account) && group[0].attempt == 0 {
             if let Ok(batch) = &mut payload {
@@ -798,7 +799,7 @@ async fn drain_batch(
                 }
             }
         }
-        if uses_imap(account) && session.is_none()
+        if !server_filed && uses_imap(account) && session.is_none()
             && (save_sent || payload.as_ref().is_ok_and(|p| !p.remote_uids.is_empty()))
         {
             // Connection failures belong to the account, not to every queued message.
@@ -808,8 +809,13 @@ async fn drain_batch(
         let res = tokio::time::timeout(Duration::from_secs(90), async {
             let payload = payload?;
             if save_sent {
-                let live = session.as_mut().ok_or("IMAP 连接不可用")?;
                 let id = payload.message_id.as_deref().ok_or("缺少发件副本 ID")?;
+                // Older versions queued APPEND even for server-filed deliveries.
+                // Settle only that operation; the local message stays until sync.
+                if server_filed {
+                    return Ok(());
+                }
+                let live = session.as_mut().ok_or("IMAP 连接不可用")?;
                 return imap::save_sent_copy(live, db, &account.id, id, moves).await;
             }
             let dest = match payload.target_folder_id.as_deref() {
@@ -867,6 +873,23 @@ async fn drain_batch(
     first_error.map_or(Ok(()), Err)
 }
 
+pub(crate) fn sent_copy_write(account: &Account) -> DraftWrite<'static> {
+    if account.provider != ProviderKind::CustomImap
+        || account.auth_method != AuthMethod::Password || !uses_imap(account)
+        || imap::is_gmail_host(&account.server_config)
+    {
+        return DraftWrite::Upsert;
+    }
+    // Eyou can file the message after SMTP acceptance, too late for an immediate
+    // IMAP SEARCH to find it. Match the submission host, even for custom addresses.
+    let host = account.server_config.smtp_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host == "eyoumail.net" || host.ends_with(".eyoumail.net") {
+        DraftWrite::ServerFiledSent
+    } else {
+        DraftWrite::SentCopy
+    }
+}
+
 pub async fn send_message_now(
     app: &AppHandle, db: &Database, req: &ComposeRequest,
 ) -> Result<SendResponse, String> {
@@ -880,9 +903,8 @@ pub async fn send_message_now(
     let send_id = uuid::Uuid::new_v4();
     let local_id = format!("{}:local-sent:{send_id}", account.id);
     let rfc_id = format!("<{send_id}@waftmail.local>");
-    let server_copy = account.provider == ProviderKind::CustomImap
-        && account.auth_method == AuthMethod::Password && uses_imap(&account)
-        && !imap::is_gmail_host(&account.server_config);
+    let sent_write = sent_copy_write(&account);
+    let identify = matches!(sent_write, DraftWrite::SentCopy | DraftWrite::ServerFiledSent);
     let participants = |addresses: &[String]| addresses.iter().map(|email| Participant {
         name: email.clone(),
         email: email.clone(),
@@ -984,7 +1006,7 @@ pub async fn send_message_now(
                 &account.email,
                 pwd,
                 req,
-                server_copy.then_some((rfc_id.as_str(), now)),
+                identify.then_some((rfc_id.as_str(), now)),
             )
             .await
         }
@@ -994,9 +1016,9 @@ pub async fn send_message_now(
     if resp.outcome == SendOutcome::Sent {
         let mut queued = false;
         if account.auth_method != AuthMethod::Oauth {
-            let write = if server_copy { DraftWrite::SentCopy } else { DraftWrite::Upsert };
-            match save_local(write) {
-                Ok(()) => queued = server_copy,
+            let append = matches!(sent_write, DraftWrite::SentCopy);
+            match save_local(sent_write) {
+                Ok(()) => queued = append,
                 Err(err) => resp.detail.push_str(&format!("。本地副本保存失败: {err}")),
             }
         }

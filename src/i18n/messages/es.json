@@ -102,6 +102,8 @@
   "已舍弃草稿": "Borrador descartado",
   "恢复": "Restaurar",
   "收件服务器 {0} · 发件服务器 {1}": "Servidor entrante {0} · Servidor saliente {1}",
+  "从 WebDAV 恢复": "Restaurar desde WebDAV",
+  "复制并打开必应翻译": "Copiar y abrir Bing Traductor",
   "WebDAV 同步": "Sincronización WebDAV",
   "保留本机": "Conservar la versión local",
   "保留网盘": "Conservar la versión remota",

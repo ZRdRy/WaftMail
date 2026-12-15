@@ -3343,6 +3343,113 @@ async fn archive_session(stream: crate::mail::imap::BoxedStream) -> crate::mail:
         .unwrap()
 }
 
+#[test]
+fn outlook_verified_label_survives_reload_without_rebinding_the_saved_account() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "outlook-legacy", ProviderKind::Outlook, AuthMethod::Oauth);
+    let primary = "primary@example.test";
+    db.remember_outlook_address(&account, Some(primary)).unwrap();
+    let reloaded = db.get_account(&account.id).unwrap().unwrap();
+    assert_eq!(reloaded.email, account.email);
+    assert_eq!(reloaded.display_name, account.display_name);
+    assert_eq!(db.outlook_addresses().unwrap()[&account.id], primary);
+    db.remember_outlook_address(&account, Some(&account.email)).unwrap();
+    assert!(db.outlook_addresses().unwrap().is_empty());
+    db.remember_outlook_address(&account, Some(primary)).unwrap();
+    db.delete_account(&account.id).unwrap();
+    db.insert_account(&account).unwrap();
+    assert!(db.outlook_addresses().unwrap().is_empty());
+}
+
+#[test]
+fn eyou_smtp_uses_the_server_filed_copy_in_either_sync_order() {
+    use crate::db::DraftWrite;
+    use crate::mail::sync::sent_copy_write;
+
+    let db = Database::open_in_memory().unwrap();
+    let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
+    a.server_config.imap_host = "imap.eyoumail.net".into();
+    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid"] {
+        a.server_config.smtp_host = host.into();
+        assert!(matches!(sent_copy_write(&a), DraftWrite::SentCopy));
+    }
+
+    let request = req(&a.id);
+    let sent = format!("{}:sent", a.id);
+    for (uid, host, server_first) in [(41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true)] {
+        a.server_config.smtp_host = host.into();
+        assert!(matches!(sent_copy_write(&a), DraftWrite::ServerFiledSent));
+        let uuid = uuid::Uuid::new_v4();
+        let local_id = format!("{}:local-sent:{uuid}", a.id);
+        let mut remote = source(&a.id, &sent, 10, &request.subject);
+        remote.id = format!("{}:remote:{uid}", a.id);
+        remote.provider_msg_id = Some(remote.id.clone());
+        remote.remote_uid = Some(uid);
+        remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        remote.is_sent = true;
+        remote.is_unread = false;
+        remote.in_inbox = false;
+        let mut local = remote.clone();
+        local.id = local_id.clone();
+        local.provider_msg_id = Some(local_id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        let save = || db.save_local_draft_checked(local, &request, None, sent_copy_write(&a)).unwrap();
+        if server_first {
+            let remote_id = remote.id.clone();
+            db.upsert_message(remote).unwrap();
+            save();
+            assert!(db.get_message_for_security(&local_id).unwrap().is_none());
+            assert_eq!(db.get_message_for_security(&remote_id).unwrap().unwrap().remote_uid, Some(uid));
+        } else {
+            save();
+            assert!(db.sent_copy(&a.id, &local_id).unwrap().is_some());
+            assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0, "no APPEND before sync");
+            db.upsert_message(remote).unwrap();
+            assert_eq!(db.get_message_for_security(&local_id).unwrap().unwrap().remote_uid, Some(uid));
+        }
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn eyou_upgrade_retires_only_the_legacy_append_and_preserves_the_local_copy() {
+    let db = Database::open_in_memory().unwrap();
+    let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
+    a.server_config.smtp_host = "smtp.eyoumail.net".into();
+    let request = req(&a.id);
+    let secret = crate::credentials::AccountSecret {
+        password: None, access_token: None, refresh_token: None, expires_at: None, client_id: None,
+    };
+    for retry in [false, true] {
+        let uuid = uuid::Uuid::new_v4();
+        let id = format!("{}:local-sent:{uuid}", a.id);
+        let mut local = source(&a.id, &format!("{}:sent", a.id), 0, &request.subject);
+        local.id = id.clone();
+        local.provider_msg_id = Some(id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        local.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        local.is_sent = true;
+        local.in_inbox = false;
+        db.save_local_draft_checked(local, &request, None, crate::db::DraftWrite::SentCopy).unwrap();
+        let ops = db.list_due_pending_ops(&a.id).unwrap();
+        assert_eq!(ops.len(), 1);
+        if retry {
+            db.fail_pending_op(&ops[0].op_id, "lost confirmation").unwrap();
+            db.nudge_failed_flags(&a.id).unwrap();
+        }
+        let mut session = None;
+        crate::mail::sync::drain_pending_ops(&db, &a, &secret, &mut session, |_| {}).await.unwrap();
+        assert!(session.is_none());
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+        let copy = db.sent_copy(&a.id, &id).unwrap().expect("keep the local sent message");
+        assert_eq!(copy.rfc_message_id, format!("<{uuid}@waftmail.local>"));
+        assert_eq!(copy.request.text_body, request.text_body);
+        assert_eq!(copy.request.attachments[0].data_base64, request.attachments[0].data_base64);
+    }
+}
+
 #[tokio::test]
 async fn cpanel_sent_copy_survives_lost_append_confirmation_without_duplicates() {
     use crate::db::DraftWrite;

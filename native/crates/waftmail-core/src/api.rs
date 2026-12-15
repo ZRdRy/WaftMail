@@ -262,6 +262,11 @@ impl Core {
         Ok(self.db.list_accounts()?)
     }
 
+    /// Verified primary addresses for the account picker only. Never use as credentials.
+    pub fn outlook_addresses(&self) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self.db.outlook_addresses()?)
+    }
+
     /// `list_folders`: the folders of one account, or of all with `None`, in display order,
     /// each with its unread and total conversation counts.
     pub fn list_folders(&self, account_id: Option<&str>) -> Result<Vec<Folder>> {

@@ -1,6 +1,6 @@
 //! The reader's own interactions around the mail body, as the WebView reader has them:
 //!
-//! - the text menu (MailTextActions.tsx): 复制 / 翻译 / 问 AI for the selected text, opened by a
+//! - the text menu: 复制 / 翻译 / 问 AI / 复制并打开必应翻译 for the selected text, opened by a
 //!   right click (or Control-click) on the selection, the ContextMenu key or Shift+F10 in the
 //!   body. 复制 copies, 翻译 and 问 AI open the selection's panel (`reader/translation_panel.rs`);
 //! - the keys of the focused body (the frame's `keydown` listener in SandboxedEmailFrame.tsx):
@@ -159,7 +159,23 @@ impl TextMenu {
     }
 }
 
-const ITEMS: [(&str, &str); 3] = [("copy", "复制"), ("languages", "翻译"), ("sparkles", "问 AI")];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextAction {
+    Copy,
+    Translate,
+    AskAi,
+    CopyAndOpenBing,
+}
+
+const ITEMS: [(TextAction, &str, &str); 4] = [
+    (TextAction::Copy, "copy", "复制"),
+    (TextAction::Translate, "languages", "翻译"),
+    (TextAction::AskAi, "sparkles", "问 AI"),
+    (TextAction::CopyAndOpenBing, "external-link", "复制并打开必应翻译"),
+];
+// Keep the selection out of URLs, browser history and automatic provider requests.
+// Only the user can paste the copied text into the external translator.
+const BING_TRANSLATOR: &str = "https://www.bing.com/translator";
 /// `min-w-32`.
 const MENU_MIN_W: f32 = 128.;
 /// 1px border and `p-1` on each side.
@@ -330,7 +346,7 @@ impl WaftApp {
             return false;
         };
         let lang = self.lang;
-        let widest = ITEMS.iter().map(|(_, label)| text_width(window, &lang.t(label), 12., FontWeight::MEDIUM)).fold(0f32, f32::max);
+        let widest = ITEMS.iter().map(|(_, _, label)| text_width(window, &lang.t(label), 12., FontWeight::MEDIUM)).fold(0f32, f32::max);
         // Items: `px-2`, a 14px icon and a `gap-1.5` before the label.
         let width = (MENU_CHROME + 16. + 14. + 6. + widest).max(MENU_MIN_W);
         let viewport = window.viewport_size();
@@ -365,19 +381,23 @@ impl WaftApp {
     }
 
     fn run_text_action(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&(action, _, _)) = ITEMS.get(index) else { return };
         let Some(menu) = self.reader.text_menu.as_ref() else { return };
         let text = menu.text.clone();
         let (anchor, source) = (menu.anchor, menu.source.clone());
         // Escape and 复制 give the focus back to the reader; the panels take it in the app.
         self.close_text_menu(true, window, cx);
-        match index {
-            0 => {
+        match action {
+            TextAction::Copy | TextAction::CopyAndOpenBing => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let title = self.lang.t("已复制");
                 self.toast_for(toast::ToastKind::Success, title, None, std::time::Duration::from_millis(1000), cx);
+                if action == TextAction::CopyAndOpenBing {
+                    cx.open_url(BING_TRANSLATOR);
+                }
             }
-            1 => self.open_translation_panel(text, anchor, &source, window, cx),
-            _ => self.open_text_panel(translation_panel::PanelKind::Ai, text, anchor, &source, window, cx),
+            TextAction::Translate => self.open_translation_panel(text, anchor, &source, window, cx),
+            TextAction::AskAi => self.open_text_panel(translation_panel::PanelKind::Ai, text, anchor, &source, window, cx),
         }
     }
 
@@ -439,7 +459,7 @@ impl WaftApp {
         let menu = self.reader.text_menu.as_ref()?;
         let t = self.theme();
         let lang = self.lang;
-        let items = ITEMS.iter().enumerate().map(|(ix, (name, label))| {
+        let items = ITEMS.iter().enumerate().map(|(ix, (_, name, label))| {
             let lit = menu.focus_visible && menu.focused == ix;
             div()
                 .id(("text-menu-item", ix))
@@ -678,6 +698,22 @@ impl WaftApp {
 #[cfg(test)]
 mod tests {
     use super::{place, toolbar_background};
+
+    #[test]
+    fn bing_requires_its_own_action_and_opens_a_blank_translator() {
+        use super::{TextAction, BING_TRANSLATOR, ITEMS};
+        use crate::i18n::Lang;
+        assert_eq!(ITEMS.map(|entry| entry.0), [
+            TextAction::Copy, TextAction::Translate, TextAction::AskAi, TextAction::CopyAndOpenBing,
+        ]);
+        let url = url::Url::parse(BING_TRANSLATOR).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "https://www.bing.com");
+        assert_eq!(url.path(), "/translator");
+        assert!(url.query().is_none() && url.fragment().is_none());
+        for lang in [Lang::En, Lang::ZhHant, Lang::Es, Lang::Fr, Lang::Ja] {
+            assert_ne!(lang.t(ITEMS[3].2), ITEMS[3].2);
+        }
+    }
 
     #[test]
     fn toolbar_stays_opaque_without_blur_and_fades_to_glass_with_blur() {

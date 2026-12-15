@@ -100,6 +100,8 @@ pub struct WebDavState {
     pub mounted: bool,
     pub generation: u64,
     pub status: Option<WebDavStatus>,
+    /// A first-run restore shortcut may arrive before the local connection status.
+    setup_on_load: bool,
     pub expanded: bool,
     pub disconnecting: bool,
     pub preview: Option<WebDavPreview>,
@@ -130,6 +132,13 @@ pub struct WebDavState {
 }
 
 impl WebDavState {
+    fn reveal_setup_if_disconnected(&mut self) {
+        if self.setup_on_load && self.status.is_some() {
+            self.setup_on_load = false;
+            self.expanded = !self.connected();
+        }
+    }
+
     pub fn connected(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.url.is_some())
     }
@@ -224,6 +233,17 @@ impl WaftApp {
 
     // ------------------------------------------------------------------ mounting
 
+    /// Reuse the normal preview and conflict decisions. Opening this shortcut never
+    /// starts a sync or overwrites an existing WebDAV connection.
+    pub(crate) fn open_webdav_from_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_add_account(window, cx);
+        self.open_settings(Some("accounts"), window, cx);
+        self.webdav_form(window, cx);
+        self.settings.webdav.setup_on_load = true;
+        self.settings.webdav.reveal_setup_if_disconnected();
+        self.scroll_settings_to_bottom(window, cx);
+    }
+
     /// The page shows the card: its status and the credential backup's, read afresh.
     pub(crate) fn mount_webdav(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.webdav;
@@ -271,8 +291,14 @@ impl WaftApp {
                     return;
                 }
                 match status {
-                    Ok(status) => state.status = Some(status),
-                    Err(e) => state.error = Some(e.message().to_owned()),
+                    Ok(status) => {
+                        state.status = Some(status);
+                        state.reveal_setup_if_disconnected();
+                    }
+                    Err(e) => {
+                        state.setup_on_load = false;
+                        state.error = Some(e.message().to_owned());
+                    }
                 }
                 cx.notify();
             });
@@ -645,6 +671,28 @@ impl WaftApp {
 
 #[cfg(test)]
 mod tests {
+    use super::{WebDavState, WebDavStatus};
+
+    #[test]
+    fn gallery_restore_waits_for_status_and_opens_only_once_when_disconnected() {
+        let mut state = WebDavState { setup_on_load: true, ..Default::default() };
+        state.reveal_setup_if_disconnected();
+        assert!(!state.show_setup());
+        state.status = Some(WebDavStatus::default());
+        state.reveal_setup_if_disconnected();
+        assert!(state.show_setup());
+        state.expanded = false;
+        state.reveal_setup_if_disconnected();
+        assert!(!state.show_setup());
+
+        state.status = Some(WebDavStatus { url: Some("https://dav.example.test/".into()), ..Default::default() });
+        state.setup_on_load = true;
+        state.reveal_setup_if_disconnected();
+        assert!(state.connected());
+        assert!(!state.expanded);
+        assert!(!state.setup_on_load);
+    }
+
     /// Every text the app's two components show is drawn by the native card too (as a literal
     /// it translates), and each is in all five catalogs besides Simplified Chinese.
     #[test]
