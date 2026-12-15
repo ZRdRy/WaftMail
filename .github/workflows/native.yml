@@ -201,6 +201,28 @@ jobs:
         if: (success() || failure()) && steps.build.outcome == 'success'
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
+      # The jobs API reports the step outcome immediately, but the full log
+      # may not be available until the much longer reader comparisons finish.
+      - name: Summarize window tests
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          RESULTS: ${{ runner.temp }}/waft-results
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python scripts/ci/window-report.py
+          else
+            python3 scripts/ci/window-report.py
+          fi
+
+      - name: Publish window test counts and failed checks
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-report-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/window-report.json
+          if-no-files-found: error
+          retention-days: 7
+
       # Run known differences separately. The acceptance branch checks the two
       # WebKit reports together below, before the longer screenshot comparisons.
       - name: Known failures
