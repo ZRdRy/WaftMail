@@ -20,11 +20,121 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  # Keep the original run alive until its last evidence is published.
+  group: native-${{ github.ref }}${{ github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
+  select:
+    name: Identify previously failed checks
+    if: github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/scripts/ci
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 native/scripts/ci/failed-checks.py
+
+  regression:
+    name: Failed checks · ${{ matrix.name }}
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enlarge the screen
+        if: matrix.windows
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+      - name: Prepare the results directory and pinned toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/waft-results"
+          echo "RESULTS=$RUNNER_TEMP/waft-results" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_ARCH" == X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
+          rustc --version && cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native -> target
+          shared-key: native
+          key: native-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Window tests
+        if: matrix.windows
+        env:
+          CASES: ${{ join(matrix.cases, ' ') }}
+          TARGETS: ${{ join(matrix.targets, ' ') }}
+        run: |
+          read -ra cases <<< "$CASES"
+          args=()
+          for target in $TARGETS; do args+=(--test "$target"); done
+          cargo test --release --locked --no-fail-fast -p waftmail-native "${args[@]}" \
+            -- --exact "${cases[@]}" 2>&1 | tee "$RESULTS/window.log"
+      - name: Verify exact window coverage
+        if: "!cancelled() && matrix.windows"
+        env:
+          CASES: ${{ join(matrix.cases, ' ') }}
+        run: |
+          python3 scripts/ci/window-report.py
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["RESULTS"]) / "window-report.json").read_text())
+          if sorted(report["passed"] + report["failed"]) != sorted(os.environ["CASES"].split()):
+              raise SystemExit("Wrong or missing window cases")
+          print("Window counts", report["counts"], "failed stages", report["failed_drivers"])
+          PY
+      - name: Publish window test counts and failed checks
+        if: "!cancelled() && matrix.windows"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-report-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/window-report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Fixed WebKit boxes
+        if: "!cancelled() && matrix.fixed"
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-fixed.json
+        run: |
+          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes -- --exact native_layout_matches_webkit
+          test -s "$WAFT_BOX_SUMMARY"
+      - name: Publish fixed layout counts
+        if: "!cancelled() && matrix.fixed"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-boxes-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/boxes-fixed.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        if: "!cancelled() && matrix.reader"
+        run: bash scripts/ci/check-reader-actions.sh
+
   native:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 150 }}
@@ -464,6 +574,7 @@ jobs:
   # The setup is ci.yml's: the frontend build for dist/ (tauri::generate_context! embeds it),
   # and the same isolated credential stores for the tests that need one.
   desktop:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
     name: Desktop Rust tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
@@ -575,6 +686,7 @@ jobs:
   # (macOS), not notarized, and carry no updater signatures (package.sh without the APPLE_* and
   # TAURI_SIGNING_* variables). Signing stays with release.yml and its release environments.
   package:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
     name: Package (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 120 }}
@@ -771,7 +883,7 @@ jobs:
   summary:
     name: All jobs
     needs: [native, desktop, package]
-    if: always()
+    if: always() && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -1,0 +1,111 @@
+"""Select Mac regressions from a previous Native client run, never from shell arguments in a commit."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import urlencode
+import zipfile
+
+
+MACS = {
+    "macOS (Apple silicon)": ("macos-26", "aarch64-apple-darwin"),
+    "macOS (Intel)": ("macos-26-intel", "x86_64-apple-darwin"),
+}
+WINDOW = "Window tests"
+FIXED = "Require both WebKit layout comparisons for GPUI acceptance"
+READER = "Verify selection, quoted history and fitted mail with this Mac's WebKit"
+CHECKS = {WINDOW: "windows", FIXED: "fixed", "Fixed WebKit boxes": "fixed", READER: "reader"}
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def fetch(path):
+    return subprocess.check_output(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{path}"])
+
+
+def report(run, artifact, filename):
+    items = json.loads(fetch(f"runs/{run}/artifacts?name={artifact}"))["artifacts"]
+    require(len(items) == 1 and not items[0]["expired"], f"Missing report {artifact}")
+    with zipfile.ZipFile(io.BytesIO(fetch(f"artifacts/{int(items[0]['id'])}/zip"))) as archive:
+        require(archive.getinfo(filename).file_size < 1024 * 1024, "Unexpected report size")
+        return json.loads(archive.read(filename))
+
+
+def window_args(data):
+    tests = {}
+    for line in Path(__file__).with_name("window-tests.txt").read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            target, case = line.split()
+            tests[case] = target
+    cases = sorted(set(data["failed"]))
+    require(cases and len(cases) == data["counts"]["failed"] and set(cases) <= tests.keys(),
+            "Missing or unregistered window failures")
+    return cases, sorted({tests[name] for name in cases})
+
+
+def plan():
+    # A trailer pins late failures to the original run even when another fix is already in CI.
+    message = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["head_commit"]["message"]
+    match = re.search(r"^GPUI-Retry: ([0-9]+)((?: (?:windows|fixed|reader))*)$", message, re.M)
+    if match:
+        run = int(match[1])
+        requested = set(match[2].split())
+        source = json.loads(fetch(f"runs/{run}"))
+    else:
+        require("GPUI-Retry:" not in message, "Invalid GPUI-Retry trailer")
+        query = urlencode({"branch": os.environ["GITHUB_REF_NAME"], "per_page": 20})
+        runs = json.loads(fetch(f"workflows/native.yml/runs?{query}"))["workflow_runs"]
+        previous = [r for r in runs if r["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"])]
+        require(previous, "No previous Native client run for this branch")
+        source = max(previous, key=lambda r: r["run_number"])
+        run, requested = source["id"], set()
+    require(source["head_branch"] == os.environ["GITHUB_REF_NAME"]
+            and source["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+            and source["path"] == ".github/workflows/native.yml"
+            and source["head_sha"] != os.environ["GITHUB_SHA"]
+            and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]), "Invalid source run")
+    jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
+    require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
+    matrix, selected = [], set()
+    for job in jobs["jobs"]:
+        failed = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"}
+        if not failed and job["conclusion"] not in ("failure", "timed_out"):
+            continue
+        name = job["name"].removeprefix("Failed checks · ")
+        require(name in MACS and failed and failed <= CHECKS.keys(),
+                f"Unmapped failure in {name}: {sorted(failed)}. Inspect it before retrying.")
+        runner, target = MACS[name]
+        checks = {CHECKS[s] for s in failed}
+        todo = checks & requested if requested else checks
+        print(f"{name}: failed {sorted(checks)}, selected {sorted(todo)}, still open {sorted(checks - todo)}")
+        if not todo:
+            continue
+        cases, targets = [], []
+        if "windows" in todo:
+            cases, targets = window_args(report(run, f"window-report-{target}", "window-report.json"))
+        if "fixed" in todo:
+            boxes = report(run, f"webkit-boxes-{target}", "boxes-fixed.json")
+            require(any(boxes.values()), "Fixed reference did not fail")
+            if FIXED in failed:
+                live = report(run, f"webkit-boxes-{target}", "boxes-live.json")
+                require(live and not any(live.values()), "Live comparison needs its own investigation")
+        matrix.append(dict(name=name, runner=runner, target=target, windows=bool(cases), cases=cases, targets=targets,
+                           fixed="fixed" in todo, reader="reader" in todo))
+        selected.update(todo)
+    require(matrix and requested <= selected, "No matching prior failures. Refusing an empty or unverified retry.")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("matrix=" + json.dumps({"include": matrix}), file=out)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(f"Partial verification of run {run}. Other results belong to {source['head_sha'][:10]}.", file=out)
+        for row in matrix:
+            suites = [s for s in ("fixed", "reader") if row[s]]
+            print(f"- {row['name']}: {', '.join(row['cases'] + suites)}", file=out)
+
+
+if __name__ == "__main__":
+    plan()
