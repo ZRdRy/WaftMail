@@ -35,3 +35,6 @@ e6ad4e3,16852956545,x86_64-pc-windows-msvc,native,text-menu-rich.png,1016,739,64
 e6ad4e3,16852956545,x86_64-pc-windows-msvc,native,text-menu-rich.screen.png,1016,739,6769,nonuniform,1016,656,4012
 e6ad4e3,16852956545,x86_64-pc-windows-msvc,native,text-menu.png,1016,739,8204,nonuniform,1016,656,7835
 e6ad4e3,16852956545,x86_64-pc-windows-msvc,native,text-menu.screen.png,1016,739,10838,nonuniform,1016,656,8181
+e6ad4e3,16853517588,aarch64-apple-darwin,native,dark-en.png,1280,820,3208,nonuniform,1024,656,2029
+e6ad4e3,16853517588,aarch64-apple-darwin,native,main-window.png,1280,820,2525,nonuniform,1024,656,1697
+e6ad4e3,16853517588,aarch64-apple-darwin,native,palette.png,1280,820,3918,nonuniform,1024,656,3018
