@@ -86,7 +86,14 @@ if (( $# == 3 )); then
         sleep 3
         if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
         echo 'Installed Waft.app from the disk image and launched it with the synthetic mailbox.'
+        welcome_probe="$repo/native/scripts/package/check-macos-welcome.sh"
+        if [[ -n "${GPUI_ARCHIVE_APP:-}" ]]; then
+          bash "$welcome_probe" "$database" before-click
+        fi
         swift "$repo/.github/scripts/check-macos-context-menu.swift" "$app_pid" "$RUNNER_TEMP/waft-macos-appearance"
+        if [[ -n "${GPUI_ARCHIVE_APP:-}" ]]; then
+          bash "$welcome_probe" "$database" after-click
+        fi
         saved_language=$(/usr/bin/sqlite3 -readonly "$database" "SELECT json_extract(value_json, '$.language') FROM kv_settings WHERE key='app_settings'")
         if [[ "$saved_language" != zh-CN ]]; then
           echo "::error::The language selected in Settings was not saved ($saved_language)."
@@ -98,6 +105,9 @@ if (( $# == 3 )); then
         app_pid=$!
         sleep 2
         swift "$repo/.github/scripts/check-macos-context-menu.swift" "$app_pid" "$RUNNER_TEMP/waft-macos-appearance" --after-language-change
+        if [[ -n "${GPUI_ARCHIVE_APP:-}" ]]; then
+          bash "$welcome_probe" "$database" after-restart
+        fi
         kill "$app_pid"
         wait "$app_pid" 2>/dev/null || true
 
