@@ -96,6 +96,9 @@ try {
     [IO.File]::WriteAllBytes($copyPath, [Text.Encoding]::ASCII.GetBytes('waft-clipboard'))
     [IO.File]::WriteAllBytes($dropPath, [byte[]]([Text.Encoding]::ASCII.GetBytes('waft-drop') + @(0,255)))
     $app = Start-Process -FilePath $Binary -ArgumentList '--lang en --theme light --demo compose:explorer-files' -PassThru -RedirectStandardOutput $log -RedirectStandardError (Join-Path $work 'err.txt')
+    # As in smoke-windows.ps1, retain the process handle while the app is
+    # alive. Windows PowerShell can otherwise lose ExitCode after WaitForExit.
+    $null = $app.Handle
     $compose = Wait-ForStage 'in-memory compose ready' {
         if ((Get-Content $log -Raw) -match '\[explorer-e2e\] ready (\d+)') { return [IntPtr]([long]$Matches[1]) }
     }
@@ -130,11 +133,20 @@ try {
     if (!$app.WaitForExit(25000)) { throw 'The Explorer drop did not finish' }
     $app.WaitForExit()
     $proof = '[explorer-e2e] PASS paste=1 drop=1 names=2 contents=2 body=unchanged'
-    if ($app.ExitCode -ne 0 -or (Get-Content $log) -notcontains $proof) { throw 'Attachment or body verification failed' }
-    if (!(Test-Path -LiteralPath $copyPath) -or !(Test-Path -LiteralPath $dropPath)) { throw 'Source file was moved' }
+    $code = $app.ExitCode
+    $verified = (Get-Content -LiteralPath $log) -ccontains $proof
+    $copyRetained = Test-Path -LiteralPath $copyPath -PathType Leaf
+    $dropRetained = Test-Path -LiteralPath $dropPath -PathType Leaf
+    $status = if ($null -eq $code) { 'unavailable' } else { $code }
+    Write-Host "[explorer-e2e] exit=$status proof=$verified copyRetained=$copyRetained dropRetained=$dropRetained"
+    if ($null -eq $code) { throw 'Compose exit code unavailable' }
+    if ($code -ne 0) { throw 'Compose process failed' }
+    if (!$verified) { throw 'Missing attachment and unchanged body proof' }
+    if (!$copyRetained -or !$dropRetained) { throw 'Source file was moved' }
     Write-Host $proof
 } finally {
     if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+    if ($app) { $app.Dispose() }
     if ($explorer -and $explorer.Document.Folder.Self.Path -eq $folder) { $explorer.Quit() }
     Remove-Item -LiteralPath $work -Recurse -Force
 }
