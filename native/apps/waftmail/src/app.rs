@@ -224,6 +224,8 @@ pub struct WaftApp {
     list_state: ListState,
     reader_scroll: ScrollHandle,
     selected: Option<String>,
+    /// A later compose request supersedes an earlier attachment fetch.
+    compose_intent: u64,
     wake: futures::channel::mpsc::UnboundedSender<()>,
     pub focus: FocusHandle,
     menu: Option<MenuState>,
@@ -339,6 +341,7 @@ impl WaftApp {
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             reader_scroll: ScrollHandle::new(),
             selected: None,
+            compose_intent: 0,
             wake: tx,
             focus: cx.focus_handle(),
             menu: None,

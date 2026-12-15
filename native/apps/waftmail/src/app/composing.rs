@@ -15,6 +15,7 @@ use std::rc::Rc;
 use gpui::{div, prelude::*, px, App, Context, Div, FontWeight, Global, MouseButton, Window};
 use waftmail_core::models::{ContactSuggestion, MessageDetail, Participant};
 
+use super::released::ViewMode;
 use super::toast::ToastKind;
 use super::{MenuAction, WaftApp};
 use crate::compose::{
@@ -54,6 +55,29 @@ struct ComposeHost {
 
 impl Global for ComposeHost {}
 
+const ATTACHMENT_PROGRESS: &str = "compose-attachments";
+
+/// The context checked by the desktop store's `openReply` after staging attachments.
+/// A flow card can advance before the reader switches its selection.
+#[derive(Debug, PartialEq, Eq)]
+struct PendingCompose {
+    intent: u64,
+    mode: ViewMode,
+    selected: Option<String>,
+    flow_thread: Option<String>,
+}
+
+impl PendingCompose {
+    fn capture(intent: u64, mode: ViewMode, selected: Option<&str>, flow_thread: Option<&str>) -> Self {
+        Self {
+            intent,
+            mode,
+            selected: selected.map(str::to_owned),
+            flow_thread: flow_thread.filter(|_| mode == ViewMode::Flow).map(str::to_owned),
+        }
+    }
+}
+
 /// Who the sample mailbox corresponds with, for recipient suggestions in sample mode.
 fn sample_contacts(app: &WaftApp) -> Vec<ContactSuggestion> {
     let mut contacts: Vec<ContactSuggestion> = Vec::new();
@@ -67,6 +91,25 @@ fn sample_contacts(app: &WaftApp) -> Vec<ContactSuggestion> {
 }
 
 impl WaftApp {
+    fn begin_compose_intent(&mut self, cx: &mut Context<Self>) {
+        self.compose_intent = self.compose_intent.wrapping_add(1);
+        self.dismiss_toast(ATTACHMENT_PROGRESS, cx);
+    }
+
+    fn pending_compose(&self) -> PendingCompose {
+        let flow_thread = self.mailbox.threads.get(self.flow_place().0).map(|thread| thread.id.as_str());
+        PendingCompose::capture(self.compose_intent, self.view_mode(), self.selected.as_deref(), flow_thread)
+    }
+
+    /// A stale task must not dismiss a newer request's spinner or report its own error.
+    fn finish_staging(&mut self, pending: &PendingCompose, cx: &mut Context<Self>) -> bool {
+        if pending.intent != self.compose_intent {
+            return false;
+        }
+        self.dismiss_toast(ATTACHMENT_PROGRESS, cx);
+        self.pending_compose() == *pending
+    }
+
     fn compose_env(&self, cx: &mut App) -> Rc<ComposeEnv> {
         if let Some(host) = cx.try_global::<ComposeHost>() {
             return host.env.clone();
@@ -130,6 +173,7 @@ impl WaftApp {
 
     /// `openCompose(partial)`: a compose window over this one.
     pub(super) fn open_compose(&mut self, partial: ComposePartial, demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_compose_intent(cx);
         // The compose window's AI goes through this window's settings.
         cx.set_global(super::ai_ui::MainAi(cx.entity().downgrade()));
         let mut env = self.compose_env(cx);
@@ -204,6 +248,7 @@ impl WaftApp {
 
     /// `openReply(source, mode)`.
     fn open_reply(&mut self, thread_id: &str, mode: ReplyMode, demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_compose_intent(cx);
         let lang = self.lang;
         let Some(thread) = self.mailbox.thread(thread_id).cloned() else { return };
         let (msg, own) = match self.reply_source(&thread) {
@@ -240,24 +285,19 @@ impl WaftApp {
             return self.open_compose(ComposePartial::from_reply(fields, Vec::new()), demo, window, cx);
         };
         let lang = self.lang;
-        let loading = (!msg.attachments.is_empty()).then(|| {
-            let key = format!("forward-attachments:{}", msg.id);
-            self.toast_keyed(&key, ToastKind::Loading, lang.t("正在准备转发的原附件…"), None, cx);
-            key
-        });
-        let selected = self.selected.clone();
+        if !msg.attachments.is_empty() {
+            self.toast_keyed(ATTACHMENT_PROGRESS, ToastKind::Loading, lang.t("正在准备转发的原附件…"), None, cx);
+        }
+        let pending = self.pending_compose();
         let task = core.prepare_forward_attachments(&msg.id);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
-                if let Some(key) = &loading {
-                    app.dismiss_toast(key, cx);
+                if !app.finish_staging(&pending, cx) {
+                    return;
                 }
                 match result {
-                    Ok(attachments) if app.selected == selected => {
-                        app.open_compose(ComposePartial::from_reply(fields, attachments), demo, window, cx)
-                    }
-                    Ok(_) => {}
+                    Ok(attachments) => app.open_compose(ComposePartial::from_reply(fields, attachments), demo, window, cx),
                     Err(e) => {
                         let text = app.lang.diagnostic(e.message());
                         app.toast(ToastKind::Error, text, None, cx);
@@ -272,6 +312,7 @@ impl WaftApp {
     /// on one message of a conversation. `html` is the body the reader shows, used where the
     /// mail core has none (sample mode).
     pub(super) fn reply_to_message(&mut self, mut msg: MessageDetail, html: Option<String>, mode: ReplyMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_compose_intent(cx);
         let lang = self.lang;
         // `readMessageBody`: the body is kept apart from the message list.
         match (&self.mailbox.core, msg.body_version) {
@@ -305,6 +346,7 @@ impl WaftApp {
     /// once they are ready, unless another conversation was opened meanwhile (`composeIntent`).
     /// The original stays as it was; each press makes another draft.
     fn edit_as_new(&mut self, message_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_compose_intent(cx);
         let lang = self.lang;
         let card = self.reader.thread.as_ref().and_then(|v| v.cards.iter().find(|c| c.msg.id == message_id));
         let Some(card) = card else {
@@ -356,17 +398,17 @@ impl WaftApp {
         let Some(core) = core else {
             return self.open_compose(partial(Vec::new()), None, window, cx);
         };
-        let key = format!("edit-as-new-attachments:{}", msg.id);
-        self.toast_keyed(&key, ToastKind::Loading, lang.t("正在准备原附件…"), None, cx);
-        let selected = self.selected.clone();
+        self.toast_keyed(ATTACHMENT_PROGRESS, ToastKind::Loading, lang.t("正在准备原附件…"), None, cx);
+        let pending = self.pending_compose();
         let task = core.prepare_forward_attachments(&msg.id);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
-                app.dismiss_toast(&key, cx);
+                if !app.finish_staging(&pending, cx) {
+                    return;
+                }
                 match result {
-                    Ok(attachments) if app.selected == selected => app.open_compose(partial(attachments), None, window, cx),
-                    Ok(_) => {}
+                    Ok(attachments) => app.open_compose(partial(attachments), None, window, cx),
                     Err(e) => {
                         let text = app.lang.diagnostic(e.message());
                         app.toast(ToastKind::Error, text, None, cx);
@@ -696,5 +738,30 @@ impl WaftApp {
                     )
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingCompose, ViewMode};
+
+    #[test]
+    fn staged_attachments_require_the_latest_compose_intent_and_reader() {
+        let inbox = |intent, selected| PendingCompose::capture(intent, ViewMode::Inbox, selected, Some("unrelated"));
+        let pending = inbox(7, Some("sent"));
+        assert_ne!(pending, inbox(8, Some("sent")), "a newer compose on the same message takes priority");
+        assert_ne!(pending, inbox(7, Some("other")));
+        assert_ne!(pending, inbox(7, None));
+        assert_ne!(pending, PendingCompose::capture(7, ViewMode::Todos, Some("sent"), None));
+        assert_eq!(pending, PendingCompose::capture(7, ViewMode::Inbox, Some("sent"), Some("updated-list")));
+    }
+
+    #[test]
+    fn a_flow_advance_invalidates_staging_before_the_reader_catches_up() {
+        let flow = |card| PendingCompose::capture(7, ViewMode::Flow, Some("selected"), card);
+        let pending = flow(Some("first"));
+        assert_eq!(pending, flow(Some("first")));
+        assert_ne!(pending, flow(Some("next")));
+        assert_ne!(pending, flow(None));
     }
 }

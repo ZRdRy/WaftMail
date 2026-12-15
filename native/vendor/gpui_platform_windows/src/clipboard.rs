@@ -267,13 +267,54 @@ fn read_image(format: u32) -> Option<ClipboardEntry> {
 }
 
 fn read_files() -> Option<ClipboardEntry> {
-    let locked = get_clipboard_data(CF_HDROP.0 as u32)?;
-    let hdrop = HDROP(locked.ptr as *mut _);
+    // The clipboard owns this handle for the lifetime of ClipboardGuard.
+    let handle = unsafe { GetClipboardData(CF_HDROP.0 as u32).ok()? };
+    files_from_drop(handle)
+}
+
+fn files_from_drop(handle: HANDLE) -> Option<ClipboardEntry> {
+    // DragQueryFileW expects the HDROP itself, just like IDropTarget::DragEnter.
+    // The address returned by GlobalLock can differ for a movable allocation.
     let mut filenames = Vec::new();
-    with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
+    with_file_names(HDROP(handle.0), |name| filenames.push(std::path::PathBuf::from(name)));
+    if filenames.is_empty() {
+        return None;
+    }
     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
         filenames.into(),
     )))
+}
+
+#[test]
+fn movable_file_drop_preserves_multiple_unicode_paths() {
+    use std::path::PathBuf;
+    use windows::Win32::UI::Shell::DROPFILES;
+
+    // An Explorer-style payload without opening or replacing the user's clipboard.
+    let names = [r"C:\sample\一 份.pdf", r"C:\sample\📎.docx"];
+    let mut list = Vec::<u16>::new();
+    for name in names {
+        list.extend(name.encode_utf16());
+        list.push(0);
+    }
+    list.push(0);
+    let offset = std::mem::size_of::<DROPFILES>();
+    let data = unsafe {
+        let global = Owned::new(GlobalAlloc(GMEM_MOVEABLE, offset + list.len() * 2).unwrap());
+        let ptr = GlobalLock(*global).cast::<u8>();
+        assert!(!ptr.is_null());
+        let mut header = DROPFILES::default();
+        header.pFiles = offset as u32;
+        header.fWide = true.into();
+        ptr.cast::<DROPFILES>().write_unaligned(header);
+        std::ptr::copy_nonoverlapping(list.as_ptr().cast::<u8>(), ptr.add(offset), list.len() * 2);
+        GlobalUnlock(*global).ok();
+        global
+    };
+    let Some(ClipboardEntry::ExternalPaths(paths)) = files_from_drop(HANDLE(data.0)) else {
+        panic!("expected a file drop");
+    };
+    assert_eq!(paths.paths(), &names.map(PathBuf::from));
 }
 
 /// DIB is BMP without the 14-byte BITMAPFILEHEADER. Prepend one.

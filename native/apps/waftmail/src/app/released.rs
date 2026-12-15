@@ -133,15 +133,19 @@ impl WaftApp {
         holds
     }
 
-    /// `captureView`: what the window shows, for the one built after it.
-    pub(crate) fn capture_view(&self) -> ReleasedView {
-        let view_mode = if self.flow.active {
+    pub(super) fn view_mode(&self) -> ViewMode {
+        if self.flow.active {
             ViewMode::Flow
         } else if self.folder == "todos" {
             ViewMode::Todos
         } else {
             ViewMode::Inbox
-        };
+        }
+    }
+
+    /// `captureView`: what the window shows, for the one built after it.
+    pub(crate) fn capture_view(&self) -> ReleasedView {
+        let view_mode = self.view_mode();
         let selected = self.selected.clone();
         let (flow_index, flow_handled_today) = self.flow_place();
         let top = self.list_state.logical_scroll_top();
