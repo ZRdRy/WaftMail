@@ -1,0 +1,124 @@
+name: GPUI installed upgrade rehearsal
+
+# Explicit, per-platform requests. No release environment, signing keys, rebuilds or publishing.
+on:
+  push:
+    branches: [codex/gpui-acceptance-20261214]
+    paths: [.github/gpui-transition.json]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Published version and GPUI artifact runs as JSON (see docs/releasing.md)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ inputs.request }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          request = json.loads(os.getenv("REQUEST") or Path(".github/gpui-transition.json").read_text())
+          previous = request["previous"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", previous):
+              raise SystemExit("Invalid released version")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          platforms = {
+              "apple": ("macos-26", "aarch64-apple-darwin", "Waft.app.tar.gz"),
+              "intel": ("macos-26-intel", "x86_64-apple-darwin", "Waft_x64.app.tar.gz"),
+              "windows": ("windows-2025", "x86_64-pc-windows-msvc", f"Waft_{previous}_x64-setup.exe"),
+              "deb": ("ubuntu-22.04", "x86_64-unknown-linux-gnu", f"Waft_{previous}_amd64.deb"),
+              "AppImage": ("ubuntu-22.04", "x86_64-unknown-linux-gnu", f"Waft_{previous}_amd64.AppImage"),
+          }
+          def api(path):
+              return json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/{path}"]))
+          stable = api("releases/latest")
+          if stable["tag_name"] != f"v{previous}":
+              raise SystemExit("Check the currently published version")
+          rows = []
+          for kind, source in request["packages"].items():
+              runner, target, asset = platforms[kind]
+              source = int(source)
+              run = api(f"actions/runs/{source}")
+              if (run["head_repository"]["full_name"] != repo or run["event"] != "push"
+                      or run["head_branch"] != "codex/gpui-acceptance-20261214"
+                      or run["path"] != ".github/workflows/native.yml"):
+                  raise SystemExit("Unexpected source workflow")
+              sha = run["head_sha"]
+              subprocess.run(["git","merge-base","--is-ancestor",sha,"HEAD"], check=True)
+              subprocess.run(["git","diff","--exit-code","--quiet",sha,"HEAD","--","native","src-tauri",
+                              "src","pnpm-lock.yaml","package.json"],check=True)
+              name = f"waftmail-native-package-production-{target}"
+              artifacts = api(f"actions/runs/{source}/artifacts?name={name}")["artifacts"]
+              if len(artifacts) != 1 or artifacts[0]["expired"]:
+                  raise SystemExit("Missing GPUI inspection package")
+              rows.append(dict(kind=kind,runner=runner,name=name,asset=asset,source=str(source)))
+          if not rows:
+              raise SystemExit("No paths requested")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as output:
+              print("previous=" + previous, file=output)
+              print("matrix=" + json.dumps({"include":rows}), file=output)
+          PY
+  transition:
+    name: Installed upgrade and rollback (${{ matrix.kind }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.source }}
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/candidate
+      - name: Download only the matching published package and checksums
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$PREVIOUS" --pattern "$ASSET" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/previous"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: "python -m pip install --only-binary=:all: psutil==7.0.0"
+      - name: Prepare Linux desktop for both generations
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri xvfb xauth openbox x11-utils xdotool dbus-x11 fonts-noto-cjk
+      - name: Open the released profile, install GPUI, reopen and roll back
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            native/scripts/ci/x11-session.sh python .github/scripts/gpui-transition.py "$KIND"
+          else
+            python .github/scripts/gpui-transition.py "$KIND"
+          fi
