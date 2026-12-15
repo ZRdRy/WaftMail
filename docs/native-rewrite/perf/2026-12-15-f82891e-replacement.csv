@@ -32,4 +32,5 @@ f82891e,macOS-26-arm64,49548646725/152556712015,pre-light-375-1x,passed,0.0,perc
 f82891e,macOS-26-arm64,49548646725/152556712015,pre-light-521-1x,passed,0.0,percent,WebKit=GPUI=521x721; earlier 5.822%
 f82891e,macOS-26-arm64,49548646725/152556712015,pre-dark-375-1x,passed,0.0,percent,WebKit=GPUI=375x721; earlier 6.67%
 f82891e,macOS-26-arm64,49548646725/152556712015,pre-dark-521-1x,passed,0.001,percent,WebKit=GPUI=521x721; earlier 6.081%
-f658040,Windows-x64,49554003332/152575638128,explorer,pending,,,"only Windows Explorer selected; retain process handle and check exit, proof, both source files independently"
+f658040,Windows-x64,49554003332/152575638128,explorer,failed,0,clicks,"1920x1080; first Explorer point failed root window check before mouse down; no Ctrl+C, CF_HDROP, Ctrl+V, drop, name/content, body, exit, proof or source retention result"
+06d2d53,Windows-x64,49557281419/152587322601,explorer,pending,,,Windows Explorer only; require consecutive stable hits and verify both endpoints before press
