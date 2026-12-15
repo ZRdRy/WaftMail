@@ -35,3 +35,9 @@ commit,artifact,target,kind,scenario,width_px,height_px,distinct_rgba8,image,cen
 425eb76,16858055350,aarch64-apple-darwin,package,data-dir.png,1280,820,17400,nonuniform,1024,656,15758
 425eb76,16858055350,aarch64-apple-darwin,package,default.png,1280,820,17400,nonuniform,1024,656,15758
 425eb76,16858055350,aarch64-apple-darwin,package,upgraded.png,1280,820,17400,nonuniform,1024,656,15758
+425eb76,16859158872,aarch64-apple-darwin,native,dark-en.png,1280,820,3208,nonuniform,1024,656,2029
+425eb76,16859158872,aarch64-apple-darwin,native,main-window.png,1280,820,2525,nonuniform,1024,656,1697
+425eb76,16859158872,aarch64-apple-darwin,native,palette.png,1280,820,3918,nonuniform,1024,656,3018
+425eb76,16861902289,x86_64-apple-darwin,native,dark-en.png,1280,820,3173,nonuniform,1024,656,1943
+425eb76,16861902289,x86_64-apple-darwin,native,main-window.png,1280,820,2562,nonuniform,1024,656,1658
+425eb76,16861902289,x86_64-apple-darwin,native,palette.png,1280,820,3774,nonuniform,1024,656,2816
