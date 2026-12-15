@@ -546,6 +546,21 @@ impl WgpuContext {
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
 
+        // The X11 software Vulkan surface on Jammy can configure successfully
+        // and accept frames while the visible window stays black. Try Mesa GL
+        // first on that stack, retaining Vulkan if GL cannot drive this surface.
+        // Leave explicit device choices, real GPUs and headless rendering alone.
+        #[cfg(target_os = "linux")]
+        if device_id_filter.is_none()
+            && std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
+            adapters.sort_by_key(|adapter| {
+                let info = adapter.get_info();
+                defer_software_vulkan(info.backend, info.device_type, &info.driver_info)
+            });
+        }
+
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());
         for adapter in &adapters {
@@ -574,6 +589,15 @@ impl WgpuContext {
             }
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("WAFT_LIST_PERF").is_some() {
+                eprintln!(
+                    "[renderer] trying={:?} type={:?} legacy_mesa={}",
+                    info.backend,
+                    info.device_type,
+                    info.driver_info.starts_with("Mesa 23.2.")
+                );
+            }
 
             match Self::try_adapter_with_surface(&adapter, surface, config).await {
                 Ok((device, queue, dual_source_blending, color_atlas_texture_format)) => {
@@ -582,6 +606,10 @@ impl WgpuContext {
                         info.name,
                         info.backend
                     );
+                    #[cfg(target_os = "linux")]
+                    if std::env::var_os("WAFT_LIST_PERF").is_some() {
+                        eprintln!("[renderer] selected={:?}", info.backend);
+                    }
                     return Ok((
                         adapter,
                         device,
@@ -791,8 +819,29 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn defer_software_vulkan(backend: wgpu::Backend, device: wgpu::DeviceType, driver: &str) -> bool {
+    backend == wgpu::Backend::Vulkan
+        && device == wgpu::DeviceType::Cpu
+        && driver.starts_with("Mesa 23.2.")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_old_mesa_software_vulkan_yields_to_gl() {
+        use super::defer_software_vulkan as defer;
+        use wgpu::Backend::{Gl, Vulkan};
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+        let old = "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15)";
+        assert!(defer(Vulkan, Cpu, old));
+        assert!(!defer(Gl, Cpu, old));
+        assert!(!defer(Vulkan, IntegratedGpu, old));
+        assert!(!defer(Vulkan, DiscreteGpu, old));
+        assert!(!defer(Vulkan, Cpu, "Mesa 25.2.8"));
+        assert!(!defer(Vulkan, Cpu, ""));
+    }
+
     use super::{DeviceErrorState, parse_pci_id};
 
     #[test]

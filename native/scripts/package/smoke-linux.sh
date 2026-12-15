@@ -96,6 +96,7 @@ stop() { if [ -n "$pid" ]; then kill "$pid" 2> /dev/null || true; wait "$pid" 2>
 logs=$(mktemp -d "${RUNNER_TEMP:-/tmp}/waft-startup.XXXXXX")
 trap 'stop; rm -rf "$logs"' EXIT
 startup_phases() {
+  grep -E '^\[renderer\] (trying=[A-Za-z0-9]+ type=[A-Za-z]+ legacy_mesa=(true|false)|selected=[A-Za-z0-9]+)$' "$logs/$1.log" || true
   grep -E '^\[list-perf\] (startup: [a-z ,]+ at [0-9]+[.][0-9]+ ms|first list frame [0-9]+[.][0-9]+ ms \([0-9]+ rows\))$' "$logs/$1.log" || true
 }
 await_window() {
