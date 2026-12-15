@@ -119,7 +119,16 @@ pub(crate) fn open_desktop_database(dir: &std::path::Path) -> Result<crate::db::
             // offline welcome mail. Never seed a test profile or an existing
             // database, even when a restore left no accounts in that database.
             let db = Database::open(path)?;
-            db.seed_demo_if_empty()?;
+            if db.seed_demo_if_empty()? {
+                // An old Tauri profile can also contain just the built-in mailbox.
+                // Record its origin only here, where we know the database was absent.
+                db.with_writer(|conn| {
+                    conn.execute(
+                        r#"INSERT INTO kv_settings(key,value_json) VALUES ('ui.firstRun.freshDesktop','"1"')"#,
+                        [],
+                    ).map(|_| ()).map_err(|e| e.to_string())
+                })?;
+            }
             return Ok(db);
         }
         Err(e) => return Err(e.to_string()),
@@ -336,11 +345,17 @@ mod tests {
         assert!(first.tables["accounts"][0].contains("demo-waftmail"));
         assert!(first.tables["messages"].len() >= 6);
         assert!(first.tables["messages"].iter().any(|row| row.contains("demo-msg-phishing")));
+        assert!(first.tables["kv_settings"].iter().any(|row| row.contains("ui.firstRun.freshDesktop")));
         drop(open_desktop_database(&dir).unwrap());
         let reopened = testing::snapshot(&dir).unwrap();
-        for table in ["accounts", "messages", "threads", "message_bodies", "attachments"] {
+        for table in ["accounts", "messages", "threads", "message_bodies", "attachments", "kv_settings"] {
             assert_eq!(reopened.tables[table], first.tables[table]);
         }
+        let old = dir.join("released");
+        testing::desktop_launch(&old).unwrap();
+        drop(open_desktop_database(&old).unwrap());
+        let imported = testing::snapshot(&old).unwrap();
+        assert!(!imported.tables["kv_settings"].iter().any(|row| row.contains("ui.firstRun.freshDesktop")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

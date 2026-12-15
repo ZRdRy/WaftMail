@@ -98,6 +98,13 @@ impl TourState {
             None => Phase::Done,
             Some(_) if !remembered && (demo.is_some() || sample_mailbox) => Phase::Done,
             Some(core) => match (core.ui_value(INTRO_KEY), core.ui_value(TOUR_KEY)) {
+                // A clean installation already contains welcome mail. Only the
+                // creator of that database can distinguish it from a migrated one.
+                (Ok(None), Ok(None)) if core.ui_value("firstRun.freshDesktop").ok().flatten().as_deref() == Some("1")
+                    && core.list_accounts().is_ok_and(|accounts| accounts.len() == 1 && accounts[0].id == "demo-waftmail") =>
+                {
+                    Phase::Intro
+                }
                 // Mail is here already but nothing says the first run was seen: someone coming
                 // from the desktop app, whose memory of it stayed in the WebView where it
                 // couldn't be brought over (src/web_storage.rs). They have been through it.
@@ -1028,6 +1035,29 @@ mod tests {
         assert_eq!(TourState::new(Some(&other), None, false).phase, Phase::Waiting);
         drop((core, other));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_a_newly_seeded_desktop_shows_the_welcome_over_builtin_mail() {
+        let dir = std::env::temp_dir().join(format!("waftmail-welcome-{}", uuid::Uuid::new_v4()));
+        for fresh in [false, true] {
+            let path = dir.join(fresh.to_string());
+            waftmail_core::identity::testing::desktop_launch(&path).unwrap();
+            let core = waftmail_core::Core::open(&path).unwrap();
+            if fresh {
+                core.set_ui_value("firstRun.freshDesktop", "1").unwrap();
+            }
+            let phase = || TourState::new(Some(&core), None, false).phase;
+            if fresh {
+                assert_eq!(phase(), Phase::Intro);
+                core.set_ui_value(INTRO_KEY, "1").unwrap();
+                assert_eq!(phase(), Phase::Waiting);
+                core.set_ui_value(TOUR_KEY, "1").unwrap();
+            }
+            assert_eq!(phase(), Phase::Done);
+            core.flush_ui_values().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -951,6 +951,10 @@ jobs:
               [[ ${#dmgs[@]} == 1 && ${#archives[@]} == 1 ]]
               copy=$(mktemp -d "$RUNNER_TEMP/gpui-inspect.XXXXXX")
               tar -xzf "${archives[0]}" -C "$copy"
+              # Collect only the synthetic window captures, including a failed
+              # inspection. Never upload the installed profile or its logs.
+              mkdir -p "$shots"
+              trap 'for image in "$RUNNER_TEMP"/waft-macos-appearance/*.png; do cp "$image" "$shots/"; done' EXIT
               GPUI_ARCHIVE_APP="$copy/Waft.app" bash .github/scripts/verify-macos-installer.sh "${dmgs[0]}" "$ARCH" --ci-install
               ;;
             Windows)
