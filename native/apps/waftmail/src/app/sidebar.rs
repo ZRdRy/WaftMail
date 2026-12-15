@@ -1221,13 +1221,13 @@ impl WaftApp {
                                         .mt(px(2.))
                                         .text_size(px(10.5))
                                         .line_height(px(13.125))
-                                        .text_color(t.ink_3)
+                                        .text_color(t.sidebar_detail(false))
                                         .truncate()
                                         .font_features(tabular_nums())
                                         .child(detail),
                                 ),
                         )
-                        .child(icon("chevron-down", 14., t.ink_3)),
+                        .child(icon("chevron-down", 14., t.sidebar_icon())),
                 )
             })
             .children(super::mail::probe::probe("account-button"))
@@ -1381,7 +1381,7 @@ impl WaftApp {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink_2)
                         .hover(|s| s.bg(t.wash).text_color(t.ink))
-                        .child(icon("plus", 14., t.ink_3))
+                        .child(icon("plus", 14., t.sidebar_icon()))
                         .child(lang.t("添加邮箱"))
                         .children(super::mail::probe::probe("add-account"))
                         // Where the tour's last step points (app/tour.rs).
@@ -1508,7 +1508,7 @@ impl WaftApp {
         let collapsed = self.sidebar_collapsed;
         let target = matches!(role, "inbox" | "archive" | "trash").then_some(DropTarget::Role(role));
         let lit = target.is_some() && self.sidebar.over == target;
-        let (ink, ink2, ink3) = (t.ink, t.ink_2, t.ink_3);
+        let (ink, ink2) = (t.ink, t.ink_2);
         let me = self.me.clone();
         if count == 0 || collapsed {
             // Hidden: it shows again without moving (AnimatePresence initial={false}).
@@ -1542,12 +1542,12 @@ impl WaftApp {
                 d.child(self.sidebar.pill.draw(7., t.wash_strong, Some(shadows(&[Shadow(0., 1., 0., 0., Rgba { r: 1., g: 1., b: 1., a: 0.06 }, true)]))))
             })
             .child(self.sidebar.pill.probe(format!("nav-{role}")))
-            .child(icon(icon_name, 15., if active { ink } else { ink3 }))
+            .child(icon(icon_name, 15., if active { ink } else { t.sidebar_icon() }))
             .when(!collapsed, |d| {
                 d.child(div().flex_1().min_w_0().truncate().child(self.lang.t(label))).when(count > 0, |d| {
                     // AnimatedNumber (app/animated_number.rs).
                     d.child(self.numbers.draw(&format!("nav-{role}"), count as usize, |n| {
-                        n.text_size(px(11.)).line_height(px(16.5)).font_weight(FontWeight::MEDIUM).font_features(tabular_nums()).text_color(ink3)
+                        n.text_size(px(11.)).line_height(px(16.5)).font_weight(FontWeight::MEDIUM).font_features(tabular_nums()).text_color(t.sidebar_detail(active))
                     }))
                 })
             })
@@ -1587,7 +1587,7 @@ impl WaftApp {
                         .line_height(px(15.75))
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(0.525))
-                        .text_color(t.ink_3)
+                        .text_color(t.sidebar_detail(false))
                         .child(heading),
                 )
                 .child(self.label_list(t, "", &owned(scope), cx));
@@ -1605,9 +1605,9 @@ impl WaftApp {
             .line_height(px(15.75))
             .font_weight(FontWeight::SEMIBOLD)
             .letter_spacing(px(0.525))
-            .text_color(t.ink_3)
+            .text_color(t.sidebar_detail(false))
             .hover(|s| s.bg(t.wash))
-            .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_3))
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.sidebar_icon()))
             .child(heading)
             .when(self.multi.summary_ring(""), |d| d.shadow(super::multiselect::summary_ring()))
             .on_click(cx.listener(|app, _, _, cx| {
@@ -1680,9 +1680,9 @@ impl WaftApp {
                     .py(px(6.))
                     .text_size(px(11.))
                     .line_height(px(16.5))
-                    .text_color(t.ink_3)
+                    .text_color(t.sidebar_detail(false))
                     .hover(|s| s.bg(t.wash))
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_3))
+                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.sidebar_icon()))
                     .child(self.lang.t("已隐藏的标签"))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.sidebar.hidden_open.remove(&key) {
@@ -1741,7 +1741,7 @@ impl WaftApp {
                 .text_color(t.ink_2)
                 .hover(|s| s.bg(t.wash))
                 .child(icon(chevron, 12., t.ink_2))
-                .child(icon("tag", 14., t.ink_3))
+                .child(icon("tag", 14., t.sidebar_icon()))
                 .child(div().min_w_0().truncate().child(row.label))
                 .on_click(cx.listener(move |app, _, _, cx| app.toggle_label_children(&key, cx)))
                 .into_any_element();
@@ -1754,7 +1754,7 @@ impl WaftApp {
         let target = DropTarget::Folder { id: folder.id.clone(), account: folder.account_id.clone(), name: folder_path(folder) };
         let lit = self.sidebar.over.as_ref() == Some(&target);
         let pad = indent + if row.has_children || row.depth > 0 { 18. } else { 0. };
-        let tint = folder.color.as_deref().and_then(parse_hex).unwrap_or(t.ink_3);
+        let tint = folder.color.as_deref().and_then(parse_hex).unwrap_or_else(|| t.sidebar_icon());
         let (ink, ink2) = (t.ink, t.ink_2);
         let me = self.me.clone();
         let (open_id, menu_id, ctrl_id) = (folder.id.clone(), folder.id.clone(), folder.id.clone());
@@ -1788,7 +1788,7 @@ impl WaftApp {
             .when(folder.unread > 0, |d| {
                 // AnimatedNumber (app/animated_number.rs).
                 d.child(self.numbers.draw(&format!("label-{}", folder.id), folder.unread as usize, |n| {
-                    n.text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.ink_3)
+                    n.text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.sidebar_detail(active))
                 }))
             })
             .when(lit, |d| d.child(drop_ring(t, 8.)))
@@ -1830,7 +1830,7 @@ impl WaftApp {
                 .hover(|s| s.bg(t.wash_strong))
                 // Over the folder's button (`z-20`): a press here is the fold button's only.
                 .occlude()
-                .child(icon(chevron, 12., t.ink_3))
+                .child(icon(chevron, 12., t.sidebar_icon()))
                 .on_click(cx.listener(move |app, _, _, cx| app.toggle_label_children(&key, cx)))
         });
         div().relative().child(button).children(fold).into_any_element()
@@ -1947,7 +1947,7 @@ impl WaftApp {
                 .hover(|s| s.bg(t.wash))
                 .child(div().flex().items_center().gap(px(10.)).child(icon("layers", 16., t.accent)).child(lang.t("全部邮箱（统一视图）")))
                 .when(total > 0, |d| {
-                    d.child(div().text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.ink_3).child(total.to_string()))
+                    d.child(div().text_size(px(11.)).line_height(px(16.5)).font_features(tabular_nums()).text_color(t.sidebar_detail(unified)).child(total.to_string()))
                 })
                 .on_click(cx.listener(|app, _, window, cx| app.select_account(None, window, cx)))
                 .into_any_element(),
@@ -1964,7 +1964,7 @@ impl WaftApp {
                         .text_size(px(10.5))
                         .line_height(px(15.75))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.ink_3)
+                        .text_color(t.sidebar_detail(false))
                         .child(group)
                         .into_any_element(),
                 );
@@ -2008,7 +2008,7 @@ impl WaftApp {
                                         // Syncing (app/mail.rs).
                                         .children(self.account_sync_dot(&account.id)),
                                 )
-                                .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3)
+                                .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.sidebar_detail(active))
                                     .child(self.mail.visible_address(&account.id, &account.email).to_owned())),
                         )
                         .when(active, |d| d.child(icon("check", 14., t.accent)))

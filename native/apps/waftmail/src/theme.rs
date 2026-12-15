@@ -188,7 +188,7 @@ pub const DARK: Theme = for_platform(Theme {
 /// sets `transparent = false` there) and no vibrancy shows through the sidebar
 /// (index.css, `:root[data-window-platform]`). `backdrop`, the window's own colour behind
 /// everything, is `--waftmail-bg` there: the app paints it on Windows and Linux (main.rs). On
-/// macOS the tokens are used as they are.
+/// macOS the sidebar sits on the live AppKit material.
 const fn for_platform(theme: Theme) -> Theme {
     #[cfg(target_os = "windows")]
     {
@@ -205,7 +205,11 @@ const fn for_platform(theme: Theme) -> Theme {
         Theme { sidebar, backdrop: theme.list_bg, ..theme }
     }
     #[cfg(target_os = "macos")]
-    theme
+    {
+        // Keep the dark sidebar near its intended tone even above an all-white window.
+        // The material still shows through, without washing out the small labels.
+        if theme.dark { Theme { sidebar: Rgba { a: 0.76, ..theme.sidebar }, ..theme } } else { theme }
+    }
 }
 
 impl Theme {
@@ -222,6 +226,21 @@ impl Theme {
     /// The opaque colour of the sidebar column (its tint over the window backdrop).
     pub fn sidebar_opaque(&self) -> Rgba {
         Self::over(self.sidebar, self.backdrop)
+    }
+
+    /// Small sidebar text needs a stronger foreground on the variable AppKit material,
+    /// particularly on top of the selected folder's additional wash.
+    pub fn sidebar_detail(&self, selected: bool) -> Rgba {
+        if !cfg!(target_os = "macos") {
+            return self.ink_3;
+        }
+        let emphasis = if selected { 0.3 } else { 0.12 };
+        Self::over(Self::alpha(self.ink, emphasis), self.ink_2)
+    }
+
+    /// Keep folder glyphs quieter than the labels, including when only icons are visible.
+    pub fn sidebar_icon(&self) -> Rgba {
+        if cfg!(target_os = "macos") { Self::over(Self::alpha(self.ink_2, 0.55), self.ink_3) } else { self.ink_3 }
     }
 
     /// `color-mix(in oklab, X N%, transparent)` = X with its alpha scaled.

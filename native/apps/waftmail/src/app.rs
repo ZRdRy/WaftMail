@@ -208,6 +208,8 @@ pub struct WaftApp {
     theme_choice: ThemeChoice,
     system_dark: bool,
     backdrop: bool,
+    #[cfg(target_os = "macos")]
+    sidebar_appearance: Option<ThemeChoice>,
     folder: &'static str,
     /// What the list has read and how it reads more (`app/list.rs`).
     list: list::ListData,
@@ -330,6 +332,8 @@ impl WaftApp {
             theme_choice: options.theme,
             system_dark,
             backdrop: options.backdrop,
+            #[cfg(target_os = "macos")]
+            sidebar_appearance: None,
             folder: "inbox",
             list,
             numbers: Default::default(),
@@ -1770,6 +1774,14 @@ impl Render for WaftApp {
         // A window that fails to draw shows the app's error card instead (startup.rs,
         // `AppErrorBoundary`).
         let (lang, t) = (self.lang, self.theme());
+        // The material belongs to this window, including a new one restored from the Dock.
+        // System appearance follows AppKit automatically. A missing view uses the same
+        // opaque base as --backdrop, so the sidebar never sits on bare transparency.
+        #[cfg(target_os = "macos")]
+        if !self.backdrop && self.sidebar_appearance != Some(self.theme_choice) {
+            self.backdrop = !crate::system::macos::sidebar_material(window, self.theme_choice);
+            self.sidebar_appearance = Some(self.theme_choice);
+        }
         // The title bar and frame in the theme's colours on Windows.
         crate::system::windows_appearance::apply(window, t.dark);
         crate::startup::guard_render(self, lang, t, window, cx, |app, window, cx| app.render_window(window, cx).into_any_element())

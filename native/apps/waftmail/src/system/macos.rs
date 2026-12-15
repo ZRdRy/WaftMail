@@ -53,6 +53,7 @@ unsafe extern "C" {
 
     // macos/shell.m
     fn waft_native_item_frame(item: *const c_void, out: *mut f64);
+    fn waft_native_sidebar_material(view: *mut c_void, follow_system: bool, dark: bool) -> bool;
     fn waft_native_window_hide(view: *mut c_void);
     fn waft_native_window_show(view: *mut c_void);
     fn waft_native_window_visible(view: *mut c_void) -> bool;
@@ -227,6 +228,13 @@ extern "C" fn waft_menu_bar_item_moved() {
 }
 
 // ---- Windows and the Dock ---------------------------------------------------------------
+
+pub fn sidebar_material(window: &gpui::Window, theme: crate::app::ThemeChoice) -> bool {
+    use crate::app::ThemeChoice;
+    let view = super::window::native_view(window) as *mut c_void;
+    // The main window owns the view for this synchronous call on the AppKit thread.
+    unsafe { waft_native_sidebar_material(view, theme == ThemeChoice::System, theme == ThemeChoice::Dark) }
+}
 
 pub fn window_hide(view: *mut c_void) {
     unsafe { waft_native_window_hide(view) }

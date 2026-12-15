@@ -30,6 +30,39 @@ void waft_native_item_frame(void *item, double *out) {
 
 // ---- The main window -------------------------------------------------------------------
 
+// One material per window, below the Metal view. Like the desktop's window-vibrancy
+// implementation, leave AppKit's tint intact and follow window activation and resizing.
+@interface WaftSidebarMaterial : NSVisualEffectView
+@end
+@implementation WaftSidebarMaterial
+@end
+
+bool waft_native_sidebar_material(void *view, bool followSystem, bool dark) {
+    NSView *surface = (__bridge NSView *)view;
+    NSView *container = surface.superview;
+    if (!container) return false;
+    WaftSidebarMaterial *material = nil;
+    for (NSView *child in container.subviews) {
+        if ([child isKindOfClass:WaftSidebarMaterial.class]) {
+            material = (WaftSidebarMaterial *)child;
+            break;
+        }
+    }
+    if (!material) {
+        material = [[WaftSidebarMaterial alloc] initWithFrame:container.bounds];
+        material.material = NSVisualEffectMaterialSidebar;
+        material.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        material.state = NSVisualEffectStateFollowsWindowActiveState;
+        material.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [container addSubview:material positioned:NSWindowBelow relativeTo:surface];
+    }
+    // Leave the window itself on the system appearance so GPUI can still observe
+    // system changes while the user has selected an explicit light or dark theme.
+    material.appearance = followSystem ? nil :
+        [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    return material.superview == container;
+}
+
 void waft_native_window_hide(void *view) {
     [window_of(view) orderOut:nil];
 }

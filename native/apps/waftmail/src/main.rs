@@ -466,7 +466,9 @@ fn main() {
                         appears_transparent: cfg!(target_os = "macos"),
                         traffic_light_position: Some(point(px(16.), px(19.))),
                     }),
-                    window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred },
+                    // AppKit supplies the Sidebar material below the GPUI surface. GPUI's
+                    // Blurred mode removes the material tint, exposing bright windows behind us.
+                    window_background: if backdrop { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Transparent },
                     window_min_size: Some(size(px(740.), px(560.))),
                     app_id: Some(crate::identity::IDENTIFIER.into()),
                     ..Default::default()
