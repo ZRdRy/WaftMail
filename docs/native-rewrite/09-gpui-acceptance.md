@@ -28,6 +28,12 @@
 
 本机检查使用 `cargo check --release --offline --locked -p waftmail-native -p waftmail-core --tests`，覆盖未配置和合成客户端 ID 两种构建配置。该命令只检查编译，不执行测试。未访问真实邮箱或发送邮件。
 
+12 月 15 日 20:39，在 Apple 芯片 Mac、macOS 27.0.1 上对 `3c83d3c` 执行[本次新增的 10 条独立用例](perf/2026-12-15-3c83d3c-issues.csv)。在 `native/` 下用 `WAFT_LANE=test scripts/locked.sh cargo test --release --locked --offline --no-fail-fast -p waftmail-core -p waftmail-native --lib --bin waftmail-native -- --exact --test-threads=1` 后接 CSV 的全部测试名。已逐条核对实际执行名单，编译耗时 1 分 47 秒。
+
+- 邮件核心通过 5 项，失败和忽略均为 0，过滤 440 项。Outlook 3 项覆盖主地址、回退和旧账号显示记录的保留与清理。亿邮 2 项覆盖本地与服务器先后到达、旧队列及失败重试时保留正文与附件。
+- GPUI 通过 5 项，失败和忽略均为 0，过滤 390 项。Gmail 2 项覆盖模拟配置下的方式选择和键盘焦点顺序。翻译与 WebDAV 3 项覆盖命令搜索、必应入口网址和恢复表单的展开条件。
+- 仅使用合成输入和内存数据库，未运行既有 OAuth 回调或真实窗口用例。未实测服务商登录、发信与归档、在线翻译、WebDAV 跨设备恢复或旧版本安装升级。
+
 ## 第十二轮后的修正和复测范围
 
 - 对照 Tauri 主线 `069e1be`。GPUI 已有仅收信账号、改用可发信账号、已发送再次编辑、验证码复制后收起、文档附件入口和决策模型设置。界面入口、模拟事件与实际系统集成分开记录。
