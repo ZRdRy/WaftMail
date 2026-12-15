@@ -119,6 +119,9 @@ prettyplease = "0.2"
 serde_json = "1"
 
 [dev-dependencies]
+# Read and write the desktop format independently of the native service-name adapter.
+desktop-keyring = { package = "keyring", version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+desktop-dirs = { package = "dirs", version = "7" }
 flate2 = "1"
 # The updater's tests sign packages with a key made in the test (src/updater.rs `testing`).
 ring = "0.17"

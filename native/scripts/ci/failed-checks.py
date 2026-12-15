@@ -63,9 +63,44 @@ def reader_targets(job):
     return sorted(failed)
 
 
+def outstanding(message):
+    """First coverage of specific unverified upgrade, shell and rendering paths.
+
+    These have no failed Cargo target to look up (e.g. Intel skipped the picker).
+    Derive every runner and test from this allowlist, never run a commit's text.
+    """
+    require(os.environ["GITHUB_REF_NAME"] == "codex/gpui-acceptance-20261214"
+            and "GPUI-Retry:" not in message and message.count("GPUI-Gaps:") == 1,
+            "Unexpected or mixed acceptance request")
+    trailer = re.fullmatch(r"GPUI-Gaps: ([a-z-]+(?: [a-z-]+)*)", message.rstrip().splitlines()[-1])
+    require(trailer, "Expected GPUI-Gaps on the last line")
+    pending = set(trailer[1].split())
+    platforms = {
+        "apple": ("macOS (Apple silicon)", *MACS["macOS (Apple silicon)"], {"upgrade", "pre", "fonts"}),
+        "intel": ("macOS (Intel)", *MACS["macOS (Intel)"], {"upgrade", "share", "fonts"}),
+        "windows": ("Windows (x64)", "windows-2025", "x86_64-pc-windows-msvc", {"upgrade", "explorer"}),
+        "linux": ("Linux (x64)", "ubuntu-24.04", "x86_64-unknown-linux-gnu", {"upgrade"}),
+    }
+    matrix = []
+    for key, (name, runner, target, checks) in platforms.items():
+        selected = sorted(check for check in checks if f"{key}-{check}" in pending)
+        if selected:
+            pending.difference_update(f"{key}-{check}" for check in selected)
+            matrix.append(dict(name=name, runner=runner, target=target, gaps=selected))
+    require(matrix and not pending, "Unknown or empty acceptance set")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("matrix=" + json.dumps({"include": matrix}), file=out)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print("Only outstanding acceptance checks. No full matrix or release.", file=out)
+        for row in matrix:
+            print(f"- {row['name']}: {', '.join(row['gaps'])}", file=out)
+
+
 def plan():
     # A trailer pins late failures to the original run even when another fix is already in CI.
     message = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["head_commit"]["message"]
+    if "GPUI-Gaps:" in message:
+        return outstanding(message)
     match = re.search(r"^GPUI-Retry: ([0-9]+)((?: (?:windows|fixed|reader))*)$", message, re.M)
     if match:
         run = int(match[1])

@@ -65,6 +65,8 @@ impl ComposeWindow {
             self.run_ai_demo(ai, window, cx);
         }
         match part_of(demo) {
+            #[cfg(all(target_os = "windows", feature = "e2e-drivers"))]
+            "explorer-files" => self.watch_explorer_files(window, cx),
             "quote" => self.quote_expanded = true,
             "cc" => {
                 self.show_field(1, window, cx);
@@ -126,6 +128,63 @@ impl ComposeWindow {
             "send-as-is" => self.send_accepting(window, cx),
             _ => {}
         }
+    }
+
+    /// Observe the actual editor and in-memory draft while scripts/ci/explorer-files.ps1
+    /// drives Windows Explorer. Do not construct clipboard items or inject GPUI events.
+    #[cfg(all(target_os = "windows", feature = "e2e-drivers"))]
+    fn watch_explorer_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::compose::DraftStore;
+        use std::time::Duration;
+
+        let DraftStore::Memory(store) = self.env.store.clone() else {
+            panic!("the Explorer check requires the in-memory mailbox");
+        };
+        self.focus_body(window, cx);
+        let original = self.editor.read(cx).html();
+        let hwnd = crate::system::window::native_hwnd(window);
+        assert_ne!(hwnd, 0);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut ready = false;
+            let mut pasted = false;
+            let mut complete = 0;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                this.update(cx, |view, cx| {
+                    if !ready && view.editor.read(cx).bounds().is_some() {
+                        println!("[explorer-e2e] ready {hwnd}");
+                        ready = true;
+                    }
+                    if view.files_being_read() != 0 || view.attachment_list().is_empty() {
+                        return;
+                    }
+                    assert_eq!(view.editor.read(cx).html(), original, "Explorer files changed the body");
+                    let memory = store.borrow();
+                    let files = view.attachment_list();
+                    assert!(files.len() <= 2 && files.len() == memory.staged.len());
+                    let expected = [("copy 文件.txt", b"waft-clipboard".as_slice()), ("drop 文件.bin", b"waft-drop\x00\xff".as_slice())];
+                    for (file, (name, bytes)) in files.iter().zip(expected) {
+                        assert_eq!(file.filename, name);
+                        let id = file.staged_id.as_ref().expect("file was not staged");
+                        assert_eq!(memory.staged[id].as_slice(), bytes);
+                    }
+                    if !pasted {
+                        assert_eq!(files.len(), 1);
+                        println!("[explorer-e2e] paste verified");
+                        pasted = true;
+                    } else if files.len() == 2 {
+                        // Leave time for any duplicate attachment event before declaring success.
+                        complete += 1;
+                        if complete == 5 {
+                            println!("[explorer-e2e] PASS paste=1 drop=1 names=2 contents=2 body=unchanged");
+                            std::process::exit(0);
+                        }
+                    }
+                })
+                .expect("compose window closed");
+            }
+        })
+        .detach();
     }
 
     /// Send, with the confirmation (if one comes up) accepted.

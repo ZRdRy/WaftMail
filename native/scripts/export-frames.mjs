@@ -61,6 +61,7 @@ try {
   const corpus = JSON.parse(await page.evaluate("__waftExport.corpus()"));
   const mails = [...corpus.map((m) => ({ ...m, name: "corpus " + m.name })), ...fixtureMails()];
   for (const mail of mails) {
+    if (process.env.WAFT_EXPORT_ONLY && slug(mail.name) !== process.env.WAFT_EXPORT_ONLY) continue;
     const result = JSON.parse(await page.evaluate(`__waftExport.exportMail(${JSON.stringify(JSON.stringify(mail))})`));
     const base = slug(mail.name);
     for (const theme of ["light", "dark", "paper"]) {
@@ -78,5 +79,6 @@ try {
 } finally {
   await browser.close();
 }
+if (process.env.WAFT_EXPORT_ONLY && index.length !== 1) throw new Error("Expected exactly one matching frame");
 writeFileSync(path.join(outDir, "index.json"), JSON.stringify(index, null, 2));
 console.log(`exported ${index.length} mails x 3 themes to ${path.relative(process.cwd(), outDir)}`);

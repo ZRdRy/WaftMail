@@ -75,6 +75,8 @@ use shim::local_network;
 // `crate::reliability_tests`, whose scratch directories the credential vault's tests use.
 #[cfg(test)]
 use shim::reliability_tests;
+#[cfg(test)]
+mod upgrade_store;
 // `crate::tray`, which the menu bar's tests use (shim/shell.rs).
 #[cfg(test)]
 use shim::shell::tray;

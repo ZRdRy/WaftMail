@@ -115,6 +115,16 @@ fn webkit_boxes(json: &str) -> Boxes {
 
 /// The differences beyond the tolerance, as messages.
 fn compare(page: &str, tolerance: f64, webkit: &Boxes, native: &Boxes) -> Vec<String> {
+    compare_with_indices(page, tolerance, webkit, native, |_| {})
+}
+
+fn compare_with_indices(
+    page: &str,
+    tolerance: f64,
+    webkit: &Boxes,
+    native: &Boxes,
+    mut record: impl FnMut(usize),
+) -> Vec<String> {
     let mut failures = Vec::new();
     if webkit.len() != native.len() {
         failures.push(format!("{page}: {} elements in WebKit, {} native", webkit.len(), native.len()));
@@ -142,6 +152,7 @@ fn compare(page: &str, tolerance: f64, webkit: &Boxes, native: &Boxes) -> Vec<St
             ));
         }
         if largest > allowed {
+            record(index);
             failures.push(format!(
                 "{page} #{index} <{tag}>: WebKit {w:.1?} native {n:.1?} (off by {largest:.1}px, {allowed}px allowed)"
             ));
@@ -183,6 +194,95 @@ fn native_layout_matches_webkit() {
         fs::write(path, serde_json::to_vec(&counts).unwrap()).expect("write WebKit comparison counts");
     }
     assert!(failures.is_empty(), "layout differs from WebKit:\n{}", failures.join("\n"));
+}
+
+/// Separate a change in WebKit itself from a same-host layout error. Do not
+/// replace the checked-in reference or waive any failures of the fixed test.
+/// Restrict the recording to the three font pages that differ across systems.
+#[cfg(feature = "webkit-font-diagnostics")]
+#[test]
+fn reader_font_geometry_on_this_host() {
+    use std::collections::BTreeSet;
+    use std::process::Command;
+
+    const PAGES: [&str; 3] = ["font-matching", "system-font-cjk-symbols", "system-font-fallbacks"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixed_dir = root.join("tests/webkit-boxes");
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch;
+    let live_dir = match std::env::var_os("WAFT_WEBKIT_BOX_DIR") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => {
+            // The regular live suite has already captured these pages. A
+            // targeted invocation instead records only the font subset.
+            let dir = std::env::temp_dir().join(format!("waft-font-boxes-{}", std::process::id()));
+            fs::create_dir(&dir).expect("new font measurement directory");
+            scratch = Scratch(dir.clone());
+            let status = Command::new("bash")
+                .arg(root.join("../../scripts/record-webkit-boxes.sh"))
+                .args(PAGES)
+                .env("WAFT_WEBKIT_BOX_DIR", &dir)
+                .status()
+                .expect("record WebKit font pages");
+            assert!(status.success(), "WebKit font recording failed: {status}");
+            scratch.0.clone()
+        }
+    };
+    assert_ne!(fixed_dir.canonicalize().unwrap(), live_dir.canonicalize().unwrap(), "expected a fresh WKWebView recording");
+
+    let mut summary = std::collections::BTreeMap::new();
+    let mut failures = Vec::new();
+    for page in PAGES {
+        let html = fs::read_to_string(fixed_dir.join(format!("{page}.html"))).unwrap();
+        let tolerance = page_tolerance(&html);
+        let read = |dir: &Path| webkit_boxes(&fs::read_to_string(dir.join(format!("{page}.webkit.json"))).unwrap());
+        let fixed = read(&fixed_dir);
+        let webkit = read(&live_dir);
+        let native = native_boxes(&html);
+        // An index only identifies the same element after checking the
+        // count and tag order. A missing element cannot be attributed to a font.
+        let differences = |reference: &Boxes, actual: &Boxes| {
+            assert_eq!(reference.len(), actual.len(), "{page}: different element counts");
+            assert!(reference.iter().zip(actual).all(|(a, b)| a.0 == b.0), "{page}: different element order");
+            let mut indices = BTreeSet::new();
+            let errors = compare_with_indices(page, tolerance, reference, actual, |i| {
+                indices.insert(i);
+            });
+            (indices, errors)
+        };
+        let (live, live_diff) = differences(&webkit, &native);
+        // Compare both engines as they actually ran on this machine to
+        // the fixed reference. No font or line metric override is active.
+        let (changes, _) = differences(&fixed, &webkit);
+        let (fixed_diff, _) = differences(&fixed, &native);
+        let overlap = changes.intersection(&fixed_diff).count();
+        let width_changes = fixed.iter().zip(&webkit)
+            .filter(|((tag, a), (other, b))| tag == other && !SKIP.contains(&tag.as_str()) && (a[2] - b[2]).abs() > tolerance)
+            .count();
+        summary.insert(page, serde_json::json!({
+            "boxes": webkit.len(),
+            "native_live_vs_fixed": fixed_diff.len(),
+            "webkit_live_vs_fixed": changes.len(),
+            "webkit_width_changes": width_changes,
+            "native_live_vs_webkit_live": live.len(),
+            "same_element_overlap": overlap,
+            "native_only": fixed_diff.len() - overlap,
+            "webkit_only": changes.len() - overlap,
+            "overlap_with_live_error": changes.intersection(&fixed_diff).filter(|i| live.contains(*i)).count(),
+        }));
+        failures.extend(live_diff);
+    }
+    let report = serde_json::to_string(&summary).unwrap();
+    eprintln!("Reader font geometry: {report}");
+    if let Some(path) = std::env::var_os("WAFT_FONT_SUMMARY") {
+        fs::write(path, report).expect("write font geometry counts");
+    }
+    assert!(failures.is_empty(), "font layout differs from this host's WebKit:\n{}", failures.join("\n"));
 }
 
 #[test]

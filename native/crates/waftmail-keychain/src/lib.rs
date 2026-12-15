@@ -12,8 +12,8 @@
 //!   Credential Manager, Secret Service), under the service name given there instead of the
 //!   desktop's. Use [`NATIVE_DEV_SERVICE`] for development builds.
 //!
-//! Pointing `Keychain` at [`DESKTOP_SERVICE`] would let a shipping native client read the
-//! accounts the desktop app saved (an upgrade path). Nothing does that today.
+//! A production-identity build selects [`DESKTOP_SERVICE`] when opening the desktop's
+//! data directory so it can read the accounts saved by the installed desktop.
 //!
 //! The account secrets of the desktop app on **Windows** do not go through `keyring` but
 //! through `credentials/windows_store.rs` (DPAPI files under `dirs::data_local_dir()`); in the

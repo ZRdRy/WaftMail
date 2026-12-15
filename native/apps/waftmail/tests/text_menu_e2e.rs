@@ -120,8 +120,53 @@ fn system_checks_are_the_defaults() -> bool {
         .all(|key| read(key).is_none_or(|v| v != "0"))
 }
 
-fn run_demo() -> String {
-    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
+// Exercise ShareKit from an app bundle, like an installation. A bare Cargo binary
+// has no bundle identifier. Keep this identity and signature local to the test.
+struct ShareApp(std::path::PathBuf);
+
+impl Drop for ShareApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl ShareApp {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("WaftShare-{}.app", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let bundle = Self(root);
+        std::fs::create_dir_all(bundle.0.join("Contents/MacOS")).unwrap();
+        std::fs::write(bundle.0.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>WaftShare</string>
+<key>CFBundleIdentifier</key><string>app.waftmail.native-dev.share-test</string>
+<key>CFBundleExecutable</key><string>waftmail-native</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>"#).unwrap();
+        let source = std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into());
+        std::fs::copy(source, bundle.executable()).unwrap();
+        assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&bundle.0).status().unwrap().success());
+        bundle
+    }
+
+    fn executable(&self) -> std::path::PathBuf {
+        self.0.join("Contents/MacOS/waftmail-native")
+    }
+}
+
+fn run_demo(share_only: bool) -> String {
+    // The two GUI scenarios share the active application and pasteboard.
+    static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = DESKTOP.lock().unwrap_or_else(|lock| lock.into_inner());
+    let bundle = ShareApp::new();
+    let mut command = Command::new(bundle.executable());
+    command.env_remove("WAFT_E2E_SHARE_ONLY");
+    if share_only {
+        command.env("WAFT_E2E_SHARE_ONLY", "1");
+    }
+    let mut child = command
         .args(["--lang", "en", "--theme", "light", "--demo", "text-menu-e2e"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -145,7 +190,8 @@ fn run_demo() -> String {
         if started.elapsed() > Duration::from_secs(90) {
             // Where the app's main thread is stuck, for the log.
             if let Ok(sampled) = Command::new("/usr/bin/sample").args([&child.id().to_string(), "2"]).output() {
-                println!("sample of the stalled app:\n{}", String::from_utf8_lossy(&sampled.stdout).lines().take(120).collect::<Vec<_>>().join("\n"));
+                let sample = String::from_utf8_lossy(&sampled.stdout);
+                println!("[text-menu] timeout sharekit={} session={}", sample.contains("ShareKit"), sample.contains("requestSessionForConfiguration"));
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -154,8 +200,10 @@ fn run_demo() -> String {
         std::thread::sleep(Duration::from_millis(100));
     };
     let (out, err) = (out.join().unwrap(), err.join().unwrap());
-    println!("{out}{err}");
-    let Some(status) = status else { panic!("--demo text-menu-e2e did not finish in 90s; it printed:\n{out}{err}") };
+    for line in out.lines().chain(err.lines()).filter(|line| line.starts_with("[text-menu] ") && !line.starts_with("[text-menu] | ")) {
+        println!("{line}");
+    }
+    let Some(status) = status else { panic!("--demo text-menu-e2e did not finish in 90s") };
     assert!(status.success(), "the client failed: {status}");
     out
 }
@@ -172,9 +220,24 @@ fn menu(out: &str, step: &str) -> String {
     menu
 }
 
+fn assert_picker(out: &str) {
+    assert!(menu(out, "share").lines().any(|line| line == "Share…"), "missing Share…");
+    assert!(out.contains("[text-menu] field share: \"HELLOworld\" 0..10"));
+    let pickers: i32 = out.lines().find_map(|l| l.strip_prefix("[text-menu] share pickers: ")).expect("the share step").parse().unwrap();
+    assert!(pickers >= 1, "Share… opened no picker");
+    assert!(out.contains("[text-menu] share picker dismissed"));
+}
+
+#[test]
+fn share_picker_opens_and_dismisses() {
+    let out = run_demo(true);
+    assert!(out.contains("[text-menu] PASS"), "the demo failed");
+    assert_picker(&out);
+}
+
 #[test]
 fn a_text_fields_menu_holds_webkits_items_and_edits_as_they_do() {
-    let out = run_demo();
+    let out = run_demo(false);
     assert!(out.contains("[text-menu] PASS"), "the demo failed");
     let engine = out.lines().find_map(|l| l.strip_prefix("[text-menu] engine: ")).expect("the search engine").to_owned();
     let defaults = system_checks_are_the_defaults();
@@ -204,22 +267,7 @@ fn a_text_fields_menu_holds_webkits_items_and_edits_as_they_do() {
     if defaults {
         assert_eq!(share, word_menu("HELLOworld", &engine));
     }
-    assert!(out.contains("[text-menu] field share: \"HELLOworld\" 0..10"));
-    // Performing Share… needs the system's sharing service, which the app asks synchronously;
-    // on a machine where it never answers the demo checks the item in the menu only, and the
-    // run is marked with a warning rather than hanging.
-    if out.contains("[text-menu] share service silent") {
-        // Written past the test harness's capture, which hides a passing test's prints: the
-        // warning for the run's page, and the line scripts/ci/results.sh lists as not verified
-        // (not a pass).
-        use std::io::Write;
-        let mut stdout = std::io::stdout();
-        let _ = writeln!(stdout, "::warning::text_menu_e2e: the sharing service didn't answer on this machine; Share… was checked in the menu but didn't open the picker");
-        let _ = writeln!(stdout, "ci-skipped: text_menu_e2e share_picker: environment: the system sharing service didn't answer");
-    } else {
-        let pickers: i32 = out.lines().find_map(|l| l.strip_prefix("[text-menu] share pickers: ")).expect("the share step").parse().unwrap();
-        assert!(pickers >= 1, "Share… opened no picker");
-    }
+    assert_picker(&out);
 
     let empty = menu(&out, "empty");
     if defaults {

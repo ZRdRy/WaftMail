@@ -995,8 +995,42 @@ fn round_to_clips(rect: kurbo::Rect, rounded: &[RoundedClip]) -> (kurbo::Rect, C
     (rect, corners)
 }
 
+/// A block can start half a pixel down even when every line advances a whole
+/// number of pixels (e.g. a 1em margin at 14.5px). In the whole-pixel reader,
+/// align a tied baseline to the same edge as its line box. GPUI normally
+/// rounds ties towards zero, lifting every such line at 1x. Resolve only
+/// exact ties, in device coordinates after scrolling, without moving the
+/// layout, selection, or the other axis. Negative ties already round up.
+#[inline]
+fn reader_baseline(y: Pixels, scale: f32, whole: bool) -> Pixels {
+    if whole {
+        let device = f32::from(y) * scale;
+        if device.fract() == 0.5 {
+            return px(device.ceil() / scale);
+        }
+    }
+    y
+}
+
+#[test]
+fn preformatted_baselines_follow_the_pixel_grid_when_scrolled() {
+    for line in 0..4 {
+        let y = 18.5 + 16.0 + 24.0 * line as f32;
+        assert_eq!(reader_baseline(px(y), 1.0, true), px(y + 0.5));
+        assert_eq!(reader_baseline(px(y), 2.0, true), px(y));
+        assert_eq!(reader_baseline(px(y), 1.0, false), px(y));
+        for offset in [-1.0 / 64.0, 1.0 / 64.0, 0.5] {
+            assert_eq!(reader_baseline(px(y + offset), 1.0, true), px(y + offset));
+        }
+    }
+    assert_eq!(reader_baseline(px(-1.5), 1.0, true), px(-1.5));
+    assert_eq!(reader_baseline(px(0.25), 2.0, true), px(0.5));
+}
+
 impl Painter<'_> {
     pub fn paint(&mut self, prepared: &PreparedScene, visible: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let whole = waftmail_mail_html::whole_css_metrics();
+        let device_scale = window.scale_factor();
         let visible_doc = kurbo::Rect::new(
             f64::from(visible.origin.x - self.origin.x),
             f64::from(visible.origin.y - self.origin.y),
@@ -1100,7 +1134,8 @@ impl Painter<'_> {
                     self.with_clip(clip, window, |_, window| {
                         for glyph in &g.glyphs {
                             let p = g.transform * kurbo::Point::new(glyph.x as f64, glyph.y as f64);
-                            let at = point(origin.x + px(p.x as f32), origin.y + px(p.y as f32));
+                            let y = reader_baseline(origin.y + px(p.y as f32), device_scale, whole);
+                            let at = point(origin.x + px(p.x as f32), y);
                             let id = GlyphId(glyph.id);
                             let _ = if font.color {
                                 window.paint_emoji(at, font_id, id, font_size)

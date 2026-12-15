@@ -175,16 +175,53 @@ async fn compose_body(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -
     Ok(())
 }
 
+// Only performing the real item can tell us whether ShareKit works. Enumerating
+// NSSharingService on a worker thread could time out before the picker was even asked.
+// The test process bounds the whole run, including a stuck main-thread service call.
+async fn share(cx: &mut AsyncWindowContext, input: &Entity<TextInput>, at: Point<Pixels>) -> Step<()> {
+    if crate::text_menu::mac::popovers(false) != 0 {
+        return Err("an unrelated popover was already open".into());
+    }
+    let described = menu(cx, at, "Share…").await?;
+    print_menu("share", &described);
+    if described.contains("(not chosen") {
+        return Err("the Share… action was unavailable".into());
+    }
+    expect(cx, input, "share", "HELLOworld", 0..10).await?;
+    for _ in 0..100 {
+        pause(cx, 100).await;
+        let shown = cx.update(|_, _| crate::text_menu::mac::popovers(false)).map_err(gone)?;
+        if shown > 0 {
+            println!("[text-menu] share pickers: {shown}");
+            cx.update(|_, _| crate::text_menu::mac::popovers(true)).map_err(gone)?;
+            for _ in 0..30 {
+                pause(cx, 100).await;
+                if cx.update(|_, _| crate::text_menu::mac::popovers(false)).map_err(gone)? == 0 {
+                    println!("[text-menu] share picker dismissed");
+                    return Ok(());
+                }
+            }
+            return Err("the share picker did not close".into());
+        }
+    }
+    Err("Share… opened no share picker".into())
+}
+
 async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
     pause(cx, 600).await;
     this.update_in(cx, |app, window, cx| app.open_palette(window, cx)).map_err(gone)?;
     pause(cx, 400).await;
     let input = cx.update(|window, cx| crate::compose::input::focused(window, cx)).map_err(gone)?.ok_or("the palette's field has no focus")?;
-    cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("hello world", cx))).map_err(gone)?;
+    let share_only = std::env::var_os("WAFT_E2E_SHARE_ONLY").is_some();
+    let text = if share_only { "HELLOworld" } else { "hello world" };
+    cx.update(|_, cx| input.update(cx, |input, cx| input.set_text(text, cx))).map_err(gone)?;
     pause(cx, 300).await;
     let bounds = cx.update(|_, cx| input.read(cx).bounds()).map_err(gone)?.ok_or("the palette's field wasn't drawn")?;
     let middle = bounds.center().y;
     let on_hello = gpui::point(bounds.left() + gpui::px(4.), middle);
+    if share_only {
+        return share(cx, &input, on_hello).await;
+    }
     let past_end = gpui::point(bounds.right() - gpui::px(3.), middle);
     println!("[text-menu] engine: {}", crate::text_menu::mac::search_engine());
 
@@ -201,31 +238,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     print_menu("space", &menu(cx, past_end, "Paste").await?);
     expect(cx, &input, "space", "HELLOworld", 10..10).await?;
 
-    // Performing Share… asks the system's sharing service on the main thread and waits for
-    // it; where the service never answers (CI's Intel runner), the app would wait for good, so
-    // there the menu is checked without performing the item, and the log says so.
-    let answers = cx.background_executor().spawn(async { crate::text_menu::mac::share_service_answers(10.0) }).await;
-    let before = crate::text_menu::mac::popovers(false);
-    let choose = if answers { "Share…" } else { "-" };
-    print_menu("share", &menu(cx, on_hello, choose).await?);
-    expect(cx, &input, "share", "HELLOworld", 0..10).await?;
-    if answers {
-        let mut pickers = 0;
-        for _ in 0..30 {
-            pause(cx, 100).await;
-            pickers = cx.update(|_, _| crate::text_menu::mac::popovers(false)).map_err(gone)? - before;
-            if pickers > 0 {
-                break;
-            }
-        }
-        println!("[text-menu] share pickers: {pickers}");
-        cx.update(|_, _| crate::text_menu::mac::popovers(true)).map_err(gone)?;
-        if pickers < 1 {
-            return Err("Share… opened no share picker".into());
-        }
-    } else {
-        println!("[text-menu] share service silent: Share… was checked in the menu but not performed");
-    }
+    share(cx, &input, on_hello).await?;
     pause(cx, 300).await;
 
     cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("", cx))).map_err(gone)?;

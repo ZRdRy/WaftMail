@@ -51,7 +51,7 @@ pub fn with_webkit_27_metrics<T>(run: impl FnOnce() -> T) -> T {
 /// WebKit 21624 uses whole CSS pixels for explicit line spacing and the
 /// minimum border width of fitted mail. WebKit 22625 retains fractions.
 #[inline]
-pub(crate) fn whole_css_metrics() -> bool {
+pub fn whole_css_metrics() -> bool {
     #[cfg(feature = "webkit-reference")]
     if let Some(whole) = REFERENCE.get() {
         return whole;

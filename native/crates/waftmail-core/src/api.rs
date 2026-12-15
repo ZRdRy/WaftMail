@@ -126,7 +126,12 @@ impl Core {
             detail,
             database_path: Some(path.to_string_lossy().into_owned()),
         };
-        let db = Database::open(&path).map_err(|e| failure("打开邮件数据库", e))?;
+        let db = if crate::identity::is_production_data_dir(&data_dir) {
+            crate::identity::open_desktop_database(&data_dir)
+        } else {
+            Database::open(&path)
+        }
+        .map_err(|e| failure("打开邮件数据库", e))?;
         db.migrate_security_rules_v2_once()
             .and_then(|_| db.ensure_security_ruleset(crate::security::SECURITY_RULESET_VERSION))
             .map_err(|e| failure("升级邮件安全规则", e))?;
@@ -162,9 +167,7 @@ impl Core {
         }
         // A read-only connection of its own: reading never races the app's writes, and does
         // not wait behind a sync that holds the write connection.
-        let conn = rusqlite::Connection::open(self.database_path()).map_err(|e| Error(e.to_string()))?;
-        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")
-            .map_err(|e| Error(e.to_string()))?;
+        let conn = self.settings_connection()?;
         let json: Option<String> = conn
             .query_row("SELECT value_json FROM kv_settings WHERE key = ?1", [format!("ui.{key}")], |r| r.get(0))
             .optional()

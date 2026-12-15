@@ -5,7 +5,7 @@
 # Nothing here publishes, tags or installs anything.
 #
 #   scripts/package/package.sh [--flavour test|production] [--target TRIPLE] [--bundles LIST]
-#                              [--out DIR]
+#                              [--out DIR] [--inspect-only]
 #
 #   --flavour test (default)  "Waft Native", identifier app.waft.native, binary waftmail-native.
 #             An installed copy keeps its mail in <data dir>/app.waft.native (src/identity.rs),
@@ -18,6 +18,7 @@
 #             directory and keychain service, so it takes over an installed desktop app. Takes
 #             WAFT_UPDATER_PUBLIC_KEY from the environment as the desktop's release does. CI only
 #             builds and inspects it; never install it on a machine with a real Waft.
+#   --inspect-only  unsigned production identity inspection, never for an update or release.
 #   --target  the Rust target (default: this machine's). The bundler runs on the target's
 #             system: macOS bundles on a Mac, and so on.
 #   --bundles the Tauri bundle types (default: app,dmg on macOS, nsis on Windows,
@@ -52,13 +53,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
 repo=$(cd "$native/.." && pwd)
 
-flavour=test target="" bundles="" out=""
+flavour=test target="" bundles="" out="" inspection=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --flavour) flavour=${2:?}; shift 2 ;;
     --target) target=${2:?}; shift 2 ;;
     --bundles) bundles=${2:?}; shift 2 ;;
     --out) out=${2:?}; shift 2 ;;
+    --inspect-only) inspection=1; shift ;;
     *) sed -n '2,25p' "$0" >&2; exit 2 ;;
   esac
 done
@@ -89,6 +91,7 @@ fi
 
 case "$flavour" in
   test)
+    [[ "$inspection" == 0 ]] || fail "--inspect-only requires --flavour production"
     identifier=app.waft.native product="Waft Native" bin=waftmail-native
     features=(--no-default-features)
     identity=development
@@ -97,6 +100,15 @@ case "$flavour" in
     unset WAFT_UPDATER_PUBLIC_KEY
     ;;
   production)
+    # Never infer an inspection build from missing keys (Linux may be unsigned).
+    if [[ "$inspection" == 1 ]]; then
+      [[ -z "${WAFT_UPDATER_PUBLIC_KEY:-}${TAURI_SIGNING_PRIVATE_KEY:-}${APPLE_SIGNING_IDENTITY:-}${APPLE_CERTIFICATE:-}" &&
+         "${GITHUB_REF:-}" != refs/tags/* ]] || fail "inspection builds cannot use release keys or tags"
+      note "unsigned identity inspection only. Do not distribute or install over the desktop."
+    else
+      python3 -B "$native/scripts/ci/check-upgrade-acceptance.py" ||
+        fail "GPUI upgrade evidence is incomplete. Keep the installed desktop unchanged."
+    fi
     identifier=app.waftmail.desktop product=Waft bin=Waft
     features=(--no-default-features --features production-identity)
     identity=production

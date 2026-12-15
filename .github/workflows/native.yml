@@ -46,13 +46,13 @@ jobs:
         run: python3 native/scripts/ci/failed-checks.py
 
   regression:
-    name: Failed checks · ${{ matrix.name }}
+    name: ${{ matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}
     needs: select
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+    timeout-minutes: ${{ matrix.runner == 'macos-26-intel' && 180 || 100 }}
     defaults:
       run:
         working-directory: native
@@ -66,14 +66,19 @@ jobs:
         with:
           persist-credentials: false
       - name: Enlarge the screen
-        if: matrix.windows
+        if: matrix.windows || contains(matrix.gaps, 'share')
         continue-on-error: true
         run: swift scripts/ci/macos-display.swift 1920 1080
+      - name: Prepare Linux Secret Service
+        if: runner.os == 'Linux' && contains(matrix.gaps, 'upgrade')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libdbus-1-dev pkg-config gnome-keyring dbus-x11
       - name: Prepare the results directory and pinned toolchain
         run: |
           mkdir -p "$RUNNER_TEMP/waft-results"
           echo "RESULTS=$RUNNER_TEMP/waft-results" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_ARCH" == X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
           rustc --version && cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -81,6 +86,67 @@ jobs:
           shared-key: native
           key: native-${{ matrix.target }}
           cache-on-failure: true
+      - name: Guard incomplete restores and reopen existing mailboxes
+        if: contains(matrix.gaps, 'upgrade')
+        run: |
+          cargo test --release --locked -p waftmail-core --lib -- --exact \
+            identity::tests::takeover_keeps_accounts_and_drafts_across_reopens \
+            identity::tests::takeover_refuses_partial_restores_and_allows_retry \
+            identity::tests::takeover_rejects_unknown_and_future_databases \
+            2>&1 | tee "$RUNNER_TEMP/upgrade-check.log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/upgrade-check.log"
+      - name: Read three desktop credential formats twice from the OS store
+        if: "!cancelled() && contains(matrix.gaps, 'upgrade')"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/ci/check-upgrade-store.sh
+      - name: Open and dismiss the Intel system share picker
+        if: "!cancelled() && contains(matrix.gaps, 'share')"
+        run: |
+          cargo test --release --locked -p waftmail-native --test text_menu_e2e -- \
+            --exact share_picker_opens_and_dismisses --nocapture 2>&1 | tee "$RUNNER_TEMP/share-check.log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/share-check.log"
+      - name: Copy and drag attachments from Windows Explorer
+        if: "!cancelled() && contains(matrix.gaps, 'explorer')"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
+          cargo build --release --locked -p waftmail-native
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/ci/explorer-files.ps1 -Binary target/release/waftmail-native.exe
+      - name: Measure live and fixed geometry on the three outstanding font pages
+        if: "!cancelled() && contains(matrix.gaps, 'fonts')"
+        env:
+          WAFT_FONT_SUMMARY: ${{ runner.temp }}/waft-results/font-geometry.json
+        run: |
+          cargo test --release --locked -p waftmail-mail-html --features webkit-font-diagnostics \
+            --test webkit_boxes -- --exact reader_font_geometry_on_this_host --nocapture
+          test -s "$WAFT_FONT_SUMMARY"
+      - name: Publish only aggregate font counts
+        if: "!cancelled() && contains(matrix.gaps, 'fonts')"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: font-geometry-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/font-geometry.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+      - name: Export the affected preformatted fixture only
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          npx -y playwright@1.65.1 install webkit
+          WAFT_EXPORT_ONLY=fixture-27-plain-text-pre-en node native/scripts/export-frames.mjs
+      - name: Verify preformatted mail in both themes and both affected widths at 1x
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        run: bash scripts/ci/check-preformatted.sh
       - name: Window tests
         if: matrix.windows
         env:
@@ -832,7 +898,7 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: |
           [ -n "$DEVELOPER_DIR" ] || unset DEVELOPER_DIR
-          scripts/package/package.sh --flavour production --target "$TARGET" --out "$PACKAGES/production"
+          scripts/package/package.sh --flavour production --inspect-only --target "$TARGET" --out "$PACKAGES/production"
           shopt -s nullglob
           if [ "$RUNNER_OS" = macOS ]; then
             dmgs=("$PACKAGES"/production/*.dmg)

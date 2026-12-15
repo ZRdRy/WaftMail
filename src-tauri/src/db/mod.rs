@@ -309,8 +309,15 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+        Self::open_from_connection(path.as_ref(), conn)
+    }
+
+    // The native upgrade path validates the existing writer before any schema creation.
+    // Reuse that exact connection so a missing file cannot turn into a fresh mailbox.
+    pub(crate) fn open_from_connection(path: &Path, conn: Connection) -> Result<Self, String> {
         schema::init_schema(&conn).map_err(|e| e.to_string())?;
-        let read = Connection::open(&path).map_err(|e| e.to_string())?;
+        let flags = rusqlite::OpenFlags::default() & !rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        let read = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
         read.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA temp_store = MEMORY;
@@ -319,7 +326,7 @@ impl Database {
              PRAGMA query_only = ON;",
         )
         .map_err(|e| e.to_string())?;
-        let quick = Connection::open(&path).map_err(|e| e.to_string())?;
+        let quick = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
         quick
             .execute_batch(
                 "PRAGMA busy_timeout = 5000;

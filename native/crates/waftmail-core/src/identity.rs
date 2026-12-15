@@ -99,6 +99,49 @@ pub fn is_production_data_dir(dir: &std::path::Path) -> bool {
     resolve(dir) == resolve(&production)
 }
 
+// SQLite normally creates a missing database and the desktop's schema creates missing
+// tables. During an upgrade those defaults can hide a broken restore behind the welcome
+// screen and even reuse the old mailbox's WAL. Check before opening any writer with CREATE.
+pub(crate) fn open_desktop_database(dir: &std::path::Path) -> Result<crate::db::Database, String> {
+    use crate::{api::DATABASE_FILE, db::Database};
+    use rusqlite::{Connection, OpenFlags};
+
+    let path = dir.join(DATABASE_FILE);
+    let incomplete = "原邮件数据库缺失或不完整，已停止打开。请保留整个数据目录，恢复完整备份后重试。";
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            for name in ["waftmail.sqlite-wal", "waftmail.sqlite-shm", "waftmail.sqlite-journal", "attachments", "staged-attachments"] {
+                if dir.join(name).try_exists().map_err(|e| e.to_string())? {
+                    return Err(incomplete.into());
+                }
+            }
+            // New installation. No previous mailbox or recovery files.
+            return Database::open(path);
+        }
+        Err(e) => return Err(e.to_string()),
+        Ok(info) if info.is_file() && info.len() == 0 => return Err(incomplete.into()),
+        Ok(_) => {}
+    }
+    let flags = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    let conn = Connection::open_with_flags(&path, flags).map_err(|e| e.to_string())?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|e| e.to_string())?;
+    if version > SUPPORTED_DESKTOP_SCHEMA {
+        return Err("原邮件数据库来自更新版本，请使用相同或更新的 Waft 打开。".into());
+    }
+    let tables: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('accounts','messages','threads')",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if tables != 3 {
+        return Err(incomplete.into());
+    }
+    Database::open_from_connection(&path, conn)
+}
+
+// Pinned to the desktop schema by takeover_keeps_accounts_and_drafts_across_reopens.
+const SUPPORTED_DESKTOP_SCHEMA: i64 = 14;
+
 /// Test builds only: the folder that stands in for the user's own, from
 /// `WAFT_TEST_PRODUCTION_HOME`. `None` in any other build, or when it is unset. A folder that
 /// is (or is inside) one of the real per-user folders is refused: the process stops, so a
@@ -272,6 +315,120 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn takeover_dir() -> PathBuf {
+        let base = std::env::var_os("SSD_DEV_TMP_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("takeover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn takeover_refuses_partial_restores_and_allows_retry() {
+        use crate::api::DATABASE_FILE;
+
+        let dir = takeover_dir();
+        let path = dir.join(DATABASE_FILE);
+        for name in ["waftmail.sqlite-wal", "waftmail.sqlite-shm", "waftmail.sqlite-journal", "attachments", "staged-attachments"] {
+            let remnant = dir.join(name);
+            std::fs::write(&remnant, b"preserve").unwrap();
+            assert!(open_desktop_database(&dir).is_err());
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(&remnant).unwrap(), b"preserve");
+            std::fs::remove_file(remnant).unwrap();
+        }
+        // Clean install, then an interrupted restore with a placeholder main file.
+        drop(open_desktop_database(&dir).unwrap());
+        testing::desktop_launch(&dir).unwrap();
+        let before = testing::snapshot(&dir).unwrap();
+        std::fs::rename(&path, dir.join("backup")).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        assert!(open_desktop_database(&dir).is_err());
+        assert_eq!(path.metadata().unwrap().len(), 0);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(dir.join("backup"), &path).unwrap();
+        drop(open_desktop_database(&dir).unwrap());
+        assert!(testing::missing(&before, &testing::snapshot(&dir).unwrap()).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn takeover_rejects_unknown_and_future_databases() {
+        let dir = takeover_dir();
+        let path = dir.join(crate::api::DATABASE_FILE);
+        rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE unrelated(value TEXT)").unwrap();
+        assert!(open_desktop_database(&dir).is_err());
+        assert_eq!(testing::snapshot(&dir).unwrap().tables.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        testing::desktop_launch(&dir).unwrap();
+        rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", SUPPORTED_DESKTOP_SCHEMA + 1).unwrap();
+        let before = testing::snapshot(&dir).unwrap();
+        assert!(open_desktop_database(&dir).is_err());
+        let after = testing::snapshot(&dir).unwrap();
+        assert_eq!(after.user_version, before.user_version);
+        assert_eq!(after.tables, before.tables);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn takeover_keeps_accounts_and_drafts_across_reopens() {
+        use crate::models::{AuthMethod, ComposeAttachment, ComposeRequest, ProviderKind};
+
+        let dir = takeover_dir();
+        testing::desktop_launch(&dir).unwrap();
+        let db = crate::db::Database::open(dir.join(crate::api::DATABASE_FILE)).unwrap();
+        let mut account = db.list_accounts().unwrap().remove(0);
+        for (id, provider, auth) in [
+            ("old-imap", ProviderKind::Fastmail, AuthMethod::Password),
+            ("old-oauth", ProviderKind::Outlook, AuthMethod::Oauth),
+        ] {
+            account.id = id.into();
+            account.email = format!("{id}@example.invalid");
+            account.provider = provider;
+            account.auth_method = auth;
+            account.signature = format!("signature {id}");
+            account.needs_reauth = false;
+            db.insert_account(&account).unwrap();
+            db.ensure_default_folders(id).unwrap();
+        }
+        crate::commands::retire_demo_mailbox(&db, &dir.join("attachments")).unwrap();
+        let request = ComposeRequest {
+            account_id: "old-imap".into(),
+            to: vec!["recipient@example.invalid".into()],
+            cc: vec![],
+            bcc: vec!["hidden@example.invalid".into()],
+            subject: "未发送草稿".into(),
+            html_body: "<p>未发送</p>".into(),
+            text_body: "未发送".into(),
+            in_reply_to: None,
+            references: None,
+            thread_id: None,
+            draft_id: None,
+            attachments: vec![ComposeAttachment {
+                filename: "草稿.txt".into(),
+                mime_type: "text/plain".into(),
+                data_base64: "dGVzdA==".into(),
+                staged_id: None,
+                size: Some(4),
+            }],
+        };
+        let id = crate::commands::persist_draft(&db, request, None).unwrap();
+        let saved = serde_json::to_value(db.draft_request(&id).unwrap().unwrap()).unwrap();
+        drop(db);
+        testing::desktop_launch(&dir).unwrap();
+        let before = testing::snapshot(&dir).unwrap();
+        assert_eq!(before.user_version, SUPPORTED_DESKTOP_SCHEMA);
+        assert_eq!(before.tables["accounts"].len(), 2);
+        assert_eq!(before.tables["draft_payloads"].len(), 1);
+        for _ in 0..2 {
+            let db = open_desktop_database(&dir).unwrap();
+            assert_eq!(db.list_accounts().unwrap().len(), 2);
+            assert_eq!(serde_json::to_value(db.draft_request(&id).unwrap().unwrap()).unwrap(), saved);
+        }
+        testing::desktop_launch(&dir).unwrap();
+        assert!(testing::missing(&before, &testing::snapshot(&dir).unwrap()).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A desktop mailbox opened by the native client, then by the desktop again (the user going
     /// back): the same schema version, nothing of the desktop's removed or changed, the only

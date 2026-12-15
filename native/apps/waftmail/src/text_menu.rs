@@ -773,7 +773,6 @@ pub mod mac {
         fn waft_text_menu_panel(which: i32);
         fn waft_text_menu_initial_checks(out: *mut bool);
         fn waft_text_menu_popovers(close: i32) -> i32;
-        fn waft_text_menu_share_service_answers(seconds: f64) -> bool;
     }
 
     thread_local! {
@@ -822,14 +821,6 @@ pub mod mac {
     pub fn search_engine() -> String {
         // SAFETY: no arguments; the result is ours to free.
         take(unsafe { waft_text_menu_search_engine() }).unwrap_or_else(|| "Google".into())
-    }
-
-    /// Whether the system's sharing service answers within `seconds` (e2e drivers, before
-    /// they perform Share…).
-    #[allow(dead_code)]
-    pub fn share_service_answers(seconds: f64) -> bool {
-        // SAFETY: no pointers.
-        unsafe { waft_text_menu_share_service_answers(seconds) }
     }
 
     /// How many popovers the app shows (the share picker is one); with `close`, closes them.

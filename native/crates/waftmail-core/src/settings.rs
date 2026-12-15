@@ -164,8 +164,10 @@ impl Core {
     }
 
     /// For reading only (`query_only`): writes go through the app's write connection.
-    fn settings_connection(&self) -> Result<rusqlite::Connection> {
-        let conn = rusqlite::Connection::open(self.database_path()).map_err(err)?;
+    pub(crate) fn settings_connection(&self) -> Result<rusqlite::Connection> {
+        // Reading UI state during takeover must never recreate a missing mailbox.
+        let conn = rusqlite::Connection::open_with_flags(self.database_path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(err)?;
         conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;").map_err(err)?;
         Ok(conn)
     }
