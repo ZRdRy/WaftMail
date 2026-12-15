@@ -17,6 +17,18 @@ fn main() {
         .unwrap_or_else(|| "0.0.0".into());
     println!("cargo:rustc-env=WAFT_DESKTOP_VERSION={version}");
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // NSIS supplies its own icon. Explorer and GPUI load the application's
+        // icon group from the executable itself (resource 1 in load_icon).
+        let icons = desktop.join("icons");
+        let resource = manifest.join("assets/waft.rc");
+        println!("cargo:rerun-if-changed={}", icons.join("icon.ico").display());
+        println!("cargo:rerun-if-changed={}", resource.display());
+        embed_resource::compile(resource, embed_resource::ParamsIncludeDirs([icons]))
+            .manifest_required()
+            .expect("embed the Waft Windows application icon");
+    }
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

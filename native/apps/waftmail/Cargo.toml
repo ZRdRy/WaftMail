@@ -111,6 +111,8 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 
 [build-dependencies]
 cc = "1"
+# Link the desktop icon into the Windows executable before it is bundled.
+embed-resource = "3.0"
 
 # 开机自动启动 on Windows: the Run key, as the desktop's autostart.rs writes it.
 [target.'cfg(target_os = "windows")'.dependencies]
