@@ -1,8 +1,8 @@
 // The menu a secondary click opens on a text field (src/text_menu.rs builds its items as
 // WebKit's WKWebView builds them): an NSMenu at the pointer, and the system services its
 // items call as WebKit calls them (Source/WebKit/UIProcess/mac/WebPageProxyMac.mm): Look Up,
-// Search with … (NSPerformService on a private pasteboard), Share… (AppKit's standard share
-// item), speech (NSApp's), the spelling, substitutions, font and colour panels.
+// Search with … (NSPerformService on a private pasteboard), Share… (AppKit's sharing
+// picker), speech (NSApp's), the spelling, substitutions, font and colour panels.
 //
 // Called from src/text_menu.rs on the main thread.
 #import <Cocoa/Cocoa.h>
@@ -27,6 +27,20 @@ void waft_text_menu_services_open(bool open);
 static const NSInteger kShareTag = 36;
 
 static WaftTextMenuTarget *gTarget;
+
+// On Intel macOS 26 the standard item can wait for a ShareKit session while
+// NSMenu is still tracking. Let GPUI present the same system picker at the
+// selection after the menu returns, through its existing Command::Share.
+static BOOL shareAtSelection(void)
+{
+#if defined(__x86_64__)
+    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26;
+#else
+    return NO;
+#endif
+}
+
+static BOOL traceShareAction;
 
 static NSPoint viewPoint(NSView *view, double x, double y)
 {
@@ -60,12 +74,18 @@ static NSMenu *buildMenu(NSString *spec, NSString *shareText, WaftTextMenuTarget
         } else if (kind == 'I' && fields.count >= 5) {
             NSInteger tag = fields[1].integerValue;
             NSMenuItem *item = nil;
-            if (tag == kShareTag && shareText.length) {
+            BOOL anchoredShare = tag == kShareTag && shareText.length && shareAtSelection();
+            if (tag == kShareTag && shareText.length && !anchoredShare) {
                 if (@available(macOS 13.0, *))
                     item = [[[NSSharingServicePicker alloc] initWithItems:@[ shareText ]] standardShareMenuItem];
             }
             if (!item) {
-                item = [[NSMenuItem alloc] initWithTitle:fields[4] action:@selector(choose:) keyEquivalent:@""];
+                NSString *title = fields[4];
+                if (anchoredShare) {
+                    NSBundle *appKit = [NSBundle bundleForClass:NSMenu.class];
+                    title = [appKit localizedStringForKey:title value:title table:nil];
+                }
+                item = [[NSMenuItem alloc] initWithTitle:title action:@selector(choose:) keyEquivalent:@""];
                 item.target = target;
             }
             item.tag = tag;
@@ -138,12 +158,12 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
         NSMutableString *out = [NSMutableString string];
         describeMenu(menu, 0, out);
         NSMenuItem *item = itemAtPath(menu, string(choose));
-        if (item && item.isEnabled && item.action == @selector(choose:)) {
+        BOOL anchoredShare = item.tag == kShareTag && shareAtSelection();
+        if (item && item.isEnabled && item.action == @selector(choose:) && !anchoredShare) {
             [gTarget choose:item];
         } else if (item && item.isEnabled && item.tag == kShareTag && view.window) {
-            // AppKit's own Share… item, which places its picker by the open menu: open the
-            // menu for real and, from inside its loop, close it and perform the item, as a
-            // click on it does (waft_text_menu_popovers then finds the picker).
+            // Open the actual menu for both routes. Only the standard item
+            // needs to perform inside the loop to anchor to the open menu.
             NSPoint at = [view convertPoint:viewPoint(view, x, y) toView:nil];
             NSInteger windowNumber = view.window.windowNumber;
             NSMenu *owner = item.menu;
@@ -152,7 +172,7 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                 // The menu's loop holds the main queue, and so the app, until it ends; a
                 // timer that never fires in it leaves the menu open for good. So the timer runs
                 // in the common modes, the event tracking mode and whatever mode the loop
-                // reports when tracking begins. It performs the item 0.3 s after that (or
+                // reports when tracking begins. It cancels tracking 0.3 s after that (or
                 // closes a menu that never reports it after 2 s), and repeats `cancelTracking`
                 // until the loop ends, since a menu still opening may ignore it.
                 __block BOOL tracking = NO, performed = NO;
@@ -165,7 +185,7 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                                                               if (tracking ? now - began < 0.3 : now - started < 2)
                                                                   return;
                                                               [menu cancelTracking];
-                                                              if (!performed) {
+                                                              if (!anchoredShare && !performed) {
                                                                   performed = YES;
                                                                   [owner performActionForItemAtIndex:index];
                                                               }
@@ -226,6 +246,16 @@ char *waft_text_menu_show(void *viewPointer, double x, double y, const char *spe
                 [center removeObserver:observer];
                 fprintf(stderr, "[text-menu] share menu closed after %.1f s%s\n", CFAbsoluteTimeGetCurrent() - started,
                         tracking ? "" : ", never tracked");
+                if (anchoredShare) {
+                    // AppKit may insert services while showing a context menu.
+                    NSInteger currentIndex = [owner indexOfItem:item];
+                    if (!tracking || currentIndex < 0 || !item.isEnabled || !view.window)
+                        return;
+                    traceShareAction = YES;
+                    fprintf(stderr, "[text-menu] share action after tracking\n");
+                    [owner performActionForItemAtIndex:currentIndex];
+                    return;
+                }
                 if (!performed)
                     [owner performActionForItemAtIndex:index];
             });
@@ -420,8 +450,14 @@ bool waft_text_menu_look_up(void *viewPointer, double x, double y, double w, dou
 void waft_text_menu_share(void *viewPointer, double x, double y, double w, double h, const char *text)
 {
     NSView *view = (__bridge NSView *)viewPointer;
+    BOOL trace = traceShareAction;
+    traceShareAction = NO;
+    if (trace)
+        fprintf(stderr, "[text-menu] share picker requested at selection\n");
     NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ string(text) ]];
     [picker showRelativeToRect:viewRect(view, x, y, w, h) ofView:view preferredEdge:NSRectEdgeMinY];
+    if (trace)
+        fprintf(stderr, "[text-menu] share picker presentation returned\n");
 }
 
 /// 0 the spelling panel, 1 substitutions, 2 fonts, 3 styles, 4 colours.

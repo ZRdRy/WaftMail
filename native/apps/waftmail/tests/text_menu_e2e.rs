@@ -132,11 +132,12 @@ impl Drop for ShareApp {
 
 impl ShareApp {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("WaftShare-{}.app", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("WaftShare-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let bundle = Self(root);
-        std::fs::create_dir_all(bundle.0.join("Contents/MacOS")).unwrap();
-        std::fs::write(bundle.0.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?>
+        let app = bundle.0.join("WaftShare.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>WaftShare</string>
 <key>CFBundleIdentifier</key><string>app.waftmail.native-dev.share-test</string>
@@ -147,12 +148,12 @@ impl ShareApp {
 </dict></plist>"#).unwrap();
         let source = std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into());
         std::fs::copy(source, bundle.executable()).unwrap();
-        assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&bundle.0).status().unwrap().success());
+        assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success());
         bundle
     }
 
     fn executable(&self) -> std::path::PathBuf {
-        self.0.join("Contents/MacOS/waftmail-native")
+        self.0.join("WaftShare.app/Contents/MacOS/waftmail-native")
     }
 }
 
@@ -166,8 +167,12 @@ fn run_demo(share_only: bool) -> String {
     if share_only {
         command.env("WAFT_E2E_SHARE_ONLY", "1");
     }
+    // A bundled binary otherwise opens the installed app's default location.
+    // Keep the synthetic mailbox beside the signed bundle and clean up both.
     let mut child = command
-        .args(["--lang", "en", "--theme", "light", "--demo", "text-menu-e2e"])
+        .arg("--data-dir")
+        .arg(bundle.0.join("data"))
+        .args(["--seed", "--lang", "en", "--theme", "light", "--demo", "text-menu-e2e"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -200,11 +205,14 @@ fn run_demo(share_only: bool) -> String {
         std::thread::sleep(Duration::from_millis(100));
     };
     let (out, err) = (out.join().unwrap(), err.join().unwrap());
+    let isolated = err.lines().any(|line| line == "sample mailbox: mail sync and sending are off");
+    println!("[text-menu] synthetic mailbox with sync and sending off: {isolated}");
     for line in out.lines().chain(err.lines()).filter(|line| line.starts_with("[text-menu] ") && !line.starts_with("[text-menu] | ")) {
         println!("{line}");
     }
     let Some(status) = status else { panic!("--demo text-menu-e2e did not finish in 90s") };
     assert!(status.success(), "the client failed: {status}");
+    assert!(isolated, "expected the isolated sample mailbox");
     out
 }
 

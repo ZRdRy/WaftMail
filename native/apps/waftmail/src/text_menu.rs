@@ -803,10 +803,8 @@ pub mod mac {
     }
 
     /// Opens the menu at `(x, y)` in `view` (window points from the top left); Share… shares
-    /// `share`. With `choose` (the e2e demo), the menu is made but not shown: the item with
-    /// that title path (`Transformations/Make Upper Case`) is chosen and the menu as made comes
-    /// back written out (choosing Share…, AppKit's own item, opens the menu for a moment and
-    /// performs it from there). The choice goes to `sender`.
+    /// `share`. The e2e demo chooses an item by title path and receives the menu description.
+    /// Share… also opens the real menu and exercises the system picker.
     pub fn show(view: *mut c_void, x: f32, y: f32, spec: &str, share: &str, choose: Option<&str>, sender: UnboundedSender<i32>) -> Option<String> {
         CHOSEN.with(|slot| *slot.borrow_mut() = Some(sender));
         let (spec, share) = (c(spec), c(share));
@@ -910,8 +908,8 @@ pub enum Choice {
 }
 
 thread_local! {
-    /// The e2e demo's choice for the next menu: the title path of the item to choose, made
-    /// without showing the menu; the menu as made is kept in `LAST_MENU`.
+    /// The e2e demo's title path for the next menu. Only Share… needs visible tracking.
+    /// The menu description is kept in `LAST_MENU`.
     pub static CHOOSE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     pub static LAST_MENU: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -975,7 +973,13 @@ pub fn open<V: 'static>(
                 Command::SearchWeb => {
                     mac::search(&selection);
                 }
-                Command::Share => mac::share(view, rect, &selection),
+                Command::Share => {
+                    // The menu can outlive its field. Reacquire the anchor after tracking.
+                    let Ok(anchor) = cx.update(|window, _| crate::system::window::native_view(window)) else { return };
+                    if anchor != 0 && this.upgrade().is_some() {
+                        mac::share(anchor as *mut std::ffi::c_void, rect, &selection);
+                    }
+                }
                 Command::StartSpeaking => mac::speak(if selection.is_empty() { &whole } else { &selection }),
                 Command::StopSpeaking => mac::stop_speaking(),
                 Command::ShowSpelling => mac::panel(0),

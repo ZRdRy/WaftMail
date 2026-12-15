@@ -1,14 +1,13 @@
 //! `--demo text-menu-e2e` (tests/text_menu_e2e.rs): a text field's menu (src/text_menu.rs),
 //! opened by secondary clicks sent through the window on the command palette's field. Each
-//! menu is made as AppKit's NSMenu but not shown, the demo choosing an item in it; the menu
-//! as made is printed for the test to compare with WebKit's, then the field as the choice
-//! left it:
+//! menu is an AppKit NSMenu. The demo shows the menu for Share… and chooses the other
+//! items directly. It prints the menu for comparison with WebKit and the field after each
+//! choice.
 //!
 //! 1. "hello world", a click on "hello": the word is selected, Make Upper Case;
 //! 2. a click past the end: the last word, Cut;
 //! 3. a click past the end again (the trailing space now): Paste;
-//! 4. a click on the word: Share…, AppKit's own item, which opens the system's share picker
-//!    (its menu is shown for a moment to place it; the picker is closed again);
+//! 4. a click on the word: Share… opens the system's share picker, then the demo closes it;
 //! 5. the field emptied: the empty field's menu;
 //! 6. as a password field: Paste and Share… only;
 //!
