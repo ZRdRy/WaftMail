@@ -127,6 +127,11 @@ fn remote_pictures_load_as_in_the_app() {
     let lines = lines.lock().unwrap().clone();
     assert!(status.success() && lines.iter().any(|l| l == "[images-e2e] PASS"), "{status}: {lines:#?}");
 
+    let metrics = lines.iter().find_map(|s| s.strip_prefix("[images-e2e] metrics ")).expect("image metrics");
+    let (requests, first, last, before, after): (usize, usize, usize, f32, f32) = serde_json::from_str(metrics).expect("counts and heights");
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "[images-e2e] answers {first}/{requests} -> {last}/{requests}, height {before} -> {after}");
+
     let seen = pictures.seen();
     let paths: Vec<&str> = seen.iter().map(|s| s.path.as_str()).collect();
     println!("picture server saw: {paths:?}");

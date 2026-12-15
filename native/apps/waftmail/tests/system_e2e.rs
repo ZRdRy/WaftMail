@@ -179,12 +179,27 @@ fn the_hidden_window_is_let_go_and_built_again_as_it_was() {
         line(&lines, "release frame before ")["release frame before ".len()..],
         "built again where it was"
     );
-    for name in ["before", "dock"] {
+    let mut active = [false; 2];
+    let mut painted = 0;
+    for (i, name) in ["before", "dock"].into_iter().enumerate() {
         let shot = line(&lines, &format!("release shot {name} "));
+        active[i] = shot.ends_with(" active true");
+        painted += usize::from(shot.contains(" painted true "));
         assert!(shot.contains(" painted true "), "the mail body must be visible in both shots: {shot}");
     }
     let changed = line(&lines, "release dock differs ")["release dock differs ".len()..].to_owned();
     let changed: f64 = changed.trim_end_matches('%').parse().unwrap_or_else(|_| panic!("no window shot to compare: {changed}"));
+    let grid = lines.iter().find_map(|s| s.strip_prefix("release dock ")?.split_once(" changed pixels in 4x4 grid ")).expect("dock grid");
+    let bins: [[usize; 4]; 4] = serde_json::from_str(grid.1).expect("4x4 pixel counts");
+    use std::io::Write as _;
+    let (width, height) = grid.0.split_once('x').expect("dock screenshot size");
+    let (width, height) = (width.parse::<u32>().unwrap(), height.parse::<u32>().unwrap());
+    let fraction = bins.iter().flatten().sum::<usize>() as f64 * 100.0 / (width as f64 * height as f64);
+    assert_eq!(format!("{fraction:.2}"), format!("{changed:.2}"), "grid and full screenshot disagree");
+    let _ = writeln!(
+        std::io::stdout(),
+        "[system-e2e] Dock {width}x{height} painted {painted}/2, active {active:?}, changed {changed:.2}%, 4x4 {bins:?}"
+    );
     assert!(changed < 2.0, "built again, the window looks as it did ({changed}% of pixels changed)");
     assert_eq!(line(&lines, "release menu bar let go "), "release menu bar let go true chose open true");
     assert_eq!(line(&lines, "release back by menu bar "), format!("release back by menu bar true shown true {before}"));

@@ -247,9 +247,18 @@ impl WaftApp {
                 dark,
             }
         };
+        if intro.image.is_none() {
+            super::list_perf::phase("welcome bitmap requested");
+        }
         let bitmap = intro.renderer.render(&frame);
         let fresh = SharedPixels::new(bitmap.width, bitmap.height, Arc::new(bitmap.bgra), ChannelOrder::Bgra, true)
             .map(|pixels| Arc::new(RenderImage::from_shared(pixels)));
+        if intro.image.is_none() && fresh.is_some() {
+            super::list_perf::phase("welcome bitmap ready");
+            if std::env::var_os("WAFT_LIST_PERF").is_some() {
+                window.on_next_frame(|_, _| super::list_perf::phase("frame after welcome bitmap"));
+            }
+        }
         if let Some(old) = std::mem::replace(&mut intro.image, fresh) {
             let _ = window.drop_image(old);
         }

@@ -297,7 +297,7 @@ void waft_date_picker_click(void *handle, double x, double y)
 bool waft_date_picker_click_completed(void *handle)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
-    return picker.window.testDown && picker.window.testAction;
+    return picker.window.testWindowDown && picker.window.testDown && picker.window.testAction;
 }
 #endif
 

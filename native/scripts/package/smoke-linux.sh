@@ -91,16 +91,22 @@ fi
 binary=$WAFT_SMOKE_BINARY out=$WAFT_SMOKE_OUT name=$WAFT_SMOKE_NAME
 pid=""
 stop() { if [ -n "$pid" ]; then kill "$pid" 2> /dev/null || true; wait "$pid" 2> /dev/null || true; pid=""; fi; }
-trap stop EXIT
+# Keep raw startup logs outside the uploaded screenshots. Only report
+# fixed phase names and elapsed times, never paths or application data.
+logs=$(mktemp -d "${RUNNER_TEMP:-/tmp}/waft-startup.XXXXXX")
+trap 'stop; rm -rf "$logs"' EXIT
+startup_phases() {
+  grep -E '^\[list-perf\] (startup: [a-z ,]+ at [0-9]+[.][0-9]+ ms|first list frame [0-9]+[.][0-9]+ ms \([0-9]+ rows\))$' "$logs/$1.log" || true
+}
 await_window() {
   local shot=$1 window=""
   for _ in $(seq 1 90); do
-    kill -0 "$pid" 2> /dev/null || { cat "$out/$shot.log"; fail "$shot: the installed app exited before showing its window"; }
+    kill -0 "$pid" 2> /dev/null || { startup_phases "$shot"; fail "$shot: the installed app exited before showing its window"; }
     window=$(xdotool search --onlyvisible --pid "$pid" 2> /dev/null | head -n 1 || true)
     [ -n "$window" ] && break
     sleep 1
   done
-  [ -n "$window" ] || { import -window root "$out/$shot.screen.png" || true; cat "$out/$shot.log"; fail "$shot: no window within 90 s"; }
+  [ -n "$window" ] || { import -window root "$out/$shot.screen.png" || true; startup_phases "$shot"; fail "$shot: no window within 90 s"; }
   sleep 6
   # A mapped X window can still be a solid black surface while the renderer
   # starts. Check the client pixels, not the window manager's decorations.
@@ -112,6 +118,7 @@ await_window() {
       kill -0 "$pid" 2>/dev/null || fail "$shot: the installed app exited during capture"
       painted=$((painted + 1))
       if (( painted == 2 )); then
+        startup_phases "$shot"
         echo "$shot: the installed app showed its window $window ($colors colors, capture $attempt)"
         return
       fi
@@ -122,13 +129,14 @@ await_window() {
   done
   import -window root "$out/$shot.screen.png" || true
   kill -0 "$pid" 2>/dev/null || fail "$shot: the installed app exited during capture"
+  startup_phases "$shot"
   echo "::error::$shot: no two consecutive non-uniform client images in 45 attempts (last color count: ${colors:-unknown})"
   printf '%s\n' "$shot" >> "${WAFT_SMOKE_BLANK:?}"
 }
 
 # A data directory from outside (kept for the upgrade) or a new one.
 data=${WAFT_SMOKE_DATA:-$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")}
-"$binary" --data-dir "$data" > "$out/$name-data-dir.log" 2>&1 &
+WAFT_LIST_PERF=1 "$binary" --data-dir "$data" > "$logs/$name-data-dir.log" 2>&1 &
 pid=$!
 await_window "$name-data-dir"
 stop
@@ -138,7 +146,7 @@ stop
 if [ "$name" = deb ]; then
   # No arguments: an installed copy of the test flavour keeps its mail in its own folder.
   xdg=$(mktemp -d "$RUNNER_TEMP/waft-native-xdg.XXXXXX")
-  XDG_DATA_HOME="$xdg" "$binary" > "$out/$name-default.log" 2>&1 &
+  WAFT_LIST_PERF=1 XDG_DATA_HOME="$xdg" "$binary" > "$logs/$name-default.log" 2>&1 &
   pid=$!
   await_window "$name-default"
   stop

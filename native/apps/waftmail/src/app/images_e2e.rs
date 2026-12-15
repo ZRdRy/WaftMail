@@ -260,6 +260,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     if early.answers == early.requests || loaded.height < early.height + 150. {
         return Err(format!("A's body did not grow as its pictures arrived: {early:?} → {loaded:?}"));
     }
+    println!("[images-e2e] metrics [{},{},{},{},{}]", early.requests, early.answers, loaded.answers, early.height, loaded.height);
     // On and off again.
     set_block(cx, true)?;
     let again_blocked = settled(this, cx, "Pictures A").await?;

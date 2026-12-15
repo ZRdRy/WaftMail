@@ -44,6 +44,17 @@ fn the_calendar_chooses_days_within_the_limit_and_follows_the_field() {
     for step in ["22nd chosen", "8th gives the limit", "follows the field", "closed with the focus"] {
         assert!(log.iter().any(|l| l == &format!("[calendar-e2e] {step}")), "missing {step}: {log:#?}");
     }
-    // Keep one summary visible even when the test harness captures passing output.
+    // Publish only date order and counters, including when libtest captures passing output.
+    let order = log.iter().find_map(|s| s.strip_prefix("[calendar-e2e] date order ")).expect("date order");
+    assert!(order.len() == 3 && ['Y', 'M', 'D'].iter().all(|ch| order.contains(*ch)));
+    let clicks: Vec<_> = log.iter().filter(|s| s.starts_with("[calendar-e2e] click on ")).collect();
+    assert_eq!(clicks.len(), 2);
+    let count = |field: &str| clicks.iter().filter(|s| s.contains(field)).count();
+    let (parent, window, picker, actions) = (count("parent key 1"), count("window down 1"), count("picker down 1"), count("action 1"));
+    assert_eq!((window, picker, actions), (2, 2, 2));
+    let _ = writeln!(
+        std::io::stdout(),
+        "[calendar-e2e] date order {order}, parent key {parent}/2, window down {window}/2, picker down {picker}/2, action {actions}/2"
+    );
     let _ = writeln!(std::io::stdout(), "[calendar-e2e] 2 picker presses and actions, 22nd chosen, 8th clamped, year advanced, closed on Tab");
 }

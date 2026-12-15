@@ -131,9 +131,46 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
                     self.web.frame = NSRect(x: 0, y: 0, width: cssWidth, height: height)
                     self.measure(attempt: attempt + 1, last: height)
                 } else {
-                    self.dumpBoxes { self.snapshot(height: height) }
+                    self.measureBreaks {
+                        self.dumpBoxes { self.snapshot(height: height) }
+                    }
                 }
             }
+        }
+    }
+
+    // Heights alone cannot show which punctuation changed a line break.
+    // Use ranges so the synthetic text is never split into new layout boxes.
+    func measureBreaks(then: @escaping () -> Void) {
+        guard args.contains("--box-reference"), input.lastPathComponent == "break-all.html" else {
+            then()
+            return
+        }
+        let script = """
+        (() => {
+            const nodes = [document.body, ...document.body.querySelectorAll('*')];
+            const range = document.createRange();
+            return JSON.stringify([44, 51, 52].map(index => {
+                const text = nodes[index].firstChild;
+                const starts = [];
+                let top;
+                for (let i = 0; i < text.length; ++i) {
+                    range.setStart(text, i);
+                    range.setEnd(text, i + 1);
+                    const y = range.getBoundingClientRect().top;
+                    if (top === undefined || Math.abs(y - top) > 5) {
+                        starts.push(i);
+                        top = y;
+                    }
+                }
+                return [index, starts];
+            }));
+        })()
+        """
+        web.evaluateJavaScript(script) { result, _ in
+            let offsets = (result as? String) ?? "unavailable"
+            FileHandle.standardError.write(Data("WebKit break-all UTF-16 line starts: \(offsets)\n".utf8))
+            then()
         }
     }
 

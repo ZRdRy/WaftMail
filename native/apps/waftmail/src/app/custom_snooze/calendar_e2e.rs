@@ -115,7 +115,7 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
             println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}, picker {picked:?}, {state}", point.0, point.1);
             #[cfg(feature = "e2e-drivers")]
             if this.update(cx, |app, _| calendar(app, |c| c.click_completed())).map_err(gone)? != Some(true) {
-                return Err(format!("missing picker mouseDown or action for {day}: {state}"));
+                return Err(format!("missing window or picker mouseDown or action for {day}: {state}"));
             }
             if picked != now {
                 return Err(format!("picker {picked:?} and field {now:?} disagree after clicking {day}"));
@@ -133,6 +133,15 @@ async fn key(cx: &mut AsyncWindowContext, key: &'static str) -> Step<()> {
     .map_err(gone)?;
     cx.background_executor().timer(Duration::from_millis(80)).await;
     Ok(())
+}
+
+fn date_order(format: &Format) -> String {
+    format.parts.iter().filter_map(|part| match part {
+        Part::Field(Kind::Year) => Some('Y'),
+        Part::Field(Kind::Month) => Some('M'),
+        Part::Field(Kind::Day) => Some('D'),
+        _ => None,
+    }).collect()
 }
 
 // The first field uses the Mac's date order even when the app runs with --lang zh-CN.
@@ -177,10 +186,13 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     println!("[calendar-e2e] 8th gives the limit");
 
     // Keep the system's field order. Check the focus after each actual keystroke.
-    let path = this
-        .update(cx, |app, _| app.custom_snooze.as_ref().map(|s| path_to_year(&s.field.format)))
+    let (path, order) = this
+        .update(cx, |app, _| app.custom_snooze.as_ref().map(|s| {
+            path_to_year(&s.field.format).map(|path| (path, date_order(&s.field.format)))
+        }))
         .map_err(gone)?
         .ok_or("the dialog closed before choosing the year")??;
+    println!("[calendar-e2e] date order {order}");
     for (step, &expected) in path.iter().enumerate() {
         if step > 0 {
             key(cx, "right").await?;
@@ -217,9 +229,10 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
 fn calendar_steps_the_year_in_system_date_order() {
     use crate::datetime_field::DateTimeField;
 
-    for (pattern, arrows) in [("y/M/d HH:mm", 0), ("M/d/yy, h:mm a", 2), ("dd.MM.yy, HH:mm", 2)] {
+    for (pattern, arrows, order) in [("y/M/d HH:mm", 0, "YMD"), ("M/d/yy, h:mm a", 2, "MDY"), ("dd.MM.yy, HH:mm", 2, "DMY")] {
         let mut field = DateTimeField::new(Format::parse(pattern, "AM", "PM"), at("2026-12-10 10:30"));
         field.set_value(at("2026-12-10 09:30"));
+        assert_eq!(date_order(&field.format), order);
         let path = path_to_year(&field.format).unwrap();
         assert_eq!(path.len(), arrows + 1, "{pattern}");
         assert_eq!(field.focused, path[0]);
