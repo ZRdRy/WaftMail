@@ -126,6 +126,72 @@ def launch(binary, db, phase, restarted=False):
     print(phase, "window and original database handle confirmed", flush=True)
 
 
+def nsis_language(version):
+    """Read what the installed NSIS package actually registered. Never seed the language."""
+    import winreg
+    key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Waft"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as install:
+        require(winreg.QueryValueEx(install, "DisplayVersion")[0] == version, "Unexpected NSIS version")
+        publisher = winreg.QueryValueEx(install, "Publisher")[0]
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, fr"Software\{publisher}\Waft") as mui:
+            language = int(winreg.QueryValueEx(mui, "Installer Language")[0])
+    except FileNotFoundError:
+        language = None
+    print("NSIS version", version, "MUI language", language if language else "absent", flush=True)
+    return language
+
+
+def passive_update(update):
+    """Fail on an interactive language prompt. Do not click or dismiss it."""
+    import ctypes
+    from ctypes import wintypes as wt
+    ui = ctypes.WinDLL("user32")
+    callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    ui.EnumWindows.argtypes = [callback, wt.LPARAM]
+    ui.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    ui.IsWindowVisible.argtypes = [wt.HWND]
+    ui.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    ui.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    ui.FindWindowExW.restype = wt.HWND
+    proc = subprocess.Popen([update, "/P", "/UPDATE", "/R"])
+    end = time.monotonic() + 180
+    previous = None
+    try:
+        while proc.poll() is None:
+            state = set()
+            @callback
+            def observe(hwnd, _):
+                pid = wt.DWORD()
+                ui.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value == proc.pid and ui.IsWindowVisible(hwnd):
+                    title = ctypes.create_unicode_buffer(256)
+                    ui.GetWindowTextW(hwnd, title, len(title))
+                    combo = bool(ui.FindWindowExW(hwnd, None, "ComboBox", None))
+                    if title.value.endswith("Installer language") and combo:
+                        state.add("interactive-language-selector")
+                    else:
+                        state.add("other-combo" if combo else "other-window")
+                return True
+            require(ui.EnumWindows(observe, 0), "Could not inspect NSIS windows")
+            if state != previous:
+                print("Passive NSIS UI:", sorted(state), flush=True)
+                previous = state
+            require("interactive-language-selector" not in state,
+                    "Passive update blocked by the installer language selector")
+            remaining = end - time.monotonic()
+            require(remaining > 0, "Passive NSIS update timed out after 180 seconds")
+            try:
+                proc.wait(timeout=min(remaining, 0.25))
+            except subprocess.TimeoutExpired:
+                pass
+        require(proc.returncode == 0, f"Passive NSIS exit code {proc.returncode}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=15)
+
+
 def install_mac(asset, root):
     run("tar", "-xzf", asset, "-C", root)
     app = root / "Waft.app"
@@ -176,6 +242,7 @@ def main():
         setup = checked(old, f"Waft_{previous}_x64-setup.exe")
         update = checked(candidate, f"Waft_{version}_x64-setup.exe")
         subprocess.run(f'"{setup}" /S /D={installed}', check=True, timeout=150)
+        original_language = nsis_language(previous)
         current = installed / "Waft.exe"
         with current.open("rb") as binary:
             old_digest = hashlib.file_digest(binary, "sha256").digest()
@@ -195,7 +262,10 @@ def main():
         (installed / "Waft.app").rename(installed / "old.app")
         (stage / "Waft.app").rename(installed / "Waft.app")
     elif kind == "windows":
-        subprocess.run([update, "/P", "/UPDATE", "/R"], check=True, timeout=180)
+        passive_update(update)
+        updated_language = nsis_language(version)
+        require(updated_language and (not original_language or original_language == updated_language),
+                "NSIS did not save or preserve the installer language")
         with current.open("rb") as binary:
             require(hashlib.file_digest(binary, "sha256").digest() != old_digest,
                     "NSIS did not replace the previous executable")
@@ -218,6 +288,7 @@ def main():
         subprocess.run(f'"{uninstaller}" /S _?={installed}', check=True, timeout=150)
         require(not current.exists(), "GPUI executable remained after uninstall")
         subprocess.run(f'"{setup}" /S /D={installed}', check=True, timeout=150)
+        nsis_language(previous)
         with current.open("rb") as binary:
             require(hashlib.file_digest(binary, "sha256").digest() == old_digest,
                     "Rollback did not restore the released executable")
