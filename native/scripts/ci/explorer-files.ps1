@@ -27,15 +27,20 @@ public static class WaftExplorer {
         SetForegroundWindow(h);
         Thread.Sleep(400);
     }
-    static void Check(IntPtr h, int x, int y) {
-        if (GetAncestor(WindowFromPoint(new Point {x=x, y=y}), 2) != h)
-            throw new Exception("Wrong window under test pointer");
+    public static bool Hit(IntPtr h, int x, int y) {
+        return h != IntPtr.Zero && GetAncestor(WindowFromPoint(new Point {x=x, y=y}), 2) == h;
+    }
+    static void Check(IntPtr h, int x, int y, string stage) {
+        if (!Hit(h, x, y))
+            throw new Exception("Wrong window under test pointer at " + stage);
     }
     public static void Move(IntPtr from, int x, int y, IntPtr dest, int dx, int dy) {
-        Check(from, x, y);
-        Check(dest, dx, dy);
+        Check(from, x, y, "source before move");
+        Check(dest, dx, dy, "destination before move");
         if (!SetCursorPos(x,y)) throw new Exception("No input desktop");
         Thread.Sleep(120);
+        Check(from, x, y, "source before press");
+        Check(dest, dx, dy, "destination before press");
         mouse_event(2,0,0,0,UIntPtr.Zero);
         try {
             if (dest != from) {
@@ -66,8 +71,8 @@ function Wait-ForStage([string]$Label, [scriptblock]$Check) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Timed out waiting for $Label"
 }
-function Find-FileItem([string]$Name) {
-    Wait-ForStage 'Explorer item visible' {
+function Get-FilePoint([string]$Name) {
+    try {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($explorerHwnd)
         $condition = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -81,6 +86,30 @@ function Find-FileItem([string]$Name) {
                 }
             }
         }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        # Explorer is replacing its list while navigating. Reacquire it on the next poll.
+        return $null
+    }
+}
+
+function Find-FileItem([string]$Name, [string]$Stage) {
+    # UI Automation may expose the item at its old screen position while
+    # Explorer restores its window. Never click that first rectangle blindly.
+    $state = @{ Previous = $null; Repositioned = $false }
+    Wait-ForStage "Explorer $Stage item stable and hit-tested" {
+        $point = Get-FilePoint $Name
+        $last = $state.Previous
+        $state.Previous = $null
+        if (!$point) { return }
+        if (![WaftExplorer]::Hit($explorerHwnd, $point.X, $point.Y)) {
+            if (!$state.Repositioned) {
+                $state.Repositioned = $true
+                [WaftExplorer]::Place($explorerHwnd, 20)
+            }
+            return
+        }
+        $state.Previous = $point
+        if ($last -and $last.X -eq $point.X -and $last.Y -eq $point.Y) { return $point }
     }
 }
 
@@ -112,7 +141,7 @@ try {
     }
     $explorerHwnd = [IntPtr]([long]$explorer.HWND)
     [WaftExplorer]::Place($explorerHwnd, 20)
-    $source = Find-FileItem $copy
+    $source = Find-FileItem $copy 'copy'
     [WaftExplorer]::Move($explorerHwnd, $source.X, $source.Y, $explorerHwnd, $source.X, $source.Y)
     if ([WaftExplorer]::GetForegroundWindow() -ne $explorerHwnd) { throw 'Explorer did not receive focus' }
     [System.Windows.Forms.SendKeys]::SendWait('^c')
@@ -128,7 +157,7 @@ try {
     [System.Windows.Forms.SendKeys]::SendWait('^v')
     [void](Wait-ForStage 'Ctrl+V staged the first file' { (Get-Content $log -Raw) -match '\[explorer-e2e\] paste verified' })
 
-    $source = Find-FileItem $drop
+    $source = Find-FileItem $drop 'drop'
     [WaftExplorer]::Move($explorerHwnd, $source.X, $source.Y, $compose, 1395, 430)
     if (!$app.WaitForExit(25000)) { throw 'The Explorer drop did not finish' }
     $app.WaitForExit()
