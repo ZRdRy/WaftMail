@@ -1,0 +1,3 @@
+source_run,source_commit,source_job,source_step,platform,target,source_case,source_differences,retry_run,retry_commit,selector_job,selector_status,reader_job,reader_result
+49491592095,425eb76,152359648016,30,macOS-arm64,webkit_selection,images/drag_over_logo,4,49507996126,41eef25,152415079792,failed_ansi_output,,not_started
+49491592095,425eb76,152359648016,30,macOS-arm64,webkit_selection,images/drag_over_logo,4,49508161664,2d9756a,152415657627,passed,152415788344,pending
