@@ -19,9 +19,13 @@ f82891e,macOS-26-x64,49548646725/152556712208,system-font-cjk-symbols,measured,2
 f82891e,macOS-26-x64,49548646725/152556712208,system-font-fallbacks,measured,290,boxes,native_live_vs_fixed=29; native_live_vs_webkit_live=0; native_only=0; overlap_with_live_error=0; same_element_overlap=29; webkit_live_vs_fixed=29; webkit_only=0; webkit_width_changes=6
 f82891e,macOS-26-x64,49548646725/152556712208,share,failed,2056,step_seconds,build passed in 1949 s; 1 failed in 102.08 s; 0 ignored; 1 filtered; child killed after 90 s timeout and sampling; Cargo exit 101
 f82891e,macOS-26-x64,49548646725/152556712208,share_tracking,timeout,40,escape_posts,enabled Share item found; tracking began; ShareKit and session request sampled; no confirmed menu close/action/selection/picker open or dismissal
-410a468,macOS-26-x64,49562263760/152605027492,share_setup,step_failed,30,step_seconds,step 5 prepares results directory and pinned toolchain; job log HTTP 404 at 22:30; no annotations or artifacts; failing command unknown
+410a468,macOS-26-x64,49562263760/152605027492,share_setup,step_failed,30,step_seconds,step 5 rustup manifest checksum download DNS failure for Rust 1.100.1; exit 1
 410a468,macOS-26-x64,49562263760/152605027492,share_cache,skipped,,,step 6 did not run; cache hit or miss unknown
-410a468,macOS-26-x64,49562263760/152605027492,share,in_progress,,,step 9 started independently at 22:25:04 +0800; compilation and all picker assertions unconfirmed; four full jobs skipped
+410a468,macOS-26-x64,49562263760/152605027492,share_build,passed,2782,build_seconds,step 9 auto-installed Rust 1.100.1 at 22:25:31 +0800; release compilation finished
+410a468,macOS-26-x64,49562263760/152605027492,share_tracking,closed,0.9,seconds,1920x1080; synthetic mailbox with sync and sending off; menu tracking ended; action reached selection picker request; no repeated Escape
+410a468,macOS-26-x64,49562263760/152605027492,share,failed,104.62,test_seconds,0 passed; 1 failed; 0 ignored; 1 filtered; child sampled and killed after 90 s timeout; Cargo exit 101; four full jobs skipped
+410a468,macOS-26-x64,49562263760/152605027492,share_picker,unconfirmed,,,ShareKit and session in process sample; no presentation return; initialization not separately traced; 0..10 selection and picker open or dismissal unverified
+fbfafb5,macOS-26-x64,49573794022/152646343211,share,in_progress,,,Intel share only; pinned toolchain DNS recovery and main run loop picker; four full jobs skipped; results pending
 f82891e,Windows-x64,49548646725/152556712291,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened
 f82891e,Windows-x64,49548646725/152556712291,cold_credentials,passed,3,synthetic entries,DPAPI; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,Windows-x64,49548646725/152556712291,explorer,failed,1,verified paste,"1920x1080; CF_HDROP and Ctrl+V confirmed; step 10 line 133 combined exit/proof failed; drop, final body and source retention unconfirmed"
