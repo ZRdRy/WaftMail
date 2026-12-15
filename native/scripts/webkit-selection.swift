@@ -62,11 +62,12 @@ let steps = loadSteps()
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
-final class Selector: NSObject, WKNavigationDelegate {
+final class Selector: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let web: WKWebView
     let window: NSWindow
     var height: Double = 300
     var points: [[Double]] = []
+    private var dragDelivered: (() -> Void)?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -143,15 +144,55 @@ final class Selector: NSObject, WKNavigationDelegate {
         next(0)
     }
 
+    // WKWebView queues mouseDragged across processes. A timer alone can release
+    // the button while the last move is still pending. Observe its actual DOM
+    // coordinates, independently of the selection the caller will compare.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let done = dragDelivered else { return }
+        controller.removeScriptMessageHandler(forName: "dragDelivered")
+        dragDelivered = nil
+        // Preserve the normal inter-event interval after the delivered move.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: done)
+    }
+
+    func finalMove(_ x: Double, _ y: Double, then: @escaping () -> Void) {
+        web.configuration.userContentController.add(self, name: "dragDelivered")
+        let js = """
+        (() => {
+          // MouseEvent.clientX/Y may be rounded to integral CSS pixels.
+          const same = (actual, target) => actual === target ||
+            actual === Math.floor(target) || actual === Math.ceil(target);
+          function moved(event) {
+            if (!same(event.clientX, \(x)) || !same(event.clientY, \(y))) return;
+            window.removeEventListener("mousemove", moved, true);
+            window.webkit.messageHandlers.dragDelivered.postMessage(true);
+          }
+          window.addEventListener("mousemove", moved, true);
+        })()
+        """
+        web.evaluateJavaScript(js) { _, error in
+            guard error == nil else {
+                FileHandle.standardError.write(Data("could not observe WebKit drag delivery\n".utf8))
+                exit(8)
+            }
+            self.dragDelivered = then
+            self.mouse(.leftMouseDragged, x, y, count: 1, shift: false)
+        }
+    }
+
+    var awaitingDrag: Bool { dragDelivered != nil }
+
     func drag(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, then: @escaping () -> Void) {
         points.append([x0, y0])
         points.append([x1, y1])
         mouse(.leftMouseDown, x0, y0, count: 1, shift: false)
         let n = 12
         func step(_ i: Int) {
-            if i > n {
-                mouse(.leftMouseUp, x1, y1, count: 1, shift: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: then)
+            if i == n {
+                finalMove(x1, y1) {
+                    self.mouse(.leftMouseUp, x1, y1, count: 1, shift: false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: then)
+                }
                 return
             }
             let t = Double(i) / Double(n)
@@ -295,5 +336,9 @@ final class Selector: NSObject, WKNavigationDelegate {
 
 let selector = Selector()
 selector.start()
-DispatchQueue.main.asyncAfter(deadline: .now() + 60) { FileHandle.standardError.write("timeout\n".data(using: .utf8)!); exit(6) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+    let reason = selector.awaitingDrag ? "timeout waiting for WebKit drag endpoint\n" : "timeout\n"
+    FileHandle.standardError.write(Data(reason.utf8))
+    exit(6)
+}
 app.run()

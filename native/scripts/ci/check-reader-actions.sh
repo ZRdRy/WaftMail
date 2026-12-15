@@ -8,7 +8,20 @@ mkdir -p target
 tmp=$(mktemp -d "$PWD/target/reader-actions.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export WAFT_WEBKIT_ACTION_DIR="$tmp"
-swiftc -O scripts/webkit-snapshot.swift -o "$tmp/webkit-snapshot"
-bash scripts/record-webkit-selection.sh
+if [[ $# == 0 ]]; then set -- webkit_selection reader_actions wide_mail; fi
+tests=()
+snapshot=false
+selection=false
+for target in "$@"; do
+    case "$target" in
+        webkit_selection) selection=true ;;
+        reader_actions) selection=true; snapshot=true ;;
+        wide_mail) snapshot=true ;;
+        *) echo "Unknown reader target" >&2; exit 2 ;;
+    esac
+    tests+=(--test "$target")
+done
+if "$snapshot"; then swiftc -O scripts/webkit-snapshot.swift -o "$tmp/webkit-snapshot"; fi
+if "$selection"; then bash scripts/record-webkit-selection.sh; fi
 cargo test --release --locked --no-fail-fast -p waftmail-mail-html \
-    --test webkit_selection --test reader_actions --test wide_mail -- --test-threads=1 --nocapture
+    "${tests[@]}" -- --test-threads=1 --nocapture

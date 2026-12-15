@@ -131,7 +131,12 @@ jobs:
           retention-days: 7
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
         if: "!cancelled() && matrix.reader"
-        run: bash scripts/ci/check-reader-actions.sh
+        env:
+          READER_TARGETS: ${{ join(matrix.reader_targets, ' ') }}
+        run: |
+          read -ra targets <<< "$READER_TARGETS"
+          (( ${#targets[@]} > 0 ))
+          bash scripts/ci/check-reader-actions.sh "${targets[@]}"
 
   native:
     if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'

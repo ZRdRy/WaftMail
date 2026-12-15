@@ -48,6 +48,19 @@ def window_args(data):
     return cases, sorted({tests[name] for name in cases})
 
 
+def reader_targets(job):
+    # Cargo runs three independent binaries in one step. Take only its explicit
+    # rerun hints, never execute commands from a log or put the log in an artifact.
+    require(job["status"] == "completed", "Reader job log is not available yet")
+    raw = fetch(f"jobs/{int(job['id'])}/logs").decode("utf-8", errors="replace")
+    log = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+    failed = set(re.findall(
+        r"test failed, to rerun pass `-p waftmail-mail-html --test (reader_actions|webkit_selection|wide_mail)`",
+        log))
+    require(failed, "No failed reader test binary identified. Inspect the recording or build failure.")
+    return sorted(failed)
+
+
 def plan():
     # A trailer pins late failures to the original run even when another fix is already in CI.
     message = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["head_commit"]["message"]
@@ -94,8 +107,9 @@ def plan():
             if FIXED in failed:
                 live = report(run, f"webkit-boxes-{target}", "boxes-live.json")
                 require(live and not any(live.values()), "Live comparison needs its own investigation")
+        readers = reader_targets(job) if "reader" in todo else []
         matrix.append(dict(name=name, runner=runner, target=target, windows=bool(cases), cases=cases, targets=targets,
-                           fixed="fixed" in todo, reader="reader" in todo))
+                           fixed="fixed" in todo, reader=bool(readers), reader_targets=readers))
         selected.update(todo)
     require(matrix and requested <= selected, "No matching prior failures. Refusing an empty or unverified retry.")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -103,7 +117,7 @@ def plan():
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print(f"Partial verification of run {run}. Other results belong to {source['head_sha'][:10]}.", file=out)
         for row in matrix:
-            suites = [s for s in ("fixed", "reader") if row[s]]
+            suites = (["fixed"] if row["fixed"] else []) + row["reader_targets"]
             print(f"- {row['name']}: {', '.join(row['cases'] + suites)}", file=out)
 
 
