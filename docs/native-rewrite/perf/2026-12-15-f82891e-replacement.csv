@@ -25,7 +25,13 @@ f82891e,macOS-26-x64,49548646725/152556712208,share_tracking,timeout,40,escape_p
 410a468,macOS-26-x64,49562263760/152605027492,share_tracking,closed,0.9,seconds,1920x1080; synthetic mailbox with sync and sending off; menu tracking ended; action reached selection picker request; no repeated Escape
 410a468,macOS-26-x64,49562263760/152605027492,share,failed,104.62,test_seconds,0 passed; 1 failed; 0 ignored; 1 filtered; child sampled and killed after 90 s timeout; Cargo exit 101; four full jobs skipped
 410a468,macOS-26-x64,49562263760/152605027492,share_picker,unconfirmed,,,ShareKit and session in process sample; no presentation return; initialization not separately traced; 0..10 selection and picker open or dismissal unverified
-fbfafb5,macOS-26-x64,49573794022/152646343211,share,in_progress,,,Intel share only; pinned toolchain DNS recovery and main run loop picker; four full jobs skipped; results pending
+fbfafb5,macOS-26-x64,49573794022/152646343211,share_setup,passed,0,dns_retries,automatic install on first attempt; rustc and cargo 1.100.1; retry text only in echoed script
+fbfafb5,macOS-26-x64,49573794022/152646343211,share_cache,full_hit,186,step_seconds,1016143814 bytes restored; workspace crates excluded
+fbfafb5,macOS-26-x64,49573794022/152646343211,share_build,passed,2606,build_seconds,release build; 33 packages compiled; exact share picker test only
+fbfafb5,macOS-26-x64,49573794022/152646343211,share_tracking,closed,2.3,seconds,1920x1080; synthetic mailbox with sync and sending off; fixture match and 0..10 on press; action reached picker on main run loop; initialized
+fbfafb5,macOS-26-x64,49573794022/152646343211,share_picker,timeout,90,timeout_seconds,process sharekit=true session=true; main_session=true main_queue_drain=false main_picker=true; no return or post-action selection or visible count or dismissal confirmed
+fbfafb5,macOS-26-x64,49573794022/152646343211,share,failed,111.69,test_seconds,child sampled and killed; 0 passed; 1 failed; 0 ignored; 1 filtered; Cargo exit 101; four full jobs skipped
+2df48f1,macOS-26-x64,49586595398/152692253053,share,in_progress,,,Intel share only; LaunchServices desktop session before GPUI test; four full jobs skipped; results pending
 f82891e,Windows-x64,49548646725/152556712291,takeover,passed,3,cases,reject partial/unknown/newer; retry; two accounts and attached draft reopened
 f82891e,Windows-x64,49548646725/152556712291,cold_credentials,passed,3,synthetic entries,DPAPI; password/app code/OAuth fields x 2 cold readers; cleanup confirmed; no live login
 f82891e,Windows-x64,49548646725/152556712291,explorer,failed,1,verified paste,"1920x1080; CF_HDROP and Ctrl+V confirmed; step 10 line 133 combined exit/proof failed; drop, final body and source retention unconfirmed"
