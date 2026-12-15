@@ -52,7 +52,9 @@ def reader_targets(job):
     # Cargo runs three independent binaries in one step. Take only its explicit
     # rerun hints, never execute commands from a log or put the log in an artifact.
     require(job["status"] == "completed", "Reader job log is not available yet")
-    raw = fetch(f"jobs/{int(job['id'])}/logs").decode("utf-8", errors="replace")
+    # Cargo emits ANSI sequences. Keep gh's output in a pipe, never a terminal.
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{int(job['id'])}/logs"
+    raw = subprocess.check_output(["gh", "api", "--allow-escape-sequences", path]).decode("utf-8", errors="replace")
     log = re.sub(r"\x1b\[[0-9;]*m", "", raw)
     failed = set(re.findall(
         r"test failed, to rerun pass `-p waftmail-mail-html --test (reader_actions|webkit_selection|wide_mail)`",
