@@ -117,10 +117,9 @@ jobs:
         run: bash scripts/ci/check-upgrade-store.sh
       - name: Open and dismiss the Intel system share picker
         if: "!cancelled() && contains(matrix.gaps, 'share')"
-        run: |
-          cargo test --release --locked -p waftmail-native --test text_menu_e2e -- \
-            --exact share_picker_opens_and_dismisses --nocapture 2>&1 | tee "$RUNNER_TEMP/share-check.log"
-          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/share-check.log"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/ci/intel-share-session.sh
       - name: Copy and drag attachments from Windows Explorer
         if: "!cancelled() && contains(matrix.gaps, 'explorer')"
         env:

@@ -131,7 +131,7 @@ impl Drop for ShareApp {
 }
 
 impl ShareApp {
-    fn new() -> Self {
+    fn new(share_only: bool) -> Self {
         let root = std::env::temp_dir().join(format!("WaftShare-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let bundle = Self(root);
@@ -149,6 +149,12 @@ impl ShareApp {
         let source = std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into());
         std::fs::copy(source, bundle.executable()).unwrap();
         assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success());
+        if share_only {
+            if let Some(registrar) = std::env::var_os("WAFT_SHARE_REGISTRAR") {
+                assert!(Command::new(registrar).arg("--register").arg(&app).status().unwrap().success(), "register the signed test bundle");
+                println!("[text-menu] temporary application registered with LaunchServices");
+            }
+        }
         bundle
     }
 
@@ -161,7 +167,7 @@ fn run_demo(share_only: bool) -> String {
     // The two GUI scenarios share the active application and pasteboard.
     static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = DESKTOP.lock().unwrap_or_else(|lock| lock.into_inner());
-    let bundle = ShareApp::new();
+    let bundle = ShareApp::new(share_only);
     let mut command = Command::new(bundle.executable());
     command.env_remove("WAFT_E2E_SHARE_ONLY");
     if share_only {
