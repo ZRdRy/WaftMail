@@ -1,26 +1,24 @@
-"""Install the native synthetic fixture in the disposable runner checkout only."""
+"""Instrument the GPUI preview in a disposable GitHub-hosted checkout only."""
 import os
 from pathlib import Path
+from shutil import copyfile
 
-assert os.environ.get("GITHUB_ACTIONS") == "true"
-assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-# A debug console can cover the Windows desktop and activate its full-screen quiet rule.
-# Use the same GUI subsystem as the distributed executable while retaining debug build times.
-if os.environ["RUNNER_OS"] == "Windows":
-    main = Path("src-tauri/src/main.rs")
-    source = main.read_text(encoding="utf-8")
-    guard = 'cfg_attr(not(debug_assertions), windows_subsystem = "windows")'
-    assert guard in source
-    main.write_text(source.replace(guard, 'windows_subsystem = "windows"'), encoding="utf-8")
+if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT")) != ("true", "github-hosted"):
+    raise SystemExit("Only a disposable hosted runner may build the notification fixture")
+if Path.cwd().resolve() != Path(os.environ["GITHUB_WORKSPACE"]).resolve():
+    raise SystemExit("Not the disposable checkout")
 
-# Exercise the same sync_account_now/sync_locked and notification code as the app.
-# Substitute only the synthetic account's saved password and authenticated IMAP transport.
+
 def replace_once(path, old, new):
     file = Path(path)
     source = file.read_text(encoding="utf-8")
-    assert source.count(old) == 1, (path, old)
+    if source.count(old) != 1:
+        raise ValueError(f"Expected one insertion point in {path}: {old}")
     file.write_text(source.replace(old, new), encoding="utf-8")
 
+
+# The native core compiles the shared sync implementation directly. Substitute only the
+# synthetic account's password and its IMAP transport. Keep the real parser and events.
 sync = "src-tauri/src/mail/sync.rs"
 replace_once(sync, "let mut secret = load_secret(account_id)?;\n        // 1. Drain",
              "let mut secret = if account_id == crate::notification_desktop::ACCOUNT { crate::notification_desktop::secret() } "
@@ -30,25 +28,34 @@ replace_once(sync, anchor,
              "    if account.id == crate::notification_desktop::ACCOUNT {\n"
              "        let count = crate::notification_desktop::MESSAGES.load(std::sync::atomic::Ordering::SeqCst);\n"
              "        return Ok(crate::notification_inbox::session(count, true).await.0);\n    }\n" + anchor)
-anchor = "pub(crate) fn announce(app: &AppHandle, db: &Database) -> bool {"
-replace_once("src-tauri/src/mail_notifications.rs", anchor, anchor + """
-    let requested = announce_native(app, db);
-    if requested { crate::notification_desktop::REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
-    requested
-}
+core = Path("native/crates/waftmail-core/src")
+copyfile("tests/native/notification_inbox.rs", core / "notification_inbox.rs")
+copyfile(".github/scripts/notification-gpui-core.rs", core / "notification_desktop.rs")
+with (core / "lib.rs").open("a", encoding="utf-8") as lib:
+    lib.write("\nmod notification_inbox;\npub mod notification_desktop;\n")
 
-fn announce_native(app: &AppHandle, db: &Database) -> bool {""")
+app = Path("native/apps/waftmail/src")
+copyfile(".github/scripts/notification-gpui.rs", app / "system/notification_smoke.rs")
+replace_once(app / "main.rs", "let mut data_dir: Option<PathBuf> = None;",
+             'let mut data_dir = Some(PathBuf::from(env!("WAFT_NOTIFICATION_SMOKE_DIR")).join("client"));')
+replace_once(app / "app/mail.rs", "MailOptions { credentials, ..MailOptions::default() }",
+             "MailOptions { credentials, background_sync: false, deliver_outbox: false }")
+replace_once(app / "system/mod.rs", "pub mod notify;", "pub mod notify;\nmod notification_smoke;")
+anchor = "    notify::follow_activation(window, view, cx);"
+replace_once(app / "system/mod.rs", anchor, anchor + "\n    notification_smoke::start(cx);")
+anchor = "        notifier.deliver("
+replace_once(app / "system/notify.rs", anchor,
+             "        super::notification_smoke::requested();\n" + anchor)
+anchor = "    fn IsIconic(hwnd: isize) -> i32;"
+replace_once(app / "system/window.rs", anchor, anchor.replace("fn ", "pub(super) fn "))
 
-lib = Path("src-tauri/src/lib.rs")
-text = lib.read_text(encoding="utf-8")
-anchor = "            app.manage(AppState { db });"
-assert text.count(anchor) == 1
-text = text.replace(anchor, anchor + "\n            notification_desktop::start(app.handle().clone());")
-for module in ("notification_desktop", "notification_inbox"):
-    text += f'\n#[path = "../../tests/native/{module}.rs"]\nmod {module};\n'
-# Keep the native submission HRESULT in the test evidence without capturing mail or unrelated logs.
-logger = "    tracing_subscriber::fmt()"
-assert text.count(logger) == 1
-text = text.replace(logger, logger + '\n        .with_ansi(false).with_writer(std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(env!("WAFT_NOTIFICATION_SMOKE_DIR")).join("native.log")).unwrap())')
-text = text.replace('"waftmail=info".into()', '"waftmail_lib::mail_notifications=debug".into()')
-lib.write_text(text, encoding="utf-8")
+# Keep the actual UI, banner and sound checks. Point the observer at the isolated app.
+for script in ("observe-notification.py", "notification-windows-session.ps1", "notification-windows-control.ps1"):
+    path = Path(".github/scripts") / script
+    source = path.read_text(encoding="utf-8")
+    if "app.waftmail.desktop" not in source:
+        raise ValueError(f"Missing notification identity in {script}")
+    source = source.replace("app.waftmail.desktop", "app.waft.native")
+    source = source.replace("/Applications/Waft.app", "/Applications/Waft Native.app")
+    source = source.replace(r"WaftAcceptance\Waft.exe", r"WaftAcceptance\waftmail-native.exe")
+    path.write_text(source, encoding="utf-8")
