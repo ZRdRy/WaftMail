@@ -636,6 +636,32 @@ impl MailDocument {
         out
     }
 
+    /// UTF-16 line starts for single-text inline roots, indexed as in
+    /// element_boxes(). Used by the macOS WebKit fixture comparison only.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn inline_line_starts(&self, indices: &[usize]) -> Vec<(usize, Vec<usize>)> {
+        let Some(body) = self.doc.find_body_node() else { return Vec::new() };
+        let mut stack = vec![body.id];
+        let mut index = 0;
+        let mut result = Vec::new();
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node(id) else { continue };
+            let Some(element) = node.element_data() else { continue };
+            if indices.contains(&index) {
+                if let Some(inline) = &element.inline_layout_data {
+                    let starts = inline.layout.lines().map(|line| {
+                        inline.text[..line.text_range().start].encode_utf16().count()
+                    }).collect();
+                    result.push((index, starts));
+                }
+            }
+            index += 1;
+            stack.extend(node.children.iter().rev().copied());
+        }
+        result
+    }
+
     /// `<body>` and every element in it, in document order, with its computed `color`,
     /// `background-color` and border colours (top, right, bottom, left) written as WebKit's
     /// `getComputedStyle` writes them. Used to compare the dark reader with WebKit.

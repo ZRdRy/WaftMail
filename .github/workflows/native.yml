@@ -201,11 +201,66 @@ jobs:
         if: (success() || failure()) && steps.build.outcome == 'success'
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
-      # Each test that fails on this system today (scripts/ci/known-failures.txt, with the
-      # reasons), run on its own. Never fails the job; the summary says which pass now.
+      # Run known differences separately. The acceptance branch checks the two
+      # WebKit reports together below, before the longer screenshot comparisons.
       - name: Known failures
         if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-fixed.json
         run: scripts/ci/test-lists.sh known "$RUNNER_OS" 2>&1 | tee "$RESULTS/known.log"
+
+      # crates/mail-html's WebKit boxes were recorded on another Mac (its fonts, its macOS); see
+      # known-failures.txt. Here they are recorded again with this runner's WebKit, in this
+      # fresh directory, and the native layout is compared against those.
+      - name: WebKit boxes recorded on this runner
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        id: webkit_boxes
+        continue-on-error: true
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-live.json
+        run: |
+          WAFT_WEBKIT_BOX_DIR="$(mktemp -d "$RUNNER_TEMP/waft-boxes.XXXXXX")"
+          export WAFT_WEBKIT_BOX_DIR
+          scripts/record-webkit-boxes.sh > /dev/null
+          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
+
+      # Publish only synthetic fixture counts before the slow GPUI and screenshot
+      # comparisons. GitHub withholds full job logs while the runner is busy.
+      - name: Publish WebKit layout counts
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-boxes-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/boxes-*.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # Report either failure as soon as both references are available. Later
+      # diagnostics explicitly run on failure too, including narrow mail.
+      - name: Require both WebKit layout comparisons for GPUI acceptance
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          LIVE_OUTCOME: ${{ steps.webkit_boxes.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          failed = os.environ['LIVE_OUTCOME'] != 'success'
+          for reference in ('fixed', 'live'):
+              report = Path(os.environ['RESULTS']) / f'boxes-{reference}.json'
+              if not report.is_file():
+                  print(f'::error::Missing {reference} WebKit comparison')
+                  failed = True
+                  continue
+              counts = json.loads(report.read_text())
+              differences = {page: n for page, n in counts.items() if n}
+              print(f'{reference}: {len(counts)} pages, {differences}')
+              if not counts or differences:
+                  print(f'::error::{reference} WebKit layout: {sum(counts.values())} differences in {len(differences)} pages')
+                  failed = True
+          if failed:
+              raise SystemExit(1)
+          PY
 
       # The vendored GPUI's own unit tests (`--lib --features test-support`), WaftMail's patches
       # among them, in a copy that is a workspace of its own (scripts/test-gpui.sh; it fetches
@@ -241,18 +296,6 @@ jobs:
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
         run: bash scripts/ci/check-reader-actions.sh
-
-      # crates/mail-html's WebKit boxes were recorded on another Mac (its fonts, its macOS); see
-      # known-failures.txt. Here they are recorded again with this runner's WebKit, in this
-      # fresh directory, and the native layout is compared against those.
-      - name: WebKit boxes recorded on this runner
-        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
-        continue-on-error: true
-        run: |
-          WAFT_WEBKIT_BOX_DIR="$(mktemp -d "$RUNNER_TEMP/waft-boxes.XXXXXX")"
-          export WAFT_WEBKIT_BOX_DIR
-          scripts/record-webkit-boxes.sh > /dev/null
-          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
 
       # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
       # sanitizer and dark-mode code in Playwright's WebKit), drawn by the system WebKit and by
@@ -582,6 +625,13 @@ jobs:
       - name: Limit parallel compilers
         if: matrix.jobs
         run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"
+
+      # Only package builds strip symbols. Skip generating the release profile's
+      # debug line tables on the constrained Intel runner in the first place.
+      # Native window tests retain their original backtrace information.
+      - name: Omit stripped debug data in Intel package builds
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: echo "CARGO_PROFILE_RELEASE_DEBUG=0" >> "$GITHUB_ENV"
 
       # The Tauri CLI the desktop's release bundles with (package.json's @tauri-apps/cli).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

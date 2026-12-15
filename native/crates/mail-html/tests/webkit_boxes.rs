@@ -65,6 +65,10 @@ const KNOWN: &[(&str, usize, f64, &str)] = &[];
 type Boxes = Vec<(String, [f64; 4])>;
 
 fn native_boxes(html: &str) -> Boxes {
+    measured_boxes(html, false)
+}
+
+fn measured_boxes(html: &str, measure_breaks: bool) -> Boxes {
     let mut doc = MailDocument::new(
         html,
         MailDocumentOptions {
@@ -76,6 +80,14 @@ fn native_boxes(html: &str) -> Boxes {
     );
     doc.set_device_scale(page_device_scale(html));
     let layout = doc.layout(COLUMN_WIDTH);
+    if measure_breaks {
+        let starts = doc.inline_line_starts(&[44, 51, 52]);
+        eprintln!("Native break-all UTF-16 line starts: {starts:?}");
+        if let Some(path) = std::env::var_os("WAFT_BOX_SUMMARY") {
+            let report = std::path::PathBuf::from(path).with_extension("native-lines.json");
+            fs::write(report, serde_json::to_vec(&starts).unwrap()).expect("write synthetic line offsets");
+        }
+    }
     let mut boxes: Boxes = doc
         .element_boxes()
         .into_iter()
@@ -151,17 +163,24 @@ fn native_layout_matches_webkit() {
     assert!(pages.len() >= 7, "expected the layout pages in {}", dir.display());
 
     let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
     for path in &pages {
         let page = path.file_stem().unwrap().to_str().unwrap();
         let html = fs::read_to_string(path).unwrap();
         let json = fs::read_to_string(recorded.as_ref().unwrap_or(&dir).join(format!("{page}.webkit.json")))
             .unwrap_or_else(|_| panic!("{page}.webkit.json: run scripts/record-webkit-boxes.sh {page}"));
         let native = if recorded.is_some() {
-            native_boxes(&html)
+            measured_boxes(&html, page == "break-all")
         } else {
             blitz_dom::with_webkit_27_metrics(|| native_boxes(&html))
         };
-        failures.extend(compare(page, page_tolerance(&html), &webkit_boxes(&json), &native));
+        let differences = compare(page, page_tolerance(&html), &webkit_boxes(&json), &native);
+        counts.insert(page, differences.len());
+        failures.extend(differences);
+    }
+    // Save counts even when the assertion fails. No message text, paths or raw logs.
+    if let Some(path) = std::env::var_os("WAFT_BOX_SUMMARY") {
+        fs::write(path, serde_json::to_vec(&counts).unwrap()).expect("write WebKit comparison counts");
     }
     assert!(failures.is_empty(), "layout differs from WebKit:\n{}", failures.join("\n"));
 }
@@ -212,7 +231,7 @@ fn macos_26_wraps_quotes_and_positions_list_markers_and_ruby() {
             ("markers", include_str!("webkit-boxes/list-marker-hosts.html"),
                 &[(109, 74.0), (116, 54.0), (230, 98.5), (242, 78.5), (350, 30.0), (372, 24.0), (429, 24.0)][..]),
             ("ruby", include_str!("webkit-boxes/ruby.html"),
-                &[(1, 76.0), (6, 10.0), (15, 10.0), (40, 10.0), (61, 16.0)][..]),
+                &[(1, 76.0), (6, 10.0), (15, 10.0), (28, 72.5), (40, 10.0), (61, 16.0)][..]),
         ] {
             let boxes = native_boxes(html);
             for &(index, height) in measurements {
@@ -267,4 +286,35 @@ fn fixed_percentage_columns_include_padding_and_borders() {
             x += width + f64::from(gap);
         }
     }
+}
+
+// WebKit 21624 gives the same total advance in either order for the
+// closing quote and the letter. The opening quote still kerns with the
+// following letter. Compare relative widths so the font can differ by OS.
+#[test]
+fn macos_26_separates_a_closing_double_quote_from_a_latin_word() {
+    blitz_dom::with_webkit_26_metrics(|| {
+        let boxes = native_boxes(include_str!("webkit-boxes/system-font-cjk-symbols.html"));
+        for closing in [32, 160] {
+            let preceding = boxes[closing + 1].1[2];
+            let following = boxes[closing + 2].1[2];
+            assert!((preceding - following).abs() < 0.05, "closing quote #{closing}");
+        }
+        // English uses the system font even on hosts with a CJK symbol fallback.
+        assert!(boxes[156].1[2] < boxes[162].1[2]);
+    });
+}
+
+// WebKit 21624, macOS 26.7.3, run 49463926938. A Latin letter can
+// occupy a line by itself if the following punctuation cannot fit.
+// Check both min-content and the less constrained 23px column.
+#[test]
+fn macos_26_break_all_splits_overflowing_punctuation_in_wide_text() {
+    blitz_dom::with_webkit_26_metrics(|| {
+        let boxes = native_boxes(include_str!("webkit-boxes/break-all.html"));
+        for (index, width, height) in [(44, 16., 378.), (51, 16., 312.), (52, 23., 222.)] {
+            let rect = boxes[index].1;
+            assert_eq!((rect[2], rect[3]), (width, height), "break-all #{index}");
+        }
+    });
 }

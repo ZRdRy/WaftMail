@@ -212,6 +212,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) quantize: bool,
     /// The `BiDi` base level
     pub(crate) base_level: BidiLevel,
+    /// WAFTMAIL: keep the selected line-breaking policy for width-dependent breaks.
+    pub(crate) line_breaking: parley_engine::LineBreaking,
     /// The text of the layout
     pub(crate) text: String,
 
@@ -268,6 +270,7 @@ impl<B: Brush> Default for LayoutData<B> {
             scale: 1.,
             quantize: true,
             base_level: BidiLevel::new(0),
+            line_breaking: parley_engine::LineBreaking::default(),
             text: String::new(),
             width: 0.,
             full_width: 0.,
@@ -298,6 +301,7 @@ impl<B: Brush> LayoutData<B> {
         self.scale = 1.;
         self.quantize = true;
         self.base_level = BidiLevel::new(0);
+        self.line_breaking = parley_engine::LineBreaking::default();
         self.text.clear();
         self.width = 0.;
         self.full_width = 0.;

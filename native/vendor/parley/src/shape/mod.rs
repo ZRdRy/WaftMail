@@ -55,6 +55,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
     style_features: &'a mut Vec<SmallVec<[FontFeature; 8]>>,
 ) {
     let scale = layout.data.scale;
+    let line_breaking = layout.data.line_breaking;
 
     // Do nothing if there is no text or styles (there should always be a default style)
     if text.is_empty() || styles.is_empty() {
@@ -130,10 +131,12 @@ pub(crate) fn shape_text<'a, B: Brush>(
 
             // Items are at least one character long, therefore the item's own first character is
             // never a split point.
-            chars.next();
+            let (_, (_, mut previous)) = chars.next()?;
+            let legacy_ui = line_breaking == parley_engine::LineBreaking::WebKit26
+                && style_ui[usize::from(item_style_index)];
 
             let char_end = loop {
-                let Some(&(char_index, (byte_index, _))) = chars.peek() else {
+                let Some(&(char_index, (byte_index, current))) = chars.peek() else {
                     // End of text.
                     break char_count;
                 };
@@ -156,6 +159,14 @@ pub(crate) fn shape_text<'a, B: Brush>(
                 }
 
                 split |= shaping_splits.next_if_eq(&byte_index).is_some();
+
+                // WAFTMAIL: WebKit 21624 measures a closing double quote and the
+                // following Latin word separately in the system UI font (both en
+                // and zh-CN). Suppress the cross-boundary pair adjustment only.
+                // This does not introduce a wrap opportunity or disturb the
+                // opening quote's kerning. The newer engine kerns both pairs.
+                split |= legacy_ui && previous == '”' && current.is_ascii_alphabetic();
+                previous = current;
 
                 if split {
                     break char_index;

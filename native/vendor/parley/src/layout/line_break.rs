@@ -1111,11 +1111,10 @@ pub struct BreakLines<'a, B: Brush> {
     /// This is `f32::INFINITY` if we're breaking the line for the first time.
     step_back_max_advance: f32,
     done: bool,
-    /// WAFTMAIL: the text is Latin-1 only, which WebKit keeps in an 8-bit string: a
-    /// `word-break: break-all` word that doesn't fit even its first character on an empty line
-    /// then breaks after it even before punctuation (`firstCharacterBreakRespectingLineStart
-    /// Prohibitions`).
-    eight_bit_text: bool,
+    /// WAFTMAIL: when the first character fits but the punctuation after
+    /// it does not, WebKit 21624 allows breaking after that character even
+    /// in wide strings. Newer WebKit restricts this fallback to Latin-1.
+    allow_first_character_break: bool,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -1128,7 +1127,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         lines.lines.clear();
         lines.line_items.clear();
         lines.aligned_subtree_offsets.clear();
-        let eight_bit_text = layout.data.text.chars().all(|c| u32::from(c) <= 0xFF);
+        let allow_first_character_break = layout.data.line_breaking == parley_engine::LineBreaking::WebKit26
+            || layout.data.text.chars().all(|c| u32::from(c) <= 0xFF);
         let mut this = Self {
             layout,
             lines,
@@ -1137,7 +1137,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             prev_state: None,
             step_back_max_advance: f32::INFINITY,
             done: false,
-            eight_bit_text,
+            allow_first_character_break,
         };
         this.reset_line();
         this
@@ -1537,8 +1537,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     {
                         // WAFTMAIL: inside a `word-break: break-all` word (see
                         // `mark_break_all_opportunity`), before a character that may start a
-                        // line, or, in 8-bit text, after a line's first character when that
-                        // one may start a line (`firstCharacterBreakRespectingLineStart
+                        // line, or after the first character when the active policy and that
+                        // character allow it (`firstCharacterBreakRespectingLineStart
                         // Prohibitions`; a line that starts with punctuation keeps it up to the
                         // next character that may start one).
                         if self.state.line.x != 0.0 {
@@ -1550,7 +1550,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                     .unwrap_or_default()
                             };
                             let line_chars = self.state.line.chars;
-                            let after_first = self.eight_bit_text
+                            let after_first = self.allow_first_character_break
                                 && line_chars.end - line_chars.start == 1
                                 && parley_engine::webkit_can_break_before(char_at(
                                     &self.layout.data.shaped_text.characters()
@@ -1881,9 +1881,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
     fn finish_line(&mut self, line_idx: usize, line_height: f32, invisible: bool) -> f32 {
         // WAFTMAIL: the bottom of the previous line's content, for ruby annotations on this one
-        let previous_content_bottom = line_idx
-            .checked_sub(1)
-            .map(|i| self.lines.lines[i].metrics.content_block_max_coord);
+        let previous_metrics = line_idx.checked_sub(1).map(|i| self.lines.lines[i].metrics);
         let line = &mut self.lines.lines[line_idx];
 
         // Reset metrics for line
@@ -2020,10 +2018,28 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         // 4.94px, the others by 0.29px).
         if box_metrics.annotation_over > 0. && !invisible {
             let top = self.state.line_y as f32;
-            let allowed = match previous_content_bottom {
-                // Relative to this line's baseline, positive downwards
-                Some(bottom) => (bottom - (top + line_box_extents.over))
-                    .min(-content_box_extents.over),
+            let allowed = match previous_metrics {
+                Some(previous) => {
+                    let mut bottom = previous.content_block_max_coord;
+                    // WebKit 21624 keeps half the normal leading for ruby clearance,
+                    // even when the text baseline rounds down. A 23px line with a
+                    // 16px text box leaves 3.5px on each side. Preserve any deeper
+                    // content (fallback glyphs, inline boxes) on the previous line.
+                    let data = &self.layout.data;
+                    if previous.line_height > 0.
+                        && data.styles.first().is_some_and(|style| {
+                            matches!(style.line_height, crate::LineHeight::WholeCssNormal)
+                        })
+                        && let Some(root) = data.style_metrics.first()
+                    {
+                        let leading = root.over + root.under - root.ascent - root.descent;
+                        let normal_bottom = previous.baseline - root.over
+                            + leading * 0.5 + root.ascent + root.descent;
+                        bottom = bottom.max(normal_bottom);
+                    }
+                    // Relative to this line's baseline, positive downwards
+                    (bottom - (top + line_box_extents.over)).min(-content_box_extents.over)
+                }
                 None => -line_box_extents.over,
             };
             let scale = self.layout.data.scale.max(f32::MIN_POSITIVE);

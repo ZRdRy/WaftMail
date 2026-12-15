@@ -157,7 +157,10 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
                 for (let i = 0; i < text.length; ++i) {
                     range.setStart(text, i);
                     range.setEnd(text, i + 1);
-                    const y = range.getBoundingClientRect().top;
+                    // A range spanning a wrap may also include a zero-width
+                    // rectangle at the preceding line's end. Use the glyph.
+                    const glyph = Array.from(range.getClientRects()).find(rect => rect.width > 0);
+                    const y = (glyph || range.getBoundingClientRect()).top;
                     if (top === undefined || Math.abs(y - top) > 5) {
                         starts.push(i);
                         top = y;
@@ -169,6 +172,15 @@ final class Snapshotter: NSObject, WKNavigationDelegate {
         """
         web.evaluateJavaScript(script) { result, _ in
             let offsets = (result as? String) ?? "unavailable"
+            if let path = ProcessInfo.processInfo.environment["WAFT_BOX_SUMMARY"], let json = result as? String {
+                let file = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("webkit-lines.json")
+                do {
+                    try Data(json.utf8).write(to: file, options: .atomic)
+                } catch {
+                    FileHandle.standardError.write(Data("Cannot write WebKit line offsets\n".utf8))
+                    exit(1)
+                }
+            }
             FileHandle.standardError.write(Data("WebKit break-all UTF-16 line starts: \(offsets)\n".utf8))
             then()
         }

@@ -685,6 +685,7 @@ fn build_into_layout<B: Brush>(
     layout.data.scale = options.scale;
     layout.data.quantize = options.quantize;
     layout.data.base_level = lcx.analysis.paragraph_level();
+    layout.data.line_breaking = options.line_breaking;
     layout.data.text.push_str(text);
 
     lcx.char_style_indices.clear();
