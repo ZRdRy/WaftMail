@@ -60,7 +60,7 @@ async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, wha
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(20) {
-            let (field, picker) = this.update(cx, |app, _| (value(app), calendar(app, |c| c.shown_value()))).map_err(gone)?;
+            let (field, picker) = this.update(cx, |app, _| (value(app), calendar(app, |c| (c.shown_value(), c.describe())))).map_err(gone)?;
             return Err(format!("timed out waiting for {what}, field {field:?}, picker {picker:?}"));
         }
         cx.background_executor().timer(Duration::from_millis(30)).await;

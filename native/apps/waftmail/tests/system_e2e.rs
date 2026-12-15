@@ -179,6 +179,10 @@ fn the_hidden_window_is_let_go_and_built_again_as_it_was() {
         line(&lines, "release frame before ")["release frame before ".len()..],
         "built again where it was"
     );
+    for name in ["before", "dock"] {
+        let shot = line(&lines, &format!("release shot {name} "));
+        assert!(shot.contains(" painted true "), "the mail body must be visible in both shots: {shot}");
+    }
     let changed = line(&lines, "release dock differs ")["release dock differs ".len()..].to_owned();
     let changed: f64 = changed.trim_end_matches('%').parse().unwrap_or_else(|_| panic!("no window shot to compare: {changed}"));
     assert!(changed < 2.0, "built again, the window looks as it did ({changed}% of pixels changed)");

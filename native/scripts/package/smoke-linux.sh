@@ -47,6 +47,11 @@ if [ -z "${WAFT_X11_SESSION:-}" ]; then
   sh "$native/scripts/ci/check-release-binary.sh" --packaged --identity development "$binary"
   echo "Installed $package: $binary, $desktop"
 
+  # Finish the other install, upgrade and removal checks even if one surface
+  # stays blank. This file is shared by the otherwise isolated X sessions.
+  WAFT_SMOKE_BLANK=$(mktemp "$RUNNER_TEMP/waft-blank.XXXXXX")
+  export WAFT_SMOKE_BLANK
+  trap 'rm -f "$WAFT_SMOKE_BLANK"' EXIT
   status=0
   data=$(mktemp -d "$RUNNER_TEMP/waft-native-data.XXXXXX")
   WAFT_SMOKE_BINARY="$binary" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=deb WAFT_SMOKE_DATA="$data" \
@@ -78,6 +83,7 @@ if [ -z "${WAFT_X11_SESSION:-}" ]; then
   WAFT_SMOKE_BINARY="$unpacked/squashfs-root/AppRun" WAFT_SMOKE_OUT="$out" WAFT_SMOKE_NAME=appimage \
     "$native/scripts/ci/x11-session.sh" "$0"
   rm -rf "$unpacked"
+  [ ! -s "$WAFT_SMOKE_BLANK" ] || fail "no painted client area for: $(paste -sd, "$WAFT_SMOKE_BLANK")"
   exit 0
 fi
 
@@ -96,9 +102,28 @@ await_window() {
   done
   [ -n "$window" ] || { import -window root "$out/$shot.screen.png" || true; cat "$out/$shot.log"; fail "$shot: no window within 90 s"; }
   sleep 6
-  import -window "$window" "$out/$shot.png" || echo "::warning::$shot: no screenshot"
-  kill -0 "$pid" 2> /dev/null || fail "$shot: the installed app exited while it was shown"
-  echo "$shot: the installed app showed its window $window"
+  # A mapped X window can still be a solid black surface while the renderer
+  # starts. Check the client pixels, not the window manager's decorations.
+  local colors="" attempt painted=0
+  for attempt in $(seq 1 45); do
+    kill -0 "$pid" 2>/dev/null || fail "$shot: the installed app exited while it was shown"
+    if import -window "$window" "$out/$shot.png" && colors=$(convert "$out/$shot.png" -alpha off -gravity center -crop 80%x80%+0+0 +repage -format '%k' info:) &&
+        [[ "$colors" =~ ^[0-9]+$ ]] && (( colors > 1 )); then
+      kill -0 "$pid" 2>/dev/null || fail "$shot: the installed app exited during capture"
+      painted=$((painted + 1))
+      if (( painted == 2 )); then
+        echo "$shot: the installed app showed its window $window ($colors colors, capture $attempt)"
+        return
+      fi
+    else
+      painted=0
+    fi
+    sleep 1
+  done
+  import -window root "$out/$shot.screen.png" || true
+  kill -0 "$pid" 2>/dev/null || fail "$shot: the installed app exited during capture"
+  echo "::error::$shot: no two consecutive non-uniform client images in 45 attempts (last color count: ${colors:-unknown})"
+  printf '%s\n' "$shot" >> "${WAFT_SMOKE_BLANK:?}"
 }
 
 # A data directory from outside (kept for the upgrade) or a new one.

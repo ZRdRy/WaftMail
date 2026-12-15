@@ -1544,7 +1544,7 @@ fn search_marker_host(
         MarkerHost::Collapsed(block_id)
     };
     let mut fallback = None;
-    for (child_id, item) in items {
+    for (index, (child_id, item)) in items.iter().copied().enumerate() {
         match item {
             MarkerSearchItem::Skip => {}
             MarkerSearchItem::Space if has_blocks => {}
@@ -1563,7 +1563,23 @@ fn search_marker_host(
             MarkerSearchItem::Line => return Ok(MarkerHost::Line),
             // In 21624 the initial block of a split inline can still
             // collapse through the start of the list item.
-            MarkerSearchItem::Split(_) if crate::stylo::whole_css_metrics() => {
+            MarkerSearchItem::Split(leading) if crate::stylo::whole_css_metrics() => {
+                // When a following block supplies a line, an empty block
+                // inside the split keeps its bottom margin in the item.
+                // A following table or image stops the search instead.
+                let next = items[index + 1..]
+                    .iter()
+                    .map(|&(_, item)| item)
+                    .find(|item| !matches!(item, MarkerSearchItem::Skip | MarkerSearchItem::Space));
+                if let Some(MarkerSearchItem::Block(sibling)) = next {
+                    if matches!(marker_search_item(doc, leading), MarkerSearchItem::Block(_))
+                        && matches!(search_marker_host(doc, leading, false),
+                            Err(Some(MarkerHost::Collapsed(id))) if id == leading)
+                        && matches!(search_marker_host(doc, sibling, false), Ok(MarkerHost::Line))
+                    {
+                        return Ok(MarkerHost::Collapsed(leading));
+                    }
+                }
                 return Ok(MarkerHost::Line);
             }
             MarkerSearchItem::Split(leading) => return Ok(MarkerHost::Before(leading)),

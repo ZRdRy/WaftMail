@@ -1038,7 +1038,10 @@ async fn notch_pins(cx: &mut AsyncApp) {
 /// scripts/capture-native.sh takes it), into `WAFT_RELEASE_SHOTS`: its pixels, size and samples
 /// per pixel.
 #[cfg(target_os = "macos")]
-fn window_shot(cx: &App, name: &str) -> Option<(Vec<u8>, u32, u32, usize)> {
+fn window_shot(cx: &mut App, name: &str) -> Option<(Vec<u8>, u32, u32, usize)> {
+    // Both waits are bounded. Check that the selected body really painted at capture time.
+    let (painted, active) = on_main(cx, |app, window, _| (app.first_body_painted(), window.is_window_active()))?;
+    println!("system: release shot {name} painted {painted} active {active}");
     let dir = std::env::var("WAFT_RELEASE_SHOTS").ok()?;
     let main = super::main_window(cx)?;
     let number = super::macos::window_number(main.view as *mut _);
@@ -1062,6 +1065,15 @@ fn differs(a: &(Vec<u8>, u32, u32, usize), b: &(Vec<u8>, u32, u32, usize)) -> Op
     if (a.1, a.2, a.3) != (b.1, b.2, b.3) || a.3 == 0 {
         return None;
     }
-    let changed = a.0.chunks(a.3).zip(b.0.chunks(b.3)).filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
+    // Keep the full-image comparison. A coarse map locates differences without logging pixels.
+    let (width, height) = (a.1 as usize, a.2 as usize);
+    let mut bins = [[0usize; 4]; 4];
+    for (i, (p, q)) in a.0.chunks(a.3).zip(b.0.chunks(b.3)).enumerate() {
+        if p.iter().zip(q).any(|(x, y)| x.abs_diff(*y) > 8) {
+            bins[(i / width) * 4 / height][(i % width) * 4 / width] += 1;
+        }
+    }
+    println!("system: release dock {width}x{height} changed pixels in 4x4 grid {bins:?}");
+    let changed: usize = bins.iter().flatten().sum();
     Some(changed as f64 * 100.0 / (a.1 as f64 * a.2 as f64))
 }

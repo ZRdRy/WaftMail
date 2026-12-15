@@ -226,6 +226,22 @@ fn macos_26_wraps_quotes_and_positions_list_markers_and_ruby() {
     });
 }
 
+// macOS 26.7.3, list-marker-hosts #434, #436 and #437. The empty
+// paragraph stays at the top of the item, the next one starts 1em below.
+#[test]
+fn macos_26_empty_split_block_keeps_margin_before_the_next_paragraph() {
+    blitz_dom::with_webkit_26_metrics(|| {
+        let boxes = native_boxes(include_str!("webkit-boxes/list-marker-hosts.html"));
+        let item = boxes[434].1;
+        let empty = boxes[436].1;
+        let text = boxes[437].1;
+        assert_eq!(empty[1], item[1]);
+        assert_eq!(empty[3], 0.0);
+        assert_eq!(text[1] - empty[1], 14.5);
+        assert_eq!(item[3], 38.5);
+    });
+}
+
 #[test]
 fn fixed_percentage_columns_include_padding_and_borders() {
     // Both readers lay the tracks out inside the 400px table. With 2px

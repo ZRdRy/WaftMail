@@ -21,6 +21,8 @@ typedef void (*WaftDateChosen)(double ms);
 @interface WaftDatePickerWindow : NSWindow
 #ifdef WAFT_CALENDAR_TEST
 @property (nonatomic, strong) NSEvent *testPress;
+@property (nonatomic) NSTimeInterval testReadySince;
+@property (nonatomic) BOOL testWindowDown;
 @property (nonatomic) BOOL testDown;
 @property (nonatomic) BOOL testAction;
 #endif
@@ -54,6 +56,13 @@ typedef void (*WaftDateChosen)(double ms);
 }
 
 #ifdef WAFT_CALENDAR_TEST
+- (void)sendEvent:(NSEvent *)event
+{
+    if (event.type == NSEventTypeLeftMouseDown && self.testPress && event.eventNumber == self.testPress.eventNumber)
+        self.testWindowDown = YES;
+    [super sendEvent:event];
+}
+
 // AppKit can poll the pointer between mouseDown and mouseUp while tracking a day.
 // The test posts window events without moving the system cursor. Keep polls in
 // this window consistent with those events for the duration of that press.
@@ -251,6 +260,8 @@ void waft_date_picker_close(void *handle)
 
 // For tests/calendar_e2e.rs: a click at (x, y) points from the calendar's top left, sent to its
 // window as a person's would arrive; the picker's date; whether the window is on screen.
+static const NSTimeInterval kPressDuration = 0.04;
+
 void waft_date_picker_click(void *handle, double x, double y)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
@@ -260,13 +271,14 @@ void waft_date_picker_click(void *handle, double x, double y)
     NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
     static NSInteger pressNumber = 0;
     NSInteger number = ++pressNumber;
-    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now - 0.04
+    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:now - kPressDuration
                                    windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:1];
-    NSEvent *held = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:point modifierFlags:0 timestamp:now - 0.02
+    NSEvent *held = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:point modifierFlags:0 timestamp:now - kPressDuration / 2
                                    windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:1];
     NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point modifierFlags:0 timestamp:now
                                  windowNumber:window.windowNumber context:nil eventNumber:number clickCount:1 pressure:0];
 #ifdef WAFT_CALENDAR_TEST
+    window.testWindowDown = NO;
     window.testDown = NO;
     window.testAction = NO;
     window.testPress = down;
@@ -408,7 +420,9 @@ void waft_date_picker_describe(void *handle, char *out, unsigned long size)
                                                 locale.localeIdentifier, (unsigned long)calendar.firstWeekday, (int)NSApp.isActive,
                                                 NSWidth(frame), NSHeight(frame), picker.window.backingScaleFactor];
 #ifdef WAFT_CALENDAR_TEST
-    text = [text stringByAppendingFormat:@", picker down %d, action %d", (int)picker.window.testDown, (int)picker.window.testAction];
+    text = [text stringByAppendingFormat:@", parent key %d, visible %d, window down %d, picker down %d, action %d",
+            (int)picker.window.parentWindow.isKeyWindow, (int)picker.window.isVisible,
+            (int)picker.window.testWindowDown, (int)picker.window.testDown, (int)picker.window.testAction];
 #endif
     strlcpy(out, text.UTF8String, size);
 }
@@ -422,5 +436,19 @@ double waft_date_picker_value(void *handle)
 bool waft_date_picker_shown(void *handle)
 {
     WaftDatePicker *picker = (__bridge WaftDatePicker *)handle;
+#ifdef WAFT_CALENDAR_TEST
+    // The borderless child never becomes key. Keep the entire synthetic press,
+    // including its backdated mouseDown, after the parent has gained focus.
+    WaftDatePickerWindow *window = picker.window;
+    if (!NSApp.isActive || !window.parentWindow.isKeyWindow || !window.isVisible || window.windowNumber <= 0) {
+        window.testReadySince = 0;
+        return false;
+    }
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    if (!window.testReadySince)
+        window.testReadySince = now;
+    return now - window.testReadySince >= kPressDuration;
+#else
     return picker.window.isVisible && picker.window.parentWindow != nil;
+#endif
 }
