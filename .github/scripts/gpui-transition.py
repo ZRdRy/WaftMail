@@ -177,6 +177,8 @@ def main():
         update = checked(candidate, f"Waft_{version}_x64-setup.exe")
         subprocess.run(f'"{setup}" /S /D={installed}', check=True, timeout=150)
         current = installed / "Waft.exe"
+        with current.open("rb") as binary:
+            old_digest = hashlib.file_digest(binary, "sha256").digest()
     else:
         require(kind in ("deb", "AppImage"), "Unknown package")
         setup = checked(old, f"Waft_{previous}_amd64.{kind}")
@@ -194,6 +196,10 @@ def main():
         (stage / "Waft.app").rename(installed / "Waft.app")
     elif kind == "windows":
         subprocess.run([update, "/P", "/UPDATE", "/R"], check=True, timeout=180)
+        with current.open("rb") as binary:
+            require(hashlib.file_digest(binary, "sha256").digest() != old_digest,
+                    "NSIS did not replace the previous executable")
+        print("NSIS /P /UPDATE /R replaced the installed executable", flush=True)
     else:
         current = install_linux(update, stage, kind)
     binary = stage / "squashfs-root/usr/bin/Waft" if kind == "AppImage" else current
@@ -206,8 +212,16 @@ def main():
         (installed / "Waft.app").rename(stage / "Waft.app")
         (installed / "old.app").rename(installed / "Waft.app")
     elif kind == "windows":
-        run(installed / "uninstall.exe", "/S", "_?=" + str(installed))
+        # Like /D=, NSIS expects the last _?= directory unquoted, even with spaces.
+        # Passing argv as a list would quote the whole switch for "Waft Install".
+        uninstaller = installed / "uninstall.exe"
+        subprocess.run(f'"{uninstaller}" /S _?={installed}', check=True, timeout=150)
+        require(not current.exists(), "GPUI executable remained after uninstall")
         subprocess.run(f'"{setup}" /S /D={installed}', check=True, timeout=150)
+        with current.open("rb") as binary:
+            require(hashlib.file_digest(binary, "sha256").digest() == old_digest,
+                    "Rollback did not restore the released executable")
+        print("NSIS rollback restored the original executable bytes", flush=True)
     elif kind == "deb":
         current = install_linux(setup, installed, kind, downgrade=True)
     else:
