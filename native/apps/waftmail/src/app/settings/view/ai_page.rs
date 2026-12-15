@@ -191,8 +191,15 @@ impl WaftApp {
             AiDetail::Reply => ("AI 回复", "起草回复时可选的快捷回复、语气，以及每次都要遵守的要求"),
             AiDetail::Todos => ("待办提取", "什么时候提取待办，以及按什么规则提取"),
         };
+        let Some(page) = self.settings.ai.page.as_ref() else { return Vec::new() };
+        let button = page.button(None);
+        let bounds = button.bounds.clone();
         let back = div()
             .id("ai-detail-back")
+            .track_focus(&button.focus)
+            .focus_visible(|s| s.bg(t.wash))
+            .relative()
+            .child(gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .ml(px(-6.))
             .h(px(28.))
             .flex()
@@ -207,7 +214,9 @@ impl WaftApp {
             .hover(|s| s.bg(p.control))
             .child(icon("chevron-left", 16., BACK_BLUE))
             .child(lang.t("AI 模型"))
-            .on_click(cx.listener(|app, _, _, cx| app.show_ai_detail(None, cx)));
+            .on_click(cx.listener(|app, event: &gpui::ClickEvent, window, cx| {
+                app.show_ai_detail(None, matches!(event, gpui::ClickEvent::Keyboard(_)), window, cx)
+            }));
         let head = div()
             .mt(px(-4.))
             .flex()
@@ -445,8 +454,14 @@ impl WaftApp {
         let service = card(t, p, vec![Some(preset_row), Some(body)]);
 
         let nav_row = |id: &'static str, detail: AiDetail, title: String, summary: String, cx: &mut Context<Self>| -> AnyElement {
+            let button = page.button(Some(detail));
+            let bounds = button.bounds.clone();
             div()
                 .id(id)
+                .track_focus(&button.focus)
+                .focus_visible(|s| s.bg(p.control))
+                .relative()
+                .child(gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
                 .group(id)
                 .flex()
                 .items_center()
@@ -469,7 +484,9 @@ impl WaftApp {
                         .group_hover(id, |s| s.ml(px(2.)).mr(px(-2.)))
                         .child(icon("chevron-right", 14., t.ink_3)),
                 )
-                .on_click(cx.listener(move |app, _, _, cx| app.show_ai_detail(Some(detail), cx)))
+                .on_click(cx.listener(move |app, event: &gpui::ClickEvent, window, cx| {
+                    app.show_ai_detail(Some(detail), matches!(event, gpui::ClickEvent::Keyboard(_)), window, cx)
+                }))
                 .into_any_element()
         };
         let features_head = div()

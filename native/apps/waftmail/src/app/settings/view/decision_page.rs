@@ -664,7 +664,7 @@ impl WaftApp {
                                 .text_color(SYSTEM_BLUE)
                                 .hover(|s| s.underline())
                                 .child(lang.t("去设置"))
-                                .on_click(cx.listener(|app, _, _, cx| app.todo_rules_set_up_ai(cx))),
+                                .on_click(cx.listener(|app, _, window, cx| app.todo_rules_set_up_ai(window, cx))),
                         ),
                 ),
             );

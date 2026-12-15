@@ -13,8 +13,7 @@
 //! The sample mailbox has no mail core and no network: there the settings live in memory for
 //! the run, keys too, and 测试连接 answers as the service would without asking anything.
 //!
-//! 决策模型 and the two feature pages are drawn with their headings and say they aren't ported
-//! yet (they come with the decision model and the to-do and reply work).
+//! Keyboard navigation follows a feature onto its Back button and returns to the same row.
 
 use std::collections::HashMap;
 
@@ -82,10 +81,20 @@ pub enum AiDetail {
     Todos,
 }
 
+pub(super) struct AiButton {
+    pub focus: gpui::FocusHandle,
+    pub bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+}
+
+fn arrival(from: Option<AiDetail>, to: Option<AiDetail>, keyboard: bool) -> Option<Option<AiDetail>> {
+    keyboard.then_some(if to.is_some() { None } else { from })
+}
+
 /// The page while it is shown (the dialog's AI state).
 pub struct AiPage {
     pub pane: AiPane,
     pub detail: Option<AiDetail>,
+    buttons: [AiButton; 3],
     /// How many times another page (the main page or a feature page) arrived, and from which
     /// side the last one came (`AI_PAGE`: 1 for a feature page, -1 back to the main page);
     /// none when opened.
@@ -105,7 +114,7 @@ pub struct AiPage {
     /// `lastTestedKey`.
     last_tested_key: String,
     /// `aiPageScroll`: where the AI page was left for a feature's page.
-    page_scroll: gpui::Point<gpui::Pixels>,
+    pub(super) page_scroll: gpui::Point<gpui::Pixels>,
     /// `AnimatePresence mode="wait"`: the page going (the main page or a feature's), the side
     /// it goes to, and since when; the next one arrives once it has gone.
     pub leaving: Option<(Option<AiDetail>, f32, std::time::Instant)>,
@@ -124,6 +133,23 @@ pub(super) fn instant_key(since: std::time::Instant) -> u64 {
 }
 
 impl AiPage {
+    pub(super) fn button(&self, target: Option<AiDetail>) -> &AiButton {
+        &self.buttons[match target { None => 0, Some(AiDetail::Reply) => 1, Some(AiDetail::Todos) => 2 }]
+    }
+
+    pub(super) fn visible_buttons(&self) -> &[AiButton] {
+        if self.leaving.is_some() {
+            &[]
+        } else if self.detail.is_some() {
+            &self.buttons[..1]
+        } else if self.pane == AiPane::Assistant {
+            &self.buttons[1..]
+        } else {
+            &[]
+        }
+    }
+
+
     pub fn fields(&self) -> [&Entity<Field>; 3] {
         [&self.base_url, &self.model, &self.key]
     }
@@ -240,22 +266,21 @@ impl WaftApp {
                 cx.notify();
             }),
         ];
-        let focus_key = !cfg.has_api_key && cfg.provider_preset != "ollama";
-        if focus_key {
-            let handle = key.read(cx).focus_handle(cx);
-            window.focus(&handle, cx);
-        }
         // `setAiDetail`: 编辑快捷回复与语气 and the to-do settings open on their page.
         let detail = match self.settings.tab.as_str() {
             "aiReply" => Some(AiDetail::Reply),
             "aiTodos" => Some(AiDetail::Todos),
             _ => None,
         };
+        if detail.is_none() && !cfg.has_api_key && cfg.provider_preset != "ollama" {
+            window.focus(&key.read(cx).focus_handle(cx), cx);
+        }
         // 决策模型's and 待办提取's fields (settings/decision.rs).
         self.mount_decision_page(window, cx);
         self.settings.ai.page = Some(AiPage {
             pane: AiPane::Assistant,
             detail,
+            buttons: std::array::from_fn(|_| AiButton { focus: cx.focus_handle(), bounds: Default::default() }),
             arrived: None,
             enabled: cfg.enabled,
             preset: if cfg.provider_preset.is_empty() { "deepseek".into() } else { cfg.provider_preset.clone() },
@@ -335,12 +360,17 @@ impl WaftApp {
         }
     }
 
-    /// A feature row (`openAiDetail`), or back to AI 模型 (`closeAiDetail`). The focus stays
-    /// where it is: the dialog has no keyboard (Tab) navigation to come by.
-    pub(super) fn show_ai_detail(&mut self, detail: Option<AiDetail>, cx: &mut Context<Self>) {
+    /// Keep focus inside Settings during the exit. Keyboard activation also
+    /// focuses the destination control without changing the restored scroll.
+    pub(super) fn show_ai_detail(&mut self, detail: Option<AiDetail>, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.ai.page.as_mut() else { return };
         if page.detail == detail {
             return;
+        }
+        let target = arrival(page.detail, detail, keyboard);
+        self.settings.tab_select = None;
+        if let Some(focus) = &self.settings.focus {
+            window.focus(focus, cx);
         }
         let side = if detail.is_some() { 1. } else { -1. };
         // `AI_PAGE.leave`: the page on screen fades out towards the other side first (120ms),
@@ -353,9 +383,9 @@ impl WaftApp {
         page.detail = detail;
         let left = page.leaving.map(|l| l.2);
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AI_PAGE_LEAVE).await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 let Some(page) = app.settings.ai.page.as_mut() else { return };
                 if page.leaving.map(|l| l.2) != left {
                     return;
@@ -366,6 +396,9 @@ impl WaftApp {
                 // `PageArrival`: a feature's page from its top, the AI page where it was left.
                 let to = if page.detail.is_some() { gpui::Point::default() } else { page.page_scroll };
                 app.settings.scroll.set_offset(to);
+                if let Some(target) = target {
+                    window.focus(&page.button(target).focus, cx);
+                }
                 cx.notify();
             });
         })
@@ -662,6 +695,16 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, req: SaveAiConfi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_follows_ai_feature_and_back_but_pointer_does_not() {
+        for detail in [AiDetail::Reply, AiDetail::Todos] {
+            assert_eq!(arrival(None, Some(detail), true), Some(None));
+            assert_eq!(arrival(Some(detail), None, true), Some(Some(detail)));
+            assert_eq!(arrival(None, Some(detail), false), None);
+            assert_eq!(arrival(Some(detail), None, false), None);
+        }
+    }
 
     #[test]
     fn local_models_need_no_key_and_only_https_reaches_elsewhere() {

@@ -1049,12 +1049,16 @@ impl WaftApp {
         enum Stop {
             Field(gpui::Entity<super::field::Field>),
             Select(&'static str),
+            AiButton(gpui::FocusHandle),
         }
         let selects = DRAWN_SELECTS.with(|d| d.borrow().clone());
         let drawn = self.settings.select_bounds.borrow().clone();
         let mut stops: Vec<(Stop, Option<gpui::Bounds<gpui::Pixels>>)> =
             super::field::tab_order().into_iter().map(|f| { let b = f.read(cx).drawn_bounds(); (Stop::Field(f), b) }).collect();
         stops.extend(selects.into_iter().map(|id| (Stop::Select(id), drawn.get(id).copied())));
+        if let Some(page) = &self.settings.ai.page {
+            stops.extend(page.visible_buttons().iter().map(|b| (Stop::AiButton(b.focus.clone()), b.bounds.get())));
+        }
         let order = super::field::document_order(&stops.iter().map(|(_, b)| *b).collect::<Vec<_>>());
         let stops: Vec<(Stop, Option<gpui::Bounds<gpui::Pixels>>)> = {
             let mut slots: Vec<Option<(Stop, Option<gpui::Bounds<gpui::Pixels>>)>> = stops.into_iter().map(Some).collect();
@@ -1064,6 +1068,7 @@ impl WaftApp {
         let focused = stops.iter().position(|(stop, _)| match stop {
             Stop::Field(f) => f.read(cx).is_focused(window),
             Stop::Select(id) => select == Some(id),
+            Stop::AiButton(focus) => focus.is_focused(window),
         });
         let Some((next, bounds)) = super::field::tab_target(stops.len(), focused, back).and_then(|ix| stops.into_iter().nth(ix)) else { return };
         match next {
@@ -1072,6 +1077,10 @@ impl WaftApp {
                 let handle = gpui::Focusable::focus_handle(field.read(cx), cx);
                 window.focus(&handle, cx);
                 field.update(cx, |f, cx| f.select_all(cx));
+            }
+            Stop::AiButton(focus) => {
+                self.settings.tab_select = None;
+                window.focus(&focus, cx);
             }
             Stop::Select(id) => {
                 self.settings.tab_select = Some((id, true));

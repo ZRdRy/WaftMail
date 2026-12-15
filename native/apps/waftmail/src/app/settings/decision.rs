@@ -970,8 +970,11 @@ impl WaftApp {
     }
 
     /// The banner's 去设置: back to AI 模型 (`onSetUpAi`).
-    pub(super) fn todo_rules_set_up_ai(&mut self, cx: &mut Context<Self>) {
-        self.show_ai_detail(None, cx);
+    pub(super) fn todo_rules_set_up_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings.ai.page.as_mut() {
+            page.page_scroll = Default::default();
+        }
+        self.show_ai_detail(None, false, window, cx);
     }
 }
 
