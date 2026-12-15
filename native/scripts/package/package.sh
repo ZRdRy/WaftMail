@@ -234,10 +234,9 @@ const env = process.env;
 const desktop = JSON.parse(readFileSync(join(env.REPO, "src-tauri/tauri.conf.json"), "utf8"));
 const src = (p) => join(env.REPO, "src-tauri", p);
 const bundle = desktop.bundle;
-// NSIS's /P progress UI is not /S. Tauri calls MUI_LANGDLL_DISPLAY
-// even for /P /UPDATE. Keep the initial six-language selector, but let MUI
-// reuse the language saved by the previous installer (including /S).
-// Keep the desktop hook intact and change only the native package's copy.
+// A previous silent install may not have saved its MUI language. The GPUI
+// template handles this before the first installer page, when install hooks
+// cannot yet run. Keep the desktop's six-language selector on interactive installs.
 const desktopHook = readFileSync(src(bundle.windows.nsis.installerHooks), "utf8");
 const postInstall = "!macro NSIS_HOOK_POSTINSTALL";
 if (desktopHook.split(postInstall).length !== 2) throw new Error("Expected one NSIS post-install hook");
@@ -282,6 +281,7 @@ const config = {
       webviewInstallMode: { type: "skip" },
       nsis: {
         ...bundle.windows.nsis,
+        template: join(env.REPO, "native/scripts/package/nsis/installer.nsi"),
         installerHooks,
         installerIcon: src(bundle.windows.nsis.installerIcon),
         uninstallerIcon: src(bundle.windows.nsis.uninstallerIcon),
