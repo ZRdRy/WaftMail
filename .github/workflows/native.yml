@@ -73,7 +73,7 @@ jobs:
         continue-on-error: true
         run: swift scripts/ci/macos-display.swift 1920 1080
       - name: Prepare Linux Secret Service
-        if: runner.os == 'Linux' && contains(matrix.gaps, 'upgrade')
+        if: runner.os == 'Linux' && (contains(matrix.gaps, 'upgrade') || contains(matrix.gaps, 'first-run'))
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev libdbus-1-dev pkg-config gnome-keyring dbus-x11
@@ -104,6 +104,14 @@ jobs:
           shared-key: native
           key: native-${{ matrix.target }}
           cache-on-failure: true
+      - name: Confirm first launch gets the offline desktop mailbox exactly once
+        if: contains(matrix.gaps, 'first-run')
+        run: |
+          cargo test --release --locked -p waftmail-core --lib -- --exact \
+            identity::tests::new_desktop_profile_gets_the_builtin_mailbox_once \
+            identity::tests::takeover_refuses_partial_restores_and_allows_retry \
+            2>&1 | tee "$RUNNER_TEMP/first-run.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/first-run.log"
       - name: Guard incomplete restores and reopen existing mailboxes
         if: contains(matrix.gaps, 'upgrade')
         run: |

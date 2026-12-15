@@ -79,7 +79,7 @@ def outstanding(message):
         "apple": ("macOS (Apple silicon)", *MACS["macOS (Apple silicon)"], {"upgrade", "pre", "fonts"}),
         "intel": ("macOS (Intel)", *MACS["macOS (Intel)"], {"upgrade", "share", "fonts"}),
         "windows": ("Windows (x64)", "windows-2025", "x86_64-pc-windows-msvc", {"upgrade", "explorer"}),
-        "linux": ("Linux (x64)", "ubuntu-24.04", "x86_64-unknown-linux-gnu", {"upgrade"}),
+        "linux": ("Linux (x64)", "ubuntu-24.04", "x86_64-unknown-linux-gnu", {"upgrade", "first-run"}),
     }
     matrix, packages = [], []
     for key, (name, runner, target, checks) in platforms.items():

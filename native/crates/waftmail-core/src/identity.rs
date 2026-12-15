@@ -115,8 +115,12 @@ pub(crate) fn open_desktop_database(dir: &std::path::Path) -> Result<crate::db::
                     return Err(incomplete.into());
                 }
             }
-            // New installation. No previous mailbox or recovery files.
-            return Database::open(path);
+            // Only the production profile's first launch gets the desktop's
+            // offline welcome mail. Never seed a test profile or an existing
+            // database, even when a restore left no accounts in that database.
+            let db = Database::open(path)?;
+            db.seed_demo_if_empty()?;
+            return Ok(db);
         }
         Err(e) => return Err(e.to_string()),
         Ok(info) if info.is_file() && info.len() == 0 => return Err(incomplete.into()),
@@ -321,6 +325,23 @@ mod tests {
         let dir = base.join(format!("takeover-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn new_desktop_profile_gets_the_builtin_mailbox_once() {
+        let dir = takeover_dir();
+        drop(open_desktop_database(&dir).unwrap());
+        let first = testing::snapshot(&dir).unwrap();
+        assert_eq!(first.tables["accounts"].len(), 1);
+        assert!(first.tables["accounts"][0].contains("demo-waftmail"));
+        assert!(first.tables["messages"].len() >= 6);
+        assert!(first.tables["messages"].iter().any(|row| row.contains("demo-msg-phishing")));
+        drop(open_desktop_database(&dir).unwrap());
+        let reopened = testing::snapshot(&dir).unwrap();
+        for table in ["accounts", "messages", "threads", "message_bodies", "attachments"] {
+            assert_eq!(reopened.tables[table], first.tables[table]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
