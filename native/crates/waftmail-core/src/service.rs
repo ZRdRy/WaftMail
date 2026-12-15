@@ -270,7 +270,7 @@ impl Core {
         })
     }
 
-    /// `start_oauth_account`: Outlook or Gmail sign-in in the
+    /// `start_oauth_account`: Outlook sign-in or existing Gmail reauthorization in the
     /// default browser with PKCE and a loopback callback on 127.0.0.1, waiting up to two
     /// minutes. A new account is added and synced; with `reauthorize_id`, that account gets
     /// fresh tokens. The client ids are the desktop's (`WAFT_GMAIL_CLIENT_ID` /
@@ -578,6 +578,48 @@ mod tests {
         shared::<crate::Subscription>();
     }
 
+    #[tokio::test]
+    async fn gmail_blocks_new_oauth_but_keeps_existing_reauthorization_pending_approval() {
+        use crate::mail::oauth::start_pkce_oauth_login;
+        use tauri_plugin_opener::OpenerExt;
+
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let app = tauri::AppHandle::new(PathBuf::new());
+        let (sent, opened) = std::sync::mpsc::channel();
+        // Stop at the browser boundary. No browser, token exchange or credential store.
+        app.opener().set_handler(Some(Arc::new(move |url| {
+            let url = url::Url::parse(url).unwrap();
+            let client = url.query_pairs().find(|(k, _)| k == "client_id").unwrap().1.into_owned();
+            sent.send((url.host_str().unwrap().to_owned(), client)).unwrap();
+            Err(std::io::Error::other("fixture stopped before browser launch"))
+        })));
+        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, None).await;
+        assert_eq!(result.unwrap_err(), "当前版本未启用 Google 登录。");
+        assert!(opened.try_recv().is_err());
+        assert!(db.list_accounts().unwrap().is_empty());
+
+        let account = Account {
+            id: "saved-gmail".into(),
+            email: "saved@example.test".into(),
+            display_name: "Saved".into(),
+            provider: ProviderKind::Gmail,
+            auth_method: AuthMethod::Oauth,
+            color: "#0090FF".into(),
+            signature: String::new(),
+            server_config: ServerConfig { oauth_client_id: Some("saved-client".into()), ..Default::default() },
+            capabilities: crate::providers::presets::capabilities_for(&ProviderKind::Gmail),
+            needs_reauth: true,
+            last_synced_at: None,
+            unread_count: 0,
+            created_at: 0,
+        };
+        db.insert_account(&account).unwrap();
+        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, Some(account.id.clone())).await;
+        assert!(result.unwrap_err().contains("fixture stopped before browser launch"));
+        assert_eq!(opened.try_recv().unwrap(), ("accounts.google.com".to_owned(), "saved-client".to_owned()));
+        assert!(db.get_account(&account.id).unwrap().unwrap().needs_reauth);
+    }
+
     /// OAuth sign-in as the desktop runs it, without a network: the sign-in page goes to the
     /// URL opener (here the test instead of the default browser), and the loopback callback
     /// is answered as a browser would after the user declined.
@@ -654,7 +696,8 @@ mod tests {
 
         let gmail = Core::provider_presets().into_iter().find(|p| p.id == ProviderKind::Gmail).unwrap();
         assert_eq!(gmail.auth_method, AuthMethod::Password);
-        assert_eq!(gmail.oauth_configured, option_env!("WAFT_GMAIL_CLIENT_ID").is_some_and(|id| !id.trim().is_empty()));
+        assert_eq!(gmail.oauth_configured, crate::GMAIL_OAUTH_APPROVED
+            && option_env!("WAFT_GMAIL_CLIENT_ID").is_some_and(|id| !id.trim().is_empty()));
         let signing_in = core.start_oauth_account(ProviderKind::Gmail, None, None);
         if gmail.oauth_configured {
             let reply = answer(ProviderKind::Gmail, "/oauth/callback?error=access_denied&state={state}".into());

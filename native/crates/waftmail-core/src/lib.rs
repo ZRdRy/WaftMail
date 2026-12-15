@@ -38,7 +38,8 @@ mod app {
         pub mod domain_icon;
 
         pub(crate) fn new_gmail_oauth_enabled() -> bool {
-            crate::mail::oauth::configured_client_id(&crate::models::ProviderKind::Gmail).is_some()
+            crate::GMAIL_OAUTH_APPROVED
+                && crate::mail::oauth::configured_client_id(&crate::models::ProviderKind::Gmail).is_some()
         }
     }
 }
@@ -90,6 +91,10 @@ use shim::http;
 
 pub use app::models;
 pub use app::security::LinkPreview;
+
+/// Keep new Gmail sign-ins off until Google approves the requested scopes.
+/// Existing OAuth accounts still need their client ID for reauthorization.
+pub const GMAIL_OAUTH_APPROVED: bool = false;
 
 mod api;
 mod events;

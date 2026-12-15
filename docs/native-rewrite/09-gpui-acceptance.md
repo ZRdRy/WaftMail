@@ -24,7 +24,7 @@
 | [#94 Outlook 邮箱地址](https://github.com/peng2132/WaftMail/issues/94) | 新登录优先采用 Microsoft Graph 明确标记的主 SMTP 地址，忽略次要别名。旧账号下次正常重新授权成功时，若微软确认了不同的主地址，侧栏、账号设置和命令面板可单独显示它。登录、发件和 WebDAV 绑定不变。 | 未强制重新授权。未获取主地址前仍显示旧值。缺少主地址标记时仍依赖微软返回的邮件地址或登录名。 |
 | [#98 亿邮重复副本](https://github.com/peng2132/WaftMail/issues/98) | 自定义 IMAP 使用 `eyoumail.net` 或其子域的 SMTP 时，保留本地已发送副本和 Message-ID，等待服务器同步接管，不另排 IMAP 追加任务。旧版已投递邮件的副本任务到期时也不再追加。 | 需确认服务器实际归档且保留 Message-ID。未清理历史重复邮件，未推断自定义域名对应的托管商。 |
 | [#99 翻译与 WebDAV](https://github.com/peng2132/WaftMail/issues/99) | 设置里的 Google 翻译可免密钥使用。正文选区菜单新增「复制并打开必应翻译」，只打开空白翻译页，由用户粘贴。首次添加邮箱可从 WebDAV 恢复，先预览加密配置，再确认同步。 | 必应为网页入口，未接入匿名批量 API。登录凭据另需事先启用加密备份并保存恢复密钥。未验证手机端自动恢复，也不能代替旧版原地升级。 |
-| [#100 Gmail 授权](https://github.com/peng2132/WaftMail/issues/100) | 配置 `WAFT_GMAIL_CLIENT_ID` 的 GPUI 构建优先打开浏览器进行 Google 授权，仍可选择 IMAP 应用专用密码。 | 未配置客户端 ID 时只有应用专用密码。需要验证实际打包配置、Google 应用审核与授权、首次同步和刷新。是否需要额外验证由 Google 决定。 |
+| [#100 Gmail 授权](https://github.com/peng2132/WaftMail/issues/100) | Google 审核通过前，GPUI 新增 Gmail 账号仅提供 IMAP 应用专用密码。即使构建时填入 `WAFT_GMAIL_CLIENT_ID`，界面和后端也不会开启新增 OAuth。保留登录实现、已有账号重新授权及刷新逻辑。 | 审核通过后再显式启用 `native/crates/waftmail-core/src/lib.rs` 中的 `GMAIL_OAUTH_APPROVED`，核对客户端 ID，并验收授权、首次同步及刷新。 |
 
 本机检查使用 `cargo check --release --offline --locked -p waftmail-native -p waftmail-core --tests`，覆盖未配置和合成客户端 ID 两种构建配置。该命令只检查编译，不执行测试。未访问真实邮箱或发送邮件。
 
@@ -33,6 +33,8 @@
 - 邮件核心通过 5 项，失败和忽略均为 0，过滤 440 项。Outlook 3 项覆盖主地址、回退和旧账号显示记录的保留与清理。亿邮 2 项覆盖本地与服务器先后到达、旧队列及失败重试时保留正文与附件。
 - GPUI 通过 5 项，失败和忽略均为 0，过滤 390 项。Gmail 2 项覆盖模拟配置下的方式选择和键盘焦点顺序。翻译与 WebDAV 3 项覆盖命令搜索、必应入口网址和恢复表单的展开条件。
 - 仅使用合成输入和内存数据库，未运行既有 OAuth 回调或真实窗口用例。未实测服务商登录、发信与归档、在线翻译、WebDAV 跨设备恢复或旧版本安装升级。
+
+12 月 15 日 21:02，关闭 #100 新增 OAuth 入口后，在本机使用合成 Google 客户端 ID，按 `--exact` 仅运行两条新用例，均通过。GPUI 的 `gmail_gallery_offers_only_app_passwords_pending_approval` 核对 Gmail 预设和默认表单。邮件核心的 `gmail_blocks_new_oauth_but_keeps_existing_reauthorization_pending_approval` 核对新登录在打开浏览器前被拒绝，现有账号仍使用已存客户端 ID 发起重新授权。测试在模拟浏览器入口停止，未访问 Google、交换令牌或读取真实邮箱。
 
 ## 第十二轮后的修正和复测范围
 

@@ -2448,7 +2448,7 @@ impl WaftApp {
                 );
             }
             form = form.child(methods);
-        } else if gmail {
+        } else if gmail && waftmail_core::GMAIL_OAUTH_APPROVED {
             form = form.child(div().text_size(px(12.)).text_color(t.ink_2).child(lang.t("当前版本未启用 Google 登录。")));
         }
         let form = form.child(info);
@@ -2777,6 +2777,15 @@ mod tests {
                 assert_eq!(gmail_tab(Some(next), imap, true), current);
             }
         }
+    }
+
+    #[test]
+    fn gmail_gallery_offers_only_app_passwords_pending_approval() {
+        let gmail = waftmail_core::Core::provider_presets().into_iter().find(|p| p.id == ProviderKind::Gmail).unwrap();
+        assert!(!gmail.oauth_configured);
+        assert!(!uses_browser(&gmail, false));
+        assert!(!uses_browser(&gmail, true));
+        assert_eq!(short_label("gmail"), Some(("Gmail", Some("应用专用密码"))));
     }
 
     #[test]
