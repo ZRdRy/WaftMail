@@ -63,13 +63,21 @@ jobs:
                   raise SystemExit("Unexpected source workflow")
               sha = run["head_sha"]
               subprocess.run(["git","merge-base","--is-ancestor",sha,"HEAD"], check=True)
-              subprocess.run(["git","diff","--exit-code","--quiet",sha,"HEAD","--","native","src-tauri",
-                              "src","pnpm-lock.yaml","package.json"],check=True)
+              # A frozen platform run can finish after another commit. Require
+              # the exact expected artifact revision and display it on each job.
+              revision = request.get("revision")
+              if revision is not None and revision != sha:
+                  raise SystemExit("Package source differs from the pinned revision")
+              if revision is None:
+                  subprocess.run(["git","diff","--exit-code","--quiet",sha,"HEAD","--","native","src-tauri",
+                                  "src","pnpm-lock.yaml","package.json"],check=True)
+              if subprocess.check_output(["git","show",sha+":package.json"]) != Path("package.json").read_bytes():
+                  raise SystemExit("Candidate version manifest changed")
               name = f"waftmail-native-package-production-{target}"
               artifacts = api(f"actions/runs/{source}/artifacts?name={name}")["artifacts"]
               if len(artifacts) != 1 or artifacts[0]["expired"]:
                   raise SystemExit("Missing GPUI inspection package")
-              rows.append(dict(kind=kind,runner=runner,name=name,asset=asset,source=str(source)))
+              rows.append(dict(kind=kind,runner=runner,name=name,asset=asset,source=str(source),revision=sha[:10]))
           if not rows:
               raise SystemExit("No paths requested")
           with open(os.environ["GITHUB_OUTPUT"],"a") as output:
@@ -77,7 +85,7 @@ jobs:
               print("matrix=" + json.dumps({"include":rows}), file=output)
           PY
   transition:
-    name: Installed upgrade and rollback (${{ matrix.kind }})
+    name: Installed upgrade and rollback (${{ matrix.kind }}, ${{ matrix.revision }})
     needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
