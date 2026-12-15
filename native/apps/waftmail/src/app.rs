@@ -409,8 +409,9 @@ impl WaftApp {
         list_perf::phase("updater started");
         if let Some(id) = options.select {
             app.select_thread(&id);
-        } else {
-            // `refreshThreads` as the list first loads: wide, its first conversation opens.
+        } else if !crate::system::release::restoring_view(cx) {
+            // A cold start opens the first conversation. On rebuild, avoid racing
+            // the saved selection with an unrelated detail read and body layout.
             app.open_first_at_start();
         }
         list_perf::phase("first conversation asked for");

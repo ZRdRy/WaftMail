@@ -1040,7 +1040,12 @@ async fn notch_pins(cx: &mut AsyncApp) {
 #[cfg(target_os = "macos")]
 fn window_shot(cx: &mut App, name: &str) -> Option<(Vec<u8>, u32, u32, usize)> {
     // Both waits are bounded. Check that the selected body really painted at capture time.
-    let (painted, active) = on_main(cx, |app, window, _| (app.first_body_painted(), window.is_window_active()))?;
+    let (painted, active, geometry) = on_main(cx, |app, window, _| {
+        (app.first_body_painted(), window.is_window_active(), app.release_reader_geometry())
+    })?;
+    if let Some(values) = geometry {
+        println!("system: release geometry {name} {values:?}");
+    }
     println!("system: release shot {name} painted {painted} active {active}");
     let dir = std::env::var("WAFT_RELEASE_SHOTS").ok()?;
     let main = super::main_window(cx)?;

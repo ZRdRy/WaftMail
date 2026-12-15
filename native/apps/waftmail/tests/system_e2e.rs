@@ -200,7 +200,14 @@ fn the_hidden_window_is_let_go_and_built_again_as_it_was() {
         std::io::stdout(),
         "[system-e2e] Dock {width}x{height} painted {painted}/2, active {active:?}, changed {changed:.2}%, 4x4 {bins:?}"
     );
+    let geometry = ["before", "dock"].map(|name| {
+        let prefix = format!("release geometry {name} ");
+        let values: [i32; 6] = serde_json::from_str(&line(&lines, &prefix)[prefix.len()..]).expect("painted reader geometry");
+        let _ = writeln!(std::io::stdout(), "[system-e2e] reader {name} {values:?}");
+        values
+    });
     assert!(changed < 2.0, "built again, the window looks as it did ({changed}% of pixels changed)");
+    assert_eq!(geometry[0], geometry[1], "painted body origin, size, scroll and extent after Dock restore");
     assert_eq!(line(&lines, "release menu bar let go "), "release menu bar let go true chose open true");
     assert_eq!(line(&lines, "release back by menu bar "), format!("release back by menu bar true shown true {before}"));
     let notified = line(&lines, "release back by notification ");

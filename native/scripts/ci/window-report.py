@@ -54,6 +54,11 @@ def report(lines):
             result["images"] = dict(requests=[int(images[2]), int(images[4])],
                                     answers=[int(images[1]), int(images[3])],
                                     heights=[float(images[5]), float(images[6])])
+        reader = re.fullmatch(
+            r"\[system-e2e\] reader (before|dock) (\[-?\d+(?:, -?\d+){5}\])", line)
+        if reader:
+            keys = ("x", "y", "width", "height", "scroll", "extent")
+            result.setdefault("reader", {})[reader[1]] = dict(zip(keys, json.loads(reader[2])))
         dock = re.fullmatch(
             r"\[system-e2e\] Dock (\d+)x(\d+) painted (\d)/2, active \[(true|false), (true|false)\], "
             r"changed (\d+\.\d{2})%, 4x4 (\[(?:\[\d+(?:, \d+){3}\], ){3}\[\d+(?:, \d+){3}\]\])", line)

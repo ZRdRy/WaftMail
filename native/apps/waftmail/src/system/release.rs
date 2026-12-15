@@ -113,6 +113,12 @@ fn core(cx: &App) -> Option<Core> {
     cx.try_global::<super::System>().and_then(|s| s.core.clone())
 }
 
+/// A rebuild has its own selection, including an intentionally empty reader.
+/// The handoff is consumed by `built` after the new window has been created.
+pub(crate) fn restoring_view(cx: &App) -> bool {
+    cx.try_global::<Release>().is_some_and(|release| release.building && release.view.is_some())
+}
+
 fn is_released(cx: &App) -> bool {
     cx.try_global::<super::System>().is_some_and(|s| s.released)
 }

@@ -288,6 +288,27 @@ impl WaftApp {
         self.toast_titles().iter().filter(|t| **t == text).count()
     }
 
+    /// Position of the selected body in the last paint, plus the measured
+    /// column, height, scroll position and extent. Keep the diagnostic numeric.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_reader_geometry(&self) -> Option<[i32; 6]> {
+        let view = self.reader.thread.as_ref()?;
+        if self.selected.as_deref() != Some(view.thread_id.as_str()) {
+            return None;
+        }
+        let body = self.reader_bodies().next()?.borrow();
+        let origin = body.to_window(0., 0.)?;
+        let layout = body.doc.reader_layout();
+        Some([
+            f32::from(origin.x),
+            f32::from(origin.y),
+            layout.column_width,
+            layout.frame_height,
+            -f32::from(self.reader_scroll.offset().y),
+            f32::from(self.reader_scroll.max_offset().y),
+        ].map(|v| v.round() as i32))
+    }
+
     /// `--demo system-release`: somewhere other than where the window opens, for the window
     /// built again to come back to: a mailbox's Inbox (step 0), its third conversation (1),
     /// the list and the letter scrolled (2).

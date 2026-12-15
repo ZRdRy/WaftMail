@@ -1153,13 +1153,28 @@ impl WaftApp {
 
     /// The scrolling part of the reader for the open conversation.
     pub(super) fn render_thread(&self, th: &Thread, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.reader.thread.as_ref().filter(|v| v.thread_id == th.id);
+        let gutter = gutter_px(&Source::Div(&self.reader_scroll));
+        // The first layout of a body can change overflow (especially on Dock
+        // rebuild, with an empty scroll handle). GPUI measures it in prepaint,
+        // after the column and thumb were built from the previous extent.
+        let first_paint = view.is_some_and(|v| {
+            v.cards.iter().filter_map(|c| c.body.as_ref()).any(|b| b.borrow().first_painted().is_none())
+        });
         let scroll = div()
+            .when(first_paint, |d| {
+                let handle = self.reader_scroll.clone();
+                d.on_children_prepainted(move |_, window, _| {
+                    if gutter_px(&Source::Div(&handle)) != gutter {
+                        window.request_animation_frame();
+                    }
+                })
+            })
             .id("reader-scroll")
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.reader_scroll)
-            .pr(gutter_px(&Source::Div(&self.reader_scroll)));
-        let view = self.reader.thread.as_ref().filter(|v| v.thread_id == th.id);
+            .pr(gutter);
         if let Some(view) = view.filter(|v| v.flat()) {
             return scroll.child(self.flat_message(th, &view.cards[0], cx)).into_any_element();
         }
