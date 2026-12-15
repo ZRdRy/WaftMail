@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreImage
 import Vision
 
 let afterLanguageChange = CommandLine.arguments.last == "--after-language-change"
@@ -29,6 +30,7 @@ func fail(_ message: String) -> Never {
 struct VisibleText {
     let candidate: VNRecognizedText
     let box: CGRect
+    let frame: CGRect
     var name: String { candidate.string }
     var point: CGPoint { CGPoint(x: box.midX, y: box.midY) }
 }
@@ -58,7 +60,7 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = recognitionLanguages
-    request.customWords = ["Waft", "Ask AI", "Configure AI"]
+    request.customWords = ["Waft", "Ask AI", "Configure AI", "API", "Paste API key"]
     do {
         try VNImageRequestHandler(url: path).perform([request])
     } catch {
@@ -72,7 +74,40 @@ func capture(_ name: String = "failure", desktop: Bool = false) -> [VisibleText]
             y: frame.minY + frame.height * (1 - rect.maxY),
             width: frame.width * rect.width,
             height: frame.height * rect.height
-        ))
+        ), frame: frame)
+    }
+}
+
+// On a 1x desktop Vision can confuse the capital I in the API field with
+// a lowercase L. Read the same pixels at higher resolution inside the card.
+// Keep the exact field labels, and never count the Ask AI title as proof.
+func magnifiedCard(_ title: VisibleText) -> [VisibleText] {
+    guard let image = CIImage(contentsOf: snapshot) else { return [] }
+    let capturedFrame = title.frame
+    let scale = image.extent.width / capturedFrame.width
+    let rect = CGRect(x: (title.box.minX - capturedFrame.minX - 48) * scale,
+                      y: (capturedFrame.maxY - title.box.maxY - 220) * scale,
+                      width: 348 * scale, height: 246 * scale).intersection(image.extent)
+    guard !rect.isEmpty else { return [] }
+    let zoom = image.cropped(to: rect).transformed(by: CGAffineTransform(
+        translationX: -rect.minX, y: -rect.minY)).applyingFilter(
+            "CILanczosScaleTransform", parameters: ["inputScale": 3.0, "inputAspectRatio": 1.0])
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = recognitionLanguages
+    request.customWords = ["Configure AI", "Paste API key", "API"]
+    do {
+        try VNImageRequestHandler(ciImage: zoom).perform([request])
+    } catch {
+        fail("Could not read the selected card: \(error)")
+    }
+    return (request.results ?? []).compactMap { item in
+        guard let candidate = item.topCandidates(1).first else { return nil }
+        let b = item.boundingBox
+        let box = CGRect(x: capturedFrame.minX + (rect.minX + b.minX * rect.width) / scale,
+                         y: capturedFrame.maxY - (rect.minY + b.maxY * rect.height) / scale,
+                         width: b.width * rect.width / scale, height: b.height * rect.height / scale)
+        return VisibleText(candidate: candidate, box: box, frame: capturedFrame)
     }
 }
 
@@ -287,11 +322,13 @@ let nativeMenu = { (lines: [VisibleText]) in
 guard !nativeMenu(capture(desktop: true)) else { fail("A WebKit menu covered the Waft menu.") }
 click(ai)
 // With no AI service yet, the card sets one up in place (a key field); otherwise it links to settings.
-_ = settled("Ask AI did not open its compact card") {
-    $0.first {
-        hasLabel($0, ["configure ai", "configure al", "配置 ai", "配置 al",
-                      "paste api key", "paste al key", "粘贴 api 密钥", "粘贴 al 密钥"])
-    }
+let cardLabels: Set<String> = ["configure ai", "configure al", "配置 ai", "配置 al",
+                               "paste api key", "paste al key", "粘贴 api 密钥", "粘贴 al 密钥"]
+_ = settled("Ask AI did not open its compact card") { lines in
+    if let field = lines.first(where: { hasLabel($0, cardLabels) }) { return field }
+    guard let title = lines.first(where: { hasLabel($0, ["ask ai", "ask al", "问 ai", "问 al"]) })
+        else { return nil }
+    return magnifiedCard(title).first { hasLabel($0, cardLabels) }
 }
 _ = capture("macos-ask-ai")
 key(53)

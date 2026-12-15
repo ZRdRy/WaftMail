@@ -865,11 +865,14 @@ jobs:
 
       # The Tauri CLI the desktop's release bundles with (package.json's @tauri-apps/cli).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.inspect_run == ''
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: matrix.inspect_run == ''
       - name: Install the installer tooling for the GPUI executable
+        if: matrix.inspect_run == ''
         working-directory: .
         run: |
           if ! pnpm install --frozen-lockfile; then
@@ -878,8 +881,10 @@ jobs:
           fi
 
       - name: Install the pinned Rust toolchain
+        if: matrix.inspect_run == ''
         run: rustc --version && cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.inspect_run == ''
         with:
           workspaces: native -> target
           key: package-${{ matrix.target }}
@@ -917,7 +922,7 @@ jobs:
 
       - name: Build, bundle and inspect the production flavour
         id: production-package
-        if: (success() && matrix.fresh == true) || ((success() || failure()) && steps.test-package.outcome == 'success')
+        if: matrix.inspect_run == '' && ((success() && matrix.fresh == true) || ((success() || failure()) && steps.test-package.outcome == 'success'))
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -931,6 +936,25 @@ jobs:
             dmgs=("$PACKAGES"/production/*.dmg)
             scripts/package/smoke-macos.sh "${dmgs[0]}" "$ARCH" --branded
           fi
+
+      # A probe-only fix should inspect the same failed installation, without
+      # rebuilding it or attributing those binaries to a different revision.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.inspect_run != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.inspect_run }}
+          name: waftmail-native-package-production-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-packages/production
+      - name: Check the pinned Mac package before repeating installation
+        if: matrix.inspect_run != ''
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE: ${{ matrix.inspect_revision }}
+        run: |
+          echo "Inspecting the original GPUI build $SOURCE"
+          (cd "$PACKAGES/production" && shasum -a 256 -c SHA256SUMS.txt)
+          scripts/package/smoke-macos.sh "$PACKAGES"/production/*.dmg "$ARCH" --branded
 
       # The test identity never touches the production first-run path. Exercise
       # this separately on a disposable runner without any release credentials.
@@ -972,7 +996,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || failure()
+        if: (success() || failure()) && matrix.inspect_run == ''
         with:
           name: waftmail-native-package-production-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-packages/production
@@ -1012,6 +1036,9 @@ jobs:
   candidate:
     needs: select
     if: needs.select.outputs.packages != ''
+    permissions:
+      actions: read
+      contents: read
     name: GPUI installer (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 120 }}

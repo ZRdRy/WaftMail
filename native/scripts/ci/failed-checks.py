@@ -63,6 +63,33 @@ def reader_targets(job):
     return sorted(failed)
 
 
+def inspection_source(message, packages, matrix):
+    """Replay a failed Mac installer check on its exact archived pair of files."""
+    if "GPUI-Inspect:" not in message:
+        return
+    match = re.search(r"^GPUI-Inspect: ([0-9]+) ([0-9a-f]{40})$", message, re.M)
+    require(match and message.count("GPUI-Inspect:") == 1 and not matrix and len(packages) == 1,
+            "Pin one inspection run and revision")
+    row = packages[0]
+    require(row.get("fresh") and row["name"] in MACS, "Expected one installed Mac check")
+    run, revision = match.groups()
+    source = json.loads(fetch(f"runs/{run}"))
+    require(source["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+            and source["head_branch"] == os.environ["GITHUB_REF_NAME"]
+            and source["event"] == "push" and source["path"] == ".github/workflows/native.yml"
+            and source["head_sha"] == revision and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]),
+            "Unexpected inspection package source")
+    jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))["jobs"]
+    job = next((j for j in jobs if j["name"] == f"GPUI installer ({row['name']})"), None)
+    require(job and any(s["name"] == "Check a fresh install of the GPUI inspection build"
+                        and s["conclusion"] == "failure" for s in job["steps"]),
+            "No failed fresh install on the requested architecture")
+    artifact = f"waftmail-native-package-production-{row['target']}"
+    files = json.loads(fetch(f"runs/{run}/artifacts?name={artifact}"))["artifacts"]
+    require(len(files) == 1 and not files[0]["expired"], "Missing inspection package")
+    row.update(inspect_run=run, inspect_revision=revision)
+
+
 def outstanding(message):
     """First coverage of specific unverified upgrade, shell and rendering paths.
 
@@ -101,6 +128,7 @@ def outstanding(message):
             pending.difference_update(f"{key}-{check}" for check in selected)
             matrix.append(dict(name=name, runner=runner, target=target, gaps=selected))
     require((matrix or packages) and not pending, "Unknown or empty acceptance set")
+    inspection_source(message, packages, matrix)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         if matrix:
             print("matrix=" + json.dumps({"include": matrix}), file=out)
@@ -110,6 +138,8 @@ def outstanding(message):
         print("Only outstanding acceptance checks. No full matrix or release.", file=out)
         for row in packages:
             scope = "fresh production identity (inspection only)" if row.get("fresh") else "test install + production inspection"
+            if "inspect_run" in row:
+                scope += f" using run {row['inspect_run']} at {row['inspect_revision']}"
             print(f"- {row['name']}: GPUI {scope}", file=out)
         for row in matrix:
             print(f"- {row['name']}: {', '.join(row['gaps'])}", file=out)
