@@ -287,6 +287,19 @@ const LINE: f32 = 12.5 * 1.625;
 /// `.35em` at 12.5px.
 const P_MARGIN: f32 = 12.5 * 0.35;
 
+/// CSS metrics of the selectable AI preview and the reply history.
+#[derive(Clone, Copy)]
+struct BlockStyle {
+    paragraph: f32,
+    border: f32,
+    indent: f32,
+    margin: f32,
+    list: f32,
+}
+
+const AI_PREVIEW: BlockStyle = BlockStyle { paragraph: 0., border: 2.5, indent: 12., margin: 8., list: 20. };
+const REPLY_HISTORY: BlockStyle = BlockStyle { paragraph: P_MARGIN, border: 2., indent: 10., margin: 6., list: 18. };
+
 struct Built {
     el: AnyElement,
     mt: f32,
@@ -357,6 +370,7 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool, sel: Opt
             Built { el: d.child(text).into_any_element(), mt: 0., mb: 0. }
         }
         QuoteNode::Block { kind, children } => {
+            let style = if sel.is_some() { AI_PREVIEW } else { REPLY_HISTORY };
             let child_ink = if *kind == Kind::Quote { colors.nested_ink } else { ink };
             let child_mono = mono || *kind == Kind::Pre;
             let (els, first_mt, last_mb) = build_children(children, colors, child_ink, child_mono, sel);
@@ -364,8 +378,8 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool, sel: Opt
             match kind {
                 Kind::Paragraph => Built {
                     el: column().children(els).into_any_element(),
-                    mt: P_MARGIN.max(first_mt),
-                    mb: P_MARGIN.max(last_mb),
+                    mt: style.paragraph.max(first_mt),
+                    mb: style.paragraph.max(last_mb),
                 },
                 // Margins pass through blocks with no top or bottom border or padding.
                 Kind::Plain | Kind::Row => {
@@ -373,12 +387,12 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool, sel: Opt
                     Built { el: el.into_any_element(), mt: first_mt, mb: last_mb }
                 }
                 Kind::Quote => Built {
-                    el: column().border_l(px(2.)).border_color(colors.border_strong).pl(px(10.)).children(els).into_any_element(),
-                    mt: 6f32.max(first_mt),
-                    mb: 6f32.max(last_mb),
+                    el: column().border_l(px(style.border)).border_color(colors.border_strong).pl(px(style.indent)).children(els).into_any_element(),
+                    mt: style.margin.max(first_mt),
+                    mb: style.margin.max(last_mb),
                 },
                 Kind::List { .. } => {
-                    Built { el: column().pl(px(18.)).children(els).into_any_element(), mt: first_mt, mb: last_mb }
+                    Built { el: column().pl(px(style.list)).children(els).into_any_element(), mt: first_mt, mb: last_mb }
                 }
                 Kind::Item { marker } => {
                     let label = match marker {
@@ -391,8 +405,8 @@ fn build(node: &QuoteNode, colors: &QuoteColors, ink: Rgba, mono: bool, sel: Opt
                             div()
                                 .absolute()
                                 .top_0()
-                                .left(px(-18.))
-                                .w(px(14.))
+                                .left(px(-style.list))
+                                .w(px(style.list - 4.))
                                 .flex()
                                 .justify_end()
                                 .text_color(ink)

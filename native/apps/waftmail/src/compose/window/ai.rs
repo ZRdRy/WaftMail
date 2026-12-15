@@ -12,14 +12,8 @@
 //! through the main window (`ai_ui::MainAi`), so both windows see the same service and key.
 //! Without a core (the sample mailbox) a stand-in writes a short demo result.
 //!
-//! Approximate: the preview is drawn with the reply quote's blocks (`quote_view`), its
-//! paragraphs without margins as `.waftmail-ai-preview` has them, but its quotes with the reply
-//! quote's 2px bar, 10px indent and 6px margins (2.5px, 12px and 8px in the app); its text
-//! is selected and copied with ⌘C, but a right click shows no menu; the shimmer of "正在换一版…"
-//! is a band of the accent colour moving over the letters; the bar's `layout` animation springs
-//! its width only (its content's own `layout="position"` moves and the busy/idle cross-fade are
-//! not drawn); the instruction field isn't greyed out while a rewrite runs (it takes no
-//! submission then).
+//! The preview uses the AI-specific quote and list metrics, native selection
+//! menus and the same entrance as ComposeWindow's suggestion sheet.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,7 +31,7 @@ use waftmail_core::assistant::{AiFailure, AiFailureKind};
 use waftmail_core::models::{AiConfig, AiPolishRequest, AiPolishResponse, AiReplyRequest, AiReplyResponse, AiTestResult, SaveAiConfigRequest};
 
 use super::super::purify::{self, js_trim, Config, Dom};
-use super::super::quote_view::{parse_quote, render_selectable_quote, Kind, QuoteColors, QuoteNode};
+use super::super::quote_view::{parse_quote, render_selectable_quote, QuoteColors, QuoteNode};
 use super::super::reply::signature_html;
 use super::super::toast::ToastKind;
 use super::super::DraftStore;
@@ -89,6 +83,7 @@ impl Revision {
 }
 
 struct Preview {
+    appeared: Instant,
     res: AiPolishResponse,
     nodes: Vec<QuoteNode>,
 }
@@ -384,6 +379,9 @@ fn compose_setup_ready(view: &mut ComposeWindow, window: &mut Window, cx: &mut C
 impl ComposeWindow {
     /// `runAiPolish`.
     pub(crate) fn run_ai_polish(&mut self, action: &str, instruction: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai.busy {
+            return;
+        }
         let lang = self.lang();
         let (draft_text, draft_html) = {
             let editor = self.editor.read(cx);
@@ -399,6 +397,9 @@ impl ComposeWindow {
         ai.failure = None;
         ai.preview = None;
         ai.written.clear();
+        if ai.prompt.as_ref().is_some_and(|p| p.read(cx).is_focused(window)) {
+            window.focus(&self.focus, cx);
+        }
         ai.busy = true;
         ai.running = Some(id.clone());
         let req = AiPolishRequest {
@@ -455,8 +456,9 @@ impl ComposeWindow {
                 match result {
                     Ok(res) => {
                         let html = clean_revised_html(&res.revised_html);
-                        let nodes = without_paragraph_margins(parse_quote(&html));
-                        view.ai.preview = Some(Preview { res: AiPolishResponse { revised_html: html, ..res }, nodes });
+                        let nodes = parse_quote(&html);
+                        view.ai.preview_scroll = ScrollHandle::new();
+                        view.ai.preview = Some(Preview { appeared: Instant::now(), res: AiPolishResponse { revised_html: html, ..res }, nodes });
                         view.ai.preview_selection.borrow_mut().clear();
                     }
                     Err(failure) if failure.kind != AiFailureKind::Cancelled => view.ai.failure = Some(failure),
@@ -663,6 +665,15 @@ impl ComposeWindow {
         let prompt = self.ai.prompt.clone().expect("made before the drawer is drawn");
         let typed = !js_trim(prompt.read(cx).text()).is_empty();
         let enabled = !self.ai.busy && typed;
+        // Keep the draft and cursor in the original field. A disabled input
+        // must stay out of the tab order and cannot accept paste or IME edits.
+        let field = if self.ai.busy {
+            let input = prompt.read(cx);
+            let text = if typed { input.text() } else { input.placeholder() };
+            div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text.to_owned()).into_any_element()
+        } else {
+            prompt.into_any_element()
+        };
         let button = press_button(
             t,
             "compose-ai-run",
@@ -695,7 +706,7 @@ impl ComposeWindow {
             .px(px(10.))
             .py(px(4.))
             .child(div().flex_none().child(icon("wand-2", 14., t.ink_3)))
-            .child(div().flex_1().min_w_0().child(prompt))
+            .child(div().flex_1().min_w_0().child(field))
             .child(button)
     }
 
@@ -757,6 +768,10 @@ impl ComposeWindow {
     fn render_ai_preview(&mut self, t: &'static Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let focus = self.ai.preview_focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let preview = self.ai.preview.as_ref()?;
+        let progress = ease_from(preview.appeared, crate::motion::TRANSITION_FAST.duration, Instant::now());
+        if progress < 1. {
+            window.request_animation_frame();
+        }
         let lang = self.lang();
         let busy = self.ai.busy;
         let colors = QuoteColors { ink: t.ink, nested_ink: t.ink_2, ..QuoteColors::from_theme(t) };
@@ -800,6 +815,9 @@ impl ComposeWindow {
         .on_click(cx.listener(|view, _, window, cx| view.apply_ai_preview(true, window, cx)));
         Some(
             div()
+                .opacity(progress)
+                .relative()
+                .top(px(if crate::motion::reduced_motion() { 0. } else { 4. * (1. - progress) }))
                 .rounded(px(12.))
                 .border_1()
                 .border_color(t.border_strong)
@@ -859,6 +877,8 @@ impl ComposeWindow {
                                     (selection.selected().unwrap_or_default(), selection.selection_bounds())
                                 };
                                 cx.stop_propagation();
+                                // The native menu may return after focus or selection changed.
+                                let copy = text.clone();
                                 let request = crate::text_menu::Request {
                                     at: e.position,
                                     selected: 0..text.len(),
@@ -871,11 +891,9 @@ impl ComposeWindow {
                                     can_undo: false,
                                     can_redo: false,
                                 };
-                                crate::text_menu::open(request, window, cx, |view, choice, _, cx| {
+                                crate::text_menu::open(request, window, cx, move |_, choice, _, cx| {
                                     if choice == crate::text_menu::Choice::Command(crate::text_menu::Command::Copy) {
-                                        if let Some(text) = view.ai.preview_selection.borrow().selected() {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                                        }
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy));
                                     }
                                 });
                             }),
@@ -1468,20 +1486,6 @@ fn shadow_md(t: &Theme) -> [Shadow; 2] {
     } else {
         [Shadow(0., 8., 24., 0., rgba(15., 18., 28., 0.08), false), Shadow(0., 0., 0., 0.5, rgba(15., 18., 28., 0.06), false)]
     }
-}
-
-/// `.waftmail-ai-preview`'s paragraphs: Tailwind's preflight leaves them no margins.
-fn without_paragraph_margins(nodes: Vec<QuoteNode>) -> Vec<QuoteNode> {
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            QuoteNode::Block { kind, children } => QuoteNode::Block {
-                kind: if kind == Kind::Paragraph { Kind::Plain } else { kind },
-                children: without_paragraph_margins(children),
-            },
-            text => text,
-        })
-        .collect()
 }
 
 /// An ease-in-out pulse: 1 at the ends of the cycle, `low` halfway.
