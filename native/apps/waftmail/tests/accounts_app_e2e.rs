@@ -107,12 +107,18 @@ fn run(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> 
         .args(["--lang", "zh-CN", "--demo", &format!("{demo}:{}:{}", servers.imap.addr.port(), servers._smtp.addr.port())])
         .env("SSL_CERT_FILE", &servers.ca)
         .env("WAFT_E2E_ACK_DIR", &servers.acks);
-    run_app(command, &servers.acks, limit, answer)
+    run_app(command, &servers.acks, Some(&servers.imap), limit, answer)
 }
 
 /// Runs the app as `command` says until it quits, answering its requests (see `run`); it
 /// must print `[accounts-e2e] PASS` and exit successfully.
-fn run_app(mut command: Command, acks: &Path, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
+fn run_app(
+    mut command: Command,
+    acks: &Path,
+    imap: Option<&MockImap>,
+    limit: Duration,
+    answer: impl Fn(&str) -> Option<&'static str> + Send + 'static,
+) -> Vec<String> {
     // Another test's window taking focus sends FieldEvent::Blurred to 邮箱分组,
     // dismissing its suggestions even when the typed text is still in the field.
     // Keep the real windows exclusive and start each timeout after its turn begins.
@@ -148,6 +154,12 @@ fn run_app(mut command: Command, acks: &Path, limit: Duration, answer: impl Fn(&
     };
     reader.join().unwrap();
     let lines = lines.lock().unwrap().clone();
+    if !status.success() {
+        // Only counts: the loopback command log also contains LOGIN arguments.
+        if let Some(state) = imap.and_then(|server| server.state.try_lock().ok()) {
+            println!("[accounts-e2e] FETCH requests {} flushed {}", state.count("UID FETCH"), state.fetch_replies);
+        }
+    }
     assert!(status.success() && lines.iter().any(|l| l == "[accounts-e2e] PASS"), "{status}: {lines:#?}");
     lines
 }
@@ -253,7 +265,7 @@ fn group_suggestions_take_return_and_click() {
     std::fs::create_dir_all(&acks).unwrap();
     let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command.arg("--data-dir").arg(root.join("data")).args(["--seed", "--lang", "zh-CN", "--demo", "mail-groups-e2e"]);
-    let lines = run_app(command, &acks, Duration::from_secs(120), |_| None);
+    let lines = run_app(command, &acks, None, Duration::from_secs(120), |_| None);
     for step in ["Return took home", "a click took work", "保存资料 put"] {
         assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
     }

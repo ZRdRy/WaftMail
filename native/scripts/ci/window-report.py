@@ -43,6 +43,33 @@ DRIVERS = {
         "[accounts-e2e] to review:": "review",
         "[mail-e2e] 采用服务器状态 settled it": "review_resolved",
     }),
+    "receive_only_is_stored_and_tagged": ("[accounts-e2e]", {
+        "[accounts-e2e] 仅收信 ticked:": "receive_only",
+        "[accounts-e2e] 测试收信连接 passed:": "imap_login",
+        "[accounts-e2e] the 仅收信 mailbox is added now": "receive_only_saved",
+        "[accounts-e2e] the 仅收信 mailbox was stored without an outgoing server and synced": "receive_only_synced",
+        "[accounts-e2e] the mailbox added with 仅收信 clear kept its SMTP server": "outgoing_saved",
+        "[accounts-e2e] Settings › 账号 tagged": "settings_tag",
+    }),
+    "the_first_run_shows_once": ("[first-run-e2e]", {
+        "[first-run-e2e] welcome shown": "welcome",
+        "[first-run-e2e] button after ": "hurried",
+        "[first-run-e2e] reduced motion:": "reduced_motion",
+        "[first-run-e2e] welcome done,": "account_form",
+        "[first-run-e2e] tour started": "tour_started",
+        "[first-run-e2e] tour finished": "tour_finished",
+        "[first-run-e2e] replay skipped": "tour_replayed",
+    }),
+    "the_reader_asks_ai_about_selected_text": ("[ai-e2e]", {
+        "[ai-e2e] the mail is listed (": "mail_listed",
+        "[ai-e2e] the mail is shown (": "mail_shown",
+        "[ai-e2e] the panel opened (": "panel_open",
+        **{f"[ai-e2e] mark {mark}": mark for mark in (
+            "explained", "context", "retried", "fixed", "stopped", "closed", "off",
+            "layout", "grow", "reply-opened", "replied", "reply-stopped",
+            "attachment-check", "redone", "redo-stopped", "polished", "polish-retried",
+        )},
+    }),
 }
 
 # Several waits share a single last_marker between opening the palette's
@@ -54,6 +81,25 @@ ACCOUNT_WAITS = {
     "⌘, opened Settings": "settings_opened",
     "Settings › 账号 shows": "accounts_page_shown",
     "Settings closed for it": "settings_closed",
+    "the 仅收信 mailbox synced and its mail is listed": "receive_only_sync",
+    "添加邮箱 added the second mailbox": "second_mailbox",
+}
+
+WAITS = {
+    "[accounts-e2e]": ACCOUNT_WAITS,
+    "[first-run-e2e]": {
+        "the welcome scene": "welcome", "the 开始使用 button": "start_button",
+        "the sky cleared": "welcome_closed", "添加邮箱账号": "account_form",
+        "the account listed": "account_listed", "the tour": "tour",
+        "the tour gone": "tour_closed", "the tour again": "replay",
+        "the replay skipped": "replay_closed",
+    },
+    "[ai-e2e]": {
+        "the mail is listed": "mail_listed", "the mail is shown": "mail_shown",
+        "the panel opened": "panel_open", "the explanation finished": "explanation",
+        "the typed question was answered": "answer", "the retry was answered": "retry",
+        "the long mail is listed": "long_mail", "the picture mail is listed": "picture_mail",
+    },
 }
 
 
@@ -78,19 +124,22 @@ def report(lines):
             info = drivers.setdefault(current, {})
             if current in panics:
                 # Only the first line of the wrapper's assertion can carry its exit status.
-                status = re.match(r"(exit status|signal): (-?\d{1,10})\b", line)
+                status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:
                     info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
                 current = None
             elif line.startswith(prefix + " FAIL:"):
                 info["result"] = "timeout" if line.startswith(prefix + " FAIL: timed out") else "failed"
-                timeout = prefix + " FAIL: timed out waiting for: "
-                if current == "ways_in_storage_and_review" and line.startswith(timeout):
-                    wait = line[len(timeout):].partition(" (toasts: ")[0]
-                    if wait in ACCOUNT_WAITS:
-                        info["failed_wait"] = ACCOUNT_WAITS[wait]
+                timeout = prefix + " FAIL: timed out waiting for"
+                if line.startswith(timeout):
+                    wait = line[len(timeout):].lstrip(": ").partition(" (")[0]
+                    stage = WAITS.get(prefix, {}).get(wait)
+                    if stage:
+                        info["failed_wait"] = stage
             elif line == prefix + " PASS":
                 info["result"] = "pass_marker"
+            elif fetch := re.fullmatch(r"\[accounts-e2e\] FETCH requests (\d{1,10}) flushed (\d{1,10})", line):
+                info["fetch_requests"], info["fetch_flushed"] = map(int, fetch.groups())
             else:
                 for marker, label in markers.items():
                     if line.startswith(marker):

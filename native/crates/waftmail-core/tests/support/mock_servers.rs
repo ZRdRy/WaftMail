@@ -168,6 +168,8 @@ pub struct ImapState {
     /// Every command, without its tag, in the order received (passwords included: they are
     /// made up for the test).
     pub log: Vec<String>,
+    /// Tagged UID FETCH replies fully flushed by the test server.
+    pub fetch_replies: usize,
     /// The next APPEND is stored but the connection drops before its confirmation.
     pub lose_next_append_reply: bool,
     /// The next UID MOVE is carried out but the connection drops before its confirmation.
@@ -355,6 +357,7 @@ async fn imap_session(
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     writer.write_all(b"* OK [CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS] mock IMAP ready\r\n").await?;
+    writer.flush().await?;
     let mut selected: Option<String> = None;
     let date = chrono::Utc::now().format(INTERNAL_DATE_FORMAT).to_string();
     loop {
@@ -388,7 +391,7 @@ async fn imap_session(
             "NOOP" | "CHECK" | "ENABLE" | "SUBSCRIBE" | "UNSUBSCRIBE" => {}
             "LOGOUT" => {
                 writer.write_all(format!("* BYE logging out\r\n{done}").as_bytes()).await?;
-                return Ok(());
+                return writer.flush().await;
             }
             "LIST" => {
                 for folder in &state.lock().unwrap().folders {
@@ -524,6 +527,7 @@ async fn imap_session(
                     .and_then(|a| a.trim_end_matches('}').trim_end_matches('+').parse().ok())
                     .unwrap();
                 writer.write_all(b"+ Ready for literal data\r\n").await?;
+                writer.flush().await?;
                 let mut raw = vec![0; literal];
                 reader.read_exact(&mut raw).await?;
                 let mut end = String::new();
@@ -569,6 +573,7 @@ async fn imap_session(
             }
             "IDLE" => {
                 writer.write_all(b"+ idling\r\n").await?;
+                writer.flush().await?;
                 idling.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 inbox_changed.borrow_and_update();
                 let ended = loop {
@@ -582,6 +587,7 @@ async fn imap_session(
                             if selected.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("INBOX")) {
                                 let exists = state.lock().unwrap().folder("INBOX").unwrap().messages.len();
                                 writer.write_all(format!("* {exists} EXISTS\r\n").as_bytes()).await?;
+                                writer.flush().await?;
                             }
                         }
                     }
@@ -596,6 +602,12 @@ async fn imap_session(
         }
         out.extend_from_slice(done.as_bytes());
         writer.write_all(&out).await?;
+        // Under backpressure rustls can still hold the end of a large FETCH.
+        // Flush the tagged reply before waiting for the client's next command.
+        writer.flush().await?;
+        if verb == "UID FETCH" {
+            state.lock().unwrap().fetch_replies += 1;
+        }
     }
 }
 
