@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 import os
 from pathlib import Path
+import plistlib
 import ssl
 import subprocess
 import sys
@@ -45,6 +46,7 @@ def certificates(folder):
     pem = serialization.Encoding.PEM
     root = folder / "issuer.crt"
     root.write_bytes(ca.public_bytes(pem))
+    (folder / "leaf.crt").write_bytes(leaf.public_bytes(pem))
     server = folder / "server.pem"
     server.write_bytes(leaf.public_bytes(pem) + server_key.private_bytes(
         pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -64,6 +66,50 @@ def run(*args):
     subprocess.run(args, check=True, timeout=45, stdout=subprocess.DEVNULL)
 
 
+def remove_mac_fixture(security, system, root, ca):
+    # remove-trusted-cert can stall in a GUI on hosted macOS. Remove only the
+    # generated issuer from the current admin trust list, retaining every other
+    # entry. Do not change authorization settings or install a prebuilt list.
+    digest = ca.fingerprint(hashes.SHA256()).hex().upper()
+    key = ca.fingerprint(hashes.SHA1()).hex().upper()
+
+    def export(name):
+        path = root.parent / name
+        run("/usr/bin/security", "trust-settings-export", "-d", path)
+        return plistlib.loads(path.read_bytes())
+
+    try:
+        current = export("active.plist")
+        entries = current["trustList"]
+        if key not in entries:
+            raise RuntimeError("Test issuer missing from active admin settings")
+        if current != export("confirmed.plist"):
+            raise RuntimeError("Concurrent change in the hosted trust settings")
+        del entries[key]
+        path = root.parent / "restored.plist"
+        path.write_bytes(plistlib.dumps(current))
+        run(*security, "trust-settings-import", "-d", path)
+    finally:
+        run(*security, "delete-certificate", "-Z", digest, system)
+    hashes_out = subprocess.check_output([*security, "find-certificate", "-a", "-Z", system],
+                                         text=True, timeout=45)
+    if digest in hashes_out.upper():
+        raise RuntimeError("Fixture certificate remained in the system keychain")
+    # Supply the issuer explicitly, so losing only its keychain record cannot
+    # disguise lingering trust. Test this same chain before the first login.
+    status = subprocess.run(mac_verify(root), capture_output=True, timeout=45)
+    reason = (status.stderr + status.stdout).lower()
+    if status.returncode <= 0 or not any(marker in reason for marker in
+                                          (b"not_trusted", b"not trusted", b"untrusted", b"trust is denied")):
+        raise RuntimeError(f"Could not confirm rejection of the removed fixture trust (status={status.returncode})")
+    print("Mac fixture certificate removed and the same TLS chain rejected", flush=True)
+
+
+def mac_verify(root):
+    return ["/usr/bin/security", "verify-cert", "-L", "-p", "ssl", "-s", "127.0.0.1",
+            "-c", root.parent / "leaf.crt", "-c", root]
+
+
 @contextmanager
 def trust(root, ca):
     if sys.platform == "darwin":
@@ -72,12 +118,10 @@ def trust(root, ca):
         run(*security, "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl",
             "-s", "127.0.0.1", "-k", system, root)
         try:
+            run(*mac_verify(root))
             yield
         finally:
-            try:
-                run(*security, "remove-trusted-cert", "-d", root)
-            finally:
-                run(*security, "delete-certificate", "-Z", ca.fingerprint(hashes.SHA256()).hex(), system)
+            remove_mac_fixture(security, system, root, ca)
     elif sys.platform == "win32":
         # The same disposable machine store as test-windows-mail-tls.ps1.
         # SHA-1 is the Windows store lookup thumbprint, not the signing algorithm.
