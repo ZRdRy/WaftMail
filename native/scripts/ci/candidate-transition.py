@@ -30,6 +30,11 @@ def rehearse(root, kind):
     if kind in ("deb", "AppImage"):
         # Each path starts from a clean profile. AppImage runs first so the
         # installed DEB cannot affect its desktop integration.
+        # The signed job exercises two package paths in the same VM. Keep both
+        # the at-rest keyrings and the daemon control sockets separate.
+        runtime = root / "runtime"
+        runtime.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR"] = str(runtime)
         env["XDG_DATA_HOME"] = str(root / "data")
         cmd.insert(0, "native/scripts/ci/x11-session.sh")
     print(f"{kind} {env['PREVIOUS']} -> {env['VERSION']} -> {env['PREVIOUS']}", flush=True)

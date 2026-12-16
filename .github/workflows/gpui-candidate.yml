@@ -94,7 +94,7 @@ jobs:
           OLD_DIGESTS: ${{ needs.preflight.outputs.digests }}
         run: |
           python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5
-          python -I .github/scripts/candidate-transition.py download
+          python -I native/scripts/ci/candidate-transition.py download
       - name: Prepare the Linux desktop and bundler
         if: runner.os == 'Linux'
         run: |
@@ -150,4 +150,4 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash .github/scripts/verify-gpui-macos.sh gpui-release/*.dmg "$MAC_ARCH" --before-upgrade
       - name: Verify cold logins, loopback sync, drafts, search and rollback with the signed build
-        run: python -I .github/scripts/candidate-transition.py rehearse
+        run: python -I native/scripts/ci/candidate-transition.py rehearse

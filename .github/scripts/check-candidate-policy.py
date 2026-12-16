@@ -68,6 +68,13 @@ def separation(version):
     build = config["jobs"]["candidate"]
     require(build["needs"] == "preflight" and "github.ref_type == 'tag'" in build["if"]
             and "github.workflow_ref" in build["if"], "Signing must require a candidate tag")
+    # Run the installed clients in a fresh step after signature verification.
+    # Do not let a signing or repository token leak into the mail fixture.
+    rehearsal = build["steps"][-1]
+    require(rehearsal.get("run") == "python -I native/scripts/ci/candidate-transition.py rehearse"
+            and set(rehearsal) == {"name", "run"}
+            and not any("secrets." in v or "github.token" in v for v in build.get("env", {}).values()),
+            "The final installed mailbox check must run unconditionally without signing secrets")
     platforms = {row["target"]: row["environment"] for row in build["strategy"]["matrix"]["include"]}
     require(platforms == {
         "aarch64-apple-darwin": "macos-release", "x86_64-apple-darwin": "macos-release",
