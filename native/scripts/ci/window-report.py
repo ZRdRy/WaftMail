@@ -28,6 +28,17 @@ MENU_MARKERS = {
     "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
 }
 DRIVERS = {
+    # Each milestone starts the next calendar check, which can also fail
+    # without a FAIL line if the wrapper loses contact with the app.
+    "the_calendar_chooses_days_within_the_limit_and_follows_the_field": ("[calendar-e2e]", {
+        "[calendar-e2e] open at ": "click_22",
+        "[calendar-e2e] 22nd chosen": "click_08",
+        "[calendar-e2e] 8th gives the limit": "focus_year",
+        "[calendar-e2e] year focused after ": "advance_year",
+        "[calendar-e2e] follows the field": "close",
+        "[calendar-e2e] closed with the focus": "finish",
+        "[calendar-e2e] PASS": "wrapper",
+    }),
     "microsoft_sign_in_through_the_window_against_stand_ins": ("[oauth-e2e]", {
         "[oauth-e2e] the strip offers 重新授权": "reauthorize_available",
         "[oauth-e2e] the declined sign-in is reported": "decline",
@@ -132,6 +143,40 @@ WAITS = {
 }
 
 
+def calendar_failure(info, markers, line, wrapper):
+    info.setdefault("failed_stage", "open")
+    if line.startswith("[calendar-e2e] FAIL:"):
+        info["result"] = "failed"
+        if line.startswith("[calendar-e2e] FAIL: timed out waiting for "):
+            info["result"] = "timeout"
+            wait = line.partition("waiting for ")[2].partition(", field ")[0]
+            stage = {"the calendar": "open", "the calendar in 2027": "advance_year",
+                     "the calendar closed": "close"}.get(wait)
+            if stage:
+                info["failed_stage"] = stage
+    elif wrapper:
+        if line.startswith("no word from the app: "):
+            info["result"] = "ipc_timeout" if line.startswith("no word from the app: timed out") else "ipc_closed"
+        else:
+            info.setdefault("result", "panic")
+    elif click := re.fullmatch(
+            r"\[calendar-e2e\] click on 2026-12-(22|08) at -?\d+,-?\d+: ([^,]+), picker ([^,]+), "
+            r"locale .+, parent key ([01]), visible [01], window down ([01]), picker down ([01]), action ([01])", line):
+        # Compare fixture values locally. Never publish dates, coordinates or locale.
+        stage, expected = ("click_22", "Some(2026-12-22T10:30:00)") if click[1] == "22" else (
+            "click_08", "Some(2026-12-10T09:30:00)")
+        info["failed_stage"] = stage
+        info[stage] = dict(parent_key=click[4] == "1", window_down=click[5] == "1",
+                           picker_down=click[6] == "1", action=click[7] == "1",
+                           field_expected=click[2] == expected, picker_expected=click[3] == expected,
+                           disagree=click[2] != click[3])
+    else:
+        for marker, stage in markers.items():
+            if line.startswith(marker):
+                info["failed_stage"] = stage
+                break
+
+
 def report(lines):
     registry = Path(__file__).with_name("window-tests.txt").read_text(encoding="utf-8")
     tests = {}
@@ -151,7 +196,11 @@ def report(lines):
         if current:
             prefix, markers = DRIVERS[current]
             info = drivers.setdefault(current, {})
-            if current in panics:
+            if prefix == "[calendar-e2e]":
+                calendar_failure(info, markers, line, current in panics)
+                if current in panics:
+                    current = None  # The rest is the wrapper's duplicate debug dump.
+            elif current in panics:
                 # Only the first line of the wrapper's assertion can carry its exit status.
                 status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:

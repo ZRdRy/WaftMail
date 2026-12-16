@@ -40,7 +40,7 @@ pub fn from_wall_ms(ms: f64) -> Option<NaiveDateTime> {
     at.with_second(0)?.with_nanosecond(0)
 }
 
-/// What the calendar was last given, to leave AppKit alone while nothing changes.
+/// The last field state synchronized with the calendar, including picker actions.
 #[derive(Clone, Copy, PartialEq)]
 struct Shown {
     anchor: [f32; 4],
@@ -191,13 +191,39 @@ impl Calendar {
             return;
         }
         #[cfg(target_os = "macos")]
-        {
-            let [x, y, w, h] = shown.anchor.map(f64::from);
-            // SAFETY: the picker made by `open`, not yet closed.
-            unsafe {
-                mac::waft_date_picker_update(self.handle, x, y, w, h, value.map_or(f64::NAN, wall_ms), wall_ms(min), MAXIMUM_MS, dark)
-            };
+        self.update_native();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn update_native(&self) {
+        let Shown { anchor, value, min, dark } = self.shown;
+        let [x, y, w, h] = anchor.map(f64::from);
+        // SAFETY: the picker made by `open`, not yet closed.
+        unsafe {
+            mac::waft_date_picker_update(self.handle, x, y, w, h, value.map_or(f64::NAN, wall_ms), wall_ms(min), MAXIMUM_MS, dark)
+        };
+    }
+
+    /// Account for the native action before the next layout. Otherwise a frame
+    /// for the first click can write its date back during the next selection.
+    #[cfg(target_os = "macos")]
+    pub fn accept_native_choice(&mut self, value: NaiveDateTime) {
+        if self.handle.is_null() {
+            return; // The drawn calendar owns its selection.
         }
+        self.shown.value = Some(value);
+        // AppKit can report the lower limit in its action while still showing
+        // the previous day when GPUI receives it. Reconcile only that mismatch.
+        if self.shown_value() != Some(value) {
+            self.update_native();
+        }
+    }
+
+    /// The date the live picker shows as chosen.
+    #[cfg(target_os = "macos")]
+    pub fn shown_value(&self) -> Option<NaiveDateTime> {
+        // SAFETY: the caller holds the open calendar on the main thread.
+        from_wall_ms(unsafe { mac::waft_date_picker_value(self.handle) })
     }
 }
 
@@ -222,12 +248,6 @@ impl Calendar {
     pub fn click_completed(&self) -> bool {
         // SAFETY: the picker is open and we are on the main thread.
         unsafe { mac::waft_date_picker_click_completed(self.handle) }
-    }
-
-    /// The date the picker shows as chosen.
-    pub fn shown_value(&self) -> Option<NaiveDateTime> {
-        // SAFETY: as above.
-        from_wall_ms(unsafe { mac::waft_date_picker_value(self.handle) })
     }
 
     /// Where `day` of the month the calendar shows is drawn, from its top left; `None` when it
