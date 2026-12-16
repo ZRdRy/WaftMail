@@ -92,6 +92,14 @@ case "${1:-}" in
     targets=() skips=()
     for target in $(entries "$windows_list" | awk '{ print $1 }' | sort -u); do targets+=(--test "$target"); done
     for test in $(known_on "$os" | awk '{ print $3 }'); do skips+=(--skip "$test"); done
+    if [[ "${WAFT_INTEL_MENU_ONLY:-}" == 1 ]]; then
+      if [[ "$os" != macOS || "${RUNNER_ARCH:-}" != X64 || "${GITHUB_ACTIONS:-}" != true ]]; then
+        echo "::error::The picker exclusion is restricted to hosted Intel macOS"
+        exit 2
+      fi
+      skips+=(--skip share_picker_opens_and_dismisses)
+      echo "ci-skipped: text_menu_e2e share_picker: hosted Intel macOS 26 cannot present the system picker, checking menu and selection only"
+    fi
     log="$(mktemp)"
     in_session cargo test --release --locked --no-fail-fast -p waftmail-native "${targets[@]}" \
       -- --exact "${skips[@]}" 2>&1 | tee "$log"
@@ -102,6 +110,9 @@ case "${1:-}" in
       echo "| test | result |"
       echo "| --- | --- |"
       sed -nE 's/^test ([A-Za-z0-9_:]+) \.\.\. (ok|FAILED|ignored)$/| \1 | \2 |/p' "$log"
+      if [[ "${WAFT_INTEL_MENU_ONLY:-}" == 1 ]]; then
+        echo "| share_picker_opens_and_dismisses | skipped on hosted Intel macOS 26, no picker interaction in the field menu test either |"
+      fi
       for test in $(known_on "$os" | awk -v t="$(entries "$windows_list" | awk '{ print $2 }' | tr '\n' ' ')" 'index(" " t, " " $3 " ") { print $3 }'); do
         echo "| $test | known failure, see the next step |"
       done

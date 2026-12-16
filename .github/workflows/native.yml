@@ -437,6 +437,10 @@ jobs:
       # VMs, Direct3D 11 on Windows, Vulkan (Mesa's lavapipe) under Xvfb on Linux.
       - name: Window tests
         if: (success() || failure()) && steps.build.outcome == 'success'
+        # On this hosted image even a standalone AppKit picker stalls in show.
+        # Keep the Share… menu item and selection checks, report the untested UI.
+        env:
+          WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
       # The jobs API reports the step outcome immediately, but the full log

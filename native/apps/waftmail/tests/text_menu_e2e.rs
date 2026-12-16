@@ -324,12 +324,18 @@ fn a_text_fields_menu_holds_webkits_items_and_edits_as_they_do() {
     }
     assert!(out.contains("[text-menu] field space: \"HELLOworld\" 10..10"));
 
-    // A click on "HELLOworld": the word, and Share… opens the system's share picker.
+    // Check the item and word selection even on the hosted Intel runner where
+    // picker presentation is explicitly excluded from the window suite.
     let share = menu(&out, "share");
     if defaults {
         assert_eq!(share, word_menu("HELLOworld", &engine));
     }
-    assert_picker(&out);
+    if cfg!(target_arch = "x86_64") && std::env::var("WAFT_INTEL_MENU_ONLY").as_deref() == Ok("1") {
+        assert!(share.lines().any(|line| line == "Share…"), "missing Share…");
+        assert!(out.contains("[text-menu] field menu selection: \"HELLOworld\" 0..10"));
+    } else {
+        assert_picker(&out);
+    }
 
     let empty = menu(&out, "empty");
     if defaults {

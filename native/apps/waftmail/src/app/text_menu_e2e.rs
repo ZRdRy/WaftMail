@@ -245,7 +245,15 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     print_menu("space", &menu(cx, past_end, "Paste").await?);
     expect(cx, &input, "space", "HELLOworld", 10..10).await?;
 
-    share(cx, &input, on_hello).await?;
+    // The hosted Intel window suite still checks the real menu and word selection.
+    // As in the empty-field step, "-" inspects the menu without invoking an item.
+    // The explicit share-only scenario above always presents the picker.
+    if cfg!(target_arch = "x86_64") && std::env::var("WAFT_INTEL_MENU_ONLY").as_deref() == Ok("1") {
+        print_menu("share", &menu(cx, on_hello, "-").await?);
+        expect(cx, &input, "menu selection", "HELLOworld", 0..10).await?;
+    } else {
+        share(cx, &input, on_hello).await?;
+    }
     pause(cx, 300).await;
 
     cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("", cx))).map_err(gone)?;
