@@ -187,7 +187,13 @@ impl WaftApp {
         let Some(state) = self.custom_snooze.as_mut() else { return };
         let before = state.field.value();
         match value {
-            Some(value) => state.field.set_value(value),
+            Some(value) => {
+                state.field.set_value(value);
+                #[cfg(target_os = "macos")]
+                if let Some(calendar) = state.calendar.borrow_mut().as_mut() {
+                    calendar.accept_native_choice(value);
+                }
+            }
             None => state.field.clear(),
         }
         if state.field.value() != before {

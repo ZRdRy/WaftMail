@@ -77,8 +77,8 @@ fn calendar<T>(app: &WaftApp, f: impl FnOnce(&crate::datetime_popover::Calendar)
     open.as_ref().map(f)
 }
 
-/// A click on `day` of the shown month, then the field's value once it has changed (or after
-/// 3s, unchanged).
+/// Sample the field, the live picker and the AppKit events in a single update.
+/// Require agreement on the first changed field value, without forcing a redraw.
 async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day: &str) -> Step<Option<NaiveDateTime>> {
     let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|e| format!("{day}: {e}"))?;
     let before = this.update(cx, |app, _| value(app)).map_err(gone)?;
@@ -102,23 +102,28 @@ async fn click_day(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, day:
     let started = Instant::now();
     loop {
         cx.background_executor().timer(Duration::from_millis(50)).await;
-        let now = this.update(cx, |app, cx| {
-            cx.notify();
-            value(app)
-        })
-        .map_err(gone)?;
+        let (now, picked, completed, state) = this
+            .update(cx, |app, _| {
+                calendar(app, |c| {
+                    #[cfg(feature = "e2e-drivers")]
+                    let completed = c.click_completed();
+                    #[cfg(not(feature = "e2e-drivers"))]
+                    let completed = true;
+                    (value(app), c.shown_value(), completed, c.describe())
+                })
+            })
+            .map_err(gone)?
+            .ok_or("the calendar closed during the click")?;
         if now != before || started.elapsed() > Duration::from_secs(3) {
-            let (picked, state) = this
-                .update(cx, |app, _| calendar(app, |c| (c.shown_value(), c.describe())))
-                .map_err(gone)?
-                .ok_or("the calendar closed during the click")?;
             println!("[calendar-e2e] click on {day} at {:.0},{:.0}: {now:?}, picker {picked:?}, {state}", point.0, point.1);
-            #[cfg(feature = "e2e-drivers")]
-            if this.update(cx, |app, _| calendar(app, |c| c.click_completed())).map_err(gone)? != Some(true) {
+            if !completed {
                 return Err(format!("missing window or picker mouseDown or action for {day}: {state}"));
             }
             if picked != now {
                 return Err(format!("picker {picked:?} and field {now:?} disagree after clicking {day}"));
+            }
+            if now == before {
+                return Err(format!("field unchanged at {now:?} after clicking {day}"));
             }
             return Ok(now);
         }
