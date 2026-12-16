@@ -23,8 +23,23 @@ class Sync:
         self.accounts = accounts
         self.owner = accounts["password@waft.invalid"]
         self.messages = {}
+        self.first_inbox = set()
         self.pending = set()
         self.phases = 0
+
+    def check_first_inbox(self, db):
+        # The loopback IMAP server always returns UID 1 as Seen and Flagged in
+        # INBOX, epoch 17. Later messages can be marked read by opening them.
+        rows = db.execute(
+            "SELECT m.account_id,m.subject,m.folder_id FROM messages m "
+            "JOIN folders f ON f.id=m.folder_id AND f.account_id=m.account_id "
+            "WHERE m.remote_uid=1 AND m.uid_validity=17 AND f.uid_validity=17 "
+            "AND f.remote_name='INBOX' AND f.role='inbox' AND m.in_inbox=1 "
+            "AND m.is_unread=0 AND m.is_starred=1 AND m.is_draft=0 "
+            "AND m.account_id IN (SELECT id FROM accounts WHERE provider!='demo')"
+        ).fetchall()
+        if len(rows) != len(self.accounts) or set(rows) != self.first_inbox:
+            raise RuntimeError("First message lost its read/star flags, inbox or IMAP identity")
 
     def persisted(self):
         with read(self.db) as db:
@@ -34,6 +49,8 @@ class Sync:
             ).fetchall()
             if len(rows) != len(self.messages) or {(uid, subject): fields for uid, subject, *fields in rows} != self.messages:
                 raise RuntimeError("Messages changed while the app was stopped")
+            if self.phases:
+                self.check_first_inbox(db)
             if db.execute("SELECT count(*) FROM accounts WHERE provider!='demo' AND needs_reauth != 0").fetchone()[0]:
                 raise RuntimeError("Stopped client flagged an account for reauthentication")
 
@@ -47,6 +64,9 @@ class Sync:
         if subjects.keys() != self.accounts.keys():
             raise RuntimeError("Unexpected fixture account set")
         self.pending = {(self.accounts[email], subject) for email, subject in subjects.items()}
+        if not self.phases:
+            # candidate_vault seeds the inbox with this account-scoped ID.
+            self.first_inbox = {(uid, subject, f"{uid}:inbox") for uid, subject in self.pending}
         if self.pending & self.messages.keys():
             raise RuntimeError("Reused an earlier sync challenge")
 
@@ -77,6 +97,7 @@ class Sync:
                         messages = {(uid, subject): fields for uid, subject, *fields in rows}
                         if messages.keys() != due.keys() or any(messages[k] != v for k, v in self.messages.items()):
                             raise RuntimeError("Prior message identity or synchronized subjects changed")
+                        self.check_first_inbox(db)
                         for (uid, subject), fields in messages.items():
                             found = db.execute(
                                 "SELECT message_id FROM message_search WHERE account_id=? AND message_search MATCH ?",
@@ -86,7 +107,8 @@ class Sync:
                         self.messages = messages
                         self.pending.clear()
                         self.phases += 1
-                        print(f"{phase}: authenticated and synced={synced}, retained and searchable={received}",
+                        print(f"{phase}: authenticated and synced={synced}, retained and searchable={received}, "
+                              f"read and starred in original inbox={len(self.first_inbox)}",
                               flush=True)
                         return
                 time.sleep(0.5)

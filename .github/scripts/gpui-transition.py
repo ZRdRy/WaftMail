@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 
 import psutil
 
@@ -46,19 +47,27 @@ def seed(db, owner="demo-waftmail"):
                     "Expected the released client's built-in offline mailbox alone")
         c.execute("PRAGMA foreign_keys=ON")
         now = int(time.time() * 1000)
-        c.execute("""INSERT INTO threads(id,account_id,subject,last_date,in_inbox,is_draft)
-                     VALUES ('thread',?,'Sample draft',?,0,1)""", (owner,now))
+        c.execute("""INSERT INTO threads(id,account_id,subject,last_date,in_inbox,is_draft,has_attachments)
+                     VALUES ('thread',?,'Sample draft',?,0,1,1)""", (owner,now))
         c.execute("""INSERT INTO messages(id,thread_id,account_id,subject,date,in_inbox,is_draft)
                      VALUES ('message','thread',?,'Sample draft',?,0,1)""", (owner,now))
         c.execute("""INSERT INTO message_bodies(message_id,text,accessed_at)
                      VALUES ('message','Offline body',?)""", (now,))
+        # Compose reads the staged UUID, independently of the reader's local_path.
+        file = db.parent / "fixture-附件.txt"
+        payload = b"offline fixture"
+        staged = db.parent / "staged-attachments" / str(uuid.uuid4())
+        staged.parent.mkdir(exist_ok=True)
+        with staged.open("xb") as stream:
+            stream.write(payload)
+        attachment = dict(filename=file.name, mimeType="text/plain", size=len(payload),
+                          dataBase64="", stagedId=staged.name)
         draft = dict(accountId=owner, to=[], cc=[], bcc=[], subject="Sample draft",
-                     htmlBody="<p>Offline body</p>", textBody="Offline body", attachments=[])
+                     htmlBody="<p>Offline body</p>", textBody="Offline body", attachments=[attachment])
         c.execute("INSERT INTO draft_payloads(message_id,request,state) VALUES ('message',?,'draft')",
                   (json.dumps(draft),))
         c.execute("INSERT INTO kv_settings(key,value_json) VALUES ('upgrade.sample','true')")
-        file = db.parent / "fixture-附件.txt"
-        file.write_bytes(b"offline fixture")
+        file.write_bytes(payload)
         c.execute("""INSERT INTO attachments(id,message_id,filename,mime_type,size,local_path)
                      VALUES ('file','message',?,'text/plain',15,?)""", (file.name, str(file)))
 
@@ -73,16 +82,31 @@ def snapshot(db, syncing=False):
                              "FROM accounts " + ("WHERE provider!='demo' " if syncing else "") + "ORDER BY id").fetchall()
         require(len(accounts) == (3 if syncing else 1), "Expected account set changed")
         rows = [c.execute("SELECT " + query).fetchall() for query in (
-            "id,subject,is_draft FROM threads WHERE id='thread'",
+            "id,subject,is_draft,has_attachments FROM threads WHERE id='thread'",
             "id,account_id,subject,is_draft FROM messages WHERE id='message'",
             "message_id,text FROM message_bodies WHERE message_id='message'",
             "count(*),sum(length(html)),sum(length(text)) FROM message_bodies" + (" WHERE message_id='message'" if syncing else ""),
             "count(*),sum(length(subject)) FROM messages" + (" WHERE id='message'" if syncing else ""),
             "message_id,request,state,send_at FROM draft_payloads WHERE message_id='message'",
             "key,value_json FROM kv_settings WHERE key='upgrade.sample'",
-            "id,filename,size,local_path FROM attachments WHERE id='file'")]
+            "id,filename,size,local_path,mime_type FROM attachments WHERE id='file' AND message_id='message'")]
         require(all(len(row) == 1 for row in rows), "Missing fixture data")
-        require((db.parent / "fixture-附件.txt").read_bytes() == b"offline fixture", "Attachment changed")
+        file = db.parent / "fixture-附件.txt"
+        require(file.read_bytes() == b"offline fixture", "Attachment changed")
+        _, request, state, send_at = rows[5][0]
+        draft = json.loads(request)
+        require(state == "draft" and send_at is None and all(draft[k] == [] for k in ("to", "cc", "bcc")),
+                "Expected an unscheduled draft without recipients")
+        require(rows[-1][0] == ("file", file.name, 15, str(file), "text/plain"), "Attachment metadata changed")
+        attachments = draft["attachments"]
+        require(len(attachments) == 1, "Expected one draft attachment")
+        token = attachments[0]["stagedId"]
+        require(str(uuid.UUID(token)) == token, "Invalid staged attachment token")
+        require(attachments[0] == dict(filename=file.name, mimeType="text/plain", size=15,
+                                       dataBase64="", stagedId=token), "Draft attachment metadata changed")
+        staged = db.parent / "staged-attachments" / token
+        require(staged.is_file() and staged.read_bytes() == b"offline fixture", "Draft attachment missing or changed")
+        print("Verified the saved draft's staged attachment and the reader copy", flush=True)
         return accounts, rows
 
 
