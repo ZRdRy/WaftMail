@@ -729,33 +729,50 @@ async fn reader_reads(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWin
     let (a, b) = (ids[40].clone(), ids[80].clone());
 
     // A slow read of A, overtaken by B: A's result comes back while B is open and is dropped.
-    let mut waits = false;
-    update(cx, &mut |app, _, cx| {
-        app.detail.delay = Some(Duration::from_millis(300));
-        app.select_thread(&a);
-        waits = app.reader_waits() && app.reader.thread.is_none();
-        cx.notify();
-    })?;
+    let (release_a, waits) = this
+        .update(cx, |app, cx| {
+            app.detail.delay = Some(Duration::from_millis(300));
+            app.select_thread(&a);
+            cx.notify();
+            (app.detail.hold_delayed_reply(), app.reader_waits() && app.reader.thread.is_none())
+        })
+        .map_err(gone)?;
     if !waits {
         return Err("opening a conversation not read yet did not show the skeleton".into());
     }
-    pause(cx, 60).await;
-    update(cx, &mut |app, _, cx| {
-        app.select_thread(&b);
-        cx.notify();
-    })?;
-    pause(cx, 420).await;
-    let (shown, waits, a_kept) = this
-        .update(cx, |app, _| (reader_shows(app), app.reader_waits(), app.detail.cache.get(&a, false).is_some()))
+    // The worker coalesces queued reads. Let it finish reading A before selecting B,
+    // then hold B's reply so even a slow frame sees the state after A alone arrived.
+    wait_until(this, cx, "A ready for delivery", |app| app.detail.delayed_reply_ready()).await?;
+    let release_b = this
+        .update(cx, |app, cx| {
+            app.select_thread(&b);
+            cx.notify();
+            app.detail.hold_delayed_reply()
+        })
         .map_err(gone)?;
-    if shown.is_some() || !waits {
-        return Err(format!("the stale read of {a} was shown: reader shows {shown:?}, waiting {waits}"));
+    release_a.send(()).map_err(|_| "A read stopped before delivery")?;
+    wait_until(this, cx, "B ready for delivery", |app| app.detail.delayed_reply_ready()).await?;
+    let (selected_b, shown, waits, a_kept) = this
+        .update(cx, |app, _| {
+            let selected_b = app.selected.as_deref() == Some(b.as_str());
+            (selected_b, reader_shows(app), app.reader_waits(), app.detail.cache.get(&a, false).is_some())
+        })
+        .map_err(gone)?;
+    if !selected_b || shown.is_some() || !waits {
+        let shown = match shown.as_deref() {
+            None => "none",
+            Some(id) if id == a.as_str() => "A",
+            Some(id) if id == b.as_str() => "B",
+            Some(_) => "other",
+        };
+        return Err(format!("after stale A arrived: selected B {selected_b}, reader shows {shown}, waiting {waits}"));
     }
     if !a_kept {
         return Err("the stale read was not kept in memory".into());
     }
+    release_b.send(()).map_err(|_| "B read stopped before delivery")?;
     wait_until(this, cx, "B read", |app| reader_shows(app).as_deref() == Some(b.as_str()) && !app.reader_waits()).await?;
-    println!("[list-e2e] reader: skeleton while reading, the overtaken read of {a} dropped, {b} shown");
+    println!("[list-e2e] reader: skeleton while reading, stale A cached only, B shown after release");
 
     // A again: from memory at once, in the same frame.
     let mut at_once = None;

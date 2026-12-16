@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{unbounded, UnboundedSender};
+use futures::channel::oneshot;
 use futures::StreamExt;
 use gpui::{div, prelude::*, px, relative, Animation, AnimationExt, AnyElement, Context, MouseButton, Task};
 use waftmail_core::models::SearchResultItem;
@@ -107,6 +108,8 @@ pub(crate) struct DetailState {
     pub stats: Cell<(u64, Duration)>,
     /// A slow disk, for app/list_e2e.rs: each read waits this long before it comes back.
     pub delay: Option<Duration>,
+    /// The list demo can stop one delayed read just before delivery, by request version.
+    delayed_reply: Option<(u64, oneshot::Receiver<()>)>,
     /// The conversation just opened by the user, to mark read once it is read
     /// (`markReadOnOpen`; not one opened by a refresh or in place of one moved away).
     pub mark_on_open: Option<String>,
@@ -116,6 +119,16 @@ pub(crate) struct DetailState {
 }
 
 impl DetailState {
+    pub(super) fn hold_delayed_reply(&mut self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        self.delayed_reply = Some((self.version, wait));
+        release
+    }
+
+    pub(super) fn delayed_reply_ready(&self) -> bool {
+        self.delayed_reply.is_none()
+    }
+
     pub(super) fn trim(&mut self, selected: Option<&str>) {
         self.trimmed_through = self.version;
         self.prefetch = None;
@@ -138,6 +151,13 @@ impl DetailState {
                     .await;
                 if let Some(delay) = delay {
                     cx.background_executor().timer(delay).await;
+                    let Ok(gate) = this.update(cx, |app, _| {
+                        app.detail.delayed_reply.take_if(|(version, _)| *version == read.version)
+                    }) else { break };
+                    if let Some((_, wait)) = gate {
+                        // Dropping the demo's sender on an early exit also releases the worker.
+                        let _ = wait.await;
+                    }
                 }
                 if this.update(cx, |app, cx| app.detail_read(read, result, cx)).is_err() {
                     break;
@@ -158,6 +178,7 @@ impl DetailState {
             skeleton_since: Cell::new(None),
             stats: Cell::new((0, Duration::ZERO)),
             delay: None,
+            delayed_reply: None,
             mark_on_open: None,
             hold: false,
         }
