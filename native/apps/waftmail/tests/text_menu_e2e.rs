@@ -210,12 +210,24 @@ fn run_demo(share_only: bool) -> String {
                     let mut session = false;
                     let mut queue = false;
                     let mut picker = false;
+                    let mut semaphore = false;
+                    let mut sync_xpc = false;
+                    let mut nsxpc = false;
+                    let mut pluginkit = false;
+                    let mut tcc = false;
                     for line in lines.take_while(|line| !line.contains("Thread_") && !line.trim().is_empty()) {
                         session |= line.contains("requestSessionForConfiguration");
                         queue |= line.contains("_dispatch_main_queue_drain");
                         picker |= line.contains("NSSharingServicePicker") || line.contains("presentSharePicker");
+                        semaphore |= line.contains("dispatch_semaphore_wait");
+                        sync_xpc |= line.contains("xpc_connection_send_message_with_reply_sync");
+                        nsxpc |= line.contains("NSXPCConnection");
+                        pluginkit |= line.contains("PlugInKit") || line.contains("PluginKit");
+                        tcc |= line.contains("TCCAccess") || line.contains("(in TCC)");
                     }
                     println!("[text-menu] timeout main_session={session} main_queue_drain={queue} main_picker={picker}");
+                    println!("[text-menu] timeout main_semaphore={semaphore} main_sync_xpc={sync_xpc} main_nsxpc={nsxpc}");
+                    println!("[text-menu] timeout main_pluginkit={pluginkit} main_tcc={tcc}");
                 } else {
                     println!("[text-menu] timeout main_thread_unidentified");
                 }
@@ -227,6 +239,26 @@ fn run_demo(share_only: bool) -> String {
         std::thread::sleep(Duration::from_millis(100));
     };
     let (out, err) = (out.join().unwrap(), err.join().unwrap());
+    if status.is_none() {
+        // System diagnostics can include private paths and identifiers. Match only
+        // explicit connection errors in this child's stderr, without printing them.
+        let mut interrupted = false;
+        let mut invalid = false;
+        let mut unavailable = false;
+        for line in err.lines().filter(|line| !line.starts_with("[text-menu]")) {
+            let line = line.to_ascii_lowercase();
+            if !line.contains("xpc") && !line.contains("service") && !line.contains("sharekit") {
+                continue;
+            }
+            interrupted |= line.contains("connection interrupted") || line.contains("connection was interrupted")
+                || line.contains("connection to service") && line.contains("interrupted");
+            invalid |= line.contains("connection invalid") || line.contains("connection was invalid")
+                || line.contains("connection to service") && line.contains("invalidated");
+            unavailable |= line.contains("service unavailable") || line.contains("service not found")
+                || line.contains("no such service") || line.contains("could not connect to service");
+        }
+        println!("[text-menu] timeout stderr_interrupted={interrupted} stderr_invalid={invalid} stderr_unavailable={unavailable}");
+    }
     let isolated = err.lines().any(|line| line == "sample mailbox: mail sync and sending are off");
     println!("[text-menu] synthetic mailbox with sync and sending off: {isolated}");
     for line in out.lines().chain(err.lines()).filter(|line| line.starts_with("[text-menu] ") && !line.starts_with("[text-menu] | ")) {

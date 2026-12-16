@@ -28,6 +28,12 @@ MENU_MARKERS = {
     "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
 }
 DRIVERS = {
+    "microsoft_sign_in_through_the_window_against_stand_ins": ("[oauth-e2e]", {
+        "[oauth-e2e] the strip offers 重新授权": "reauthorize_available",
+        "[oauth-e2e] the declined sign-in is reported": "decline",
+        "[oauth-e2e] 已重新授权, and the mailbox no longer waits": "reauthorized",
+        "[oauth-e2e] the same mailbox synced and indexed the message after renewal": "indexed",
+    }),
     "share_picker_opens_and_dismisses": ("[text-menu]", MENU_MARKERS),
     "a_text_fields_menu_holds_webkits_items_and_edits_as_they_do": ("[text-menu]", MENU_MARKERS),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
@@ -105,6 +111,10 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[oauth-e2e]": {
+        "the same mailbox synced and indexed the message after renewal": "renewal_sync",
+        "已重新授权, and the mailbox no longer waits": "reauthorization",
+    },
     "[accounts-e2e]": ACCOUNT_WAITS,
     "[first-run-e2e]": {
         "the welcome scene": "welcome", "the 开始使用 button": "start_button",
@@ -174,12 +184,22 @@ def report(lines):
             elif redo := re.match(r"\[ai-e2e\] redone: (\d{1,10}) steps, version \((\d{1,10}), (\d{1,10})\), body ", line):
                 info["redo_steps"] = int(redo[1])
                 info["redo_version"] = [int(redo[2]), int(redo[3])]
+            elif renewal := re.fullmatch(r"\[oauth-e2e test\] owner refreshes=(\d{1,6}) renewed delta=(true|false)", line):
+                info["refreshes"], info["renewed_delta"] = int(renewal[1]), renewal[2] == "true"
             elif prefix == "[text-menu]":
                 if sample := re.fullmatch(r"\[text-menu\] timeout sharekit=(true|false) session=(true|false)", line):
                     info["sharekit"], info["session"] = (v == "true" for v in sample.groups())
                 elif main := re.fullmatch(
                         r"\[text-menu\] timeout main_session=(true|false) main_queue_drain=(true|false) main_picker=(true|false)", line):
                     info["main_session"], info["main_queue_drain"], info["main_picker"] = (v == "true" for v in main.groups())
+                elif waits := re.fullmatch(
+                        r"\[text-menu\] timeout main_semaphore=(true|false) main_sync_xpc=(true|false) main_nsxpc=(true|false)", line):
+                    info["main_semaphore"], info["main_sync_xpc"], info["main_nsxpc"] = (v == "true" for v in waits.groups())
+                elif services := re.fullmatch(r"\[text-menu\] timeout main_pluginkit=(true|false) main_tcc=(true|false)", line):
+                    info["main_pluginkit"], info["main_tcc"] = (v == "true" for v in services.groups())
+                elif stderr := re.fullmatch(
+                        r"\[text-menu\] timeout stderr_interrupted=(true|false) stderr_invalid=(true|false) stderr_unavailable=(true|false)", line):
+                    info["stderr_interrupted"], info["stderr_invalid"], info["stderr_unavailable"] = (v == "true" for v in stderr.groups())
                 elif count := re.fullmatch(r"\[text-menu\] share pickers: (\d{1,6})", line):
                     info["pickers"] = int(count[1])
                 else:
