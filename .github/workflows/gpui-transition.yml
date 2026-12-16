@@ -42,6 +42,11 @@ jobs:
           revisions = request.get("revisions", {})
           if revisions and ("revision" in request or set(revisions) != set(request["packages"])):
               raise SystemExit("Pin one source revision for each requested package")
+          if "fixture_commit" in request:
+              fixture_commit = subprocess.check_output(
+                  ["git", "rev-parse", "HEAD^"], text=True).strip()
+              if fixture_commit != request["fixture_commit"] or not sync:
+                  raise SystemExit("Request must directly follow the expected mailbox fixture revision")
           previous = request["previous"]
           if not re.fullmatch(r"\d+\.\d+\.\d+", previous):
               raise SystemExit("Invalid released version")
