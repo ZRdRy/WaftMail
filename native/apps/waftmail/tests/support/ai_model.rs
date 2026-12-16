@@ -5,8 +5,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// One request the model was sent.
 #[derive(Clone, Debug)]
@@ -53,7 +53,7 @@ impl Asked {
 pub enum Reply {
     /// The whole answer, as a stream if one was asked for (in pieces of `chunk` characters,
     /// `pause` apart), else as one JSON response.
-    Text { content: String, chunk: usize, pause: Duration },
+    Text { content: String, chunk: usize, pause: Duration, progress: Option<Progress> },
     /// These pieces streamed, then the stream left open until the app hangs up.
     Hang { pieces: Vec<String> },
     /// An HTTP error with this JSON body.
@@ -62,8 +62,17 @@ pub enum Reply {
 
 impl Reply {
     pub fn text(content: impl Into<String>) -> Reply {
-        Reply::Text { content: content.into(), chunk: 4, pause: Duration::from_millis(15) }
+        Reply::Text { content: content.into(), chunk: 4, pause: Duration::from_millis(15), progress: None }
     }
+}
+
+/// Backpressure for a streamed answer. At each wire offset wait for the
+/// corresponding number of visible bytes in the real window before continuing.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub checkpoints: Vec<(usize, usize)>,
+    pub visible: Arc<Mutex<mpsc::Receiver<usize>>>,
+    pub deadline: Instant,
 }
 
 type Answer = dyn Fn(&Asked) -> Reply + Send + Sync;
@@ -151,14 +160,14 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<Asked>>, hung_up: &Mutex<usize>, ans
                     return;
                 }
             }
-            Reply::Text { content, chunk, pause } => {
+            Reply::Text { content, chunk, pause, progress } => {
                 let chars: Vec<char> = content.chars().collect();
                 let pieces: Vec<String> = chars.chunks(chunk.max(1)).map(|c| c.iter().collect()).collect();
-                let _ = stream_pieces(&mut stream, &pieces, pause, true);
+                let _ = stream_pieces(&mut stream, &pieces, pause, true, progress);
                 return;
             }
             Reply::Hang { pieces } => {
-                if stream_pieces(&mut stream, &pieces, Duration::from_millis(15), false).is_ok() {
+                if stream_pieces(&mut stream, &pieces, Duration::from_millis(15), false, None).is_ok() {
                     // Open until the app hangs up, with a keep-alive every 50ms. The hang-up is
                     // seen as it happens, by the read ending (or being reset), not only by a
                     // later write failing: those writes come after sleeps, which a loaded
@@ -188,13 +197,27 @@ fn serve(stream: TcpStream, log: &Mutex<Vec<Asked>>, hung_up: &Mutex<usize>, ans
 }
 
 /// A server-sent event stream of `pieces` (closed after `[DONE]` when `done`).
-fn stream_pieces(stream: &mut TcpStream, pieces: &[String], pause: Duration, done: bool) -> std::io::Result<()> {
+fn stream_pieces(stream: &mut TcpStream, pieces: &[String], pause: Duration, done: bool, progress: Option<Progress>) -> std::io::Result<()> {
     stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n")?;
     stream.write_all(b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")?;
+    let (mut sent, mut visible) = (0, 0);
     for piece in pieces {
         let event = serde_json::json!({"choices": [{"delta": {"content": piece}}]});
         stream.write_all(format!("data: {event}\n\n").as_bytes())?;
         stream.flush()?;
+        if let Some(ref progress) = progress {
+            let before = sent;
+            sent += piece.len();
+            for &(offset, expected) in &progress.checkpoints {
+                if before < offset && offset <= sent {
+                    while visible < expected {
+                        let remaining = progress.deadline.saturating_duration_since(Instant::now());
+                        visible = progress.visible.lock().unwrap().recv_timeout(remaining)
+                            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "window did not show the streamed text"))?;
+                    }
+                }
+            }
+        }
         std::thread::sleep(pause);
     }
     if done {

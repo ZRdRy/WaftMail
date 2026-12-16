@@ -898,6 +898,9 @@ async fn compose_ai_steps(handle: &gpui::WindowHandle<crate::compose::ComposeWin
     let done = wait_compose(handle, cx, "the draft was polished", 30, |view, cx| {
         let shown = view.ai_shown(cx);
         if seen.last() != Some(&shown.written) {
+            if shown.busy && !shown.written.is_empty() {
+                println!("[ai-e2e] polish visible bytes {}", shown.written.len());
+            }
             seen.push(shown.written.clone());
         }
         (!shown.busy).then_some(shown)

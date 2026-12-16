@@ -136,10 +136,14 @@ def report(lines):
                     stage = WAITS.get(prefix, {}).get(wait)
                     if stage:
                         info["failed_wait"] = stage
+                elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
+                    info["failed_wait"] = "hurried_button"
             elif line == prefix + " PASS":
                 info["result"] = "pass_marker"
             elif fetch := re.fullmatch(r"\[accounts-e2e\] FETCH requests (\d{1,10}) flushed (\d{1,10})", line):
                 info["fetch_requests"], info["fetch_flushed"] = map(int, fetch.groups())
+            elif polish := re.match(r"\[ai-e2e\] polished: (\d{1,10}) steps\b", line):
+                info["polish_steps"] = int(polish[1])
             else:
                 for marker, label in markers.items():
                     if line.startswith(marker):

@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ai_model::{AiModel, Asked, Reply};
+use ai_model::{AiModel, Asked, Progress, Reply};
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
 use server::ImageServer;
 
@@ -100,6 +100,8 @@ fn the_reader_asks_ai_about_selected_text() {
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 
     let seen: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+    let (polish_visible, visible) = std::sync::mpsc::channel::<usize>();
+    let visible = Arc::new(Mutex::new(visible));
     let model = AiModel::start(move |asked| {
         // 发送前检查附件's question (System One): the draft speaks of a file.
         if asked.path == "/v1/systemone" {
@@ -118,7 +120,18 @@ fn the_reader_asks_ai_about_selected_text() {
             if instruction.contains("fail-500") && times == 1 {
                 return Reply::Status(500, serde_json::json!({"error": {"message": "upstream exploded", "type": "server_error"}}));
             }
-            return Reply::Text { content: POLISH_JSON.into(), chunk: 6, pause: Duration::from_millis(30) };
+            // A slow window can miss the entire stream between two polls. Hold
+            // the first sentence at word boundaries until the app actually
+            // exposes each prefix. Keep the original SSE chunks and deadline.
+            let progress = (instruction.is_empty() && times == 1).then(|| {
+                let start = POLISH_JSON.find("Agreed,").unwrap();
+                let checkpoints = ["Agreed,", "Bob:", "sync first,", "then search."].map(|words| {
+                    let end = start + POLISH_JSON[start..].find(words).unwrap() + words.len();
+                    (end, end - start)
+                });
+                Progress { checkpoints: checkpoints.into(), visible: visible.clone(), deadline: Instant::now() + Duration::from_secs(30) }
+            });
+            return Reply::Text { content: POLISH_JSON.into(), chunk: 6, pause: Duration::from_millis(30), progress };
         }
         // AI 智能回复: the reply as JSON, its words streamed; "hang" never finishes. Written again
         // from the compose window: 换一版 another version, 更短 never finishes (ai.rs words the
@@ -128,12 +141,12 @@ fn the_reader_asks_ai_about_selected_text() {
                 return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
             }
             if reply["revision"] == "换一版" {
-                return Reply::Text { content: REDO_JSON.into(), chunk: 6, pause: Duration::from_millis(40) };
+                return Reply::Text { content: REDO_JSON.into(), chunk: 6, pause: Duration::from_millis(40), progress: None };
             }
             if reply["userInstruction"] == "hang" {
                 return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
             }
-            return Reply::Text { content: REPLY_JSON.into(), chunk: 6, pause: Duration::from_millis(40) };
+            return Reply::Text { content: REPLY_JSON.into(), chunk: 6, pause: Duration::from_millis(40), progress: None };
         }
         let Some(request) = ask(asked) else { return Reply::text("ok") };
         let question = request["question"].as_str().unwrap_or_default().to_owned();
@@ -152,7 +165,7 @@ fn the_reader_asks_ai_about_selected_text() {
         if question == "hang" {
             return Reply::Hang { pieces: vec!["Partial ".into(), "answer ".into()] };
         }
-        Reply::Text { content: ANSWER.into(), chunk: 4, pause: Duration::from_millis(60) }
+        Reply::Text { content: ANSWER.into(), chunk: 4, pause: Duration::from_millis(60), progress: None }
     });
 
     let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
@@ -174,6 +187,9 @@ fn the_reader_asks_ai_about_selected_text() {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
+                if let Some(bytes) = line.strip_prefix("[ai-e2e] polish visible bytes ").and_then(|s| s.parse().ok()) {
+                    let _ = polish_visible.send(bytes);
+                }
                 if let Some(mark) = line.strip_prefix("[ai-e2e] mark ") {
                     marks.lock().unwrap().push((mark.to_owned(), asked.lock().unwrap().len(), *hung.lock().unwrap()));
                 }

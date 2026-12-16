@@ -4,8 +4,8 @@
 //! bitmap each frame: with Core Graphics on macOS, call for call as WebKit's canvas draws
 //! `drawIntro`; with tiny-skia on Windows and Linux, as their WebViews' canvas (Skia) does.
 //!
-//! As in the app: the scene's clock advances by the frames actually shown (a stall pauses it);
-//! a click or a key before the button has come plays it 3.4 times as fast; the scene leans
+//! The idle animation pauses during a stall. A click or a key before the button has come
+//! plays it at 3.4 times real time, even when frames are slow. The scene leans
 //! toward the pointer and the wind quickens while the button is hovered; Enter or Space presses
 //! the button; with reduced motion the settled scene shows and fades. The mailbox behind takes
 //! no keys while it shows. Pressing the button ends the welcome at once (`finishIntro`: the
@@ -41,7 +41,7 @@ pub struct IntroState {
     renderer: scene::Renderer,
     image: Option<Arc<RenderImage>>,
     time: f32,
-    rate: f32,
+    hurried: bool,
     exit_at: f32,
     last: Instant,
     pointer: (f32, f32),
@@ -64,7 +64,7 @@ impl IntroState {
             renderer: scene::Renderer::new(),
             image: None,
             time: 0.,
-            rate: 1.,
+            hurried: false,
             exit_at: f32::INFINITY,
             last: Instant::now(),
             pointer: (0., 0.),
@@ -86,7 +86,7 @@ impl IntroState {
 
     /// A click or a key came before the button: the scene plays faster.
     pub(in crate::app) fn hurried(&self) -> bool {
-        self.rate == HURRY_RATE
+        self.hurried
     }
 
     /// The still scene of reduced motion (its button at once, a fade at the end).
@@ -99,9 +99,10 @@ impl IntroState {
         self.entered_at.is_some()
     }
 
-    fn hurry(&mut self) {
-        if !self.button_shown() {
-            self.rate = HURRY_RATE;
+    fn hurry(&mut self, now: Instant) {
+        if !self.button_shown() && !self.hurried && !self.frozen && !self.reduced {
+            self.hurried = true;
+            self.last = now;
         }
     }
 
@@ -110,9 +111,18 @@ impl IntroState {
         if self.frozen {
             return;
         }
-        let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f32();
         self.last = now;
-        self.time += dt * if self.time < scene::BUTTON_AT { self.rate } else { 1. };
+        // Keep the idle scene and pointer smoothing bounded across stalls. Once the user
+        // acts, a slow renderer must not stretch the wait for the button or the exit.
+        let dt = elapsed.min(0.05);
+        if let Some(entered) = self.entered_at {
+            self.time = self.exit_at + now.saturating_duration_since(entered).as_secs_f32();
+        } else if self.hurried && !self.button_shown() {
+            self.time = (self.time + elapsed * HURRY_RATE).min(scene::BUTTON_AT);
+        } else {
+            self.time += dt;
+        }
         let follow = 1. - (-dt * 4.5).exp();
         self.pointer.0 += (self.target.0 - self.pointer.0) * follow;
         self.pointer.1 += (self.target.1 - self.pointer.1) * follow;
@@ -186,10 +196,10 @@ impl WaftApp {
                 if intro.button_shown() {
                     self.enter_intro(cx);
                 } else {
-                    intro.hurry();
+                    intro.hurry(Instant::now());
                 }
             }
-            _ => intro.hurry(),
+            _ => intro.hurry(Instant::now()),
         }
         true
     }
@@ -361,7 +371,7 @@ impl WaftApp {
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, _| {
                     if let Some(intro) = app.intro.as_mut() {
-                        intro.hurry();
+                        intro.hurry(Instant::now());
                     }
                 }))
                 .children(image.map(|image| img(image).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
@@ -449,7 +459,7 @@ mod tests {
 
         let mut hurried = IntroState::new(false);
         hurried.last = start;
-        hurried.hurry();
+        hurried.hurry(start);
         assert!(hurried.hurried());
         let now = play(&mut hurried, start, 2.8 / HURRY_RATE + 0.05);
         assert!(hurried.button_shown(), "hurried, at {}", hurried.time);
@@ -457,6 +467,39 @@ mod tests {
         let before = hurried.time;
         play(&mut hurried, now, 1.);
         assert!((hurried.time - before - 1.).abs() < 0.01, "{} after {before}", hurried.time);
+    }
+
+    #[test]
+    fn slow_frames_do_not_delay_the_hurried_button_or_restart_it_on_another_key() {
+        let mut intro = IntroState::new(false);
+        let pressed = intro.last + Duration::from_secs(2);
+        intro.hurry(pressed);
+        intro.advance(pressed + Duration::from_millis(400));
+        assert!(!intro.button_shown());
+        intro.hurry(pressed + Duration::from_millis(750));
+        intro.advance(pressed + Duration::from_millis(800));
+        assert!(!intro.button_shown());
+        intro.advance(pressed + Duration::from_millis(1200));
+        assert!(intro.button_shown());
+        assert_eq!(intro.time, scene::BUTTON_AT);
+    }
+
+    #[test]
+    fn slow_frames_do_not_hold_the_mailbox_behind_the_exit() {
+        for reduced in [false, true] {
+            let mut intro = IntroState::new(reduced);
+            intro.time = scene::BUTTON_AT;
+            intro.advance(intro.last);
+            assert!(intro.button_shown());
+            let pressed = intro.last + Duration::from_secs(2);
+            intro.entered_at = Some(pressed);
+            intro.exit_at = intro.time;
+            intro.advance(pressed);
+            assert!(!intro.finished());
+            let duration = if reduced { REDUCED_FADE } else { scene::EXIT_DURATION };
+            intro.advance(pressed + Duration::from_secs_f32(duration + 0.01));
+            assert!(intro.finished());
+        }
     }
 
     #[test]
