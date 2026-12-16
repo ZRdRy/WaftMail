@@ -37,13 +37,14 @@ if [ -z "${WAFT_X11_SESSION:-}" ]; then
   dpkg-deb -f "$deb" Depends | grep -q webkit && fail "$package depends on WebKitGTK"
 
   sudo apt-get install -y "$deb"
-  binary=$(dpkg-query -L "$package" | grep -E '^/usr/bin/[^/]+$')
+  installed_files=$(dpkg-query -L "$package") || fail "cannot list installed files for $package"
+  binary=$(grep -E '^/usr/bin/[^/]+$' <<< "$installed_files")
   [ -x "$binary" ] || fail "no binary installed"
-  desktop=$(dpkg-query -L "$package" | grep -E '^/usr/share/applications/.*\.desktop$')
+  desktop=$(grep -E '^/usr/share/applications/.*\.desktop$' <<< "$installed_files")
   grep -qx "Exec=$(basename "$binary")" "$desktop" || fail "the desktop entry does not start $(basename "$binary")"
   grep -qx 'StartupWMClass=app.waft.native' "$desktop" || fail "the desktop entry's StartupWMClass is not the window's app id"
   if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$desktop"; fi
-  dpkg-query -L "$package" | grep -q '^/usr/share/icons/hicolor/.*/apps/.*\.png$' || fail "no icons installed"
+  grep -q '^/usr/share/icons/hicolor/.*/apps/.*\.png$' <<< "$installed_files" || fail "no icons installed"
   sh "$native/scripts/ci/check-release-binary.sh" --packaged --identity development "$binary"
   echo "Installed $package: $binary, $desktop"
 

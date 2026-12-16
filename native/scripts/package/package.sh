@@ -439,8 +439,11 @@ case "$os" in
       dpkg-deb --root-owner-group --build "$work/root" "$deb" > /dev/null
       dpkg-deb -f "$deb" Package Version Depends Recommends
       [ "$(dpkg-deb -f "$deb" Package)" = "$(echo "$product" | tr 'A-Z ' 'a-z-')" ] || fail "unexpected package name"
-      dpkg-deb -c "$deb" | grep -q "/usr/share/applications/$product.desktop" || fail "no desktop entry in $deb"
-      dpkg-deb -c "$deb" | grep -q "/usr/share/icons/hicolor/" || fail "no icons in $deb"
+      # Read the entire rebuilt archive once. With pipefail, grep -q closing
+      # the pipe on a match can make dpkg-deb's tar report a write error.
+      dpkg-deb -c "$deb" > "$work/contents" || fail "cannot list the contents of $deb"
+      grep -Fq "/usr/share/applications/$product.desktop" "$work/contents" || fail "no desktop entry in $deb"
+      grep -q '/usr/share/icons/hicolor/.*/apps/.*\.png$' "$work/contents" || fail "no icons in $deb"
       rm -rf "$work"
       cp "$deb" "$out/"
     done
