@@ -24,6 +24,13 @@ def download(old, asset, kind):
 
 
 def rehearse(root, kind):
+    # Check before invoking any installer or the old executable. The previous
+    # payload download needs GH_TOKEN, but this later step must not inherit it.
+    if any(os.environ.get(k) for k in (
+            "GH_TOKEN", "GITHUB_TOKEN", "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD",
+            "APPLE_ID", "APPLE_TEAM_ID", "APPLE_PASSWORD", "APPLE_API_KEY", "APPLE_API_KEY_PATH",
+            "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD")):
+        raise SystemExit("Unexpected signing or repository credential in the installation step")
     env = dict(os.environ, RUNNER_TEMP=str(root))
     shutil.copytree("gpui-release", root / "candidate")
     cmd = [sys.executable, "-I", ".github/scripts/gpui-transition.py", kind, "--sync"]
