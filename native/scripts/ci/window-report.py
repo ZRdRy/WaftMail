@@ -10,7 +10,26 @@ import re
 # The Rust wrappers assert success and a PASS marker on one line. When a
 # child fails, retain the last marker from its own libtest output section.
 # Values in the JSON must come from this table, never from the child's text.
+# The menu wrapper drains stdout and stderr separately. Record each observed
+# milestone independently, never infer ordering across the two streams.
+MENU_MARKERS = {
+    "[text-menu] synthetic mailbox with sync and sending off: true": "isolated",
+    "[text-menu] opening a menu to choose Share…": "share_menu",
+    "[text-menu] share on press: fixture_match=true selected=0..10": "selection_on_press",
+    "[text-menu] share menu tracking in ": "tracking",
+    "[text-menu] share menu closed after ": "closed",
+    "[text-menu] share action after tracking": "action",
+    "[text-menu] share picker requested at selection": "requested",
+    "[text-menu] share picker on main run loop": "main_run_loop",
+    "[text-menu] share picker initialized; presenting": "presenting",
+    "[text-menu] share picker presentation returned": "returned",
+    '[text-menu] field share: "HELLOworld" 0..10': "selection_after_action",
+    "[text-menu] share picker dismissed": "dismissed",
+    "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
+}
 DRIVERS = {
+    "share_picker_opens_and_dismisses": ("[text-menu]", MENU_MARKERS),
+    "a_text_fields_menu_holds_webkits_items_and_edits_as_they_do": ("[text-menu]", MENU_MARKERS),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
         "[palette-check] accounts ": "accounts",
         "[palette-check] scale entering ": "entrance",
@@ -127,6 +146,8 @@ def report(lines):
                 status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:
                     info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
+                if prefix == "[text-menu]" and line == "--demo text-menu-e2e did not finish in 90s":
+                    info["result"] = "timeout"
                 current = None
             elif line.startswith(prefix + " FAIL:"):
                 info["result"] = "timeout" if line.startswith(prefix + " FAIL: timed out") else "failed"
@@ -144,6 +165,19 @@ def report(lines):
                 info["fetch_requests"], info["fetch_flushed"] = map(int, fetch.groups())
             elif polish := re.match(r"\[ai-e2e\] polished: (\d{1,10}) steps\b", line):
                 info["polish_steps"] = int(polish[1])
+            elif prefix == "[text-menu]":
+                if sample := re.fullmatch(r"\[text-menu\] timeout sharekit=(true|false) session=(true|false)", line):
+                    info["sharekit"], info["session"] = (v == "true" for v in sample.groups())
+                elif main := re.fullmatch(
+                        r"\[text-menu\] timeout main_session=(true|false) main_queue_drain=(true|false) main_picker=(true|false)", line):
+                    info["main_session"], info["main_queue_drain"], info["main_picker"] = (v == "true" for v in main.groups())
+                elif count := re.fullmatch(r"\[text-menu\] share pickers: (\d{1,6})", line):
+                    info["pickers"] = int(count[1])
+                else:
+                    for marker, label in markers.items():
+                        if line.startswith(marker):
+                            info[label] = True
+                            break
             else:
                 for marker, label in markers.items():
                     if line.startswith(marker):

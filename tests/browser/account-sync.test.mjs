@@ -113,18 +113,20 @@ for (const engine of availableEngines()) {
       })()`);
       await run("click", "连接 WebDAV", card);
       await until(guide + "?.open === false");
-      await until(`(() => {
+      const submitVisible = `(() => {
         const card = ${section};
         const pane = card.closest('.waftmail-scroll').getBoundingClientRect();
         const submit = card.querySelector('form button[type=submit]').getBoundingClientRect();
         return submit.top >= pane.top && submit.bottom <= pane.bottom + 1;
-      })()`).catch(async (error) => {
+      })()`;
+      await until(submitVisible).catch(async (error) => {
         await screenshot("webdav-account-setup-scroll-failure");
         throw error;
       });
       await run("darkMode");
       await until("document.documentElement.classList.contains('dark')");
       await screenshot(narrow ? "webdav-account-setup-dark-740" : "webdav-account-setup-dark");
+      assert.ok(await read(submitVisible), "WebDAV submit must stay visible after switching themes");
       if (narrow) await page.setViewport(1280, 820);
       await run("lightMode");
       await until("!document.documentElement.classList.contains('dark')");

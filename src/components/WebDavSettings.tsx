@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Cloud, ExternalLink, Loader2, ShieldCheck } from "lucide-react";
 import { PressButton } from "@/components/motion/PressButton";
 import { SettingsCard } from "@/components/SettingsRows";
@@ -196,11 +196,29 @@ export function WebDavSettings() {
 
   const connected = !!status?.url;
   const showSetup = expanded && !connected && !preview;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!showSetup) return;
-    const frame = requestAnimationFrame(() => {
-      setupActions.current?.scrollIntoView({ block: "nearest" });
-    });
+    const actions = setupActions.current;
+    if (!actions) return;
+    // Keep the action inside the settings pane when the form opens in a
+    // short window. Recheck once after layout, then leave scrolling to the user.
+    const pane = actions.closest<HTMLElement>(".waftmail-scroll");
+    const reveal = () => {
+      if (!pane) {
+        actions.scrollIntoView({ block: "nearest", behavior: "instant" });
+        return;
+      }
+      const bounds = pane.getBoundingClientRect();
+      const row = actions.getBoundingClientRect();
+      if (row.bottom > bounds.bottom) {
+        const margin = parseFloat(getComputedStyle(actions).scrollMarginBottom) || 0;
+        pane.scrollTop += Math.ceil(row.bottom - bounds.bottom + margin);
+      } else if (row.top < bounds.top) {
+        pane.scrollTop -= Math.ceil(bounds.top - row.top);
+      }
+    };
+    reveal();
+    const frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
   }, [showSetup]);
 
