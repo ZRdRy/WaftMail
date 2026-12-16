@@ -21,7 +21,7 @@ mod server;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ai_model::{AiModel, Asked, Progress, Reply};
@@ -58,6 +58,18 @@ fn reply_payload(asked: &Asked) -> Option<serde_json::Value> {
 /// The request's question and passage, for asks (none for the connection probe).
 fn ask(asked: &Asked) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(&asked.user()).ok().filter(|v| v.get("question").is_some())
+}
+
+// A slow window can miss a whole stream between polls. At word boundaries
+// in the first plain ASCII sentence, wait for the window to expose the prefix.
+// Offsets on the wire include the JSON/HTML prefix, visible lengths do not.
+fn draft_progress(json: &str, words: [&str; 4], visible: Arc<Mutex<mpsc::Receiver<usize>>>) -> Progress {
+    let start = json.find(words[0]).unwrap();
+    let checkpoints = words.map(|word| {
+        let end = start + json[start..].find(word).unwrap() + word.len();
+        (end, end - start)
+    });
+    Progress { checkpoints: checkpoints.into(), visible, deadline: Instant::now() + Duration::from_secs(30) }
 }
 
 #[test]
@@ -100,8 +112,11 @@ fn the_reader_asks_ai_about_selected_text() {
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 
     let seen: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
-    let (polish_visible, visible) = std::sync::mpsc::channel::<usize>();
-    let visible = Arc::new(Mutex::new(visible));
+    // A late observation of the rewrite must never advance the polish stream.
+    let (redo_visible, redo_rx) = mpsc::channel::<usize>();
+    let redo_rx = Arc::new(Mutex::new(redo_rx));
+    let (polish_visible, polish_rx) = mpsc::channel::<usize>();
+    let polish_rx = Arc::new(Mutex::new(polish_rx));
     let model = AiModel::start(move |asked| {
         // 发送前检查附件's question (System One): the draft speaks of a file.
         if asked.path == "/v1/systemone" {
@@ -120,17 +135,8 @@ fn the_reader_asks_ai_about_selected_text() {
             if instruction.contains("fail-500") && times == 1 {
                 return Reply::Status(500, serde_json::json!({"error": {"message": "upstream exploded", "type": "server_error"}}));
             }
-            // A slow window can miss the entire stream between two polls. Hold
-            // the first sentence at word boundaries until the app actually
-            // exposes each prefix. Keep the original SSE chunks and deadline.
-            let progress = (instruction.is_empty() && times == 1).then(|| {
-                let start = POLISH_JSON.find("Agreed,").unwrap();
-                let checkpoints = ["Agreed,", "Bob:", "sync first,", "then search."].map(|words| {
-                    let end = start + POLISH_JSON[start..].find(words).unwrap() + words.len();
-                    (end, end - start)
-                });
-                Progress { checkpoints: checkpoints.into(), visible: visible.clone(), deadline: Instant::now() + Duration::from_secs(30) }
-            });
+            let progress = (instruction.is_empty() && times == 1)
+                .then(|| draft_progress(POLISH_JSON, ["Agreed,", "Bob:", "sync first,", "then search."], polish_rx.clone()));
             return Reply::Text { content: POLISH_JSON.into(), chunk: 6, pause: Duration::from_millis(30), progress };
         }
         // AI 智能回复: the reply as JSON, its words streamed; "hang" never finishes. Written again
@@ -141,7 +147,8 @@ fn the_reader_asks_ai_about_selected_text() {
                 return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
             }
             if reply["revision"] == "换一版" {
-                return Reply::Text { content: REDO_JSON.into(), chunk: 6, pause: Duration::from_millis(40), progress: None };
+                let progress = draft_progress(REDO_JSON, ["Agreed,", "Bob:", "sync goes", "first."], redo_rx.clone());
+                return Reply::Text { content: REDO_JSON.into(), chunk: 6, pause: Duration::from_millis(40), progress: Some(progress) };
             }
             if reply["userInstruction"] == "hang" {
                 return Reply::Hang { pieces: vec!["{\"subject\":\"Re: Quarterly plan\",\"textBody\":\"Partial ".into(), "words ".into()] };
@@ -187,6 +194,9 @@ fn the_reader_asks_ai_about_selected_text() {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 println!("{line}");
+                if let Some(bytes) = line.strip_prefix("[ai-e2e] redo visible bytes ").and_then(|s| s.parse().ok()) {
+                    let _ = redo_visible.send(bytes);
+                }
                 if let Some(bytes) = line.strip_prefix("[ai-e2e] polish visible bytes ").and_then(|s| s.parse().ok()) {
                     let _ = polish_visible.send(bytes);
                 }

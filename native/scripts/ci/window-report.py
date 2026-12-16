@@ -159,12 +159,21 @@ def report(lines):
                         info["failed_wait"] = stage
                 elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
                     info["failed_wait"] = "hurried_button"
+                elif line.startswith("[ai-e2e] FAIL: no AI 草稿 bar on the reply:"):
+                    info["failed_stage"] = "bar"
+                elif line.startswith("[ai-e2e] FAIL: 换一版 wasn't written piece by piece and kept:"):
+                    info["failed_stage"] = "redo"
+                elif line == "[ai-e2e] FAIL: the versions don't step back and forth":
+                    info["failed_stage"] = "version_step"
             elif line == prefix + " PASS":
                 info["result"] = "pass_marker"
             elif fetch := re.fullmatch(r"\[accounts-e2e\] FETCH requests (\d{1,10}) flushed (\d{1,10})", line):
                 info["fetch_requests"], info["fetch_flushed"] = map(int, fetch.groups())
             elif polish := re.match(r"\[ai-e2e\] polished: (\d{1,10}) steps\b", line):
                 info["polish_steps"] = int(polish[1])
+            elif redo := re.match(r"\[ai-e2e\] redone: (\d{1,10}) steps, version \((\d{1,10}), (\d{1,10})\), body ", line):
+                info["redo_steps"] = int(redo[1])
+                info["redo_version"] = [int(redo[2]), int(redo[3])]
             elif prefix == "[text-menu]":
                 if sample := re.fullmatch(r"\[text-menu\] timeout sharekit=(true|false) session=(true|false)", line):
                     info["sharekit"], info["session"] = (v == "true" for v in sample.groups())

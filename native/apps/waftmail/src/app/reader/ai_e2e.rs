@@ -845,6 +845,9 @@ async fn compose_ai_steps(handle: &gpui::WindowHandle<crate::compose::ComposeWin
     let done = wait_compose(handle, cx, "the reply was written again", 30, |view, cx| {
         let shown = view.ai_shown(cx);
         if seen.last() != Some(&shown.redo_written) {
+            if shown.bar == Some("busy") && !shown.redo_written.is_empty() {
+                println!("[ai-e2e] redo visible bytes {}", shown.redo_written.len());
+            }
             seen.push(shown.redo_written.clone());
         }
         (shown.bar == Some("idle")).then_some(shown)
