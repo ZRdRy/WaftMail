@@ -36,6 +36,12 @@ jobs:
           import json, os, re, subprocess
           from pathlib import Path
           request = json.loads(os.getenv("REQUEST") or Path(".github/gpui-transition.json").read_text())
+          sync = request.get("sync", False)
+          if not isinstance(sync, bool):
+              raise SystemExit("Invalid mailbox check mode")
+          revisions = request.get("revisions", {})
+          if revisions and ("revision" in request or set(revisions) != set(request["packages"])):
+              raise SystemExit("Pin one source revision for each requested package")
           previous = request["previous"]
           if not re.fullmatch(r"\d+\.\d+\.\d+", previous):
               raise SystemExit("Invalid released version")
@@ -65,7 +71,9 @@ jobs:
               subprocess.run(["git","merge-base","--is-ancestor",sha,"HEAD"], check=True)
               # A frozen platform run can finish after another commit. Require
               # the exact expected artifact revision and display it on each job.
-              revision = request.get("revision")
+              revision = revisions.get(kind, request.get("revision"))
+              if sync and not revision:
+                  raise SystemExit("Pin the inspection build for authenticated sync")
               if revision is not None and revision != sha:
                   raise SystemExit("Package source differs from the pinned revision")
               if revision is None:
@@ -77,7 +85,7 @@ jobs:
               artifacts = api(f"actions/runs/{source}/artifacts?name={name}")["artifacts"]
               if len(artifacts) != 1 or artifacts[0]["expired"]:
                   raise SystemExit("Missing GPUI inspection package")
-              rows.append(dict(kind=kind,runner=runner,name=name,asset=asset,source=str(source),revision=sha[:10]))
+              rows.append(dict(kind=kind,runner=runner,name=name,asset=asset,source=str(source),revision=sha[:10],sync=sync))
           if not rows:
               raise SystemExit("No paths requested")
           with open(os.environ["GITHUB_OUTPUT"],"a") as output:
@@ -114,19 +122,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: "python -m pip install --only-binary=:all: psutil==7.0.0"
+      - run: "python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5"
       - name: Prepare Linux desktop for both generations
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri xvfb xauth openbox x11-utils xdotool dbus-x11 fonts-noto-cjk
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri xvfb xauth openbox x11-utils xdotool dbus-x11 fonts-noto-cjk gnome-keyring libsecret-tools
       - name: Open the released profile, install GPUI, reopen and roll back
         shell: bash
         env:
           KIND: ${{ matrix.kind }}
+          SYNC: ${{ toJSON(matrix.sync) }}
         run: |
+          args=("$KIND")
+          case "$SYNC" in
+            true) args+=(--sync) ;;
+            false) ;;
+            *) exit 1 ;;
+          esac
           if [[ "$RUNNER_OS" == Linux ]]; then
-            native/scripts/ci/x11-session.sh python .github/scripts/gpui-transition.py "$KIND"
+            native/scripts/ci/x11-session.sh python -I .github/scripts/gpui-transition.py "${args[@]}"
           else
-            python .github/scripts/gpui-transition.py "$KIND"
+            python -I .github/scripts/gpui-transition.py "${args[@]}"
           fi

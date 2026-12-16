@@ -93,7 +93,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OLD_DIGESTS: ${{ needs.preflight.outputs.digests }}
         run: |
-          python -m pip install --only-binary=:all: psutil==7.0.0
+          python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5
           python -I .github/scripts/candidate-transition.py download
       - name: Prepare the Linux desktop and bundler
         if: runner.os == 'Linux'
@@ -104,7 +104,7 @@ jobs:
             libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-0 \
             dpkg-dev desktop-file-utils file patchelf xdg-utils \
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
-            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk gnome-keyring libsecret-tools
       - name: Prepare the pinned bundler and toolchain
         run: |
           pnpm install --frozen-lockfile
@@ -149,5 +149,5 @@ jobs:
           MAC_ARCH: ${{ matrix.arch }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash .github/scripts/verify-gpui-macos.sh gpui-release/*.dmg "$MAC_ARCH" --before-upgrade
-      - name: Exercise the verified package with the prior offline profile and rollback
+      - name: Verify cold logins, loopback sync, drafts, search and rollback with the signed build
         run: python -I .github/scripts/candidate-transition.py rehearse

@@ -26,7 +26,7 @@ def download(old, asset, kind):
 def rehearse(root, kind):
     env = dict(os.environ, RUNNER_TEMP=str(root))
     shutil.copytree("gpui-release", root / "candidate")
-    cmd = [sys.executable, "-I", ".github/scripts/gpui-transition.py", kind]
+    cmd = [sys.executable, "-I", ".github/scripts/gpui-transition.py", kind, "--sync"]
     if kind in ("deb", "AppImage"):
         # Each path starts from a clean profile. AppImage runs first so the
         # installed DEB cannot affect its desktop integration.

@@ -1,9 +1,10 @@
 """Hosted-only installed application transition. Never writes the release acceptance ledger.
 
-Use the actual previous release and the unprivileged inspection build of the same
-production identity. This covers file replacement and data compatibility, not a
-signed, in-app upgrade, authentication or remote synchronization.
+Runs both inspection and signed candidates. With --sync, the two installed
+clients also authenticate to a disposable loopback server. Neither mode claims
+to exercise the old client's public update feed or a real provider.
 """
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -37,20 +38,21 @@ def checked(directory, name):
     return path
 
 
-def seed(db):
+def seed(db, owner="demo-waftmail"):
     # Only the released client initializes the schema. There is no outgoing queue.
     with sqlite3.connect(db.as_uri() + "?mode=rw", uri=True) as c:
-        require(c.execute("SELECT id,provider FROM accounts").fetchall() == [("demo-waftmail","demo")],
-                "Expected the released client's built-in offline mailbox alone")
+        if owner == "demo-waftmail":
+            require(c.execute("SELECT id,provider FROM accounts").fetchall() == [("demo-waftmail","demo")],
+                    "Expected the released client's built-in offline mailbox alone")
         c.execute("PRAGMA foreign_keys=ON")
         now = int(time.time() * 1000)
         c.execute("""INSERT INTO threads(id,account_id,subject,last_date,in_inbox,is_draft)
-                     VALUES ('thread','demo-waftmail','Sample draft',?,0,1)""", (now,))
+                     VALUES ('thread',?,'Sample draft',?,0,1)""", (owner,now))
         c.execute("""INSERT INTO messages(id,thread_id,account_id,subject,date,in_inbox,is_draft)
-                     VALUES ('message','thread','demo-waftmail','Sample draft',?,0,1)""", (now,))
+                     VALUES ('message','thread',?,'Sample draft',?,0,1)""", (owner,now))
         c.execute("""INSERT INTO message_bodies(message_id,text,accessed_at)
                      VALUES ('message','Offline body',?)""", (now,))
-        draft = dict(accountId="demo-waftmail", to=[], cc=[], bcc=[], subject="Sample draft",
+        draft = dict(accountId=owner, to=[], cc=[], bcc=[], subject="Sample draft",
                      htmlBody="<p>Offline body</p>", textBody="Offline body", attachments=[])
         c.execute("INSERT INTO draft_payloads(message_id,request,state) VALUES ('message',?,'draft')",
                   (json.dumps(draft),))
@@ -61,23 +63,27 @@ def seed(db):
                      VALUES ('file','message',?,'text/plain',15,?)""", (file.name, str(file)))
 
 
-def snapshot(db):
+def snapshot(db, syncing=False):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as c:
         require(c.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Database integrity")
         require(not c.execute("PRAGMA foreign_key_check").fetchall(), "Database relations")
+        # The demo is removed when a real mailbox first appears. The sync probe
+        # checks every incoming message and its index entry as the inbox grows.
+        accounts = c.execute("SELECT id,email,provider,auth_method,signature,server_config_json,needs_reauth "
+                             "FROM accounts " + ("WHERE provider!='demo' " if syncing else "") + "ORDER BY id").fetchall()
+        require(len(accounts) == (3 if syncing else 1), "Expected account set changed")
         rows = [c.execute("SELECT " + query).fetchall() for query in (
-            "id,email,provider,needs_reauth FROM accounts",
             "id,subject,is_draft FROM threads WHERE id='thread'",
             "id,account_id,subject,is_draft FROM messages WHERE id='message'",
             "message_id,text FROM message_bodies WHERE message_id='message'",
-            "count(*),sum(length(html)),sum(length(text)) FROM message_bodies",
-            "count(*),sum(length(subject)) FROM messages",
+            "count(*),sum(length(html)),sum(length(text)) FROM message_bodies" + (" WHERE message_id='message'" if syncing else ""),
+            "count(*),sum(length(subject)) FROM messages" + (" WHERE id='message'" if syncing else ""),
             "message_id,request,state,send_at FROM draft_payloads WHERE message_id='message'",
             "key,value_json FROM kv_settings WHERE key='upgrade.sample'",
             "id,filename,size,local_path FROM attachments WHERE id='file'")]
         require(all(len(row) == 1 for row in rows), "Missing fixture data")
         require((db.parent / "fixture-附件.txt").read_bytes() == b"offline fixture", "Attachment changed")
-        return rows
+        return accounts, rows
 
 
 def mac_window_probe():
@@ -95,7 +101,7 @@ def window(pid):
     return any(x.isdigit() and int(x) > 0 for x in ids)
 
 
-def launch(binary, db, phase, restarted=False):
+def launch(binary, db, phase, restarted=False, sync=None, force_exit=False):
     if restarted:
         proc = None
         for _ in range(90):
@@ -121,8 +127,16 @@ def launch(binary, db, phase, restarted=False):
             time.sleep(1)
         else:
             raise RuntimeError(f"{phase}: expected a visible client using the original database")
+        if sync:
+            sync.wait(proc, phase)
         time.sleep(3)
         require(window(proc.pid), "Client window disappeared")
+        if force_exit:
+            # This runner has no other profile. Stop after a committed sync,
+            # before a normal close can checkpoint or save additional state.
+            proc.kill()
+            proc.wait(timeout=30)
+            print("Forced exit after committed sync. Verify persistence before relaunch.", flush=True)
     finally:
         if proc.is_running():
             proc.terminate()
@@ -220,7 +234,7 @@ def install_linux(asset, root, kind, downgrade=False):
     return root / "squashfs-root/AppRun"
 
 
-def main():
+def main(stack):
     require(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted",
             "Disposable GitHub-hosted VMs only")
     kind = sys.argv[1]
@@ -244,7 +258,7 @@ def main():
         print("Compiled the Mac window probe before launching either version", flush=True)
         name = "Waft.app.tar.gz" if kind == "apple" else "Waft_x64.app.tar.gz"
         current, before = install_mac(checked(old, name), installed)
-        _, after = install_mac(checked(candidate, name), stage)
+        incoming, after = install_mac(checked(candidate, name), stage)
         require((before, after) == (previous, version), "Wrong Mac bundle versions")
     elif kind == "windows":
         setup = checked(old, f"Waft_{previous}_x64-setup.exe")
@@ -262,10 +276,22 @@ def main():
     if sys.platform == "linux":
         os.environ.update(GDK_BACKEND="x11", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     launch(current, db, "released first start")
-    seed(db)
-    baseline = snapshot(db)
-    launch(current, db, "released reopen")
-    require(snapshot(db) == baseline, "Old client did not retain data")
+    sync = None
+    if sys.argv[2:] == ["--sync"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from candidate_sync import probe
+        sync = stack.enter_context(probe(db, [current, incoming] if sys.platform == "darwin" else []))
+    else:
+        require(not sys.argv[2:], "Unknown transition mode")
+    seed(db, sync.owner if sync else "demo-waftmail")
+    baseline = snapshot(db, bool(sync))
+    if sync:
+        sync.advance()
+    launch(current, db, "released reopen", sync=sync)
+    require(snapshot(db, bool(sync)) == baseline, "Old client did not retain data")
+    if sync:
+        # NSIS restarts the new binary before passive_update returns.
+        sync.advance()
     if kind in ("apple", "intel"):
         (installed / "Waft.app").rename(installed / "old.app")
         (stage / "Waft.app").rename(installed / "Waft.app")
@@ -282,10 +308,12 @@ def main():
         current = install_linux(update, stage, kind)
     binary = stage / "squashfs-root/usr/bin/Waft" if kind == "AppImage" else current
     run("sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity", "production", binary.as_posix())
-    launch(current, db, "GPUI upgrade", restarted=kind == "windows")
-    require(snapshot(db) == baseline, "Data changed after installation")
-    launch(current, db, "GPUI reopen")
-    require(snapshot(db) == baseline, "Data changed after reopening")
+    launch(current, db, "GPUI upgrade", restarted=kind == "windows", sync=sync, force_exit=bool(sync))
+    require(snapshot(db, bool(sync)) == baseline, "Data changed after installation")
+    if sync:
+        sync.advance()
+    launch(current, db, "GPUI reopen", sync=sync)
+    require(snapshot(db, bool(sync)) == baseline, "Data changed after reopening")
     if kind in ("apple", "intel"):
         (installed / "Waft.app").rename(stage / "Waft.app")
         (installed / "old.app").rename(installed / "Waft.app")
@@ -305,10 +333,16 @@ def main():
         current = install_linux(setup, installed, kind, downgrade=True)
     else:
         current = installed / "squashfs-root/AppRun"
-    launch(current, db, "released rollback")
-    require(snapshot(db) == baseline, "Data changed on rollback")
-    print("Offline transition passed: old version, GPUI, reopen, rollback. No login or in-app update claim.")
+    if sync:
+        sync.advance()
+    launch(current, db, "released rollback", sync=sync)
+    require(snapshot(db, bool(sync)) == baseline, "Data changed on rollback")
+    if sync:
+        print("Installed transition passed with loopback sync. No public feed or provider refresh claim.")
+    else:
+        print("Offline transition passed: old version, GPUI, reopen, rollback. No login or in-app update claim.")
 
 
 if __name__ == "__main__":
-    main()
+    with ExitStack() as stack:
+        main(stack)

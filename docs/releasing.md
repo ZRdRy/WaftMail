@@ -48,6 +48,14 @@ Windows 当前发布未做 Authenticode 签名的 x64 NSIS 安装包。验收时
 3. 工作流在 GitHub 托管虚拟机上使用现有发布环境。两种 Mac 检查开发者签名、公证和更新签名，Windows 检查更新签名，Linux 分别核对 DEB 与 AppImage。各平台在本机验证包摘要，并用已发布的旧程序和示例库进行离线接管、复开及回退。安装包仅留在临时虚拟机内，不写入缓存或 Actions 附件，不创建 Release，不触碰 Latest。
 4. 候选检查不写入升级放行表。离线换包不能证明原应用内更新、保留有效登录和联网同步。正式发布仍需独立验收这些路径、检查升级证据和 main CI，并对实际发布文件重新验签。
 
+### 隔离账号接管专项
+
+在签发下一份候选之前，可用 `GPUI installed upgrade rehearsal` 复用已有检查包。清单设置 `"sync": true`，`packages` 只列本次缺少验证的平台，`revisions` 用相同平台名逐项指定原始检查包的完整提交。示例见验收分支的 [演练请求](../.github/gpui-transition.json)。签名候选在最终包验签后运行同一组账号检查。脚本只在 GitHub 托管的临时虚拟机中使用刚创建的示例库。
+
+- 测试程序给旧版的数据库和系统凭据存储写入三个随机生成的测试身份，分别使用密码、应用密码和未过期的 IMAP OAuth 令牌。只连接本机测试 IMAP 服务，禁用发送。
+- 旧版复开、GPUI 接管、强退后重开和回退后，分别检查三个账号的重新认证、新邮件、同步时间、历史记录、全文索引、草稿和附件。Windows 被动安装前准备新邮件，确保检验安装器自动重启的进程。
+- 分开核对旧版应用实际创建的凭据、服务商令牌刷新、发件账号的身份验证和应用内更新入口。合成 IMAP 收取结果不能单独放行。未通过的项目保留原始判定，只修正有证据的故障，复用已归档的检查包做定向复测。
+
 ## 执行正式发布
 
 先执行 `bash native/scripts/ci/check-version.sh` 和 `python3 -B native/scripts/ci/check-upgrade-acceptance.py`。检查没有通过时保留现有稳定版。验收分支可用提交尾行 `GPUI-Gaps: apple-package intel-package windows-package linux-package` 选择平台打包，按需加上对应的 `apple-upgrade`、`intel-upgrade`、`windows-upgrade`、`linux-upgrade` 做隔离数据与凭据检查。只重测需要检查的项目。分支产物中的 `test` 用于隔离安装，`production` 仅用于检查正式身份且无发行签名。两者都不发给用户。
