@@ -1,7 +1,18 @@
 {
   "previous": "0.4.8",
-  "revision": "f0f13987df042868d9ee54f5f4beb1d027608bcb",
+  "sync": true,
   "packages": {
-    "windows": 49611371091
+    "apple": 49608966102,
+    "intel": 49619589373,
+    "windows": 49611371091,
+    "deb": 49605591361,
+    "AppImage": 49605591361
+  },
+  "revisions": {
+    "apple": "66938b6e6ec3ec2d3ce6d1f91dc02cc39fa7d153",
+    "intel": "e41e04284c697ab3dd8b38b88412dc5b0c87ae8a",
+    "windows": "f0f13987df042868d9ee54f5f4beb1d027608bcb",
+    "deb": "d5846efa0d5edfe4ac09f9866e586e65e314bc96",
+    "AppImage": "d5846efa0d5edfe4ac09f9866e586e65e314bc96"
   }
 }
