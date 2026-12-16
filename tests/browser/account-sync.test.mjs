@@ -104,7 +104,10 @@ for (const engine of availableEngines()) {
       await read("document.activeElement.blur(); void 0");
       await screenshot("webdav-account-placement-light");
 
-      if (narrow) await page.setViewport(740, 560);
+      if (narrow) {
+        await page.setViewport(740, 560);
+        await until("innerWidth === 740 && innerHeight === 560");
+      }
       await read(connect + ".scrollIntoView({block:'nearest'}); void 0");
       await until(`(() => {
         const target = ${connect};
@@ -127,7 +130,17 @@ for (const engine of availableEngines()) {
       await until("document.documentElement.classList.contains('dark')");
       await screenshot(narrow ? "webdav-account-setup-dark-740" : "webdav-account-setup-dark");
       assert.ok(await read(submitVisible), "WebDAV submit must stay visible after switching themes");
-      if (narrow) await page.setViewport(1280, 820);
+      if (narrow) {
+        // Resize an already-open form. Verify the pane really changed size
+        // before checking the button, without scrolling it from the driver.
+        const paneHeight = section + ".closest('.waftmail-scroll').clientHeight";
+        const compactHeight = await read(paneHeight);
+        await page.setViewport(1280, 820);
+        await until(paneHeight + " > " + compactHeight);
+        await page.setViewport(740, 560);
+        await until(paneHeight + " === " + compactHeight + " && " + submitVisible);
+        await page.setViewport(1280, 820);
+      }
       await run("lightMode");
       await until("!document.documentElement.classList.contains('dark')");
 

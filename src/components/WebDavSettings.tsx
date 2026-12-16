@@ -200,14 +200,14 @@ export function WebDavSettings() {
     if (!showSetup) return;
     const actions = setupActions.current;
     if (!actions) return;
-    // Keep the action inside the settings pane when the form opens in a
-    // short window. Recheck once after layout, then leave scrolling to the user.
     const pane = actions.closest<HTMLElement>(".waftmail-scroll");
+    if (!pane) {
+      actions.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return;
+    }
+    // The viewport can settle after the first paint. Watch the action row
+    // itself so a late resize or scroll adjustment cannot hide the submit button.
     const reveal = () => {
-      if (!pane) {
-        actions.scrollIntoView({ block: "nearest", behavior: "instant" });
-        return;
-      }
       const bounds = pane.getBoundingClientRect();
       const row = actions.getBoundingClientRect();
       if (row.bottom > bounds.bottom) {
@@ -218,8 +218,21 @@ export function WebDavSettings() {
       }
     };
     reveal();
-    const frame = requestAnimationFrame(reveal);
-    return () => cancelAnimationFrame(frame);
+    const userInput = new AbortController();
+    const observer = new IntersectionObserver(() => {
+      if (!userInput.signal.aborted) reveal();
+    }, { root: pane, threshold: [0, 1] });
+    observer.observe(actions);
+
+    // Scrollbars, touch, keyboard navigation and field focus take priority.
+    const stop = () => {
+      observer.disconnect();
+      userInput.abort();
+    };
+    for (const event of ["wheel", "pointerdown", "touchstart", "keydown", "focusin", "click"]) {
+      pane.addEventListener(event, stop, { capture: true, passive: true, signal: userInput.signal });
+    }
+    return stop;
   }, [showSetup]);
 
   const note = connected && status.lastSyncedAt
