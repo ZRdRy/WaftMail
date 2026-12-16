@@ -95,21 +95,40 @@ class Sync:
             print(f"{phase}: sync stamps={synced} received={received} {self.mail.summary()}", flush=True)
 
 
-@contextmanager
-def probe(db, mac_apps):
+def check_runner():
     if (os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("GITHUB_REPOSITORY") != "peng2132/WaftMail"
             or any(os.getenv(k) for k in ("GH_TOKEN", "GITHUB_TOKEN", "APPLE_CERTIFICATE", "TAURI_SIGNING_PRIVATE_KEY"))):
         raise RuntimeError("Use a disposable runner without publishing secrets")
+
+
+def prepare_secret_service():
+    # Start the vault before WebKit/xdg-desktop-portal can D-Bus activate a
+    # locked daemon and route a headless runner into the system password dialog.
+    check_runner()
+    if sys.platform != "linux" or not os.getenv("DBUS_SESSION_BUS_ADDRESS") or os.getenv("WAFT_X11_SESSION") != "1":
+        raise RuntimeError("Expected a private Linux desktop session")
+    subprocess.run(["gnome-keyring-daemon", "--unlock", "--components=secrets"],
+                   input=secrets.token_hex(20).encode(), check=True, timeout=30,
+                   stdout=subprocess.DEVNULL)
+    command = ["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path"]
+    service = "/org/freedesktop/secrets"
+    login = service + "/collection/login"
+    locked = subprocess.check_output([*command, login, "--method", "org.freedesktop.DBus.Properties.Get",
+                                      "org.freedesktop.Secret.Collection", "Locked"], text=True, timeout=10)
+    if "<false>" not in locked:
+        raise RuntimeError("Private login collection did not unlock")
+    subprocess.run([*command, service, "--method", "org.freedesktop.Secret.Service.SetAlias",
+                    "default", login], check=True, timeout=10, stdout=subprocess.DEVNULL)
+    print("Private Secret Service unlocked before first launch", flush=True)
+
+
+@contextmanager
+def probe(db, mac_apps):
+    check_runner()
     with read(db) as conn:
         if conn.execute("SELECT id,provider FROM accounts").fetchall() != [("demo-waftmail", "demo")]:
             raise RuntimeError("Expected only the newly initialized sample mailbox")
-    if sys.platform == "linux":
-        if not os.getenv("DBUS_SESSION_BUS_ADDRESS") or os.getenv("WAFT_X11_SESSION") != "1":
-            raise RuntimeError("Expected a private desktop session")
-        subprocess.run(["gnome-keyring-daemon", "--unlock", "--components=secrets"],
-                       input=secrets.token_hex(20).encode(), check=True, timeout=30,
-                       stdout=subprocess.DEVNULL)
     credentials = {kind + "@waft.invalid": secrets.token_hex(16) for kind in ("password", "appcode", "oauth")}
     with loopback_tls() as tls, MailServer(tls, credentials) as mail:
         with seed_accounts(db, mail.port, credentials, mac_apps) as ids:

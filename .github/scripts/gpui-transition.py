@@ -275,14 +275,17 @@ def main(stack):
         current = install_linux(setup, installed, kind)
     if sys.platform == "linux":
         os.environ.update(GDK_BACKEND="x11", WEBKIT_DISABLE_DMABUF_RENDERER="1")
-    launch(current, db, "released first start")
     sync = None
     if sys.argv[2:] == ["--sync"]:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from candidate_sync import probe
-        sync = stack.enter_context(probe(db, [current, incoming] if sys.platform == "darwin" else []))
+        from candidate_sync import prepare_secret_service, probe
+        if sys.platform == "linux":
+            prepare_secret_service()
     else:
         require(not sys.argv[2:], "Unknown transition mode")
+    launch(current, db, "released first start")
+    if sys.argv[2:] == ["--sync"]:
+        sync = stack.enter_context(probe(db, [current, incoming] if sys.platform == "darwin" else []))
     seed(db, sync.owner if sync else "demo-waftmail")
     baseline = snapshot(db, bool(sync))
     if sync:
