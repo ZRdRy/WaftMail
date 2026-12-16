@@ -151,6 +151,27 @@ def outstanding(message):
             print(f"- {row['name']}: {', '.join(row['gaps'])}", file=out)
 
 
+def required_pr_run():
+    """A push to an open PR also runs native.yml through main's required CI.
+
+    Only deduplicate the implicit branch retry for this exact commit. Explicit
+    retry and gap requests always select their own checks as before.
+    """
+    branch = os.environ["GITHUB_REF_NAME"]
+    sha = os.environ["GITHUB_SHA"]
+    query = urlencode({"event": "pull_request", "branch": branch, "head_sha": sha})
+    runs = json.loads(fetch(f"workflows/ci.yml/runs?{query}"))["workflow_runs"]
+    for run in runs:
+        if (run["path"] == ".github/workflows/ci.yml" and run["event"] == "pull_request"
+                and run["head_sha"] == sha and run["head_branch"] == branch
+                and (run.get("head_repository") or {}).get("full_name") == os.environ["GITHUB_REPOSITORY"]
+                and run["conclusion"] not in ("cancelled", "skipped")
+                and any(pr["base"]["ref"] == "main" and pr["head"]["sha"] == sha
+                        for pr in run["pull_requests"])):
+            return int(run["id"])
+    return None
+
+
 def plan():
     # A trailer pins late failures to the original run even when another fix is already in CI.
     message = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["head_commit"]["message"]
@@ -163,6 +184,12 @@ def plan():
         source = json.loads(fetch(f"runs/{run}"))
     else:
         require("GPUI-Retry:" not in message, "Invalid GPUI-Retry trailer")
+        pr_run = required_pr_run()
+        if pr_run is not None:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                print(f"Required PR CI run {pr_run} owns the full native matrix for this commit. "
+                      "See its verify job for the result. This selector ran no tests.", file=out)
+            return
         query = urlencode({"branch": os.environ["GITHUB_REF_NAME"], "per_page": 20})
         runs = json.loads(fetch(f"workflows/native.yml/runs?{query}"))["workflow_runs"]
         previous = [r for r in runs if r["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"])]

@@ -270,6 +270,14 @@ fn presence(opened: Instant, closed: Option<Instant>, now: Instant) -> Presence 
     Presence { backdrop, opacity: o.clamp(0., 1.), offset: y, scale: s, moving: !(faded && o_done && y_done && s_done) }
 }
 
+/// The backdrop fades the entire layer, including its panel. GPUI still hit-tests
+/// an occluding div at zero opacity. Don't leave it above the next dialog while
+/// the invisible panel's springs settle, even for a frame before cleanup runs.
+fn palette_frame(opened: Instant, closed: Option<Instant>, now: Instant) -> Option<Presence> {
+    let frame = presence(opened, closed, now);
+    (closed.is_none() || frame.backdrop > 0.).then_some(frame)
+}
+
 /// A row that can be highlighted and chosen.
 #[derive(Clone)]
 enum Choice {
@@ -530,7 +538,7 @@ impl WaftApp {
         p.pending_enter = None;
         window.focus(&self.focus, cx);
         cx.spawn(async move |this, cx| {
-            while presence(opened, Some(closed), Instant::now()).moving {
+            while palette_frame(opened, Some(closed), Instant::now()).is_some() {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
             }
             let _ = this.update(cx, |app, cx| {
@@ -1130,7 +1138,7 @@ impl WaftApp {
         let p = self.palette.as_ref()?;
         let t = self.theme();
         let lang = self.lang;
-        let Presence { backdrop, opacity, offset: rise, scale, moving } = presence(p.opened, p.closed, Instant::now());
+        let Presence { backdrop, opacity, offset: rise, scale, moving } = palette_frame(p.opened, p.closed, Instant::now())?;
         if moving {
             window.request_animation_frame();
         }
@@ -1769,6 +1777,19 @@ mod tests {
             let p = presence(t0, None, at(40, t0));
             assert!(p.offset == 0. && p.scale == 1. && p.backdrop > 0. && p.backdrop < 1. && p.opacity > 0. && p.opacity < 1. && p.moving, "{p:?}");
         });
+    }
+
+    #[test]
+    fn a_faded_palette_cannot_intercept_the_next_dialogs_clicks() {
+        let opened = Instant::now();
+        let closed = opened + Duration::from_secs(2);
+        let faded = closed + TRANSITION_FAST.duration;
+        // A newly opened palette starts transparent too, but needs its first frame.
+        assert!(palette_frame(opened, None, opened).is_some());
+        assert!(palette_frame(opened, Some(closed), closed + TRANSITION_FAST.duration / 2).is_some());
+        assert!(presence(opened, Some(closed), faded).moving);
+        assert!(palette_frame(opened, Some(closed), faded).is_none());
+        assert!(palette_frame(opened, None, faded).is_some());
     }
 
     #[test]

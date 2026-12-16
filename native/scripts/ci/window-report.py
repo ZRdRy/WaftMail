@@ -45,6 +45,17 @@ DRIVERS = {
     }),
 }
 
+# Several waits share a single last_marker between opening the palette's
+# account dialog and leaving Settings. Never include the toast or sync dump.
+ACCOUNT_WAITS = {
+    "关闭添加邮箱's tooltip shows": "close_tooltip_shown",
+    "the first Escape closed the tooltip": "close_tooltip_dismissed",
+    "the second Escape closed it": "account_dialog_closed",
+    "⌘, opened Settings": "settings_opened",
+    "Settings › 账号 shows": "accounts_page_shown",
+    "Settings closed for it": "settings_closed",
+}
+
 
 def report(lines):
     registry = Path(__file__).with_name("window-tests.txt").read_text(encoding="utf-8")
@@ -73,6 +84,11 @@ def report(lines):
                 current = None
             elif line.startswith(prefix + " FAIL:"):
                 info["result"] = "timeout" if line.startswith(prefix + " FAIL: timed out") else "failed"
+                timeout = prefix + " FAIL: timed out waiting for: "
+                if current == "ways_in_storage_and_review" and line.startswith(timeout):
+                    wait = line[len(timeout):].partition(" (toasts: ")[0]
+                    if wait in ACCOUNT_WAITS:
+                        info["failed_wait"] = ACCOUNT_WAITS[wait]
             elif line == prefix + " PASS":
                 info["result"] = "pass_marker"
             else:
