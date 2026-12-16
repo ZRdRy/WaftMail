@@ -1,0 +1,5 @@
+#!/bin/bash
+# Pretends to be llvm-rc for cargo check: writes an empty .res at /fo.
+case " $* " in *"/?"*) echo "OVERVIEW: Resource Converter"; echo "  /no-preprocess"; exit 0;; esac
+prev=""; for a in "$@"; do [ "$prev" = "/fo" ] && : > "$a"; case "$a" in /fo?*) : > "${a#/fo}";; esac; prev="$a"; done
+exit 0

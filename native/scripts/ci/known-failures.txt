@@ -1,0 +1,25 @@
+# Tests that fail on a GitHub-hosted runner today, per operating system, and why.
+#
+# .github/workflows/native.yml leaves these out of its blocking test steps on that system only
+# (`-- --exact --skip <test>`), and runs each of them in a step of its own, "Known failures",
+# which never fails the job: its summary says which still fail and which pass now. A test that
+# passes there should come off this list. `scripts/ci/test-lists.sh check` fails the build when
+# a line names a test that no longer exists, so nothing stays left out by mistake.
+#
+# These are not skipped tests: every one of them still runs on every push. Each entry says what
+# the runs showed and whether the cause is known. Runs: 49114078088 (1), 49126223163 (2),
+# 49138425577 (3), 49167095008 (4), 49191048566 (5), 49206621589 (6), 49219641218 (7),
+# 49231525414 (8), 49243933301 (9), 49266508162 (10),
+# 49288665433 (11).
+# Results: docs/native-rewrite/06-platform-ci.md.
+#
+# Format: <runner OS: macOS, Windows or Linux> <package> <lib, bin, or the target in tests/> <test>
+# (`bin` is a unit test of the package's binary, named with its module path).
+
+# --- macOS ------------------------------------------------------------------------------------
+# The WebKit boxes were recorded on a Mac with other fonts installed (宋体-简, 冬青黑体 and the
+# like are downloadable fonts) and another macOS; on the runners two pages lay out differently
+# (font-matching, system-font-cjk-symbols). The workflow also records the boxes with the
+# runner's own WebKit and compares against those ("WebKit boxes recorded on this runner"); that
+# differs too (anonymous-tables: 306.3px against WebKit's 299.5, runs 2 to 4).
+macOS waftmail-mail-html webkit_boxes native_layout_matches_webkit

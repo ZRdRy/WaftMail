@@ -1,0 +1,30 @@
+[package]
+name = "waftmail-rich-text"
+version = "0.1.0"
+description = "Native GPUI rich-text editor for WaftMail's compose window (TipTap-compatible document model, HTML and editing behaviour)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["view"]
+# The GPUI editor view. Without it the crate is the pure document model: schema, HTML import and
+# export, transforms, commands, input rules and history.
+view = ["dep:gpui", "dep:objc2", "dep:objc2-foundation"]
+
+[dependencies]
+serde_json = "1"
+html5ever = "0.40"
+unicode-segmentation = "1"
+# Word boundaries with dictionaries for Chinese and Japanese, as browsers use (already in the
+# workspace through the mail reader's Stylo).
+icu_segmenter = "2"
+gpui = { version = "0.3.0", optional = true }
+
+# The HTML flavour of the macOS pasteboard (GPUI's clipboard carries only text and images).
+# Both are already in the workspace through GPUI's macOS platform crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSData", "NSString"] }
+
+[dev-dependencies]

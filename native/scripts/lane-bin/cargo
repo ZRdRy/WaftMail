@@ -1,0 +1,5 @@
+#!/bin/sh
+# The test lane's `cargo` (see scripts/locked.sh): the toolchain's stock cargo, which builds
+# into CARGO_TARGET_DIR. The fork on PATH would build into the shared directory the build lane
+# uses, whatever CARGO_TARGET_DIR says.
+exec "$HOME/.cargo/bin/cargo.rustup" "$@"

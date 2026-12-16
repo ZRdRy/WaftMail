@@ -1,0 +1,26 @@
+[package]
+name = "waftmail-avif"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "AVIF still pictures decoded to RGBA, for the reader's image preview"
+
+# Pure Rust, built by cargo alone on macOS, Windows and Linux (no nasm, meson or C library):
+# - rav1d: the dav1d AV1 decoder ported to Rust (BSD-2-Clause), without its assembly, which
+#   would need nasm on x86_64 (and is broken in the arm64 package of 1.1.0);
+# - zenavif-parse: the AVIF (HEIF) container, with resource limits (MPL-2.0, used unmodified);
+# - yuv: YCbCr to RGB with the picture's range and matrix (BSD-3-Clause OR Apache-2.0).
+# About 1.8 MiB of release code (measured on arm64 against the same program decoding a PNG).
+[dependencies]
+rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+zenavif-parse = { version = "0.7", default-features = false }
+yuv = { version = "0.8.23", default-features = false }
+
+[dev-dependencies]
+image = { version = "0.25.6", default-features = false, features = ["png"] }
+
+# Starts itself as the decoding child (src/child.rs), so it has a main of its own.
+[[test]]
+name = "child"
+harness = false

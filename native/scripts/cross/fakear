@@ -1,0 +1,4 @@
+#!/bin/bash
+# Writes an empty archive at the first .a / .lib argument.
+for a in "$@"; do case "$a" in *.a|*.lib|-out:*|/OUT:*) f="${a#-out:}"; f="${f#/OUT:}"; printf '!<arch>\n' > "$f"; exit 0;; esac; done
+exit 0

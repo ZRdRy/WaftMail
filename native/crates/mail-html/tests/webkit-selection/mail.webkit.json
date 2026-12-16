@@ -1,0 +1,544 @@
+{
+ "all": {
+  "copy": "Hi Anna,\n\nThanks for the update. The numbers look good; I have two questions:\nCan we move the review to Thursday?\nWho owns the follow-up?\nBest,\nBen\n\nOn Mon, Anna wrote:\nHere is the update for this week. 下周的计划见附件。\nBen Carter\tProduct\nExample Inc.\t+1 555 0100",
+  "end": [
+   "element",
+   -1,
+   4
+  ],
+  "endChar": 243,
+  "height": 357,
+  "points": [],
+  "rects": [
+   [
+    0,
+    7.78173828125,
+    55.89013671875,
+    17.0771484375
+   ],
+   [
+    0,
+    28.640625,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    53.28125,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    57.06298828125,
+    459.68115234375,
+    17.0771484375
+   ],
+   [
+    0,
+    92.421875,
+    716,
+    49.28125
+   ],
+   [
+    40,
+    96.20361328125,
+    251.9091796875,
+    17.0771484375
+   ],
+   [
+    40,
+    120.84423828125,
+    168.399658203125,
+    17.0771484375
+   ],
+   [
+    0,
+    156.203125,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    159.98486328125,
+    33.948974609375,
+    17.0771484375
+   ],
+   [
+    0,
+    180.84375,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    184.62548828125,
+    25.70068359375,
+    17.0771484375
+   ],
+   [
+    0,
+    209.26611328125,
+    0,
+    17.0771484375
+   ],
+   [
+    0,
+    230.125,
+    716,
+    49.28125
+   ],
+   [
+    0,
+    233.90673828125,
+    139.80322265625,
+    17.0771484375
+   ],
+   [
+    14.71875,
+    258.54736328125,
+    348.7685546875,
+    17.0771484375
+   ],
+   [
+    0,
+    291.40625,
+    179.15625,
+    49.28125
+   ],
+   [
+    0,
+    295.18798828125,
+    71.4521484375,
+    17.0771484375
+   ],
+   [
+    96.234375,
+    295.18798828125,
+    52.640380859375,
+    17.0771484375
+   ],
+   [
+    0,
+    319.82861328125,
+    84.203369140625,
+    17.0771484375
+   ],
+   [
+    96.234375,
+    319.82861328125,
+    82.928955078125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Hi Anna,\n\nThanks for the update. The numbers look good; I have two questions:\nCan we move the review to Thursday?\nWho owns the follow-up?\nBest,\nBen\n\nOn Mon, Anna wrote:\nHere is the update for this week. 下周的计划见附件。\nBen Carter\tProduct\nExample Inc.\t+1 555 0100"
+ },
+ "dbl_cjk": {
+  "copy": "计划",
+  "end": [
+   "text",
+   7,
+   39
+  ],
+  "endChar": 199,
+  "height": 357,
+  "points": [
+   [
+    281.59375,
+    267.078125
+   ]
+  ],
+  "rects": [
+   [
+    277.09375,
+    258.546875,
+    29,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   7,
+   37
+  ],
+  "startChar": 197,
+  "string": "计划"
+ },
+ "dbl_hyphen": {
+  "copy": "follow",
+  "end": [
+   "text",
+   3,
+   19
+  ],
+  "endChar": 129,
+  "height": 357,
+  "points": [
+   [
+    153.5,
+    129.375
+   ]
+  ],
+  "rects": [
+   [
+    138,
+    120.84375,
+    40,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   3,
+   13
+  ],
+  "startChar": 123,
+  "string": "follow"
+ },
+ "drag_body": {
+  "copy": "hanks for the update. The numbers look good; I have two questions:\nCan we move the review to Thursday?\nWho owns the follow-up?\nBest,\nBe",
+  "end": [
+   "text",
+   5,
+   2
+  ],
+  "endChar": 140,
+  "height": 357,
+  "points": [
+   [
+    13,
+    65.59375
+   ],
+   [
+    21.34375,
+    193.15625
+   ]
+  ],
+  "rects": [
+   [
+    8,
+    57.0625,
+    451.671875,
+    17.0625
+   ],
+   [
+    0,
+    92.421875,
+    716,
+    49.28125
+   ],
+   [
+    40,
+    96.20361328125,
+    251.9091796875,
+    17.0771484375
+   ],
+   [
+    40,
+    120.84423828125,
+    168.399658203125,
+    17.0771484375
+   ],
+   [
+    0,
+    156.203125,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    159.98486328125,
+    33.948974609375,
+    17.0771484375
+   ],
+   [
+    0,
+    184.625,
+    18,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   1
+  ],
+  "startChar": 9,
+  "string": "hanks for the update. The numbers look good; I have two questions:\nCan we move the review to Thursday?\nWho owns the follow-up?\nBest,\nBe"
+ },
+ "drag_list": {
+  "copy": "wo questions:\nCan we move the review to Thursday?\nWho owns the foll",
+  "end": [
+   "text",
+   3,
+   17
+  ],
+  "endChar": 127,
+  "height": 357,
+  "points": [
+   [
+    373,
+    65.59375
+   ],
+   [
+    157,
+    129.375
+   ]
+  ],
+  "rects": [
+   [
+    367,
+    57.0625,
+    92.671875,
+    17.0625
+   ],
+   [
+    40,
+    92.421875,
+    676,
+    24.640625
+   ],
+   [
+    40,
+    96.20361328125,
+    251.9091796875,
+    17.0771484375
+   ],
+   [
+    40,
+    120.84375,
+    119,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   54
+  ],
+  "startChar": 62,
+  "string": "wo questions:\nCan we move the review to Thursday?\nWho owns the foll"
+ },
+ "drag_quote": {
+  "copy": "na wrote:\nHere is the update for this week. 下周的计划见附",
+  "end": [
+   "text",
+   7,
+   41
+  ],
+  "endChar": 201,
+  "height": 357,
+  "points": [
+   [
+    74,
+    242.4375
+   ],
+   [
+    341.59375,
+    267.078125
+   ]
+  ],
+  "rects": [
+   [
+    78,
+    233.90625,
+    61.796875,
+    17.0625
+   ],
+   [
+    139.80322265625,
+    233.90673828125,
+    0,
+    17.0771484375
+   ],
+   [
+    14.09375,
+    258.546875,
+    321,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   6,
+   10
+  ],
+  "startChar": 151,
+  "string": "na wrote:\nHere is the update for this week. 下周的计划见附"
+ },
+ "drag_signature": {
+  "copy": "est,\nBen\n\nOn Mon, Anna wrote:\nHere is the update for this week. 下周的计划见附件。\nBen Carter\tProduct\nExample Inc.\t+1 555 01",
+  "end": [
+   "text",
+   11,
+   9
+  ],
+  "endChar": 241,
+  "height": 357,
+  "points": [
+   [
+    13.5,
+    168.515625
+   ],
+   [
+    165.734375,
+    328.359375
+   ]
+  ],
+  "rects": [
+   [
+    9,
+    159.984375,
+    24.9375,
+    17.0625
+   ],
+   [
+    0,
+    180.84375,
+    716,
+    24.640625
+   ],
+   [
+    0,
+    184.62548828125,
+    25.70068359375,
+    17.0771484375
+   ],
+   [
+    0,
+    209.26611328125,
+    0,
+    17.0771484375
+   ],
+   [
+    0,
+    230.125,
+    716,
+    49.28125
+   ],
+   [
+    0,
+    233.90673828125,
+    139.80322265625,
+    17.0771484375
+   ],
+   [
+    14.71875,
+    258.54736328125,
+    348.7685546875,
+    17.0771484375
+   ],
+   [
+    0,
+    291.40625,
+    179.15625,
+    24.640625
+   ],
+   [
+    0,
+    295.18798828125,
+    71.4521484375,
+    17.0771484375
+   ],
+   [
+    96.234375,
+    295.18798828125,
+    52.640380859375,
+    17.0771484375
+   ],
+   [
+    0,
+    316.046875,
+    96.234375,
+    24.640625
+   ],
+   [
+    0,
+    319.82861328125,
+    84.203369140625,
+    17.0771484375
+   ],
+   [
+    96.234375,
+    319.828125,
+    66,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   4,
+   1
+  ],
+  "startChar": 134,
+  "string": "est,\nBen\n\nOn Mon, Anna wrote:\nHere is the update for this week. 下周的计划见附件。\nBen Carter\tProduct\nExample Inc.\t+1 555 01"
+ },
+ "tri_hi": {
+  "copy": "Hi Anna,\n",
+  "end": [
+   "element",
+   1,
+   0
+  ],
+  "endChar": 8,
+  "height": 357,
+  "points": [
+   [
+    12,
+    16.3125
+   ]
+  ],
+  "rects": [
+   [
+    0,
+    7.78173828125,
+    55.89013671875,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   0,
+   0
+  ],
+  "startChar": 0,
+  "string": "Hi Anna,\n"
+ },
+ "tri_quote": {
+  "copy": "Here is the update for this week. 下周的计划见附件。\n",
+  "end": [
+   "element",
+   -1,
+   3
+  ],
+  "endChar": 203,
+  "height": 357,
+  "points": [
+   [
+    29.59375,
+    267.078125
+   ]
+  ],
+  "rects": [
+   [
+    14.71875,
+    258.54736328125,
+    348.7685546875,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   7,
+   0
+  ],
+  "startChar": 160,
+  "string": "Here is the update for this week. 下周的计划见附件。\n"
+ }
+}

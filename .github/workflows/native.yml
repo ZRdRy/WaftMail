@@ -1,0 +1,1148 @@
+# The native GPUI client (native/) on macOS, Windows and Linux: the release build, the test
+# suites, the window tests where the runner can show a window, a screenshot of the app on the
+# seeded sample mailbox, and on Apple silicon the reader comparison with WebKit; and the
+# installers (the `package` job), installed, started and uninstalled on each runner. Builds and
+# installers are uploaded for a few days as test artifacts; nothing here releases or publishes.
+name: Native client
+
+on:
+  push:
+    branches: [codex/gpui-native-rewrite, codex/gpui-acceptance-20261214]
+    paths:
+      - "native/**"
+      # waftmail-core compiles the desktop app's own sources in place, and the desktop job
+      # runs the desktop app's Rust tests.
+      - "src-tauri/**"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Keep the original run alive until its last evidence is published.
+  group: native-${{ github.ref }}${{ github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Identify previously failed checks
+    if: github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      packages: ${{ steps.select.outputs.packages }}
+      policy: ${{ steps.select.outputs.policy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/scripts/ci
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 native/scripts/ci/failed-checks.py
+
+  signing-policy:
+    needs: select
+    if: needs.select.outputs.policy == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gpui-candidate.yml
+
+  regression:
+    name: ${{ matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}
+    needs: select
+    if: needs.select.outputs.matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.runner == 'macos-26-intel' && 180 || 100 }}
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enlarge the screen
+        if: matrix.windows || contains(matrix.gaps, 'share')
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+      - name: Prepare Linux Secret Service
+        if: runner.os == 'Linux' && (contains(matrix.gaps, 'upgrade') || contains(matrix.gaps, 'first-run'))
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libdbus-1-dev pkg-config gnome-keyring dbus-x11
+      - name: Prepare the results directory and pinned toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/waft-results"
+          echo "RESULTS=$RUNNER_TEMP/waft-results" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
+          # The first rustc invocation may need to download the pinned toolchain.
+          # A transient DNS failure here also prevents the cache restore below.
+          if probe=$(rustc --version 2>&1); then
+            printf '%s\n' "$probe"
+          else
+            status=$?
+            printf '%s\n' "$probe" >&2
+            if [[ "$RUNNER_OS-$RUNNER_ARCH" != macOS-X64 || "${{ contains(matrix.gaps, 'share') }}" != true ||
+                  "$probe" != *"could not download file from 'https://static.rust-lang.org/dist/"* ||
+                  "$probe" != *"dns error"* ]]; then
+              exit "$status"
+            fi
+            echo "Retrying the pinned Rust download once after a DNS failure"
+            rustc --version
+          fi
+          cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native -> target
+          shared-key: native
+          key: native-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Confirm first launch gets the offline desktop mailbox exactly once
+        if: contains(matrix.gaps, 'first-run')
+        run: |
+          cargo test --release --locked -p waftmail-core --lib -- --exact \
+            identity::tests::new_desktop_profile_gets_the_builtin_mailbox_once \
+            identity::tests::takeover_refuses_partial_restores_and_allows_retry \
+            2>&1 | tee "$RUNNER_TEMP/first-run.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/first-run.log"
+      - name: Guard incomplete restores and reopen existing mailboxes
+        if: contains(matrix.gaps, 'upgrade')
+        run: |
+          cargo test --release --locked -p waftmail-core --lib -- --exact \
+            identity::tests::takeover_keeps_accounts_and_drafts_across_reopens \
+            identity::tests::takeover_refuses_partial_restores_and_allows_retry \
+            identity::tests::takeover_rejects_unknown_and_future_databases \
+            2>&1 | tee "$RUNNER_TEMP/upgrade-check.log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/upgrade-check.log"
+      - name: Read three desktop credential formats twice from the OS store
+        if: "!cancelled() && contains(matrix.gaps, 'upgrade')"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/ci/check-upgrade-store.sh
+      - name: Open and dismiss the Intel system share picker
+        if: "!cancelled() && contains(matrix.gaps, 'share')"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/ci/intel-share-session.sh
+      - name: Copy and drag attachments from Windows Explorer
+        if: "!cancelled() && contains(matrix.gaps, 'explorer')"
+        env:
+          WAFT_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
+          cargo build --release --locked -p waftmail-native
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/ci/explorer-files.ps1 -Binary target/release/waftmail-native.exe
+      - name: Measure live and fixed geometry on the three outstanding font pages
+        if: "!cancelled() && contains(matrix.gaps, 'fonts')"
+        env:
+          WAFT_FONT_SUMMARY: ${{ runner.temp }}/waft-results/font-geometry.json
+        run: |
+          cargo test --release --locked -p waftmail-mail-html --features webkit-font-diagnostics \
+            --test webkit_boxes -- --exact reader_font_geometry_on_this_host --nocapture
+          test -s "$WAFT_FONT_SUMMARY"
+      - name: Publish only aggregate font counts
+        if: "!cancelled() && contains(matrix.gaps, 'fonts')"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: font-geometry-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/font-geometry.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+      - name: Export the affected preformatted fixture only
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          npx -y playwright@1.65.1 install webkit
+          WAFT_EXPORT_ONLY=fixture-27-plain-text-pre-en node native/scripts/export-frames.mjs
+      - name: Verify preformatted mail in both themes and both affected widths at 1x
+        if: "!cancelled() && contains(matrix.gaps, 'pre')"
+        run: bash scripts/ci/check-preformatted.sh
+      - name: Window tests
+        if: matrix.windows
+        env:
+          CASES: ${{ join(matrix.cases, ' ') }}
+          TARGETS: ${{ join(matrix.targets, ' ') }}
+        run: |
+          read -ra cases <<< "$CASES"
+          args=()
+          for target in $TARGETS; do args+=(--test "$target"); done
+          cargo test --release --locked --no-fail-fast -p waftmail-native "${args[@]}" \
+            -- --exact "${cases[@]}" 2>&1 | tee "$RESULTS/window.log"
+      - name: Verify exact window coverage
+        if: "!cancelled() && matrix.windows"
+        env:
+          CASES: ${{ join(matrix.cases, ' ') }}
+        run: |
+          python3 scripts/ci/window-report.py
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["RESULTS"]) / "window-report.json").read_text())
+          if sorted(report["passed"] + report["failed"]) != sorted(os.environ["CASES"].split()):
+              raise SystemExit("Wrong or missing window cases")
+          print("Window counts", report["counts"], "failed stages", report["failed_drivers"])
+          PY
+      - name: Publish window test counts and failed checks
+        if: "!cancelled() && matrix.windows"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-report-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/window-report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Fixed WebKit boxes
+        if: "!cancelled() && matrix.fixed"
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-fixed.json
+        run: |
+          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes -- --exact native_layout_matches_webkit
+          test -s "$WAFT_BOX_SUMMARY"
+      - name: Publish fixed layout counts
+        if: "!cancelled() && matrix.fixed"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-boxes-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/boxes-fixed.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        if: "!cancelled() && matrix.reader"
+        env:
+          READER_TARGETS: ${{ join(matrix.reader_targets, ' ') }}
+        run: |
+          read -ra targets <<< "$READER_TARGETS"
+          (( ${#targets[@]} > 0 ))
+          bash scripts/ci/check-reader-actions.sh "${targets[@]}"
+
+  native:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout || 150 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The images the desktop CI (ci.yml) uses. macos-13 is retired; the WebKit values the
+          # reader tests were recorded with come from a current macOS, whose fonts macos-26 has.
+          - name: macOS (Apple silicon)
+            runner: macos-26
+            target: aarch64-apple-darwin
+            compare: true
+            gpui_tests: true
+          # The Intel runner lost its connection to GitHub while building with as many
+          # compilers as cores (run 49114078088): two at a time, with more time to do it.
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+            jobs: 2
+            timeout: 300
+          # The mail code verifies certificates through Windows there, as the desktop does: the
+          # loopback servers' authority is added to the VM's root store (mock_servers.rs).
+          - name: Windows (x64)
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            trust_test_ca: machine-root
+          - name: Linux (x64)
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            gpui_tests: true
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      WAFT_TRUST_TEST_CA: ${{ matrix.trust_test_ca }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Each test step keeps its output here, for the summary of all jobs at the end of the run
+      # (scripts/ci/results.sh, summary.py). A path bash can use on every system.
+      - name: Prepare the results directory
+        run: |
+          dir="$(cd "$RUNNER_TEMP" && pwd)/waft-results"
+          mkdir -p "$dir"
+          echo "RESULTS=$dir" >> "$GITHUB_ENV"
+
+      # GPUI's Linux backend (X11 and Wayland, wgpu), the notification-area icon (GTK 3,
+      # AppIndicator, libxdo), the system credential store (D-Bus), mail TLS through OpenSSL as
+      # the desktop app has it, fontconfig; then Xvfb, a window manager (Openbox), Mesa's
+      # software Vulkan and OpenGL drivers and fonts for the window tests and the screenshots
+      # (scripts/ci/x11-session.sh).
+      - name: Install Linux build and display dependencies
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools \
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 \
+            fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+
+      # What the window tests and the screenshots draw with on Linux: Mesa's lavapipe, and the
+      # fonts fontconfig gives for the families the app asks for.
+      - name: Graphics devices and fonts
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          xvfb-run -a vulkaninfo --summary 2>&1 | sed -n '/^Devices:/,$p'
+          for family in sans-serif sans-serif:weight=600 sans-serif:lang=zh-cn monospace; do
+            echo "$family: $(fc-match "$family")"
+          done
+
+      # Some window tests change the app's database with the sqlite3 command-line tool, which
+      # the macOS and Ubuntu runners have and the Windows runner does not (run 49191048566).
+      - name: Install the sqlite3 command-line tool
+        if: runner.os == 'Windows'
+        run: choco install sqlite --no-progress -y && sqlite3 --version
+
+      # The Windows runner's desktop is 1024x768, too small for the 1280-point-wide window some
+      # window tests lay out (run 49206621589). Only this throwaway VM's display changes. If
+      # the display refuses, the tests still run and the log says which resolution they had.
+      - name: Enlarge the screen
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
+
+      # The same on the Apple silicon runner, whose desktop is 1024x768 too (runs 2 to 7). The
+      # script leaves a display that is already large enough alone.
+      - name: Enlarge the screen
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+
+      - name: Limit parallel compilers
+        if: matrix.jobs
+        run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"
+
+      - name: Install the pinned Rust toolchain
+        run: rustc --version && cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native -> target
+          key: native-${{ matrix.target }}
+          cache-on-failure: true
+
+      # The cache keeps target/'s other directories but empties them. An empty target/frames
+      # reads as an export without frames (reader_frames_match_the_exported_frames failed on
+      # that in run 49138425577), so the exports of an earlier run go before the tests.
+      - name: Remove exports the cache brought back
+        run: rm -rf target/frames target/sanitize target/dark target/compare
+
+      - name: Check the test lists
+        run: scripts/ci/test-lists.sh check
+
+      - name: Test the traversal buffer pool and stability checks
+        if: matrix.gpui_tests
+        run: |
+          rustc --edition=2024 --test vendor/stylo/traversal_buffer.rs -o "$RUNNER_TEMP/traversal-buffer"
+          "$RUNNER_TEMP/traversal-buffer"
+          python3 -B -m unittest discover -s scripts/bench -p test_check_stability.py
+
+      # The updater compares this version with the release's (scripts/ci/check-version.sh).
+      - name: Check the version is the desktop app's
+        run: sh scripts/ci/check-version.sh
+
+      - name: Build the release binary
+        id: build
+        run: cargo build --release --locked -p waftmail-native
+
+      # The plain release build has none of the test-only features (scripts/ci/
+      # check-release-binary.sh). Checked here, before any `cargo test` below rebuilds
+      # target/release/waftmail-native with its dev-dependencies' features.
+      - name: Check the release binary has no test-only features
+        id: binary
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: sh scripts/ci/check-release-binary.sh "target/release/waftmail-native$EXE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-binary
+        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
+        with: &release-binary
+          name: waftmail-native-${{ matrix.target }}
+          path: native/target/release/waftmail-native${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 3
+
+      # CreateArtifact can fail DNS resolution on the Intel host. Only retry
+      # here, while the file is still the checked, feature-free release build.
+      - name: Retry the Intel release binary upload once
+        id: retry-binary
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.upload-binary.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *release-binary
+
+      - name: Require an artifact ID for the Intel release binary
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.binary.outcome == 'success'"
+        env:
+          FIRST_ID: ${{ steps.upload-binary.outputs.artifact-id }}
+          RETRY_ID: ${{ steps.retry-binary.outputs.artifact-id }}
+        run: |
+          id=''
+          if [[ "${{ steps.upload-binary.outcome }}" == success ]]; then
+            id="$FIRST_ID"
+          elif [[ "${{ steps.retry-binary.outcome }}" == success ]]; then
+            id="$RETRY_ID"
+          fi
+          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel release binary artifact ID"; exit 1; }
+
+      # Every test of these packages except the window tests (next step) and the tests listed in
+      # scripts/ci/known-failures.txt for this system (the step after). The step prints what it
+      # leaves out; the three steps together run every test. It runs even when the release-binary
+      # check failed (run 49266508162 lost the Windows test results to that).
+      - name: Test the mail core, reader, editor and app
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          skip="$(scripts/ci/test-lists.sh skip "$RUNNER_OS")"
+          echo "Left to the next two steps: $skip"
+          cargo test --release --locked --no-fail-fast \
+            -p waftmail-core -p waftmail-mail-html -p waftmail-mail-view \
+            -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
+            -p waftmail-keychain -p waftmail-dirs -p waftmail-mail-print -p waftmail-avif \
+            -- --exact $skip 2>&1 | tee "$RESULTS/unit.log"
+
+      # The app started against loopback servers, driving its own window: Metal on the macOS
+      # VMs, Direct3D 11 on Windows, Vulkan (Mesa's lavapipe) under Xvfb on Linux.
+      - name: Window tests
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        # On this hosted image even a standalone AppKit picker stalls in show.
+        # Keep the Share… menu item and selection checks, report the untested UI.
+        env:
+          WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
+        run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
+
+      # The jobs API reports the step outcome immediately, but the full log
+      # may not be available until the much longer reader comparisons finish.
+      - name: Summarize window tests
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          RESULTS: ${{ runner.temp }}/waft-results
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python scripts/ci/window-report.py
+          else
+            python3 scripts/ci/window-report.py
+          fi
+
+      - name: Publish window test counts and failed checks
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-report-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/window-report.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # Run known differences separately. The acceptance branch checks the two
+      # WebKit reports together below, before the longer screenshot comparisons.
+      - name: Known failures
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-fixed.json
+        run: scripts/ci/test-lists.sh known "$RUNNER_OS" 2>&1 | tee "$RESULTS/known.log"
+
+      # crates/mail-html's WebKit boxes were recorded on another Mac (its fonts, its macOS); see
+      # known-failures.txt. Here they are recorded again with this runner's WebKit, in this
+      # fresh directory, and the native layout is compared against those.
+      - name: WebKit boxes recorded on this runner
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        id: webkit_boxes
+        continue-on-error: true
+        env:
+          WAFT_BOX_SUMMARY: ${{ runner.temp }}/waft-results/boxes-live.json
+        run: |
+          WAFT_WEBKIT_BOX_DIR="$(mktemp -d "$RUNNER_TEMP/waft-boxes.XXXXXX")"
+          export WAFT_WEBKIT_BOX_DIR
+          scripts/record-webkit-boxes.sh > /dev/null
+          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
+
+      # Publish only synthetic fixture counts before the slow GPUI and screenshot
+      # comparisons. GitHub withholds full job logs while the runner is busy.
+      - name: Publish WebKit layout counts
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-boxes-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/boxes-*.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # Report either failure as soon as both references are available. Later
+      # diagnostics explicitly run on failure too, including narrow mail.
+      - name: Require both WebKit layout comparisons for GPUI acceptance
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          LIVE_OUTCOME: ${{ steps.webkit_boxes.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          failed = os.environ['LIVE_OUTCOME'] != 'success'
+          for reference in ('fixed', 'live'):
+              report = Path(os.environ['RESULTS']) / f'boxes-{reference}.json'
+              if not report.is_file():
+                  print(f'::error::Missing {reference} WebKit comparison')
+                  failed = True
+                  continue
+              counts = json.loads(report.read_text())
+              differences = {page: n for page, n in counts.items() if n}
+              print(f'{reference}: {len(counts)} pages, {differences}')
+              if not counts or differences:
+                  print(f'::error::{reference} WebKit layout: {sum(counts.values())} differences in {len(differences)} pages')
+                  failed = True
+          if failed:
+              raise SystemExit(1)
+          PY
+
+      # The vendored GPUI's own unit tests (`--lib --features test-support`), WaftMail's patches
+      # among them, in a copy that is a workspace of its own (scripts/test-gpui.sh; it fetches
+      # three test files from github.com/zed-industries/gpui). Apple silicon and Linux only: the
+      # Windows runner's Git Bash has no rsync, and the Intel runner is already the slowest job.
+      - name: Vendored GPUI unit tests
+        if: matrix.gpui_tests && (success() || failure()) && steps.build.outcome == 'success'
+        run: scripts/test-gpui.sh 2>&1 | tee "$RESULTS/gpui.log"
+
+      - name: Start the app and take screenshots
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          OUT: ${{ runner.temp }}/waft-native-screenshots
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              scripts/ci/x11-session.sh scripts/ci/smoke-linux.sh target/release/waftmail-native "$OUT" ;;
+            Windows)
+              pwsh -NoProfile -File scripts/ci/smoke-windows.ps1 -Binary target/release/waftmail-native.exe -OutputDirectory "$OUT" ;;
+            macOS)
+              scripts/ci/smoke-macos.sh target/release/waftmail-native "$OUT" ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: waftmail-native-screenshots-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        run: bash scripts/ci/check-reader-actions.sh
+
+      # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
+      # sanitizer and dark-mode code in Playwright's WebKit), drawn by the system WebKit and by
+      # the native reader, then diffed (scripts/compare.sh). Needs Metal, like the window tests.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+      - name: Export the reader samples
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          npx -y playwright@1.65.1 install webkit
+          node native/scripts/export-frames.mjs
+      # The full-width comparison uses strips above the Metal texture limit.
+      # Preserve the per-sample result even if another sample fails to render.
+      - name: Compare the reader samples with WebKit
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cargo build --release --locked -p waftmail-reader-snapshot
+          mkdir -p target/compare/each
+          for theme in light dark; do
+            summary="target/compare/summary.$theme.jsonl"
+            : > "$summary"
+            for frame in target/frames/*."$theme".html; do
+              slug="$(basename "$frame" ".$theme.html")"
+              out="target/compare/each/$slug"
+              if WAFT_COMPARE_OUT="$out" scripts/compare.sh "$theme" "$slug" > "$out.$theme.txt" 2>&1; then
+                grep -F "\"slug\":\"$slug\"," "$out/summary.$theme.jsonl" >> "$summary"
+              else
+                reason="$(tail -n 3 "$out.$theme.txt" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)"
+                echo "{\"slug\":\"$slug\",\"error\":\"$reason\"}" >> "$summary"
+              fi
+            done
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY" "$RESULTS/compare.md"
+          import json
+          print("### Reader samples against WebKit on this runner")
+          print()
+          print("| theme | samples | compared | under 1% | max % | mean % | not compared |")
+          print("| --- | --- | --- | --- | --- | --- | --- |")
+          failed = []
+          for theme in ("light", "dark"):
+              rows = [json.loads(line) for line in open(f"target/compare/summary.{theme}.jsonl")]
+              diffs = [r["differingPct"] for r in rows if "differingPct" in r]
+              errors = [r for r in rows if "differingPct" not in r]
+              failed += [(theme, r["slug"], r.get("error", "")) for r in errors]
+              stats = f"{sum(d < 1 for d in diffs)} | {max(diffs):.3f} | {sum(diffs) / len(diffs):.3f}" if diffs else "- | - | -"
+              print(f"| {theme} | {len(rows)} | {len(diffs)} | {stats} | {len(errors)} |")
+          print()
+          for theme, slug, error in failed:
+              print(f"- {theme} `{slug}`: {error}")
+          PY
+      # Keep the runner's actual WebKit metrics with the comparisons. The
+      # hosted macOS 26 and local macOS 27 engines can differ in line height.
+      - name: Check WebKit line heights, baselines and borders at both display scales
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          python3 scripts/ci/line-metrics.py --check --out target/compare/line-metrics.json
+      - name: Compare fitted mail at 375 and 521 pixels
+        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          mkdir -p target/compare/columns
+          for theme in light dark; do
+            for width in 375 521; do
+              for scale in 1 2; do
+                key="$theme-$width-${scale}x"
+                out="target/compare/columns/$key"
+                WAFT_COMPARE_OUT="$out" scripts/compare-2x.sh "$theme" fixture- --width "$width" --scale "$scale"
+                cp "$out/summary.$theme.jsonl" "target/compare/summary.$key.jsonl"
+              done
+            done
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, re, statistics
+          from pathlib import Path
+          root = Path("target/compare")
+          # The export itself can be incomplete. Compare with the source mail
+          # names using the same slug rule as scripts/export-frames.mjs.
+          fixtures = list(Path("fixtures/mail").glob("*.html"))
+          expected = {re.sub("[^a-z0-9]+", "-", "fixture " + p.stem.lower()).strip("-") for p in fixtures}
+          if not fixtures or len(expected) != len(fixtures):
+              raise SystemExit("Missing or colliding source fixtures")
+          print("| Narrow column | compared | same size | under 1% | mean % | worst % |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for theme in ("light", "dark"):
+              frames = {p.name.removesuffix(f".{theme}.html")
+                        for p in Path("target/frames").glob(f"fixture-*.{theme}.html")}
+              if frames != expected:
+                  raise SystemExit(f"Incomplete {theme} export: {sorted(expected ^ frames)}")
+              for width in (375, 521):
+                  for scale in (1, 2):
+                      key = f"{theme}-{width}-{scale}x"
+                      rows = [json.loads(s) for s in (root / f"summary.{key}.jsonl").read_text().splitlines()]
+                      if len(rows) != len(expected) or {r["slug"] for r in rows} != expected:
+                          raise SystemExit(f"Incomplete comparison for {key}")
+                      diffs = [r["differingPct"] for r in rows]
+                      same = sum(r["baseline"] == r["native"] for r in rows)
+                      print(f"| {key} | {len(rows)} | {same} | {sum(d < 1 for d in diffs)} | "
+                            f"{statistics.mean(diffs):.3f} | {max(diffs):.3f} |")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.compare && (success() || failure())
+        with:
+          name: reader-compare-${{ matrix.target }}
+          path: |
+            native/target/compare/summary.*.jsonl
+            native/target/compare/line-metrics.json
+            native/target/compare/each/corpus-text-only/*.boxes.json
+            native/target/compare/each/corpus-plain-paragraphs/*.boxes.json
+            native/target/compare/each/corpus-declares-a-dark-scheme/*.boxes.json
+            native/target/compare/columns/*/fixture-05-*.boxes.json
+            native/target/compare/columns/*/fixture-09-*.boxes.json
+            native/target/compare/columns/*/fixture-10-*.boxes.json
+            native/target/compare/columns/*/fixture-15-*.boxes.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Record the results for the summary of all jobs
+        if: always()
+        env:
+          JOB_NAME: ${{ matrix.name }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_BINARY_CHECK: ${{ steps.binary.outcome }}
+        run: sh scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-native-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/waft-results/results.tsv
+            ${{ runner.temp }}/waft-results/compare.md
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The desktop app's own Rust tests (src-tauri), which waftmail-core compiles in place. They
+  # save and delete throwaway secrets in the system credential store under the desktop app's
+  # service name, so they run here, on disposable runners, and not on development machines.
+  # The setup is ci.yml's: the frontend build for dist/ (tauri::generate_context! embeds it),
+  # and the same isolated credential stores for the tests that need one.
+  desktop:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    name: Desktop Rust tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple silicon)
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - name: Windows (x64)
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - name: Linux (x64)
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each test step keeps its output here, for the summary of all jobs at the end of the run
+      # (scripts/ci/results.sh, summary.py). A path bash can use on every system.
+      - name: Prepare the results directory
+        shell: bash
+        run: |
+          dir="$(cd "$RUNNER_TEMP" && pwd)/waft-results"
+          mkdir -p "$dir"
+          echo "RESULTS=$dir" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev pkg-config gnome-keyring xdg-utils
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: desktop-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Build the frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Run the desktop Rust tests
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo test --locked --target "$TARGET" --manifest-path src-tauri/Cargo.toml 2>&1 | tee "$RESULTS/desktop.log"
+      - name: Test the macOS WebDAV credential in an isolated keychain
+        if: runner.os == 'macOS' && (success() || failure())
+        shell: bash
+        env:
+          MAC_TARGET: ${{ matrix.target }}
+        run: |
+          original="$(security default-keychain -d user | tr -d '" ' )"
+          keychain="$RUNNER_TEMP/waft-webdav.keychain-db"
+          security create-keychain -p waftmail-ci-keychain "$keychain"
+          trap 'security default-keychain -d user -s "$original"; security delete-keychain "$keychain"' EXIT
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p waftmail-ci-keychain "$keychain"
+          cargo test --locked --target "$MAC_TARGET" --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored 2>&1 | tee "$RESULTS/credentials.log"
+      - name: Test the Windows WebDAV credential store
+        if: runner.os == 'Windows' && (success() || failure())
+        shell: bash
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored 2>&1 | tee "$RESULTS/credentials.log"
+      - name: Test the Linux system credential store
+        if: runner.os == 'Linux' && (success() || failure())
+        shell: bash
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/waftmail-keyring.XXXXXX")"
+          dbus-run-session -- bash -e -o pipefail -c '
+            printf "%s\n" waftmail-ci-keyring | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml linux_account_store_round_trips_credentials -- --ignored 2>&1 | tee "$RESULTS/credentials.log"
+            cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored 2>&1 | tee -a "$RESULTS/credentials.log"
+          '
+      - name: Record the results for the summary of all jobs
+        if: always()
+        shell: bash
+        env:
+          JOB_NAME: Desktop Rust tests (${{ matrix.name }})
+        run: sh native/scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/results.tsv
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The native client's installers, made as the desktop's are (native/scripts/package/package.sh:
+  # the repository's Tauri bundler around a prebuilt waftmail-native without the e2e drivers):
+  #  - the test flavour ("Waft Native", app.waft.native, its own data directory and keychain
+  #    service), installed into the runner's temporary directory, started until its window
+  #    shows, and uninstalled, as release.yml's smoke tests do with the desktop's installers;
+  #  - the production flavour ("Waft", the desktop's identity, `production-identity`), built and
+  #    inspected only: never installed or started.
+  # Both are uploaded as artifacts for a few days. Nothing is released, tagged or published, and
+  # release.yml is not involved. This job is given no secrets: the packages are signed ad hoc
+  # (macOS), not notarized, and carry no updater signatures (package.sh without the APPLE_* and
+  # TAURI_SIGNING_* variables). Signing stays with release.yml and its release environments.
+  package:
+    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    name: Package (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout || 120 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple silicon)
+            runner: macos-26
+            target: aarch64-apple-darwin
+            arch: arm64
+          - name: macOS (Intel)
+            runner: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+            jobs: 2
+            timeout: 300
+          - name: Windows (x64)
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          # As release.yml builds the desktop's Linux packages: on 22.04, so the packages need no
+          # newer glibc (2.35) than the desktop's.
+          - name: Linux (x64)
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    defaults: &package-defaults
+      run:
+        shell: bash
+        working-directory: native
+    env: &package-env
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      # As release.yml builds the desktop: the OAuth client ids (repository variables, not secrets).
+      WAFT_GMAIL_CLIENT_ID: ${{ vars.WAFT_GMAIL_CLIENT_ID }}
+      WAFT_OUTLOOK_CLIENT_ID: ${{ vars.WAFT_OUTLOOK_CLIENT_ID }}
+    steps: &package-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Where the installers go (uploaded below from runner.temp), as a path bash can use.
+      - name: Prepare the packages directory
+        run: echo "PACKAGES=$(cd "$RUNNER_TEMP" && pwd)/waft-native-packages" >> "$GITHUB_ENV"
+
+      # The native job's build dependencies; dpkg-dev for dpkg-shlibdeps (the package's Depends)
+      # and desktop-file-utils for the desktop entry; the X session, Mesa's software Vulkan driver
+      # and fonts for starting the installed app.
+      - name: Install Linux build, packaging and display dependencies
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+            dpkg-dev desktop-file-utils file patchelf \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 \
+            fonts-noto-core fonts-noto-cjk
+
+      - name: Enlarge the screen
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
+      - name: Enlarge the screen
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+
+      - name: Limit parallel compilers
+        if: matrix.jobs
+        run: echo "CARGO_BUILD_JOBS=${{ matrix.jobs }}" >> "$GITHUB_ENV"
+
+      # Only package builds strip symbols. Skip generating the release profile's
+      # debug line tables on the constrained Intel runner in the first place.
+      # Native window tests retain their original backtrace information.
+      - name: Omit stripped debug data in Intel package builds
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: echo "CARGO_PROFILE_RELEASE_DEBUG=0" >> "$GITHUB_ENV"
+
+      # The Tauri CLI the desktop's release bundles with (package.json's @tauri-apps/cli).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.inspect_run == ''
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: matrix.inspect_run == ''
+      - name: Install the installer tooling for the GPUI executable
+        if: matrix.inspect_run == ''
+        working-directory: .
+        run: |
+          if ! pnpm install --frozen-lockfile; then
+            echo "::warning::Dependency installation failed. Retrying once with the local store and fewer concurrent downloads."
+            pnpm install --frozen-lockfile --prefer-offline --network-concurrency=3
+          fi
+
+      - name: Install the pinned Rust toolchain
+        if: matrix.inspect_run == ''
+        run: rustc --version && cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.inspect_run == ''
+        with:
+          workspaces: native -> target
+          key: package-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Build and bundle the test flavour
+        id: test-package
+        if: matrix.fresh != true
+        env:
+          TARGET: ${{ matrix.target }}
+          DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: |
+          [ -n "$DEVELOPER_DIR" ] || unset DEVELOPER_DIR
+          scripts/package/package.sh --flavour test --target "$TARGET" --out "$PACKAGES/test"
+
+      - name: Install, start and uninstall the test flavour
+        id: smoke
+        if: matrix.fresh != true
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHOTS: ${{ runner.temp }}/waft-native-package-shots
+        run: |
+          shopt -s nullglob
+          case "$RUNNER_OS" in
+            macOS)
+              dmgs=("$PACKAGES"/test/*.dmg)
+              scripts/package/smoke-macos.sh "${dmgs[0]}" "$ARCH" --branded --ci-install "$SHOTS" ;;
+            Windows)
+              setups=("$PACKAGES"/test/*-setup.exe)
+              pwsh -NoProfile -File scripts/package/smoke-windows.ps1 -Installer "${setups[0]}" -OutputDirectory "$SHOTS" ;;
+            Linux)
+              scripts/package/smoke-linux.sh "$PACKAGES/test" "$SHOTS" ;;
+          esac
+
+      - name: Build, bundle and inspect the production flavour
+        id: production-package
+        if: matrix.inspect_run == '' && ((success() && matrix.fresh == true) || ((success() || failure()) && steps.test-package.outcome == 'success'))
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: |
+          [ -n "$DEVELOPER_DIR" ] || unset DEVELOPER_DIR
+          scripts/package/package.sh --flavour production --inspect-only --target "$TARGET" --out "$PACKAGES/production"
+          shopt -s nullglob
+          if [ "$RUNNER_OS" = macOS ]; then
+            dmgs=("$PACKAGES"/production/*.dmg)
+            scripts/package/smoke-macos.sh "${dmgs[0]}" "$ARCH" --branded
+          fi
+
+      # A probe-only fix should inspect the same failed installation, without
+      # rebuilding it or attributing those binaries to a different revision.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.inspect_run != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.inspect_run }}
+          name: waftmail-native-package-production-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-packages/production
+      - name: Check the pinned Mac package before repeating installation
+        if: matrix.inspect_run != ''
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE: ${{ matrix.inspect_revision }}
+        run: |
+          echo "Inspecting the original GPUI build $SOURCE"
+          (cd "$PACKAGES/production" && shasum -a 256 -c SHA256SUMS.txt)
+          scripts/package/smoke-macos.sh "$PACKAGES"/production/*.dmg "$ARCH" --branded
+
+      # The test identity never touches the production first-run path. Exercise
+      # this separately on a disposable runner without any release credentials.
+      - name: Check a fresh install of the GPUI inspection build
+        id: fresh
+        if: matrix.fresh == true
+        working-directory: .
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          shopt -s nullglob
+          bundles="$PACKAGES/production"
+          shots="$(cd "$RUNNER_TEMP" && pwd)/waft-native-package-shots"
+          case "$RUNNER_OS" in
+            macOS)
+              dmgs=("$bundles"/*.dmg)
+              archives=("$bundles"/*.app.tar.gz)
+              [[ ${#dmgs[@]} == 1 && ${#archives[@]} == 1 ]]
+              copy=$(mktemp -d "$RUNNER_TEMP/gpui-inspect.XXXXXX")
+              tar -xzf "${archives[0]}" -C "$copy"
+              # Collect only the synthetic window captures, including a failed
+              # inspection. Never upload the installed profile or its logs.
+              mkdir -p "$shots"
+              trap 'for image in "$RUNNER_TEMP"/waft-macos-appearance/*.png; do cp "$image" "$shots/"; done' EXIT
+              GPUI_ARCHIVE_APP="$copy/Waft.app" bash .github/scripts/verify-macos-installer.sh "${dmgs[0]}" "$ARCH" --ci-install
+              ;;
+            Windows)
+              pwsh -NoProfile -File .github/scripts/smoke-gpui-windows.ps1 -Inspection -BundleDirectory "$(cygpath -m "$bundles")" -VisualDirectory "$(cygpath -m "$shots")"
+              ;;
+            Linux) bash .github/scripts/smoke-gpui-linux.sh "$bundles" "$shots" ;;
+            *) exit 1 ;;
+          esac
+
+      # Intel runners can lose DNS while creating the artifact. Keep the
+      # original files and require a successful upload before the job ends.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-test
+        if: (success() || failure()) && matrix.fresh != true
+        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
+        with: &test-bundle
+          name: waftmail-native-package-test-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-packages/test
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-production
+        if: (success() || failure()) && matrix.inspect_run == ''
+        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
+        with: &production-bundle
+          name: waftmail-native-package-production-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-packages/production
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: waftmail-native-package-screenshots-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-native-package-shots/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retry the Intel test package upload once
+        id: retry-test
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.upload-test.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *test-bundle
+      - name: Retry the Intel production package upload once
+        id: retry-production
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.upload-production.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *production-bundle
+      - name: Require an artifact ID for each Intel package built here
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin'"
+        env:
+          TEST_ID: ${{ steps.upload-test.outputs.artifact-id || steps.retry-test.outputs.artifact-id }}
+          PRODUCTION_ID: ${{ steps.upload-production.outputs.artifact-id || steps.retry-production.outputs.artifact-id }}
+        run: |
+          if [[ "${{ matrix.fresh != true }}" == true ]]; then
+            [[ "$TEST_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel test package"; exit 1; }
+          fi
+          if [[ "${{ matrix.inspect_run == '' }}" == true ]]; then
+            [[ "$PRODUCTION_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel production inspection package"; exit 1; }
+          fi
+
+      # The package steps' outcomes for the summary of all jobs (no test logs: results.sh writes
+      # only the job and outcome lines).
+      - name: Record the results for the summary of all jobs
+        if: always()
+        env:
+          JOB_NAME: Package (${{ matrix.name }})
+          OUTCOME_TEST_PACKAGE: ${{ steps.test-package.outcome }}
+          OUTCOME_INSTALL_SMOKE: ${{ steps.smoke.outcome }}
+          OUTCOME_PRODUCTION_PACKAGE: ${{ steps.production-package.outcome }}
+          OUTCOME_FRESH_INSTALL: ${{ steps.fresh.outcome }}
+        run: |
+          results="$(cd "$RUNNER_TEMP" && pwd)/waft-package-results"
+          mkdir -p "$results"
+          sh scripts/ci/results.sh "$results" > "$results/results.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-package-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-package-results/results.tsv
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Reuse the identical installation checks when only selected platforms are requested.
+  candidate:
+    needs: select
+    if: needs.select.outputs.packages != ''
+    permissions:
+      actions: read
+      contents: read
+    name: GPUI installer (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout || 120 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.packages) }}
+    defaults: *package-defaults
+    env: *package-env
+    steps: *package-steps
+
+  # One table for the whole run: every job's result, build, release-binary check and test
+  # counts per step, the failed tests, the known failures and the reader comparison, from the
+  # results each job uploaded (scripts/ci/summary.py). Reads only this run's artifacts and jobs.
+  summary:
+    name: All jobs
+    needs: [native, desktop, package]
+    if: always() && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/scripts/ci
+      - name: Summarize every job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          results="$RUNNER_TEMP/results"
+          mkdir -p "$results"
+          gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.name | startswith("results-")) | "\(.id) \(.name)"' |
+          while read -r id name; do
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$results/$name.zip"
+            unzip -q -o "$results/$name.zip" -d "$results/$name"
+          done
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          python3 native/scripts/ci/summary.py "$results" "$RUNNER_TEMP/jobs.json" | tee -a "$GITHUB_STEP_SUMMARY"

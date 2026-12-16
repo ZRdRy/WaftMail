@@ -102,6 +102,8 @@
   "已舍弃草稿": "Brouillon supprimé",
   "恢复": "Restaurer",
   "收件服务器 {0} · 发件服务器 {1}": "Serveur entrant {0} · Serveur sortant {1}",
+  "从 WebDAV 恢复": "Restaurer via WebDAV",
+  "复制并打开必应翻译": "Copier et ouvrir Bing Traduction",
   "WebDAV 同步": "Synchronisation WebDAV",
   "保留本机": "Garder la version locale",
   "保留网盘": "Garder la version distante",

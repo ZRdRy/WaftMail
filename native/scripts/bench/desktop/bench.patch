@@ -1,0 +1,879 @@
+diff -ruN -x node_modules -x target -x dist -x gen a/src/bench/boot.ts b/src/bench/boot.ts
+--- a/src/bench/boot.ts
++++ b/src/bench/boot.ts
+@@ -0,0 +1,55 @@
++// BENCHMARK-ONLY (native/scripts/bench/desktop/bench.patch): never part of the shipped app.
++// Imported first by main.tsx, before firstRun.ts reads its keys: the native client has no
++// launch intro and no guided tour, so this build starts straight into the mailbox too. Then,
++// if the Rust side names a scenario (WAFT_BENCH), the driver starts.
++import { invoke } from "@tauri-apps/api/core";
++import { getCurrentWindow } from "@tauri-apps/api/window";
++
++try {
++  window.localStorage.setItem("waftmail.firstRun.intro", "1");
++  window.localStorage.setItem("waftmail.firstRun.tour", "1");
++} catch {
++  // No storage: firstRun.ts then skips the intro by itself.
++}
++
++export interface BenchConfig {
++  scenario: string | null;
++  plan: {
++    complex?: string;
++    simple?: string;
++    images?: string[];
++    translate?: string[];
++    accounts?: string[];
++  } | null;
++  mockLlm: string | null;
++  pending: [string, number] | null;
++}
++
++/**
++ * The first frame callback after the message list has drawn a row, watched from the moment
++ * the page starts (so a driver that loads later cannot miss it). Not in compose windows.
++ */
++export const firstRowsFrame: Promise<number | null> = new Promise((resolve) => {
++  let compose = false;
++  try {
++    compose = getCurrentWindow().label.startsWith("compose-");
++  } catch {
++    // Outside the desktop app.
++  }
++  if (compose) return resolve(null);
++  const started = performance.now();
++  const tick = () => {
++    const t = performance.now();
++    if (document.querySelector("[data-thread-id]")) return resolve(performance.timeOrigin + t);
++    if (t - started > 120000) return resolve(null);
++    requestAnimationFrame(tick);
++  };
++  requestAnimationFrame(tick);
++});
++
++void invoke<BenchConfig>("bench_config")
++  .then((config) => {
++    if (!config.scenario) return;
++    void import("./driver").then((driver) => driver.start(config));
++  })
++  .catch(() => {});
+diff -ruN -x node_modules -x target -x dist -x gen a/src/bench/driver.ts b/src/bench/driver.ts
+--- a/src/bench/driver.ts
++++ b/src/bench/driver.ts
+@@ -0,0 +1,390 @@
++// BENCHMARK-ONLY (native/scripts/bench/desktop/bench.patch): the desktop side of
++// native/scripts/bench/PROTOCOL.md. Input goes through the app's own paths: J, T, ⌘N and ⌘,
++// as key events into useHotkeys; row and account picks through the store actions a click
++// calls; the compose window closed the way its close button closes it.
++import { invoke } from "@tauri-apps/api/core";
++import { emitTo, listen } from "@tauri-apps/api/event";
++import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
++import { getCurrentWindow } from "@tauri-apps/api/window";
++import { isComposeWindow } from "@/lib/composeWindow";
++import { translationConfigRequest } from "@/lib/emailTranslator";
++import { api } from "@/lib/tauri";
++import { useWaftmailStore } from "@/store/useWaftmailStore";
++import { firstRowsFrame, type BenchConfig } from "./boot";
++
++type Plan = NonNullable<BenchConfig["plan"]>;
++type Fields = Record<string, string | number>;
++
++const now = () => performance.timeOrigin + performance.now();
++const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
++const store = () => useWaftmailStore.getState();
++
++function fmt(value: string | number) {
++  return typeof value === "number" ? (Number.isInteger(value) ? String(value) : value.toFixed(1)) : value;
++}
++
++function log(event: string, fields: Fields = {}, at = now()) {
++  const parts = Object.entries(fields).map(([k, v]) => `${k}=${fmt(v)}`);
++  const line = `[bench] ${at.toFixed(1)} ${event}${parts.length ? " " + parts.join(" ") : ""}`;
++  void invoke("bench_log", { line }).catch(() => {});
++}
++
++/** The first frame callback after `cond()` holds: its time, or null after `limit` ms. */
++function frameWhen(cond: () => boolean, limit = 15000): Promise<number | null> {
++  const started = now();
++  return new Promise((resolve) => {
++    let done = false;
++    const finish = (value: number | null) => {
++      if (done) return;
++      done = true;
++      resolve(value);
++    };
++    const tick = () => {
++      if (done) return;
++      const t = now();
++      if (cond()) return finish(t);
++      if (t - started > limit) return finish(null);
++      requestAnimationFrame(tick);
++    };
++    requestAnimationFrame(tick);
++    // A page out of sight gets no frames; give up eventually all the same.
++    window.setTimeout(() => finish(null), limit + 1000);
++  });
++}
++
++function key(k: string, meta = false) {
++  window.dispatchEvent(new KeyboardEvent("keydown", { key: k, metaKey: meta, bubbles: true, cancelable: true }));
++}
++
++/** The message list shows what the store holds: the first rows are drawn, no stale ones. */
++function listMatchesStore(): boolean {
++  const s = store();
++  if (s.listStatus !== "ready" || s.threads.length === 0) return false;
++  const drawn = Array.from(document.querySelectorAll<HTMLElement>("[data-thread-id]"), (el) => el.dataset.threadId!);
++  if (drawn.length === 0) return false;
++  const ids = new Set(s.threads.map((t) => t.id));
++  if (drawn.some((id) => !ids.has(id))) return false;
++  const first = s.threads.slice(0, Math.min(5, s.threads.length));
++  return first.every((t) => drawn.includes(t.id));
++}
++
++function bodyFrame(id: string): HTMLIFrameElement | null {
++  const s = store();
++  const d = s.activeDetail;
++  if (!d || d.summary.id !== id || s.selectedThreadId !== id) return null;
++  const last = d.messages[d.messages.length - 1];
++  if (!last) return null;
++  return document.querySelector<HTMLIFrameElement>(`iframe[data-mail-selection-source="${CSS.escape(last.id)}"]`);
++}
++
++/** The reader shows `id` and its newest message's body frame has loaded and has a height. */
++function shown(id: string): boolean {
++  const frame = bodyFrame(id);
++  const doc = frame?.contentDocument;
++  return !!frame && !!doc && doc.documentElement?.dataset.waftmailBound === "1" &&
++    frame.getBoundingClientRect().height > 0;
++}
++
++async function open(id: string, kind: string): Promise<boolean> {
++  const t0 = now();
++  if (store().selectedIds.length) store().clearSelection();
++  void store().selectThread(id);
++  const t1 = await frameWhen(() => shown(id));
++  if (t1 === null) {
++    log("open", { id, ms: -1, kind, timeout: 1 });
++    return false;
++  }
++  log("open", { id, ms: t1 - t0, kind }, t1);
++  if (kind === "image") {
++    const frame = bodyFrame(id);
++    const images = () => Array.from(frame?.contentDocument?.querySelectorAll("img") ?? []);
++    const t2 = await frameWhen(() => images().every((img) => img.complete), 30000);
++    if (t2 !== null) log("images", { id, ms: t2 - t0, count: images().length }, t2);
++  }
++  return true;
++}
++
++let marks = new Set([100, 500, 1000]);
++
++async function read(n: number) {
++  let read = 0;
++  while (read < n) {
++    const before = store().selectedThreadId;
++    const t0 = now();
++    key("j");
++    let id = store().selectedThreadId;
++    if (!id || id === before) {
++      // J stays put at the end of what is loaded; the list is fetching its next page (the
++      // selection scrolled the list's end into view). Wait for it as a user would.
++      const s = store();
++      if (!s.hasMoreThreads) break;
++      const loaded = s.threads.length;
++      const started = now();
++      while (store().threads.length === loaded && store().hasMoreThreads && now() - started < 10000) await sleep(10);
++      if (store().threads.length === loaded) break;
++      continue;
++    }
++    const t1 = await frameWhen(() => shown(id!));
++    read += 1;
++    if (t1 === null) log("open", { id, ms: -1, kind: "read", timeout: 1 });
++    else log("open", { id, ms: t1 - t0, kind: "read" }, t1);
++    if (marks.has(read)) log("mark", { label: `read-${read}` });
++    await sleep(150);
++  }
++}
++
++async function complex(plan: Plan, n: number) {
++  if (!plan.complex || !plan.simple) return log("mark", { label: "no-complex-in-plan" });
++  for (let i = 0; i < n; i++) {
++    await open(plan.complex, "complex");
++    await sleep(300);
++    await open(plan.simple, "simple");
++    await sleep(300);
++  }
++}
++
++let imageAt = 0;
++async function images(plan: Plan, count?: number) {
++  const ids = plan.images ?? [];
++  const total = count ?? ids.length;
++  for (let i = 0; i < total && ids.length; i++) {
++    await open(ids[imageAt++ % ids.length], "image");
++    await sleep(300);
++  }
++}
++
++async function accounts(plan: Plan, rounds: number) {
++  const list: (string | null)[] = [...(plan.accounts ?? []), null];
++  for (let r = 0; r < rounds; r++) {
++    for (const account of list) {
++      const t0 = now();
++      await store().selectAccount(account);
++      const t1 = await frameWhen(() => store().activeAccountId === account && listMatchesStore() &&
++        (account === null || store().threads[0]?.accountId === account));
++      log("account", { id: account ?? "all", ms: t1 === null ? -1 : t1 - t0 }, t1 ?? now());
++      await sleep(300);
++    }
++  }
++}
++
++const composeReady: { label: string; t: number }[] = [];
++async function compose(n: number) {
++  for (let i = 0; i < n; i++) {
++    composeReady.length = 0;
++    const t0 = now();
++    key("n", true);
++    const started = now();
++    while (!composeReady.length && now() - started < 15000) await sleep(5);
++    const ready = composeReady.shift();
++    if (!ready) {
++      log("compose-open", { ms: -1, timeout: 1 });
++      return;
++    }
++    log("compose-open", { ms: ready.t - t0 }, ready.t);
++    await sleep(500);
++    const c0 = now();
++    const win = (await getAllWebviewWindows()).find((w) => w.label === ready.label);
++    // Its close button: CloseRequested, which an untouched draft lets through.
++    await win?.close().catch(() => {});
++    let gone: number | null = null;
++    while (now() - c0 < 15000) {
++      if (!(await getAllWebviewWindows()).some((w) => w.label === ready.label)) {
++        gone = now();
++        break;
++      }
++      await sleep(5);
++    }
++    log("compose-close", { ms: gone === null ? -1 : gone - c0 }, gone ?? now());
++    await sleep(500);
++  }
++}
++
++const dialogOpen = () => !!document.querySelector('[role="dialog"]');
++async function settings(n: number) {
++  for (let i = 0; i < n; i++) {
++    let t0 = now();
++    key(",", true);
++    let t1 = await frameWhen(() => store().settingsOpen && dialogOpen());
++    log("settings-open", { ms: t1 === null ? -1 : t1 - t0 }, t1 ?? now());
++    await sleep(300);
++    t0 = now();
++    key(",", true);
++    t1 = await frameWhen(() => !store().settingsOpen && !dialogOpen());
++    log("settings-close", { ms: t1 === null ? -1 : t1 - t0 }, t1 ?? now());
++    await sleep(300);
++  }
++}
++
++const readerScroll = () => document.querySelector<HTMLElement>('[data-waft-scroll="reader"]');
++let translateAt = 0;
++async function translate(plan: Plan, n: number) {
++  const ids = plan.translate ?? [];
++  for (let i = 0; i < n && ids.length; i++) {
++    const id = ids[translateAt++ % ids.length];
++    if (!(await open(id, "translate"))) continue;
++    await sleep(300);
++    let t0 = now();
++    key("t");
++    let t1 = await frameWhen(() => {
++      const el = readerScroll();
++      const status = el?.dataset.translationStatus;
++      return !!el?.dataset.translationTarget && (status === "done" || status === "failed");
++    }, 60000);
++    const status = readerScroll()?.dataset.translationStatus ?? "none";
++    log("translate", { id, ms: t1 === null ? -1 : t1 - t0, dir: "on", ...(status !== "done" ? { status } : {}) }, t1 ?? now());
++    await sleep(300);
++    t0 = now();
++    key("t");
++    t1 = await frameWhen(() => {
++      const el = readerScroll();
++      const doc = bodyFrame(id)?.contentDocument;
++      return !!el && !el.dataset.translationTarget && !!doc && !doc.querySelector("font.waftmail-tr");
++    });
++    log("translate", { id, ms: t1 === null ? -1 : t1 - t0, dir: "off" }, t1 ?? now());
++    await sleep(300);
++  }
++}
++
++function listScroller(): HTMLElement | null {
++  let el = document.querySelector<HTMLElement>("[data-thread-id]")?.parentElement ?? null;
++  while (el && el !== document.body) {
++    const style = getComputedStyle(el);
++    if ((style.overflowY === "auto" || style.overflowY === "scroll") && el.scrollHeight > el.clientHeight) return el;
++    el = el.parentElement;
++  }
++  return null;
++}
++
++function quantile(sorted: number[], q: number) {
++  if (!sorted.length) return 0;
++  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
++}
++
++async function scroll(seconds: number) {
++  const el = listScroller();
++  if (!el) return log("scroll", { frames: 0, seconds, error: "no-list" });
++  const start = el.scrollTop;
++  const stamps: number[] = [];
++  await new Promise<void>((resolve) => {
++    let t0 = -1;
++    const tick = (ts: number) => {
++      if (t0 < 0) t0 = ts;
++      stamps.push(ts);
++      el.scrollTop = start + (2000 * (ts - t0)) / 1000;
++      if (ts - t0 < seconds * 1000) requestAnimationFrame(tick);
++      else resolve();
++    };
++    requestAnimationFrame(tick);
++  });
++  const intervals = stamps.slice(1).map((t, i) => t - stamps[i]);
++  const sorted = [...intervals].sort((a, b) => a - b);
++  const p50 = quantile(sorted, 0.5);
++  log("scroll", {
++    frames: intervals.length,
++    seconds,
++    p50,
++    p95: quantile(sorted, 0.95),
++    p99: quantile(sorted, 0.99),
++    max: sorted.at(-1) ?? 0,
++    over2x: intervals.filter((v) => v > 2 * p50).length,
++    stalls50: intervals.filter((v) => v > 50).length,
++  });
++}
++
++/** Restore / show: the frame after the list shows again, timed from Rust's t0. */
++async function timeReturn(kind: string, t0: number) {
++  const t1 = await frameWhen(() => document.visibilityState === "visible" && listMatchesStore(), 60000);
++  log(kind, { ms: t1 === null ? -1 : t1 - t0 }, t1 ?? now());
++}
++
++async function claimAndTime(kind: string) {
++  const t0 = await invoke<number | null>("bench_claim", { kind });
++  if (t0 !== null && t0 !== undefined) await timeReturn(kind, t0);
++}
++
++async function stability(plan: Plan, minutes: number) {
++  const end = now() + minutes * 60000;
++  marks = new Set();
++  for (let loop = 1; now() < end; loop++) {
++    log("mark", { label: `loop-${loop}` });
++    await read(40);
++    await complex(plan, 3);
++    await accounts(plan, 1);
++    await compose(2);
++    await settings(2);
++    await translate(plan, 2);
++    await images(plan, 5);
++    await scroll(3);
++  }
++}
++
++async function run(name: string, arg: number | undefined, plan: Plan) {
++  switch (name) {
++    case "idle": return;
++    case "read": return read(arg ?? 100);
++    case "complex": return complex(plan, arg ?? 20);
++    case "images": return images(plan);
++    case "accounts": return accounts(plan, arg ?? 10);
++    case "compose": return compose(arg ?? 10);
++    case "settings": return settings(arg ?? 10);
++    case "translate": return translate(plan, arg ?? 10);
++    case "scroll": return scroll(arg ?? 10);
++    case "background": {
++      await invoke("bench_background");
++      // Rust times the steps and logs `done`; this page (or the one built after a release)
++      // times the frames.
++      return new Promise<void>(() => {});
++    }
++    case "stability": return stability(plan, arg ?? 30);
++    default: log("mark", { label: `unknown-scenario-${name}` });
++  }
++}
++
++/**
++ * The loopback stand-in model as the custom OpenAI-compatible engine, saved the way
++ * Settings › 翻译 saves it, unless the database already names it (no key: none is needed).
++ */
++async function useMockModel(url: string) {
++  const current = await api.getTranslationConfig();
++  if (current.provider === "custom_llm" && current.customBaseUrl === url) return;
++  const saved = await api.saveTranslationConfig(translationConfigRequest(current, {
++    provider: "custom_llm",
++    customBaseUrl: url,
++    customModel: "mock-translate",
++    autoTranslate: "manual",
++  }));
++  store().setTranslationConfig(saved);
++  log("mark", { label: "translation-engine-set" });
++}
++
++export async function start(config: BenchConfig) {
++  const scenario = config.scenario!;
++  const plan: Plan = config.plan ?? {};
++  if (isComposeWindow()) {
++    // The compose window's own first frame with its editor, for the main window's driver.
++    const t = await frameWhen(() => document.visibilityState === "visible" && !!document.querySelector(".ProseMirror"), 30000);
++    if (t !== null) void emitTo("main", "bench://compose-ready", { label: getCurrentWindow().label, t });
++    return;
++  }
++  void listen<{ label: string; t: number }>("bench://compose-ready", (event) => {
++    composeReady.push(event.payload);
++  });
++  void listen("bench://restore", () => void claimAndTime("restore"));
++  void listen("bench://show", () => void claimAndTime("show"));
++  if (config.pending) {
++    // A page built again after the hidden window's page was released.
++    const [kind, t0] = config.pending;
++    await timeReturn(kind, t0);
++    return;
++  }
++  const first = await firstRowsFrame;
++  if (first === null) return log("mark", { label: "no-list" });
++  log("first-list-frame", { rows: store().threads.length }, first);
++  await sleep(3000);
++  const [name, rawArg] = scenario.split(":");
++  const arg = rawArg === undefined ? undefined : Number(rawArg);
++  if (config.mockLlm && (name === "translate" || name === "stability")) await useMockModel(config.mockLlm);
++  log("scenario-start", { name: scenario });
++  await run(name, arg, plan);
++  log("done");
++}
+diff -ruN -x node_modules -x target -x dist -x gen a/src/components/ThreadReader.tsx b/src/components/ThreadReader.tsx
+--- a/src/components/ThreadReader.tsx
++++ b/src/components/ThreadReader.tsx
+@@ -1655,6 +1655,8 @@
+         ref={scrollRef}
+         data-waft-scroll="reader"
+         data-translation-target={translationTarget ?? undefined}
++        // BENCHMARK-ONLY: the translation state, for the benchmark driver.
++        data-translation-status={translationSummary.status}
+         onScroll={(e) => {
+           const top = e.currentTarget.scrollTop > 16;
+           if (top !== scrolled) setScrolled(top);
+diff -ruN -x node_modules -x target -x dist -x gen a/src/main.tsx b/src/main.tsx
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -1,3 +1,5 @@
++// BENCHMARK-ONLY: first, before firstRun.ts reads its keys (see bench/boot.ts).
++import "./bench/boot";
+ import { uiDiagnostic, uiText, useUiLanguage } from "@/i18n";
+ import { Component, StrictMode, lazy, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+ import { createRoot } from "react-dom/client";
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/agent/mod.rs b/src-tauri/src/agent/mod.rs
+--- a/src-tauri/src/agent/mod.rs
++++ b/src-tauri/src/agent/mod.rs
+@@ -201,7 +201,7 @@
+ 
+ impl Server {
+     fn start(app: &AppHandle) -> Result<Self, String> {
+-        let path = socket_path(&app.path().app_data_dir().map_err(|e| e.to_string())?);
++        let path = socket_path(&crate::bench::data_dir().map_err(|e| e.to_string())?);
+         let (listener, lock, owner) = bind_socket(&path)?;
+         let app = app.clone();
+         let worker = tauri::async_runtime::spawn(async move {
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/bench.rs b/src-tauri/src/bench.rs
+--- a/src-tauri/src/bench.rs
++++ b/src-tauri/src/bench.rs
+@@ -0,0 +1,180 @@
++//! BENCHMARK-ONLY (native/scripts/bench/desktop/bench.patch): never part of the shipped app.
++//!
++//! - The data directory comes from `WAFT_BENCH_DATA_DIR`, checked before anything opens: it
++//!   must be set and must not lie under the installed app's own data (`app.waftmail*`).
++//! - `bench_config` hands the page the scenario (`WAFT_BENCH`), the plan (`WAFT_BENCH_PLAN`)
++//!   and the stand-in model's URL; `bench_log` prints a driver line on stderr.
++//! - `bench_background` runs the `background` scenario's window steps on a Rust thread, since
++//!   the hidden page is released after 120 s and its script dies with it.
++//!
++//! See native/scripts/bench/PROTOCOL.md.
++
++use std::io::Write;
++use std::path::PathBuf;
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++
++use tauri::{AppHandle, Emitter, Manager};
++
++static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
++/// Restore / show requests not yet claimed by a page: (kind, t0 in epoch ms).
++static PENDING: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
++
++fn now_ms() -> f64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
++}
++
++pub(crate) fn log(line: &str) {
++    let mut err = std::io::stderr().lock();
++    let _ = writeln!(err, "{line}");
++    let _ = err.flush();
++}
++
++fn event(name: &str, fields: &str) {
++    let fields = if fields.is_empty() { String::new() } else { format!(" {fields}") };
++    log(&format!("[bench] {:.1} {name}{fields}", now_ms()));
++}
++
++/// Called first thing in `run()`: refuses to start without a safe data directory.
++pub(crate) fn check_data_dir_or_exit() {
++    let dir = match std::env::var_os("WAFT_BENCH_DATA_DIR") {
++        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
++        _ => {
++            eprintln!("WaftBench: set WAFT_BENCH_DATA_DIR to a scratch data directory");
++            std::process::exit(2);
++        }
++    };
++    let refuse = |dir: &std::path::Path| {
++        dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail"))
++    };
++    if refuse(&dir) {
++        eprintln!("WaftBench: {} belongs to the installed Waft; refusing", dir.display());
++        std::process::exit(2);
++    }
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        eprintln!("WaftBench: cannot create {}: {e}", dir.display());
++        std::process::exit(2);
++    }
++    let dir = dir.canonicalize().unwrap_or(dir);
++    if refuse(&dir) {
++        eprintln!("WaftBench: {} belongs to the installed Waft; refusing", dir.display());
++        std::process::exit(2);
++    }
++    eprintln!("WaftBench: data directory {}", dir.display());
++    let _ = DATA_DIR.set(dir);
++}
++
++/// Stands in for Tauri's app data directory everywhere in this build.
++pub(crate) fn data_dir() -> Result<PathBuf, String> {
++    DATA_DIR.get().cloned().ok_or_else(|| "WAFT_BENCH_DATA_DIR is not set".to_owned())
++}
++
++pub(crate) fn scenario() -> Option<String> {
++    std::env::var("WAFT_BENCH").ok().filter(|s| !s.is_empty())
++}
++
++#[derive(serde::Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct BenchConfig {
++    scenario: Option<String>,
++    plan: Option<serde_json::Value>,
++    mock_llm: Option<String>,
++    /// A restore or show the page was not there to hear (it was released): (kind, t0).
++    pending: Option<(String, f64)>,
++}
++
++#[tauri::command]
++pub fn bench_config(window: tauri::WebviewWindow) -> BenchConfig {
++    let plan = std::env::var_os("WAFT_BENCH_PLAN")
++        .and_then(|p| std::fs::read_to_string(p).ok())
++        .and_then(|text| serde_json::from_str(&text).ok());
++    let pending = if window.label() == crate::tray::MAIN_WINDOW { claim_any() } else { None };
++    BenchConfig {
++        scenario: scenario(),
++        plan,
++        mock_llm: std::env::var("WAFT_BENCH_MOCK_LLM").ok(),
++        pending,
++    }
++}
++
++#[tauri::command]
++pub fn bench_log(line: String) {
++    log(&line);
++}
++
++fn claim_any() -> Option<(String, f64)> {
++    let mut pending = PENDING.lock().ok()?;
++    if pending.is_empty() { None } else { Some(pending.remove(0)) }
++}
++
++/// The page that heard `bench://<kind>` takes its t0; None if another page took it.
++#[tauri::command]
++pub fn bench_claim(kind: String) -> Option<f64> {
++    let mut pending = PENDING.lock().ok()?;
++    let ix = pending.iter().position(|(k, _)| *k == kind)?;
++    Some(pending.remove(ix).1)
++}
++
++fn offer(app: &AppHandle, kind: &str, t0: f64) {
++    if let Ok(mut pending) = PENDING.lock() {
++        pending.push((kind.to_owned(), t0));
++    }
++    let _ = app.emit_to(crate::tray::MAIN_WINDOW, &format!("bench://{kind}"), t0);
++}
++
++fn wait_claimed(kind: &str, limit: Duration) {
++    let started = std::time::Instant::now();
++    while started.elapsed() < limit {
++        let open = PENDING.lock().map(|p| p.iter().any(|(k, _)| k == kind)).unwrap_or(false);
++        if !open {
++            return;
++        }
++        std::thread::sleep(Duration::from_millis(50));
++    }
++}
++
++/// The `background` scenario: minimize 60 s, restore, 30 s; close to the background (the
++/// close button's path, `tray::hide_instead_of_closing`), 180 s, then back as a Dock-icon
++/// click brings it (`tray::show_main`), 30 s, done. The page times the frames.
++#[tauri::command]
++pub fn bench_background(app: AppHandle, minimized_secs: Option<u64>, hidden_secs: Option<u64>, after_secs: Option<u64>) {
++    // WAFT_BENCH_BACKGROUND=<minimized>,<hidden>,<after> seconds shortens the steps for a
++    // quick check; the scenario itself uses 60, 180 and 30.
++    let env: Vec<u64> = std::env::var("WAFT_BENCH_BACKGROUND")
++        .unwrap_or_default()
++        .split(',')
++        .filter_map(|s| s.trim().parse().ok())
++        .collect();
++    let minimized = Duration::from_secs(minimized_secs.or(env.first().copied()).unwrap_or(60));
++    let hidden = Duration::from_secs(hidden_secs.or(env.get(1).copied()).unwrap_or(180));
++    let after = Duration::from_secs(after_secs.or(env.get(2).copied()).unwrap_or(30));
++    std::thread::spawn(move || {
++        let main = || app.get_webview_window(crate::tray::MAIN_WINDOW);
++        if let Some(window) = main() {
++            let _ = window.minimize();
++        }
++        event("minimize", "");
++        std::thread::sleep(minimized);
++        let t0 = now_ms();
++        if let Some(window) = main() {
++            let _ = window.unminimize();
++        }
++        offer(&app, "restore", t0);
++        wait_claimed("restore", Duration::from_secs(30));
++        std::thread::sleep(after);
++        if let Some(window) = main() {
++            // Emits CloseRequested, as the close button does; with 关闭窗口后继续在后台收信
++            // (close_to_tray, on by default on macOS) the window hides instead.
++            let _ = window.close();
++        }
++        event("hide", "");
++        std::thread::sleep(hidden);
++        let t0 = now_ms();
++        let shower = app.clone();
++        let _ = app.run_on_main_thread(move || crate::tray::show_main(&shower));
++        offer(&app, "show", t0);
++        wait_claimed("show", Duration::from_secs(60));
++        std::thread::sleep(after);
++        event("done", "");
++    });
++}
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -327,7 +327,7 @@
+ /// Once the first real account is in, the sample mailbox goes away so samples never sit next
+ /// to real mail. Failing to remove it must not fail adding the account.
+ async fn retire_demo_after_real_account(app: &AppHandle, db: &Database) {
+-    let Ok(dir) = app.path().app_data_dir() else {
++    let Ok(dir) = crate::bench::data_dir() else {
+         return;
+     };
+     let demo_ids = db.demo_account_ids().unwrap_or_default();
+@@ -426,7 +426,7 @@
+ pub fn local_storage_info(
+     app: AppHandle, state: State<'_, AppState>, account_id: String,
+ ) -> Result<crate::db::storage::LocalStorageInfo, String> {
+-    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
++    let root = crate::bench::data_dir().map_err(|e| e.to_string())?.join("attachments");
+     crate::mail::cache::storage_info(&state.db, &account_id, &root)
+ }
+ 
+@@ -435,7 +435,7 @@
+     app: AppHandle, state: State<'_, AppState>, account_id: String, older_bodies: bool,
+ ) -> Result<crate::db::storage::StorageCleanup, String> {
+     let _activity = crate::desktop_update::begin_activity()?;
+-    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
++    let root = crate::bench::data_dir().map_err(|e| e.to_string())?.join("attachments");
+     let result = crate::mail::cache::clear_storage(&state.db, &account_id, &root, older_bodies).await?;
+     let _ = app.emit("waftmail://data-changed", ());
+     Ok(result)
+@@ -452,9 +452,7 @@
+     let _sending = sync::outgoing_lock(&account_id).await;
+     let _files = sync::attachment_cache_lock(&account_id).await;
+     let _auth = sync::auth_lock(&account_id).await;
+-    let dir = app
+-        .path()
+-        .app_data_dir()
++    let dir = crate::bench::data_dir()
+         .map_err(|e| e.to_string())?
+         .join("attachments");
+     let db = state.db.clone();
+@@ -777,7 +775,7 @@
+     message_id: String,
+     body_version: i64,
+ ) -> Result<Option<MessageBody>, String> {
+-    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
++    let root = crate::bench::data_dir().map_err(|e| e.to_string())?.join("attachments");
+     crate::mail::cache::read_body(&state.db, &root, &message_id, body_version).await
+ }
+ 
+@@ -1638,8 +1636,7 @@
+ }
+ 
+ fn attachment_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+-    app.path()
+-        .app_data_dir()
++    crate::bench::data_dir()
+         .map(|p| p.join("attachments"))
+         .map_err(|e| e.to_string())
+ }
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/credentials.rs b/src-tauri/src/credentials.rs
+--- a/src-tauri/src/credentials.rs
++++ b/src-tauri/src/credentials.rs
+@@ -13,7 +13,8 @@
+ };
+ 
+ #[cfg(not(test))]
+-const SERVICE_NAME: &str = "app.waftmail.desktop";
++// BENCHMARK-ONLY: never the installed app's keychain entries.
++const SERVICE_NAME: &str = "dev.waftbench.desktop";
+ // Tests keep to their own service name, so a test run can never read, overwrite or delete a
+ // real user's saved passwords and keys.
+ #[cfg(test)]
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/desktop_update.rs b/src-tauri/src/desktop_update.rs
+--- a/src-tauri/src/desktop_update.rs
++++ b/src-tauri/src/desktop_update.rs
+@@ -55,6 +55,10 @@
+ 
+ #[tauri::command]
+ pub(crate) fn desktop_update_target(app: tauri::AppHandle) -> Option<&'static str> {
++    // BENCHMARK-ONLY: the updater never checks.
++    if std::env::var_os("WAFT_BENCH_DATA_DIR").is_some() {
++        return None;
++    }
+     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+         ("macos", "aarch64") => "darwin-aarch64",
+         ("macos", "x86_64") => "darwin-x86_64",
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -1,4 +1,6 @@
+ mod account_sync;
++// BENCHMARK-ONLY: see bench.rs.
++mod bench;
+ pub mod ai;
+ #[cfg(target_os = "macos")]
+ mod agent;
+@@ -146,6 +148,8 @@
+ 
+ #[cfg_attr(mobile, tauri::mobile_entry_point)]
+ pub fn run() {
++    // BENCHMARK-ONLY: a scratch data directory or nothing.
++    bench::check_data_dir_or_exit();
+     let context = tauri::generate_context!();
+     #[cfg(target_os = "macos")]
+     if let Some(code) = agent::cli::run_if_requested(&context.config().identifier) {
+@@ -221,7 +225,7 @@
+             }
+             #[cfg(target_os = "windows")]
+             apply_window_theme(app.handle(), "system");
+-            let storage = app.path().app_data_dir()
++            let storage = crate::bench::data_dir()
+                 .map_err(|e| StartupIssue {
+                     stage: "查找本地邮件数据",
+                     detail: e.to_string(),
+@@ -412,12 +416,14 @@
+                 main_window::prepare(&window);
+             }
+ 
+-            tauri::async_runtime::spawn(mail::sync::background_sync(app.handle().clone(), db.clone()));
++            // BENCHMARK-ONLY: no mail sync (the native client runs none for the seeded sample accounts).
++            // tauri::async_runtime::spawn(mail::sync::background_sync(app.handle().clone(), db.clone()));
+             #[cfg(all(debug_assertions, target_os = "macos"))]
+             sign_in_notch::deliver_test_letters(app.handle().clone(), db.clone());
+-            tauri::async_runtime::spawn(todos::background_scan(app.handle().clone(), db.clone()));
++            // BENCHMARK-ONLY: no to-do scan, no WebDAV account sync (nothing may leave the machine).
++            // tauri::async_runtime::spawn(todos::background_scan(app.handle().clone(), db.clone()));
+             app.manage(account_sync::WebDavSync::default());
+-            tauri::async_runtime::spawn(account_sync::background(app.handle().clone(), db.clone()));
++            // tauri::async_runtime::spawn(account_sync::background(app.handle().clone(), db.clone()));
+             // Mail that arrived while the decision model was off or unreachable is caught up
+             // on shortly after launch.
+             let (decision_app, decision_db) = (app.handle().clone(), db.clone());
+@@ -441,6 +447,10 @@
+             mail_notifications::permission::request_notification_permission,
+             mail_notifications::permission::open_notification_settings,
+             get_startup_issue,
++            bench::bench_config,
++            bench::bench_log,
++            bench::bench_claim,
++            bench::bench_background,
+             main_window::release_main_window,
+             main_window::keep_main_window,
+             main_window::take_released_view,
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/mail/sync.rs b/src-tauri/src/mail/sync.rs
+--- a/src-tauri/src/mail/sync.rs
++++ b/src-tauri/src/mail/sync.rs
+@@ -534,9 +534,7 @@
+         let written = drain_pending_ops(db, &account, &secret, &mut session, progress).await;
+         emit_status(app, account_id, "syncing", format!("正在同步 {}…", account.email),
+             db.count_pending_ops(Some(account_id))?);
+-        let attachments_dir = app
+-            .path()
+-            .app_data_dir()
++        let attachments_dir = crate::bench::data_dir()
+             .map_err(|e| e.to_string())?
+             .join("attachments");
+         if let Some(config) = &account.server_config.pop3 {
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/providers/domain_icon.rs b/src-tauri/src/providers/domain_icon.rs
+--- a/src-tauri/src/providers/domain_icon.rs
++++ b/src-tauri/src/providers/domain_icon.rs
+@@ -32,6 +32,10 @@
+ 
+ /// Returns the domain's icon as a PNG data URL, from the cache when it is fresh.
+ pub async fn domain_icon(domain: &str) -> Option<String> {
++    // BENCHMARK-ONLY: no website is asked for an icon (nothing may leave the machine).
++    if crate::bench::scenario().is_some() || std::env::var_os("WAFT_BENCH_DATA_DIR").is_some() {
++        return None;
++    }
+     let domain = normalize_domain(domain)?;
+     let dir = CACHE_DIR.get()?;
+     let icon_path = dir.join(format!("{domain}.png"));
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/src/sign_in_notch.rs b/src-tauri/src/sign_in_notch.rs
+--- a/src-tauri/src/sign_in_notch.rs
++++ b/src-tauri/src/sign_in_notch.rs
+@@ -234,7 +234,7 @@
+         .find(|folder| folder.role == "inbox")
+         .ok_or("no inbox")?;
+     let now = chrono::Utc::now().timestamp_millis();
+-    let attachments = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
++    let attachments = crate::bench::data_dir().map_err(|e| e.to_string())?.join("attachments");
+     let mut input = crate::mail::mime::incoming_message(
+         &parsed, format!("{}:qa:{now}", inbox.id), &account.id, &inbox.id, &attachments, 1024 * 1024, Some(now),
+     )?;
+diff -ruN -x node_modules -x target -x dist -x gen a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -1,9 +1,9 @@
+ {
+   "$schema": "https://schema.tauri.app/config/2",
+-  "productName": "Waft",
+-  "mainBinaryName": "Waft",
++  "productName": "WaftBench",
++  "mainBinaryName": "WaftBench",
+   "version": "0.4.8",
+-  "identifier": "app.waftmail.desktop",
++  "identifier": "dev.waftbench.desktop",
+   "build": {
+     "beforeDevCommand": "pnpm dev",
+     "devUrl": "http://localhost:1420",
+@@ -35,7 +35,7 @@
+   "plugins": {
+     "updater": {
+       "pubkey": "",
+-      "endpoints": ["https://github.com/peng2132/WaftMail/releases/latest/download/latest.json"],
++      "endpoints": [],
+       "requireSignedVersion": true,
+       "windows": { "installMode": "passive" }
+     }

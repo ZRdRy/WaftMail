@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Row heights with rowspan cells</title>
+<!-- WebKit (RenderTableSection::calcRowLogicalHeight) sizes a row to fit the cells that end in
+     it, so a rowspan cell taller than its rows grows only the last of them, where a grid would
+     share the extra out. Exceptions: a row followed by one in which no cell starts (an empty
+     <tr>, or one covered by cells from above) takes the whole cell itself; a rowspan reaching
+     past the row group's last row stops there. The last table is the buyer/seller block of a
+     Chinese e-invoice (fixed layout, vertical labels, a label that wraps to three lines). -->
+<style>body{margin:0;font:14px/20px Helvetica} table{margin-bottom:6px} td{padding:2px;border:1px solid #999}</style></head><body>
+<table cellspacing="0"><tr><td rowspan="3">a<br>b<br>c<br>d<br>e<br>f<br>g</td><td>r1</td></tr><tr><td>r2</td></tr><tr><td>r3</td></tr></table>
+<table cellspacing="0"><tr><td rowspan="3">a<br>b<br>c<br>d<br>e<br>f<br>g</td><td>r1</td></tr><tr></tr><tr><td>r3</td></tr></table>
+<table cellspacing="0"><tr><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td></tr><tr style="height:30px"><td>r2</td></tr></table>
+<table cellspacing="0"><tr style="height:30px"><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0"><tr><td rowspan="2">a<br>b<br>c<br>d</td><td>r1</td><td rowspan="3">a<br>b<br>c<br>d<br>e<br>f<br>g<br>h</td></tr><tr><td>r2</td></tr><tr><td>r3</td><td>x</td></tr></table>
+<table cellspacing="6"><tr><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0" style="height:300px"><tr><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0"><tr><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td>r1<br>r1<br>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0" width="300"><tr><td rowspan="2" width="50">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td><td>s1</td></tr><tr><td colspan="2">r2</td></tr></table>
+<table cellspacing="0"><tr><td rowspan="5">a<br>b<br>c<br>d<br>e<br>f<br>g<br>h</td><td>r1</td></tr><tr><td>r2</td></tr></table>
+<table cellspacing="0"><tbody><tr><td rowspan="3">a<br>b<br>c<br>d<br>e<br>f</td><td>r1</td></tr><tr><td>r2</td></tr></tbody><tbody><tr><td>g1</td><td>g2</td></tr></tbody></table>
+<table cellspacing="0"><tr><td rowspan="2">a<br>b<br>c<br>d<br>e<br>f</td><td rowspan="2">x</td></tr><tr></tr><tr><td>r3</td><td>y</td></tr></table>
+<div style="width:592.4px;font-family:-apple-system,'PingFang SC',sans-serif;font-size:14.5px;line-height:1.7">
+<table border="0" cellspacing="0" cellpadding="0" style="table-layout:fixed;">
+<colgroup><col width="24"><col width="96"><col><col width="24"><col width="96"><col></colgroup>
+<tbody><tr>
+<td rowspan="2" style="padding:0;border:0">购<br>买<br>方<br>信<br>息</td><td style="padding:0;border:0">名称：</td><td style="padding:0;border:0">示例数码科技有限公司</td>
+<td rowspan="2" style="padding:0;border:0">销<br>售<br>方<br>信<br>息</td><td style="padding:0;border:0">名称：</td><td style="padding:0;border:0">流明云计算（示例）有限公司</td>
+</tr><tr>
+<td style="padding:0;border:0">统一社会信用代码/纳税人识别号：</td><td style="padding:0;border:0;font-family:'Courier New',monospace;word-break:break-all;">91000000MA0EXAMPLE1</td>
+<td style="padding:0;border:0">统一社会信用代码/纳税人识别号：</td><td style="padding:0;border:0;font-family:'Courier New',monospace;word-break:break-all;">91000000MA0LUMEN02X</td>
+</tr></tbody></table></div>
+</body></html>

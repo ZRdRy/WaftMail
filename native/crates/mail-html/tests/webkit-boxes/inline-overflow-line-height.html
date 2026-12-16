@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Inline overflow with line-height 1</title>
+<!-- With line-height:1 the content area of PingFang (taller than 1em) reaches past the line
+     box. WebKit counts the content area of inline boxes, but not of text directly in the block
+     (the root inline box is not a box), in the scrollable overflow the frame is sized to. -->
+<style>body{margin:0;font:14px/20px Helvetica}</style></head><body>
+<div style="font-size:30px;line-height:1;font-family:'PingFang SC'">直接文字 text</div>
+<div style="font-size:30px;line-height:1;font-family:'PingFang SC'"><span>中文 text g</span></div>
+</body></html>

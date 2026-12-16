@@ -1,0 +1,36 @@
+[package]
+name = "waftmail-remote-images"
+version = "0.1.0"
+description = "The native reader's HTTP client for remote pictures in mail bodies: https only, no cookies, no Referer, no credentials, bounded redirects, time and size limits"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The same client, features and versions as the desktop app's own HTTP code (src-tauri/src/http.rs,
+# compiled by waftmail-core), so nothing new is built: rustls with the Mozilla roots, gzip, no
+# cookie store.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["full"] }
+bytes = "1"
+# HTTP dates in `Date`, `Expires` and `Last-Modified` (already built for hyper).
+httpdate = "1"
+url = "2"
+# The mail runtime the desktop's mail code runs on (one process-wide tokio runtime).
+waftmail-host = { path = "../waftmail-host" }
+waftmail-mail-html = { path = "../mail-html" }
+
+[features]
+# Test builds and the local fixture check only: also trust the certificates in the PEM file named
+# by SSL_CERT_FILE, so a local HTTPS server with a certificate made for the run can serve
+# pictures. Never enable it in a build that is shipped.
+test-roots = []
+# The packaging build of the shipped app (waftmail-core's src/identity.rs): refuses to compile
+# with `test-roots`.
+production-identity = []
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", features = ["ring"] }
+tokio-rustls = "0.26"
+image = { version = "0.25.6", default-features = false, features = ["png"] }

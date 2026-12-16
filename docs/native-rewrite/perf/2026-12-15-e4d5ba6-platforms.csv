@@ -1,0 +1,5 @@
+commit,run,platform,window_job,passed,failed,ignored,mac_only_not_applicable,calendar_down_action_selected,year_tab,multiselect,palette,remote_images,skipped_subitem,app_passed,core_passed,fixed_boxes_failed,live_boxes_failed,reader_actions_passed,webkit_selection_cases,wide_mail_passed,package_job,package,install,upgrade,remove,desktop_job,desktop_passed,desktop_ignored,desktop_extra_passed
+e4d5ba6,49382411807,macOS-arm64,151984352818,57,1,1,0,2/2,timeout_before_tab,ok,ok,ok,,386,428,3,5,3,62,9,151984352888,DMG,ok,ok,ok,151984352817,382,15,2
+e4d5ba6,49382411807,macOS-x64,151984352833,57,1,1,0,2/2,timeout_before_tab,ok,ok,ok,share_picker,386,428,3,5,3,62,9,151984352934,DMG,ok,ok,ok,,,,
+e4d5ba6,49382411807,Windows-x64,151984353060,47,0,1,11,n/a,n/a,ok,ok,ok,,384,412,,,,,,151984352886,NSIS,ok,ok,ok,151984352797,374,15,2
+e4d5ba6,49382411807,Linux-x64,151984353143,46,1,1,11,n/a,n/a,ok,ok,FAILED,,384,411,,,,,,151984352927,deb+AppImage,ok,ok,ok,151984352191,372,16,3

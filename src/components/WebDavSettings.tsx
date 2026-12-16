@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Cloud, ExternalLink, Loader2, ShieldCheck } from "lucide-react";
 import { PressButton } from "@/components/motion/PressButton";
 import { SettingsCard } from "@/components/SettingsRows";
@@ -196,12 +196,43 @@ export function WebDavSettings() {
 
   const connected = !!status?.url;
   const showSetup = expanded && !connected && !preview;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!showSetup) return;
-    const frame = requestAnimationFrame(() => {
-      setupActions.current?.scrollIntoView({ block: "nearest" });
-    });
-    return () => cancelAnimationFrame(frame);
+    const actions = setupActions.current;
+    if (!actions) return;
+    const pane = actions.closest<HTMLElement>(".waftmail-scroll");
+    if (!pane) {
+      actions.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return;
+    }
+    // The viewport can settle after the first paint. Watch the action row
+    // itself so a late resize or scroll adjustment cannot hide the submit button.
+    const reveal = () => {
+      const bounds = pane.getBoundingClientRect();
+      const row = actions.getBoundingClientRect();
+      if (row.bottom > bounds.bottom) {
+        const margin = parseFloat(getComputedStyle(actions).scrollMarginBottom) || 0;
+        pane.scrollTop += Math.ceil(row.bottom - bounds.bottom + margin);
+      } else if (row.top < bounds.top) {
+        pane.scrollTop -= Math.ceil(bounds.top - row.top);
+      }
+    };
+    reveal();
+    const userInput = new AbortController();
+    const observer = new IntersectionObserver(() => {
+      if (!userInput.signal.aborted) reveal();
+    }, { root: pane, threshold: [0, 1] });
+    observer.observe(actions);
+
+    // Scrollbars, touch, keyboard navigation and field focus take priority.
+    const stop = () => {
+      observer.disconnect();
+      userInput.abort();
+    };
+    for (const event of ["wheel", "pointerdown", "touchstart", "keydown", "focusin", "click"]) {
+      pane.addEventListener(event, stop, { capture: true, passive: true, signal: userInput.signal });
+    }
+    return stop;
   }, [showSetup]);
 
   const note = connected && status.lastSyncedAt

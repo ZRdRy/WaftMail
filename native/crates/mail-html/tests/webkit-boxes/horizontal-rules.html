@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Horizontal rules</title></head>
+<!-- An hr's size attribute as WebKit maps it: the height is the size less the 1px borders, with color or
+noshade too, and a size of 1 or less (or one that doesn't parse) drops the bottom border. width and align
+size and place the rule. -->
+<body style="margin:0;font:14px/18px Helvetica;color:#336">
+<div style="padding:4px 20px">x<hr >y</div>
+<div style="padding:4px 20px">x<hr size="1">y</div>
+<div style="padding:4px 20px">x<hr size="2">y</div>
+<div style="padding:4px 20px">x<hr size="3">y</div>
+<div style="padding:4px 20px">x<hr size="6">y</div>
+<div style="padding:4px 20px">x<hr size="0">y</div>
+<div style="padding:4px 20px">x<hr noshade>y</div>
+<div style="padding:4px 20px">x<hr noshade size="1">y</div>
+<div style="padding:4px 20px">x<hr noshade size="3">y</div>
+<div style="padding:4px 20px">x<hr noshade size="6">y</div>
+<div style="padding:4px 20px">x<hr color="#c00">y</div>
+<div style="padding:4px 20px">x<hr color="#c00" size="1">y</div>
+<div style="padding:4px 20px">x<hr color="#c00" size="3">y</div>
+<div style="padding:4px 20px">x<hr color="#c00" size="6">y</div>
+<div style="padding:4px 20px">x<hr color="#c00" noshade size="4">y</div>
+<div style="padding:4px 20px">x<hr width="50%" align="left">y</div>
+<div style="padding:4px 20px">x<hr width="200" align="right" size="4">y</div>
+<div style="padding:4px 20px">x<hr style="border:0;height:1px;background:#ccc">y</div>
+<div style="padding:4px 20px">x<hr style="border-top:1px solid #ddd">y</div>
+<div style="padding:4px 20px">x<hr size="3" style="color:blue">y</div>
+</body></html>

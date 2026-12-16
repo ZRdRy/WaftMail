@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 14px; color: #222222; }
+  blockquote.gmail_quote { color: #500050; }
+  blockquote[type="cite"] { margin: 0 0 0 5px; padding: 0; }
+  p.MsoNormal { margin: 0; font-family: Calibri, sans-serif; font-size: 11pt; }
+  code { font-family: Menlo, Consolas, monospace; background: #f1f1f1; padding: 0 3px; }
+</style>
+</head>
+<body>
+<div dir="ltr">
+<div>Re-ran the benchmark last night as promised, now with p99 memory as Ravi asked. Same 40k fixture mailbox, 5 runs each, cold cache between runs.</div>
+<div><br></div>
+<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;border:1px solid #999;font-size:13px;margin:0 0 12px 0;">
+  <tr bgcolor="#e7e6e6"><th style="padding:4px 8px;">Build</th><th style="padding:4px 8px;">Median time</th><th style="padding:4px 8px;">p99 time</th><th style="padding:4px 8px;">Peak RSS</th><th style="padding:4px 8px;">p99 RSS</th><th style="padding:4px 8px;">Errors</th></tr>
+  <tr><td style="padding:4px 8px;">main (old)</td><td style="padding:4px 8px;text-align:right;">212 s</td><td style="padding:4px 8px;text-align:right;">231 s</td><td style="padding:4px 8px;text-align:right;">1.9 GB</td><td style="padding:4px 8px;text-align:right;">2.1 GB</td><td style="padding:4px 8px;text-align:right;">0</td></tr>
+  <tr><td style="padding:4px 8px;">parser-v2</td><td style="padding:4px 8px;text-align:right;">71 s</td><td style="padding:4px 8px;text-align:right;">78 s</td><td style="padding:4px 8px;text-align:right;">640 MB</td><td style="padding:4px 8px;text-align:right;">702 MB</td><td style="padding:4px 8px;text-align:right;">0</td></tr>
+  <tr><td style="padding:4px 8px;">parser-v2 (flag off)</td><td style="padding:4px 8px;text-align:right;">210 s</td><td style="padding:4px 8px;text-align:right;">229 s</td><td style="padding:4px 8px;text-align:right;">1.9 GB</td><td style="padding:4px 8px;text-align:right;">2.0 GB</td><td style="padding:4px 8px;text-align:right;">0</td></tr>
+  <tr><td style="padding:4px 8px;">parser-v2 + mmap</td><td style="padding:4px 8px;text-align:right;">64 s</td><td style="padding:4px 8px;text-align:right;">69 s</td><td style="padding:4px 8px;text-align:right;">410 MB</td><td style="padding:4px 8px;text-align:right;">455 MB</td><td style="padding:4px 8px;text-align:right;">1 (truncated mbox, #1302)</td></tr>
+  <tr><td style="padding:4px 8px;">parser-v2, 8 workers</td><td style="padding:4px 8px;text-align:right;">38 s</td><td style="padding:4px 8px;text-align:right;">44 s</td><td style="padding:4px 8px;text-align:right;">1.1 GB</td><td style="padding:4px 8px;text-align:right;">1.3 GB</td><td style="padding:4px 8px;text-align:right;">0</td></tr>
+  <tr><td style="padding:4px 8px;">parser-v2, 2 workers</td><td style="padding:4px 8px;text-align:right;">66 s</td><td style="padding:4px 8px;text-align:right;">72 s</td><td style="padding:4px 8px;text-align:right;">690 MB</td><td style="padding:4px 8px;text-align:right;">731 MB</td><td style="padding:4px 8px;text-align:right;">0</td></tr>
+</table>
+<div>Takeaways:</div>
+<div><br></div>
+<ul style="margin:0 0 12px 0;padding-left:24px;">
+  <li style="margin:0 0 4px 0;">parser-v2 is ~3&times; faster and uses ~1/3 of the memory. &#127881;</li>
+  <li style="margin:0 0 4px 0;">Worker count scales well up to 8; beyond that we hit disk I/O on the test box.</li>
+  <li style="margin:0 0 4px 0;">Flag-off path matches old main within noise, so the flag itself costs nothing.</li>
+  <li style="margin:0 0 4px 0;">The mmap crash reproduces 1/5 runs; still recommend shipping without mmap.</li>
+</ul>
+<div>Raw CSVs are in the shared folder under <code>bench/2026-12-11/</code>.</div>
+<div><br></div>
+<div>-- </div>
+<div style="color:#666;font-size:12px;">Lena</div>
+<div><br></div>
+<div class="gmail_quote">
+<div dir="ltr" class="gmail_attr">On Sat, Dec 12, 2026 at 11:15 AM Omar Haddad &lt;<a href="mailto:omar.haddad@example.org">omar.haddad@example.org</a>&gt; wrote:<br></div>
+<blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+  <div>Mei &mdash; list matches my understanding. &#128077;</div>
+  <div><br></div>
+  <div>FAQ draft is up early: <a href="https://docs.example.com/support/importer-faq">https://docs.example.com/support/importer-faq</a>. It covers:</div>
+  <div><br></div>
+  <ul style="margin:0 0 12px 0;padding-left:24px;">
+    <li style="margin:0 0 4px 0;">Why is my import paused?</li>
+    <li style="margin:0 0 4px 0;">Why do dates look different?</li>
+    <li style="margin:0 0 4px 0;">Where did my Sent folder go?</li>
+    <li style="margin:0 0 4px 0;">How do I download my import report?</li>
+    <li style="margin:0 0 4px 0;">Can I import the same archive twice?</li>
+  </ul>
+  <div>Ravi, I added a section about the support re-trigger toggle; please correct it if I got the command wrong.</div>
+  <div><br></div>
+  <div>-- </div>
+  <div style="color:#666;font-size:12px;">Omar</div>
+  <div><br></div>
+  <div class="gmail_quote">
+  <div dir="ltr" class="gmail_attr">On Sat, Dec 12, 2026 at 10:04 AM Mei Tanaka &lt;<a href="mailto:mei.tanaka@example.com">mei.tanaka@example.com</a>&gt; wrote:<br></div>
+  <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+    <div>Hi all,</div>
+    <div><br></div>
+    <div>Quick summary before Monday so nobody has to scroll through the whole thread below:</div>
+    <div><br></div>
+    <ol style="margin:0 0 12px 0;padding-left:24px;">
+      <li style="margin:0 0 4px 0;">We ship the importer behind a flag on <b>Dec 16</b>.</li>
+      <li style="margin:0 0 4px 0;">Ravi owns the rollback runbook (draft is linked in his mail further down).</li>
+      <li style="margin:0 0 4px 0;">Lena will re-run the 40k-message benchmark on the new parser build tonight.</li>
+      <li style="margin:0 0 4px 0;">Support gets the FAQ on Tuesday; Omar is reviewing wording.</li>
+    </ol>
+    <div>If anything in that list is wrong, reply to me directly rather than to all &mdash; this thread is already long enough &#128517;</div>
+    <div><br></div>
+    <div>One more thing: please stop attaching screenshots inline, the archive server rejected two of them for size. Link to the shared folder instead.</div>
+    <div><br></div>
+    <div>-- </div>
+    <div style="color:#666;font-size:12px;">Mei Tanaka</div>
+    <div style="color:#666;font-size:12px;">Engineering Manager, Mail Platform</div>
+    <div style="color:#666;font-size:12px;">Harbor Labs (fictional) &middot; mei.tanaka@example.com</div>
+    <div><br></div>
+    <div class="gmail_quote">
+    <div dir="ltr" class="gmail_attr">On Fri, Dec 11, 2026 at 6:47 PM Omar Haddad &lt;<a href="mailto:omar.haddad@example.org">omar.haddad@example.org</a>&gt; wrote:<br></div>
+    <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+      <div>Mei, Ravi &mdash;</div>
+      <div><br></div>
+      <div>Read through the runbook. Two concerns from the support side:</div>
+      <div><br></div>
+      <ul style="margin:0 0 12px 0;padding-left:24px;">
+        <li style="margin:0 0 4px 0;">The banner text says <i>&ldquo;migration complete&rdquo;</i> before the folder counts are verified. Users will screenshot that and then open tickets when counts differ.</li>
+        <li style="margin:0 0 4px 0;">We need a canned response for the &ldquo;my sent folder is empty&rdquo; case. Last time that was 60% of tickets in the first 48h.</li>
+        <li style="margin:0 0 4px 0;">Can we get a support-only toggle to re-trigger the import for a single account without engineering?</li>
+      </ul>
+      <div>Otherwise looks good to me. I'll have the FAQ draft ready Tuesday morning.</div>
+      <div><br></div>
+      <div>Thanks,</div>
+      <div><br></div>
+      <div>-- </div>
+      <div style="color:#666;font-size:12px;">Omar</div>
+      <div style="color:#666;font-size:12px;">Support Lead</div>
+      <div><br></div>
+      <div class="gmail_quote">
+      <div dir="ltr" class="gmail_attr">On Thu, Dec 10, 2026 at 11:21 PM Ravi Menon &lt;<a href="mailto:ravi.menon@example.com">ravi.menon@example.com</a>&gt; wrote:<br></div>
+      <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+        <div>Runbook draft is here: <a href="https://docs.example.com/runbooks/importer-rollback">https://docs.example.com/runbooks/importer-rollback</a></div>
+        <div><br></div>
+        <div>Key points:</div>
+        <div><br></div>
+        <pre style="font-family:Menlo,Consolas,'Courier New',monospace;font-size:12px;background:#f6f6f6;padding:8px 10px;border:1px solid #e0e0e0;white-space:pre-wrap;">1. flip  importer.enabled = false        (takes effect < 60 s)
+2. drain queue: opsctl queue drain importer --wait
+3. verify:      opsctl importer status --since 1h
+4. if partial imports exist, run:
+       opsctl importer revert --account &lt;id&gt; --dry-run
+   then without --dry-run after review.</pre>
+        <div>Rollback does <b>not</b> delete already-imported messages; it only stops new work and marks partial accounts for re-run. I think that's the safer default, but happy to discuss.</div>
+        <div><br></div>
+        <div>Lena &mdash; your numbers below look great, but can you also capture p99 memory? The last regression was memory, not time.</div>
+        <div><br></div>
+        <div>-- </div>
+        <div style="color:#666;font-size:12px;">Ravi</div>
+        <div><br></div>
+        <div><br><blockquote type="cite"><div>On Thu, Dec 10, 2026, at 4:12 PM, Lena Fischer &lt;lena.fischer@example.org&gt; wrote:</div><br class="Apple-interchange-newline">
+        <div style="border-left:2px solid #1010ff;padding-left:8px;margin-left:2px;color:#000080;">
+          <div>Hi,</div>
+          <div><br></div>
+          <div>Benchmark results on the 40k-message fixture mailbox (median of 5 runs):</div>
+          <div><br></div>
+          <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;border:1px solid #999;font-size:13px;margin:0 0 12px 0;">
+            <tr bgcolor="#e7e6e6"><th style="padding:4px 8px;">Build</th><th style="padding:4px 8px;">Parse time</th><th style="padding:4px 8px;">Messages/s</th><th style="padding:4px 8px;">Peak RSS</th></tr>
+            <tr><td style="padding:4px 8px;">main (old)</td><td style="padding:4px 8px;text-align:right;">212 s</td><td style="padding:4px 8px;text-align:right;">188</td><td style="padding:4px 8px;text-align:right;">1.9 GB</td></tr>
+            <tr><td style="padding:4px 8px;">parser-v2</td><td style="padding:4px 8px;text-align:right;">71 s</td><td style="padding:4px 8px;text-align:right;">563</td><td style="padding:4px 8px;text-align:right;">640 MB</td></tr>
+            <tr><td style="padding:4px 8px;">parser-v2 + mmap</td><td style="padding:4px 8px;text-align:right;">64 s</td><td style="padding:4px 8px;text-align:right;">625</td><td style="padding:4px 8px;text-align:right;">410 MB</td></tr>
+          </table>
+          <div>The mmap variant is fastest but I saw one crash on a truncated mbox; filed as <a href="https://code.example.test/harborlabs/quayside/issues/1302">#1302</a>. I'd ship parser-v2 without mmap for now.</div>
+          <div><br></div>
+          <div>Best regards,</div>
+          <div><br></div>
+          <div style="color:#666;font-size:12px;">Lena Fischer</div>
+          <div style="color:#666;font-size:12px;">Performance Engineering</div>
+          <div style="color:#666;font-size:12px;">Tel: +00 000 000 0000 (fictional)</div>
+          <div><br></div>
+          <div id="divRplyFwdMsg" dir="ltr" style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in">
+          <p class="MsoNormal" style="margin:0"><b>From:</b> Mei Tanaka &lt;mei.tanaka@example.com&gt;<br>
+          <b>Sent:</b> Wed, Dec 9, 2026 9:30 AM<br>
+          <b>To:</b> Lena Fischer; Ravi Menon; Omar Haddad<br>
+          <b>Subject:</b> Re: Importer launch plan</p>
+          </div>
+          <div><br></div>
+          <div>Thanks Ravi. Agree on the flag.</div>
+          <div><br></div>
+          <div>Lena, can you benchmark before Friday? I'd like data before we commit to the 16th.</div>
+          <div><br></div>
+          <div>Omar, FYI &mdash; support will need to know about this.</div>
+          <div><br></div>
+          <div>-- </div>
+          <div style="color:#666;font-size:12px;">Mei</div>
+          <div><br></div>
+          <div class="gmail_quote">
+          <div dir="ltr" class="gmail_attr">On Tue, Dec 8, 2026 at 5:55 PM Ravi Menon &lt;<a href="mailto:ravi.menon@example.com">ravi.menon@example.com</a>&gt; wrote:<br></div>
+          <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+            <div>Proposal: ship the importer behind <code>importer.enabled</code> and ramp 1% &rarr; 10% &rarr; 50% &rarr; 100% over a week.</div>
+            <div><br></div>
+            <div>Reasons:</div>
+            <div><br></div>
+            <ul style="margin:0 0 12px 0;padding-left:24px;">
+              <li style="margin:0 0 4px 0;">We can't fully reproduce real-world mbox weirdness in CI.</li>
+              <li style="margin:0 0 4px 0;">Rollback is a config flip rather than a deploy.</li>
+              <li style="margin:0 0 4px 0;">Support can opt specific accounts in early (Omar's team asked for this last quarter).</li>
+            </ul>
+            <div>Downside: two code paths for ~2 weeks. I think that's acceptable.</div>
+            <div><br></div>
+            <div>-- </div>
+            <div style="color:#666;font-size:12px;">Ravi Menon</div>
+            <div style="color:#666;font-size:12px;">Staff Engineer</div>
+            <div><br></div>
+            <div class="gmail_quote">
+            <div dir="ltr" class="gmail_attr">On Mon, Dec 7, 2026 at 2:00 PM Mei Tanaka &lt;<a href="mailto:mei.tanaka@example.com">mei.tanaka@example.com</a>&gt; wrote:<br></div>
+            <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+              <div>Hi Ravi, Lena,</div>
+              <div><br></div>
+              <div>We're targeting mid-December for the new mailbox importer. Before I commit to a date with the product team I want to understand:</div>
+              <div><br></div>
+              <ol style="margin:0 0 12px 0;padding-left:24px;">
+                <li style="margin:0 0 4px 0;">How confident are we in the new parser on real-world data?</li>
+                <li style="margin:0 0 4px 0;">What does rollback look like if something goes wrong on day one?</li>
+                <li style="margin:0 0 4px 0;">Do we need anything from support?</li>
+              </ol>
+              <div>No need for a long doc &mdash; a few lines each is fine.</div>
+              <div><br></div>
+              <div>Thanks!</div>
+              <div><br></div>
+              <div>-- </div>
+              <div style="color:#666;font-size:12px;">Mei</div>
+              <div><br></div>
+              <div class="gmail_quote"><div dir="ltr" class="gmail_attr">---------- Forwarded message ---------<br>
+              From: <strong class="gmail_sendername" dir="auto">Priya Shah</strong> <span dir="auto">&lt;<a href="mailto:priya.shah@example.org">priya.shah@example.org</a>&gt;</span><br>
+              Date: Fri, Dec 4, 2026 at 3:18 PM<br>
+              Subject: Mailbox importer - requirements v3<br>
+              To: Mei Tanaka &lt;<a href="mailto:mei.tanaka@example.com">mei.tanaka@example.com</a>&gt;<br>
+              Cc: Jonas Berg &lt;<a href="mailto:jonas.berg@example.com">jonas.berg@example.com</a>&gt;<br></div><br><br>
+              <div>Hi Mei,</div>
+              <div><br></div>
+              <div>Here is v3 of the importer requirements after Thursday's review. Changes from v2 are marked <span style="background:#fff2a8;">highlighted</span>.</div>
+              <div><br></div>
+              <div><b>Goals</b></div>
+              <div><br></div>
+              <ul style="margin:0 0 12px 0;padding-left:24px;">
+                <li style="margin:0 0 4px 0;">Import from mbox, Maildir and EML-zip archives up to 20 GB.</li>
+                <li style="margin:0 0 4px 0;">Preserve folder hierarchy, flags (seen, answered, flagged) and internal dates.</li>
+                <li style="margin:0 0 4px 0;"><span style="background:#fff2a8;">Resume after interruption without duplicating messages.</span></li>
+                <li style="margin:0 0 4px 0;">Show progress with an honest ETA (no &ldquo;99% for an hour&rdquo;).</li>
+                <li style="margin:0 0 4px 0;">Never block the inbox UI while importing.</li>
+                <li style="margin:0 0 4px 0;">Produce a per-account import report users can download.</li>
+              </ul>
+              <div><b>Non-goals for this release</b></div>
+              <div><br></div>
+              <ul style="margin:0 0 12px 0;padding-left:24px;">
+                <li style="margin:0 0 4px 0;">Calendar and contacts import.</li>
+                <li style="margin:0 0 4px 0;">Server-side import over IMAP from third-party providers.</li>
+                <li style="margin:0 0 4px 0;"><span style="background:#fff2a8;">De-duplication across different archives.</span></li>
+                <li style="margin:0 0 4px 0;">Importing encrypted (S/MIME, PGP) messages in decrypted form.</li>
+                <li style="margin:0 0 4px 0;">Mobile clients.</li>
+              </ul>
+              <div><b>Supported formats</b></div>
+              <div><br></div>
+              <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;border:1px solid #999;font-size:13px;margin:0 0 12px 0;">
+                <tr bgcolor="#e7e6e6"><th style="padding:4px 8px;">Format</th><th style="padding:4px 8px;">Max size</th><th style="padding:4px 8px;">Notes</th></tr>
+                <tr><td style="padding:4px 8px;">mbox (mboxrd)</td><td style="padding:4px 8px;text-align:right;">20 GB</td><td style="padding:4px 8px;text-align:right;">From_ line quoting handled</td></tr>
+                <tr><td style="padding:4px 8px;">mbox (mboxo)</td><td style="padding:4px 8px;text-align:right;">20 GB</td><td style="padding:4px 8px;text-align:right;">best effort</td></tr>
+                <tr><td style="padding:4px 8px;">Maildir</td><td style="padding:4px 8px;text-align:right;">no limit</td><td style="padding:4px 8px;text-align:right;">flags from filename suffix</td></tr>
+                <tr><td style="padding:4px 8px;">EML zip</td><td style="padding:4px 8px;text-align:right;">4 GB</td><td style="padding:4px 8px;text-align:right;">zip64 required above 4 GB</td></tr>
+                <tr><td style="padding:4px 8px;">PST</td><td style="padding:4px 8px;text-align:right;">&mdash;</td><td style="padding:4px 8px;text-align:right;"><i>not supported</i></td></tr>
+              </table>
+              <div><b>Open questions</b></div>
+              <div><br></div>
+              <ol style="margin:0 0 12px 0;padding-left:24px;">
+                <li style="margin:0 0 4px 0;">What do we do with messages whose Date header is missing or unparseable?</li>
+                <li style="margin:0 0 4px 0;">Should imported mail trigger filters/rules? (Product says no; support says yes.)</li>
+                <li style="margin:0 0 4px 0;">How do we surface per-message failures without overwhelming the user?</li>
+                <li style="margin:0 0 4px 0;"><span style="background:#fff2a8;">Do we keep the original archive after import, and for how long?</span></li>
+                <li style="margin:0 0 4px 0;">Quota: does imported mail count immediately, or after a grace period?</li>
+                <li style="margin:0 0 4px 0;">Do we need admin controls for team accounts in v1?</li>
+              </ol>
+              <div><b>Timeline (proposed)</b></div>
+              <div><br></div>
+              <table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;border:1px solid #999;font-size:13px;margin:0 0 12px 0;">
+                <tr bgcolor="#e7e6e6"><th style="padding:4px 8px;">Milestone</th><th style="padding:4px 8px;">Date</th><th style="padding:4px 8px;">Owner</th></tr>
+                <tr><td style="padding:4px 8px;">Parser v2 complete</td><td style="padding:4px 8px;text-align:right;">Dec 4</td><td style="padding:4px 8px;text-align:right;">Ravi</td></tr>
+                <tr><td style="padding:4px 8px;">Benchmark</td><td style="padding:4px 8px;text-align:right;">Dec 11</td><td style="padding:4px 8px;text-align:right;">Lena</td></tr>
+                <tr><td style="padding:4px 8px;">Support training</td><td style="padding:4px 8px;text-align:right;">Dec 15</td><td style="padding:4px 8px;text-align:right;">Omar</td></tr>
+                <tr><td style="padding:4px 8px;">Flagged launch</td><td style="padding:4px 8px;text-align:right;">Dec 16</td><td style="padding:4px 8px;text-align:right;">Mei</td></tr>
+                <tr><td style="padding:4px 8px;">100% rollout</td><td style="padding:4px 8px;text-align:right;">Dec 23</td><td style="padding:4px 8px;text-align:right;">Mei</td></tr>
+              </table>
+              <div>Let me know if engineering sees any blockers. I'm out Monday but reachable by phone.</div>
+              <div><br></div>
+              <div>Cheers,</div>
+              <div><br></div>
+              <div>-- </div>
+              <div style="color:#666;font-size:12px;">Priya Shah</div>
+              <div style="color:#666;font-size:12px;">Product Manager &middot; Import &amp; Export</div>
+              <div style="color:#666;font-size:12px;">Harbor Labs (fictional)</div>
+              <div><br></div>
+              <div class="gmail_quote">
+              <div dir="ltr" class="gmail_attr">On Wed, Dec 2, 2026 at 8:02 AM Jonas Berg &lt;<a href="mailto:jonas.berg@example.com">jonas.berg@example.com</a>&gt; wrote:<br></div>
+              <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+                <div>Priya,</div>
+                <div><br></div>
+                <div>Some notes on v2 from the storage side:</div>
+                <div><br></div>
+                <ol style="margin:0 0 12px 0;padding-left:24px;">
+                  <li style="margin:0 0 4px 0;">Internal dates: we can preserve them, but the search index sorts by received time. Expect confusion.</li>
+                  <li style="margin:0 0 4px 0;">Resuming: we need a stable message key. Message-ID is not unique enough in the wild; I suggest a hash of (Message-ID, Date, size, first 4 KB).</li>
+                  <li style="margin:0 0 4px 0;">20 GB archives will need chunked upload. The current upload endpoint caps at 2 GB.</li>
+                  <li style="margin:0 0 4px 0;">Please don't promise &ldquo;no duplicates&rdquo; across archives; that's a much harder problem.</li>
+                </ol>
+                <div>Happy to pair with Ravi on the key design.</div>
+                <div><br></div>
+                <div>-- </div>
+                <div style="color:#666;font-size:12px;">Jonas Berg</div>
+                <div style="color:#666;font-size:12px;">Storage team</div>
+                <div><br></div>
+                <div class="gmail_quote">
+                <div dir="ltr" class="gmail_attr">On Mon, Nov 30, 2026 at 10:45 AM Priya Shah &lt;<a href="mailto:priya.shah@example.org">priya.shah@example.org</a>&gt; wrote:<br></div>
+                <blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">
+                  <div>Hi everyone,</div>
+                  <div><br></div>
+                  <div>Kicking off the mailbox importer project. Draft requirements v2 are in the shared folder; please leave comments by Wednesday.</div>
+                  <div><br></div>
+                  <div>Background: about 18% of new sign-ups in the last survey said they would switch if they could bring their old mail with them. The current &ldquo;forward everything&rdquo; workaround loses folders and dates.</div>
+                  <div><br></div>
+                  <div>Thanks!</div>
+                  <div><br></div>
+                  <div>-- </div>
+                  <div style="color:#666;font-size:12px;">Priya</div>
+                </blockquote>
+                </div>
+              </blockquote>
+              </div>
+              </div>
+            </blockquote>
+            </div>
+          </blockquote>
+          </div>
+        </div></blockquote></div>
+      </blockquote>
+      </div>
+    </blockquote>
+    </div>
+  </blockquote>
+  </div>
+</blockquote>
+</div>
+</div>
+</body>
+</html>

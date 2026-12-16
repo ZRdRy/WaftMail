@@ -37,6 +37,42 @@ struct GraphMe {
     mail: Option<String>,
     user_principal_name: Option<String>,
     display_name: Option<String>,
+    proxy_addresses: Option<Vec<String>>,
+}
+
+impl GraphMe {
+    fn mailbox(&self, saved: Option<&str>) -> Result<(String, String, Option<String>), String> {
+        // Graph marks the mailbox's primary SMTP address with uppercase SMTP:.
+        // Lowercase smtp: entries are aliases, and a sign-in name may be external.
+        let usable = |s: &&str| s.len() <= 320 && s.parse::<lettre::Address>().is_ok();
+        let mut primary = self.proxy_addresses.iter().flatten()
+            .filter_map(|s| s.strip_prefix("SMTP:"))
+            .map(str::trim)
+            .filter(usable);
+        let smtp = primary.next();
+        if let Some(first) = smtp {
+            if primary.any(|other| !other.eq_ignore_ascii_case(first)) {
+                return Err("Microsoft 账号未返回可用的邮箱地址".into());
+            }
+        }
+        let legacy = [self.mail.as_deref(), self.user_principal_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(usable);
+        // Pre-existing accounts use the old address as part of their WebDAV
+        // identity. Only preserve the exact previous /me result, never an
+        // arbitrary alias. The caller also checks the saved address before saving.
+        let email = legacy
+            .filter(|old| saved.is_some_and(|s| s.eq_ignore_ascii_case(old)))
+            .or(smtp)
+            .or(legacy)
+            .ok_or("Microsoft 账号未返回可用的邮箱地址")?;
+        let name = self.display_name.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty() && s.parse::<lettre::Address>().is_err())
+            .unwrap_or(email);
+        Ok((email.to_owned(), name.to_owned(), smtp.map(str::to_owned)))
+    }
 }
 
 pub(crate) fn configured_client_id(provider: &ProviderKind) -> Option<&'static str> {
@@ -63,7 +99,7 @@ pub async fn start_pkce_oauth_login(
     color: Option<String>,
     reauthorize_id: Option<String>,
 ) -> Result<Account, String> {
-    if provider == ProviderKind::Gmail && reauthorize_id.is_none() {
+    if provider == ProviderKind::Gmail && reauthorize_id.is_none() && !crate::providers::new_gmail_oauth_enabled() {
         return Err("当前版本未启用 Google 登录。".into());
     }
     let existing = if let Some(id) = reauthorize_id {
@@ -233,7 +269,7 @@ pub async fn start_pkce_oauth_login(
     let now = Utc::now().timestamp_millis();
     let expires_at = tok.expires_in.map(|sec| now + sec * 1000);
 
-    let (email, display_name) = match provider {
+    let (email, display_name, outlook_primary) = match provider {
         ProviderKind::Gmail => {
             client.get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
                 .bearer_auth(&tok.access_token)
@@ -251,32 +287,33 @@ pub async fn start_pkce_oauth_login(
                 .await
                 .map_err(|e| e.to_string())?;
             let name = info.name.unwrap_or_else(|| info.email.clone());
-            (info.email, name)
+            (info.email, name, None)
         }
         ProviderKind::Outlook => {
-            let me: GraphMe = client
-                .get("https://graph.microsoft.com/v1.0/me")
-                .bearer_auth(&tok.access_token)
+            let profile = || client.get("https://graph.microsoft.com/v1.0/me")
+                .bearer_auth(&tok.access_token);
+            let mut response = profile()
+                .query(&[("$select", "mail,userPrincipalName,displayName,proxyAddresses")])
                 .send()
                 .await
-                .and_then(|response| response.error_for_status())
+                .map_err(|e| e.to_string())?;
+            // Some Microsoft accounts do not support the extra projection.
+            if response.status() == StatusCode::BAD_REQUEST {
+                response = profile().send().await.map_err(|e| e.to_string())?;
+            }
+            let me: GraphMe = response.error_for_status()
                 .map_err(|e| e.to_string())?
                 .json()
                 .await
                 .map_err(|e| e.to_string())?;
-            let em = me
-                .mail
-                .or(me.user_principal_name)
-                .filter(|email| !email.trim().is_empty())
-                .ok_or("Microsoft 账号未返回可用的邮箱地址")?;
+            let mailbox = me.mailbox(existing.as_ref().map(|a| a.email.as_str()))?;
             client.get("https://graph.microsoft.com/v1.0/me/mailFolders/inbox")
                 .query(&[("$select", "id")])
                 .bearer_auth(&tok.access_token)
                 .send().await
                 .and_then(|response| response.error_for_status())
                 .map_err(|e| format!("无法访问这个 Outlook 邮箱的收件箱: {e}"))?;
-            let name = me.display_name.unwrap_or_else(|| em.clone());
-            (em, name)
+            mailbox
         }
         _ => unreachable!(),
     };
@@ -296,6 +333,13 @@ pub async fn start_pkce_oauth_login(
         let mut current = db.get_account(&account.id)?.ok_or("原邮箱已被移除")?;
         save_secret(&current.id, &secret)?;
         db.set_account_reauth(&current.id, false)?;
+        if provider == ProviderKind::Outlook {
+            // A previous client may have saved the login address. Keep the account
+            // identity intact and store only a local presentation hint after sign-in.
+            if db.remember_outlook_address(&current, outlook_primary.as_deref()).is_err() {
+                tracing::warn!("Could not update the Outlook mailbox label");
+            }
+        }
         current.needs_reauth = false;
         return Ok(current);
     }
@@ -326,19 +370,67 @@ pub async fn start_pkce_oauth_login(
     Ok(account)
 }
 
+// Refresh tokens belong to the client that obtained them. A previous installation
+// may have the client ID only in the account record. Never substitute the client
+// configured in the new binary, or one belonging to a different provider.
+fn refresh_client_id(
+    db: &Database,
+    account_id: &str,
+    provider: &ProviderKind,
+    secret: &AccountSecret,
+) -> Result<String, String> {
+    let account = db.get_account(account_id)?.ok_or("找不到要刷新授权的邮箱")?;
+    if &account.provider != provider || account.auth_method != AuthMethod::Oauth {
+        return Err("邮箱的授权方式已更改".into());
+    }
+    login_client_id(secret.client_id.as_deref(), account.server_config.oauth_client_id.as_deref())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            let _ = db.set_account_reauth(account_id, true);
+            "缺少 OAuth Client ID，无法刷新令牌".to_string()
+        })
+}
+
+fn refreshed_secret(
+    current: &AccountSecret,
+    client_id: String,
+    response: OAuthTokenResp,
+    now: i64,
+) -> Result<AccountSecret, String> {
+    if response.access_token.trim().is_empty() {
+        return Err("刷新结果缺少有效的访问令牌".into());
+    }
+    let expires_at = response.expires_in.map(|seconds| {
+        seconds.checked_mul(1000)
+            .and_then(|ms| now.checked_add(ms))
+            .filter(|expiry| *expiry > now)
+            .ok_or("刷新结果中的令牌有效期无效")
+    }).transpose()?;
+    // Some providers omit the replacement token. An empty value must not
+    // erase the only usable refresh token on the user's next cold start.
+    let replacement = response.refresh_token.filter(|s| !s.trim().is_empty());
+    Ok(AccountSecret {
+        password: current.password.clone(),
+        client_id: Some(client_id),
+        access_token: Some(response.access_token),
+        refresh_token: replacement.or_else(|| current.refresh_token.clone()),
+        expires_at,
+    })
+}
+
 pub async fn ensure_fresh_access_token(
     db: &Database,
     account_id: &str,
     provider: &ProviderKind,
     secret: &mut AccountSecret,
 ) -> Result<String, String> {
-    let now = Utc::now().timestamp_millis();
     let usable = |secret: &AccountSecret| {
+        let now = Utc::now().timestamp_millis();
         secret
             .access_token
             .as_ref()
             .filter(|tok| {
-                !tok.is_empty() && secret.expires_at.map(|exp| exp - now > 180_000).unwrap_or(true)
+                !tok.trim().is_empty() && secret.expires_at.map(|exp| exp > now + 180_000).unwrap_or(true)
             })
             .cloned()
     };
@@ -349,30 +441,22 @@ pub async fn ensure_fresh_access_token(
     // Sync and sending no longer exclude each other, so both can arrive here together.
     // Refresh once: whoever comes second picks up the token the first one just stored.
     let _refreshing = crate::mail::sync::auth_lock(account_id).await;
-    if let Ok(latest) = crate::credentials::load_secret(account_id) {
-        if let Some(tok) = usable(&latest) {
-            *secret = latest;
-            return Ok(tok);
-        }
-        *secret = latest;
+    // If the store is temporarily locked, retry later. A concurrently rotated
+    // token makes the pre-lock copy unsafe to submit again.
+    *secret = crate::credentials::load_secret(account_id)?;
+    if let Some(tok) = usable(secret) {
+        return Ok(tok);
     }
 
     let refresh_token = secret
         .refresh_token
         .clone()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
             let _ = db.set_account_reauth(account_id, true);
             "OAuth 授权已过期且缺少 Refresh Token，请重新登录账号".to_string()
         })?;
-    let client_id = secret
-        .client_id
-        .clone()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            let _ = db.set_account_reauth(account_id, true);
-            "缺少 OAuth Client ID，无法刷新令牌".to_string()
-        })?;
+    let client_id = refresh_client_id(db, account_id, provider, secret)?;
 
     let token_url = match provider {
         ProviderKind::Gmail => "https://oauth2.googleapis.com/token",
@@ -411,14 +495,12 @@ pub async fn ensure_fresh_access_token(
     }
 
     let tok: OAuthTokenResp = resp.json().await.map_err(|e| e.to_string())?;
-    secret.access_token = Some(tok.access_token.clone());
-    if let Some(rt) = tok.refresh_token {
-        secret.refresh_token = Some(rt);
-    }
-    secret.expires_at = tok.expires_in.map(|sec| now + sec * 1000);
-    save_secret(account_id, secret)?;
+    let access_token = tok.access_token.clone();
+    let next = refreshed_secret(secret, client_id, tok, Utc::now().timestamp_millis())?;
+    save_secret(account_id, &next)?;
+    *secret = next;
     let _ = db.set_account_reauth(account_id, false);
-    Ok(tok.access_token)
+    Ok(access_token)
 }
 
 fn urlencoding(s: &str) -> String {
@@ -438,11 +520,123 @@ mod tests {
     use reqwest::StatusCode;
 
     #[test]
+    fn outlook_primary_smtp_wins_over_external_login_and_aliases() {
+        let me: GraphMe = serde_json::from_value(serde_json::json!({
+            "mail": "linked@example.test",
+            "userPrincipalName": "signin@example.test",
+            "displayName": "linked@example.test",
+            "proxyAddresses": ["smtp:other@example.test", "SMTP: inbox@example.test", "SIP:linked@example.test"]
+        })).unwrap();
+        let mailbox = ("inbox@example.test".to_owned(), "inbox@example.test".to_owned(), Some("inbox@example.test".to_owned()));
+        assert_eq!(me.mailbox(None).unwrap(), mailbox);
+        assert_eq!(me.mailbox(Some("INBOX@example.test")).unwrap(), mailbox);
+        let (login, _, primary) = me.mailbox(Some("LINKED@example.test")).unwrap();
+        assert_eq!(login, "linked@example.test");
+        assert_eq!(primary.as_deref(), Some("inbox@example.test"));
+        // A saved address matching only a secondary alias or sign-in name
+        // must still fail the caller's reauthorization address check.
+        for saved in ["other@example.test", "signin@example.test", "stranger@example.test"] {
+            assert!(!me.mailbox(Some(saved)).unwrap().0.eq_ignore_ascii_case(saved));
+        }
+    }
+
+    #[test]
+    fn outlook_without_a_primary_smtp_marker_keeps_mail_then_upn() {
+        let mut me: GraphMe = serde_json::from_value(serde_json::json!({
+            "mail": "work@example.test", "userPrincipalName": "login@example.test",
+            "displayName": "Mailbox Owner"
+        })).unwrap();
+        assert_eq!(me.mailbox(None).unwrap(), ("work@example.test".into(), "Mailbox Owner".into(), None));
+        me.mail = Some("  ".into());
+        me.proxy_addresses = Some(vec!["smtp:unrelated@example.test".into()]);
+        assert_eq!(me.mailbox(None).unwrap().0, "login@example.test");
+        me.user_principal_name = None;
+        assert!(me.mailbox(None).is_err());
+        me.proxy_addresses = Some(vec!["SMTP:one@example.test".into(), "SMTP:two@example.test".into()]);
+        assert!(me.mailbox(None).is_err());
+    }
+
+    #[test]
     fn oauth_reauthorization_preserves_the_saved_client() {
         assert_eq!(login_client_id(Some(" legacy "), Some("waft")), Some("legacy"));
         assert_eq!(login_client_id(Some(" "), Some("waft")), Some("waft"));
         assert_eq!(login_client_id(None, Some("waft")), Some("waft"));
         assert_eq!(login_client_id(None, None), None);
+    }
+
+    fn expired_secret() -> AccountSecret {
+        AccountSecret {
+            password: None,
+            access_token: Some("expired".into()),
+            refresh_token: Some("original".into()),
+            expires_at: Some(1),
+            client_id: None,
+        }
+    }
+
+    #[test]
+    fn upgraded_mailbox_can_recover_its_own_oauth_client_without_signing_in() {
+        let db = Database::open_in_memory().unwrap();
+        let mut account = Account {
+            id: "old".into(),
+            email: "old@example.test".into(),
+            display_name: "Old".into(),
+            provider: ProviderKind::Outlook,
+            auth_method: AuthMethod::Oauth,
+            color: "#0090FF".into(),
+            signature: String::new(),
+            server_config: ServerConfig { oauth_client_id: Some(" saved-client ".into()), ..Default::default() },
+            capabilities: capabilities_for(&ProviderKind::Outlook),
+            needs_reauth: false,
+            last_synced_at: None,
+            unread_count: 0,
+            created_at: 0,
+        };
+        db.insert_account(&account).unwrap();
+        let mut old = expired_secret();
+        let lookup = |s: &AccountSecret| refresh_client_id(&db, "old", &ProviderKind::Outlook, s);
+        assert_eq!(lookup(&old).unwrap(), "saved-client");
+        assert!(refresh_client_id(&db, "old", &ProviderKind::Gmail, &old).is_err());
+        assert!(refresh_client_id(&db, "missing", &ProviderKind::Outlook, &old).is_err());
+        assert!(!db.get_account("old").unwrap().unwrap().needs_reauth);
+        old.client_id = Some("credential-client".into());
+        assert_eq!(lookup(&old).unwrap(), "credential-client");
+        assert!(refresh_client_id(&db, "old", &ProviderKind::Gmail, &old).is_err());
+        account.server_config.oauth_client_id = None;
+        db.insert_account(&account).unwrap();
+        assert!(lookup(&expired_secret()).is_err());
+        assert!(db.get_account("old").unwrap().unwrap().needs_reauth);
+    }
+
+    #[test]
+    fn refresh_preserves_or_rotates_the_secret_across_serialization() {
+        for replacement in [None, Some(""), Some("  "), Some("rotated")] {
+            let token = OAuthTokenResp {
+                access_token: "new-access".into(),
+                refresh_token: replacement.map(str::to_owned),
+                expires_in: Some(3600),
+            };
+            let next = refreshed_secret(&expired_secret(), "saved-client".into(), token, 1_000).unwrap();
+            let bytes = serde_json::to_vec(&next).unwrap();
+            let restored: AccountSecret = serde_json::from_slice(&bytes).unwrap();
+            let expected = if replacement == Some("rotated") { "rotated" } else { "original" };
+            assert_eq!(restored.refresh_token.as_deref(), Some(expected));
+            assert_eq!(restored.client_id.as_deref(), Some("saved-client"));
+            assert_eq!(restored.access_token.as_deref(), Some("new-access"));
+            assert_eq!(restored.expires_at, Some(3_601_000));
+        }
+    }
+
+    #[test]
+    fn malformed_refresh_does_not_replace_existing_credentials() {
+        for (access, ttl) in [(" ", 3600), ("new", 0), ("new", -1), ("new", i64::MAX)] {
+            let token = OAuthTokenResp {
+                access_token: access.into(),
+                refresh_token: Some("rotated".into()),
+                expires_in: Some(ttl),
+            };
+            assert!(refreshed_secret(&expired_secret(), "client".into(), token, 1_000).is_err());
+        }
     }
 
     #[test]

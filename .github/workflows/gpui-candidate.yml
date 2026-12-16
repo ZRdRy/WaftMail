@@ -1,0 +1,153 @@
+name: GPUI signed candidate
+
+# The acceptance branch calls only the public-key checks. A candidate tag never
+# grants write access, changes Latest, or exports an installer from the hosted VM.
+on:
+  push:
+    tags: ['v*-rc.*']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check candidate policy and existing updater trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      previous: ${{ steps.check.outputs.previous }}
+      version: ${{ steps.check.outputs.version }}
+      digests: ${{ steps.check.outputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the independent signature verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign python3-yaml
+      - id: check
+        name: Validate the source, release separation and all three prior signatures
+        env:
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -B .github/scripts/check-candidate-policy.py
+
+  candidate:
+    name: Private VM check (${{ matrix.platform }})
+    needs: preflight
+    if: github.repository == 'peng2132/WaftMail' && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.workflow_ref == format('{0}/.github/workflows/gpui-candidate.yml@{1}', github.repository, github.ref)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout || 160 }}
+    environment: ${{ matrix.environment }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: apple
+            runner: macos-26
+            environment: macos-release
+            target: aarch64-apple-darwin
+            arch: arm64
+          - platform: intel
+            runner: macos-26-intel
+            environment: macos-release
+            target: x86_64-apple-darwin
+            arch: x86_64
+            timeout: 330
+          - platform: windows
+            runner: windows-2025
+            environment: windows-release
+            target: x86_64-pc-windows-msvc
+          - platform: linux
+            runner: ubuntu-22.04
+            environment: linux-release
+            target: x86_64-unknown-linux-gnu
+    env:
+      PREVIOUS: ${{ needs.preflight.outputs.previous }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      CARGO_INCREMENTAL: '0'
+      WAFT_UPDATER_PUBLIC_KEY: ${{ matrix.platform != 'linux' && vars.WAFT_UPDATER_PUBLIC_KEY || '' }}
+      WAFT_GMAIL_CLIENT_ID: ${{ vars.WAFT_GMAIL_CLIENT_ID }}
+      WAFT_OUTLOOK_CLIENT_ID: ${{ vars.WAFT_OUTLOOK_CLIENT_ID }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Prepare the old installer and isolated transition tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_DIGESTS: ${{ needs.preflight.outputs.digests }}
+        run: |
+          python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5
+          python -I native/scripts/ci/candidate-transition.py download
+      - name: Prepare the Linux desktop and bundler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-0 \
+            dpkg-dev desktop-file-utils file patchelf xdg-utils \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk gnome-keyring libsecret-tools
+      - name: Prepare the pinned bundler and toolchain
+        run: |
+          pnpm install --frozen-lockfile
+          cd native
+          rustc --version
+          cargo --version
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then
+            echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"
+            echo CARGO_PROFILE_RELEASE_DEBUG=0 >> "$GITHUB_ENV"
+          fi
+      - name: Sign and notarize the GPUI app and DMG, sign the updater archive
+        if: runner.os == 'macOS'
+        working-directory: native
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: scripts/package/package.sh --flavour production --candidate --target "$TARGET" --out "$(cd .. && pwd)/gpui-release"
+      - name: Bundle NSIS and sign the GPUI updater
+        if: runner.os == 'Windows'
+        working-directory: native
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: scripts/package/package.sh --flavour production --candidate --target "$TARGET" --out "$(cd .. && pwd)/gpui-release"
+      - name: Bundle the GPUI DEB and AppImage
+        if: runner.os == 'Linux'
+        working-directory: native
+        run: scripts/package/package.sh --flavour production --candidate --target "$TARGET" --out "$(cd .. && pwd)/gpui-release"
+      - name: Verify exact package set, bytes, and updater signatures
+        run: python -I .github/scripts/verify-gpui-candidate.py --target "$TARGET" --directory gpui-release --version "$VERSION"
+      - name: Verify Apple signing, notarization and DMG against the update
+        if: runner.os == 'macOS'
+        env:
+          MAC_ARCH: ${{ matrix.arch }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash .github/scripts/verify-gpui-macos.sh gpui-release/*.dmg "$MAC_ARCH" --before-upgrade
+      - name: Verify cold logins, loopback sync, drafts, search and rollback with the signed build
+        run: python -I native/scripts/ci/candidate-transition.py rehearse

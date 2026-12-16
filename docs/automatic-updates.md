@@ -1,6 +1,6 @@
 # macOS 与 Windows 自动更新
 
-Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用内更新支持 Apple 芯片 Mac 和 Windows x64，安装包矩阵还包含 Linux 的 DEB 和 AppImage。启用更新签名的正式安装包从带 Updater 的首个发布版本开始分发。[发版手册](releasing.md) · [公开版本 v0.1.1](https://github.com/peng2132/WaftMail/releases/tag/v0.1.1)
+Waft 保留现有 GitHub Release 稳定入口和更新签名。应用内更新覆盖 Apple 芯片 Mac、Intel Mac 和 Windows x64。Linux 继续提供 DEB 和 AppImage。启用更新签名的正式安装包从带 Updater 的首个发布版本开始分发。[发版手册](releasing.md) · [公开版本 v0.1.1](https://github.com/peng2132/WaftMail/releases/tag/v0.1.1)
 
 ## 用户操作
 
@@ -8,7 +8,7 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 2. 发现更高版本后，在左侧栏底部「添加邮箱」上方显示版本，同时后台下载。下载并验签通过后，点卡片上的「重启更新」或「更新内容」都会先打开更新说明：对话框按新功能、改进和修复列出当前版本之后每个版本的内容，跨多个版本更新时每条后面标出所属版本。看完在对话框里点「重启更新」安装，或点「稍后」收起到侧栏的更新图标。下载资源留在当前会话，退出后下次启动重新检查与下载。
 3. 点击「重启更新」后，先核对稳定入口仍提供相同的更新文件和签名，然后保存打开的草稿。发信、账号变更或附件处理进行中时提示稍后。已撤回的下载会被清除，下载失败可重新下载或打开正式发布页。 macOS 上安装完成后，由一个辅助进程等当前实例完全退出，再用普通方式把已安装的应用打开到前台；旧实例还在运行时不启动第二个实例，否则固定在程序坞的图标旁边会多出一个图标。
 
-客户端为 macOS 和 Windows 在 `src-tauri/src/lib.rs` 注册 Updater，在这两个平台的主窗 capability 授权实际使用的检查、下载和安装操作。设置页调用 Tauri 的 `check`、`download`、`install`，用同一份更新状态驱动入口与进度。macOS 安装成功后由 `restart_after_update` 在前台打开刚装好的应用并退出当前实例。Tauri 自带的重启入口用 `open -g` 在后台打开应用，新版本会藏在其他窗口后面，看起来像没有重新打开，只在前台打开失败时作为后备。Windows 调用安装前完成保存，安装进程接管退出和重启。[Tauri 更新与重启说明](https://v2.tauri.app/plugin/updater/#checking-for-updates)
+旧版 Tauri 客户端使用原来的更新插件获取第一份 GPUI 更新。GPUI 客户端的[更新实现](../native/crates/waftmail-core/src/updater.rs)继续读取同一份清单，校验签名、版本与下载目标，并在安装前重新确认更新仍然有效。保留旧版的应用标识、数据目录和凭据存储。连通更新入口不代表原账号一定能继续登录，首次迁移必须单独验收。
 
 ## 安装包与平台差异
 
@@ -18,7 +18,7 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 | macOS Intel 芯片 | `Waft_<版本>_x64.dmg` | `darwin-x86_64` | `Waft_x64.app.tar.gz` 和对应 `.sig` |
 | Windows x64 | `Waft_<版本>_x64-setup.exe` | `windows-x86_64` | 复用同一 NSIS `-setup.exe` 和对应 `.sig` |
 
-两个平台的发布构建通过专用配置开启 `bundle.createUpdaterArtifacts: true` 并传入公钥。PR CI 使用普通测试构建。项目锁定 Tauri CLI 2.12.6、Updater 2.14.1 和 Rust 1.95.0。[Tauri 更新产物](https://v2.tauri.app/plugin/updater/#building) · [Rust 工具链](../rust-toolchain.toml)
+正式构建由 `native/scripts/package/package.sh` 编译 GPUI 并生成上表的更新文件。签名工具对最终文件签名并绑定文件名和版本。公钥通过 `WAFT_UPDATER_PUBLIC_KEY` 编入程序。发布前用同一公钥分别验证线上稳定版和候选版的三个更新文件，任意一项不符即停止。测试包使用独立身份，生产身份检查包不使用发布密钥。
 
 ### macOS
 
@@ -27,8 +27,8 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 
 ### Windows
 
-- 延续当前 NSIS 安装方式、应用标识和安装位置，采用 `passive` 更新模式显示安装进度。验证已有安装路径、WebView2、安装器语言选择和安装完成后的启动。Tauri 在启动安装器后会退出应用，UI 调用安装前要等草稿写入结束。[Windows 更新模式](https://v2.tauri.app/plugin/updater/#installmode-on-windows) · [Windows 退出行为](https://v2.tauri.app/plugin/updater/#checking-for-updates)
-- 正式更新构建启用 Tauri 签名。锁定的 CLI 在测试构建传入 `--no-sign` 时会跳过 Updater 签名。正式 NSIS 的 Authenticode 状态写在发布说明里，分别验收 Tauri 签名、SmartScreen、UAC 和标准用户下的安装体验。[CLI 签名逻辑](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.6/crates/tauri-cli/src/bundle.rs#L237-L269) · [Windows 系统签名说明](https://v2.tauri.app/distribute/sign/windows/)
+- 延续当前 NSIS 安装方式、应用标识和安装位置，采用 `passive` 更新模式显示安装进度。验证已有安装路径、安装器语言选择和安装完成后的启动。GPUI 安装包无需 WebView2。Tauri 在启动安装器后会退出应用，UI 调用安装前要等草稿写入结束。[Windows 更新模式](https://v2.tauri.app/plugin/updater/#installmode-on-windows) · [Windows 退出行为](https://v2.tauri.app/plugin/updater/#checking-for-updates)
+- 正式更新构建启用 Tauri 签名。测试包不使用发布签名。正式 NSIS 的 Authenticode 状态写在发布说明里，分别验收 Tauri 签名、SmartScreen、UAC 和标准用户下的安装体验。[CLI 签名逻辑](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.6/crates/tauri-cli/src/bundle.rs#L237-L269) · [Windows 系统签名说明](https://v2.tauri.app/distribute/sign/windows/)
 
 ## GitHub Release 分发
 
@@ -40,10 +40,12 @@ Waft 用 Tauri Updater 从同一仓库的 GitHub Release 获取更新。应用�
 
 ## 实施与验收
 
+从现有正式版迁移到 GPUI 时，逐项填写[升级证据表](native-rewrite/perf/gpui-upgrade-acceptance.csv)。两种 Mac 和 Windows 走旧客户端的应用内更新，Linux 分别验证 DEB 覆盖和 AppImage 替换。每条路径都要保留旧账号的有效登录，完成同步、旧数据和草稿检查，并演练升级中断与回退。不得让用户重新配置邮箱。隔离凭据读写、模拟更新、同版替换或只打开窗口均不能单独满足条件。
+
 | 顺序 | 验收标准 |
 | --- | --- |
 | 1. 打通打包 | 用两种原生 runner 产出预期文件。确认 macOS 更新归档内的应用已公证，Windows 的安装器可运行，两平台的 `.sig` 与客户端公钥和签名版本匹配。 |
-| 2. 跑通完整更新 | 取两个连续版本，用独立的 HTTPS 测试清单和测试密钥，在 Apple 芯片 Mac、Windows 11 x64 分别从已安装的旧版更新。验证手动检查、后台下载、稍后、安装和重启后的版本。覆盖 Windows 的自定义安装目录，以及 Mac 的只读或权限不足路径。 |
+| 2. 跑通完整更新 | 取两个连续版本，用独立的 HTTPS 测试清单和测试密钥，在 Apple 芯片 Mac、Intel Mac 和 Windows 11 x64 分别从已安装的旧版更新。验证手动检查、后台下载、稍后、安装和重启后的版本。覆盖 Windows 的自定义安装目录，以及 Mac 的只读或权限不足路径。 |
 | 3. 验证失败与数据保留 | 测试无新版、断网、404、缺平台配置、篡改文件、错误公钥、版本与签名不符、下载后撤回、安装中断和下次重试。用合成邮箱确认原用户的 macOS 钥匙串、Windows 加密凭据、草稿、缓存、设置、附件索引和待处理任务可继续使用，并验证发信和草稿写入结束后再安装。 |
 | 4. 接通正式入口 | 用已通过验证的配置发第一个带 Updater 的正式版本。现有 `v0.1.1` 用户先覆盖安装这一版，之后可从应用内更新。用下一正式版本分别验收两平台从真实 GitHub 稳定入口升级。 |
 

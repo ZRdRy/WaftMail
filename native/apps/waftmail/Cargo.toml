@@ -1,0 +1,156 @@
+[package]
+name = "waftmail-native"
+# The desktop app's version (src-tauri/tauri.conf.json `version`), so the updater never offers an
+# older Tauri release as an update; src/identity.rs's test and scripts/ci/check-version.sh check it.
+version = "0.5.0"
+description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# The desktop's AppKit pieces (src-tauri/src: the sign-in notch, the menu bar item's watch and
+# bubble, the notification permission), compiled in place for src/system on macOS.
+build = "build.rs"
+
+[[bin]]
+name = "waftmail-native"
+path = "src/main.rs"
+
+# `--snapshot OUT.png --scale S` (src/ui_snapshot.rs): the main window drawn off screen at any
+# scale factor, for scripts/compare-ui-2x.sh. Needs GPUI's headless test platform, so it is never
+# part of a normal build: `cargo build --release -p waftmail-native --features ui-snapshot
+# --target-dir target/hidpi`.
+[features]
+# The end-to-end, screenshot and benchmark drivers: `--demo …`, the `*_e2e` and `demo` modules and
+# the WAFT_E2E_ACK_DIR, WAFT_WEBDAV_E2E_*, WAFT_UPDATE_E2E_DAV_* and WAFT_PROBE_* variables (see
+# src/main.rs). On by default, so `cargo build`, `cargo test`, scripts/e2e.sh, the compare scripts
+# and CI's window tests and screenshots have them. Packaged builds leave them off
+# (`--no-default-features`, scripts/package/package.sh), and scripts/ci/check-release-binary.sh
+# --packaged checks the packaged binary has none of them.
+default = ["e2e-drivers"]
+e2e-drivers = []
+ui-snapshot = ["gpui/test-support", "dep:gpui_platform_apple", "dep:image"]
+# The packaging build of the shipped app only: the desktop's identifier, data directory, keychain
+# service and WebView storage, so it opens the desktop app's mailbox (src/identity.rs). Every crate
+# with test features refuses to compile with it.
+production-identity = ["waftmail-core/production-identity", "waftmail-remote-images/production-identity"]
+
+[dependencies]
+regex = "1"
+# Timing spans written out with WAFT_PERF_TRACE (src/perf_trace.rs).
+tracing = "0.1"
+image = { version = "0.25.6", default-features = false, features = ["png"], optional = true }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+waftmail-mail-html = { path = "../../crates/mail-html" }
+waftmail-mail-view = { path = "../../crates/mail-view" }
+waftmail-core = { path = "../../crates/waftmail-core" }
+# Remote pictures in mail bodies (https only, no cookies or Referer; see its lib.rs).
+waftmail-remote-images = { path = "../../crates/remote-images" }
+# 导出为 PDF / 打印: the print document laid out by the reader's renderer as a PDF (app/reader/export.rs).
+waftmail-mail-print = { path = "../../crates/mail-print" }
+# The image preview of an AVIF attachment, which GPUI doesn't decode (app/reader/attachments.rs).
+waftmail-avif = { path = "../../crates/avif" }
+# The welcome scene of the first run, drawn frame by frame (app/intro.rs).
+waftmail-launch-intro = { path = "../../crates/launch-intro" }
+url = "2"
+futures = "0.3"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# The compose window: the rich-text editor, and DOMPurify for the reply quote (src/compose).
+waftmail-rich-text = { path = "../../crates/rich-text" }
+html5ever = "0.40"
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+# src/system: the menu bar item (macOS) and the notification-area icon (Windows, Linux), the
+# crates the desktop's Tauri tray is built on, at its versions; the glyph is a PNG.
+tray-icon = { version = "0.25.1" }
+png = "0.18"
+# The main window's NSView / HWND, to hide and show it (src/system/window.rs).
+raw-window-handle = "0.6"
+# The system's preferred languages, which a first run adopts (`detectUiLanguage`,
+# app/settings/values.rs); already in the build.
+sys-locale = "0.3"
+# src/web_storage.rs: reads a copy of the desktop app's WebView localStorage (SQLite), once
+# (the core's version, already in the build).
+rusqlite = { version = "0.41", features = ["bundled"] }
+# The same for WebView2 on Windows, whose localStorage is Chromium's LevelDB: its files are read into
+# the crate's in-memory env, once. Pure Rust, MIT (snappy through `snap`, BSD-3-Clause). Without
+# the default `fs` feature (its disk env, which needs the unmaintained `fs2` and `errno` 0.2).
+# Built everywhere, so the reader's tests run on every system.
+rusty-leveldb = { version = "4.0.2", default-features = false }
+
+# tests/mail_app_e2e.rs: the window run against waftmail-core's loopback IMAP/SMTP servers
+# (crates/waftmail-core/tests/support). `test-tls-roots` makes the mail code trust the test's own
+# certificate authority (SSL_CERT_FILE); dev-dependency features are only in test builds, never
+# in `cargo build`.
+[dev-dependencies]
+# `test-support`: tests/oauth_app_e2e.rs stores its Outlook mailbox before starting the window.
+# `test-updater`: tests/update_e2e.rs points the updater at its own server, key and throwaway app.
+waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support", "test-updater"] }
+# tests/remote_images_e2e.rs: the pictures come from the test's own HTTPS server
+# (crates/remote-images/tests/support), trusted through SSL_CERT_FILE in test builds only.
+waftmail-remote-images = { path = "../../crates/remote-images", features = ["test-roots"] }
+image = { version = "0.25.6", default-features = false, features = ["png"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+# tests/oauth_app_e2e.rs checks the PKCE verifier against the challenge (the core's versions).
+sha2 = "0.10"
+base64 = "0.22"
+# tests/update_e2e.rs packs the update as the release does (`Waft.app.tar.gz`).
+tar = "0.4"
+flate2 = "1"
+# tests/support/db.rs reads the app's database while it runs (the core's rusqlite; Windows has no
+# sqlite3 program).
+rusqlite = { version = "0.41", features = ["bundled"] }
+
+[build-dependencies]
+cc = "1"
+# Link the desktop icon into the Windows executable before it is bundled.
+embed-resource = "3.0"
+
+# 开机自动启动 on Windows: the Run key, as the desktop's autostart.rs writes it.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.6"
+# New-mail notifications and their permission, as the desktop sends and reads them on Windows
+# (notify-rust's toasts; mail_notifications/windows_sender.rs, compiled in place, with its
+# `windows` features and its logging).
+notify-rust = "4"
+# `Win32_System_Com` and `Win32_UI_Shell_Common`: 在资源管理器中显示 selects every saved file
+# (`SHOpenFolderAndSelectItems`, app/reader/reveal.rs).
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }
+tracing = "0.1"
+
+# The notification-area icon on Linux runs a GTK loop of its own (src/system/shell/tray.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+# New-mail notifications over D-Bus, as the desktop's notification plugin sends them.
+notify-rust = "4"
+# 在文件管理器中显示 selects every saved file (`FileManager1.ShowItems`, app/reader/reveal.rs);
+# the zbus notify-rust already builds, with no features of its own.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+# The main window hidden from the screen and the taskbar on X11, as GTK hides the desktop's
+# (src/system/linux.rs); the version gpui_platform_linux already builds.
+x11rb = "0.13"
+# gpui_platform builds its Linux backend without a display server unless asked, and then never
+# opens a window. X11 and Wayland, as Zed builds them: GPUI picks Wayland when WAYLAND_DISPLAY is
+# set and X11 otherwise.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland"] }
+
+# The custom snooze time's date field reads the Mac's region format (src/datetime_field.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit", "test-support"], optional = true }
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
+# The interface's text system on its own, for tests/system_font_cjk_symbols.rs (the same
+# package and features gpui_platform already builds).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }
+# tests/text_wrap_webkit.rs: WebKit's `canBreakBefore`, to tell an older system WebKit's rules.
+parley_engine = { version = "0.14.0", default-features = false, features = ["std"] }

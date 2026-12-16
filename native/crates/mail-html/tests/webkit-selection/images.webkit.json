@@ -1,0 +1,266 @@
+{
+ "all": {
+  "copy": "\nPlans are changing\n\nBefore the logo  after the logo, on one line.\n\nMiddle  aligned image and more words.\n\nClosing words.",
+  "end": [
+   "text",
+   5,
+   14
+  ],
+  "endChar": 114,
+  "height": 290,
+  "points": [],
+  "rects": [
+   [
+    16,
+    18.5,
+    40,
+    40
+   ],
+   [
+    16,
+    89.328125,
+    684,
+    40.796875
+   ],
+   [
+    16,
+    95.59375,
+    211.61305236816406,
+    28.265625
+   ],
+   [
+    16,
+    146.203125,
+    684,
+    26.828125
+   ],
+   [
+    16,
+    152.1845703125,
+    105.797607421875,
+    17.0771484375
+   ],
+   [
+    141.797607421875,
+    152.1845703125,
+    177.660400390625,
+    17.0771484375
+   ],
+   [
+    16,
+    187.53125,
+    684,
+    32
+   ],
+   [
+    16,
+    193.328857421875,
+    48.760498046875,
+    17.0771484375
+   ],
+   [
+    96.760498046875,
+    193.328857421875,
+    211.48193359375,
+    17.0771484375
+   ],
+   [
+    16,
+    237.81298828125,
+    98.108642578125,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "element",
+   1,
+   0
+  ],
+  "startChar": 0,
+  "string": "\nPlans are changing\n\nBefore the logo  after the logo, on one line.\n\nMiddle  aligned image and more words.\n\nClosing words."
+ },
+ "drag_logo_down": {
+  "copy": "\nPlans are changing\n\nBefore the logo ",
+  "end": [
+   "text",
+   1,
+   16
+  ],
+  "endChar": 34,
+  "height": 290,
+  "points": [
+   [
+    300,
+    30
+   ],
+   [
+    120,
+    150
+   ]
+  ],
+  "rects": [
+   [
+    16,
+    89.328125,
+    684,
+    40.796875
+   ],
+   [
+    16,
+    95.59375,
+    211.61305236816406,
+    28.265625
+   ],
+   [
+    16,
+    152.1845703125,
+    105.797607421875,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "element",
+   1,
+   1
+  ],
+  "startChar": 0,
+  "string": "\nPlans are changing\n\nBefore the logo "
+ },
+ "drag_middle": {
+  "copy": "iddle  alig",
+  "end": [
+   "text",
+   4,
+   5
+  ],
+  "endChar": 75,
+  "height": 290,
+  "points": [
+   [
+    30,
+    201.859375
+   ],
+   [
+    128,
+    201.859375
+   ]
+  ],
+  "rects": [
+   [
+    28,
+    193.328125,
+    36.75,
+    17.0625
+   ],
+   [
+    64.75,
+    187.53125,
+    32,
+    32
+   ],
+   [
+    96,
+    193.328125,
+    28,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   3,
+   1
+  ],
+  "startChar": 64,
+  "string": "iddle  alig"
+ },
+ "drag_over_logo": {
+  "copy": "efore the logo  aft",
+  "end": [
+   "text",
+   2,
+   4
+  ],
+  "endChar": 38,
+  "height": 290,
+  "points": [
+   [
+    29.5,
+    160.703125
+   ],
+   [
+    167.5,
+    160.703125
+   ]
+  ],
+  "rects": [
+   [
+    25,
+    152.171875,
+    96.796875,
+    17.0625
+   ],
+   [
+    121.796875,
+    146.203125,
+    20,
+    20
+   ],
+   [
+    141,
+    152.171875,
+    23,
+    17.0625
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   1
+  ],
+  "startChar": 19,
+  "string": "efore the logo  aft"
+ },
+ "tri_logo_line": {
+  "copy": "Before the logo  after the logo, on one line.\n\n",
+  "end": [
+   "element",
+   6,
+   0
+  ],
+  "endChar": 63,
+  "height": 290,
+  "points": [
+   [
+    156,
+    160.703125
+   ]
+  ],
+  "rects": [
+   [
+    16,
+    152.1845703125,
+    105.797607421875,
+    17.0771484375
+   ],
+   [
+    121.796875,
+    146.203125,
+    20,
+    20
+   ],
+   [
+    141.797607421875,
+    152.1845703125,
+    177.660400390625,
+    17.0771484375
+   ]
+  ],
+  "start": [
+   "text",
+   1,
+   0
+  ],
+  "startChar": 18,
+  "string": "Before the logo  after the logo, on one line.\n\n"
+ }
+}

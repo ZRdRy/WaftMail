@@ -1,0 +1,112 @@
+--- update_e2e.rs
++++ update_e2e.rs
+@@ -118,3 +118,3 @@
+     // The download in pieces, so it arrives in several chunks, as from a real server.
+-    for piece in body.chunks(if slow { 16 * 1024 } else { body.len().max(1) }) {
++    for piece in body.chunks(if slow { 256 * 1024 } else { body.len().max(1) }) {
+         if stream.write_all(piece).and_then(|_| stream.flush()).is_err() {
+@@ -174,9 +174,11 @@
+
+-    // The next minor version after this build's, with the history of two.
+-    let current: Vec<u64> = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap()).collect();
+-    let middle = format!("{}.{}.0", current[0], current[1] + 1);
+-    let offered = format!("{}.{}.0", current[0], current[1] + 2);
++    // Synthetic old version, intermediate history and signed test archive.
++    let old = env!("CARGO_PKG_VERSION");
++    let middle = std::env::var("WAFT_TEST_MIDDLE").unwrap();
++    let offered = std::env::var("WAFT_TEST_OFFERED").unwrap();
++    let archive = std::env::var_os("WAFT_TEST_ARCHIVE").unwrap();
++    std::fs::write(std::env::var_os("WAFT_TEST_ROOT_FILE").unwrap(), root.to_str().unwrap()).unwrap();
+     let signer = TestSigner::generate();
+     let (asset, package) = if mac {
+-        ("Waft.app.tar.gz", mac_package(&root, "new"))
++        (if cfg!(target_arch = "aarch64") { "Waft.app.tar.gz" } else { "Waft_x64.app.tar.gz" }, std::fs::read(&archive).unwrap())
+     } else {
+@@ -210,7 +212,32 @@
+     let apps = root.join("Apps With Space");
+-    let bundle = apps.join("Waft.app");
+-    write_bundle(&bundle, "old");
++    let bundle = apps.join("Waft Native.app");
++    let exe = bundle.join("Contents/MacOS/waftmail-native");
++    let verify = |path: &Path| {
++        assert!(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(path).status().unwrap().success());
++    };
++    let version = |path: &Path| {
++        let output = Command::new("/usr/libexec/PlistBuddy")
++            .args(["-c", "Print :CFBundleShortVersionString"]).arg(path.join("Contents/Info.plist")).output().unwrap();
++        assert!(output.status.success());
++        String::from_utf8(output.stdout).unwrap().trim().to_owned()
++    };
++    let home = root.join("home");
++    std::fs::create_dir_all(&apps).unwrap();
++    std::fs::create_dir_all(&home).unwrap();
++    assert!(Command::new("/usr/bin/tar").arg("-xzf").arg(&archive).arg("-C").arg(&apps).status().unwrap().success());
++    assert!(exe.canonicalize().unwrap().starts_with(root.canonicalize().unwrap()));
++    verify(&bundle);
++    let digest = || Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(&exe).output().unwrap();
++    let expected = digest();
++    assert!(expected.status.success());
++    std::fs::remove_file(&exe).unwrap();
++    std::fs::copy(env!("CARGO_BIN_EXE_waftmail-native"), &exe).unwrap();
++    for field in ["CFBundleShortVersionString", "CFBundleVersion"] {
++        assert!(Command::new("/usr/libexec/PlistBuddy").arg("-c").arg(format!("Set :{field} {old}")).arg(bundle.join("Contents/Info.plist")).status().unwrap().success());
++    }
++    assert!(Command::new("/usr/bin/codesign").args(["--force", "--deep", "--sign", "-"]).arg(&bundle).status().unwrap().success());
++    verify(&bundle);
+     let opened = root.join("opened.log");
+     let opener = root.join("opener.sh");
+-    std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", opened.display())).unwrap();
++    std::fs::copy(std::env::var_os("WAFT_RESTART_LAUNCHER").unwrap(), &opener).unwrap();
+     #[cfg(unix)]
+@@ -229,3 +256,4 @@
+
+-    let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
++    let mut child = Command::new(&exe)
++        .env("HOME", &home).env("CFFIXED_USER_HOME", &home)
+         .arg("--data-dir")
+@@ -235,3 +263,3 @@
+         .env("WAFT_TEST_UPDATER_PUBKEY", signer.public_key())
+-        .env("WAFT_TEST_UPDATER_BUNDLE", &bundle)
++        .env_remove("WAFT_TEST_UPDATER_BUNDLE")
+         .env("WAFT_TEST_UPDATER_OPENER", &opener)
+@@ -286,3 +314,5 @@
+                     "busy" => {
+-                        let untouched = std::fs::read_to_string(bundle.join("Contents/MacOS/Waft")).ok().as_deref() == Some("old")
++                        let untouched = version(&bundle) == old
++                            && Command::new("python3").arg("-I").arg(std::env::var_os("WAFT_SQLITE_CHECK").unwrap())
++                                .arg(bundle.parent().unwrap().parent().unwrap()).arg("before").status().unwrap().success()
+                             && !launch_log.exists();
+@@ -349,10 +379,12 @@
+         // The throwaway bundle is the package's now, whole, with nothing left beside it.
+-        assert_eq!(std::fs::read_to_string(bundle.join("Contents/MacOS/Waft")).unwrap(), "new");
+-        assert!(bundle.join("Contents/Resources/payload.bin").exists());
+-        assert_eq!(files_in(&apps), ["Waft.app"]);
++        let installed = digest();
++        assert!(installed.status.success());
++        assert_eq!(installed.stdout, expected.stdout);
++        println!("new binary SHA-256 {}", String::from_utf8_lossy(&installed.stdout));
++        verify(&bundle);
++        assert_eq!(version(&bundle), offered);
++        assert_eq!(files_in(&apps), ["Waft Native.app"]);
+         // The unpacked update and the previous app went with their temporary folders.
+         assert!(files_in(&tmp).iter().all(|n| !n.starts_with("waft_updated_app") && !n.starts_with("waft_current_app")), "{:?}", files_in(&tmp));
+-        // The restart helper opened the bundle once Waft had quit. Nothing runs from the stand-in
+-        // bundle, so it asks a few more times and then starts a new copy (`-n`), as it would if
+-        // the first attempts started nothing.
++        // The opener launches the installed executable with the original --data-dir.
+         let started = Instant::now();
+@@ -360,3 +392,3 @@
+             let log = std::fs::read_to_string(&opened).unwrap_or_default();
+-            if log.lines().any(|l| l.starts_with("-n ")) || started.elapsed() > Duration::from_secs(30) {
++            if root.join("new.pid").exists() || started.elapsed() > Duration::from_secs(30) {
+                 break log;
+@@ -367,3 +399,3 @@
+         assert_eq!(first, Some(bundle.to_string_lossy().as_ref()), "{log}");
+-        assert_eq!(log.lines().last().map(str::to_owned), Some(format!("-n {}", bundle.display())), "{log}");
++        assert_eq!(log.lines().count(), 1);
+     } else {
+@@ -382,3 +414,2 @@
+     drop(runtime);
+-    let _ = std::fs::remove_dir_all(&root);
+-}
++}

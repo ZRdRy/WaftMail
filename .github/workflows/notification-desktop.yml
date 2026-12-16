@@ -16,9 +16,9 @@ jobs:
           - os: windows-11-arm
             bundle: nsis
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,29 +45,24 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: ./.github/scripts/notification-windows-audio.ps1
-      - name: Restore identical notification test bundle
-        id: bundle
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Select the GPUI toolchain
+        working-directory: native
+        run: rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: src-tauri/target/debug/bundle
-          key: notification-bundle-v1-${{ matrix.os }}-${{ hashFiles('src/**', 'src-tauri/**', 'tests/native/*.rs', '.github/scripts/prepare-notification-test.py', 'rust-toolchain.toml', 'pnpm-lock.yaml', 'package.json', 'vite.config.ts', 'index.html', 'public/**') }}
-      - name: Build instrumented desktop bundle
-        if: steps.bundle.outputs.cache-hit != 'true'
+          workspaces: native -> target
+          key: gpui-notifications-${{ matrix.os }}
+      - name: Build isolated GPUI notification bundle
         shell: bash
+        working-directory: native
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer; fi
-          pnpm tauri build --debug --bundles ${{ matrix.bundle }} --ci --no-sign -- --locked
-      - name: Cache test bundle before desktop observation
-        if: steps.bundle.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: src-tauri/target/debug/bundle
-          key: ${{ steps.bundle.outputs.cache-primary-key }}
+          scripts/package/package.sh --flavour test --bundles ${{ matrix.bundle }} --out "$PWD/target/notification-bundle"
       - name: Install Mac bundle and observation tools
         if: runner.os == 'macOS'
         run: |
-          cp -R src-tauri/target/debug/bundle/macos/Waft.app /Applications/Waft.app
-          codesign --force --deep --sign - /Applications/Waft.app
+          tar -xzf "native/target/notification-bundle/Waft Native.app.tar.gz" -C /Applications
+          codesign --verify --deep --strict "/Applications/Waft Native.app"
           command -v tesseract || brew install tesseract
           python3 -m venv "$RUNNER_TEMP/observer-env"
           "$RUNNER_TEMP/observer-env/bin/pip" install --quiet pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa pyobjc-framework-ApplicationServices
@@ -85,13 +80,13 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 5
         run: |
-          open -n /Applications/Waft.app
+          open -n "/Applications/Waft Native.app"
           "$RUNNER_TEMP/observer-env/bin/python" .github/scripts/observe-notification.py
       - name: Install Windows bundle and observation tools
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $installer = (Get-ChildItem src-tauri/target/debug/bundle/nsis/*-setup.exe).FullName
+          $installer = (Get-ChildItem native/target/notification-bundle/*-setup.exe).FullName
           $dir = Join-Path $env:LOCALAPPDATA WaftAcceptance
           $process = Start-Process $installer -ArgumentList "/S /D=$dir" -PassThru -Wait
           if ($process.ExitCode -ne 0) { throw "Installer failed" }
@@ -107,7 +102,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $action = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\WaftAcceptance\Waft.exe"
+          $action = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\WaftAcceptance\waftmail-native.exe"
           $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
           $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
           Register-ScheduledTask -TaskName WaftAcceptance -Action $action -Principal $principal
@@ -124,15 +119,10 @@ jobs:
           Register-ScheduledTask -TaskName WaftDesktopControl -Action $action -Principal $principal
           Start-ScheduledTask -TaskName WaftDesktopControl
           for ($i = 0; $i -lt 30 -and !(Test-Path "$env:WAFT_NOTIFICATION_SMOKE_DIR/windows-control.done"); $i++) { Start-Sleep 1 }
-      - name: Save macOS notification presentation log
-        if: runner.os == 'macOS' && always()
-        run: |
-          /usr/bin/log show --last 4m --info --debug --style compact --predicate '(process == "usernoted" OR process == "NotificationCenter") AND (eventMessage CONTAINS[c] "waftmail" OR eventMessage CONTAINS[c] "presented")' > "$WAFT_NOTIFICATION_SMOKE_DIR/presentation.log"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Save synthetic notification summaries only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: notification-evidence-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/waft-notification
-            !${{ runner.temp }}/waft-notification/*desktop.pcm
+          path: ${{ runner.temp }}/waft-notification/*.json
           retention-days: 7

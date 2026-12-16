@@ -1,0 +1,11 @@
+{
+  "all": [{"op": "selectAll"}],
+  "drag_body": [{"op": "dragText", "from": "Thanks", "fromChar": 1, "to": "Ben", "toChar": 2}],
+  "drag_list": [{"op": "dragText", "from": "two questions", "fromChar": 1, "to": "follow-up", "toChar": 3}],
+  "drag_quote": [{"op": "dragText", "from": "Anna wrote", "fromChar": 1, "to": "附件", "toChar": 1}],
+  "drag_signature": [{"op": "dragText", "from": "Best", "fromChar": 1, "to": "0100", "toChar": 2}],
+  "tri_quote": [{"op": "clickText", "text": "Here is", "char": 1, "count": 3}],
+  "tri_hi": [{"op": "clickText", "text": "Hi Anna", "char": 1, "count": 3}],
+  "dbl_cjk": [{"op": "clickText", "text": "计划", "char": 0, "dx": 0.3, "count": 2}],
+  "dbl_hyphen": [{"op": "clickText", "text": "follow-up", "char": 2, "count": 2}]
+}

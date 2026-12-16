@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Inline overflow in a table cell</title>
+<!-- The frame is sized to the mail's scrollable overflow (body.scrollHeight), which in WebKit
+     includes the border boxes of inline boxes reaching past their line boxes, here the
+     bottom padding of a span on a table cell's last line: a table's overflow includes its
+     cells'. Blitz once capped a table's overflow at its size and left inline boxes out, so
+     the bottom of the span was cut off. The frame height is what is checked. -->
+<style>body{margin:0;font:14px/20px Helvetica}</style></head><body>
+<p>A table whose last cell ends in a padded inline:</p>
+<table cellspacing="0" cellpadding="4"><tr><td>first cell</td><td>a <span style="padding-bottom:30px;background:#fcc">padded</span></td></tr></table>
+</body></html>

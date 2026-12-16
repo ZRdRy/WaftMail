@@ -1,0 +1,76 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.25"><title>table captions and inline table baselines</title></head>
+<!-- A table's captions are laid out above (caption-side: top) and below its grid, as in WebKit's
+RenderTable::layoutCaption: their containing block is the table's border box, their margins never
+collapse, and the table is at least as wide as each caption's min-content width and margins. The
+table paints its background and borders around the grid only. An inline table sits on its line by
+the bottom of the content of its first row's cells (they are middle-aligned by default), not by
+the baseline of their text (RenderTableSection::firstLineBaseline). -->
+<body style="margin:0;padding:2px 0;font:14.5px/1.7 Helvetica">
+<!-- a caption above a fixed-width table -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption>Caption text here</caption><tr><td>a</td></tr></table></div>
+<!-- caption-side: bottom -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption style="caption-side:bottom">Bottom caption</caption><tr><td>a</td></tr></table></div>
+<!-- the table background and border are around the grid, not the caption -->
+<div style="border-top:1px solid #000"><table cellpadding="4" cellspacing="3" border="2" style="width:300px;background:#eef"><caption style="background:#fe0">Outside the border</caption><tr><td>a</td><td>b</td></tr></table></div>
+<!-- a shrink-to-fit table is as wide as its caption's longest word -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0"><caption>A long caption wider than the cells</caption><tr><td>a</td><td>b</td></tr></table></div>
+<!-- an unbreakable caption word -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0"><caption>Longestunbreakablewordincaption x</caption><tr><td>a</td><td>b</td></tr></table></div>
+<!-- caption margins (never collapsed), padding and border -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:200px"><caption style="margin:5px 10px;padding:3px;border:1px solid #000">Margins and padding on the caption that wrap onto lines</caption><tr><td>a</td></tr></table></div>
+<!-- several captions: top ones in document order, then the grid, then bottom ones -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption>First</caption><caption style="caption-side:bottom">Second at bottom</caption><caption>Third</caption><tr><td>a</td></tr></table></div>
+<!-- a caption after the rows still goes on top -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td>a</td></tr><caption>Caption after rows</caption></table></div>
+<!-- align="bottom" sets caption-side -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption align="bottom">align bottom</caption><tr><td>a</td></tr></table></div>
+<!-- a table with margins -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px;margin:8px 20px"><caption style="text-align:left">left caption</caption><tr><td>a</td></tr></table></div>
+<!-- collapsed borders -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px;border-collapse:collapse;border:3px solid #000"><caption>collapsed</caption><tr><td style="border:1px solid #f00">a</td></tr></table></div>
+<!-- an empty caption takes no room -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption></caption><tr><td>a</td></tr></table></div>
+<!-- a fixed layout table is as wide as its caption too -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="table-layout:fixed;width:100px"><caption>Longestunbreakablewordincaption</caption><tr><td>a</td></tr></table></div>
+<!-- fixed layout columns under a caption -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px;table-layout:fixed"><caption>fixed layout caption</caption><tr><td>a</td><td>b</td></tr></table></div>
+<!-- a caption's margins count towards the table's width -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0"><caption style="margin:0 10px">Longestunbreakablewordincaption</caption><tr><td>a</td></tr></table></div>
+<!-- align="left" doesn't align the caption's text -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption align="left"><span>align left</span></caption><tr><td>a</td></tr></table></div>
+<!-- a caption in a centred table isn't centred by margins (no such rule in WebKit) -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px" align="center"><caption style="width:100px;background:#fe0">centred caption</caption><tr><td>a</td></tr></table></div>
+<!-- auto margins centre a caption with a width -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption style="width:100px;margin:0 auto">auto margins</caption><tr><td>a</td></tr></table></div>
+<!-- a percentage caption width -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption style="width:50%">half width caption</caption><tr><td>a</td></tr></table></div>
+<!-- a block in a caption is centred too (-webkit-center) -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption><div style="width:100px;background:#fe0">block child</div></caption><tr><td>a</td></tr></table></div>
+<!-- a caption's block children keep their margins inside it -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption><div style="margin:10px 0">block with margins</div></caption><tr><td>a</td></tr></table></div>
+<!-- a table height applies to the grid -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px;height:100px"><caption>with height</caption><tr><td>a</td></tr></table></div>
+<!-- a floated table -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px;float:left"><caption>floated</caption><tr><td>a</td></tr></table><div style="clear:both"></div></div>
+<!-- bottom caption margins -->
+<div style="border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="width:300px"><caption style="caption-side:bottom;margin:4px 0 6px">bottom margins</caption><tr><td>a</td></tr></table></div>
+<!-- an inline table sits on the line by the bottom of its first row's content -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table"><tr><td>cell</td></tr></table> after</div></div>
+<!-- larger text in the inline table -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table;font-size:30px"><tr><td>cell</td></tr></table> after</div></div>
+<!-- cell padding -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="5" cellspacing="0" style="display:inline-table"><tr><td>cell</td></tr></table> after</div></div>
+<!-- two rows: the first one places the table -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table"><tr><td>cell</td></tr><tr><td>two</td></tr></table> after</div></div>
+<!-- a shorter line height in the table -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table;line-height:1"><tr><td>cell</td></tr></table> after</div></div>
+<!-- normal line height -->
+<div style="border-top:1px solid #000"><div style="line-height:normal">text <table cellpadding="0" cellspacing="0" style="display:inline-table"><tr><td>cell</td></tr></table> after</div></div>
+<!-- an inline table's top caption moves its rows down -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table"><caption>inline</caption><tr><td>cell</td></tr></table> after</div></div>
+<!-- and a bottom caption doesn't -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table"><caption style="caption-side:bottom">inline</caption><tr><td>cell</td></tr></table> after</div></div>
+<!-- a top-aligned and a middle-aligned cell of different heights -->
+<div style="border-top:1px solid #000"><div>text <table cellpadding="0" cellspacing="0" style="display:inline-table"><tr><td style="vertical-align:top">top</td><td style="height:60px">mid</td></tr></table> after</div></div>
+</body></html>

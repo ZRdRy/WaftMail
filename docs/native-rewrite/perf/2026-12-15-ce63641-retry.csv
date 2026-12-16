@@ -1,0 +1,6 @@
+source_run,source_commit,platform,source_job,source_step,source_artifact,case,source_result,retry_run,retry_commit,retry_job,selection,result,report_artifact,ignored,explicit_skips,compile_s,test_s,failed_drivers
+49491592095,425eb76,macOS-arm64,152359648016,20,16859876138,the_palette_opens_finds_and_runs_like_the_app,failed,49504349877,ce63641,152402675953,selected,passed,16863216218,0,0,996,32.07,0
+49491592095,425eb76,macOS-arm64,152359648016,20,16859876138,ways_in_storage_and_review,failed,49504349877,ce63641,152402675953,selected,passed,16863216218,0,0,996,20.04,0
+49491592095,425eb76,macOS-arm64,152359648016,26,16858084821,fixed_webkit_boxes,failed,49504349877,ce63641,,not_retested,open,,,,,,
+49491592095,425eb76,macOS-arm64,152359648016,30,,reader_actions_group,failed,49504349877,ce63641,,not_retested,open,,,,,,
+49491592095,425eb76,macOS-x64,152359647919,26,16862165163,fixed_webkit_boxes,failed,49504349877,ce63641,,not_retested,open,,,,,,

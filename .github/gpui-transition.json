@@ -1,0 +1,13 @@
+{
+  "previous": "0.4.8",
+  "sync": true,
+  "packages": {
+    "apple": 49608966102,
+    "intel": 49619589373
+  },
+  "revisions": {
+    "apple": "66938b6e6ec3ec2d3ce6d1f91dc02cc39fa7d153",
+    "intel": "e41e04284c697ab3dd8b38b88412dc5b0c87ae8a"
+  },
+  "fixture_commit": "7ffe0f15ca2e78c79ffb373716f33d311f3f956c"
+}

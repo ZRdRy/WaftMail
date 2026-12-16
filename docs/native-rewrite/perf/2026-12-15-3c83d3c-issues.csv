@@ -1,0 +1,11 @@
+commit,issue,platform,package,target,test_name,result
+3c83d3c,94,macOS-arm64,waftmail-core,lib,app::mail::oauth::tests::outlook_primary_smtp_wins_over_external_login_and_aliases,passed
+3c83d3c,94,macOS-arm64,waftmail-core,lib,app::mail::oauth::tests::outlook_without_a_primary_smtp_marker_keeps_mail_then_upn,passed
+3c83d3c,94,macOS-arm64,waftmail-core,lib,shim::reliability_tests::outlook_verified_label_survives_reload_without_rebinding_the_saved_account,passed
+3c83d3c,98,macOS-arm64,waftmail-core,lib,shim::reliability_tests::eyou_smtp_uses_the_server_filed_copy_in_either_sync_order,passed
+3c83d3c,98,macOS-arm64,waftmail-core,lib,shim::reliability_tests::eyou_upgrade_retires_only_the_legacy_append_and_preserves_the_local_copy,passed
+3c83d3c,100,macOS-arm64,waftmail-native,bin,app::mail::add_account::tests::gmail_tab_cycles_through_only_the_visible_method_and_fields,passed
+3c83d3c,100,macOS-arm64,waftmail-native,bin,app::mail::add_account::tests::gmail_defaults_to_google_when_configured_and_still_offers_imap,passed
+3c83d3c,99,macOS-arm64,waftmail-native,bin,app::palette::tests::account_restore_and_keyless_translation_are_searchable,passed
+3c83d3c,99,macOS-arm64,waftmail-native,bin,app::reader::tests::bing_requires_its_own_action_and_opens_a_blank_translator,passed
+3c83d3c,99,macOS-arm64,waftmail-native,bin,app::settings::webdav::tests::gallery_restore_waits_for_status_and_opens_only_once_when_disconnected,passed

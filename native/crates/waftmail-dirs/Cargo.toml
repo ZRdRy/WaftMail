@@ -1,0 +1,12 @@
+[package]
+name = "waftmail-dirs"
+version = "0.1.0"
+description = "dirs::data_local_dir() for the desktop app's Windows account-secret files in the native client: a directory the native client's credential store chooses, never the desktop app's"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+# The same crate and version as src-tauri/Cargo.toml's `dirs`.
+dirs = "7"
+keyring = { package = "waftmail-keychain", path = "../waftmail-keychain" }

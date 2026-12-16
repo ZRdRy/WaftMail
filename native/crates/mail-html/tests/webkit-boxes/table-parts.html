@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.25"><title>table parts that aren't rows or cells</title></head>
+<!-- Children of a table, row group or row that aren't rows or cells are wrapped in anonymous
+rows and cells, as WebKit does (CSS 2.1 section 17.2.1): display:block, floated and absolutely
+positioned cells, display:block rows and row groups, display:contents rows. A form the parser
+put straight into a table makes no box. A cell with nothing in flow makes a column 0px wide
+(current WebKit has no 1px floor), and cell widths are rounded up to 1/64px. Captions are
+covered by table-captions.html. -->
+<body style="margin:0;padding:2px 0;font:14.5px/1.7 Helvetica">
+<!-- a display:block cell drawing a divider between rows (signature generators) -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:200px"><tr><td height="20"></td></tr><tr><td height="1" style="width:100%;border-bottom:1px solid #0a0;display:block"></td></tr><tr><td height="20"></td></tr></table></div>
+<!-- a display:block cell alone -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="display:block">block td</td></tr></table></div>
+<!-- between ordinary cells it has a column of its own -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td>a</td><td style="display:block">b</td><td>c</td></tr></table></div>
+<!-- consecutive ones share one anonymous cell -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="display:block">b</td><td style="display:block">c</td></tr></table></div>
+<!-- display:none between them does not split them -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="display:block">a</td><td style="display:none">x</td><td style="display:block">b</td></tr></table></div>
+<!-- an inline-block cell -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0"><tr><td style="display:inline-block;width:30px">i</td><td>c</td></tr></table></div>
+<!-- padding -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="display:block;padding:4px">b</td></tr><tr><td>under</td></tr></table></div>
+<!-- cellpadding, cellspacing and border still apply to it -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="2" cellspacing="3" border="1" style="width:200px"><tr><td style="display:block">b</td><td>c</td></tr></table></div>
+<!-- a display:block th -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><th style="display:block;text-align:right">th</th></tr></table></div>
+<!-- a display:block row group -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tbody style="display:block"><tr><td>c</td></tr></tbody></table></div>
+<!-- a display:block row -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr style="display:block"><td>c</td><td>d</td></tr></table></div>
+<!-- floated cells (responsive mail) -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="float:left;width:100px">f1</td><td style="float:left;width:100px">f2</td><td>c</td></tr></table></div>
+<!-- a display:contents row -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr style="display:contents"><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></div>
+<!-- a display:table cell -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="display:table"><span>tbl</span></td><td>b</td></tr></table></div>
+<!-- a block cell with a percentage width, and a row below -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="4" cellspacing="2" border="1" style="width:300px"><tr><td style="display:block;width:100%">blk</td></tr><tr><td>x</td><td>y</td></tr></table></div>
+<!-- a cell straight in a row group -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tbody><td style="display:table-cell">direct cell</td></tbody></table></div>
+<!-- row background -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr style="background:#fe0"><td style="display:block;background:#0f0">blk</td><td>c</td></tr></table></div>
+<!-- an absolutely positioned cell gets an empty column -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td style="position:absolute;top:0;left:200px">abs</td><td>b</td></tr></table></div>
+<!-- an absolutely positioned row gets an empty row -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td>b</td></tr><tr style="position:absolute;top:30px;left:10px"><td>abs row</td></tr><tr><td>c</td><td>d</td></tr></table></div>
+<!-- an absolutely positioned row group -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tbody style="position:absolute;top:30px;left:10px"><tr><td>abs body</td></tr></tbody><tr><td>c</td><td>d</td></tr></table></div>
+<!-- block cells around an absolutely positioned one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td style="display:block">a</td><td style="position:absolute;top:0;left:200px">abs</td><td style="display:block">b</td></tr></table></div>
+<!-- a form the parser put in the table makes no row -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td></tr><form action="x"></form><tr><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (empty) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (empty) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<div style="position:absolute;top:0;left:200px">abs</div>) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td><div style="position:absolute;top:0;left:200px">abs</div></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<div style="position:absolute;top:0;left:200px">abs</div>) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td><div style="position:absolute;top:0;left:200px">abs</div></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<div style="float:left;width:0;height:0"></div>) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td><div style="float:left;width:0;height:0"></div></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<div style="float:left;width:0;height:0"></div>) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td><div style="float:left;width:0;height:0"></div></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<span style="display:none">x</span>) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td><span style="display:none">x</span></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<span style="display:none">x</span>) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td><span style="display:none">x</span></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<!-- c -->) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td><!-- c --></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<!-- c -->) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td><!-- c --></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<span></span>) makes a 0px column in a shrink-to-fit one -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="position:relative"><tr><td>a</td><td><span></span></td><td>b</td></tr></table></div>
+<!-- a cell with nothing in flow (<span></span>) makes a 0px column in a 300px table -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="2" style="width:300px;position:relative"><tr><td>a</td><td><span></span></td><td>b</td></tr></table></div>
+<!-- all columns empty share the width -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="height:10px"></td><td></td><td></td></tr></table></div>
+<!-- a spanning cell gives its first column 1px -->
+<div style="border-top:1px solid #000;position:relative;min-height:40px"><table cellpadding="0" cellspacing="0"><tr><td colspan="2"><span style="display:inline-block;width:0.5px;height:4px;background:#000"></span></td></tr><tr><td></td><td></td></tr></table></div>
+</body></html>

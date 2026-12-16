@@ -43,7 +43,50 @@ def check_signature(asset: Path, version: str, pubkey: Path, scratch: Path) -> t
     return signature_path, signature
 
 
-def assemble(tag: str, repository: str, artifacts: Path, notes_path: Path, output: Path, key: str):
+def verify_upgrade_path(repository: str, previous_tag: str, public_key: Path, scratch: Path):
+    """Check installed clients' three routes before changing Latest, including on resume."""
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", previous_tag):
+        raise ValueError("Missing previous stable release")
+    base = f"https://github.com/{repository}/releases"
+    endpoint = f"{base}/latest/download/latest.json"
+    root = Path(__file__).resolve().parents[2]
+    config = json.loads((root / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+    updater = config["plugins"]["updater"]
+    if (config["identifier"] != "app.waftmail.desktop" or config["productName"] != "Waft"
+            or updater["endpoints"] != [endpoint] or updater["requireSignedVersion"] is not True
+            or updater["windows"]["installMode"] != "passive"):
+        raise ValueError("Installed application identity or update contract changed")
+
+    def download(url, path):
+        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                        "--proto", "=https", "--retry", "2", "--max-time", "180",
+                        "--output", str(path), url], check=True)
+
+    previous = scratch / "previous"
+    previous.mkdir()
+    download(endpoint, previous / "latest.json")
+    manifest = json.loads((previous / "latest.json").read_text(encoding="utf-8"))
+    version = previous_tag[1:]
+    if manifest["version"] != version:
+        raise ValueError("Latest does not point at the highest stable version")
+    for target, filename in {
+        "darwin-aarch64": "Waft.app.tar.gz",
+        "darwin-x86_64": "Waft_x64.app.tar.gz",
+        "windows-x86_64": f"Waft_{version}_x64-setup.exe",
+    }.items():
+        item = manifest["platforms"][target]
+        url = f"{base}/download/{previous_tag}/{filename}"
+        if item["url"] != url:
+            raise ValueError(f"{target}: unexpected published update URL")
+        asset = previous / filename
+        download(url, asset)
+        (previous / (filename + ".sig")).write_text(item["signature"], encoding="ascii")
+        check_signature(asset, version, public_key, previous)
+        print(f"{previous_tag} {target}: previous payload verified with candidate public key")
+
+
+def assemble(tag: str, repository: str, artifacts: Path, notes_path: Path, output: Path, key: str,
+             previous_tag: str):
     version = tag.removeprefix("v")
     _, notes = read_notes(notes_path)
     mac = artifacts / "release-macos-arm64"
@@ -74,6 +117,7 @@ def assemble(tag: str, repository: str, artifacts: Path, notes_path: Path, outpu
         scratch = Path(folder)
         public_key = scratch / "updater.pub"
         public_key.write_bytes(base64.b64decode(key.strip(), validate=True))
+        verify_upgrade_path(repository, previous_tag, public_key, scratch)
         for target, asset in platform_assets.items():
             signature_file, signature = check_signature(asset, version, public_key, scratch)
             attachments.append(signature_file)
@@ -98,6 +142,7 @@ def assemble(tag: str, repository: str, artifacts: Path, notes_path: Path, outpu
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--tag", required=True)
+    cli.add_argument("--previous-tag", required=True)
     cli.add_argument("--repository", required=True)
     cli.add_argument("--artifacts", type=Path, required=True)
     cli.add_argument("--notes", type=Path, required=True)
@@ -109,8 +154,8 @@ def main():
     if not key:
         cli.error("set WAFT_UPDATER_PUBLIC_KEY to the release updater public key")
     try:
-        assemble(args.tag, args.repository, args.artifacts, args.notes, args.output, key)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        assemble(args.tag, args.repository, args.artifacts, args.notes, args.output, key, args.previous_tag)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         cli.exit(1, f"Release verification failed: {error}\n")
 
 

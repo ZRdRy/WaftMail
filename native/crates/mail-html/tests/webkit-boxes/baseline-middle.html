@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.25"><title>vertical-align: -webkit-baseline-middle</title></head>
+<!-- WebKit puts the vertical midpoint of an atomic inline with vertical-align:
+-webkit-baseline-middle (in its style attribute, as email signature generators write it) on
+the parent's baseline: inline-blocks, images and inline tables, in three fonts. The last
+vertical-align in the attribute wins. -->
+<body style="margin:0;padding:2px 0">
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000"><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000"><img width="24" height="24" style="vertical-align:-webkit-baseline-middle"></div>
+<div style="font:16px Arial;border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="display:inline-block;vertical-align:-webkit-baseline-middle"><tr><td><div style="width:24px;height:32px"></div></td></tr></table></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;margin:4px 0 10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:16px Arial;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:middle;vertical-align:-webkit-baseline-middle;background:#c00"></span><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;vertical-align:top;background:#00c"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000"><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000"><img width="24" height="24" style="vertical-align:-webkit-baseline-middle"></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="display:inline-block;vertical-align:-webkit-baseline-middle"><tr><td><div style="width:24px;height:32px"></div></td></tr></table></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;margin:4px 0 10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:14.5px/1.7 Helvetica;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:middle;vertical-align:-webkit-baseline-middle;background:#c00"></span><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;vertical-align:top;background:#00c"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:10px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:32.05px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:50px;vertical-align:baseline;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000"><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000"><img width="24" height="24" style="vertical-align:-webkit-baseline-middle"></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000"><table cellpadding="0" cellspacing="0" style="display:inline-block;vertical-align:-webkit-baseline-middle"><tr><td><div style="width:24px;height:32px"></div></td></tr></table></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;margin:4px 0 10px;vertical-align:-webkit-baseline-middle;background:#c00"></span></div>
+<div style="font:20px/30px Georgia;border-top:1px solid #000">x<span style="display:inline-block;width:10px;height:24px;vertical-align:middle;vertical-align:-webkit-baseline-middle;background:#c00"></span><span style="display:inline-block;width:10px;height:24px;vertical-align:-webkit-baseline-middle;vertical-align:top;background:#00c"></span></div>
+</body></html>

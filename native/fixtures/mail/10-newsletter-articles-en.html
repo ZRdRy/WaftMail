@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Lumen Dispatch — Issue #47</title>
+<style type="text/css">
+  body { margin:0; padding:0; background-color:#eceae4; }
+  h2.card-title { margin:0 0 6px 0; font-family:Georgia,Cambria,'Times New Roman',serif; font-size:20px; line-height:26px; font-weight:bold; color:#1d1d1b; }
+  h2.card-title a { color:#1d1d1b; text-decoration:none; }
+  p.kicker { margin:0 0 6px; font-family:Verdana,Geneva,sans-serif; font-size:10px; letter-spacing:2px; text-transform:uppercase; color:#b4472b; }
+  p.blurb { margin:0 0 10px; font-family:Verdana,Geneva,sans-serif; font-size:13px; line-height:21px; color:#4b4b47; }
+  a.more { font-family:Verdana,Geneva,sans-serif; font-size:12px; font-weight:bold; color:#b4472b; text-decoration:none; border-bottom:1px solid #e9b8aa; }
+  .card { background:#ffffff; border-radius:4px; }
+  @media only screen and (max-width:600px) {
+    .shell { width:100% !important; }
+    .stack { display:block !important; width:100% !important; max-width:100% !important; }
+    .stack img { width:100% !important; height:auto !important; }
+    .textcell { padding:16px 16px 20px !important; }
+    .masthead { font-size:34px !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background-color:#eceae4;">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">Cold starts under 40 ms, a field guide to edge caching, and our winter community meetups.&nbsp;&#8199;&#65279;&#847;&nbsp;&#8199;&#65279;&#847;&nbsp;&#8199;&#65279;&#847;</div>
+<table width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#eceae4">
+<tr><td align="center" style="padding:24px 10px;">
+<table class="shell" width="620" border="0" cellspacing="0" cellpadding="0" style="width:620px;">
+  <!-- masthead -->
+  <tr>
+    <td align="center" style="padding:8px 0 4px;border-bottom:3px double #1d1d1b;">
+      <table border="0" cellspacing="0" cellpadding="0"><tr>
+        <td valign="middle" style="padding-right:10px;"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc0OCcgaGVpZ2h0PSc0OCcgdmlld0JveD0nMCAwIDQ4IDQ4Jz48Y2lyY2xlIGN4PScyNCcgY3k9JzI0JyByPScyMicgZmlsbD0nIzExMScvPjxjaXJjbGUgY3g9JzI0JyBjeT0nMjQnIHI9JzknIGZpbGw9JyNmZmQ1NGEnLz48L3N2Zz4=" width="40" height="40" alt="" style="display:block;"></td>
+        <td valign="middle" class="masthead" style="font-family:Georgia,'Times New Roman',serif;font-size:44px;line-height:52px;color:#1d1d1b;letter-spacing:-1px;">The Lumen Dispatch</td>
+      </tr></table>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:8px 0 20px;">
+      <table width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
+        <td style="font-family:Verdana,sans-serif;font-size:11px;color:#6d6d68;">Issue #47 · December 12, 2026</td>
+        <td align="right" style="font-family:Verdana,sans-serif;font-size:11px;"><a href="https://cloud.example.org/dispatch/47" style="color:#6d6d68;">Read online</a></td>
+      </tr></table>
+    </td>
+  </tr>
+  <!-- lead story full width -->
+  <tr>
+    <td class="card" bgcolor="#ffffff" style="background:#ffffff;border-radius:4px;">
+      <a href="https://cloud.example.org/blog/cold-starts"><img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='1240' height='520' viewBox='0 0 620 260'><rect width='620' height='260' fill='%231d1d1b'/><g fill='none' stroke='%23ffd54a' stroke-width='3'><path d='M0 200 C120 200 140 60 260 60 S420 180 620 40'/></g><text x='30' y='60' font-family='Georgia' font-size='30' fill='%23ffffff'>40 ms</text><text x='30' y='92' font-family='Verdana' font-size='12' fill='%23aaaaaa'>p99 cold start, all regions</text></svg>" width="620" height="260" alt="Chart: cold start latency falling" style="display:block;width:100%;max-width:620px;height:auto;border-radius:4px 4px 0 0;"></a>
+      <table width="100%" border="0" cellspacing="0" cellpadding="0"><tr><td class="textcell" style="padding:20px 28px 24px;">
+        <p class="kicker">Engineering</p>
+        <h2 class="card-title" style="font-size:26px;line-height:32px;"><a href="https://cloud.example.org/blog/cold-starts">How we got cold starts under 40&nbsp;milliseconds</a></h2>
+        <p class="blurb">Snapshotting isolates was only half the story. The other half was teaching the scheduler to guess which functions you will call next — and being humble when it guesses wrong.</p>
+        <a class="more" href="https://cloud.example.org/blog/cold-starts">Read the full story &rarr;</a>
+      </td></tr></table>
+    </td>
+  </tr>
+  <tr><td height="16" style="font-size:16px;line-height:16px;">&nbsp;</td></tr>
+  <!-- card: image left / text right -->
+  <tr>
+    <td class="card" bgcolor="#ffffff" style="background:#ffffff;border-radius:4px;">
+      <table width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
+        <td class="stack" width="220" valign="top"><a href="https://cloud.example.org/blog/edge-caching"><img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='440' height='360' viewBox='0 0 220 180'><rect width='220' height='180' fill='%23f3e1d8'/><circle cx='110' cy='90' r='50' fill='none' stroke='%23b4472b' stroke-width='6'/><circle cx='110' cy='90' r='8' fill='%23b4472b'/><circle cx='50' cy='40' r='6' fill='%23b4472b'/><circle cx='180' cy='140' r='6' fill='%23b4472b'/><circle cx='170' cy='36' r='6' fill='%23b4472b'/></svg>" width="220" height="180" alt="" style="display:block;border-radius:4px 0 0 4px;"></a></td>
+        <td class="stack textcell" valign="top" style="padding:18px 22px;">
+          <p class="kicker">Guide</p>
+          <h2 class="card-title"><a href="https://cloud.example.org/blog/edge-caching">A field guide to edge caching</a></h2>
+          <p class="blurb">Cache keys, stale-while-revalidate, and the three headers that cause 80% of surprises.</p>
+          <a class="more" href="https://cloud.example.org/blog/edge-caching">Read more &rarr;</a>
+        </td>
+      </tr></table>
+    </td>
+  </tr>
+  <tr><td height="16" style="font-size:16px;line-height:16px;">&nbsp;</td></tr>
+  <!-- card: reversed (text left, image right) with dir=rtl stacking trick -->
+  <tr>
+    <td class="card" bgcolor="#ffffff" style="background:#ffffff;border-radius:4px;">
+      <table width="100%" border="0" cellspacing="0" cellpadding="0" dir="rtl"><tr>
+        <td class="stack" width="220" valign="top" dir="ltr"><a href="https://cloud.example.org/blog/postgres-branching"><img src="https://img.example.test/dispatch/47/branching-440x360.png" width="220" height="180" alt="Database branching diagram" style="display:block;background:#dfe7e2;border-radius:0 4px 4px 0;"></a></td>
+        <td class="stack textcell" valign="top" dir="ltr" style="padding:18px 22px;">
+          <p class="kicker">Product</p>
+          <h2 class="card-title"><a href="https://cloud.example.org/blog/postgres-branching">Database branches are now generally available</a></h2>
+          <p class="blurb">Spin up a copy-on-write branch of production for every pull request. Branches cost nothing until they diverge.</p>
+          <a class="more" href="https://cloud.example.org/blog/postgres-branching">Read more &rarr;</a>
+        </td>
+      </tr></table>
+    </td>
+  </tr>
+  <tr><td height="16" style="font-size:16px;line-height:16px;">&nbsp;</td></tr>
+  <tr>
+    <td class="card" bgcolor="#ffffff" style="background:#ffffff;border-radius:4px;">
+      <table width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
+        <td class="stack" width="220" valign="top"><img src="cid:meetup-photo@example.test" width="220" height="180" alt="Community meetup" style="display:block;background:#d8d4ea;border-radius:4px 0 0 4px;"></td>
+        <td class="stack textcell" valign="top" style="padding:18px 22px;">
+          <p class="kicker">Community</p>
+          <h2 class="card-title"><a href="https://cloud.example.org/events">Winter meetups in six cities</a></h2>
+          <p class="blurb">Lightning talks, hallway debugging, and far too much soup. Bring a laptop and a question.</p>
+          <ol style="margin:0 0 10px 18px;padding:0;font-family:Verdana,sans-serif;font-size:12px;line-height:20px;color:#4b4b47;">
+            <li>Jan 8 — Example City</li>
+            <li>Jan 15 — Sampleton</li>
+            <li>Jan 22 — Testburg</li>
+          </ol>
+          <a class="more" href="https://cloud.example.org/events">See all dates &rarr;</a>
+        </td>
+      </tr></table>
+    </td>
+  </tr>
+  <tr><td height="16" style="font-size:16px;line-height:16px;">&nbsp;</td></tr>
+  <!-- quick links -->
+  <tr>
+    <td bgcolor="#fbfaf7" style="padding:20px 28px;border:1px solid #d9d6cc;">
+      <p class="kicker" style="color:#1d1d1b;">Also this week</p>
+      <ul style="margin:0;padding-left:18px;font-family:Verdana,sans-serif;font-size:13px;line-height:22px;color:#4b4b47;">
+        <li><a href="https://cloud.example.org/changelog#2026-12-08" style="color:#1d1d1b;">CLI 3.14 adds <code style="font-family:Menlo,Consolas,monospace;font-size:12px;background:#efede6;padding:1px 4px;">lumen logs --follow</code></a></li>
+        <li><a href="https://cloud.example.org/docs/regions" style="color:#1d1d1b;">Two new regions: north-3 and south-1</a></li>
+        <li><a href="https://cloud.example.org/status/postmortem-1203" style="color:#1d1d1b;">Postmortem: Dec 3 DNS degradation</a></li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" style="padding:28px 20px;font-family:Verdana,sans-serif;font-size:11px;line-height:18px;color:#6d6d68;">
+      <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=" width="1" height="12" alt="" style="display:block;"><br>
+      Lumen Cloud is a fictional company. You subscribed as reader@example.com.<br>
+      <a href="https://cloud.example.org/dispatch/unsubscribe" style="color:#6d6d68;">Unsubscribe</a> &middot; <a href="https://cloud.example.org/dispatch/archive" style="color:#6d6d68;">Archive</a>
+    </td>
+  </tr>
+</table>
+</td></tr>
+</table>
+<img src="https://img.example.test/dispatch/47/open.gif" width="1" height="1" alt="">
+</body>
+</html>

@@ -1,0 +1,28 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Columns of cells below a rowspan</title>
+<!-- A cell that spans rows keeps its column taken in the rows below it, so the cells of those
+     rows start in the next free column (and take its width). -->
+<style>body{margin:0;font-family:Helvetica;font-size:14.5px;line-height:1.7} div.w{width:612px;margin-bottom:6px} td{background:#eef;border:1px solid #99a}</style></head><body>
+<div class=w><table cellspacing=0 cellpadding=2><colgroup><col width=24><col width=96><col></colgroup>
+<tr><td rowspan=2>甲</td><td>name</td><td>Example Digital Co.</td></tr>
+<tr><td>tax id</td><td>91000000MA0EXAMPLE1</td></tr></table></div>
+<div class=w><table cellspacing=0 cellpadding=2><colgroup><col width=24><col></colgroup>
+<tr><td rowspan=2>乙</td><td>Example Digital Co.</td></tr>
+<tr><td>x</td></tr></table></div>
+<div class=w><table cellspacing=0 cellpadding=2 width=600>
+<tr><td rowspan=3 width=40>A</td><td width=120>b</td><td>c</td></tr>
+<tr><td>d</td><td>e</td></tr>
+<tr><td>f</td><td>g</td></tr>
+<tr><td>h</td><td>i</td><td>j</td></tr></table></div>
+<div class=w><table cellspacing=0 cellpadding=2 width=600>
+<tr><td width=80>a</td><td rowspan=2 width=100>B</td><td>c</td></tr>
+<tr><td>d</td><td>e</td></tr>
+<tr><td>f</td><td>g</td><td>h</td></tr></table></div>
+<div class=w><table cellspacing=0 cellpadding=2 width=600>
+<tr><td rowspan=2 width=50>A</td><td rowspan=3 width=70>B</td><td>c</td><td width=90>d</td></tr>
+<tr><td>e</td><td>f</td></tr>
+<tr><td>g</td><td>h</td><td>i</td></tr></table></div>
+<div class=w><table cellspacing=0 cellpadding=2 width=600>
+<tr><td colspan=2 rowspan=2 width=150>AB</td><td>c</td></tr>
+<tr><td>d</td></tr>
+<tr><td>e</td><td>f</td><td>g</td></tr></table></div>
+</body></html>

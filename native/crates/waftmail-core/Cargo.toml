@@ -1,0 +1,151 @@
+[package]
+name = "waftmail-core"
+version = "0.1.0"
+description = "The current WaftMail app's data layer and mail protocols (SQLite, IMAP, POP3, SMTP, Gmail, Graph), without Tauri"
+edition.workspace = true
+# The sources compiled here are the desktop app's own (src-tauri/src), which are Apache-2.0.
+license = "Apache-2.0"
+publish.workspace = true
+build = "build.rs"
+
+# Versions and features follow src-tauri/Cargo.toml. Native/Cargo.lock pins the ones that decide
+# what is stored or sent (rusqlite/libsqlite3-sys, lettre, mail-parser, async-imap, imap-proto,
+# mail-auth, psl, dom_query, ...) to the patch versions in src-tauri/Cargo.lock, so both apps
+# read, write and send mail with the same code.
+[dependencies]
+# The desktop's mail code says `tauri::…`, `keyring::…` and `webpki_roots::…`. These three
+# stand-ins (crates/waftmail-{host,keychain,tls-roots}) provide exactly what it uses; none of
+# them is Tauri, and no webview is linked. See README.md.
+tauri = { package = "waftmail-host", path = "../waftmail-host" }
+keyring = { package = "waftmail-keychain", path = "../waftmail-keychain" }
+webpki-roots = { package = "waftmail-tls-roots", path = "../waftmail-tls-roots" }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+base64 = "0.22"
+csv = "1.4"
+once_cell = "1"
+regex = "1"
+serde_regex = "1"
+strsim = "0.11"
+unicode-security = "0.1"
+url = "2"
+idna = "1"
+psl = "2"
+dom_query = "0.30"
+# Website icons for accounts on their own domain (src-tauri/src/providers/domain_icon.rs, compiled
+# in place): PNG and ICO decoding and the PNG the icon is kept as, at the desktop's versions.
+png = "0.18"
+ico = "0.6"
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+tokio-native-tls = "0.3"
+rustls = { version = "0.23", features = ["ring"] }
+futures = "0.3"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+imap-proto = "0.17"
+mail-auth = { version = "0.13.3", default-features = false, features = ["aws-lc-rs", "arc"] }
+zeroize = "1"
+tracing = "0.1"
+# WebDAV account sync (src-tauri/src/account_sync, compiled in place): the encryption of the
+# files both apps keep on WebDAV. Native/Cargo.lock pins these and what they use (blake2,
+# chacha20, poly1305, aead, universal-hash, cipher) to the versions in src-tauri/Cargo.lock, so
+# the two apps derive the same keys and read and write the same bytes (src/webdav_tests.rs
+# checks it).
+argon2 = { version = "0.5", features = ["zeroize"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.4"
+# The in-app updater (src/updater.rs): versions compared and signatures checked with the crates
+# and versions the desktop's tauri-plugin-updater 2.14.1 uses (src-tauri/Cargo.lock).
+semver = "1"
+minisign-verify = "0.3"
+# Test builds only (`test-updater`): a minisign key pair made in the test, to sign packages.
+ring = { version = "0.17", optional = true }
+blake2 = { version = "0.10", optional = true }
+
+# The updater's macOS install (src/updater.rs): the signed `.app.tar.gz` unpacked and swapped in,
+# with the crates tauri-plugin-updater 2.14.1 uses for it.
+[target.'cfg(target_os = "macos")'.dependencies]
+tar = "0.4"
+flate2 = "1"
+libc = "0.2"
+tempfile = "3"
+
+# As src-tauri/Cargo.toml: the Windows credential store (credentials/windows_store.rs) and the
+# platform certificate verifier for mail TLS. `dirs` is a stand-in whose data_local_dir() is
+# where the native client's credential store keeps those files, never the desktop's directory
+# (crates/waftmail-dirs).
+[target.'cfg(windows)'.dependencies]
+dirs = { package = "waftmail-dirs", path = "../waftmail-dirs" }
+tempfile = "3"
+rustls-platform-verifier = "0.7.1"
+lettre = { version = "0.11", default-features = false, features = ["rustls-platform-verifier"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Test builds only, for the native app's end-to-end run against loopback mail servers
+# (apps/waftmail/tests): the same as this crate's dev-dependencies below. Never in a shipped build.
+[features]
+# HTTPS through reqwest (OAuth token exchange, Graph, Gmail's API) also trusts SSL_CERT_FILE then:
+# reqwest adds rustls-native-certs' roots, which come from that file when it is set.
+test-tls-roots = ["webpki-roots/test-roots", "lettre/rustls-native-certs", "reqwest/rustls-tls-native-roots"]
+# Test builds only: `Core::insert_account_for_test` (an account stored as a sign-in would have,
+# without asking a server), for the app's OAuth end-to-end test; and the 退订 chip's one-click
+# request sent to a loopback server named by WAFT_TEST_ONE_CLICK_ADDR (src/reader_files.rs).
+test-support = []
+# Test builds only: the updater's endpoint, public key, install path and restart can be pointed
+# at a test's own files and loopback server through WAFT_TEST_UPDATER_* (src/updater.rs, `test`),
+# and `updater::testing` signs packages with a key made in the test. Without this feature (any
+# `cargo build`) none of those variables is read.
+test-updater = ["dep:ring", "dep:blake2"]
+# The packaging build of the shipped app only: the desktop's identifier, data directory and keychain
+# service (src/identity.rs). Refuses to compile with any of the test features above.
+production-identity = []
+
+[build-dependencies]
+# The desktop's local network probe (src-tauri/src/local_network/probe.m), compiled as its
+# src-tauri/build.rs compiles it.
+cc = "1"
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "extra-traits", "visit"] }
+quote = "1"
+proc-macro2 = "1"
+prettyplease = "0.2"
+# The updater's settings, read from src-tauri/tauri.conf.json (build.rs `updater_config`).
+serde_json = "1"
+
+[dev-dependencies]
+# Read and write the desktop format independently of the native service-name adapter.
+desktop-keyring = { package = "keyring", version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+desktop-dirs = { package = "dirs", version = "7" }
+flate2 = "1"
+# The updater's tests sign packages with a key made in the test (src/updater.rs `testing`).
+ring = "0.17"
+blake2 = "0.10"
+# Test builds only (dev-dependency features are not part of `cargo build`): mail TLS trusts the
+# certificates in SSL_CERT_FILE when it is set, so tests can run TLS mail servers on loopback.
+# IMAP/POP3 read their roots through waftmail-tls-roots; lettre's SMTP through rustls-native-certs,
+# which reads the same variable.
+webpki-roots = { package = "waftmail-tls-roots", path = "../waftmail-tls-roots", features = ["test-roots"] }
+lettre = { version = "0.11", default-features = false, features = ["rustls-native-certs"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# A second implementation of the WebDAV sync files (src/webdav_tests.rs), sharing no code with
+# the desktop's: the key from rust-argon2, the cipher from orion.
+independent_argon2 = { package = "rust-argon2", version = "3", default-features = false }
+orion = { version = "0.17", default-features = false }
+# Every log record of the WebDAV end-to-end test's process, checked for credentials.
+log = { version = "0.4", features = ["std"] }
+# This crate's own tests with `test-support` on (dev-dependency features are not part of
+# `cargo build`): tests/webdav_e2e.rs stores a mail password as 更新密码 does.
+waftmail-core = { path = ".", features = ["test-support"] }
+
+# The desktop's `Waft agent …` command line and the native one, run as child processes against
+# the native client's Agent bridge (tests/agent_cli.rs). The test binary is the command line
+# itself, so it has its own `main`.
+[[test]]
+name = "agent_cli"
+harness = false

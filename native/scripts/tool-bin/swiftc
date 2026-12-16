@@ -1,0 +1,36 @@
+#!/bin/bash
+# swiftc for scripts run through scripts/locked.sh (both lanes put this directory first on
+# PATH). The compare scripts rebuild their Swift tools (target/webkit-snapshot, ui-snapshot,
+# ui-compare, ...) when the .swift file is newer. With two lanes, two runs can do that at once,
+# and one could start a half-written binary. So: one compile at a time, into a temporary file
+# that is then renamed over the tool, and none at all if the other run has just built it.
+set -u
+real=/usr/bin/swiftc
+out=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-o" ] && out=$a
+  prev=$a
+done
+[ -n "$out" ] || exec "$real" "$@"
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+mkdir -p "$root/target"
+exec lockf -k "$root/target/.swiftc.lock" /bin/bash -c '
+  real=$1; out=$2; shift 2
+  fresh=1
+  [ -x "$out" ] || fresh=0
+  for a in "$@"; do
+    case "$a" in *.swift) if [ "$fresh" = 1 ] && [ "$a" -nt "$out" ]; then fresh=0; fi ;; esac
+  done
+  [ "$fresh" = 1 ] && exit 0
+  tmp="$out.tmp.$$"
+  args=()
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-o" ]; then args+=("$tmp"); else args+=("$a"); fi
+    prev=$a
+  done
+  "$real" "${args[@]}" || { status=$?; rm -f "$tmp"; exit $status; }
+  mv -f "$tmp" "$out"
+' bash "$real" "$out" "$@"

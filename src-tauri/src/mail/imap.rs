@@ -2243,6 +2243,158 @@ mod tests {
         assert!(flags[&3].0, "the new message is unread");
     }
 
+    /// One sync of an Inbox holding UIDs 1 and 2 (subjects `s1`, `s2`) with these server flags,
+    /// without CONDSTORE, so every sync lists all flags. `during` runs when the sync opens the
+    /// Inbox: after the changes waiting for the server were sent, before the flags are read.
+    async fn sync_two_messages(
+        db: &Database,
+        account: &str,
+        flags: [&'static str; 2],
+        during: impl FnOnce() + Send + 'static,
+    ) -> usize {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let mut during = Some(during);
+            let (rx, mut tx) = tokio::io::split(server);
+            let mut rx = BufReader::new(rx);
+            loop {
+                let mut line = String::new();
+                if rx.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let (tag, command) = line.trim().split_once(' ').unwrap();
+                let mut response = String::new();
+                if command.starts_with("LIST ") {
+                    response += "* LIST () \"/\" \"INBOX\"\r\n";
+                } else if command.starts_with("EXAMINE ") {
+                    if let Some(during) = during.take() {
+                        during();
+                    }
+                    response += "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 3] next\r\n";
+                } else if command.starts_with("UID FETCH") && command.contains("BODY.PEEK") {
+                    for uid in command.split_whitespace().nth(2).unwrap().split(',') {
+                        let body = format!("From: a <a@example.invalid>\r\nSubject: s{uid}\r\nMessage-ID: <queued-{uid}@example.invalid>\r\n\r\nBody {uid}\r\n");
+                        let flags = flags[uid.parse::<usize>().unwrap() - 1];
+                        response += &format!("* {uid} FETCH (UID {uid} FLAGS ({flags}) BODY[] {{{}}}\r\n{body})\r\n", body.len());
+                    }
+                } else if command.starts_with("UID FETCH") {
+                    response += &format!("* 1 FETCH (UID 1 FLAGS ({}))\r\n* 2 FETCH (UID 2 FLAGS ({}))\r\n", flags[0], flags[1]);
+                } else if command.starts_with("LOGOUT") {
+                    response += "* BYE logging out\r\n";
+                }
+                response += &format!("{tag} OK complete\r\n");
+                tx.write_all(response.as_bytes()).await.unwrap();
+                if command.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+        });
+        let session = async_imap::Client::new(Box::new(client) as BoxedStream)
+            .login("self", "fixture")
+            .await
+            .map_err(|(e, _)| e)
+            .unwrap();
+        let stored = sync_session(session, db, account, "self@example.invalid", Path::new("."), false,
+            || async { Err("unexpected reconnect".into()) }, |_| {}).await.unwrap();
+        task.await.unwrap();
+        stored
+    }
+
+    #[tokio::test]
+    async fn a_sync_keeps_read_and_star_changes_that_still_wait_to_be_sent() {
+        use crate::models::{Account, AuthMethod, ProviderKind, ThreadMutationRequest};
+        let db = Database::open_in_memory().unwrap();
+        let a = Account {
+            id: "queued-flags".into(),
+            email: "self@example.invalid".into(),
+            display_name: "self".into(),
+            capabilities: crate::providers::presets::capabilities_for(&ProviderKind::CustomImap),
+            provider: ProviderKind::CustomImap,
+            auth_method: AuthMethod::Password,
+            color: "#0090FF".into(),
+            signature: String::new(),
+            server_config: ServerConfig::default(),
+            needs_reauth: false,
+            last_synced_at: None,
+            unread_count: 0,
+            created_at: 1,
+        };
+        db.insert_account(&a).unwrap();
+        db.ensure_default_folders(&a.id).unwrap();
+        assert_eq!(sync_two_messages(&db, &a.id, ["", ""], || {}).await, 2);
+        let threads = db.list_threads(Some(&a.id), "inbox", None, false, false, 50, None).unwrap();
+        let thread = |subject: &str| threads.iter().find(|t| t.subject == subject).unwrap().id.clone();
+        let (first, second) = (thread("s1"), thread("s2"));
+        // (unread, starred) of a conversation.
+        let state = |thread: &str| {
+            let summary = db.get_thread_detail(thread).unwrap().unwrap().summary;
+            (summary.is_unread, summary.is_starred)
+        };
+        let act = |db: &Database, thread: &str, action: &str| {
+            db.mutate_threads(&ThreadMutationRequest {
+                thread_ids: vec![thread.into()],
+                action: action.into(),
+                target_folder_id: None,
+                snooze_until: None,
+            })
+            .unwrap()
+            .remove(0)
+        };
+        assert_eq!((state(&first), state(&second)), ((true, false), (true, false)));
+
+        // Marked read while a sync is under way, after it sent what was queued: the server
+        // still says unread, and the sync must not write that back over the change.
+        let marked = std::sync::Arc::new(std::sync::Mutex::new(None));
+        {
+            let (db, first, marked) = (db.clone(), first.clone(), marked.clone());
+            sync_two_messages(&db.clone(), &a.id, ["", ""], move || {
+                *marked.lock().unwrap() = Some(act(&db, &first, "read"));
+            })
+            .await;
+        }
+        let op = marked.lock().unwrap().take().expect("marked read during the sync");
+        assert_eq!(state(&first), (false, false), "the queued read survives the sync");
+        assert_eq!(state(&second), (true, false), "the other message follows the server");
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 1);
+
+        // A failed attempt is tried again, so the change still wins.
+        db.fail_pending_op(&op.op_id, "connection reset").unwrap();
+        sync_two_messages(&db, &a.id, ["", ""], || {}).await;
+        assert_eq!(state(&first), (false, false), "a change that will be retried still wins");
+
+        // Given up (held for review): the server's flags apply again.
+        db.mark_op_for_review(&op.op_id, "refused").unwrap();
+        sync_two_messages(&db, &a.id, ["", ""], || {}).await;
+        assert_eq!(state(&first), (true, false), "a change held for review no longer wins");
+
+        // Dismissed: likewise.
+        let op = act(&db, &first, "read");
+        db.mark_op_for_review(&op.op_id, "refused").unwrap();
+        db.dismiss_review_op(&op.op_id).unwrap();
+        sync_two_messages(&db, &a.id, ["", ""], || {}).await;
+        assert_eq!(state(&first), (true, false), "a dismissed change no longer wins");
+
+        // Sent: the server's flags apply, the new ones and later changes made elsewhere.
+        let op = act(&db, &first, "read");
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync_two_messages(&db, &a.id, ["\\Seen", ""], || {}).await;
+        assert_eq!(state(&first), (false, false));
+        sync_two_messages(&db, &a.id, ["", "\\Seen"], || {}).await;
+        assert_eq!((state(&first), state(&second)), ((true, false), (false, false)), "nothing queued: the server's flags apply");
+
+        // Only the flag a change sets, on the messages it names: a queued star keeps the star of
+        // message 1, while its read mark and all of message 2 follow the server.
+        let op = act(&db, &first, "star");
+        assert_eq!(serde_json::from_str::<MutationOpPayload>(&op.payload_json).unwrap().remote_uids, [("INBOX".to_owned(), 1)]);
+        sync_two_messages(&db, &a.id, ["\\Seen", "\\Flagged"], || {}).await;
+        assert_eq!(state(&first), (false, true), "read on the server, the queued star kept");
+        assert_eq!(state(&second), (true, true), "starred on the server");
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync_two_messages(&db, &a.id, ["\\Seen", "\\Flagged"], || {}).await;
+        assert_eq!(state(&first), (false, false), "sent, then unstarred elsewhere: the server's flag applies");
+    }
+
     #[test]
     fn decodes_chinese_imap_modified_utf7_folders() {
         assert_eq!(decode_mutf7("&XfJT0ZAB-"), "已发送");

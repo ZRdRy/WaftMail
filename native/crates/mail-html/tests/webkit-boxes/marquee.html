@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Marquee</title></head>
+<!-- WebKit's marquee is an inline-block that sizes like a block: it fills the available width less its
+margins (so it wraps to a line of its own after other text), keeps a width attribute, takes 200px of
+height when it scrolls vertically, and fits its cell in a table of auto width. Its overflow clips, so
+its baseline is its bottom edge and its line is taller than the text. -->
+<body style="margin:0;font:14.5px/1.7 Helvetica">
+<div>a <marquee>old marquee tag</marquee> after</div>
+<div style="width:300px;padding:0 10px"><marquee style="margin:0 7px;padding:3px;border:2px solid red">m2</marquee>x</div>
+<div><marquee width="200">w200</marquee> next</div>
+<div><marquee direction="up">up</marquee></div>
+<div><marquee behavior="alternate" scrollamount="3" bgcolor="#ffc">alt</marquee></div>
+<table><tr><td><marquee>in cell</marquee></td><td>b</td></tr></table>
+</body></html>

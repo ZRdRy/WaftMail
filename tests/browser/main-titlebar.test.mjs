@@ -10,16 +10,26 @@ for (const engine of availableEngines()) {
       if (process.env.WAFT_REQUIRE_BROWSER === "1") assert.fail(engine.missing);
       return t.skip(engine.missing);
     }
+    const started = Date.now();
+    const stage = (name) => {
+      if (process.env.CI) console.log(`[titlebar] ${name} at ${Date.now() - started} ms`);
+    };
+    stage("launch");
     const browser = await engine.launch();
     try {
+      stage("open page");
       const page = await browser.openPage();
       for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
+        stage(platform + " frame");
         await page.evaluate(`document.body.replaceChildren(); var iframe = document.createElement("iframe");
           iframe.width = 740; iframe.height = 560; document.body.append(iframe); void 0`);
         const read = (expression) => page.evaluate("document.querySelector('iframe').contentWindow.eval("
           + JSON.stringify(expression) + ")");
         await read(`Object.defineProperty(navigator, "platform", { value: ${JSON.stringify(platform)} }); void 0`);
-        await read((await (bundle ??= buildTestBundle("unread-reader.tsx", "fixture"))) + "\n;fixture.mount(); void 0");
+        if (!bundle) stage("build bundle");
+        const script = await (bundle ??= buildTestBundle("unread-reader.tsx", "fixture"));
+        stage(platform + " mount");
+        await read(script + "\n;fixture.mount(); void 0");
         const until = async (expression) => {
           let matches = 0;
           for (let i = 0; i < 100; i++) {
@@ -29,6 +39,7 @@ for (const engine of availableEngines()) {
           }
           assert.fail(platform + ": " + expression);
         };
+        stage(platform + " wait for rows");
         await until("fixture.state().rows.length === 3");
 
         const dragMode = (selector) => read(`document.querySelector(${JSON.stringify(selector)})

@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- The scene scripts/compare-backdrop-filter.sh compares between WebKit and GPUI
+     (vendor/gpui_platform_apple/examples/backdrop_filter.rs): busy content under a full-page
+     scrim with blur(4px) and a centred panel with blur(22px) saturate(165%). The script makes
+     the variants without the filters, without the scrim and panel, and with the panel inside
+     the scrim from this file; keep the class names. -->
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;width:800px;height:600px;overflow:hidden;background:#fff;font-family:-apple-system,Helvetica,sans-serif}
+.content{position:absolute;left:0;top:0;width:800px;height:600px}
+.blk{position:absolute}
+.t1{position:absolute;left:20px;top:10px;font-size:32px;font-weight:700;color:#1a1a1a}
+.t2{position:absolute;left:20px;top:60px;width:760px;font-size:13px;line-height:18px;color:#333}
+.t3{position:absolute;left:420px;top:160px;width:360px;font-size:18px;line-height:24px;color:#0a4}
+.grad{position:absolute;left:30px;top:300px;width:300px;height:220px;background:linear-gradient(135deg,#ff3b30 0%,#ffcc00 30%,#34c759 55%,#007aff 80%,#af52de 100%)}
+.scrim{position:fixed;left:0;top:0;width:800px;height:600px;background:rgba(0,0,0,.3);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+.panel{position:fixed;left:200px;top:150px;width:400px;height:300px;border-radius:16px;background:rgba(255,255,255,.84);-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%)}
+</style></head><body>
+<div class="content">
+<div class="t1">WaftMail backdrop test 背景模糊</div>
+<div class="t2">The quick brown fox jumps over the lazy dog. 敏捷的棕色狐狸跳过了懒狗。 Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</div>
+<div class="blk" style="left:20px;top:140px;width:120px;height:120px;background:#ff3b30"></div>
+<div class="blk" style="left:160px;top:140px;width:80px;height:200px;background:#007aff"></div>
+<div class="blk" style="left:260px;top:180px;width:140px;height:60px;background:#34c759"></div>
+<div class="blk" style="left:600px;top:420px;width:180px;height:160px;background:#ff9500"></div>
+<div class="blk" style="left:360px;top:470px;width:200px;height:40px;background:#000"></div>
+<div class="blk" style="left:470px;top:330px;width:20px;height:240px;background:#5856d6"></div>
+<div class="t3">Big green text 绿色文字 sits across the panel edge for testing.</div>
+<div class="grad"></div>
+</div>
+<div class="scrim"></div>
+<div class="panel"></div>
+<script>window.__waftReady = true;</script>
+</body></html>

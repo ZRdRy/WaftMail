@@ -1,0 +1,5 @@
+commit,run,platform,window_job,passed,failed,ignored,mac_only_not_applicable,calendar_down_action_selected,year_tab,multiselect,palette,remote_images,skipped_subitem,app_passed,core_passed,fixed_boxes_failed,live_boxes_failed,reader_actions_passed,webkit_selection_cases,wide_mail_passed,package_job,package,install,upgrade,remove,desktop_job,desktop_passed,desktop_ignored,desktop_extra_passed,restore,restore_pixel_diff_pct,package_screens_nonuniform,package_screens_total,package_render
+f6a6332,49408786047,macOS-arm64,152078066378,56,2,1,0,0/0,not_reached,ok,ok,ok,,387,428,3,4,3,62,10,152078066270,DMG,ok,ok,ok,152078066546,382,15,2,FAILED,10.68,3,3,nonuniform
+f6a6332,49408786047,macOS-x64,152078066993,58,0,1,0,2/2,ok,ok,ok,ok,share_picker,387,428,3,4,3,62,10,152078066304,DMG,ok,ok,ok,,,,,ok,,3,3,nonuniform
+f6a6332,49408786047,Windows-x64,152078066458,47,0,1,11,n/a,n/a,ok,ok,ok,,384,412,,,,,,152078066454,NSIS,ok,ok,ok,152078066391,374,15,2,n/a,,5,5,nonuniform
+f6a6332,49408786047,Linux-x64,152078066523,47,0,1,11,n/a,n/a,ok,ok,ok,,384,411,,,,,,152078066408,deb+AppImage,ok,ok,ok,152078065908,372,16,3,n/a,,0,4,black_capture

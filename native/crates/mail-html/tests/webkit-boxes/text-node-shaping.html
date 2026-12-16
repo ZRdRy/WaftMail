@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="box-tolerance" content="0.05"><title>shaping per text node</title></head>
+<!-- WebKit shapes each text node on its own (a text box per node), so kerning and ligatures never
+reach across elements, even when their styles are the same: in <span>A</span> long the A is not
+kerned with the space after it. A collapsible space belongs to the text node it comes from. -->
+<body style="margin:0;padding:2px 0;font:14.5px/1.7 Helvetica">
+<!-- a text node is shaped on its own: no kerning between a span and the space after it -->
+<div style="border-top:1px solid #000"><div style="width:300px"><span>A</span> <span>long</span></div></div>
+<!-- a space at the end of a span is shaped with the span's text -->
+<div style="border-top:1px solid #000"><div style="width:300px"><span>A </span><span>long</span></div></div>
+<!-- a space before a span is shaped with the text before it -->
+<div style="border-top:1px solid #000"><div style="width:300px">A <span>long</span></div></div>
+<!-- a space at the start of a span -->
+<div style="border-top:1px solid #000"><div style="width:300px">A<span> long</span></div></div>
+<!-- kerning pairs split by elements -->
+<div style="border-top:1px solid #000"><div style="width:300px">Ta<span>Ta</span>AV<span>A</span>V T<span>o</span></div></div>
+<!-- bold and links -->
+<div style="border-top:1px solid #000"><div style="width:400px"><b>T</b>o <a href="#">Y</a>ou <i>V</i>A <span>W</span>a</div></div>
+<!-- no ligature across elements -->
+<div style="border-top:1px solid #000"><div style="width:300px;font-family:Times New Roman">o<span>f</span>i ffi f<span>i</span> <span>ff</span>l</div></div>
+<!-- centred text with a kerning pair at an element boundary -->
+<div style="border-top:1px solid #000"><div style="width:46.765625px;text-align:center"><span>A</span> long caption</div></div>
+<!-- Arial -->
+<div style="border-top:1px solid #000"><div style="width:400px;font-family:Arial"><span>A</span> <span>T</span>o <span>Y</span>es <span>1</span>1</div></div>
+</body></html>

@@ -3343,6 +3343,113 @@ async fn archive_session(stream: crate::mail::imap::BoxedStream) -> crate::mail:
         .unwrap()
 }
 
+#[test]
+fn outlook_verified_label_survives_reload_without_rebinding_the_saved_account() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "outlook-legacy", ProviderKind::Outlook, AuthMethod::Oauth);
+    let primary = "primary@example.test";
+    db.remember_outlook_address(&account, Some(primary)).unwrap();
+    let reloaded = db.get_account(&account.id).unwrap().unwrap();
+    assert_eq!(reloaded.email, account.email);
+    assert_eq!(reloaded.display_name, account.display_name);
+    assert_eq!(db.outlook_addresses().unwrap()[&account.id], primary);
+    db.remember_outlook_address(&account, Some(&account.email)).unwrap();
+    assert!(db.outlook_addresses().unwrap().is_empty());
+    db.remember_outlook_address(&account, Some(primary)).unwrap();
+    db.delete_account(&account.id).unwrap();
+    db.insert_account(&account).unwrap();
+    assert!(db.outlook_addresses().unwrap().is_empty());
+}
+
+#[test]
+fn eyou_smtp_uses_the_server_filed_copy_in_either_sync_order() {
+    use crate::db::DraftWrite;
+    use crate::mail::sync::sent_copy_write;
+
+    let db = Database::open_in_memory().unwrap();
+    let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
+    a.server_config.imap_host = "imap.eyoumail.net".into();
+    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid"] {
+        a.server_config.smtp_host = host.into();
+        assert!(matches!(sent_copy_write(&a), DraftWrite::SentCopy));
+    }
+
+    let request = req(&a.id);
+    let sent = format!("{}:sent", a.id);
+    for (uid, host, server_first) in [(41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true)] {
+        a.server_config.smtp_host = host.into();
+        assert!(matches!(sent_copy_write(&a), DraftWrite::ServerFiledSent));
+        let uuid = uuid::Uuid::new_v4();
+        let local_id = format!("{}:local-sent:{uuid}", a.id);
+        let mut remote = source(&a.id, &sent, 10, &request.subject);
+        remote.id = format!("{}:remote:{uid}", a.id);
+        remote.provider_msg_id = Some(remote.id.clone());
+        remote.remote_uid = Some(uid);
+        remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        remote.is_sent = true;
+        remote.is_unread = false;
+        remote.in_inbox = false;
+        let mut local = remote.clone();
+        local.id = local_id.clone();
+        local.provider_msg_id = Some(local_id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        let save = || db.save_local_draft_checked(local, &request, None, sent_copy_write(&a)).unwrap();
+        if server_first {
+            let remote_id = remote.id.clone();
+            db.upsert_message(remote).unwrap();
+            save();
+            assert!(db.get_message_for_security(&local_id).unwrap().is_none());
+            assert_eq!(db.get_message_for_security(&remote_id).unwrap().unwrap().remote_uid, Some(uid));
+        } else {
+            save();
+            assert!(db.sent_copy(&a.id, &local_id).unwrap().is_some());
+            assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0, "no APPEND before sync");
+            db.upsert_message(remote).unwrap();
+            assert_eq!(db.get_message_for_security(&local_id).unwrap().unwrap().remote_uid, Some(uid));
+        }
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn eyou_upgrade_retires_only_the_legacy_append_and_preserves_the_local_copy() {
+    let db = Database::open_in_memory().unwrap();
+    let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
+    a.server_config.smtp_host = "smtp.eyoumail.net".into();
+    let request = req(&a.id);
+    let secret = crate::credentials::AccountSecret {
+        password: None, access_token: None, refresh_token: None, expires_at: None, client_id: None,
+    };
+    for retry in [false, true] {
+        let uuid = uuid::Uuid::new_v4();
+        let id = format!("{}:local-sent:{uuid}", a.id);
+        let mut local = source(&a.id, &format!("{}:sent", a.id), 0, &request.subject);
+        local.id = id.clone();
+        local.provider_msg_id = Some(id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        local.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        local.is_sent = true;
+        local.in_inbox = false;
+        db.save_local_draft_checked(local, &request, None, crate::db::DraftWrite::SentCopy).unwrap();
+        let ops = db.list_due_pending_ops(&a.id).unwrap();
+        assert_eq!(ops.len(), 1);
+        if retry {
+            db.fail_pending_op(&ops[0].op_id, "lost confirmation").unwrap();
+            db.nudge_failed_flags(&a.id).unwrap();
+        }
+        let mut session = None;
+        crate::mail::sync::drain_pending_ops(&db, &a, &secret, &mut session, |_| {}).await.unwrap();
+        assert!(session.is_none());
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+        let copy = db.sent_copy(&a.id, &id).unwrap().expect("keep the local sent message");
+        assert_eq!(copy.rfc_message_id, format!("<{uuid}@waftmail.local>"));
+        assert_eq!(copy.request.text_body, request.text_body);
+        assert_eq!(copy.request.attachments[0].data_base64, request.attachments[0].data_base64);
+    }
+}
+
 #[tokio::test]
 async fn cpanel_sent_copy_survives_lost_append_confirmation_without_duplicates() {
     use crate::db::DraftWrite;
@@ -5393,4 +5500,63 @@ fn each_kind_of_mailbox_is_told_where_restored_mail_goes() {
     assert_eq!(destination(&outlook, &format!("{}:sent", outlook.id)).as_deref(), Some("sentitems"));
     assert_eq!(destination(&outlook, &format!("{}:drafts", outlook.id)).as_deref(), Some("drafts"));
     assert_eq!(destination(&outlook, &folder).as_deref(), Some("AAMkAD-clients"));
+}
+
+#[test]
+fn gmail_and_outlook_syncs_keep_read_and_star_changes_that_still_wait_to_be_sent() {
+    for provider in [ProviderKind::Gmail, ProviderKind::Outlook] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "api-flags", provider.clone(), AuthMethod::Oauth);
+        let a = account.id.clone();
+        let inbox = format!("{a}:inbox");
+        // A message as the Gmail or Outlook sync stores it: no UID, its provider id.
+        let fetched = |n: u32, unread: bool, starred: bool| {
+            let mut m = source(&a, &inbox, 0, &format!("api{n}"));
+            m.id = format!("{a}:api:m{n}");
+            m.remote_uid = None;
+            m.uid_validity = None;
+            m.provider_msg_id = Some(format!("m{n}"));
+            m.rfc_message_id = format!("<api-{n}@example.invalid>");
+            (m.is_unread, m.is_starred) = (unread, starred);
+            m
+        };
+        let first = db.upsert_message(fetched(1, true, false)).unwrap();
+        let second = db.upsert_message(fetched(2, true, false)).unwrap();
+        // What the server says, written as the sync writes it.
+        let sync = |one: (bool, bool), two: (bool, bool)| {
+            db.upsert_received_messages_batch(vec![(fetched(1, one.0, one.1), None), (fetched(2, two.0, two.1), None)]).unwrap();
+        };
+        let state = |thread: &str| {
+            let summary = db.get_thread_detail(thread).unwrap().unwrap().summary;
+            (summary.is_unread, summary.is_starred)
+        };
+
+        // Marked read here, not sent yet: the server's older "unread" does not undo it.
+        let op = act(&db, &first, "read").remove(0);
+        assert_eq!(payload_of(&op).provider_msg_ids, ["m1"], "{provider:?}");
+        sync((true, false), (true, false));
+        assert_eq!((state(&first), state(&second)), ((false, false), (true, false)), "{provider:?}");
+        db.fail_pending_op(&op.op_id, "timeout").unwrap();
+        sync((true, false), (true, false));
+        assert_eq!(state(&first), (false, false), "{provider:?}: retried later, still wins");
+        db.mark_op_for_review(&op.op_id, "refused").unwrap();
+        sync((true, false), (true, false));
+        assert_eq!(state(&first), (true, false), "{provider:?}: given up, the server applies");
+
+        // Sent: the server's flags apply, including later changes made elsewhere.
+        let op = act(&db, &first, "read").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync((false, false), (false, false));
+        assert_eq!((state(&first), state(&second)), ((false, false), (false, false)), "{provider:?}");
+        sync((true, false), (false, false));
+        assert_eq!(state(&first), (true, false), "{provider:?}: nothing queued, the server applies");
+
+        // Only the flag the change sets: a queued star is kept, the read mark follows the server.
+        let op = act(&db, &first, "star").remove(0);
+        sync((false, false), (false, true));
+        assert_eq!((state(&first), state(&second)), ((false, true), (false, true)), "{provider:?}");
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync((false, false), (false, true));
+        assert_eq!(state(&first), (false, false), "{provider:?}");
+    }
 }

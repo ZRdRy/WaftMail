@@ -1,0 +1,2 @@
+scenario,binary_sha256,activity_s,rounds,activity_samples,opens,photo_messages,images,cooldown_s,main_start_5min_MiB,main_end_5min_MiB,total_start_5min_MiB,total_end_5min_MiB,main_second_half_MiB_per_min,total_second_half_MiB_per_min,steady_total_MiB,peak_total_MiB,cooldown_final_30s_total_MiB,leaks_blocks,leaks_bytes,load_samples,builders_seen,test_lane_busy
+stability-60,c17176dc4ba5c4aed2fe9ce543a74bb577a9dcd51999fb33aa2f71c281ef3c04,3604.092,177,3576,9381,885,7080,120.219,265.1736,259.08,277.7522,271.7055,-0.6802,-0.6799,277.8461,378.096,153.3617,414,19920,1826,0,0

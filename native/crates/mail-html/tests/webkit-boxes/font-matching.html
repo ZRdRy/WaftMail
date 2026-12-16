@@ -1,0 +1,34 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Font names, weights and CJK fallback</title>
+<!-- How WebKit on macOS finds a font for a family name and weight, and the CJK font it falls
+     back to:
+     - CoreText applies PingFang's `trak` tracking (0.02em per glyph) when the font is asked for
+       another weight than that of the instance it was created as: PingFang SC by family name
+       at any weight but 400; never for PingFangSC-Semibold by name. CJK after a Latin face
+       falls back to the PingFang instance nearest that face's weight, so bold after Arial
+       Bold isn't tracked, 300 after Verdana Regular is.
+     - Faces are matched by CoreText's CSS weight (Hiragino Sans W4 is the 400), and the
+       fallback picked by CoreText's weight trait (Lucida Grande's regular face is a Regular).
+     - Localized family names count only where CoreText knows them (宋体-简 is Songti SC,
+       苹方-简 and 冬青黑体简体中文 are unknown), and 微软雅黑 is PingFang SC.
+     WebKit caches a fallback per primary font and character, so each primary face below is
+     used at one weight only. -->
+<style>body{margin:0;font-size:14px;line-height:20px} p{margin:0}</style></head><body>
+<p><span style="font-family:'PingFang SC'">1 PingFang 400 中文测试，标点。</span></p>
+<p><span style="font-family:'PingFang SC';font-weight:500">2 PingFang 500 中文测试，标点。</span></p>
+<p><span style="font-family:'PingFang SC';font-weight:700">3 PingFang 700 中文测试，标点。</span></p>
+<p><span style="font-family:PingFangSC-Semibold">4 PingFangSC-Semibold 中文测试，标点。</span></p>
+<p><span style="font-family:Arial">5 Arial 中文测试，标点。</span></p>
+<p><span style="font-family:Arial;font-weight:700">6 Arial bold 中文测试，标点。</span></p>
+<p><span style="font-family:Helvetica;font-weight:300">7 Helvetica light 中文测试，标点。</span></p>
+<p><span style="font-family:'Helvetica Neue';font-weight:500">8 Helvetica Neue medium 中文测试，标点。</span></p>
+<p><span style="font-family:Verdana;font-weight:300">9 Verdana 300 中文测试，标点。</span></p>
+<p><span style="font-family:'Lucida Grande'">10 Lucida Grande 中文测试，标点。</span></p>
+<p><span style="font-family:'Hiragino Sans'">11 Hiragino Sans 中文测试，标点。</span></p>
+<p><span style="font-family:'宋体-简'">12 宋体-简 Hello Wxyz 中文测试</span></p>
+<p><span style="font-family:'苹方-简'">13 苹方-简 Hello Wxyz 中文测试</span></p>
+<p><span style="font-family:冬青黑体简体中文">14 冬青黑体简体中文 Hello Wxyz 中文测试</span></p>
+<p><span style="font-family:微软雅黑">15 微软雅黑 Hello Wxyz 中文测试</span></p>
+<p><span style="font-family:'Microsoft YaHei',Arial">16 Microsoft YaHei, Arial 中文测试，标点。</span></p>
+<p style="font-family:Arial;font-weight:700;width:300px">17 一段很长的粗体中文标题文字会在这里换行，看看每一行在哪里断开是否与原来一致。</p>
+<p style="font-family:'PingFang SC';font-weight:600;width:300px">18 一段很长的半粗体苹方文字会在这里换行，看看每一行在哪里断开是否与原来一致。</p>
+</body></html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="img-src data: blob: https:"><title>Pictures that don't load</title>
+<style>body { margin:8px; font-family:-apple-system; font-size:14.5px; line-height:1.5 } img { max-width:100%; border-radius:6px }</style></head>
+<!-- An <img> with no picture, as WebKit lays it out (blitz-dom broken_image.rs): no source, a
+source that fails to load (a cid: the reader frame's CSP refuses, as the reader does every cid: it
+has no part for; a refused connection) or bytes that are not a picture.
+WebKit sizes the box to the alt text (or the title with no alt attribute), plus 4px each way, at
+least 20x20 with a square ratio when the bytes failed to decode. -->
+<body>
+<p>Before <img src="cid:inline@example.test" alt="Missing"> after, on a line of text.</p>
+<div style="height:110px"><img src="cid:a@example.test" alt="Missing"></div>
+<div style="height:110px"><img src="cid:b@example.test" alt="Missing" width="200" height="100"></div>
+<div style="height:110px"><img src="cid:c@example.test" width="200" height="100"></div>
+<div style="height:110px"><img src="cid:d@example.test"></div>
+<div style="height:110px"><img src="cid:e@example.test" alt=""></div>
+<div style="height:110px"><img src="cid:f@example.test" alt="A very long alternative text that will not fit" width="80" height="30"></div>
+<div style="height:110px"><img src="cid:g@example.test" alt="Big" style="font-size:24px"></div>
+<div style="height:110px"><img src="cid:h@example.test" alt="Missing" width="200"></div>
+<div style="height:110px"><img src="cid:i@example.test" alt="Missing" style="display:block"></div>
+<div style="height:110px"><img src="cid:j@example.test" alt="Missing" height="10"></div>
+<div style="height:110px"><img src="cid:k@example.test" alt="中文替代文字"></div>
+<div style="height:110px"><img src="cid:l@example.test" alt="Missing" width="40" height="40"></div>
+<div style="height:110px"><img src="cid:m@example.test" title="Title only"></div>
+<div style="height:110px"><img src="cid:n@example.test" alt="" title="Empty alt wins"></div>
+<div style="height:110px"><img alt="No source"></div>
+<div style="height:110px"><img src="" alt="Empty source"></div>
+<div style="height:110px"><img src="https://127.0.0.1:1/refused.png" alt="Refused"></div>
+<div style="height:110px"><img src="data:image/png;base64,AAAAAAAA"></div>
+<div style="height:110px"><img src="data:image/png;base64,AAAAAAAA" alt="Missing"></div>
+<div style="height:110px"><img src="data:image/png;base64,AAAAAAAA" width="200"></div>
+<div style="height:110px"><img src="data:image/png;base64,AAAAAAAA" alt="Missing" width="200"></div>
+<div style="height:110px"><img src="data:," alt="Empty data"></div>
+</body></html>

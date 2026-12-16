@@ -1,0 +1,29 @@
+[package]
+name = "waftmail-launch-intro"
+version = "0.1.0"
+description = "The welcome scene shown the first time Waft opens (src/lib/launchIntro/scene.ts), drawn into a bitmap frame by frame: with Core Graphics on macOS, tiny-skia elsewhere."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# Windows and Linux draw the scene with tiny-skia, in the system's fonts (src/skia/); macOS
+# builds that canvas only for its tests.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+fontdb = "0.23"
+read-fonts = "0.47"
+harfrust = "0.16"
+
+[dev-dependencies]
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+fontdb = "0.23"
+read-fonts = "0.47"
+harfrust = "0.16"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+core-text = "21"
+core-foundation = "0.10"
+foreign-types = "0.5"

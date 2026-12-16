@@ -1,0 +1,1030 @@
+[
+  {
+    "name": "empty-string",
+    "html": ""
+  },
+  {
+    "name": "plain-text",
+    "html": "Hello world"
+  },
+  {
+    "name": "plain-text-multiline",
+    "html": "line one\nline two\n\nline three"
+  },
+  {
+    "name": "empty-p",
+    "html": "<p></p>"
+  },
+  {
+    "name": "p-br",
+    "html": "<p><br></p>"
+  },
+  {
+    "name": "two-empty-p",
+    "html": "<p></p><p></p>"
+  },
+  {
+    "name": "simple-p",
+    "html": "<p>Hello</p>"
+  },
+  {
+    "name": "two-p",
+    "html": "<p>One</p><p>Two</p>"
+  },
+  {
+    "name": "ws-leading-trailing",
+    "html": "<p>   padded text   </p>"
+  },
+  {
+    "name": "ws-multiple-spaces",
+    "html": "<p>a    b \t\t c\n\nd</p>"
+  },
+  {
+    "name": "ws-newline-between-blocks",
+    "html": "<p>a</p>\n<p>b</p>\n  <p>c</p>"
+  },
+  {
+    "name": "ws-indented-markup",
+    "html": "<div>\n  <p>\n    first\n  </p>\n  <p>second</p>\n</div>"
+  },
+  {
+    "name": "ws-nbsp",
+    "html": "<p>a&nbsp;&nbsp;b&nbsp;</p>"
+  },
+  {
+    "name": "ws-nbsp-only",
+    "html": "<p>&nbsp;</p>"
+  },
+  {
+    "name": "ws-around-inline",
+    "html": "<p>a <strong> b </strong> c</p>"
+  },
+  {
+    "name": "ws-between-inline",
+    "html": "<p><em>a</em> <em>b</em></p>"
+  },
+  {
+    "name": "ws-only-text-top",
+    "html": "   "
+  },
+  {
+    "name": "ws-tab-and-cr",
+    "html": "<p>a\r\nb\tc</p>"
+  },
+  {
+    "name": "text-then-p",
+    "html": "loose text<p>para</p>more loose"
+  },
+  {
+    "name": "cjk-zh",
+    "html": "<p>你好，世界。这是一封测试邮件。</p>"
+  },
+  {
+    "name": "cjk-ja",
+    "html": "<p>こんにちは、世界。テストです。</p>"
+  },
+  {
+    "name": "cjk-ko",
+    "html": "<p>안녕하세요 세계</p>"
+  },
+  {
+    "name": "cjk-mixed-marks",
+    "html": "<p>中文<strong>加粗</strong>和<em>斜体</em>混排 English</p>"
+  },
+  {
+    "name": "emoji",
+    "html": "<p>Hi 😀 there 👍🏽</p>"
+  },
+  {
+    "name": "emoji-zwj",
+    "html": "<p>Family 👨‍👩‍👧‍👦 and flag 🇨🇳 🇯🇵 and ❤️</p>"
+  },
+  {
+    "name": "rtl-text",
+    "html": "<p>مرحبا بالعالم</p>"
+  },
+  {
+    "name": "mark-strong",
+    "html": "<p><strong>bold</strong></p>"
+  },
+  {
+    "name": "mark-b",
+    "html": "<p><b>bold</b></p>"
+  },
+  {
+    "name": "mark-b-normal",
+    "html": "<p><b style=\"font-weight:normal\">not bold</b></p>"
+  },
+  {
+    "name": "mark-b-normal-spaces",
+    "html": "<p><b style=\"font-weight: normal;\">not bold</b></p>"
+  },
+  {
+    "name": "mark-b-400",
+    "html": "<p><b style=\"font-weight:400\">b 400</b></p>"
+  },
+  {
+    "name": "mark-span-700",
+    "html": "<p><span style=\"font-weight:700\">w700</span></p>"
+  },
+  {
+    "name": "mark-span-bold",
+    "html": "<p><span style=\"font-weight: bold\">wbold</span></p>"
+  },
+  {
+    "name": "mark-span-bolder",
+    "html": "<p><span style=\"font-weight: bolder\">bolder</span></p>"
+  },
+  {
+    "name": "mark-span-600",
+    "html": "<p><span style=\"font-weight:600\">w600</span></p>"
+  },
+  {
+    "name": "mark-span-400",
+    "html": "<p><span style=\"font-weight:400\">w400</span></p>"
+  },
+  {
+    "name": "mark-span-normal",
+    "html": "<p><span style=\"font-weight:normal\">wnormal</span></p>"
+  },
+  {
+    "name": "mark-strong-inner-400",
+    "html": "<p><strong>a<span style=\"font-weight:400\">b</span>c</strong></p>"
+  },
+  {
+    "name": "mark-em",
+    "html": "<p><em>it</em></p>"
+  },
+  {
+    "name": "mark-i",
+    "html": "<p><i>it</i></p>"
+  },
+  {
+    "name": "mark-i-normal",
+    "html": "<p><i style=\"font-style:normal\">not it</i></p>"
+  },
+  {
+    "name": "mark-span-italic",
+    "html": "<p><span style=\"font-style: italic\">it</span></p>"
+  },
+  {
+    "name": "mark-em-inner-normal",
+    "html": "<p><em>a<span style=\"font-style:normal\">b</span>c</em></p>"
+  },
+  {
+    "name": "mark-u",
+    "html": "<p><u>under</u></p>"
+  },
+  {
+    "name": "mark-span-underline",
+    "html": "<p><span style=\"text-decoration: underline\">under</span></p>"
+  },
+  {
+    "name": "mark-span-underline-line",
+    "html": "<p><span style=\"text-decoration-line: underline\">under line</span></p>"
+  },
+  {
+    "name": "mark-s",
+    "html": "<p><s>strike</s></p>"
+  },
+  {
+    "name": "mark-del",
+    "html": "<p><del>del</del></p>"
+  },
+  {
+    "name": "mark-strike-tag",
+    "html": "<p><strike>strike</strike></p>"
+  },
+  {
+    "name": "mark-span-line-through",
+    "html": "<p><span style=\"text-decoration: line-through\">lt</span></p>"
+  },
+  {
+    "name": "mark-span-underline-line-through",
+    "html": "<p><span style=\"text-decoration: underline line-through\">both</span></p>"
+  },
+  {
+    "name": "mark-code",
+    "html": "<p>use <code>npm i</code> now</p>"
+  },
+  {
+    "name": "mark-code-with-bold",
+    "html": "<p><code><strong>x</strong> y</code></p>"
+  },
+  {
+    "name": "mark-bold-around-code",
+    "html": "<p><strong>a <code>c</code> b</strong></p>"
+  },
+  {
+    "name": "mark-nested-all",
+    "html": "<p><strong><em><u><s>all</s></u></em></strong></p>"
+  },
+  {
+    "name": "mark-order-reversed",
+    "html": "<p><s><u><em><strong>all</strong></em></u></s></p>"
+  },
+  {
+    "name": "mark-overlap",
+    "html": "<p><strong>a<em>b</strong>c</em>d</p>"
+  },
+  {
+    "name": "mark-partial",
+    "html": "<p>x<strong>y<em>z</em></strong>w</p>"
+  },
+  {
+    "name": "mark-ins-mark-sub-sup",
+    "html": "<p><ins>ins</ins> <mark>mark</mark> H<sub>2</sub>O x<sup>2</sup></p>"
+  },
+  {
+    "name": "mark-small-big",
+    "html": "<p><small>small</small> <big>big</big> <tt>tt</tt> <kbd>kbd</kbd> <samp>samp</samp></p>"
+  },
+  {
+    "name": "link-simple",
+    "html": "<p><a href=\"https://example.com\">example</a></p>"
+  },
+  {
+    "name": "link-amp",
+    "html": "<p><a href=\"https://example.com/?a=1&amp;b=2\">q</a></p>"
+  },
+  {
+    "name": "link-raw-amp",
+    "html": "<p><a href=\"https://example.com/?a=1&b=2\">q</a></p>"
+  },
+  {
+    "name": "link-quote-in-href",
+    "html": "<p><a href='https://example.com/\"x\"'>quote</a></p>"
+  },
+  {
+    "name": "link-spaces",
+    "html": "<p><a href=\" https://example.com/a b \">spaces</a></p>"
+  },
+  {
+    "name": "link-javascript",
+    "html": "<p><a href=\"javascript:alert(1)\">js</a></p>"
+  },
+  {
+    "name": "link-javascript-mixed-case",
+    "html": "<p><a href=\"JaVaScRiPt:alert(1)\">js</a></p>"
+  },
+  {
+    "name": "link-data-url",
+    "html": "<p><a href=\"data:text/html,hi\">data</a></p>"
+  },
+  {
+    "name": "link-mailto",
+    "html": "<p><a href=\"mailto:someone@example.com\">mail</a></p>"
+  },
+  {
+    "name": "link-relative",
+    "html": "<p><a href=\"/path/page\">rel</a></p>"
+  },
+  {
+    "name": "link-target-rel",
+    "html": "<p><a href=\"https://example.com\" target=\"_self\" rel=\"nofollow\">t</a></p>"
+  },
+  {
+    "name": "link-class-title",
+    "html": "<p><a href=\"https://example.com\" class=\"x\" title=\"T\" id=\"y\">c</a></p>"
+  },
+  {
+    "name": "link-no-href",
+    "html": "<p><a>no href</a></p>"
+  },
+  {
+    "name": "link-name",
+    "html": "<p><a name=\"top\">anchor</a></p>"
+  },
+  {
+    "name": "link-with-marks",
+    "html": "<p><a href=\"https://example.com\"><strong>bold link</strong></a></p>"
+  },
+  {
+    "name": "link-inside-bold",
+    "html": "<p><strong>x <a href=\"https://example.com\">y</a> z</strong></p>"
+  },
+  {
+    "name": "link-cjk",
+    "html": "<p><a href=\"https://例子.测试/路径?q=中文\">中文链接</a></p>"
+  },
+  {
+    "name": "link-adjacent",
+    "html": "<p><a href=\"https://a.example\">a</a><a href=\"https://b.example\">b</a></p>"
+  },
+  {
+    "name": "link-block-content",
+    "html": "<a href=\"https://example.com\"><p>para in link</p></a>"
+  },
+  {
+    "name": "link-bare-url-text",
+    "html": "<p>see https://example.com and www.example.org</p>"
+  },
+  {
+    "name": "color-hex3",
+    "html": "<p><span style=\"color: #F00\">red</span></p>"
+  },
+  {
+    "name": "color-hex6",
+    "html": "<p><span style=\"color:#ff0000\">red</span></p>"
+  },
+  {
+    "name": "color-hex8",
+    "html": "<p><span style=\"color:#ff000080\">red50</span></p>"
+  },
+  {
+    "name": "color-rgb",
+    "html": "<p><span style=\"color: rgb(255, 0, 0)\">red</span></p>"
+  },
+  {
+    "name": "color-rgb-nospace",
+    "html": "<p><span style=\"color:rgb(255,0,0)\">red</span></p>"
+  },
+  {
+    "name": "color-rgba",
+    "html": "<p><span style=\"color: rgba(0, 0, 255, 0.5)\">blue</span></p>"
+  },
+  {
+    "name": "color-named",
+    "html": "<p><span style=\"color: red\">red</span></p>"
+  },
+  {
+    "name": "color-named-upper",
+    "html": "<p><span style=\"color: RED\">red</span></p>"
+  },
+  {
+    "name": "color-hsl",
+    "html": "<p><span style=\"color: hsl(120, 100%, 25%)\">green</span></p>"
+  },
+  {
+    "name": "color-important",
+    "html": "<p><span style=\"color: red !important\">imp</span></p>"
+  },
+  {
+    "name": "color-quoted",
+    "html": "<p><span style=\"color: 'red'\">quoted</span></p>"
+  },
+  {
+    "name": "color-multi-decl",
+    "html": "<p><span style=\"color: red; color: blue\">blue wins</span></p>"
+  },
+  {
+    "name": "color-with-bg",
+    "html": "<p><span style=\"background-color: yellow; color: green\">bg</span></p>"
+  },
+  {
+    "name": "color-bg-only",
+    "html": "<p><span style=\"background-color: yellow\">bg only</span></p>"
+  },
+  {
+    "name": "color-invalid",
+    "html": "<p><span style=\"color: notacolor\">invalid</span></p>"
+  },
+  {
+    "name": "color-nested",
+    "html": "<p><span style=\"color: red\">r<span style=\"color: blue\">b</span>r</span></p>"
+  },
+  {
+    "name": "color-nested-inherit",
+    "html": "<p><span style=\"color: red\">r<span style=\"font-size: 20px\">inherits</span></span></p>"
+  },
+  {
+    "name": "color-nested-inner-only",
+    "html": "<p><span>outer<span style=\"color: blue\">inner</span></span></p>"
+  },
+  {
+    "name": "color-nested-through-strong",
+    "html": "<p><span style=\"color: red\"><strong><span style=\"font-size:9px\">deep</span></strong></span></p>"
+  },
+  {
+    "name": "span-font-size-only",
+    "html": "<p><span style=\"font-size:12px\">sized</span></p>"
+  },
+  {
+    "name": "span-font-family-only",
+    "html": "<p><span style=\"font-family: Arial, sans-serif\">family</span></p>"
+  },
+  {
+    "name": "span-empty-style",
+    "html": "<p><span style=\"\">empty style</span></p>"
+  },
+  {
+    "name": "span-no-style",
+    "html": "<p><span>plain span</span></p>"
+  },
+  {
+    "name": "span-class-only",
+    "html": "<p><span class=\"x\">class span</span></p>"
+  },
+  {
+    "name": "font-color",
+    "html": "<p><font color=\"#ff0000\">font tag</font></p>"
+  },
+  {
+    "name": "font-face-size",
+    "html": "<p><font face=\"Arial\" size=\"4\">font face</font></p>"
+  },
+  {
+    "name": "color-bold-together",
+    "html": "<p><span style=\"color:#00f; font-weight:bold\">bb</span></p>"
+  },
+  {
+    "name": "color-on-p",
+    "html": "<p style=\"color: red\">p color</p>"
+  },
+  {
+    "name": "color-currentcolor",
+    "html": "<p><span style=\"color: currentColor\">cc</span></p>"
+  },
+  {
+    "name": "align-p-left",
+    "html": "<p style=\"text-align: left\">aligned</p>"
+  },
+  {
+    "name": "align-p-center",
+    "html": "<p style=\"text-align: center\">aligned</p>"
+  },
+  {
+    "name": "align-p-right",
+    "html": "<p style=\"text-align: right\">aligned</p>"
+  },
+  {
+    "name": "align-p-justify",
+    "html": "<p style=\"text-align: justify\">aligned</p>"
+  },
+  {
+    "name": "align-p-start",
+    "html": "<p style=\"text-align: start\">aligned</p>"
+  },
+  {
+    "name": "align-p-end",
+    "html": "<p style=\"text-align: end\">aligned</p>"
+  },
+  {
+    "name": "align-p--webkit-center",
+    "html": "<p style=\"text-align: -webkit-center\">aligned</p>"
+  },
+  {
+    "name": "align-p-CENTER",
+    "html": "<p style=\"text-align: CENTER\">aligned</p>"
+  },
+  {
+    "name": "align-p-nospace",
+    "html": "<p style=\"text-align:center\">c</p>"
+  },
+  {
+    "name": "align-p-important",
+    "html": "<p style=\"text-align: center !important\">c</p>"
+  },
+  {
+    "name": "align-attr",
+    "html": "<p align=\"center\">attr</p>"
+  },
+  {
+    "name": "align-div",
+    "html": "<div style=\"text-align: center\">div center</div>"
+  },
+  {
+    "name": "align-div-wrapping-p",
+    "html": "<div style=\"text-align: right\"><p>inner p</p></div>"
+  },
+  {
+    "name": "align-h1",
+    "html": "<h1 style=\"text-align: right\">heading 1</h1>"
+  },
+  {
+    "name": "align-h2",
+    "html": "<h2 style=\"text-align: right\">heading 2</h2>"
+  },
+  {
+    "name": "align-h3",
+    "html": "<h3 style=\"text-align: right\">heading 3</h3>"
+  },
+  {
+    "name": "align-h4",
+    "html": "<h4 style=\"text-align: right\">heading 4</h4>"
+  },
+  {
+    "name": "align-h5",
+    "html": "<h5 style=\"text-align: right\">heading 5</h5>"
+  },
+  {
+    "name": "align-h6",
+    "html": "<h6 style=\"text-align: right\">heading 6</h6>"
+  },
+  {
+    "name": "align-li-p",
+    "html": "<ul><li><p style=\"text-align: center\">li</p></li></ul>"
+  },
+  {
+    "name": "align-blockquote",
+    "html": "<blockquote style=\"text-align: center\"><p>q</p></blockquote>"
+  },
+  {
+    "name": "align-with-other-styles",
+    "html": "<p style=\"margin:0; text-align: justify; color: red\">j</p>"
+  },
+  {
+    "name": "h1",
+    "html": "<h1>Heading <strong>1</strong></h1>"
+  },
+  {
+    "name": "h2",
+    "html": "<h2>Heading <strong>2</strong></h2>"
+  },
+  {
+    "name": "h3",
+    "html": "<h3>Heading <strong>3</strong></h3>"
+  },
+  {
+    "name": "h4",
+    "html": "<h4>Heading <strong>4</strong></h4>"
+  },
+  {
+    "name": "h5",
+    "html": "<h5>Heading <strong>5</strong></h5>"
+  },
+  {
+    "name": "h6",
+    "html": "<h6>Heading <strong>6</strong></h6>"
+  },
+  {
+    "name": "h-empty",
+    "html": "<h2></h2>"
+  },
+  {
+    "name": "h-br-inside",
+    "html": "<h1>top<br>bottom</h1>"
+  },
+  {
+    "name": "h-in-li",
+    "html": "<ul><li><h3>head in li</h3></li></ul>"
+  },
+  {
+    "name": "h-with-p-inside",
+    "html": "<h1><p>p in h1</p></h1>"
+  },
+  {
+    "name": "bq-p",
+    "html": "<blockquote><p>quoted</p></blockquote>"
+  },
+  {
+    "name": "bq-text",
+    "html": "<blockquote>direct text</blockquote>"
+  },
+  {
+    "name": "bq-mixed",
+    "html": "<blockquote>text <strong>bold</strong><p>para</p>tail</blockquote>"
+  },
+  {
+    "name": "bq-nested",
+    "html": "<blockquote><p>outer</p><blockquote><p>inner</p></blockquote></blockquote>"
+  },
+  {
+    "name": "bq-list",
+    "html": "<blockquote><ul><li>a</li><li>b</li></ul></blockquote>"
+  },
+  {
+    "name": "bq-empty",
+    "html": "<blockquote></blockquote>"
+  },
+  {
+    "name": "bq-cite",
+    "html": "<blockquote type=\"cite\" cite=\"x\"><div>apple mail</div></blockquote>"
+  },
+  {
+    "name": "ul-simple",
+    "html": "<ul><li>a</li><li>b</li></ul>"
+  },
+  {
+    "name": "ul-p",
+    "html": "<ul><li><p>a</p></li><li><p>b</p></li></ul>"
+  },
+  {
+    "name": "ol-simple",
+    "html": "<ol><li>one</li><li>two</li></ol>"
+  },
+  {
+    "name": "ol-start",
+    "html": "<ol start=\"3\"><li>three</li></ol>"
+  },
+  {
+    "name": "ol-start-1",
+    "html": "<ol start=\"1\"><li>one</li></ol>"
+  },
+  {
+    "name": "ol-start-0",
+    "html": "<ol start=\"0\"><li>zero</li></ol>"
+  },
+  {
+    "name": "ol-start-negative",
+    "html": "<ol start=\"-2\"><li>neg</li></ol>"
+  },
+  {
+    "name": "ol-start-garbage",
+    "html": "<ol start=\"abc\"><li>x</li></ol>"
+  },
+  {
+    "name": "ol-type-a",
+    "html": "<ol type=\"a\"><li>a</li></ol>"
+  },
+  {
+    "name": "ol-type-I",
+    "html": "<ol type=\"I\"><li>I</li></ol>"
+  },
+  {
+    "name": "ol-reversed",
+    "html": "<ol reversed><li>r</li></ol>"
+  },
+  {
+    "name": "ul-nested",
+    "html": "<ul><li>a<ul><li>a1</li><li>a2</li></ul></li><li>b</li></ul>"
+  },
+  {
+    "name": "ul-nested-p",
+    "html": "<ul><li><p>a</p><ul><li><p>a1</p></li></ul></li></ul>"
+  },
+  {
+    "name": "ul-ol-mixed",
+    "html": "<ol><li>one<ul><li>bullet</li></ul></li><li>two</li></ol>"
+  },
+  {
+    "name": "ul-deep",
+    "html": "<ul><li>1<ul><li>2<ul><li>3<ul><li>4</li></ul></li></ul></li></ul></li></ul>"
+  },
+  {
+    "name": "ul-direct-ul",
+    "html": "<ul><li>a</li><ul><li>nested direct</li></ul><li>b</li></ul>"
+  },
+  {
+    "name": "ul-direct-ul-first",
+    "html": "<ul><ul><li>nested first</li></ul><li>b</li></ul>"
+  },
+  {
+    "name": "li-multi-p",
+    "html": "<ul><li><p>p1</p><p>p2</p></li></ul>"
+  },
+  {
+    "name": "li-empty",
+    "html": "<ul><li></li><li>x</li></ul>"
+  },
+  {
+    "name": "li-only-empty",
+    "html": "<ul><li></li></ul>"
+  },
+  {
+    "name": "li-br",
+    "html": "<ul><li>a<br>b</li></ul>"
+  },
+  {
+    "name": "li-bq",
+    "html": "<ul><li><blockquote><p>q</p></blockquote></li></ul>"
+  },
+  {
+    "name": "li-pre",
+    "html": "<ul><li><pre><code>code</code></pre></li></ul>"
+  },
+  {
+    "name": "li-text-then-p",
+    "html": "<ul><li>text<p>para</p></li></ul>"
+  },
+  {
+    "name": "li-outside-list",
+    "html": "<li>stray item</li>"
+  },
+  {
+    "name": "ul-text-direct",
+    "html": "<ul>loose text<li>item</li></ul>"
+  },
+  {
+    "name": "ul-empty",
+    "html": "<ul></ul>"
+  },
+  {
+    "name": "li-marks",
+    "html": "<ol><li><strong>b</strong> <em>i</em> <a href=\"https://x.example\">l</a></li></ol>"
+  },
+  {
+    "name": "dl",
+    "html": "<dl><dt>term</dt><dd>definition</dd></dl>"
+  },
+  {
+    "name": "pre-text",
+    "html": "<pre>plain pre</pre>"
+  },
+  {
+    "name": "pre-code",
+    "html": "<pre><code>let x = 1;</code></pre>"
+  },
+  {
+    "name": "pre-code-lang",
+    "html": "<pre><code class=\"language-rust\">fn main() {}</code></pre>"
+  },
+  {
+    "name": "pre-code-lang-other-class",
+    "html": "<pre><code class=\"hljs language-js extra\">x</code></pre>"
+  },
+  {
+    "name": "pre-lang-on-pre",
+    "html": "<pre class=\"language-python\"><code>print(1)</code></pre>"
+  },
+  {
+    "name": "pre-newlines",
+    "html": "<pre><code>line1\n  line2\n\n\tline4\n</code></pre>"
+  },
+  {
+    "name": "pre-leading-newline",
+    "html": "<pre>\nfirst\nsecond</pre>"
+  },
+  {
+    "name": "pre-marks",
+    "html": "<pre><code>a <strong>b</strong> <em>c</em></code></pre>"
+  },
+  {
+    "name": "pre-br",
+    "html": "<pre>a<br>b</pre>"
+  },
+  {
+    "name": "pre-entities",
+    "html": "<pre><code>&lt;div&gt; &amp;&amp; \"q\"</code></pre>"
+  },
+  {
+    "name": "pre-in-bq",
+    "html": "<blockquote><pre><code>q code</code></pre></blockquote>"
+  },
+  {
+    "name": "pre-empty",
+    "html": "<pre></pre>"
+  },
+  {
+    "name": "white-space-pre-div",
+    "html": "<div style=\"white-space: pre\">a   b\nc</div>"
+  },
+  {
+    "name": "white-space-pre-wrap-span",
+    "html": "<p><span style=\"white-space: pre-wrap\">a   b</span></p>"
+  },
+  {
+    "name": "hr-between",
+    "html": "<p>a</p><hr><p>b</p>"
+  },
+  {
+    "name": "hr-first",
+    "html": "<hr><p>after</p>"
+  },
+  {
+    "name": "hr-last",
+    "html": "<p>before</p><hr>"
+  },
+  {
+    "name": "hr-only",
+    "html": "<hr>"
+  },
+  {
+    "name": "hr-in-li",
+    "html": "<ul><li>a<hr>b</li></ul>"
+  },
+  {
+    "name": "hr-in-p",
+    "html": "<p>a<hr>b</p>"
+  },
+  {
+    "name": "hr-double",
+    "html": "<hr><hr>"
+  },
+  {
+    "name": "br-in-p",
+    "html": "<p>a<br>b</p>"
+  },
+  {
+    "name": "br-trailing",
+    "html": "<p>a<br></p>"
+  },
+  {
+    "name": "br-double",
+    "html": "<p>a<br><br>b</p>"
+  },
+  {
+    "name": "br-only-top",
+    "html": "<br>"
+  },
+  {
+    "name": "br-top-between-text",
+    "html": "a<br>b"
+  },
+  {
+    "name": "br-top-between-blocks",
+    "html": "<p>a</p><br><p>b</p>"
+  },
+  {
+    "name": "br-leading",
+    "html": "<p><br>a</p>"
+  },
+  {
+    "name": "br-in-bold",
+    "html": "<p><strong>a<br>b</strong></p>"
+  },
+  {
+    "name": "br-space-after",
+    "html": "<p>a<br> b</p>"
+  },
+  {
+    "name": "div-text",
+    "html": "<div>div text</div>"
+  },
+  {
+    "name": "div-nested",
+    "html": "<div><div>a</div><div>b</div></div>"
+  },
+  {
+    "name": "div-wrapping-p",
+    "html": "<div><p>in div</p></div>"
+  },
+  {
+    "name": "div-mixed",
+    "html": "<div>text<p>p</p>more</div>"
+  },
+  {
+    "name": "div-br",
+    "html": "<div>a<br>b</div><div><br></div><div>c</div>"
+  },
+  {
+    "name": "section-article",
+    "html": "<section><article><p>inside</p></article></section>"
+  },
+  {
+    "name": "custom-tag",
+    "html": "<custom-tag>custom</custom-tag>"
+  },
+  {
+    "name": "custom-tag-block",
+    "html": "<p>a<custom-tag>b</custom-tag>c</p>"
+  },
+  {
+    "name": "o-p",
+    "html": "<p>word<o:p></o:p></p>"
+  },
+  {
+    "name": "table-simple",
+    "html": "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+  },
+  {
+    "name": "table-in-div",
+    "html": "<div><table><tbody><tr><th>H</th></tr><tr><td><p>cell p</p></td></tr></tbody></table></div>"
+  },
+  {
+    "name": "img",
+    "html": "<p>before<img src=\"https://example.com/a.png\" alt=\"pic\">after</p>"
+  },
+  {
+    "name": "img-only",
+    "html": "<img src=\"cid:abc\">"
+  },
+  {
+    "name": "script-style-title",
+    "html": "<title>T</title><style>p{color:red}</style><script>alert(1)</script><p>visible</p>"
+  },
+  {
+    "name": "meta-link",
+    "html": "<meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"x.css\"><p>body</p>"
+  },
+  {
+    "name": "comment",
+    "html": "<p>a<!-- hidden -->b</p><!-- top comment -->"
+  },
+  {
+    "name": "noscript-iframe",
+    "html": "<noscript><p>ns</p></noscript><iframe src=\"x\"></iframe><p>after</p>"
+  },
+  {
+    "name": "form-input-button",
+    "html": "<form><input value=\"v\"><button>btn</button><select><option>o</option></select><textarea>ta</textarea></form>"
+  },
+  {
+    "name": "svg",
+    "html": "<p>a<svg width=\"10\" height=\"10\"><circle r=\"5\"/></svg>b</p>"
+  },
+  {
+    "name": "details-summary",
+    "html": "<details><summary>sum</summary><p>det</p></details>"
+  },
+  {
+    "name": "address-figure",
+    "html": "<address>addr</address><figure><img src=\"x\"><figcaption>cap</figcaption></figure>"
+  },
+  {
+    "name": "full-document",
+    "html": "<!DOCTYPE html><html><head><title>t</title></head><body><p>body text</p></body></html>"
+  },
+  {
+    "name": "body-tag",
+    "html": "<body style=\"color:red\"><p>b</p></body>"
+  },
+  {
+    "name": "entities",
+    "html": "<p>&amp; &lt; &gt; &quot; &#39; &nbsp; &#x1F600; &copy; &hellip;</p>"
+  },
+  {
+    "name": "escaping-raw",
+    "html": "<p>1 < 2 && 3 > 2</p>"
+  },
+  {
+    "name": "escaping-attr",
+    "html": "<p><a href=\"https://example.com/?q=&quot;x&quot;&amp;y=<z>\">attr</a></p>"
+  },
+  {
+    "name": "text-with-tags-like",
+    "html": "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"
+  },
+  {
+    "name": "unicode-specials",
+    "html": "<p>zero​width soft­hyphen line sep bom﻿x</p>"
+  },
+  {
+    "name": "control-chars",
+    "html": "<p>a\u0001b\u0007c</p>"
+  },
+  {
+    "name": "lone-surrogate-ish",
+    "html": "<p>&#xD83D;x</p>"
+  },
+  {
+    "name": "word-msonormal",
+    "html": "<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/></o:OfficeDocumentSettings></xml><![endif]-->\n<p class=MsoNormal style='margin-bottom:0cm;line-height:normal'><b><span lang=EN-US style='font-size:12.0pt;font-family:\"Calibri\",sans-serif;mso-fareast-font-family:\"Times New Roman\";color:#1F3864'>Quarterly update<o:p></o:p></span></b></p>\n<p class=MsoNormal><span lang=ZH-CN style='font-family:\"微软雅黑\",sans-serif'>各位好，<o:p></o:p></span></p>\n<p class=MsoNormal><o:p>&nbsp;</o:p></p>\n<p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l0 level1 lfo1'><![if !supportLists]><span style='font-family:Symbol'>·<span style='font:7.0pt \"Times New Roman\"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; </span></span><![endif]>First point<o:p></o:p></p>\n<p class=MsoNormal align=center style='text-align:center'><i>centered italic</i><o:p></o:p></p>"
+  },
+  {
+    "name": "word-fragment-markers",
+    "html": "<html xmlns:o=\"urn:schemas-microsoft-com:office:office\"><body lang=EN-US><!--StartFragment--><p class=MsoNormal>Fragment <u>text</u><o:p></o:p></p><!--EndFragment--></body></html>"
+  },
+  {
+    "name": "outlook-reply-header",
+    "html": "<div><div style=\"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0cm\"><p class=\"MsoNormal\"><b><span lang=\"EN-US\">From:</span></b><span lang=\"EN-US\"> Sender Name &lt;sender@example.com&gt;<br><b>Sent:</b> Monday, March 2, 2026 9:00 AM<br><b>To:</b> Someone<br><b>Subject:</b> Re: Plan<o:p></o:p></span></p></div></div>"
+  },
+  {
+    "name": "gmail-ltr",
+    "html": "<div dir=\"ltr\">Hi there,<div><br></div><div>Thanks for the <b>update</b>.</div><div><br></div><div>Best,</div><div>Alex</div></div>"
+  },
+  {
+    "name": "gmail-default-font",
+    "html": "<div dir=\"ltr\"><div class=\"gmail_default\" style=\"font-family:arial,helvetica,sans-serif;color:#0b5394\">Colored default font</div></div>"
+  },
+  {
+    "name": "gmail-quote",
+    "html": "<div dir=\"ltr\">Reply text</div><br><div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">On Mon, Mar 2, 2026 at 9:00 AM Sam &lt;<a href=\"mailto:sam@example.com\">sam@example.com</a>&gt; wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\"><div dir=\"ltr\">Original message</div></blockquote></div>"
+  },
+  {
+    "name": "gmail-signature",
+    "html": "<div dir=\"ltr\"><div>Body</div>-- <br><div dir=\"ltr\" class=\"gmail_signature\"><div dir=\"ltr\"><span style=\"color:rgb(102,102,102)\">Sam | Example Co.</span></div></div></div>"
+  },
+  {
+    "name": "apple-mail",
+    "html": "<div>Hello,</div><div><br></div><div>See below.</div><div><br><blockquote type=\"cite\"><div>On 2 Mar 2026, at 09:00, Kim &lt;kim@example.com&gt; wrote:</div><br class=\"Apple-interchange-newline\"><div><div>Quoted body</div></div></blockquote></div><br>"
+  },
+  {
+    "name": "apple-converted-space",
+    "html": "<p>a<span class=\"Apple-converted-space\">&nbsp;</span>b</p>"
+  },
+  {
+    "name": "google-docs",
+    "html": "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1234abcd-7fff-1234-5678-abcdef012345\"><p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;margin-bottom:0pt;\"><span style=\"font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:700;font-style:normal;font-variant:normal;text-decoration:none;vertical-align:baseline;white-space:pre;white-space:pre-wrap;\">Bold heading text</span></p><br><p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;margin-bottom:0pt;\"><span style=\"font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:400;font-style:italic;font-variant:normal;text-decoration:underline;-webkit-text-decoration-skip:none;text-decoration-skip-ink:none;vertical-align:baseline;white-space:pre;white-space:pre-wrap;\">italic underlined   spaced</span></p><ul style=\"margin-top:0;margin-bottom:0;padding-inline-start:48px;\"><li dir=\"ltr\" style=\"list-style-type:disc;font-size:11pt;font-family:Arial,sans-serif;color:#000000;\" aria-level=\"1\"><p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;margin-bottom:0pt;\" role=\"presentation\"><span style=\"font-size:11pt;font-family:Arial,sans-serif;color:#ff0000;font-weight:400;\">red item</span></p></li></ul></b>"
+  },
+  {
+    "name": "google-docs-inline",
+    "html": "<b style=\"font-weight:normal;\" id=\"docs-internal-guid-abc\"><span style=\"font-size:11pt;font-weight:700;\">only bold span</span><span style=\"font-size:11pt;font-weight:400;\"> then normal</span></b>"
+  },
+  {
+    "name": "web-page",
+    "html": "<header><nav><ul><li><a href=\"/\">Home</a></li><li><a href=\"/about\">About</a></li></ul></nav><h1>Page Title</h1></header><main><article><h2>Section</h2><p>Paragraph with <a href=\"https://example.com/x\">a link</a> and <code>code</code>.</p><figure><img src=\"x.png\" alt=\"x\"><figcaption>Caption</figcaption></figure><aside>Side note</aside></article></main><footer><p>&copy; 2026 Example</p></footer>"
+  },
+  {
+    "name": "web-page-spans",
+    "html": "<div class=\"post\"><span class=\"author\">Author</span> <span class=\"date\">2026-01-01</span><div class=\"content\"><p>Hello <span style=\"font-weight: 600\">semi</span> world</p></div></div>"
+  },
+  {
+    "name": "slack-like",
+    "html": "<meta charset='utf-8'><span style=\"color: rgb(29, 28, 29); font-family: Slack-Lato, sans-serif; font-size: 15px; font-style: normal; font-weight: 400;\">message with </span><b style=\"color: rgb(29, 28, 29);\">bold</b><span style=\"color: rgb(29, 28, 29);\"> end</span>"
+  },
+  {
+    "name": "notion-like",
+    "html": "<h2>Notion heading</h2><ul><li>bullet <strong>strong</strong></li></ul><ol><li>first</li></ol><blockquote>quote</blockquote><pre><code class=\"language-javascript\">const a = 1;</code></pre><hr><p>para</p>"
+  },
+  {
+    "name": "vscode-copy",
+    "html": "<div style=\"color: #d4d4d4;background-color: #1e1e1e;font-family: Menlo, Monaco, monospace;font-size: 12px;line-height: 18px;white-space: pre;\"><div><span style=\"color: #569cd6;\">const</span><span style=\"color: #d4d4d4;\"> x = </span><span style=\"color: #b5cea8;\">1</span><span style=\"color: #d4d4d4;\">;</span></div><div><span style=\"color: #d4d4d4;\">  </span><span style=\"color: #6a9955;\">// comment</span></div></div>"
+  },
+  {
+    "name": "excel-table",
+    "html": "<table border=0 cellpadding=0 cellspacing=0 width=128><col width=64 span=2><tr height=20><td height=20 width=64>A1</td><td width=64 align=right>2</td></tr><tr height=20><td height=20>B1</td><td align=right>3</td></tr></table>"
+  },
+  {
+    "name": "waftmail-reply-quote-block",
+    "html": "<p>Reply</p><div class=\"gmail_quote\" data-waftmail-reply-quote=\"1\" style=\"margin-top:16px\"><div class=\"gmail_attr\" data-waftmail-quote-attr=\"1\" style=\"margin-bottom:6px;color:#6e6e73;font-size:12.5px\">在 2026年3月1日 10:00，张三 &lt;zhang@example.com&gt; 写道：</div><blockquote type=\"cite\" data-waftmail-quote-body=\"1\" style=\"margin:0 0 0 0.8ex;border-left:2px solid #d1d5db;padding-left:1ex\"><p>原文</p></blockquote></div>"
+  },
+  {
+    "name": "forward-body",
+    "html": "<p><br></p><blockquote><p>Forwarded <strong>content</strong></p><table><tr><td>cell</td></tr></table><ol><li>x</li></ol></blockquote>"
+  },
+  {
+    "name": "ai-draft-like",
+    "html": "<p>您好，</p><p>关于<strong>下周的会议</strong>，我这边可以：</p><ul><li><p>周二下午</p></li><li><p>周四上午</p></li></ul><p>谢谢！</p>"
+  }
+]

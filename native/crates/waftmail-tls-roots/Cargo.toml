@@ -1,0 +1,19 @@
+[package]
+name = "waftmail-tls-roots"
+version = "0.1.0"
+description = "webpki-roots for the desktop app's mail TLS code in the native client, with test-only extra roots behind the `test-roots` feature"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+# The same root set as src-tauri/Cargo.lock (webpki-roots 1.0.12).
+webpki-roots = "1.0"
+rustls-pki-types = { version = "1", features = ["std"], optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"], optional = true }
+
+[features]
+# Only for test builds (waftmail-core enables it in [dev-dependencies]): when SSL_CERT_FILE is
+# set, the roots are the certificates in that PEM file instead of the bundled ones, so tests
+# can run TLS mail servers on loopback. Never enable it in a build that is shipped.
+test-roots = ["dep:rustls-pki-types", "dep:webpki"]

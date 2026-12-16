@@ -2,7 +2,8 @@ name: Desktop release
 
 on:
   push:
-    tags: ["v*"]
+    # Candidate tags only run gpui-candidate.yml. They must never start publication.
+    tags: ["v*", "!v*-rc.*"]
   workflow_dispatch:
     inputs:
       resume_run:
@@ -50,26 +51,8 @@ jobs:
             exit 1
           fi
 
-          RELEASE_TAG="$tag" python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import tomllib
-
-          version = os.environ["RELEASE_TAG"][1:]
-          manifests = {
-              "package.json": json.loads(Path("package.json").read_text())["version"],
-              "src-tauri/tauri.conf.json": json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"],
-              "src-tauri/Cargo.toml": tomllib.loads(Path("src-tauri/Cargo.toml").read_text())["package"]["version"],
-          }
-          for path, actual in manifests.items():
-              if actual != version:
-                  raise SystemExit(f"::error::{path} has version {actual}, expected {version} from the release tag.")
-          locked = tomllib.loads(Path("src-tauri/Cargo.lock").read_text())["package"]
-          if [package["version"] for package in locked if package["name"] == "waftmail"] != [version]:
-              raise SystemExit(f"::error::src-tauri/Cargo.lock must lock waftmail {version}.")
-          PY
-
+          python3 -B .github/scripts/check-desktop-packaging.py "$tag"
+          python3 -B native/scripts/ci/check-upgrade-acceptance.py
           python3 .github/scripts/release_notes.py "docs/releases/$tag.md" >/dev/null
 
           if ! git merge-base --is-ancestor HEAD origin/main; then
@@ -87,7 +70,9 @@ jobs:
               select(.status == "completed" and .head_branch == "main" and .head_repository.full_name == $repo
                 and .path == ".github/workflows/release.yml") | .head_sha')"
             git merge-base --is-ancestor "$sha" HEAD
-            if ! git diff --quiet "$sha" HEAD -- . ':(exclude).github/workflows/release.yml'; then
+            # An older workflow can have identically named Tauri artifacts.
+            # The complete source tree, including the GPUI packaging workflow, must match.
+            if ! git diff --quiet "$sha" HEAD -- .; then
               echo "::error::The previous run must match the current source code."
               exit 1
             fi
@@ -118,7 +103,7 @@ jobs:
     name: CI on main
     needs: preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 360
     permissions:
       actions: read
       contents: read
@@ -160,7 +145,7 @@ jobs:
     if: inputs.resume_run == ''
     runs-on: ${{ matrix.runner }}
     environment: ${{ matrix.environment }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout || 150 }}
     strategy:
       fail-fast: false
       matrix:
@@ -172,37 +157,41 @@ jobs:
             environment: macos-release
             artifact: release-macos-arm64
             installers: |
-              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz
-              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Waft.app.tar.gz.sig
+              gpui-release/*.dmg
+              gpui-release/Waft.app.tar.gz
+              gpui-release/Waft.app.tar.gz.sig
           - name: macOS (Intel)
             runner: macos-26-intel
             target: x86_64-apple-darwin
             arch: x86_64
+            timeout: 330
             environment: macos-release
             artifact: release-macos-x64
             installers: |
-              src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
-              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Waft_x64.app.tar.gz
-              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Waft_x64.app.tar.gz.sig
+              gpui-release/*.dmg
+              gpui-release/Waft_x64.app.tar.gz
+              gpui-release/Waft_x64.app.tar.gz.sig
           - name: Windows (x64)
             runner: windows-2025
             target: x86_64-pc-windows-msvc
             environment: windows-release
             artifact: release-windows-x64
             installers: |
-              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
-              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe.sig
+              gpui-release/*-setup.exe
+              gpui-release/*-setup.exe.sig
           - name: Linux (x64)
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             environment: linux-release
             artifact: release-linux-x64
             installers: |
-              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
-              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              gpui-release/*.deb
+              gpui-release/*.AppImage
     env:
       CARGO_INCREMENTAL: "0"
+      WAFT_UPDATER_PUBLIC_KEY: ${{ matrix.environment != 'linux-release' && vars.WAFT_UPDATER_PUBLIC_KEY || '' }}
+      # Existing authorizations still use the original client ID. New Gmail OAuth
+      # remains disabled by GMAIL_OAUTH_APPROVED in waftmail-core.
       WAFT_GMAIL_CLIENT_ID: ${{ vars.WAFT_GMAIL_CLIENT_ID }}
       WAFT_OUTLOOK_CLIENT_ID: ${{ vars.WAFT_OUTLOOK_CLIENT_ID }}
     steps:
@@ -218,32 +207,34 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev libssl-dev pkg-config patchelf xdg-utils xvfb xauth xdotool webkit2gtk-driver imagemagick
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+            dpkg-dev desktop-file-utils file patchelf xdg-utils \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11 fonts-noto-core fonts-noto-cjk
       - name: Install the pinned Rust toolchain
-        run: rustc --version
+        working-directory: native
+        shell: bash
+        run: |
+          rustc --version
+          cargo --version
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then
+            echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"
+            echo CARGO_PROFILE_RELEASE_DEBUG=0 >> "$GITHUB_ENV"
+          fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: src-tauri -> target
-          shared-key: release-${{ matrix.target }}
+          workspaces: native -> target
+          shared-key: gpui-release-${{ matrix.target }}
           cache-on-failure: true
-      - name: Install frontend dependencies
+      - name: Install the pinned bundler
         run: pnpm install --frozen-lockfile
-      - name: Configure the signed updater artifacts
+      - name: Require the updater trust root
         if: runner.os != 'Linux'
         shell: bash
-        env:
-          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
         run: |
-          node -e '
-            const { join } = require("node:path");
-            const { writeFileSync } = require("node:fs");
-            const pubkey = process.env.WAFT_UPDATER_PUBLIC_KEY?.trim();
-            if (!pubkey) throw new Error("Set the WAFT_UPDATER_PUBLIC_KEY repository variable.");
-            writeFileSync(join(process.env.RUNNER_TEMP, "waft-updater.json"), JSON.stringify({
-              bundle: { createUpdaterArtifacts: true },
-              plugins: { updater: { pubkey } },
-            }));
-          '
+          test -n "${WAFT_UPDATER_PUBLIC_KEY//[[:space:]]/}" || { echo "::error::Missing WAFT_UPDATER_PUBLIC_KEY."; exit 1; }
       - name: Build and sign the macOS installer
         if: runner.os == 'macOS'
         shell: bash
@@ -268,16 +259,12 @@ jobs:
               exit 1
             fi
           done
-          pnpm tauri build --config "$RUNNER_TEMP/waft-updater.json" --target "$MAC_TARGET" --bundles app,dmg --ci -- --locked
-
-          bundle="src-tauri/target/$MAC_TARGET/release/bundle/macos"
-          archive="$bundle/Waft.app.tar.gz"
-          if [[ "$MAC_ARCH" == x86_64 ]]; then
-            intel_archive="$bundle/Waft_x64.app.tar.gz"
-            mv "$archive" "$intel_archive"
-            pnpm tauri signer sign --app-version "${RELEASE_TAG#v}" "$intel_archive"
-            archive="$intel_archive"
-          fi
+          cd native
+          scripts/package/package.sh --flavour production --target "$MAC_TARGET" --out "$GITHUB_WORKSPACE/gpui-release"
+          cd ..
+          archive="gpui-release/Waft.app.tar.gz"
+          if [[ "$MAC_ARCH" == x86_64 ]]; then archive="gpui-release/Waft_x64.app.tar.gz"; fi
+          test -s "$archive.sig"
           unpacked="$(mktemp -d "$RUNNER_TEMP/waft-app-update.XXXXXX")"
           tar -xzf "$archive" -C "$unpacked"
           app="$unpacked/Waft.app"
@@ -289,39 +276,37 @@ jobs:
           xcrun stapler validate "$app"
           spctl --assess --type execute "$app"
           test "$(lipo -archs "$app/Contents/MacOS/Waft")" = "$MAC_ARCH"
-      - name: Notarize and verify the final macOS DMG
+      - name: Verify the notarized GPUI DMG and installed app
         if: runner.os == 'macOS'
         shell: bash
         env:
-          MAC_TARGET: ${{ matrix.target }}
           MAC_ARCH: ${{ matrix.arch }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           shopt -s nullglob
-          installers=(src-tauri/target/"$MAC_TARGET"/release/bundle/dmg/*.dmg)
+          installers=(gpui-release/*.dmg)
           if (( ${#installers[@]} != 1 )); then
             echo "::error::Expected one $MAC_ARCH DMG."
             exit 1
           fi
-          bash .github/scripts/notarize-macos-dmg.sh "${installers[0]}"
-          bash .github/scripts/verify-macos-installer.sh "${installers[0]}" "$MAC_ARCH" --ci-install
+          # package.sh notarized the final image before copying it into gpui-release.
+          xcrun stapler validate "${installers[0]}"
+          bash .github/scripts/verify-gpui-macos.sh "${installers[0]}" "$MAC_ARCH"
       - name: Build the Windows NSIS installer
         if: runner.os == 'Windows'
-        shell: pwsh
+        working-directory: native
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw 'Configure TAURI_SIGNING_PRIVATE_KEY in the windows-release environment.'
-          }
-          pnpm tauri build --config (Join-Path $env:RUNNER_TEMP 'waft-updater.json') --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
+          test -n "${TAURI_SIGNING_PRIVATE_KEY//[[:space:]]/}" || { echo "::error::Missing updater signing key."; exit 1; }
+          scripts/package/package.sh --flavour production --target x86_64-pc-windows-msvc --out "$(cd .. && pwd)/gpui-release"
+          test -s ../gpui-release/*-setup.exe.sig
       - name: Install, launch and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.github/scripts/smoke-windows-installer.ps1 -BundleDirectory src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -VisualDirectory (Join-Path $env:RUNNER_TEMP 'waft-windows-appearance')
+        run: ./.github/scripts/smoke-gpui-windows.ps1 -BundleDirectory gpui-release -VisualDirectory (Join-Path $env:RUNNER_TEMP 'waft-windows-appearance')
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows' && (success() || failure())
         with:
@@ -331,10 +316,11 @@ jobs:
           retention-days: 1
       - name: Build the Linux DEB and AppImage
         if: runner.os == 'Linux'
-        run: pnpm tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage --ci -- --locked
+        working-directory: native
+        run: scripts/package/package.sh --flavour production --target x86_64-unknown-linux-gnu --out "$GITHUB_WORKSPACE/gpui-release"
       - name: Verify installation and startup on Linux
         if: runner.os == 'Linux'
-        run: bash .github/scripts/smoke-linux-installers.sh src-tauri/target/x86_64-unknown-linux-gnu/release/bundle "$RUNNER_TEMP/waft-linux-appearance"
+        run: bash .github/scripts/smoke-gpui-linux.sh gpui-release "$RUNNER_TEMP/waft-linux-appearance"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Linux' && (success() || failure())
         with:
@@ -394,7 +380,7 @@ jobs:
           fi
           assets="$RUNNER_TEMP/waftmail-release-assets"
           python3 .github/scripts/prepare-desktop-release.py \
-            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" --previous-tag "$highest" --repository "$GITHUB_REPOSITORY" \
             --artifacts "$RUNNER_TEMP/waftmail-platform-artifacts" \
             --notes "docs/releases/$RELEASE_TAG.md" --output "$assets"
           attachments=("$assets"/* LICENSE)
