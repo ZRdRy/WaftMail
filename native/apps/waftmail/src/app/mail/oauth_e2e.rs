@@ -12,6 +12,7 @@
 //!    mailbox (the test signs in as another address);
 //! 3. the strip's 重新授权, declined in the browser: the error toast, nothing changed;
 //! 4. 重新授权 again, signed in: 已重新授权, the mailbox no longer waits, the strip goes.
+//! 5. The initial token expires. The same account syncs and indexes the fixture automatically.
 //!
 //! Before each sign-in the run prints what the browser should do (`[oauth-e2e] next …`).
 //! Prints `[oauth-e2e] PASS` and quits, or `[oauth-e2e] FAIL: …` and exits with status 1.
@@ -138,6 +139,23 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Result<
             && toast_titled(app, "已重新授权 {0}")
             && app.mailbox.account(&owner).is_some_and(|a| !a.needs_reauth)
             && !signing_in(app)
+    })
+    .await?;
+    let search = waftmail_core::models::SearchRequest {
+        query: "renewal".into(),
+        account_id: Some(owner.clone()),
+        only_unread: false,
+        has_attachment: false,
+        limit: Some(2),
+    };
+    wait(this, cx, "the same mailbox synced and indexed the message after renewal", 30, |app| {
+        let Some(core) = app.mail_running() else { return false };
+        let synced = core.list_accounts().is_ok_and(|accounts| {
+            accounts.iter().any(|a| a.id == owner && !a.needs_reauth && a.last_synced_at.is_some())
+        });
+        synced && !signing_in(app) && core.search_messages(&search).is_ok_and(|hits| {
+            hits.len() == 1 && hits[0].account_id == owner && hits[0].subject == "Synthetic renewal"
+        })
     })
     .await?;
     Ok(())

@@ -10,7 +10,9 @@
 //!   proxy on 127.0.0.1 (HTTPS_PROXY), which answers for both with a certificate from an
 //!   authority made for this run, trusted by this test build only (SSL_CERT_FILE); any other
 //!   name is refused there. The token endpoint checks the code, the client id, the redirect
-//!   address and the PKCE verifier against what the browser saw.
+//!   address and the PKCE verifier against what the browser saw. The owner's access token
+//!   expires immediately. Its first renewal omits a usable replacement refresh token.
+//!   Only a second renewal with the retained token can read the synthetic inbox delta.
 //!
 //! Without a Microsoft client id in the build (as in this repository), 添加邮箱账号 › Outlook
 //! must say sign-in is off; with one (`WAFT_OUTLOOK_CLIENT_ID` at build time), it adds a second
@@ -38,6 +40,7 @@ const NEW: &str = "new@example.test";
 const CLIENT_ID: &str = "loopback-client";
 const LOGIN: &str = "login.microsoftonline.com";
 const GRAPH: &str = "graph.microsoft.com";
+const INBOX: &str = "AQMkADAwATM0MDAAInbox";
 
 /// A sign-in the browser finished: what the token endpoint must be shown for its code.
 #[derive(Clone, Debug)]
@@ -51,8 +54,11 @@ struct Grant {
 #[derive(Default)]
 struct Microsoft {
     grants: HashMap<String, Grant>,
-    /// Every request: host, method, path, body.
-    requests: Vec<(String, String, String, String)>,
+    /// Record routes, never the authorization codes, verifiers or token request bodies.
+    requests: Vec<(String, String, String)>,
+    exchanges: usize,
+    owner_refreshes: usize,
+    owner_delta: bool,
     /// Every CONNECT's host and port, also the refused ones.
     connects: Vec<String>,
     /// Problems the stand-in saw (a wrong verifier, client id, redirect address…).
@@ -69,17 +75,19 @@ fn json(status: &str, body: serde_json::Value) -> String {
 /// The answer of `login.microsoftonline.com` or `graph.microsoft.com` to one request.
 fn answer(ms: &Shared, host: &str, method: &str, path: &str, headers: &HashMap<String, String>, body: &str) -> String {
     let mut ms = ms.lock().unwrap();
-    ms.requests.push((host.to_owned(), method.to_owned(), path.to_owned(), body.to_owned()));
+    let route = path.split('?').next().unwrap_or_default();
+    ms.requests.push((host.to_owned(), method.to_owned(), route.to_owned()));
     let bearer = headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().to_owned();
     let signed_in = bearer.strip_prefix("access-").map(str::to_owned);
-    match (host, method, path.split('?').next().unwrap_or_default()) {
+    match (host, method, route) {
         (LOGIN, "POST", "/common/oauth2/v2.0/token") => {
             let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
             let field = |k: &str| form.get(k).cloned().unwrap_or_default();
             match field("grant_type").as_str() {
                 "authorization_code" => {
+                    ms.exchanges += 1;
                     let Some(grant) = ms.grants.remove(&field("code")) else {
-                        ms.problems.push(format!("token asked for an unknown or used code: {body}"));
+                        ms.problems.push("token asked for an unknown or used code".into());
                         return json("400 Bad Request", serde_json::json!({ "error": "invalid_grant" }));
                     };
                     let verifier = field("code_verifier");
@@ -103,18 +111,30 @@ fn answer(ms: &Shared, host: &str, method: &str, path: &str, headers: &HashMap<S
                         serde_json::json!({
                             "access_token": format!("access-{}", grant.email),
                             "refresh_token": format!("refresh-{}", grant.email),
-                            "expires_in": 3600,
+                            "expires_in": if grant.email == OWNER { 0 } else { 3600 },
                             "token_type": "Bearer",
                         }),
                     )
                 }
-                "refresh_token" => match field("refresh_token").strip_prefix("refresh-") {
-                    Some(email) => json(
+                "refresh_token" => {
+                    if field("refresh_token") != format!("refresh-{OWNER}") || field("client_id") != CLIENT_ID {
+                        ms.problems.push("refresh does not match the stored mailbox and client".into());
+                        return json("400 Bad Request", serde_json::json!({ "error": "invalid_grant" }));
+                    }
+                    ms.owner_refreshes += 1;
+                    // Sync checks access before draining writes, then before the Graph
+                    // read. The first grant remains inside the proactive renewal window.
+                    // A client that saved the blank refresh token cannot get the second.
+                    if ms.owner_refreshes == 1 {
+                        return json("200 OK", serde_json::json!({
+                            "access_token": "short-lived", "refresh_token": "", "expires_in": 60, "token_type": "Bearer"
+                        }));
+                    }
+                    json(
                         "200 OK",
-                        serde_json::json!({ "access_token": format!("access-{email}"), "expires_in": 3600, "token_type": "Bearer" }),
-                    ),
-                    None => json("400 Bad Request", serde_json::json!({ "error": "invalid_grant" })),
-                },
+                        serde_json::json!({ "access_token": "renewed-owner", "refresh_token": "rotated", "expires_in": 3600, "token_type": "Bearer" }),
+                    )
+                }
                 other => {
                     ms.problems.push(format!("token request with grant_type {other:?}"));
                     json("400 Bad Request", serde_json::json!({ "error": "unsupported_grant_type" }))
@@ -140,10 +160,27 @@ fn answer(ms: &Shared, host: &str, method: &str, path: &str, headers: &HashMap<S
             }
             None => json("401 Unauthorized", serde_json::json!({ "error": { "code": "InvalidAuthenticationToken" } })),
         },
-        (GRAPH, "GET", "/v1.0/me/mailFolders/inbox") if signed_in.is_some() => {
-            json("200 OK", serde_json::json!({ "id": "AQMkADAwATM0MDAAInbox", "displayName": "Inbox" }))
+        (GRAPH, "GET", "/v1.0/me/mailFolders/inbox") if signed_in.is_some() || bearer == "renewed-owner" => {
+            json("200 OK", serde_json::json!({ "id": INBOX, "displayName": "Inbox" }))
         }
-        // The rest of Graph (the sync after signing in) is not part of this test.
+        (GRAPH, "GET", "/v1.0/me/mailFolders") if bearer == "renewed-owner" => {
+            json("200 OK", serde_json::json!({ "value": [{ "id": INBOX, "displayName": "Inbox", "childFolderCount": 0 }] }))
+        }
+        (GRAPH, "GET", p) if bearer == "renewed-owner" && p == format!("/v1.0/me/mailFolders/{INBOX}/messages/delta") => {
+            ms.owner_delta = true;
+            json("200 OK", serde_json::json!({
+                "value": [{
+                    "id": "fixture-refresh", "conversationId": "fixture-refresh",
+                    "subject": "Synthetic renewal", "isRead": false, "hasAttachments": false,
+                    "body": { "contentType": "text", "content": "Synthetic renewal" }
+                }],
+                "@odata.deltaLink": format!("https://{GRAPH}{p}?cursor=1")
+            }))
+        }
+        // This mailbox has no other well-known Graph folders.
+        (GRAPH, "GET", p) if bearer == "renewed-owner" && p.starts_with("/v1.0/me/mailFolders/") => {
+            json("404 Not Found", serde_json::json!({}))
+        }
         _ => json("503 Service Unavailable", serde_json::json!({ "error": { "code": "ServiceUnavailable" } })),
     }
 }
@@ -216,29 +253,29 @@ async fn proxy(tls: &TestTls, ms: Shared) -> std::net::SocketAddr {
 
 /// What the browser does with a sign-in page: checks it, then calls the app's callback.
 /// Returns the callback's HTTP status line.
-fn browse(page: &str, next: &str, expected_client: &str, ms: &Shared, pages: &mut Vec<String>) -> Result<String, String> {
-    let url = url::Url::parse(page).map_err(|e| format!("{page}: {e}"))?;
+fn browse(page: &str, next: &str, expected_client: &str, ms: &Shared) -> Result<String, String> {
+    let url = url::Url::parse(page).map_err(|e| format!("invalid authorization URL: {e}"))?;
     let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
     let get = |k: &str| query.get(k).cloned().unwrap_or_default();
     let mut wrong = Vec::new();
     if url.scheme() != "https" || url.host_str() != Some(LOGIN) || url.path() != "/common/oauth2/v2.0/authorize" {
-        wrong.push(format!("the page is {page}"));
+        wrong.push("unexpected authorization endpoint".to_owned());
     }
     for (k, v) in [("response_type", "code"), ("code_challenge_method", "S256"), ("client_id", expected_client)] {
         if get(k) != v {
-            wrong.push(format!("{k} is {:?}", get(k)));
+            wrong.push(format!("unexpected {k}"));
         }
     }
     if !get("scope").contains("offline_access") {
-        wrong.push(format!("no offline_access in {:?}", get("scope")));
+        wrong.push("no offline_access".to_owned());
     }
     let reauthorizing = !next.ends_with(NEW);
     if reauthorizing && get("login_hint") != OWNER {
-        wrong.push(format!("login_hint is {:?}", get("login_hint")));
+        wrong.push("unexpected login_hint".to_owned());
     }
     let callback = url::Url::parse(&get("redirect_uri")).map_err(|e| format!("redirect_uri: {e}"))?;
     if callback.scheme() != "http" || !matches!(callback.host_str(), Some("127.0.0.1" | "localhost")) || callback.path() != "/oauth/callback" {
-        wrong.push(format!("redirect_uri is {callback}"));
+        wrong.push("unexpected redirect_uri".to_owned());
     }
     if get("state").is_empty() || get("code_challenge").len() != 43 {
         wrong.push("no state or challenge".into());
@@ -246,7 +283,6 @@ fn browse(page: &str, next: &str, expected_client: &str, ms: &Shared, pages: &mu
     if !wrong.is_empty() {
         return Err(format!("sign-in page: {}", wrong.join("; ")));
     }
-    pages.push(page.to_owned());
     let state = get("state");
     let path = if next == "decline" {
         format!("/oauth/callback?error=access_denied&error_description=declined&state={state}")
@@ -324,7 +360,9 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                println!("{line}");
+                if !line.starts_with("[oauth-e2e] open ") {
+                    println!("{line}");
+                }
                 if lines_tx.send(line).is_err() {
                     break;
                 }
@@ -333,7 +371,6 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     };
 
     let mut log = Vec::new();
-    let mut pages = Vec::new();
     let mut callbacks = Vec::new();
     let mut next: Option<String> = None;
     let mut available = None;
@@ -345,7 +382,9 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
                 break Err(format!("no word from the app: {e}"));
             }
         };
-        log.push(line.clone());
+        if !line.starts_with("[oauth-e2e] open ") {
+            log.push(line.clone());
+        }
         if line == "[oauth-e2e] PASS" {
             break Ok(());
         }
@@ -361,7 +400,7 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
         if let Some(page) = line.strip_prefix("[oauth-e2e] open ") {
             let Some(step) = next.take() else {
                 let _ = child.kill();
-                break Err(format!("a sign-in page opened unasked: {page}"));
+                break Err("a sign-in page opened unasked".to_owned());
             };
             // A new sign-in uses the build's client id; a reauthorization the saved one.
             let expected_client = if step.ends_with(NEW) {
@@ -369,7 +408,7 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
             } else {
                 CLIENT_ID.to_owned()
             };
-            match browse(page, &step, &expected_client, &ms, &mut pages) {
+            match browse(page, &step, &expected_client, &ms) {
                 Ok(status) => callbacks.push((step, status)),
                 Err(e) => {
                     let _ = child.kill();
@@ -381,8 +420,9 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     let status = child.wait().unwrap();
     reader.join().unwrap();
     let _ = std::fs::remove_dir_all(&root);
+    let ms = ms.lock().unwrap();
+    println!("[oauth-e2e test] owner refreshes={} renewed delta={}", ms.owner_refreshes, ms.owner_delta);
     if let Err(e) = outcome {
-        let ms = ms.lock().unwrap();
         panic!(
             "{e}\n{log:#?}\nthe browser's callbacks: {callbacks:#?}\nproxy: {:#?}\nrequests: {:#?}\nproblems: {:#?}",
             ms.connects, ms.requests, ms.problems
@@ -390,7 +430,6 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     }
     assert!(status.success(), "{status}: {log:#?}");
 
-    let ms = ms.lock().unwrap();
     assert!(ms.problems.is_empty(), "{:#?}", ms.problems);
     let available = available.expect("the run said whether Outlook sign-in is available");
     // The browser's callback: declined (400), then signed in (200); before them a new mailbox
@@ -401,11 +440,12 @@ fn microsoft_sign_in_through_the_window_against_stand_ins() {
     }
     assert_eq!(callbacks, expected, "{log:#?}");
     // One code exchanged per sign-in (none for the declined one), each used.
-    let exchanges = ms.requests.iter().filter(|(h, m, p, b)| h == LOGIN && m == "POST" && p.starts_with("/common/oauth2/v2.0/token") && b.contains("grant_type=authorization_code")).count();
-    assert_eq!(exchanges, if available { 2 } else { 1 }, "{:#?}", ms.requests);
-    assert!(ms.grants.is_empty(), "codes left unused: {:?}", ms.grants);
+    assert_eq!(ms.exchanges, if available { 2 } else { 1 }, "{:#?}", ms.requests);
+    assert!(ms.grants.is_empty(), "codes left unused: {}", ms.grants.len());
+    assert_eq!(ms.owner_refreshes, 2, "the owner must renew again with the retained refresh token");
+    assert!(ms.owner_delta, "only the renewed bearer can read the owner's inbox");
     // The mailbox was read with the new token: who it is, and its Inbox.
-    let asked = |path: &str| ms.requests.iter().any(|(h, m, p, _)| h == GRAPH && m == "GET" && p.split('?').next() == Some(path));
+    let asked = |path: &str| ms.requests.iter().any(|(h, m, p)| h == GRAPH && m == "GET" && p == path);
     assert!(asked("/v1.0/me") && asked("/v1.0/me/mailFolders/inbox"), "{:#?}", ms.requests);
     // Through the proxy only Microsoft's two names were asked for.
     let elsewhere: Vec<&String> = ms.connects.iter().filter(|c| *c != &format!("CONNECT {LOGIN}:443") && *c != &format!("CONNECT {GRAPH}:443")).collect();
