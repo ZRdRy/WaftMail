@@ -4,6 +4,15 @@
 set -euo pipefail
 
 fail() { echo "::error::$*" >&2; exit 1; }
+# The candidate must let the published app create the database first. Only the
+# dedicated tag job can use this path. The release still runs --ci-install.
+install=(--ci-install)
+if [[ $# == 3 && "$3" == --before-upgrade &&
+      "${GITHUB_REF:-}" == refs/tags/v*-rc.* &&
+      "${GITHUB_WORKFLOW_REF:-}" == "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$GITHUB_REF" ]]; then
+  install=()
+  set -- "$1" "$2"
+fi
 if [[ $# != 2 || ! -s "$1" || ! "$2" =~ ^(arm64|x86_64)$ ]]; then
   fail "Expected the signed Waft DMG and its architecture."
 fi
@@ -41,4 +50,4 @@ sh "$repo/native/scripts/ci/check-release-binary.sh" --packaged --identity produ
 python3 -I "$repo/native/scripts/package/check-macos-imports.py" "$exe"
 
 # The installation check requires the same signed executable and Info.plist on the DMG.
-GPUI_ARCHIVE_APP="$app" bash "$repo/.github/scripts/verify-macos-installer.sh" "$dmg" "$2" --ci-install
+GPUI_ARCHIVE_APP="$app" bash "$repo/.github/scripts/verify-macos-installer.sh" "$dmg" "$2" ${install[@]+"${install[@]}"}

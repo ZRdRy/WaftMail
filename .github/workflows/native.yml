@@ -37,6 +37,7 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       packages: ${{ steps.select.outputs.packages }}
+      policy: ${{ steps.select.outputs.policy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +47,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 native/scripts/ci/failed-checks.py
+
+  signing-policy:
+    needs: select
+    if: needs.select.outputs.policy == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gpui-candidate.yml
 
   regression:
     name: ${{ matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}

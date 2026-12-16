@@ -41,6 +41,13 @@ Windows 当前发布未做 Authenticode 签名的 x64 NSIS 安装包。验收时
 
 官方包的 Outlook 登录使用 Waft 自己的 Microsoft Entra **移动和桌面应用程序**注册。在 Entra 中选择支持任意组织目录和个人 Microsoft 账户，添加回调 `http://localhost/oauth/callback`。Waft 在授权时使用动态端口。配置 Microsoft Graph 的委托权限 `User.Read`、`Mail.ReadWrite` 和 `Mail.Send`，将 Application (client) ID 写入仓库的 Actions 变量 `WAFT_OUTLOOK_CLIENT_ID`，供三平台打包使用。Waft 使用 PKCE 和用户逐一授权。[Microsoft 应用注册](https://learn.microsoft.com/en-us/graph/auth-register-app-v2) · [Microsoft 回调地址规则](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url)
 
+## 在独立虚拟机验证候选签名
+
+1. 在验收分支用独立提交尾行 `GPUI-Gaps: candidate-policy` 运行签名预检。预检只有仓库读取权限，检查候选和发布流程的边界，并用已配置的公钥验证当前稳定版的两个 Mac 更新归档和 Windows 安装器。两种验签实现都要通过，改动过字节的副本必须被拒绝。
+2. 经授权后，只为通过预检且包含当前 main 的验收分支顶端提交创建一次轻量候选标签，例如 `v0.5.0-rc.1`。标签公开可见。它只运行 [GPUI signed candidate](../.github/workflows/gpui-candidate.yml)，不触发正式发布。分支、旧标签和正式标签都不能进入候选签名模式。不可移动、复用已推送的标签。
+3. 工作流在 GitHub 托管虚拟机上使用现有发布环境。两种 Mac 检查开发者签名、公证和更新签名，Windows 检查更新签名，Linux 分别核对 DEB 与 AppImage。各平台在本机验证包摘要，并用已发布的旧程序和示例库进行离线接管、复开及回退。安装包仅留在临时虚拟机内，不写入缓存或 Actions 附件，不创建 Release，不触碰 Latest。
+4. 候选检查不写入升级放行表。离线换包不能证明原应用内更新、保留有效登录和联网同步。正式发布仍需独立验收这些路径、检查升级证据和 main CI，并对实际发布文件重新验签。
+
 ## 执行正式发布
 
 先执行 `bash native/scripts/ci/check-version.sh` 和 `python3 -B native/scripts/ci/check-upgrade-acceptance.py`。检查没有通过时保留现有稳定版。验收分支可用提交尾行 `GPUI-Gaps: apple-package intel-package windows-package linux-package` 选择平台打包，按需加上对应的 `apple-upgrade`、`intel-upgrade`、`windows-upgrade`、`linux-upgrade` 做隔离数据与凭据检查。只重测需要检查的项目。分支产物中的 `test` 用于隔离安装，`production` 仅用于检查正式身份且无发行签名。两者都不发给用户。

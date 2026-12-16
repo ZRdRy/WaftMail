@@ -102,6 +102,12 @@ def outstanding(message):
     trailer = re.fullmatch(r"GPUI-Gaps: ([a-z-]+(?: [a-z-]+)*)", message.rstrip().splitlines()[-1])
     require(trailer, "Expected GPUI-Gaps on the last line")
     pending = set(trailer[1].split())
+    if pending == {"candidate-policy"}:
+        require("GPUI-Inspect:" not in message, "Signing policy cannot reuse inspection builds")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print("policy=true", file=out)
+        print("Check candidate signing policy and the published update signatures without release secrets.")
+        return
     platforms = {
         "apple": ("macOS (Apple silicon)", *MACS["macOS (Apple silicon)"], {"upgrade", "pre", "fonts"}),
         "intel": ("macOS (Intel)", *MACS["macOS (Intel)"], {"upgrade", "share", "fonts"}),

@@ -5,7 +5,7 @@
 # Nothing here publishes, tags or installs anything.
 #
 #   scripts/package/package.sh [--flavour test|production] [--target TRIPLE] [--bundles LIST]
-#                              [--out DIR] [--inspect-only]
+#                              [--out DIR] [--inspect-only | --candidate]
 #
 #   --flavour test (default)  "Waft Native", identifier app.waft.native, binary waftmail-native.
 #             An installed copy keeps its mail in <data dir>/app.waft.native (src/identity.rs),
@@ -19,6 +19,8 @@
 #             WAFT_UPDATER_PUBLIC_KEY from the environment as the desktop's release does. CI only
 #             builds and inspects it; never install it on a machine with a real Waft.
 #   --inspect-only  unsigned production identity inspection, never for an update or release.
+#   --candidate     production identity on a GitHub-hosted candidate run only. Signs the
+#                   upgrade inputs before acceptance, without authorizing publication.
 #   --target  the Rust target (default: this machine's). The bundler runs on the target's
 #             system: macOS bundles on a Mac, and so on.
 #   --bundles the Tauri bundle types (default: app,dmg on macOS, nsis on Windows,
@@ -40,7 +42,7 @@
 #   Linux    <product>_<version>_amd64.deb, <Product>_<version>_amd64.AppImage
 #   and SHA256SUMS.txt.
 #
-# Signing, with the secrets' names release.yml uses, each step skipped when its secrets are absent:
+# Signing, with the secrets' names release.yml uses. Candidates require all platform inputs.
 #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY: the app is signed with
 #     the Developer ID by the bundler (otherwise signed ad hoc, so the bundle is sealed);
 #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID: the app (by the bundler) and the DMG
@@ -48,12 +50,17 @@
 #   TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD): a minisign `.sig` next to each updater package
 #     (`tauri signer sign --app-version`), as the release's.
 set -euo pipefail
+set +x
+# Keep the private inputs local to this shell until the operation that needs them.
+# Cargo, build scripts and package checks still receive the public updater key.
+export -n TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+export -n APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
 
 here=$(cd "$(dirname "$0")" && pwd)
 native=$(cd "$here/../.." && pwd)
 repo=$(cd "$native/.." && pwd)
 
-flavour=test target="" bundles="" out="" inspection=0
+flavour=test target="" bundles="" out="" inspection=0 candidate=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --flavour) flavour=${2:?}; shift 2 ;;
@@ -61,7 +68,8 @@ while [ $# -gt 0 ]; do
     --bundles) bundles=${2:?}; shift 2 ;;
     --out) out=${2:?}; shift 2 ;;
     --inspect-only) inspection=1; shift ;;
-    *) sed -n '2,25p' "$0" >&2; exit 2 ;;
+    --candidate) candidate=1; shift ;;
+    *) sed -n '2,28p' "$0" >&2; exit 2 ;;
   esac
 done
 
@@ -69,6 +77,25 @@ fail() { echo "::error::package.sh: $*" >&2; exit 1; }
 # Paths handed to node and the Tauri CLI: Windows paths under Git Bash, as they are elsewhere.
 win() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 note() { echo "[package] $*"; }
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$native/apps/waftmail/Cargo.toml" | head -n 1)
+[ -n "$version" ] || fail "no version in apps/waftmail/Cargo.toml"
+
+# The GitHub environments control access to the keys. Also reject accidental use from
+# a stable tag, a different workflow, or a checkout other than the candidate commit.
+if [[ "$candidate" == 1 ]]; then
+  [[ "$flavour" == production && "$inspection" == 0 ]] ||
+    fail "--candidate requires --flavour production and excludes --inspect-only"
+  [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+     "${GITHUB_REPOSITORY:-}" == peng2132/WaftMail && "${GITHUB_EVENT_NAME:-}" == push &&
+     "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF:-}" == "refs/tags/v$version-rc."* &&
+     "${GITHUB_REF:-}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ &&
+     "${GITHUB_WORKFLOW_REF:-}" == "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$GITHUB_REF" ]] ||
+    fail "candidate builds require the matching GitHub candidate tag and workflow"
+  [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && "${GITHUB_WORKFLOW_SHA:-}" == "$GITHUB_SHA" &&
+     "$(git -C "$repo" rev-parse HEAD)" == "$GITHUB_SHA" ]] ||
+    fail "candidate workflow and checkout must match the pushed commit"
+fi
 
 cargo=${CARGO:-cargo}
 host=$( (rustc -vV 2> /dev/null || "$cargo" -vV) | sed -n 's/^host: //p')
@@ -105,6 +132,22 @@ case "$flavour" in
       [[ -z "${WAFT_UPDATER_PUBLIC_KEY:-}${TAURI_SIGNING_PRIVATE_KEY:-}${APPLE_SIGNING_IDENTITY:-}${APPLE_CERTIFICATE:-}" &&
          "${GITHUB_REF:-}" != refs/tags/* ]] || fail "inspection builds cannot use release keys or tags"
       note "unsigned identity inspection only. Do not distribute or install over the desktop."
+    elif [[ "$candidate" == 1 ]]; then
+      case "$target:$bundles" in
+        aarch64-apple-darwin:app,dmg|x86_64-apple-darwin:app,dmg)
+          required=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+                    APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WAFT_UPDATER_PUBLIC_KEY TAURI_SIGNING_PRIVATE_KEY) ;;
+        x86_64-pc-windows-msvc:nsis)
+          required=(WAFT_UPDATER_PUBLIC_KEY TAURI_SIGNING_PRIVATE_KEY) ;;
+        x86_64-unknown-linux-gnu:deb,appimage) required=() ;;
+        *) fail "unsupported candidate target or incomplete package set" ;;
+      esac
+      for setting in ${required[@]+"${required[@]}"}; do
+        value=${!setting:-}
+        [[ -n "${value//[[:space:]]/}" ]] || fail "missing candidate input: $setting"
+        unset value
+      done
+      note "candidate for isolated upgrade acceptance only. Publication remains gated."
     else
       python3 -B "$native/scripts/ci/check-upgrade-acceptance.py" ||
         fail "GPUI upgrade evidence is incomplete. Keep the installed desktop unchanged."
@@ -115,8 +158,6 @@ case "$flavour" in
     ;;
   *) fail "--flavour is test or production" ;;
 esac
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$native/apps/waftmail/Cargo.toml" | head -n 1)
-[ -n "$version" ] || fail "no version in apps/waftmail/Cargo.toml"
 
 target_dir=${CARGO_TARGET_DIR:-$native/target}
 mkdir -p "$target_dir"
@@ -299,8 +340,15 @@ tauri_cli="$repo/node_modules/@tauri-apps/cli/tauri.js"
 ci=()
 [ -n "${CI:-}" ] && ci=(--ci)
 note "bundling $bundles for $target"
-(cd "$stage" && CARGO_TARGET_DIR="$(win "$stage/target")" TAURI_APP_PATH="$(win "$stage")" TAURI_FRONTEND_PATH="$(win "$stage")" \
-  node "$(win "$tauri_cli")" bundle --target "$target" --bundles "$bundles" ${ci[@]+"${ci[@]}"})
+(
+  cd "$stage"
+  if [[ "$os" == macos && "${apple_cert:-0}" == 3 ]]; then
+    export APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+    if [[ "$notarize" == 3 ]]; then export APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; fi
+  fi
+  CARGO_TARGET_DIR="$(win "$stage/target")" TAURI_APP_PATH="$(win "$stage")" TAURI_FRONTEND_PATH="$(win "$stage")" \
+    node "$(win "$tauri_cli")" bundle --target "$target" --bundles "$bundles" ${ci[@]+"${ci[@]}"}
+)
 bundle_dir="$stage/target/$target/release/bundle"
 
 # 4. Checked, collected and, where the secrets are there, signed.
@@ -309,7 +357,11 @@ sign_update() {
     note "no TAURI_SIGNING_PRIVATE_KEY: $(basename "$1") has no updater signature"
     return
   fi
-  (cd "$repo" && node "$(win "$tauri_cli")" signer sign --app-version "$version" "$(win "$1")")
+  (
+    cd "$repo" || exit 1
+    export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+    node "$(win "$tauri_cli")" signer sign --app-version "$version" "$(win "$1")" >/dev/null 2>&1
+  ) || fail "updater signing failed for $1"
   [ -s "$1.sig" ] || fail "no signature made for $1"
 }
 
@@ -353,7 +405,8 @@ case "$os" in
       dmgs=("$bundle_dir"/dmg/*.dmg)
       [ "${#dmgs[@]}" = 1 ] || fail "expected one DMG in $bundle_dir/dmg"
       if [ "${notarize:-0}" = 3 ]; then
-        bash "$repo/.github/scripts/notarize-macos-dmg.sh" "${dmgs[0]}"
+        (export APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+         bash "$repo/.github/scripts/notarize-macos-dmg.sh" "${dmgs[0]}")
       fi
       cp "${dmgs[0]}" "$out/"
     fi

@@ -2,7 +2,8 @@ name: Desktop release
 
 on:
   push:
-    tags: ["v*"]
+    # Candidate tags only run gpui-candidate.yml. They must never start publication.
+    tags: ["v*", "!v*-rc.*"]
   workflow_dispatch:
     inputs:
       resume_run:
