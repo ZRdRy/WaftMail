@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 import os
 from pathlib import Path
+import plistlib
 import ssl
 import subprocess
 import sys
@@ -71,11 +72,15 @@ def mac_installed(security, system, digest):
     return digest in inventory.upper()
 
 
-def remove_mac_fixture(security, system, root, digest, original):
-    # The root invocation of delete-certificate -t removes both user and
-    # admin settings for this specific certificate. Never import a trust list.
+def remove_mac_fixture(security, system, root, ca, original):
+    # Removing the keychain item alone leaves a live administrator trust grant
+    # on hosted macOS. Restore the system policy for just this generated issuer
+    # before deleting it. No whole-domain imports or authorization changes.
+    digest = ca.fingerprint(hashes.SHA256()).hex().upper()
+    key = ca.fingerprint(hashes.SHA1()).hex().upper()
     try:
-        run(*security, "delete-certificate", "-t", "-Z", digest, system)
+        run(*security, "add-trusted-cert", "-d", "-r", "unspecified", "-p", "ssl",
+            "-s", "127.0.0.1", "-k", system, root)
     finally:
         if mac_installed(security, system, digest):
             run(*security, "delete-certificate", "-Z", digest, system)
@@ -85,7 +90,18 @@ def remove_mac_fixture(security, system, root, digest, original):
         print(f"Mac fixture cleanup: certificate_present={present} before={original} after={after}", flush=True)
     if present or original != after:
         raise RuntimeError("Mac fixture certificate or trust still present")
-    print("Mac fixture certificate removed and the same TLS chain rejected", flush=True)
+    settings = root.parent / "after.plist"
+    run("/usr/bin/security", "trust-settings-export", "-d", settings)
+    records = plistlib.loads(settings.read_bytes())["trustList"]
+    if key in records:
+        # An empty constraint list would trust a root. Require the explicit
+        # kSecTrustSettingsResultUnspecified value and no allowed errors.
+        rules = records[key]["trustSettings"]
+        if not rules or any(rule.get("kSecTrustSettingsResult") != 4 or
+                            "kSecTrustSettingsAllowedError" in rule for rule in rules):
+            raise RuntimeError("Unexpected trust constraints after restoring system policy")
+    print(f"Mac fixture certificate removed and the same TLS chain rejected, default policy record={key in records}",
+          flush=True)
 
 
 def mac_verify_status(root):
@@ -115,7 +131,7 @@ def trust(root, ca):
             run(*mac_verify(root))
             yield
         finally:
-            remove_mac_fixture(security, system, root, digest, original)
+            remove_mac_fixture(security, system, root, ca, original)
     elif sys.platform == "win32":
         # The same disposable machine store as test-windows-mail-tls.ps1.
         # SHA-1 is the Windows store lookup thumbprint, not the signing algorithm.
