@@ -43,6 +43,10 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: native/scripts/ci
+          # Verify the actual fix parent, including one selector-only rollout.
+          fetch-depth: 3
+      - name: Check retry selection on synthetic failures
+        run: python3 -B -m unittest discover -s native/scripts/ci -p 'test_failed*.py'
       - id: select
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,12 +76,35 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
+      WAFT_TRUST_TEST_CA: ${{ matrix.target == 'x86_64-pc-windows-msvc' && (matrix.windows || matrix.unit) && 'machine-root' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Use the full window job's platform dependencies, but only start a
+      # desktop session for a window retry.
+      - name: Install Linux build and display dependencies
+        if: runner.os == 'Linux' && (matrix.windows || matrix.unit)
+        run: |
+          packages=(pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev)
+          if [[ "${{ matrix.windows }}" == true ]]; then
+            packages+=(libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools
+              xvfb xauth openbox x11-utils xdotool imagemagick dbus-x11
+              fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
+      - name: Install the sqlite3 command-line tool
+        if: runner.os == 'Windows' && matrix.windows
+        run: choco install sqlite --no-progress -y && sqlite3 --version
+      - name: Enlarge the Windows screen
+        if: runner.os == 'Windows' && matrix.windows
+        continue-on-error: true
+        run: pwsh -NoProfile -File scripts/ci/windows-display.ps1 -Width 1920 -Height 1080
       - name: Enlarge the screen
-        if: matrix.windows || contains(matrix.gaps, 'share')
+        if: runner.os == 'macOS' && (matrix.windows || contains(matrix.gaps, 'share'))
         continue-on-error: true
         run: swift scripts/ci/macos-display.swift 1920 1080
       - name: Prepare Linux Secret Service
@@ -87,8 +114,9 @@ jobs:
           sudo apt-get install -y libssl-dev libdbus-1-dev pkg-config gnome-keyring dbus-x11
       - name: Prepare the results directory and pinned toolchain
         run: |
-          mkdir -p "$RUNNER_TEMP/waft-results"
-          echo "RESULTS=$RUNNER_TEMP/waft-results" >> "$GITHUB_ENV"
+          dir="$(cd "$RUNNER_TEMP" && pwd)/waft-results"
+          mkdir -p "$dir"
+          echo "RESULTS=$dir" >> "$GITHUB_ENV"
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == macOS-X64 ]]; then echo CARGO_BUILD_JOBS=2 >> "$GITHUB_ENV"; fi
           # The first rustc invocation may need to download the pinned toolchain.
           # A transient DNS failure here also prevents the cache restore below.
@@ -112,6 +140,9 @@ jobs:
           shared-key: native
           key: native-${{ matrix.target }}
           cache-on-failure: true
+      - name: Remove exports the cache brought back
+        if: matrix.windows || matrix.unit
+        run: rm -rf target/frames target/sanitize target/dark target/compare
       - name: Confirm first launch gets the offline desktop mailbox exactly once
         if: contains(matrix.gaps, 'first-run')
         run: |
@@ -180,30 +211,71 @@ jobs:
       - name: Verify preformatted mail in both themes and both affected widths at 1x
         if: "!cancelled() && contains(matrix.gaps, 'pre')"
         run: bash scripts/ci/check-preformatted.sh
-      - name: Window tests
-        if: matrix.windows
+      - name: Test the mail core, reader, editor and app
+        id: unit
+        if: matrix.unit
         env:
-          CASES: ${{ join(matrix.cases, ' ') }}
-          TARGETS: ${{ join(matrix.targets, ' ') }}
+          RESULTS: ${{ runner.temp }}/waft-results
+          FAILED_UNITS: ${{ toJSON(matrix.units) }}
         run: |
-          read -ra cases <<< "$CASES"
-          args=()
-          for target in $TARGETS; do args+=(--test "$target"); done
-          cargo test --release --locked --no-fail-fast -p waftmail-native "${args[@]}" \
-            -- --exact "${cases[@]}" 2>&1 | tee "$RESULTS/window.log"
-      - name: Verify exact window coverage
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B scripts/ci/failed_units.py retry
+      - &unit-report
+        name: Publish failed Rust targets and case names
+        if: "!cancelled() && steps.unit.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/unit-failures.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Window tests
         if: "!cancelled() && matrix.windows"
         env:
           CASES: ${{ join(matrix.cases, ' ') }}
+          TARGETS: ${{ join(matrix.targets, ' ') }}
+          WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
         run: |
-          python3 scripts/ci/window-report.py
-          python3 - <<'PY'
+          read -ra cases <<< "$CASES"
+          read -ra targets <<< "$TARGETS"
+          (( ${#cases[@]} && ${#targets[@]} )) || exit 1
+          cmd=(cargo test --release --locked --no-fail-fast -p waftmail-native)
+          for target in "${targets[@]}"; do cmd+=(--test "$target"); done
+          if [[ "$RUNNER_OS" == Linux ]]; then cmd=(scripts/ci/x11-session.sh "${cmd[@]}"); fi
+          if [[ "$WAFT_INTEL_MENU_ONLY" == 1 && " $CASES " == *" share_picker_opens_and_dismisses "* ]]; then
+            echo "::error::Cannot request a suspended Intel picker test"
+            exit 1
+          fi
+          {
+            if [[ "$WAFT_INTEL_MENU_ONLY" == 1 && " $TARGETS " == *" text_menu_e2e "* ]]; then
+              echo "ci-skipped: text_menu_e2e share_picker: hosted Intel macOS 26, checking menu and selection only"
+            fi
+            "${cmd[@]}" -- --exact "${cases[@]}"
+          } 2>&1 | tee "$RESULTS/window.log"
+      - name: Verify exact window coverage
+        if: "!cancelled() && matrix.windows"
+        env:
+          RESULTS: ${{ runner.temp }}/waft-results
+          CASES: ${{ join(matrix.cases, ' ') }}
+          MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && contains(matrix.targets, 'text_menu_e2e') && '1' || '0' }}
+        run: |
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" scripts/ci/window-report.py
+          "$py" - <<'PY'
           import json, os
           from pathlib import Path
           report = json.loads((Path(os.environ["RESULTS"]) / "window-report.json").read_text())
-          if sorted(report["passed"] + report["failed"]) != sorted(os.environ["CASES"].split()):
+          print("Window counts", report["counts"], "failed stages", report["failed_drivers"], "skipped", report["skipped"])
+          cases = sorted(os.environ["CASES"].split())
+          if not cases or sorted(report["passed"] + report["failed"]) != cases:
               raise SystemExit("Wrong or missing window cases")
-          print("Window counts", report["counts"], "failed stages", report["failed_drivers"])
+          if any(report["counts"][key] != len(report[key]) for key in ("passed", "failed", "ignored")):
+              raise SystemExit("Unexpected or duplicate window results")
+          skipped = ["text_menu_e2e.share_picker"] if os.environ["MENU_ONLY"] == "1" else []
+          if report["ignored"] or report["other_skips"] or report["skipped"] != skipped:
+              raise SystemExit("Unexpected ignored or skipped window checks")
           PY
       - name: Publish window test counts and failed checks
         if: "!cancelled() && matrix.windows"
@@ -235,7 +307,10 @@ jobs:
         run: |
           read -ra targets <<< "$READER_TARGETS"
           (( ${#targets[@]} > 0 ))
-          bash scripts/ci/check-reader-actions.sh "${targets[@]}"
+          bash scripts/ci/check-reader-actions.sh "${targets[@]}" 2>&1 | tee "$RESULTS/reader.log"
+          # A filtered-out or empty binary is not a verified regression.
+          completed=$(grep -Ec '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RESULTS/reader.log")
+          [[ "$completed" == "${#targets[@]}" ]]
 
   native:
     if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
@@ -362,6 +437,9 @@ jobs:
 
       - name: Check the test lists
         run: scripts/ci/test-lists.sh check
+      - name: Check retry selection on synthetic failures
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s scripts/ci -p 'test_failed*.py'
 
       - name: Test the traversal buffer pool and stability checks
         if: matrix.gpui_tests
@@ -423,6 +501,7 @@ jobs:
       # leaves out; the three steps together run every test. It runs even when the release-binary
       # check failed (run 49266508162 lost the Windows test results to that).
       - name: Test the mail core, reader, editor and app
+        id: unit
         if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
           skip="$(scripts/ci/test-lists.sh skip "$RUNNER_OS")"
@@ -432,6 +511,18 @@ jobs:
             -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
             -p waftmail-keychain -p waftmail-dirs -p waftmail-mail-print -p waftmail-avif \
             -- --exact $skip 2>&1 | tee "$RESULTS/unit.log"
+
+      # Publish only validated names and target types. A missing parser result
+      # can never turn an interrupted build into a successful test.
+      - name: Identify failed native Rust cases
+        if: "!cancelled() && steps.unit.outcome == 'failure'"
+        env:
+          RESULTS: ${{ runner.temp }}/waft-results
+        run: |
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -B scripts/ci/failed_units.py report
+      - *unit-report
 
       # The app started against loopback servers, driving its own window: Metal on the macOS
       # VMs, Direct3D 11 on Windows, Vulkan (Mesa's lavapipe) under Xvfb on Linux.
@@ -928,7 +1019,7 @@ jobs:
 
       - name: Build and bundle the test flavour
         id: test-package
-        if: matrix.fresh != true
+        if: matrix.fresh != true && matrix.production_only != true
         env:
           TARGET: ${{ matrix.target }}
           DEVELOPER_DIR: ${{ runner.os == 'macOS' && '/Applications/Xcode_26.3.app/Contents/Developer' || '' }}
@@ -939,7 +1030,7 @@ jobs:
 
       - name: Install, start and uninstall the test flavour
         id: smoke
-        if: matrix.fresh != true
+        if: matrix.fresh != true && matrix.production_only != true
         env:
           ARCH: ${{ matrix.arch }}
           SHOTS: ${{ runner.temp }}/waft-native-package-shots
@@ -958,7 +1049,7 @@ jobs:
 
       - name: Build, bundle and inspect the production flavour
         id: production-package
-        if: matrix.inspect_run == '' && ((success() && matrix.fresh == true) || ((success() || failure()) && steps.test-package.outcome == 'success'))
+        if: matrix.inspect_run == '' && matrix.test_only != true && ((success() && (matrix.fresh == true || matrix.production_only == true)) || ((success() || failure()) && steps.test-package.outcome == 'success'))
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -1028,7 +1119,7 @@ jobs:
       # original files and require a successful upload before the job ends.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-test
-        if: (success() || failure()) && matrix.fresh != true
+        if: (success() || failure()) && matrix.fresh != true && matrix.production_only != true
         continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
         with: &test-bundle
           name: waftmail-native-package-test-${{ matrix.target }}
@@ -1037,7 +1128,7 @@ jobs:
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-production
-        if: (success() || failure()) && matrix.inspect_run == ''
+        if: (success() || failure()) && matrix.inspect_run == '' && matrix.test_only != true
         continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
         with: &production-bundle
           name: waftmail-native-package-production-${{ matrix.target }}
@@ -1067,10 +1158,10 @@ jobs:
           TEST_ID: ${{ steps.upload-test.outputs.artifact-id || steps.retry-test.outputs.artifact-id }}
           PRODUCTION_ID: ${{ steps.upload-production.outputs.artifact-id || steps.retry-production.outputs.artifact-id }}
         run: |
-          if [[ "${{ matrix.fresh != true }}" == true ]]; then
+          if [[ "${{ matrix.fresh != true && matrix.production_only != true }}" == true ]]; then
             [[ "$TEST_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel test package"; exit 1; }
           fi
-          if [[ "${{ matrix.inspect_run == '' }}" == true ]]; then
+          if [[ "${{ matrix.inspect_run == '' && matrix.test_only != true }}" == true ]]; then
             [[ "$PRODUCTION_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel production inspection package"; exit 1; }
           fi
 
