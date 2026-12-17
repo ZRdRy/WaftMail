@@ -63,7 +63,17 @@ async fn open(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<(
 
 /// What is typed, as the field reports a change.
 async fn typed(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, text: &str) -> Step<()> {
-    this.update_in(cx, |app, window, cx| app.palette_type(text, window, cx)).map_err(gone)
+    this.update_in(cx, |app, window, cx| {
+        app.palette_type(text, window, cx);
+        if !app.palette_open() || app.palette_query(cx) != text {
+            return Err("the open palette did not retain its input".into());
+        }
+        let scheduled = app.palette.as_ref().is_some_and(|p| p.search.is_some());
+        if !text.trim().is_empty() && app.palette_current(cx).is_none() && !scheduled {
+            return Err("the palette did not schedule a search".into());
+        }
+        Ok(())
+    }).map_err(gone)?
 }
 
 fn highlighted(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Option<String>> {
@@ -72,10 +82,22 @@ fn highlighted(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<
 
 /// The search answered what is typed now; its results.
 async fn results(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str) -> Step<Vec<SearchResultItem>> {
-    wait_until(this, cx, what, |app, cx| app.palette_current(cx).is_some()).await?;
-    this.update(cx, |app, cx| match app.palette_current(cx) {
-        Some(Some(found)) => Ok(found.clone()),
-        _ => Err(format!("{what}: the search failed")),
+    let (input, key) = this.update(cx, |app, cx| {
+        Some((app.palette.as_ref()?.input.entity_id(), app.palette_search_key(cx)?))
+    }).map_err(gone)?.ok_or("no palette search to wait for")?;
+    let same_request = |app: &WaftApp, cx: &gpui::App| {
+        app.palette_open() && app.palette.as_ref().is_some_and(|p| p.input.entity_id() == input)
+            && app.palette_search_key(cx).as_ref() == Some(&key)
+    };
+    wait_until(this, cx, what, |app, cx| !same_request(app, cx) || app.palette_current(cx).is_some()).await?;
+    this.update(cx, |app, cx| {
+        if !same_request(app, cx) {
+            return Err(format!("{what}: the palette or request changed while waiting"));
+        }
+        match app.palette_current(cx) {
+            Some(Some(found)) => Ok(found.clone()),
+            _ => Err(format!("{what}: the search failed")),
+        }
     })
     .map_err(gone)?
 }

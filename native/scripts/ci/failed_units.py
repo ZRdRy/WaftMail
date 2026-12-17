@@ -69,13 +69,14 @@ def parse(log, expected=None):
     for section in sections:
         if not expected and not re.search(r"(?m)^test result: FAILED|^test .* \.\.\. FAILED$", section):
             continue
-        header = section.splitlines()[0].replace("\\", "/")
+        header = section.partition("\n")[0].replace("\\", "/")
         executable = re.search(r"/(\w+)-[a-f0-9]+(?:\.exe)?\)$", header)
         keys = [key for key, stem in TARGETS.items() if executable and stem == executable[1]]
         require(len(keys) == 1, "Unknown or ambiguous Rust executable")
         package, target = keys[0]
         filename = {"lib": "src/lib.rs", "bin": "src/main.rs"}.get(target, f"tests/{executable[1]}.rs")
-        require(header.split(" (", 1)[0].endswith(filename), "Wrong Rust test source")
+        origin = header.partition(" (")[0].removeprefix("unittests ")
+        require(origin == filename or origin.endswith("/" + filename), "Wrong Rust test source")
         totals = re.findall(r"(?m)^running (\d+) tests?$", section)
         results = re.findall(r"(?m)^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", section)
         require(len(totals) == len(results) == 1, "Incomplete Rust test output")
@@ -121,7 +122,7 @@ def retry(rows):
         print(" ".join(command), flush=True)
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         failures = parse(result.stdout.decode("utf-8", errors="replace"), row)
-        require(bool(result.returncode) == bool(failures), "Unexpected Cargo exit status")
+        require(result.returncode == (101 if failures else 0), "Unexpected Cargo exit status")
         remaining.extend(failures)
         print(f"{package} {target}: {len(row['cases'])} executed, {sum(len(f['cases']) for f in failures)} failed")
     return remaining

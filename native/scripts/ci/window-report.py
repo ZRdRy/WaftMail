@@ -61,6 +61,18 @@ DRIVERS = {
     }),
     "share_picker_opens_and_dismisses": ("[text-menu]", MENU_MARKERS),
     "a_text_fields_menu_holds_webkits_items_and_edits_as_they_do": ("[text-menu]", MENU_MARKERS),
+    "typing_is_checked_and_substituted_as_webkit_does": ("[spelling]", {
+        "[spelling] subject typed:": "subject_typed",
+        "[spelling] opening a menu to choose Ignore Spelling": "open_ignore_menu",
+        "[spelling] menu for Ignore Spelling:": "ignore_menu",
+        "[spelling] subject ignored:": "subject_ignored",
+        "[spelling] body typed:": "body_typed",
+        "[spelling] opening a menu to choose Spelling and Grammar/Check Spelling While Typing": "open_toggle_menu",
+        "[spelling] menu for Spelling and Grammar/Check Spelling While Typing:": "toggle_menu",
+        "[spelling] body unchecked:": "body_unchecked",
+        "[spelling] body on again:": "body_on_again",
+        "[spelling] body typed again:": "body_typed_again",
+    }),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
         "[palette-check] accounts ": "accounts",
         "[palette-check] scale entering ": "entrance",
@@ -136,6 +148,26 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[palette-check]": {
+        "a conversation opens": "initial_conversation",
+        "⌘K opens the palette": "open",
+        "the palette's entrance ends": "entrance",
+        "the palette's exit ends": "exit",
+        "进入逐封处理 starts the flow": "flow",
+        # last_marker distinguishes the flow search from expanding a scoped search.
+        "包裹 in all mailboxes": "all_accounts_search",
+        "a hit from the flow": "flow_hit",
+        "切换到 the other mailbox": "other_account",
+        "包裹 in the other mailbox": "scoped_search",
+        "a hit in another mailbox": "other_account_hit",
+        "lumen": "initial_query",
+        "lumen again": "repeated_query",
+        "切换到 全部邮箱": "all_accounts",
+        "待办事项 shows": "todos",
+        "migration": "older_search",
+        "a hit on an older message, from 待办事项": "older_hit",
+        "新手引导 starts the tour": "tour",
+    },
     "[list-e2e]": {
         "unified Inbox at start": "initial_list",
         "the folders and counts": "folders",
@@ -177,6 +209,28 @@ WAITS = {
         "the typed question was answered": "answer", "the retry was answered": "retry",
         "the long mail is listed": "long_mail", "the picture mail is listed": "picture_mail",
     },
+}
+
+
+# Match only fixed failure descriptions, excluding field values, marks and guesses.
+SPELLING_FAILURES = {
+    "the main window closed": "main_closed",
+    "no compose window opened": "compose_open",
+    "the compose window closed": "compose_closed",
+    "typed": "subject_typed",
+    "the subject wasn't drawn": "subject_bounds",
+    "no menu opened to choose Ignore Spelling": "ignore_menu",
+    "the guesses for wrold are": "guesses",
+    "no Ignore Spelling and Learn Spelling after the guesses": "ignore_items",
+    "ignored": "subject_ignored",
+    "body typed": "body_typed",
+    "the body wasn't drawn": "body_bounds",
+    "no menu opened to choose Spelling and Grammar/Check Spelling While Typing": "toggle_menu",
+    "Check Spelling While Typing is still on": "disable",
+    "body unchecked": "body_unchecked",
+    "Check Spelling While Typing is still off": "enable",
+    "on again": "body_on_again",
+    "typed again": "body_typed_again",
 }
 
 
@@ -248,6 +302,10 @@ def report(lines):
                         line = line[demo.end():]
                     elif line.startswith("the app did not finish:"):
                         info["result"] = "timeout"
+                elif prefix == "[spelling]":
+                    if line == "--demo spelling-e2e did not finish in 90s; it printed:":
+                        info["result"] = "timeout"
+                    line = line.removeprefix("the client failed: ")
                 status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:
                     info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
@@ -287,6 +345,15 @@ def report(lines):
                     stage = WAITS.get(prefix, {}).get(wait)
                     if stage:
                         info["failed_wait"] = stage
+                elif line.startswith("[palette-check] FAIL: timed out: "):
+                    # open_hit appends the reader's thread and message IDs.
+                    wait = line.partition("timed out: ")[2].partition("; reader ")[0]
+                    if stage := WAITS[prefix].get(wait):
+                        info["failed_wait"] = stage
+                elif prefix == "[spelling]":
+                    reason = line.removeprefix("[spelling] FAIL: ").partition(": ")[0].partition(" [")[0]
+                    if stage := SPELLING_FAILURES.get(reason):
+                        info["failed_stage"] = stage
                 elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
                     info["failed_wait"] = "hurried_button"
                 elif line.startswith("[ai-e2e] FAIL: no AI 草稿 bar on the reply:"):

@@ -537,6 +537,7 @@ jobs:
       # The jobs API reports the step outcome immediately, but the full log
       # may not be available until the much longer reader comparisons finish.
       - name: Summarize window tests
+        id: window-summary
         if: (success() || failure()) && steps.build.outcome == 'success'
         env:
           RESULTS: ${{ runner.temp }}/waft-results
@@ -548,13 +549,39 @@ jobs:
           fi
 
       - name: Publish window test counts and failed checks
+        id: upload-window-report
         if: (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
+        with: &window-report-upload
           name: window-report-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/window-report.json
           if-no-files-found: error
           retention-days: 7
+
+      # The report was written but the upload failed on the Intel runner.
+      # Reuse that file once, without overwriting an artifact or rerunning tests.
+      - name: Retry the Intel window report upload once
+        id: retry-window-report
+        if: >-
+          !cancelled() && matrix.target == 'x86_64-apple-darwin' &&
+          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *window-report-upload
+
+      - name: Require an artifact ID for the Intel window report
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.build.outcome == 'success'"
+        env:
+          FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
+          RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
+        run: |
+          id=''
+          if [[ "${{ steps.upload-window-report.outcome }}" == success ]]; then
+            id="$FIRST_ID"
+          elif [[ "${{ steps.retry-window-report.outcome }}" == success ]]; then
+            id="$RETRY_ID"
+          fi
+          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel window report artifact ID"; exit 1; }
 
       # Run known differences separately. The acceptance branch checks the two
       # WebKit reports together below, before the longer screenshot comparisons.

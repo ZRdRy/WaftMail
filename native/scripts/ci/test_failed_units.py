@@ -42,7 +42,8 @@ class FailedUnitsTest(unittest.TestCase):
         for bad in ("error: could not compile", log(hint=None), log(hint="-p waftmail-dirs --lib"),
                     log(case="--ignored"), log().replace("1 failed", "2 failed"),
                     log().replace("running 1 test", "running 0 tests"), log() + log(),
-                    log(source="tests/drafts.rs"), log().replace("FAILED", "ok")):
+                    log(source="tests/drafts.rs"), log(source="unittests other-src/lib.rs"),
+                    log().replace("FAILED", "ok")):
             with self.subTest(log=bad), self.assertRaises(SystemExit):
                 units.parse(bad)
 
@@ -68,7 +69,8 @@ class FailedUnitsTest(unittest.TestCase):
     def test_reject_ignored_filtered_wrong_case_or_exit(self):
         passed = log(status="ok", hint=None)
         for text, code in ((log(status="ignored", hint=None), 0), (passed.replace("mail::retry", "other"), 0),
-                           (passed.replace("running 1 test", "running 0 tests"), 0), (passed, 1), (log(), 0)):
+                           (passed.replace("running 1 test", "running 0 tests"), 0), (passed, 1), (log(), 0),
+                           (log(), 1), (log(), -9)):
             with self.subTest(output=text), patch.object(units.subprocess, "run",
                     return_value=SimpleNamespace(stdout=text.encode(), returncode=code)), self.assertRaises(SystemExit):
                 units.retry([LIB])

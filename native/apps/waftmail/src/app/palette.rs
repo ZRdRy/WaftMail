@@ -1014,13 +1014,26 @@ impl WaftApp {
         };
         let core = self.mailbox.core.clone();
         let sample = core.is_none().then(|| sample_search(&self.mailbox.sample, &self.mailbox.accounts, &req));
-        p.search = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(DEBOUNCE_MS)).await;
-            let results = match (core, sample) {
-                (Some(core), _) => cx.background_spawn(async move { core.search_messages(&req).map_err(|e| e.to_string()) }).await,
+        // Start the debounce at the edit. Neither the timer nor the database read
+        // should need a turn on the window queue while a view is animating.
+        let input = p.input.entity_id();
+        let delay = cx.background_executor().timer(Duration::from_millis(DEBOUNCE_MS));
+        let lookup = cx.background_spawn(async move {
+            delay.await;
+            match (core, sample) {
+                (Some(core), _) => core.search_messages(&req).map_err(|e| e.to_string()),
                 (None, sample) => Ok(sample.unwrap_or_default()),
-            };
-            let _ = this.update_in(cx, |app, window, cx| app.palette_answered(key, results, window, cx));
+            }
+        });
+        p.search = Some(cx.spawn_in(window, async move |this, cx| {
+            let results = lookup.await;
+            // Deliver to the original input without looking up its current
+            // window. Only a pending Enter needs the window.
+            let _ = this.update(cx, |app, cx| {
+                if app.palette.as_ref().is_some_and(|p| p.input.entity_id() == input && p.closed.is_none()) {
+                    app.palette_answered(key, results, cx);
+                }
+            });
         }));
     }
 
@@ -1030,7 +1043,6 @@ impl WaftApp {
         &mut self,
         key: SearchKey,
         results: Result<Vec<SearchResultItem>, String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.palette_search_key(cx).as_ref() != Some(&key) {
@@ -1042,6 +1054,7 @@ impl WaftApp {
         let results = results.ok();
         let first = results.as_ref().and_then(|r| r.first().cloned());
         let Some(p) = self.palette.as_mut() else { return };
+        let input = p.input.entity_id();
         p.response = Some((key.clone(), results));
         p.search = None;
         let pending = p.pending_enter.as_ref() == Some(&key);
@@ -1051,7 +1064,15 @@ impl WaftApp {
         self.palette_settle(cx);
         cx.notify();
         if let (true, Some(first)) = (pending, first) {
-            self.palette_choose(Choice::Mail(first), window, cx);
+            // Only a pending Enter needs the window. Do not apply it to a
+            // newly opened palette, even if the same query was typed again.
+            self.with_main_window(cx, move |app, window, cx| {
+                if app.palette.as_ref().is_some_and(|p| p.input.entity_id() == input)
+                    && app.palette_search_key(cx).as_ref() == Some(&key)
+                {
+                    app.palette_choose(Choice::Mail(first), window, cx);
+                }
+            });
         }
     }
 
@@ -1573,7 +1594,7 @@ impl WaftApp {
                 Some(core) => core.search_messages(&req).map_err(|e| e.to_string()),
                 None => Ok(sample_search(&self.mailbox.sample, &self.mailbox.accounts, &req)),
             };
-            self.palette_answered(key, results, window, cx);
+            self.palette_answered(key, results, cx);
         }
     }
 }
