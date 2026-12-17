@@ -303,7 +303,6 @@ impl WaftApp {
                 .when(!measuring, |d| d.child(field.clone()))
         };
         let preset = page.preset.as_str();
-        let base_typed = page.base_url.read(cx).text().to_owned();
         let local_hint = matches!(preset, "custom" | "ollama").then(|| {
             div()
                 .text_size(px(11.))
@@ -320,16 +319,8 @@ impl WaftApp {
             .children(local_hint);
         let model = div().flex().flex_col().gap(px(4.)).child(plain_label(lang.t("模型名称 Model"))).child(input(&page.model, cx));
 
-        let placeholder = if saved.has_api_key && saved.provider_preset == page.preset && saved.base_url == base_typed {
-            lang.t("••••••••（已保存）")
-        } else if page.preset == "ollama" {
-            lang.t("本地 Ollama 可留空")
-        } else {
-            "sk-...".to_owned()
-        };
-        if page.key.read(cx).placeholder() != placeholder.as_str() {
-            page.key.update(cx, |f, cx| f.set_placeholder(placeholder, cx));
-        }
+        // Edits to the address and changes of language also affect this hint.
+        page.sync_key_placeholder(&saved, lang, cx);
         let key_label = div()
             .flex()
             .items_center()

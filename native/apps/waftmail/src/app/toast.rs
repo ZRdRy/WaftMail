@@ -314,6 +314,16 @@ impl WaftApp {
         self.toaster.toasts.iter().filter(|t| t.closing.is_none()).map(|t| t.title.clone()).collect()
     }
 
+    /// Observe the actual creation and dismissal of one success toast in a window test.
+    pub(super) fn success_toast_times(&self, title: &str) -> Option<(u64, Instant, Option<Instant>)> {
+        self.toaster
+            .toasts
+            .iter()
+            .rev()
+            .find(|t| t.kind == ToastKind::Success && t.title == title)
+            .map(|t| (t.id, t.born, t.closing))
+    }
+
     /// For the end-to-end runs' failure messages: whether the pointer holds the stack, and how
     /// far each toast titled `title` is from its deadline.
     pub(super) fn toast_timing(&self, title: &str) -> String {

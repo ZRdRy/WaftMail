@@ -133,6 +133,21 @@ pub(super) fn instant_key(since: std::time::Instant) -> u64 {
 }
 
 impl AiPage {
+    /// Keep the field consistent with the completed save before the next paint.
+    /// A different address or preset must not inherit the saved-key hint.
+    pub(super) fn sync_key_placeholder(&self, saved: &AiConfig, lang: crate::i18n::Lang, cx: &mut Context<WaftApp>) {
+        let hint = if saved.has_api_key && saved.provider_preset == self.preset && saved.base_url == self.base_url.read(cx).text() {
+            lang.t("••••••••（已保存）")
+        } else if self.preset == "ollama" {
+            lang.t("本地 Ollama 可留空")
+        } else {
+            "sk-...".to_owned()
+        };
+        if self.key.read(cx).placeholder() != hint.as_str() {
+            self.key.update(cx, |field, cx| field.set_placeholder(hint, cx));
+        }
+    }
+
     pub(super) fn button(&self, target: Option<AiDetail>) -> &AiButton {
         &self.buttons[match target { None => 0, Some(AiDetail::Reply) => 1, Some(AiDetail::Todos) => 2 }]
     }
@@ -615,13 +630,50 @@ impl WaftApp {
                 app.set_ai_auto_phishing(true, cx);
             });
             executor.timer(step(800)).await;
-            let _ = this.update_in(cx, |app, window, cx| {
+            // A busy window can resume an 800 ms timer after a toast has already
+            // expired. Take one live snapshot on the first idle notification of
+            // this save, regardless of its outcome. Keep the timed read as well.
+            // No receipt, or the new toast's ID and its lifetime if it closed.
+            let receipt = std::rc::Rc::new(std::cell::Cell::new(None::<(u64, Option<std::time::Duration>)>));
+            let watch = this.update_in(cx, |app, window, cx| {
                 report(app, "AI 复核意见 on", window, cx);
+                let started = std::time::Instant::now();
                 app.clear_ai_key(cx);
+                let observed = cx.entity();
+                let toast = receipt.clone();
+                let mut sampled = false;
+                cx.observe_in(&observed, window, move |app, _, window, cx| {
+                    if !sampled {
+                        if app.settings.ai.page.as_ref().is_none_or(|p| p.saving != 0) {
+                            return;
+                        }
+                        sampled = true;
+                        report(app, "清除密钥", window, cx);
+                        if let Some((id, born, None)) = app.success_toast_times("已清除 API Key") {
+                            if born >= started {
+                                toast.set(Some((id, None)));
+                            }
+                        }
+                    } else if let Some((id, None)) = toast.get() {
+                        // Keep the first dismissal. A replacement or a missing
+                        // close event cannot prove the original toast's lifetime.
+                        match app.success_toast_times("已清除 API Key") {
+                            Some((same, born, closing)) if id == same => {
+                                toast.set(Some((id, closing.map(|t| t.duration_since(born)))));
+                            }
+                            _ => toast.set(None),
+                        }
+                    }
+                })
             });
             executor.timer(step(800)).await;
+            drop(watch);
             let _ = this.update_in(cx, |app, window, cx| {
-                report(app, "清除密钥", window, cx);
+                if let Some((_, closed)) = receipt.get() {
+                    let state = closed.map_or_else(|| "active".to_owned(), |duration| duration.as_millis().to_string());
+                    println!("settings-ai-e2e: clear toast: {state}");
+                }
+                report(app, "清除后复核", window, cx);
                 app.choose_setting("ai-preset", "ollama".into(), window, cx);
             });
             executor.timer(step(800)).await;
@@ -661,6 +713,9 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, req: SaveAiConfi
         let ok = result.is_ok();
         match result {
             Ok(cfg) => {
+                if let Some(page) = &app.settings.ai.page {
+                    page.sync_key_placeholder(&cfg, lang, cx);
+                }
                 app.settings.ai.config = Some(cfg);
                 if let Some(done) = done {
                     app.toast(ToastKind::Success, done, None, cx);

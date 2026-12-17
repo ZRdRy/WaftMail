@@ -95,6 +95,17 @@ fn ai_settings_save_test_and_keep_keys_as_the_app_does() {
     let cleared = step("清除密钥");
     assert!(cleared.starts_with(&format!("saved enabled true preset custom {base} mock-chat review true key false")), "{cleared}");
     assert!(cleared.contains("\"已清除 API Key\"") && cleared.contains("placeholder \\\"sk-...\\\""), "{cleared}");
+    assert!(cleared.contains("saving Some(0)"));
+
+    // The original timer must still see the cleared configuration and field.
+    // Require the toast at both reads throughout its four-second lifetime.
+    let settled = step("清除后复核");
+    assert!(settled.starts_with(&format!("saved enabled true preset custom {base} mock-chat review true key false")));
+    assert!(settled.contains("saving Some(0)") && settled.contains("placeholder \\\"sk-...\\\""));
+    match step("clear toast") {
+        "active" => assert!(settled.contains("\"已清除 API Key\"")),
+        ms => assert!(ms.parse::<u128>().expect("observed toast lifetime in ms") >= 4000, "clear toast closed after {ms} ms"),
+    }
 
     let ollama = step("本地 Ollama");
     assert!(ollama.starts_with("saved enabled true preset ollama http://localhost:11434/v1 qwen3.5:9b review true key false"), "{ollama}");
