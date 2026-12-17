@@ -485,6 +485,13 @@ def report(lines):
                         info["failed_stage"] = stage
                 elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
                     info["failed_wait"] = "hurried_button"
+                    # Rust Duration prints up to nine fractional digits. Truncate
+                    # these seconds to milliseconds without floating-point rounding.
+                    if elapsed := re.fullmatch(
+                            r"\[first-run-e2e\] FAIL: the hurried scene took "
+                            r"([1-9][0-9]{0,5})(?:\.([0-9]{1,9}))?s to its button", line):
+                        millis = (elapsed[2] or "")[:3].ljust(3, "0")
+                        info["hurried_button_elapsed_ms"] = int(elapsed[1]) * 1000 + int(millis)
                 elif line.startswith("[ai-e2e] FAIL: no AI 草稿 bar on the reply:"):
                     info["failed_stage"] = "bar"
                 elif line.startswith("[ai-e2e] FAIL: 换一版 wasn't written piece by piece and kept:"):

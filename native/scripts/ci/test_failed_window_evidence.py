@@ -9,6 +9,7 @@ import unittest
 report = runpy.run_path(str(Path(__file__).with_name("window-report.py")))["report"]
 PALETTE = "the_palette_opens_finds_and_runs_like_the_app"
 LAYOUT = "the_columns_and_the_sidebar_move_and_are_kept_like_the_app"
+FIRST_RUN = "the_first_run_shows_once"
 SCOPED = ('[palette-check] scoped query confirmed\n'
           '[palette-check] 包裹 in private-account: ["status 未找到匹配 “包裹” 的邮件", "search-all-accounts"]\n')
 
@@ -108,6 +109,33 @@ class WindowEvidenceTest(unittest.TestCase):
         self.assertEqual(result["counts"], dict(passed=2, failed=2, ignored=0))
         self.assertEqual(result["failed_drivers"][first], dict(exit_code=1, target_elapsed_ms=12340))
         self.assertEqual(result["failed_drivers"][PALETTE], dict(exit_code=1))
+
+    def test_hurried_button_time_is_truncated_separately_from_the_target(self):
+        for duration, elapsed in (("3.0417149s", 3041), ("2.4s", 2400), ("3s", 3000), ("3.999999999s", 3999)):
+            with self.subTest(duration=duration):
+                text = ("running 2 tests\ntest a_mailbox_is_asked_for_after_the_welcome_only ... ok\n"
+                        + failure("[first-run-e2e] welcome shown\n"
+                                  f"[first-run-e2e] FAIL: the hurried scene took {duration} to its button",
+                                  wrapper="private-assertion", case=FIRST_RUN, target="first_run_e2e")
+                        + "test result: FAILED. 1 passed; 1 failed; 0 ignored; "
+                          "0 measured; 0 filtered out; finished in 9.24s\n")
+                self.assertEqual(self.parse(text)["failed_drivers"][FIRST_RUN], dict(
+                    last_marker="welcome", result="failed", failed_wait="hurried_button",
+                    hurried_button_elapsed_ms=elapsed, target_elapsed_ms=9240))
+
+    def test_hurried_button_time_requires_the_exact_child_line(self):
+        prefix = "[first-run-e2e] FAIL: the hurried scene took "
+        for suffix in ("3.041s to its button private-body", "3.041s", "private-id to its button",
+                       "3041ms to its button", "３.０４１s to its button", "-3s to its button",
+                       "1234567s to its button", "3.1234567891s to its button"):
+            with self.subTest(suffix=suffix):
+                text = failure(prefix + suffix, case=FIRST_RUN, target="first_run_e2e")
+                self.assertEqual(self.parse(text)["failed_drivers"][FIRST_RUN], dict(
+                    result="failed", failed_wait="hurried_button", exit_code=1))
+        line = prefix + "3.0417149s to its button"
+        self.assertEqual(self.parse(failure(line))["failed_drivers"][PALETTE], dict(exit_code=1))
+        replay = failure(wrapper="private-assertion\n" + line, case=FIRST_RUN, target="first_run_e2e")
+        self.assertEqual(self.parse(replay)["failed_drivers"], {})
 
 
 if __name__ == "__main__":
