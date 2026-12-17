@@ -606,8 +606,15 @@ char *waft_spell_guesses(const char *word, const char *context, long long tag)
         [checker checkString:c range:NSMakeRange(0, c.length) types:NSTextCheckingTypeOrthography options:nil inSpellDocumentWithTag:(NSInteger)tag orthography:&orthography wordCount:NULL];
         language = [checker languageForWordRange:NSMakeRange(0, c.length) inString:c orthography:orthography];
     }
-    NSArray<NSString *> *guesses = [checker guessesForWordRange:NSMakeRange(0, w.length) inString:w language:language inSpellDocumentWithTag:(NSInteger)tag];
-    return strdup([guesses componentsJoinedByString:@"\n"].UTF8String);
+    NSRange range = NSMakeRange(0, w.length);
+    NSArray<NSString *> *guesses = [checker guessesForWordRange:range inString:w language:language inSpellDocumentWithTag:(NSInteger)tag];
+    // A spelling service timeout can return nil. Try the system language used
+    // by waft_spell_misspelled once, keeping an actual empty list as-is.
+    if (!guesses && language.length)
+        guesses = [checker guessesForWordRange:range inString:w language:nil inSpellDocumentWithTag:(NSInteger)tag];
+    // Rust accepts NULL as no guesses. Never pass a null C string to strdup.
+    const char *utf8 = [guesses componentsJoinedByString:@"\n"].UTF8String;
+    return utf8 ? strdup(utf8) : NULL;
 }
 
 void waft_spell_ignore(const char *word, long long tag)

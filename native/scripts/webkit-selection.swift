@@ -264,12 +264,6 @@ final class Selector: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     }
 
     func report() {
-        // The pasteboard string a copy writes, into a private pasteboard (not the clipboard).
-        let board = NSPasteboard(name: NSPasteboard.Name("app.waftmail.native.selection-test"))
-        board.clearContents()
-        let legacy = NSPasteboard.PasteboardType("NSStringPboardType")
-        _ = web.perform(NSSelectorFromString("writeSelectionToPasteboard:types:"), with: board, with: [legacy])
-        let copy = board.string(forType: legacy) ?? board.string(forType: .string)
         let js = """
         JSON.stringify((() => { const s = getSelection();
           const r = s.rangeCount ? s.getRangeAt(0) : null;
@@ -292,20 +286,41 @@ final class Selector: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
                    start: r ? point(r.startContainer, r.startOffset) : null,
                    end: r ? point(r.endContainer, r.endOffset) : null }; })())
         """
-        web.evaluateJavaScript(js) { value, _ in
-            var result: [String: Any] = [:]
-            if let s = value as? String, let d = s.data(using: .utf8),
-               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                result = o
+        web.evaluateJavaScript(js) { value, error in
+            guard error == nil, let s = value as? String, let d = s.data(using: .utf8),
+                  let selection = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let text = selection["string"] as? String else {
+                FileHandle.standardError.write(Data("selection snapshot unavailable\n".utf8))
+                exit(9)
             }
-            result["copy"] = copy ?? NSNull()
-            result["points"] = self.points
-            result["height"] = self.height
-            let data = try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
-            try! data.write(to: output)
-            board.clearContents()
-            if let png = pngOut { self.snapshot(png) } else { exit(0) }
+            self.recordCopy(selection, retryIfEmpty: !text.isEmpty)
         }
+    }
+
+    private func recordCopy(_ selection: [String: Any], retryIfEmpty: Bool) {
+        // Sample WebKit after the DOM round trip. Parallel probes must never
+        // clear each other's pasteboard, or touch the user's clipboard.
+        let board = NSPasteboard(name: NSPasteboard.Name("app.waftmail.native.selection-test.\(UUID().uuidString)"))
+        board.clearContents()
+        let legacy = NSPasteboard.PasteboardType("NSStringPboardType")
+        _ = web.perform(NSSelectorFromString("writeSelectionToPasteboard:types:"), with: board, with: [legacy])
+        let copy = board.string(forType: legacy) ?? board.string(forType: .string)
+        board.releaseGlobally()
+        if retryIfEmpty && (copy?.isEmpty ?? true) {
+            FileHandle.standardError.write(Data("empty WebKit pasteboard for selected text, sampling once more\n".utf8))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                self.recordCopy(selection, retryIfEmpty: false)
+            }
+            return
+        }
+        // Keep the actual pasteboard result, including a persistent empty read.
+        var result = selection
+        result["copy"] = copy ?? NSNull()
+        result["points"] = points
+        result["height"] = height
+        let data = try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        try! data.write(to: output)
+        if let png = pngOut { snapshot(png) } else { exit(0) }
     }
 
     func snapshot(_ url: URL) {
