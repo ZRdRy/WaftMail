@@ -1067,18 +1067,53 @@ jobs:
             cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored 2>&1 | tee -a "$RESULTS/credentials.log"
           '
       - name: Record the results for the summary of all jobs
+        id: desktop-results
         if: always()
         shell: bash
         env:
           JOB_NAME: Desktop Rust tests (${{ matrix.name }})
         run: sh native/scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload the desktop Rust results
+        id: desktop-upload
         if: always()
-        with:
+        continue-on-error: ${{ matrix.target == 'aarch64-apple-darwin' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &desktop-results-upload
           name: results-desktop-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/results.tsv
-          if-no-files-found: warn
+          if-no-files-found: ${{ matrix.target == 'aarch64-apple-darwin' && 'error' || 'warn' }}
           retention-days: 7
+
+      # CreateArtifact failed at DNS lookup after both suites finished on Apple silicon.
+      # Retry only the generated summary, with its original name and no overwrite.
+      - name: Retry the Apple silicon desktop results upload once
+        id: desktop-retry
+        if: >-
+          !cancelled() && matrix.target == 'aarch64-apple-darwin' &&
+          steps.desktop-results.outcome == 'success' && steps.desktop-upload.outcome == 'failure' &&
+          steps.desktop-upload.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *desktop-results-upload
+      - name: Require the Apple silicon desktop results artifact
+        if: "!cancelled() && matrix.target == 'aarch64-apple-darwin'"
+        shell: bash
+        env:
+          RECORDED: ${{ steps.desktop-results.outcome }}
+          FIRST: ${{ steps.desktop-upload.outcome }}
+          FIRST_ID: ${{ steps.desktop-upload.outputs.artifact-id }}
+          RETRIED: ${{ steps.desktop-retry.outcome }}
+          RETRY_ID: ${{ steps.desktop-retry.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          test "$RECORDED" = success
+          if [[ "$FIRST" == success && "$RETRIED" == skipped && -z "$RETRY_ID" ]]; then
+            id="$FIRST_ID"
+          elif [[ "$FIRST" == failure && -z "$FIRST_ID" && "$RETRIED" == success ]]; then
+            id="$RETRY_ID"
+          else
+            exit 1
+          fi
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing desktop results artifact ID"; exit 1; }
 
   # The native client's installers, made as the desktop's are (native/scripts/package/package.sh:
   # the repository's Tauri bundler around a prebuilt waftmail-native without the e2e drivers):
