@@ -245,13 +245,17 @@ def commit_info(sha):
     return read_commit(sha)[:2]
 
 
+def changed_paths(parent, head):
+    files = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", parent, head])
+    return set(files.decode().rstrip("\0").split("\0"))
+
+
 def selector_only(head, allowed=SELECTOR_FILES):
     """A change confined to the selector runs its own CI tests, never an unrelated old case."""
     _, parents = commit_info(head)
     if len(parents) != 1:
         return False
-    files = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", parents[0], head])
-    paths = set(files.decode().rstrip("\0").split("\0"))
+    paths = changed_paths(parents[0], head)
     return bool(paths and paths <= allowed)
 
 
@@ -364,6 +368,90 @@ def can_have_failures(item):
             or (item["status"] == "in_progress" and item["conclusion"] is None))
 
 
+def pr_request(message):
+    match = re.fullmatch(
+        r"GPUI-PR-Retry: ([1-9][0-9]*)((?: (?:windows|unit|reader|package)@(?:apple|intel|windows|linux))+)",
+        message.rstrip("\r\n").split("\n")[-1])
+    require(match and message.count(PR_RETRY) == 1 and not any(
+        tag in message for tag in ("GPUI-Retry:", "GPUI-Gaps:", "GPUI-Inspect:")),
+        "Expected only GPUI-PR-Retry with explicit suite@platform entries on the last line")
+    items = match[2].split()
+    require(len(items) == len(set(items)), "Duplicate PR retry")
+    return int(match[1]), set(items)
+
+
+def pr_source(pr, run, revision, before_number):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    source = json.loads(fetch(f"runs/{run}"))
+    require(source["id"] == run and source["run_number"] < before_number
+            and source["path"] == ".github/workflows/ci.yml" and source["event"] == "pull_request"
+            and source["repository"]["full_name"] == repo
+            and (source.get("head_repository") or {}).get("full_name") == repo
+            and source["repository"].get("id") == source["head_repository"].get("id") == pr["head"]["repo"]["id"]
+            and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"]
+            and source["head_branch"] == ACCEPTANCE and source["head_sha"] == revision and can_have_failures(source),
+            "Expected prior PR CI for the fix's direct parent")
+    matches = [old for old in source["pull_requests"] if old["number"] == pr["number"]]
+    require(len(matches) == 1, "Expected the same PR")
+    old = matches[0]
+    # Actions can return the live PR head here after synchronize. Only the
+    # run's own head_sha above can identify the failed commit and its reports.
+    require(old["head"]["sha"] in (revision, pr["head"]["sha"]), "Unrelated linked PR head")
+    require(old["base"]["sha"] == pr["base"]["sha"], "PR base revision changed")
+    require(all(old[key]["ref"] == pr[key]["ref"] and old[key]["repo"]["id"] == pr[key]["repo"]["id"]
+                for key in ("head", "base")), "PR branches or repositories changed")
+    return source
+
+
+PR_SELECTOR = "PR fix / Identify previously failed checks"
+
+
+def run_jobs(run):
+    listing = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
+    require(listing["total_count"] == len(listing["jobs"]), "Incomplete job list")
+    return listing["jobs"]
+
+
+def verified_tree(run):
+    commit = run.get("head_commit") or {}
+    tree = commit.get("tree_id") or ""
+    require(commit.get("id") == run["head_sha"] and re.fullmatch(r"[0-9a-f]{40}", tree),
+            "Missing source commit or tree")
+    return tree.encode()
+
+
+def interrupted_request(pr, blocked, jobs, items):
+    """A selector repair may resume one unstarted request, without crossing a product edit."""
+    fix = blocked["head_sha"]
+    paths = changed_paths(fix, pr["head"]["sha"])
+    script = "native/scripts/ci/failed-checks.py"
+    require(script in paths and paths <= {script, "native/scripts/ci/test_failed_pr.py"},
+            "Expected only a retry selector fix and its tests")
+    require(blocked["status"] == "completed" and blocked["conclusion"] == "failure"
+            and all(j["head_sha"] == fix and j["run_id"] == blocked["id"]
+                    and j["run_attempt"] == blocked["run_attempt"] and j["status"] == "completed" for j in jobs),
+            "Incomplete or unrelated selector attempt")
+    ran = [j for j in jobs if j["conclusion"] != "skipped"]
+    require(len(ran) == 3 and all(j["conclusion"] == "failure" for j in ran)
+            and {j["name"] for j in ran} == {PR_SELECTOR, "PR fix / Confirm requested coverage", "verify"},
+            "The failed run must have stopped before any product job")
+    steps = next(j["steps"] for j in ran if j["name"] == PR_SELECTOR)
+    require([s["name"] for s in steps if s["conclusion"] == "failure"] == [f"Run python3 {script}"]
+            and all(s["status"] == "completed" for s in steps)
+            and [s["conclusion"] for s in steps if s["name"] == "Check retry selection on synthetic failures"] == ["success"],
+            "Expected a selector failure after successful self-checks")
+    tree, parents, message = read_commit(fix)
+    run, original = pr_request(message)
+    require(len(parents) == 1 and tree == verified_tree(blocked) and original == items,
+            "Product fix revision or requested checks changed")
+    source = pr_source(pr, run, parents[0], blocked["run_number"])
+    # The parent object can be outside checkout's shallow boundary. The raw
+    # fix commit still names its parent and Actions supplies the parent's tree.
+    require(verified_tree(source) != tree, "No product fix on the failed revision")
+    print(f"Verified interrupted selection in run {blocked['id']}. Reading failed checks from run {run}.")
+    return source
+
+
 def select_pr(event):
     """Read only the actual PR head, never GitHub's generated merge message."""
     if os.environ["GITHUB_EVENT_NAME"] != "pull_request" or event["action"] != "synchronize":
@@ -377,31 +465,15 @@ def select_pr(event):
     tree, parents, message = read_commit(head["sha"])
     if PR_RETRY not in message:
         return False
-    match = re.fullmatch(
-        r"GPUI-PR-Retry: ([1-9][0-9]*)((?: (?:windows|unit|reader|package)@(?:apple|intel|windows|linux))+)",
-        message.rstrip("\r\n").split("\n")[-1])
-    require(match and message.count(PR_RETRY) == 1 and not any(
-        tag in message for tag in ("GPUI-Retry:", "GPUI-Gaps:", "GPUI-Inspect:")),
-        "Expected only GPUI-PR-Retry with explicit suite@platform entries on the last line")
-    items = match[2].split()
-    require(len(items) == len(set(items)), "Duplicate PR retry")
-    require(len(parents) == 1 and tree != commit_info(parents[0])[0],
-            "Expected one changed fix directly on the failed revision")
-    run = int(match[1])
-    source = json.loads(fetch(f"runs/{run}"))
-    require(source["id"] == run and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"])
-            and source["path"] == ".github/workflows/ci.yml" and source["event"] == "pull_request"
-            and source["repository"]["full_name"] == repo
-            and (source.get("head_repository") or {}).get("full_name") == repo
-            and source["head_branch"] == ACCEPTANCE and source["head_sha"] == parents[0] and can_have_failures(source),
-            "Expected prior PR CI for the fix's direct parent")
-    matches = [old for old in source["pull_requests"] if old["number"] == pr["number"]]
-    require(len(matches) == 1, "Expected the same PR")
-    old = matches[0]
-    require(old["head"]["sha"] == parents[0] and old["base"]["sha"] == base["sha"]
-            and all(old[key]["ref"] == pr[key]["ref"] and old[key]["repo"]["id"] == pr[key]["repo"]["id"]
-                    for key in ("head", "base")), "PR branches or base revision changed")
-    select_failures(source, set(items), pr_probe=True)
+    run, items = pr_request(message)
+    require(len(parents) == 1 and event.get("before") == parents[0] and event.get("after") == head["sha"]
+            and tree != commit_info(parents[0])[0], "Expected one changed fix in this PR update")
+    source = pr_source(pr, run, parents[0], int(os.environ["GITHUB_RUN_NUMBER"]))
+    jobs = run_jobs(run)
+    if any(j["name"] == PR_SELECTOR and j["conclusion"] == "failure" for j in jobs):
+        source = interrupted_request(pr, source, jobs, items)
+        jobs = run_jobs(source["id"])
+    select_failures(source, items, pr_probe=True, jobs=jobs)
     return True
 
 
@@ -456,17 +528,17 @@ def plan():
     select_failures(source, requested)
 
 
-def select_failures(source, requested, *, pr_probe=False):
+def select_failures(source, requested, *, pr_probe=False, jobs=None):
     run = source["id"]
     ci = source["path"] == ".github/workflows/ci.yml"
-    jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
-    require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
+    if jobs is None:
+        jobs = run_jobs(run)
     if requested == {"mail-tap@apple"}:
-        return recheck_mail_tap(source, jobs["jobs"])
+        return recheck_mail_tap(source, jobs)
     if requested == {"mail-ui@apple"}:
-        return select_mail_ui(source, jobs["jobs"])
+        return select_mail_ui(source, jobs)
     matrix, packages, selected, pending = [], [], set(), []
-    for job in jobs["jobs"]:
+    for job in jobs:
         failed = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"}
         if not failed and job["conclusion"] not in ("failure", "timed_out"):
             continue
