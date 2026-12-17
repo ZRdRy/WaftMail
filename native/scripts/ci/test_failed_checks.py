@@ -1,0 +1,178 @@
+"""Offline checks of the retry plan for a direct fix of a main push."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location("selector", Path(__file__).with_name("failed-checks.py"))
+selector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(selector)
+
+APPLE, INTEL = "macOS (Apple silicon)", "macOS (Intel)"
+WINDOWS, LINUX = "Windows (x64)", "Linux (x64)"
+SHA, FIX = "a" * 40, "b" * 40
+REPO = "example/repo"
+CASE = "ways_in_storage_and_review"
+UNITS = [{"package": "waftmail-native", "target": "bin", "cases": ["reader::smoke"]}]
+
+
+def job(name, *steps, **changes):
+    return dict(id=456, run_id=123, head_sha=SHA, run_attempt=1, name=f"GPUI / {name}",
+                status="completed", conclusion="failure",
+                steps=[dict(name=s, conclusion="failure") for s in steps]) | changes
+
+
+class RetryPlanTest(unittest.TestCase):
+    def plan(self, jobs, request="windows", *, failed=(CASE,), source=None, pr=None, key="matrix",
+             parent_tree="2"):
+        run = dict(id=123, head_sha=SHA, run_attempt=1, head_branch="main", event="push",
+                   head_repository={"full_name": REPO}, path=".github/workflows/ci.yml")
+        run.update(source or {})
+        responses = {"runs/123": run, "runs/123/jobs?per_page=100": dict(jobs=jobs, total_count=len(jobs))}
+        report = dict(failed=list(failed), passed=[], ignored=[], skipped=[],
+                      counts=dict(failed=len(failed), passed=0, ignored=0))
+        git = [f"tree {'1' * 40}\nparent {SHA}\n\n".encode(),
+               f"tree {parent_tree * 40}\n\n".encode() if request else b"native/scripts/ci/failed-checks.py\0"]
+        with tempfile.TemporaryDirectory() as directory:
+            event, output, summary = (Path(directory) / name for name in ("event", "output", "summary"))
+            message = f"Fix\n\nGPUI-Retry: 123 {request}\n" if request else "Update retry selector"
+            event.write_text(json.dumps({"head_commit": {"message": message}}))
+            env = dict(GITHUB_SHA=FIX, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME="codex/gpui-acceptance-20261214",
+                       GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+            with (
+                patch.object(selector, "os", SimpleNamespace(environ=env)),
+                patch.object(selector, "required_pr_run", return_value=pr),
+                patch.object(selector, "fetch", side_effect=lambda path: json.dumps(responses[path])),
+                patch.object(selector, "report", return_value=report) as read_report,
+                patch.object(selector, "reader_targets", return_value=["wide_mail"]),
+                patch.object(selector.failed_units, "validated", return_value=UNITS),
+                patch.object(selector.subprocess, "check_output", side_effect=git),
+            ):
+                selector.plan()
+            self.reports = read_report.call_args_list
+            if pr or not request:
+                self.assertFalse(output.exists() and output.read_text().strip())
+                return
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(list(outputs), [key])
+            rows = json.loads(outputs[key])["include"]
+            self.assertEqual(len(rows), len({row["name"] for row in rows}))
+            return {row["name"]: row for row in rows}
+
+    def test_only_registered_failures_on_each_platform(self):
+        platforms = {APPLE: "macos-26", INTEL: "macos-26-intel", LINUX: "ubuntu-24.04", WINDOWS: "windows-2025"}
+        jobs = [job(name, "Window tests", id=i) for i, name in enumerate(platforms, 1)]
+        jobs += [dict(job(WINDOWS, "Window tests"), name=WINDOWS),
+                 job("Package (Linux (x64))", "Install", id=457), dict(job("verify", id=458), name="verify")]
+        cases = [CASE, "receive_only_is_stored_and_tagged", "the_first_run_shows_once"]
+        rows = self.plan(jobs, failed=cases)
+        self.assertEqual({name: row["runner"] for name, row in rows.items()}, platforms)
+        for row in rows.values():
+            self.assertCountEqual(row["cases"], cases)
+            self.assertCountEqual(row["targets"], ["accounts_app_e2e", "first_run_e2e"])
+            self.assertFalse(row["fixed"] or row["reader"])
+
+    def test_each_suite_stays_on_the_requested_platform(self):
+        rows = self.plan([job(APPLE, "Window tests", selector.READER),
+                          job(LINUX, "Window tests", id=789, status="in_progress", conclusion=None)],
+                         "windows@linux reader@apple")
+        self.assertEqual(set(rows), {APPLE, LINUX})
+        self.assertEqual(rows[APPLE]["reader_targets"], ["wide_mail"])
+        self.assertFalse(rows[APPLE]["windows"] or rows[LINUX]["reader"])
+        self.assertEqual(rows[LINUX]["cases"], [CASE])
+        self.assertEqual([call.args[1] for call in self.reports], ["window-report-x86_64-unknown-linux-gnu"])
+
+    def test_only_failed_package_flavour(self):
+        for step, flag in (("Install, start and uninstall the test flavour", "test_only"),
+                           ("Build, bundle and inspect the production flavour", "production_only")):
+            with self.subTest(step=step):
+                rows = self.plan([job("Package (Windows (x64))", step)], "package@windows", key="packages")
+                self.assertEqual(set(rows), {WINDOWS})
+                self.assertTrue(rows[WINDOWS][flag])
+                self.assertFalse(rows[WINDOWS].get("production_only" if flag == "test_only" else "test_only"))
+
+    def test_only_validated_linux_units(self):
+        rows = self.plan([job(LINUX, "Test the mail core, reader, editor and app")], "unit@linux")
+        self.assertEqual(set(rows), {LINUX})
+        self.assertEqual(rows[LINUX]["units"], UNITS)
+        self.assertFalse(rows[LINUX]["windows"])
+
+    def test_same_head_pr_owns_the_check(self):
+        self.plan([job(APPLE, "Window tests")], pr=42)
+        self.assertFalse(self.reports)
+
+    def test_artifact_must_match_job_revision_time_and_digest(self):
+        source = job(APPLE, "Window tests", started_at="2026-12-17T00:00:01Z")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("window-report.json", json.dumps({"failed": [CASE]}))
+        data = buf.getvalue()
+        artifact = dict(id=78, name="window-report", expired=False, created_at="2026-12-17T00:00:02Z",
+                        workflow_run=dict(id=123, head_sha=SHA), digest="sha256:" + hashlib.sha256(data).hexdigest())
+
+        def read(**changes):
+            items = json.dumps({"artifacts": [artifact | changes]})
+            with patch.object(selector, "fetch", side_effect=[items, data]):
+                return selector.report(123, "window-report", "window-report.json", source)
+
+        self.assertEqual(read(), {"failed": [CASE]})
+        for changes in (dict(expired=True), dict(created_at="2026-12-17T00:00:00Z"),
+                        dict(workflow_run=dict(id=123, head_sha=FIX)), dict(digest="sha256:bad")):
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                read(**changes)
+
+    def test_selector_change_does_not_retry_an_older_failure(self):
+        self.plan([], request=None)
+        self.assertFalse(self.reports)
+
+    def test_no_retry_of_an_unchanged_tree(self):
+        with self.assertRaises(SystemExit):
+            self.plan([job(APPLE, "Window tests")], parent_tree="1")
+
+    def test_reader_failure_is_scoped_to_dynamic_step(self):
+        group = "2026-12-17T01:02:03.000Z ##[group]Run "
+        hint = "\x1b[31merror:\x1b[0m test failed, to rerun pass `-p waftmail-mail-html --test {}`\n"
+        before = group + "cargo test --release\n" + hint.format("reader_actions")
+        after = group + "echo summary\n" + hint.format("wide_mail")
+        for command in ("bash scripts/ci/check-reader-actions.sh", 'read -ra targets <<< "$READER_TARGETS"'):
+            raw = before + group + command + "\n" + hint.format("webkit_selection") + after
+            with (
+                self.subTest(command=command),
+                patch.object(selector, "os", SimpleNamespace(environ={"GITHUB_REPOSITORY": REPO})),
+                patch.object(selector.subprocess, "check_output", return_value=raw.encode()),
+            ):
+                self.assertEqual(selector.reader_targets(job(APPLE, selector.READER)), ["webkit_selection"])
+
+    def test_reject_unrelated_runs_and_stale_jobs(self):
+        for source in (dict(event="pull_request"), dict(head_branch="topic"), dict(head_sha="c" * 40),
+                       dict(head_repository={"full_name": "fork/repo"})):
+            with self.subTest(source=source), self.assertRaises(SystemExit):
+                self.plan([job(APPLE, "Window tests", head_sha=source.get("head_sha", SHA))], source=source)
+        for fields in (dict(head_sha="c" * 40), dict(run_id=999), dict(run_attempt=2)):
+            with self.subTest(job=fields), self.assertRaises(SystemExit):
+                self.plan([job(APPLE, "Window tests", **fields)])
+
+    def test_reject_unverified_cases_and_paused_intel_picker(self):
+        for cases in ([], [CASE, CASE], ["unregistered"], ["share_picker_opens_and_dismisses"]):
+            with self.subTest(cases=cases), self.assertRaises(SystemExit):
+                self.plan([job(INTEL, "Window tests")], failed=cases)
+
+    def test_reject_unmatched_or_ambiguous_requests(self):
+        for request in ("windows@linux", "windows@apple windows@linux", "windows windows@apple",
+                        "windows windows", "windows\nGPUI-Retry: 123 windows",
+                        "windows\nGPUI-Gaps: apple-fonts", "windows\nmore text"):
+            with self.subTest(request=request), self.assertRaises(SystemExit):
+                self.plan([job(APPLE, "Window tests")], request)
+        with self.assertRaises(SystemExit):
+            self.plan([job(APPLE, conclusion="success")])
+
+
+if __name__ == "__main__":
+    unittest.main()

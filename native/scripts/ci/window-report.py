@@ -28,6 +28,20 @@ MENU_MARKERS = {
     "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
 }
 DRIVERS = {
+    "the_list_pages_scopes_filters_and_refreshes_like_the_app": ("[list-e2e]", {
+        "[list-e2e] after retrying the second page": "page_retry",
+        "[list-e2e] after J at the end": "keyboard_page",
+        "[list-e2e] acct-team Inbox, two pages": "account_page",
+        "[list-e2e] acct-team Inbox refreshed": "search_refresh",
+        "[list-e2e] reader: skeleton": "stale_read",
+        "[list-e2e] reader: opened again": "prefetch",
+        "[list-e2e] reader: trimming": "trim",
+        "[list-e2e] reader: an overtaken": "search_drop",
+        "[list-e2e] reader: one outside": "outside_list",
+        "[list-e2e] a refresh mid-page": "refresh_paging",
+        "[list-e2e] narrow: ": "resize",
+        "[list-e2e] narrow start: ": "narrow_start",
+    }),
     # Each milestone starts the next calendar check, which can also fail
     # without a FAIL line if the wrapper loses contact with the app.
     "the_calendar_chooses_days_within_the_limit_and_follows_the_field": ("[calendar-e2e]", {
@@ -47,6 +61,18 @@ DRIVERS = {
     }),
     "share_picker_opens_and_dismisses": ("[text-menu]", MENU_MARKERS),
     "a_text_fields_menu_holds_webkits_items_and_edits_as_they_do": ("[text-menu]", MENU_MARKERS),
+    "typing_is_checked_and_substituted_as_webkit_does": ("[spelling]", {
+        "[spelling] subject typed:": "subject_typed",
+        "[spelling] opening a menu to choose Ignore Spelling": "open_ignore_menu",
+        "[spelling] menu for Ignore Spelling:": "ignore_menu",
+        "[spelling] subject ignored:": "subject_ignored",
+        "[spelling] body typed:": "body_typed",
+        "[spelling] opening a menu to choose Spelling and Grammar/Check Spelling While Typing": "open_toggle_menu",
+        "[spelling] menu for Spelling and Grammar/Check Spelling While Typing:": "toggle_menu",
+        "[spelling] body unchecked:": "body_unchecked",
+        "[spelling] body on again:": "body_on_again",
+        "[spelling] body typed again:": "body_typed_again",
+    }),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
         "[palette-check] accounts ": "accounts",
         "[palette-check] scale entering ": "entrance",
@@ -122,6 +148,49 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[palette-check]": {
+        "a conversation opens": "initial_conversation",
+        "⌘K opens the palette": "open",
+        "the palette's entrance ends": "entrance",
+        "the palette's exit ends": "exit",
+        "进入逐封处理 starts the flow": "flow",
+        # last_marker distinguishes the flow search from expanding a scoped search.
+        "包裹 in all mailboxes": "all_accounts_search",
+        "a hit from the flow": "flow_hit",
+        "切换到 the other mailbox": "other_account",
+        "包裹 in the other mailbox": "scoped_search",
+        "a hit in another mailbox": "other_account_hit",
+        "lumen": "initial_query",
+        "lumen again": "repeated_query",
+        "切换到 全部邮箱": "all_accounts",
+        "待办事项 shows": "todos",
+        "migration": "older_search",
+        "a hit on an older message, from 待办事项": "older_hit",
+        "新手引导 starts the tour": "tour",
+    },
+    "[list-e2e]": {
+        "unified Inbox at start": "initial_list",
+        "the folders and counts": "folders",
+        "automatic second page started": "page_start",
+        "the failed page was reported": "page_error",
+        "the retry button loaded page two": "page_retry",
+        "J at the end": "keyboard_page",
+        "the search hit opened": "search_hit",
+        "acct-team Inbox refreshed": "search_refresh",
+        "A ready for delivery": "a_ready",
+        "B ready for delivery": "b_ready",
+        "B read": "b_read",
+        "the neighbours read ahead": "prefetch",
+        "the one outside the list": "outside_list",
+        "the conversation opened marked read": "mark_read",
+        "the refresh started while the page is read": "refresh_during_page",
+        "the page after a refresh mid-page": "page_after_refresh",
+        "the refresh under way": "refresh_start",
+        "the page after a refresh it waited for": "queued_page",
+        "the window narrowed": "resize",
+        "narrow start: unified Inbox": "narrow_unified",
+        "narrow start: acct-work Inbox": "narrow_account",
+    },
     "[oauth-e2e]": {
         "the same mailbox synced and indexed the message after renewal": "renewal_sync",
         "已重新授权, and the mailbox no longer waits": "reauthorization",
@@ -140,6 +209,28 @@ WAITS = {
         "the typed question was answered": "answer", "the retry was answered": "retry",
         "the long mail is listed": "long_mail", "the picture mail is listed": "picture_mail",
     },
+}
+
+
+# Match only fixed failure descriptions, excluding field values, marks and guesses.
+SPELLING_FAILURES = {
+    "the main window closed": "main_closed",
+    "no compose window opened": "compose_open",
+    "the compose window closed": "compose_closed",
+    "typed": "subject_typed",
+    "the subject wasn't drawn": "subject_bounds",
+    "no menu opened to choose Ignore Spelling": "ignore_menu",
+    "the guesses for wrold are": "guesses",
+    "no Ignore Spelling and Learn Spelling after the guesses": "ignore_items",
+    "ignored": "subject_ignored",
+    "body typed": "body_typed",
+    "the body wasn't drawn": "body_bounds",
+    "no menu opened to choose Spelling and Grammar/Check Spelling While Typing": "toggle_menu",
+    "Check Spelling While Typing is still on": "disable",
+    "body unchecked": "body_unchecked",
+    "Check Spelling While Typing is still off": "enable",
+    "on again": "body_on_again",
+    "typed again": "body_typed_again",
 }
 
 
@@ -202,12 +293,50 @@ def report(lines):
                     current = None  # The rest is the wrapper's duplicate debug dump.
             elif current in panics:
                 # Only the first line of the wrapper's assertion can carry its exit status.
+                if prefix == "[list-e2e]":
+                    if demo := re.match(r"^list-e2e(-narrow)?: ", line):
+                        mode = "narrow" if demo[1] else "wide"
+                        if mode == "narrow" and info.get("mode") != "narrow":
+                            info.clear()  # Second child exited without producing output.
+                        info["mode"] = mode
+                        line = line[demo.end():]
+                    elif line.startswith("the app did not finish:"):
+                        info["result"] = "timeout"
+                elif prefix == "[spelling]":
+                    if line == "--demo spelling-e2e did not finish in 90s; it printed:":
+                        info["result"] = "timeout"
+                    line = line.removeprefix("the client failed: ")
                 status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:
                     info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
                 if prefix == "[text-menu]" and line == "--demo text-menu-e2e did not finish in 90s":
                     info["result"] = "timeout"
                 current = None
+            elif prefix == "[list-e2e]" and line.startswith(prefix):
+                # The same test launches two processes. Keep the first PASS
+                # separate from the second child's waits and last milestone.
+                if info.get("result") == "pass_marker":
+                    info.clear()
+                    info["mode"] = "narrow"
+                info.setdefault("mode", "wide")
+                if line == "[list-e2e] PASS":
+                    info["result"] = "pass_marker"
+                elif line.startswith("[list-e2e] FAIL:"):
+                    info["result"] = "failed"
+                    if wait := re.match(r"\[list-e2e\] FAIL: (?:timed out|the list did not settle): ([^(]+)", line):
+                        info["result"] = "timeout"
+                        stage = WAITS[prefix].get(wait[1].rstrip())
+                        if stage:
+                            info["failed_wait"] = stage
+                elif delayed := re.fullmatch(
+                        r"\[list-e2e\] delayed ([AB]): newer=(true|false), selected=(true|false), waiting=(true|false)", line):
+                    info["delayed"] = dict(read=delayed[1], newer=delayed[2] == "true",
+                                           selected=delayed[3] == "true", waiting=delayed[4] == "true")
+                else:
+                    for marker, label in markers.items():
+                        if line.startswith(marker):
+                            info["last_marker"] = label
+                            break
             elif line.startswith(prefix + " FAIL:"):
                 info["result"] = "timeout" if line.startswith(prefix + " FAIL: timed out") else "failed"
                 timeout = prefix + " FAIL: timed out waiting for"
@@ -216,6 +345,15 @@ def report(lines):
                     stage = WAITS.get(prefix, {}).get(wait)
                     if stage:
                         info["failed_wait"] = stage
+                elif line.startswith("[palette-check] FAIL: timed out: "):
+                    # open_hit appends the reader's thread and message IDs.
+                    wait = line.partition("timed out: ")[2].partition("; reader ")[0]
+                    if stage := WAITS[prefix].get(wait):
+                        info["failed_wait"] = stage
+                elif prefix == "[spelling]":
+                    reason = line.removeprefix("[spelling] FAIL: ").partition(": ")[0].partition(" [")[0]
+                    if stage := SPELLING_FAILURES.get(reason):
+                        info["failed_stage"] = stage
                 elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
                     info["failed_wait"] = "hurried_button"
                 elif line.startswith("[ai-e2e] FAIL: no AI 草稿 bar on the reply:"):

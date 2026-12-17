@@ -716,6 +716,20 @@ fn reader_shows(app: &WaftApp) -> Option<String> {
     app.reader.thread.as_ref().map(|v| v.thread_id.clone())
 }
 
+async fn wait_for_reply(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, label: &str, id: &str) -> Step<()> {
+    let what = format!("{label} ready for delivery");
+    let result = wait_until(this, cx, &what, |app| app.detail.delayed_reply_ready()).await;
+    if result.is_err() {
+        let _ = this.update(cx, |app, _| {
+            let newer = app.detail.delayed_reply_superseded();
+            let selected = app.selected.as_deref() == Some(id);
+            let waiting = app.reader_waits();
+            println!("[list-e2e] delayed {label}: newer={newer}, selected={selected}, waiting={waiting}");
+        });
+    }
+    result
+}
+
 /// The reader's reads (app/detail.rs): in the background with the skeleton meanwhile, a
 /// result for a conversation no longer open dropped (but kept in memory), a conversation
 /// opened again shown at once from memory, the neighbours read ahead, a search hit dropped
@@ -733,8 +747,13 @@ async fn reader_reads(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWin
         .update(cx, |app, cx| {
             app.detail.delay = Some(Duration::from_millis(300));
             app.select_thread(&a);
+            let release = app.detail.hold_delayed_reply(&a, false);
+            let skeleton = app.reader_waits() && app.reader.thread.is_none();
+            // Reproduce a refresh of A before the worker drains the queue.
+            // The real replacement read must reach the same delivery gate.
+            app.load_thread();
             cx.notify();
-            (app.detail.hold_delayed_reply(), app.reader_waits() && app.reader.thread.is_none())
+            (release, skeleton && app.reader_waits() && app.reader.thread.is_none())
         })
         .map_err(gone)?;
     if !waits {
@@ -742,16 +761,16 @@ async fn reader_reads(this: &WeakEntity<WaftApp>, core: &Core, cx: &mut AsyncWin
     }
     // The worker coalesces queued reads. Let it finish reading A before selecting B,
     // then hold B's reply so even a slow frame sees the state after A alone arrived.
-    wait_until(this, cx, "A ready for delivery", |app| app.detail.delayed_reply_ready()).await?;
+    wait_for_reply(this, cx, "A", &a).await?;
     let release_b = this
         .update(cx, |app, cx| {
             app.select_thread(&b);
             cx.notify();
-            app.detail.hold_delayed_reply()
+            app.detail.hold_delayed_reply(&b, false)
         })
         .map_err(gone)?;
     release_a.send(()).map_err(|_| "A read stopped before delivery")?;
-    wait_until(this, cx, "B ready for delivery", |app| app.detail.delayed_reply_ready()).await?;
+    wait_for_reply(this, cx, "B", &b).await?;
     let (selected_b, shown, waits, a_kept) = this
         .update(cx, |app, _| {
             let selected_b = app.selected.as_deref() == Some(b.as_str());
