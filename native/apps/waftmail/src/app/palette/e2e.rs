@@ -10,6 +10,7 @@
 
 use std::time::{Duration, Instant};
 
+use futures::{channel::oneshot, FutureExt};
 use gpui::{AsyncWindowContext, Keystroke, WeakEntity};
 use waftmail_core::models::SearchResultItem;
 
@@ -80,16 +81,74 @@ fn highlighted(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<
     this.update(cx, |app, _| app.palette_active().map(str::to_owned)).map_err(gone)
 }
 
+#[derive(Clone, Copy)]
+enum SearchNotice {
+    Answer,
+    Failed,
+    Changed,
+}
+
+/// A busy foreground queue can resume the waiter after both the answer and the timer.
+/// Judge the first notification by the time it was observed, even when both are ready.
+async fn wait_for_answer(
+    received: oneshot::Receiver<(Instant, SearchNotice)>,
+    due: Instant,
+    timeout: impl std::future::Future<Output = ()>,
+    what: &str,
+) -> Step<()> {
+    let mut received = received.fuse();
+    let mut timeout = Box::pin(timeout.fuse());
+    let (at, notice) = futures::select_biased! {
+        answer = received => answer.map_err(|_| "the window closed")?,
+        _ = timeout => return Err(format!("timed out: {what}")),
+    };
+    if at > due {
+        return Err(format!("timed out: {what}"));
+    }
+    match notice {
+        SearchNotice::Answer => Ok(()),
+        SearchNotice::Failed => Err(format!("{what}: the search failed")),
+        SearchNotice::Changed => Err(format!("{what}: the palette or request changed while waiting")),
+    }
+}
+
 /// The search answered what is typed now; its results.
 async fn results(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: &str) -> Step<Vec<SearchResultItem>> {
     let (input, key) = this.update(cx, |app, cx| {
         Some((app.palette.as_ref()?.input.entity_id(), app.palette_search_key(cx)?))
     }).map_err(gone)?.ok_or("no palette search to wait for")?;
-    let same_request = |app: &WaftApp, cx: &gpui::App| {
+    let same_request = move |app: &WaftApp, cx: &gpui::App| {
         app.palette_open() && app.palette.as_ref().is_some_and(|p| p.input.entity_id() == input)
             && app.palette_search_key(cx).as_ref() == Some(&key)
     };
-    wait_until(this, cx, what, |app, cx| !same_request(app, cx) || app.palette_current(cx).is_some()).await?;
+    let due = Instant::now() + Duration::from_secs(10);
+    // palette_answered notifies this entity. Leave its queue free to deliver the answer
+    // instead of submitting a window update every 5 ms. Also handle an existing answer.
+    let (send, received) = oneshot::channel();
+    let send = std::rc::Rc::new(std::cell::Cell::new(Some(send)));
+    let matches = same_request.clone();
+    let observe = move |app: &WaftApp, cx: &gpui::App| {
+        let notice = if !matches(app, cx) {
+            SearchNotice::Changed
+        } else {
+            match app.palette_current(cx) {
+                None => return,
+                Some(None) => SearchNotice::Failed,
+                Some(Some(_)) => SearchNotice::Answer,
+            }
+        };
+        if let Some(sender) = send.take() {
+            let _ = sender.send((Instant::now(), notice));
+        }
+    };
+    let watch = this.update(cx, move |app, cx| {
+        let on_change = observe.clone();
+        let watch = cx.observe_self(move |app, cx| on_change(app, cx));
+        observe(app, cx);
+        watch
+    }).map_err(gone)?;
+    wait_for_answer(received, due, crate::deadline::until(cx.background_executor(), due), what).await?;
+    drop(watch);
     this.update(cx, |app, cx| {
         if !same_request(app, cx) {
             return Err(format!("{what}: the palette or request changed while waiting"));
@@ -100,6 +159,16 @@ async fn results(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, what: 
         }
     })
     .map_err(gone)?
+}
+
+fn expect_scope(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, account: Option<&str>) -> Step<()> {
+    let correct = this.update(cx, |app, cx| {
+        app.palette_search_key(cx).is_some_and(|key| key.0.as_deref() == account && key.1 == "包裹")
+    }).map_err(gone)?;
+    if !correct {
+        return Err("the palette searched the wrong query or mailbox scope".into());
+    }
+    Ok(())
 }
 
 fn lines(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<Vec<String>> {
@@ -322,6 +391,8 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
     open(this, cx).await?;
     typed(this, cx, "包裹").await?;
+    expect_scope(this, cx, Some(&other.0))?;
+    println!("[palette-check] scoped query confirmed");
     let none = results(this, cx, "包裹 in the other mailbox").await?;
     let shown = lines(this, cx)?;
     println!("[palette-check] 包裹 in {}: {shown:?}", other.0);
@@ -332,6 +403,8 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
         return Err(format!("在全部账号中搜索 should be highlighted, not {:?}", highlighted(this, cx)?));
     }
     key(cx, "enter").await?;
+    expect_scope(this, cx, None)?;
+    println!("[palette-check] expanded query confirmed");
     let everywhere = results(this, cx, "包裹 in all mailboxes").await?;
     let shown = lines(this, cx)?;
     println!("[palette-check] 在全部账号中搜索: {shown:?}");
@@ -399,4 +472,36 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     wait_until(this, cx, "新手引导 starts the tour", |app, _| app.tour.phase == super::super::tour::Phase::Tour && !app.palette_open()).await?;
     println!("[palette-check] 新手引导: the tour shows");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::{executor::block_on, future::ready};
+
+    #[test]
+    fn palette_search_uses_the_notification_time_when_both_futures_are_ready() {
+        let due = Instant::now();
+        let check = |at, notice| {
+            let (send, received) = oneshot::channel();
+            assert!(send.send((at, notice)).is_ok());
+            block_on(wait_for_answer(received, due, ready(()), "search"))
+        };
+        assert!(check(due, SearchNotice::Answer).is_ok());
+        assert_eq!(check(due + Duration::from_millis(1), SearchNotice::Answer).unwrap_err(), "timed out: search");
+        assert_eq!(check(due, SearchNotice::Changed).unwrap_err(), "search: the palette or request changed while waiting");
+        assert_eq!(check(due, SearchNotice::Failed).unwrap_err(), "search: the search failed");
+    }
+
+    #[test]
+    fn palette_search_without_an_answer_times_out() {
+        let (_send, received) = oneshot::channel();
+        let result = block_on(wait_for_answer(received, Instant::now(), ready(()), "search"));
+        assert_eq!(result.unwrap_err(), "timed out: search");
+
+        let (send, received) = oneshot::channel();
+        drop(send);
+        let result = block_on(wait_for_answer(received, Instant::now(), ready(()), "search"));
+        assert_eq!(result.unwrap_err(), "the window closed");
+    }
 }

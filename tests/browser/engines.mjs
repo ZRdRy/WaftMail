@@ -180,6 +180,16 @@ export async function launchChromium(executable) {
     let serial = 0;
     const waiting = new Map();
     const applicationErrors = [];
+    let disconnected;
+    const disconnect = (reason) => {
+      disconnected ??= reason;
+      for (const request of waiting.values()) request.fail(disconnected);
+      waiting.clear();
+    };
+    socket.addEventListener("close", () => disconnect("socket closed"));
+    socket.addEventListener("error", () => disconnect("socket error"));
+    child.once("exit", () => disconnect("browser exited"));
+    child.once("error", () => disconnect("browser process error"));
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
       if (message.method === "Runtime.exceptionThrown") {
@@ -188,16 +198,24 @@ export async function launchChromium(executable) {
       }
       const answer = waiting.get(message.id);
       if (!answer) return;
-      waiting.delete(message.id);
-      if (message.error) answer.reject(new Error(message.error.message));
+      if (message.error) answer.fail("protocol error");
       else answer.resolve(message.result);
     });
-    const send = (method, params = {}) =>
-      new Promise((resolve, reject) => {
-        const id = ++serial;
-        waiting.set(id, { resolve, reject });
-        socket.send(JSON.stringify({ id, method, params }));
+    const send = (method, params = {}) => {
+      const id = ++serial;
+      const label = "Chromium " + method;
+      const response = new Promise((resolve, reject) => {
+        const fail = (reason) => reject(new Error(label + ": " + reason));
+        if (disconnected || socket.readyState !== WebSocket.OPEN) return fail(disconnected ?? "socket not open");
+        waiting.set(id, { resolve, fail });
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch {
+          fail("send failed");
+        }
       });
+      return withTimeout(response, START_TIMEOUT_MS, label).finally(() => waiting.delete(id));
+    };
 
     const session = {
       async startErrorCapture() {

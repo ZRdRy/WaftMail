@@ -29,17 +29,81 @@ def job(name, *steps, **changes):
                 steps=[dict(name=s, conclusion="failure") for s in steps]) | changes
 
 
+def mail_job(**step_changes):
+    step = dict(number=20, name="Verify mail certificate diagnostics, reply quoting, address entry and AI drafts",
+                status="completed", conclusion="cancelled",
+                started_at="2026-12-17T08:41:45Z", completed_at="2026-12-17T09:33:52Z")
+    return job(APPLE, conclusion="cancelled", started_at="2026-12-17T08:38:40Z",
+               completed_at="2026-12-17T09:34:02Z",
+               steps=[step | step_changes, dict(name="Later check", conclusion="skipped")]) | {"name": APPLE}
+
+
+class MailTapTest(unittest.TestCase):
+    def setUp(self):
+        self.tap = "\n".join([
+            "TAP version 13",
+            *(f"    ok {i} - {name}" for i, name in enumerate(selector.mail_ui.NESTED, 1)),
+            "    1..2",
+            *(f"ok {i} - Chromium: {name} example" for i, name in enumerate(selector.mail_ui.SCENARIOS, 1)),
+            "1..6", "# tests 8", "# suites 0", "# pass 8", "# fail 0",
+            "# cancelled 0", "# skipped 0", "# todo 0", "# duration_ms 1500.2",
+        ])
+        command = ("##[group]Run node .github/scripts/run-ui-test.mjs --test-reporter=tap\n"
+                   "tests/browser/mail-interactions.test.mjs\nif (passed != 6) exit 1\n##[endgroup]\n")
+        record = command + self.tap + "\n##[error]Process completed with exit code 1."
+        self.log = "\n".join("2026-12-17T09:38:00.000Z " + line for line in record.splitlines())
+
+    def test_six_roots_including_two_nested_assertions(self):
+        self.assertIn("8 passed", selector.mail_ui.recheck(self.log))
+        self.assertIn("8 passed", selector.mail_ui.verify("TAP version 13\nnot ok 1\n" + self.tap))
+
+    def test_no_failed_incomplete_or_unrelated_coverage(self):
+        for token in ("    ok 1 - ", "Chromium: AI polish", "1..6", "1..2", "# pass 8",
+                      "# fail 0", "# skipped 0", "# todo 0", "# cancelled 0", "# duration_ms"):
+            with self.subTest(token=token), self.assertRaises(SystemExit):
+                selector.mail_ui.verify(self.tap.replace(token, "invalid"))
+        with self.assertRaises(SystemExit):
+            selector.mail_ui.verify(self.tap + "\nTAP version 13\nnot ok 1")
+
+    def test_recheck_only_the_isolated_count_error(self):
+        for record in (self.log * 2, self.log.replace("passed != 6", "other"),
+                       self.log.replace("exit code 1.", "exit code 2."),
+                       self.log.replace("##[error]", "other error\n##[error]")):
+            with self.assertRaises(SystemExit):
+                selector.mail_ui.recheck(record)
+
+    def test_reject_intervening_revision_or_different_failure(self):
+        source = dict(event="push", path=".github/workflows/native.yml", status="completed",
+                      conclusion="failure", head_branch="codex/gpui-acceptance-20261214",
+                      head_sha=SHA, run_attempt=1, id=123)
+        row = job(APPLE, "other") | {
+            "name": "Failed checks · Chromium mail interactions (Apple silicon)"}
+        with (patch.object(selector, "os", SimpleNamespace(environ={"GITHUB_SHA": FIX})),
+              patch.object(selector, "selector_only", return_value=True),
+              patch.object(selector, "commit_info", return_value=("tree", [SHA])) as info):
+            with self.assertRaises(SystemExit):
+                selector.recheck_mail_tap(source, [row])
+            info.return_value = ("tree", ["c" * 40])
+            with self.assertRaises(SystemExit):
+                selector.recheck_mail_tap(source, [row | {"steps": job(APPLE, selector.MAIL_UI_STEP)["steps"]}])
+
+
 class RetryPlanTest(unittest.TestCase):
     def plan(self, jobs, request="windows", *, failed=(CASE,), source=None, pr=None, key="matrix",
-             parent_tree="2"):
+             parent_tree="2", parent=SHA, changes=None):
         run = dict(id=123, head_sha=SHA, run_attempt=1, head_branch="main", event="push",
                    head_repository={"full_name": REPO}, path=".github/workflows/ci.yml")
         run.update(source or {})
         responses = {"runs/123": run, "runs/123/jobs?per_page=100": dict(jobs=jobs, total_count=len(jobs))}
         report = dict(failed=list(failed), passed=[], ignored=[], skipped=[],
                       counts=dict(failed=len(failed), passed=0, ignored=0))
-        git = [f"tree {'1' * 40}\nparent {SHA}\n\n".encode(),
-               f"tree {parent_tree * 40}\n\n".encode() if request else b"native/scripts/ci/failed-checks.py\0"]
+        base = f"parent {SHA}\n" if parent != SHA else ""
+        git = [f"tree {'1' * 40}\nparent {parent}\n\n".encode(),
+               f"tree {parent_tree * 40}\n{base}\n".encode() if request else b"native/scripts/ci/failed-checks.py\0"]
+        if request == "mail-ui@apple":
+            if changes is None:
+                changes = f":100644 100644 {'3' * 40} {'4' * 40} M\t.github/scripts/run-ui-test.mjs\n".encode()
+            git.append(changes)
         with tempfile.TemporaryDirectory() as directory:
             event, output, summary = (Path(directory) / name for name in ("event", "output", "summary"))
             message = f"Fix\n\nGPUI-Retry: 123 {request}\n" if request else "Update retry selector"
@@ -53,12 +117,18 @@ class RetryPlanTest(unittest.TestCase):
                 patch.object(selector, "report", return_value=report) as read_report,
                 patch.object(selector, "reader_targets", return_value=["wide_mail"]),
                 patch.object(selector.failed_units, "validated", return_value=UNITS),
-                patch.object(selector.subprocess, "check_output", side_effect=git),
+                patch.object(selector.subprocess, "check_output", side_effect=git) as check_output,
             ):
                 selector.plan()
             self.reports = read_report.call_args_list
             if pr or not request:
                 self.assertFalse(output.exists() and output.read_text().strip())
+                return
+            if request == "mail-ui@apple":
+                self.assertEqual(output.read_text(), "mail_ui_apple=true\n")
+                self.assertFalse(self.reports)
+                self.assertEqual(check_output.call_args.args[0][-5:],
+                                 [SHA, FIX, "--", ".github/scripts/run-ui-test.mjs", "tests/browser/engines.mjs"])
                 return
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(list(outputs), [key])
@@ -107,6 +177,57 @@ class RetryPlanTest(unittest.TestCase):
     def test_same_head_pr_owns_the_check(self):
         self.plan([job(APPLE, "Window tests")], pr=42)
         self.assertFalse(self.reports)
+
+    def test_mail_ui_only_retries_the_apple_platform_group(self):
+        jobs = [mail_job(), job(APPLE, "Window tests", id=457), job(LINUX, selector.UNIT, id=458)]
+        self.plan(jobs, "mail-ui@apple")
+        self.plan(jobs, "mail-ui@apple", pr=42)
+        self.assertFalse(self.reports)
+
+    def test_mail_ui_requires_the_exact_platform_and_step(self):
+        row = mail_job()
+        for jobs in ([row | {"name": "GPUI / " + APPLE}], [row | {"name": INTEL}],
+                     [row, row], [row | {"steps": row["steps"] * 2}],
+                     [mail_job(name=selector.MAIL_UI_STEP + " (other)")]):
+            with self.subTest(jobs=jobs), self.assertRaises(SystemExit):
+                self.plan(jobs, "mail-ui@apple")
+
+    def test_mail_ui_rejects_unrelated_runs_and_attempts(self):
+        for source in (dict(id=321), dict(event="pull_request"), dict(head_branch="topic"),
+                       dict(head_repository={"full_name": "fork/repo"}), dict(path=".github/workflows/native.yml")):
+            with self.subTest(source=source), self.assertRaises(SystemExit):
+                self.plan([mail_job()], "mail-ui@apple", source=source)
+        for fields in (dict(head_sha="c" * 40), dict(run_id=999), dict(run_attempt=2)):
+            with self.subTest(job=fields), self.assertRaises(SystemExit):
+                self.plan([mail_job() | fields], "mail-ui@apple")
+
+    def test_mail_ui_requires_a_direct_browser_fix(self):
+        mode_only = f":100644 100755 {'3' * 40} {'3' * 40} M\ttests/browser/engines.mjs\n".encode()
+        for opts in (dict(parent_tree="1"), dict(parent="c" * 40), dict(changes=b""), dict(changes=mode_only)):
+            with self.subTest(opts=opts), self.assertRaises(SystemExit):
+                self.plan([mail_job()], "mail-ui@apple", **opts)
+
+    def test_mail_ui_requires_completed_timeout_evidence(self):
+        for fields in (dict(conclusion="success"), dict(conclusion="skipped"), dict(status="in_progress"),
+                       dict(started_at=None), dict(completed_at="bad timestamp")):
+            for row in (mail_job() | fields, mail_job(**fields)):
+                with self.subTest(row=row), self.assertRaises(SystemExit):
+                    self.plan([row], "mail-ui@apple")
+
+    def test_mail_ui_rejects_short_or_misaligned_cancellations(self):
+        for row in (mail_job() | {"started_at": "2026-12-17T08:40:00Z"},
+                    mail_job(started_at="2026-12-17T09:32:00Z"),
+                    mail_job(started_at="2026-12-17T08:30:00Z"),
+                    mail_job(completed_at="2026-12-17T09:34:03Z"),
+                    mail_job(completed_at="2026-12-17T09:32:00Z")):
+            with self.subTest(row=row), self.assertRaises(SystemExit):
+                self.plan([row], "mail-ui@apple")
+
+    def test_mail_ui_must_be_requested_alone(self):
+        for scope in ("mail-ui", "mail-ui@intel", "mail-ui@apple windows", "unit mail-ui@apple",
+                      "mail-ui@apple mail-ui@apple", "mail-ui@apple\nGPUI-Gaps: apple-fonts"):
+            with self.subTest(scope=scope), self.assertRaises(SystemExit):
+                self.plan([mail_job()], scope)
 
     def test_artifact_must_match_job_revision_time_and_digest(self):
         source = job(APPLE, "Window tests", started_at="2026-12-17T00:00:01Z")

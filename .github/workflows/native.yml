@@ -38,6 +38,7 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix }}
       packages: ${{ steps.select.outputs.packages }}
       policy: ${{ steps.select.outputs.policy }}
+      mail_ui_apple: ${{ steps.select.outputs.mail_ui_apple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +52,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 native/scripts/ci/failed-checks.py
+
+  mail-ui-apple:
+    name: Failed checks · Chromium mail interactions (Apple silicon)
+    needs: select
+    if: needs.select.outputs.mail_ui_apple == 'true'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      # The reply, sorting and certificate fixtures read the built CSS in dist/assets.
+      - run: pnpm build
+      - name: Verify mail certificate diagnostics, reply quoting, address entry and AI drafts
+        shell: bash
+        env:
+          WAFT_REQUIRE_BROWSER: "1"
+        run: |
+          node .github/scripts/run-ui-test.mjs --test-reporter=tap \
+            --test-name-pattern '^Chromium: (certificate errors|reply quote|address entry|AI polish|an AI reply|a stopped sorting pass)' \
+            tests/browser/mail-interactions.test.mjs | tee "$RUNNER_TEMP/mail-ui.tap"
+          python3 -B native/scripts/ci/mail_ui.py "$RUNNER_TEMP/mail-ui.tap"
 
   signing-policy:
     needs: select
