@@ -1,4 +1,5 @@
 """Select exact regressions from verified workflow results. No shell commands from commits."""
+from datetime import datetime, timedelta
 import hashlib
 import io
 import json
@@ -26,6 +27,8 @@ WINDOW = "Window tests"
 UNIT = "Test the mail core, reader, editor and app"
 FIXED = "Require both WebKit layout comparisons for GPUI acceptance"
 READER = "Verify selection, quoted history and fitted mail with this Mac's WebKit"
+MAIL_UI_STEP = "Verify mail certificate diagnostics, reply quoting, address entry and AI drafts"
+MAIL_UI_PATHS = (".github/scripts/run-ui-test.mjs", "tests/browser/engines.mjs")
 CHECKS = {WINDOW: "windows", UNIT: "unit", FIXED: "fixed", "Fixed WebKit boxes": "fixed", READER: "reader"}
 TEST_PACKAGE = {"Build and bundle the test flavour", "Install, start and uninstall the test flavour"}
 PRODUCTION_PACKAGE = "Build, bundle and inspect the production flavour"
@@ -243,16 +246,60 @@ def check_main_parent(source, requested):
     tree, parents = commit_info(os.environ["GITHUB_SHA"])
     require(len(parents) == 1, "Expected one parent for the fix")
     parent_tree, base = commit_info(parents[0])
+    if requested == {"mail-ui@apple"}:
+        require(tree != parent_tree and parents == [source["head_sha"]],
+                "Expected a mail UI fix directly on the verified main revision")
+        # Compare blob IDs without fetching file contents into the sparse checkout.
+        changes = subprocess.check_output([
+            "git", "diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=M",
+            parents[0], os.environ["GITHUB_SHA"], "--", *MAIL_UI_PATHS,
+        ])
+        require(any(old != new for _, _, old, new, _, _ in map(bytes.split, changes.splitlines())),
+                "Expected a change to the mail UI runner or browser engine")
+        return
     require(tree != parent_tree and (parents == [source["head_sha"]] or
             (base == [source["head_sha"]] and selector_only(parents[0]))),
             "Expected a changed fix directly on the verified main revision")
+
+
+def select_mail_ui(source, jobs):
+    """Only the platform job can establish a Chromium timeout, never a GPUI job."""
+    matches = [job for job in jobs if job["name"] == "macOS (Apple silicon)"]
+    require(len(matches) == 1, "Expected one Apple silicon platform job")
+    job = matches[0]
+    require(job["head_sha"] == source["head_sha"] and job["run_id"] == source["id"]
+            and job["run_attempt"] == source["run_attempt"], "Unexpected mail UI job or attempt")
+    steps = [step for step in job.get("steps", []) if step["name"] == MAIL_UI_STEP]
+    require(len(steps) == 1, "Expected one mail UI step")
+    step = steps[0]
+    require(all(item.get("status") == "completed" and item.get("conclusion") in ("cancelled", "timed_out")
+                for item in (job, step)), "Expected the cancelled mail UI step and platform job")
+    try:
+        started, finished, step_start, step_end = (
+            datetime.strptime(item[key], "%Y-%m-%dT%H:%M:%SZ")
+            for item in (job, step) for key in ("started_at", "completed_at")
+        )
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("Missing or invalid mail UI timestamps") from None
+    # Exclude superseded runs. The step must occupy most of the 55-minute
+    # platform budget and end with the job, apart from runner cleanup.
+    require(started <= step_start and finished - started >= timedelta(minutes=55)
+            and step_end - step_start >= timedelta(minutes=50)
+            and timedelta() <= finished - step_end <= timedelta(minutes=1),
+            "No evidence of a mail UI step exhausting the platform timeout")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("mail_ui_apple=true", file=out)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(f"Run {source['id']}, job {job['id']}: Apple silicon Chromium mail interactions only. "
+              "Skipped steps and other jobs remain unverified.", file=out)
 
 
 def request(message):
     if "GPUI-Retry:" not in message:
         return None, set()
     match = re.fullmatch(
-        r"GPUI-Retry: ([1-9][0-9]*)((?: (?:windows|unit|reader|fixed|package)(?:@(?:apple|intel|windows|linux))?)*)",
+        r"GPUI-Retry: ([1-9][0-9]*)( mail-ui@apple|"
+        r"(?: (?:windows|unit|reader|fixed|package)(?:@(?:apple|intel|windows|linux))?)*)",
         message.rstrip().splitlines()[-1])
     require(match and message.count("GPUI-Retry:") == 1 and "GPUI-Inspect:" not in message,
             "Expected a single GPUI-Retry trailer on the last line")
@@ -291,6 +338,7 @@ def plan():
             and (source.get("head_repository") or {}).get("full_name") == os.environ["GITHUB_REPOSITORY"],
             "Unrelated source run")
     main_retry = source["path"] == ".github/workflows/ci.yml"
+    require(main_retry or requested != {"mail-ui@apple"}, "Mail UI requires a main CI push")
     if main_retry:
         check_main_parent(source, requested)
     else:
@@ -299,6 +347,8 @@ def plan():
                 and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]), "Invalid source run")
     jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
+    if requested == {"mail-ui@apple"}:
+        return select_mail_ui(source, jobs["jobs"])
     matrix, packages, selected, pending = [], [], set(), []
     for job in jobs["jobs"]:
         failed = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"}
