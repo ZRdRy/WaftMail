@@ -21,7 +21,9 @@ def gate(filename, job, *, step=None, **env):
     script = textwrap.dedent(block[0])
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "output"
-        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp,
+        # Negative fixtures intentionally print ::error::. Do not turn those
+        # commands into annotations on a successful selector self-check.
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp, capture_output=True,
                                 env=dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), **env))
         return result.returncode == 0, output.read_text() if output.exists() else ""
 

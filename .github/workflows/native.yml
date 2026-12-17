@@ -765,7 +765,8 @@ jobs:
         if: success() || failure()
         with:
           name: waftmail-native-screenshots-${{ matrix.target }}
-          path: ${{ runner.temp }}/waft-native-screenshots
+          # Some launchers redirect stdout/stderr beside the images.
+          path: ${{ runner.temp }}/waft-native-screenshots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
 
