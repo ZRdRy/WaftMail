@@ -15,7 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A fix can name the failed cases on its direct parent. A failed probe
+  # stops here. A successful probe still needs the whole protected CI.
+  pr-fix:
+    name: PR fix
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.head_ref == 'codex/gpui-acceptance-20261214' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/native.yml
+    with:
+      pr_probe: true
+
   platform:
+    needs: pr-fix
+    if: &after-probe >-
+      !cancelled() && (needs.pr-fix.result == 'skipped' ||
+      (needs.pr-fix.result == 'success' && needs.pr-fix.outputs.checked == 'true'))
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 55 }}
@@ -182,6 +201,8 @@ jobs:
         run: ./.github/scripts/test-windows-mail-tls.ps1
 
   native-client:
+    needs: pr-fix
+    if: *after-probe
     name: GPUI
     permissions:
       actions: read
@@ -191,13 +212,22 @@ jobs:
   verify:
     name: verify
     if: always()
-    needs: [platform, native-client]
+    needs: [pr-fix, platform, native-client]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all platform checks and GPUI installations
+        shell: bash
         env:
           PLATFORM_RESULT: ${{ needs.platform.result }}
           NATIVE_RESULT: ${{ needs.native-client.result }}
+          NATIVE_CHECKED: ${{ needs.native-client.outputs.checked }}
+          FIX_RESULT: ${{ needs.pr-fix.result }}
+          FIX_CHECKED: ${{ needs.pr-fix.outputs.checked }}
         run: |
+          if [[ "$FIX_RESULT" != skipped ]]; then
+            test "$FIX_RESULT" = success
+            test "$FIX_CHECKED" = true
+          fi
           test "$PLATFORM_RESULT" = success
           test "$NATIVE_RESULT" = success
+          test "$NATIVE_CHECKED" = true

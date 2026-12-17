@@ -117,10 +117,11 @@ pub(super) fn page_entrance(shown: Instant, now: Instant) -> (f32, f32, bool) {
 /// transition over 150 ms (0.01 ms under Reduce Motion, index.css), set off afresh by each new
 /// size. Whether it still moves.
 pub(super) fn preview_step(last: Option<Transition>, size: f32, now: Instant) -> (Transition, f32, bool) {
-    let mut tween = last.unwrap_or_else(|| Transition::at_rest(PREVIEW_TWEEN, size));
+    let at_rest = || Transition::at_rest(PREVIEW_TWEEN, size).with_distinct_endpoints();
+    let mut tween = last.unwrap_or_else(at_rest);
     if tween.target() != size {
         if crate::motion::reduced_motion() {
-            tween = Transition::at_rest(PREVIEW_TWEEN, size);
+            tween = at_rest();
         } else {
             tween.animate(size, now);
         }
@@ -1471,6 +1472,27 @@ mod tests {
         assert!(moving && opacity > 0.92 && opacity < 1. && rise > 0. && rise < 4.);
         assert_eq!(page_entrance(shown, shown + Duration::from_millis(140)), (1., 0., false));
         with_reduced_motion(true, || assert_eq!(page_entrance(shown, shown + Duration::from_millis(70)).1, 0.));
+    }
+
+    #[test]
+    fn preview_rounding_preserves_the_first_and_last_moving_frames() {
+        let now = Instant::now();
+        for (from, to) in [(13.5, 16.9), (16.9, 13.5)] {
+            let (rest, _, _) = preview_step(None, from, now);
+            let (tween, first, moving) = preview_step(Some(rest), to, now);
+            assert_eq!((first, moving), (from, true));
+            // The Windows window test sampled 29.4 microseconds before the end.
+            for ns in [1_000, 149_970_600, 149_999_000] {
+                let (_, size, moving) = preview_step(Some(tween), to, now + Duration::from_nanos(ns));
+                assert!(moving && size > from.min(to) && size < from.max(to), "{ns} ns: {size}");
+            }
+            assert_eq!(tween.sample(now + Duration::from_millis(150)), (to, true));
+        }
+        let (rest, _, _) = preview_step(None, 13.5, now);
+        let adjacent = 13.5_f32.next_up();
+        let (tween, _, _) = preview_step(Some(rest), adjacent, now);
+        let (size, done) = tween.sample(now + Duration::from_millis(75));
+        assert!(!done && (size == 13.5 || size == adjacent));
     }
 
     #[test]
