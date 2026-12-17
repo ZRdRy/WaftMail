@@ -82,6 +82,13 @@ DRIVERS = {
         "[spelling] body on again:": "body_on_again",
         "[spelling] body typed again:": "body_typed_again",
     }),
+    "the_reader_exports_prints_and_opens_files_as_the_app_does": ("[reader-export-e2e]", {
+        "[reader-export-e2e] print:": "print",
+        "[reader-export-e2e] preview:": "preview",
+        "[reader-export-e2e] 已退订": "unsubscribe",
+        "[reader-export-e2e] the digest is archived": "archived",
+        "[reader-export-e2e] 撤销 brings the digest back": "undo_returned",
+    }),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
         "[palette-check] accounts ": "accounts",
         "[palette-check] scale entering ": "entrance",
@@ -159,6 +166,11 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[reader-export-e2e]": {
+        "已退订": "unsubscribe",
+        "the digest is archived": "archive",
+        "撤销 brings the digest back": "undo_archive",
+    },
     "[palette-check]": {
         "a conversation opens": "initial_conversation",
         "⌘K opens the palette": "open",
@@ -279,6 +291,84 @@ def calendar_failure(info, markers, line, wrapper):
                 break
 
 
+def palette_rows(info, key, raw):
+    # Only the two post-results() prints prove that the corresponding search
+    # returned. A deadline can also mean a late response. Count display rows,
+    # never copy their subjects, account IDs or message IDs into the report.
+    if len(raw) > 65536:
+        return
+    try:
+        rows = json.loads(raw)
+    except (ValueError, RecursionError):
+        return  # Rust Debug escaping is not always JSON.
+    if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
+        return
+    info[key] = dict(answered=True, rows=len(rows),
+                     mail_rows=sum(row.startswith("mail:") for row in rows),
+                     no_match="status 未找到匹配 “包裹” 的邮件" in rows,
+                     offer_all="search-all-accounts" in rows)
+
+
+def palette_failure(info, reason):
+    stage = {
+        "the list did not settle": "list_settle",
+        "the window closed": "window_closed",
+        "the open palette did not retain its input": "input",
+        "the palette did not schedule a search": "schedule",
+        "no palette search to wait for": "missing_request",
+        "the palette searched the wrong query or mailbox scope": "query_or_scope",
+        "one mailbox only": "missing_mailbox",
+        "lumen typed again showed its old answer at once": "stale_answer",
+    }.get(reason)
+    if stage:
+        info["failed_stage"] = stage
+    elif re.fullmatch(r"包裹 in [^:\s]+: \[.*\]", reason):
+        info["failed_stage"] = "scoped_rows"
+    elif reason.startswith("在全部账号中搜索 should be highlighted, not "):
+        info["failed_stage"] = "expand_selection"
+    elif reason.startswith("在全部账号中搜索 listed ["):
+        info["failed_stage"] = "expanded_rows"
+    elif reason.startswith("the hit opened in "):
+        info["failed_stage"] = "hit_mailbox"
+    else:
+        wait, _, error = reason.partition(": ")
+        stage = WAITS["[palette-check]"].get(wait)
+        if stage in ("scoped_search", "all_accounts_search", "initial_query", "repeated_query", "older_search"):
+            if error == "the search failed":
+                info.update(failed_stage=stage, search_error="failed")
+            elif error == "the palette or request changed while waiting":
+                info.update(failed_stage=stage, search_error="request_changed")
+
+
+def wrapper_failure(info, line):
+    # Read only the first line after a registered wrapper panic. Its status
+    # is independent of any FAIL or PASS marker emitted by the child.
+    line = line.removeprefix("the client failed: ")
+    if status := re.match(r"(exit status|exit code|signal): (-?[0-9]{1,10})\b", line):
+        info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
+    elif code := re.match(r"exit code: 0x([0-9a-fA-F]{1,8})\b", line):
+        info["exit_code"] = int(code[1], 16)
+    elif line.startswith("the app did not finish: [") or re.match(r"the app did not finish within [0-9]{1,5}s: \[", line):
+        info["wrapper_error"] = "timeout"
+    elif line == "no word from the app: timed out waiting on channel":
+        info["wrapper_error"] = "ipc_timeout"
+    elif line == "no word from the app: channel is empty and sending half is closed":
+        info["wrapper_error"] = "ipc_closed"
+    elif line.startswith("start the app: Os {"):
+        info["wrapper_error"] = "spawn"
+
+
+def palette_reader(info, snapshot):
+    # open_hit prints (selected, reader thread, focused message). Neither
+    # thread can be compared to the requested hit, which isn't printed.
+    option = r'(None|Some\("(?:[^"\\]|\\.)*"\))'
+    if len(snapshot) <= 2048 and (values := re.fullmatch(r"Ok\(\(" + ", ".join([option] * 3) + r"\)\)", snapshot)):
+        selected, thread, focused = values.groups()
+        info["reader"] = dict(selected=selected != "None", loaded=thread != "None", focused=focused != "None")
+        if selected != "None" and thread != "None":
+            info["reader"]["same_thread"] = selected == thread
+
+
 def report(lines):
     registry = Path(__file__).with_name("window-tests.txt").read_text(encoding="utf-8")
     tests = {}
@@ -288,15 +378,19 @@ def report(lines):
             tests[name] = target
     outcomes, panics = {}, {}
     drivers, current = {}, None
+    batch = []
     counts = dict(passed=0, failed=0, ignored=0)
     result = {"counts": counts, "skipped": [], "other_skips": 0}
     for raw in lines:
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw.strip())
+        if re.fullmatch(r"running [0-9]+ tests?", line):
+            batch = []
+            current = None
         section = re.fullmatch(r"---- (\S+) stdout ----", line)
         if section:
-            current = section[1] if section[1] in DRIVERS and section[1] in tests else None
+            current = section[1] if section[1] in tests else None
         if current:
-            prefix, markers = DRIVERS[current]
+            prefix, markers = DRIVERS.get(current, (None, {}))
             info = drivers.setdefault(current, {})
             if prefix == "[calendar-e2e]":
                 calendar_failure(info, markers, line, current in panics)
@@ -316,13 +410,12 @@ def report(lines):
                 elif prefix == "[spelling]":
                     if line == "--demo spelling-e2e did not finish in 90s; it printed:":
                         info["result"] = "timeout"
-                    line = line.removeprefix("the client failed: ")
-                status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
-                if status:
-                    info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
+                wrapper_failure(info, line)
                 if prefix == "[text-menu]" and line == "--demo text-menu-e2e did not finish in 90s":
                     info["result"] = "timeout"
                 current = None
+            elif prefix is None:
+                pass  # Only the wrapper is known for this registered case.
             elif prefix == "settings-ai-e2e:" and line.startswith("settings-ai-e2e: 清除密钥: "):
                 # The assertion combines the toast and field. Never publish the
                 # settings snapshot, which also contains the server address.
@@ -379,15 +472,26 @@ def report(lines):
                         info["failed_wait"] = stage
                 elif line.startswith("[palette-check] FAIL: timed out: "):
                     # open_hit appends the reader's thread and message IDs.
-                    wait = line.partition("timed out: ")[2].partition("; reader ")[0]
+                    wait, _, snapshot = line.partition("timed out: ")[2].partition("; reader ")
                     if stage := WAITS[prefix].get(wait):
                         info["failed_wait"] = stage
+                        if stage in ("flow_hit", "other_account_hit", "older_hit"):
+                            palette_reader(info, snapshot)
+                elif prefix == "[palette-check]":
+                    palette_failure(info, line.removeprefix("[palette-check] FAIL: "))
                 elif prefix == "[spelling]":
                     reason = line.removeprefix("[spelling] FAIL: ").partition(": ")[0].partition(" [")[0]
                     if stage := SPELLING_FAILURES.get(reason):
                         info["failed_stage"] = stage
                 elif line.startswith("[first-run-e2e] FAIL: the hurried scene took "):
                     info["failed_wait"] = "hurried_button"
+                    # Rust Duration prints up to nine fractional digits. Truncate
+                    # these seconds to milliseconds without floating-point rounding.
+                    if elapsed := re.fullmatch(
+                            r"\[first-run-e2e\] FAIL: the hurried scene took "
+                            r"([1-9][0-9]{0,5})(?:\.([0-9]{1,9}))?s to its button", line):
+                        millis = (elapsed[2] or "")[:3].ljust(3, "0")
+                        info["hurried_button_elapsed_ms"] = int(elapsed[1]) * 1000 + int(millis)
                 elif line.startswith("[ai-e2e] FAIL: no AI 草稿 bar on the reply:"):
                     info["failed_stage"] = "bar"
                 elif line.startswith("[ai-e2e] FAIL: 换一版 wasn't written piece by piece and kept:"):
@@ -427,6 +531,15 @@ def report(lines):
                             info[label] = True
                             break
             else:
+                if prefix == "[palette-check]":
+                    if line == "[palette-check] search timeout: no notice":
+                        info["search_notice"] = "missing_at_timeout"
+                    elif line == "[palette-check] search timeout: late notice":
+                        info["search_notice"] = "late"
+                    elif scoped := re.fullmatch(r"\[palette-check\] 包裹 in [^:\s]+: (\[.*\])", line):
+                        palette_rows(info, "scoped", scoped[1])
+                    elif line.startswith("[palette-check] 在全部账号中搜索: "):
+                        palette_rows(info, "expanded", line.partition(": ")[2])
                 for marker, label in markers.items():
                     if line.startswith(marker):
                         info["last_marker"] = label
@@ -434,6 +547,7 @@ def report(lines):
         test = re.fullmatch(r"test (\w+) \.\.\. (ok|FAILED|ignored)(?:, .*)?", line)
         if test and test[1] in tests:
             outcomes[test[1]] = test[2]
+            batch.append(test[1])
         # Only a line number in the registered test itself, never arbitrary
         # paths, stack traces or assertion text (which can include mail data).
         panic = re.fullmatch(
@@ -445,6 +559,17 @@ def report(lines):
         if summary:
             for key, value in zip(counts, summary.groups()):
                 counts[key] += int(value)
+            # libtest times the entire executable, even with multiple failures.
+            duration = re.search(r"; finished in ([0-9]{1,6})\.([0-9]{2})s$", line)
+            if (duration and line.startswith("test result: FAILED.") and len(batch) == len(set(batch))
+                    and len({tests[name] for name in batch}) == 1
+                    and [sum(outcomes[name] == s for name in batch) for s in ("ok", "FAILED", "ignored")]
+                    == list(map(int, summary.groups()))):
+                for name in batch:
+                    if outcomes[name] == "FAILED":
+                        drivers.setdefault(name, {})["target_elapsed_ms"] = int(duration[1]) * 1000 + int(duration[2]) * 10
+            batch = []
+            current = None
         if line.startswith("ci-skipped: text_menu_e2e share_picker:"):
             result["skipped"].append("text_menu_e2e.share_picker")
         elif line.startswith("ci-skipped:"):

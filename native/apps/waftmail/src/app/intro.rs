@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::future::{FutureExt, LocalBoxFuture};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, ChannelOrder, Context, FontWeight, KeyDownEvent,
     MouseButton, MouseMoveEvent, ObjectFit, RenderImage, Rgba, SharedPixels, Window,
@@ -36,9 +37,22 @@ const BUTTON_CARRIED: Duration = Duration::from_millis(320);
 const EASE_IN: CubicBezier = CubicBezier(0.42, 0., 1., 1.);
 const CARRIED: CubicBezier = CubicBezier(0.5, 0., 0.9, 0.4);
 
+/// Changes that invalidate an in-flight scene, unlike the moving pointer and wind.
+#[derive(Clone, Copy, PartialEq)]
+struct FrameTarget {
+    size: (f32, f32),
+    dpr: f32,
+    dark: bool,
+    lang: crate::i18n::Lang,
+    exit_at: f32,
+}
+
+type PendingBitmap = LocalBoxFuture<'static, (scene::Renderer, scene::Bitmap)>;
+
 /// The scene while it shows.
 pub struct IntroState {
     renderer: scene::Renderer,
+    pending: Option<(FrameTarget, PendingBitmap)>,
     image: Option<Arc<RenderImage>>,
     time: f32,
     hurried: bool,
@@ -62,6 +76,7 @@ impl IntroState {
     fn new(reduced: bool) -> Self {
         IntroState {
             renderer: scene::Renderer::new(),
+            pending: None,
             image: None,
             time: 0.,
             hurried: false,
@@ -104,6 +119,20 @@ impl IntroState {
             self.hurried = true;
             self.last = now;
         }
+    }
+
+    /// Poll once per animation frame. The single worker owns the cached renderer until it
+    /// finishes. While busy, keep the last image and let the button and its clock advance.
+    fn draw_ahead(&mut self, target: FrameTarget, start: impl FnOnce(scene::Renderer) -> PendingBitmap) -> Option<scene::Bitmap> {
+        let ready = if let Some((previous, task)) = self.pending.as_mut() {
+            let (renderer, bitmap) = task.as_mut().now_or_never()?;
+            self.renderer = renderer;
+            (*previous == target).then_some(bitmap)
+        } else {
+            None
+        };
+        self.pending = Some((target, start(std::mem::take(&mut self.renderer))));
+        ready
     }
 
     /// The clock and the eased pointer and wind, by the time since the last frame (`step`).
@@ -260,17 +289,32 @@ impl WaftApp {
         if intro.image.is_none() {
             super::list_perf::phase("welcome bitmap requested");
         }
-        let bitmap = intro.renderer.render(&frame);
-        let fresh = SharedPixels::new(bitmap.width, bitmap.height, Arc::new(bitmap.bgra), ChannelOrder::Bgra, true)
-            .map(|pixels| Arc::new(RenderImage::from_shared(pixels)));
-        if intro.image.is_none() && fresh.is_some() {
-            super::list_perf::phase("welcome bitmap ready");
-            if std::env::var_os("WAFT_LIST_PERF").is_some() {
-                window.on_next_frame(|_, _| super::list_perf::phase("frame after welcome bitmap"));
+        // On Windows a full-window software paint can stall input during the hurried scene.
+        // The first frame is still synchronous. Only the pixels are produced off the UI thread.
+        let bitmap = if cfg!(target_os = "windows") && intro.hurried && intro.image.is_some() && !intro.reduced && !intro.frozen {
+            let scene::Frame { dpr, time, exit_at, drift, pointer_x, pointer_y, .. } = frame;
+            let target = FrameTarget { size: (width, height), dpr, dark, lang, exit_at };
+            intro.draw_ahead(target, |mut renderer| {
+                cx.background_spawn(async move {
+                    let bitmap = renderer.render(&scene::Frame {
+                        width, height, dpr, time, exit_at, drift, pointer_x, pointer_y, tagline: &tagline, dark,
+                    });
+                    (renderer, bitmap)
+                })
+                .boxed_local()
+            })
+        } else {
+            Some(intro.renderer.render(&frame))
+        };
+        if let Some(pixels) = bitmap.and_then(|b| SharedPixels::new(b.width, b.height, Arc::new(b.bgra), ChannelOrder::Bgra, true)) {
+            if let Some(old) = intro.image.replace(Arc::new(RenderImage::from_shared(pixels))) {
+                let _ = window.drop_image(old);
+            } else {
+                super::list_perf::phase("welcome bitmap ready");
+                if std::env::var_os("WAFT_LIST_PERF").is_some() {
+                    window.on_next_frame(|_, _| super::list_perf::phase("frame after welcome bitmap"));
+                }
             }
-        }
-        if let Some(old) = std::mem::replace(&mut intro.image, fresh) {
-            let _ = window.drop_image(old);
         }
         // With reduced motion the settled scene fades out instead of blowing away.
         let host_opacity = if intro.reduced { 1. - ((intro.time - intro.exit_at) / REDUCED_FADE).clamp(0., 1.) } else { 1. };
@@ -467,6 +511,29 @@ mod tests {
         let before = hurried.time;
         play(&mut hurried, now, 1.);
         assert!((hurried.time - before - 1.).abs() < 0.01, "{} after {before}", hurried.time);
+    }
+
+    #[test]
+    fn a_busy_welcome_paint_cannot_queue_frames_or_delay_the_hurried_button() {
+        let mut intro = IntroState::new(false);
+        let pressed = intro.last;
+        intro.hurry(pressed);
+        let target = FrameTarget {
+            size: (800., 600.), dpr: 1., dark: false, lang: crate::i18n::Lang::En, exit_at: intro.exit_at,
+        };
+        let (release, wait) = futures::channel::oneshot::channel::<()>();
+        assert!(intro.draw_ahead(target, |renderer| async move {
+            wait.await.unwrap();
+            (renderer, scene::Bitmap::default())
+        }.boxed_local()).is_none());
+        intro.advance(pressed + Duration::from_millis(900));
+        assert!(intro.draw_ahead(target, |_| panic!("a second paint was queued")).is_none());
+        assert!(intro.button_shown());
+        release.send(()).unwrap();
+        let changed = FrameTarget { dark: true, ..target };
+        let paint = |renderer| futures::future::ready((renderer, scene::Bitmap::default())).boxed_local();
+        assert!(intro.draw_ahead(changed, paint).is_none(), "the old theme must not replace the current image");
+        assert!(intro.draw_ahead(changed, paint).is_some());
     }
 
     #[test]

@@ -213,11 +213,18 @@ pub struct Transition {
     to: f32,
     start: Instant,
     duration: Duration,
+    distinct_endpoints: bool,
 }
 
 impl Transition {
     pub fn at_rest(tween: Tween, value: f32) -> Self {
-        Transition { tween, from: value, to: value, start: Instant::now(), duration: Duration::ZERO }
+        Transition { tween, from: value, to: value, start: Instant::now(), duration: Duration::ZERO, distinct_endpoints: false }
+    }
+
+    /// For a size that should equal an endpoint only at the start or finish.
+    pub fn with_distinct_endpoints(mut self) -> Self {
+        self.distinct_endpoints = true;
+        self
     }
 
     pub fn target(&self) -> f32 {
@@ -278,7 +285,18 @@ impl Transition {
             return (self.to, true);
         }
         let progress = self.tween.ease.at(elapsed.as_secs_f32() / self.duration.as_secs_f32());
-        (self.from + (self.to - self.from) * progress, false)
+        let value = self.from + (self.to - self.from) * progress;
+        // Near the flat ends of the curve, f32 can round a moving frame to
+        // the exact initial or final size. Use the nearest interior float if
+        // one exists. Adjacent values have no representable size in between.
+        if self.distinct_endpoints && !elapsed.is_zero() && (value == self.from || value == self.to) {
+            let low = self.from.min(self.to).next_up();
+            let high = self.from.max(self.to).next_down();
+            if low <= high {
+                return (value.clamp(low, high), false);
+            }
+        }
+        (value, false)
     }
 }
 

@@ -80,7 +80,7 @@ pub struct UpsertMessageInput {
     pub local_state: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MutationOpPayload {
     pub thread_id: String,
     pub action: String,
@@ -4372,8 +4372,8 @@ fn mutate_threads_in(
         }
 
         if !local_only && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
-            created_ops.push(enqueue_mutation(
-                conn, &account_id,
+            let payload = mutation_targets(
+                conn,
                 MutationOpPayload {
                     thread_id: tid.clone(),
                     action: req.action.clone(),
@@ -4382,7 +4382,10 @@ fn mutate_threads_in(
                     ..Default::default()
                 },
                 spam,
-            )?);
+            )?;
+            if req.action != "unarchive" || !cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)? {
+                created_ops.push(queue_mutation(conn, &account_id, payload)?);
+            }
         }
 
         let update_messages = |assignment: &str| -> Result<(), String> {
@@ -4855,9 +4858,17 @@ fn queued_message_flags(conn: &Connection, message_id: &str) -> Result<QueuedFla
 fn enqueue_mutation(
     conn: &Connection,
     account_id: &str,
-    mut payload: MutationOpPayload,
+    payload: MutationOpPayload,
     spam: Option<bool>,
 ) -> Result<PendingOp, String> {
+    queue_mutation(conn, account_id, mutation_targets(conn, payload, spam)?)
+}
+
+fn mutation_targets(
+    conn: &Connection,
+    mut payload: MutationOpPayload,
+    spam: Option<bool>,
+) -> Result<MutationOpPayload, String> {
     let mut stmt = conn.prepare_cached(&format!(
         "{REMOTE_TARGET} WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)"
     )).map_err(|e| e.to_string())?;
@@ -4866,7 +4877,54 @@ fn enqueue_mutation(
     for row in rows {
         add_remote_target(&mut payload, row.map_err(|e| e.to_string())?, false);
     }
-    queue_mutation(conn, account_id, payload)
+    Ok(payload)
+}
+
+/// A quick undo still sees the original INBOX UIDs. Once MOVE changes them, an
+/// INBOX-to-INBOX undo cannot move the messages back. Cancel only an exact,
+/// unclaimed inverse in this transaction. A worker that already read the queue
+/// must still claim the operation with mark_op_for_review before issuing MOVE.
+fn cancel_unsent_inbox_archive(
+    conn: &Connection,
+    account_id: &str,
+    undo: &MutationOpPayload,
+    spam: Option<bool>,
+) -> Result<bool, String> {
+    let Some((folder, _)) = undo.remote_uids.first() else { return Ok(false) };
+    let Some(&epoch) = undo.uid_validities.get(folder) else { return Ok(false) };
+    if !folder.eq_ignore_ascii_case("INBOX") || epoch <= 0 || undo.uid_validities.len() != 1
+        || undo.remote_uids.iter().any(|(name, uid)| name != folder || *uid <= 0)
+        || undo.target_folder_id.is_some() || undo.snooze_until.is_some()
+    {
+        return Ok(false);
+    }
+    // One folder makes the serialized UIDVALIDITY map unambiguous. Require the
+    // entire original snapshot (including provider IDs) and no intervening action.
+    let archive = MutationOpPayload { action: "archive".into(), ..undo.clone() };
+    let expected = serde_json::to_string(&archive).map_err(|e| e.to_string())?;
+    let removed = conn.execute(
+        "DELETE FROM pending_ops
+         WHERE op_id=(SELECT op_id FROM pending_ops WHERE account_id=?1 AND slot_key=?2
+                      AND state!='settled' ORDER BY seq DESC LIMIT 1)
+           AND queue='mutation' AND kind='action' AND state='pending' AND attempt=0 AND last_error IS NULL
+           AND payload_json=?3
+           AND NOT EXISTS (
+             SELECT 1 FROM pending_ops prior
+             WHERE prior.account_id=?1 AND prior.slot_key=?2 AND prior.state!='settled' AND prior.seq<pending_ops.seq
+               AND (prior.state='review' OR CASE WHEN json_valid(prior.payload_json)
+                 THEN COALESCE(json_extract(prior.payload_json,'$.action'),'') ELSE '' END
+                 NOT IN ('read','unread','star','unstar','answered')))
+           AND EXISTS (SELECT 1 FROM accounts WHERE id=?1 AND NOT (provider IN ('gmail','outlook') AND auth_method='oauth'))
+           AND NOT EXISTS (
+             SELECT 1 FROM messages m LEFT JOIN folders f ON f.id=m.folder_id
+             WHERE m.thread_id=?4 AND (?5 IS NULL OR m.is_spam=?5)
+               AND (m.account_id IS NOT ?1 OR f.account_id IS NOT ?1 OR f.is_present IS NOT 1
+                 OR f.remote_name IS NOT ?6 OR f.uid_validity IS NOT ?7
+                 OR m.uid_validity IS NOT ?7 OR m.remote_uid IS NULL
+                 OR m.is_spam<>0 OR m.is_trash<>0))",
+        params![account_id, format!("thread:{}", undo.thread_id), expected, undo.thread_id, spam, folder, epoch],
+    ).map_err(|e| e.to_string())?;
+    Ok(removed == 1)
 }
 
 /// Queues a restore for exactly the given messages of one conversation.

@@ -58,14 +58,53 @@ if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $senderCl
 }
 
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
+$drawingAssemblies = @(
+    [Drawing.Bitmap].Assembly.Location
+    [Drawing.Rectangle].Assembly.Location
+    Get-ChildItem -Path "$PSHOME/System.Private.Windows*.dll" -File | ForEach-Object FullName
+)
+Add-Type -ReferencedAssemblies $drawingAssemblies -TypeDefinition @'
 using System;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 public static class WaftPackageWindow {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect bounds);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point origin);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    public static bool Visible(IntPtr hwnd, uint expected) {
+        uint pid;
+        return GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == expected
+               && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+    }
+    // PrintWindow can block. The worker owns the bitmap and DC until the
+    // native call returns, including when the caller has already timed out.
+    public static Bitmap Capture(IntPtr hwnd, int width, int height, Rectangle area, int timeout) {
+        var task = Task.Run(() => {
+            const PixelFormat format = PixelFormat.Format24bppRgb;
+            using (var image = new Bitmap(width, height, format)) {
+                using (var graphics = Graphics.FromImage(image)) {
+                    var dc = graphics.GetHdc();
+                    try {
+                        if (!PrintWindow(hwnd, dc, 2)) return null; // PW_RENDERFULLCONTENT
+                    } finally { graphics.ReleaseHdc(dc); }
+                }
+                return image.Clone(area, format);
+            }
+        });
+        if (task.Wait(timeout)) return task.Result;
+        task.ContinueWith(t => t.Result?.Dispose(), TaskContinuationOptions.OnlyOnRanToCompletion);
+        throw new TimeoutException("The window did not finish painting within the capture deadline.");
+    }
 }
 '@
 [void][WaftPackageWindow]::SetProcessDPIAware()
@@ -109,8 +148,8 @@ function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
 }
 
 function Wait-Window([string]$Shot, [string[]]$Arguments) {
-    $log = Join-Path $OutputDirectory "$Shot.log"
-    $errorLog = Join-Path $OutputDirectory "$Shot.stderr.log"
+    $log = Join-Path $work "$Shot.log"
+    $errorLog = Join-Path $work "$Shot.stderr.log"
     $launch = @{ FilePath = $binary; PassThru = $true; RedirectStandardOutput = $log; RedirectStandardError = $errorLog }
     if ($Arguments.Count -gt 0) { $launch.ArgumentList = $Arguments }
     Confirm-Window $Shot (Start-Process @launch) $errorLog
@@ -129,42 +168,92 @@ function Assert-Bounded([string]$Shot, [Diagnostics.Process]$process, [string]$e
     if ($logs -gt 200MB) { throw ("{0}: the app wrote {1:N0} MB of logs." -f $Shot, ($logs / 1MB)) }
 }
 
+# No button is pressed on any of these five launches. Both builds use the
+# same launch-intro scene. Look for its blue vertical gradient on both sides
+# and light envelope in the middle, in either theme. A title or a non-uniform
+# desktop behind an unpainted client cannot establish that the app rendered.
+function Test-WelcomeFrame([Drawing.Bitmap]$Image) {
+    foreach ($fraction in @(0.1, 0.9)) {
+        $x = [int]($Image.Width * $fraction)
+        $upper = $Image.GetPixel($x, [int]($Image.Height * 0.2))
+        $lower = $Image.GetPixel($x, [int]($Image.Height * 0.8))
+        foreach ($color in @($upper, $lower)) {
+            if ($color.B -le $color.G -or $color.G -le $color.R) { return $false }
+        }
+        if ($upper.G - $lower.G -lt 12) { return $false }
+    }
+    $paper = 0
+    for ($y = 25; $y -le 48; $y += 2) {
+        $color = $Image.GetPixel([int]($Image.Width / 2), [int]($Image.Height * $y / 100))
+        if ($color.R -gt 190 -and $color.G -gt 190 -and $color.B -gt 190) { $paper++ }
+    }
+    return $paper -ge 2
+}
+
 function Confirm-Window([string]$Shot, [Diagnostics.Process]$process, [string]$errorLog) {
     Step "${Shot}: waiting for the window of pid $($process.Id)"
     try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         $hwnd = [IntPtr]::Zero
-        for ($i = 0; $i -lt 90; $i++) {
-            Start-Sleep -Seconds 1
+        $consecutive = 0
+        $captures = 0
+        $mismatches = 0
+        $captureAfter = 0
+        while ($timer.ElapsedMilliseconds -lt 90000) {
+            Start-Sleep -Milliseconds 500
             $process.Refresh()
-            if (!$process.HasExited) { Assert-Bounded $Shot $process $errorLog (($i % 10) -eq 9) }
             if ($process.HasExited) {
-                if ($errorLog) { Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host }
                 throw "${Shot}: the installed app exited (code $($process.ExitCode)) before showing its window."
             }
-            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'Waft') { $hwnd = $process.MainWindowHandle; break }
-        }
-        if ($hwnd -eq [IntPtr]::Zero) {
-            if ($errorLog) { Get-Content -LiteralPath $errorLog -ErrorAction SilentlyContinue | Write-Host }
-            throw "${Shot}: no window within 90 s."
-        }
-        [void][WaftPackageWindow]::SetForegroundWindow($hwnd)
-        Start-Sleep -Seconds 6
-        $bounds = [WaftPackageWindow+Rect]::new()
-        [void][WaftPackageWindow]::GetWindowRect($hwnd, [ref]$bounds)
-        $width = $bounds.Right - $bounds.Left
-        $height = $bounds.Bottom - $bounds.Top
-        if ($width -gt 0 -and $height -gt 0) {
-            $bitmap = [Drawing.Bitmap]::new($width, $height, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            Assert-Bounded $Shot $process $errorLog $false
+            $previousFrames = $consecutive
+            $consecutive = 0
+            $handle = $process.MainWindowHandle
+            if ($handle -eq [IntPtr]::Zero -or $process.MainWindowTitle -ne 'Waft' -or
+                ![WaftPackageWindow]::Visible($handle, $process.Id)) { continue }
+            if ($hwnd -ne $handle) {
+                $hwnd = $handle
+                [void][WaftPackageWindow]::SetForegroundWindow($hwnd)
+                # Keep the original six seconds of observation inside the
+                # deadline. A slow first present can still arrive after that.
+                $captureAfter = $timer.ElapsedMilliseconds + 6000
+                continue
+            }
+            if ($timer.ElapsedMilliseconds -lt $captureAfter) { continue }
+            $bounds = [WaftPackageWindow+Rect]::new()
+            $client = [WaftPackageWindow+Rect]::new()
+            $origin = [WaftPackageWindow+Point]::new()
+            if (![WaftPackageWindow]::GetWindowRect($hwnd, [ref]$bounds) -or
+                ![WaftPackageWindow]::GetClientRect($hwnd, [ref]$client) -or
+                ![WaftPackageWindow]::ClientToScreen($hwnd, [ref]$origin)) { continue }
+            $width = $bounds.Right - $bounds.Left
+            $height = $bounds.Bottom - $bounds.Top
+            $left = $origin.X - $bounds.Left
+            $top = $origin.Y - $bounds.Top
+            if ($client.Right -lt 400 -or $client.Bottom -lt 320 -or $left -lt 0 -or $top -lt 0 -or
+                $left + $client.Right -gt $width -or $top + $client.Bottom -gt $height) { continue }
+            $area = [Drawing.Rectangle]::new($left, $top, $client.Right, $client.Bottom)
+            $remaining = 90000 - $timer.ElapsedMilliseconds
+            if ($remaining -le 0) { break }
+            $captures++
+            $frame = [WaftPackageWindow]::Capture($hwnd, $width, $height, $area, $remaining)
+            if ($null -eq $frame) { continue }
             try {
-                $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
-                $bitmap.Save((Join-Path $OutputDirectory "$Shot.png"), [Drawing.Imaging.ImageFormat]::Png)
-            } finally { $graphics.Dispose(); $bitmap.Dispose() }
+                if (!(Test-WelcomeFrame $frame)) { $mismatches++; continue }
+                $process.Refresh()
+                if ($process.HasExited -or $process.MainWindowHandle -ne $hwnd -or
+                    $process.MainWindowTitle -ne 'Waft' -or
+                    ![WaftPackageWindow]::Visible($hwnd, $process.Id)) { continue }
+                $consecutive = $previousFrames + 1
+                if ($consecutive -lt 2) { continue }
+                Assert-Bounded $Shot $process $errorLog $true
+                if ($timer.ElapsedMilliseconds -ge 90000) { break }
+                $frame.Save((Join-Path $OutputDirectory "$Shot.png"), [Drawing.Imaging.ImageFormat]::Png)
+                Write-Host "${Shot}: two painted welcome frames ($($frame.Width)x$($frame.Height), $captures captures)."
+                return
+            } finally { $frame.Dispose() }
         }
-        $process.Refresh()
-        if ($process.HasExited) { throw "${Shot}: the installed app exited while it was shown." }
-        Assert-Bounded $Shot $process $errorLog $true
-        Write-Host "${Shot}: the installed app showed its window (${width}x${height})."
+        throw "${Shot}: no two consecutive painted welcome frames within 90 s ($captures attempts, $mismatches mismatches)."
     } finally {
         if (!$process.HasExited) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

@@ -55,13 +55,20 @@ def known(job):
 
 def main():
     artifacts, jobs_json = Path(sys.argv[1]), Path(sys.argv[2])
-    conclusions = {j["name"].removeprefix("GPUI / "): (j["conclusion"] or j["status"], j["html_url"]) for j in json.loads(jobs_json.read_text())["jobs"]}
-    native, desktop, package = [], [], []
+    jobs = json.loads(jobs_json.read_text())["jobs"]
+    # A platform job and the native job use the same platform name. Their
+    # status must never depend on the order returned by the jobs API.
+    if any(j["name"].startswith("GPUI / ") for j in jobs):
+        jobs = [j for j in jobs if j["name"].startswith("GPUI / ")]
+    conclusions = {j["name"].removeprefix("GPUI / "): (j["conclusion"] or j["status"], j["html_url"])
+                   for j in jobs}
+    native, desktop, package, reader = [], [], [], []
+    groups = {"desktop": desktop, "package": package, "reader": reader}
     for results in sorted(artifacts.glob("results-*/results.tsv")):
         job = read(results)
         job["dir"] = results.parent
-        kind = results.parent.name
-        (desktop if kind.startswith("results-desktop-") else package if kind.startswith("results-package-") else native).append(job)
+        kind = results.parent.name.split("-", 2)[1]
+        groups.get(kind, native).append(job)
 
     def link(job):
         conclusion, url = conclusions.get(job["name"], ("unknown", ""))
@@ -92,7 +99,7 @@ def main():
             print(f"| {name} | {conclusion} | {o.get('test-package', 'not run')} | {o.get('install-smoke', 'not run')} | "
                   f"{o.get('production-package', 'not run')} |")
     # Jobs that left no results (cancelled, or failed before their tests).
-    reported = {job["name"] for job in native + desktop + package}
+    reported = {job["name"] for job in native + desktop + package + reader}
     missing = [n for n in conclusions if n not in reported and n != "All jobs"]
     if missing:
         print("\nNo results from: " + ", ".join(f"{n} ({conclusions[n][0]})" for n in missing))
@@ -120,10 +127,17 @@ def main():
         for state, test in job["known"]:
             print(f"- {job['name']}: `{test}`: {state}")
 
-    for job in native:
+    # Older runs kept compare.md with the native job. Show a single comparison
+    # even if both artifact layouts are present.
+    for job in reader or native:
         compare = job["dir"] / "compare.md"
-        if compare.exists():
+        if reader:
+            name, conclusion = link(job)
+            print("\n### Reader samples against WebKit\n")
+            print(f"{name} ({conclusion}) · Full-width comparison ({job['outcome'].get('full-width', 'not run')})\n")
+        elif compare.exists():
             print(f"\n### Reader samples against WebKit ({job['name']})\n")
+        if compare.exists():
             print("\n".join(compare.read_text(encoding="utf-8").splitlines()[2:]))
 
 

@@ -16,25 +16,36 @@ on:
       - ".github/workflows/native.yml"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      pr_probe:
+        type: boolean
+        default: false
+        description: Check the explicitly requested failed cases before full PR CI
+    outputs:
+      checked:
+        description: The requested phase completed its required jobs
+        value: ${{ inputs.pr_probe && (jobs.select.outputs.unrequested || jobs.probe-result.outputs.checked) || jobs.summary.outputs.checked }}
 
 permissions:
   contents: read
 
 concurrency:
   # Keep the original run alive until its last evidence is published.
-  group: native-${{ github.ref }}${{ github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
+  group: native-${{ github.ref }}${{ inputs.pr_probe && '-probe' || '' }}${{ github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   select:
     name: Identify previously failed checks
-    if: github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push'
+    if: inputs.pr_probe || (github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
     outputs:
+      requested: ${{ steps.select.outputs.requested }}
+      unrequested: ${{ steps.route.outputs.unrequested }}
       matrix: ${{ steps.select.outputs.matrix }}
       packages: ${{ steps.select.outputs.packages }}
       policy: ${{ steps.select.outputs.policy }}
@@ -43,7 +54,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: native/scripts/ci
+          sparse-checkout: |
+            native/scripts/ci
+            .github/workflows
           # Verify the actual fix parent, including one selector-only rollout.
           fetch-depth: 3
       - name: Check retry selection on synthetic failures
@@ -51,7 +64,48 @@ jobs:
       - id: select
         env:
           GH_TOKEN: ${{ github.token }}
+          GPUI_PR_PROBE: ${{ inputs.pr_probe && 'true' || 'false' }}
         run: python3 native/scripts/ci/failed-checks.py
+      # An ordinary PR edit should not queue a second runner to confirm an
+      # empty selection. Never treat missing output as an explicit opt-out.
+      - id: route
+        if: >-
+          inputs.pr_probe && steps.select.outputs.requested == 'false' &&
+          steps.select.outputs.matrix == '' && steps.select.outputs.packages == ''
+        run: echo "unrequested=true" >> "$GITHUB_OUTPUT"
+
+  probe-result:
+    name: Confirm requested coverage
+    if: "!cancelled() && inputs.pr_probe && needs.select.outputs.unrequested != 'true'"
+    needs: [select, regression, candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checked: ${{ steps.coverage.outputs.checked }}
+    steps:
+      - id: coverage
+        shell: bash
+        env:
+          SELECTED: ${{ needs.select.result }}
+          REQUESTED: ${{ needs.select.outputs.requested }}
+          CASES: ${{ needs.select.outputs.matrix != '' }}
+          PACKAGES: ${{ needs.select.outputs.packages != '' }}
+          CASES_RESULT: ${{ needs.regression.result }}
+          PACKAGES_RESULT: ${{ needs.candidate.result }}
+        run: |
+          set -euo pipefail
+          test "$SELECTED" = success
+          test "$REQUESTED" = true
+          [[ "$CASES" == true || "$PACKAGES" == true ]]
+          for kind in CASES PACKAGES; do
+            result="${kind}_RESULT"
+            if [[ "${!kind}" == true ]]; then
+              test "${!result}" = success
+            else
+              test "${!result}" = skipped
+            fi
+          done
+          echo "checked=true" >> "$GITHUB_OUTPUT"
 
   mail-ui-apple:
     name: Failed checks · Chromium mail interactions (Apple silicon)
@@ -255,7 +309,7 @@ jobs:
         if: "!cancelled() && steps.unit.outcome == 'failure'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unit-failures-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}unit-failures-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/unit-failures.json
           if-no-files-found: error
           retention-days: 7
@@ -310,7 +364,7 @@ jobs:
         if: "!cancelled() && matrix.windows"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: window-report-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}window-report-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/window-report.json
           if-no-files-found: error
           retention-days: 7
@@ -330,19 +384,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        id: reader
         if: "!cancelled() && matrix.reader"
         env:
           READER_TARGETS: ${{ join(matrix.reader_targets, ' ') }}
         run: |
           read -ra targets <<< "$READER_TARGETS"
           (( ${#targets[@]} > 0 ))
-          bash scripts/ci/check-reader-actions.sh "${targets[@]}" 2>&1 | tee "$RESULTS/reader.log"
+          bash scripts/ci/check-reader-actions.sh "${targets[@]}" 2>&1 | tee "$RESULTS/reader.log" || {
+            python3 -B scripts/ci/reader_report.py "${PIPESTATUS[0]}"
+            exit 1
+          }
           # A filtered-out or empty binary is not a verified regression.
           completed=$(grep -Ec '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RESULTS/reader.log")
           [[ "$completed" == "${#targets[@]}" ]]
+      - &reader-report
+        name: Publish only failed WebKit reader targets
+        if: "!cancelled() && steps.reader.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}reader-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/reader-failures.json
+          if-no-files-found: error
+          retention-days: 7
 
   native:
-    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    if: &full-native "!inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')"
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 150 }}
@@ -355,7 +422,6 @@ jobs:
           - name: macOS (Apple silicon)
             runner: macos-26
             target: aarch64-apple-darwin
-            compare: true
             gpui_tests: true
           # The Intel runner lost its connection to GitHub while building with as many
           # compilers as cores (run 49114078088): two at a time, with more time to do it.
@@ -455,6 +521,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native -> target
+          shared-key: native
           key: native-${{ matrix.target }}
           cache-on-failure: true
 
@@ -563,8 +630,7 @@ jobs:
           WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
-      # The jobs API reports the step outcome immediately, but the full log
-      # may not be available until the much longer reader comparisons finish.
+      # Publish the sanitized failure evidence before the job log becomes available.
       - name: Summarize window tests
         id: window-summary
         if: (success() || failure()) && steps.build.outcome == 'success'
@@ -613,7 +679,7 @@ jobs:
           [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel window report artifact ID"; exit 1; }
 
       # Run known differences separately. The acceptance branch checks the two
-      # WebKit reports together below, before the longer screenshot comparisons.
+      # WebKit reports together below.
       - name: Known failures
         if: (success() || failure()) && steps.build.outcome == 'success'
         env:
@@ -635,8 +701,7 @@ jobs:
           scripts/record-webkit-boxes.sh > /dev/null
           cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
 
-      # Publish only synthetic fixture counts before the slow GPUI and screenshot
-      # comparisons. GitHub withholds full job logs while the runner is busy.
+      # Publish only synthetic fixture counts while the other checks run.
       - name: Publish WebKit layout counts
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -647,7 +712,7 @@ jobs:
           retention-days: 7
 
       # Report either failure as soon as both references are available. Later
-      # diagnostics explicitly run on failure too, including narrow mail.
+      # diagnostics explicitly run on failure too.
       - name: Require both WebKit layout comparisons for GPUI acceptance
         if: runner.os == 'macOS' && github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && (success() || failure()) && steps.build.outcome == 'success'
         env:
@@ -700,26 +765,90 @@ jobs:
         if: success() || failure()
         with:
           name: waftmail-native-screenshots-${{ matrix.target }}
-          path: ${{ runner.temp }}/waft-native-screenshots
+          # Some launchers redirect stdout/stderr beside the images.
+          path: ${{ runner.temp }}/waft-native-screenshots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
+        id: reader
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
-        run: bash scripts/ci/check-reader-actions.sh
+        run: |
+          bash scripts/ci/check-reader-actions.sh 2>&1 | tee "$RESULTS/reader.log" || {
+            python3 -B scripts/ci/reader_report.py "${PIPESTATUS[0]}"
+            exit 1
+          }
+      - *reader-report
+
+      - name: Record the results for the summary of all jobs
+        if: always()
+        env:
+          JOB_NAME: ${{ matrix.name }}
+          OUTCOME_BUILD: ${{ steps.build.outcome }}
+          OUTCOME_BINARY_CHECK: ${{ steps.binary.outcome }}
+        run: sh scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-native-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-results/results.tsv
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Run the reader on a separate Mac alongside the native window tests. Both
+  # sides of each comparison still render on this same runner.
+  reader-compare:
+    if: *full-native
+    name: &reader-name Reader comparison (Apple silicon)
+    runs-on: macos-26
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the results directory
+        run: |
+          dir="$(cd "$RUNNER_TEMP" && pwd)/waft-results"
+          mkdir -p "$dir"
+          echo "RESULTS=$dir" >> "$GITHUB_ENV"
+      - name: Enlarge the screen
+        continue-on-error: true
+        run: swift scripts/ci/macos-display.swift 1920 1080
+      - name: Install the pinned Rust toolchain
+        run: rustc --version && cargo --version
+      # Restore native's dependencies, leaving the full build as the only writer.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native -> target
+          shared-key: native
+          key: native-aarch64-apple-darwin
+          save-if: "false"
+      - name: Remove exports the cache brought back
+        run: rm -rf target/frames target/sanitize target/dark target/compare
+      - name: Build the reader snapshot and image-diff tools
+        id: build
+        run: cargo build --release --locked -p waftmail-reader-snapshot
 
       # The reader against WebKit: every reader sample (export-frames.mjs runs the app's own
       # sanitizer and dark-mode code in Playwright's WebKit), drawn by the system WebKit and by
       # the native reader, then diffed (scripts/compare.sh). Needs Metal, like the window tests.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success'
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success'
       - name: Export the reader samples
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success'
         working-directory: .
         run: |
           pnpm install --frozen-lockfile
@@ -728,10 +857,10 @@ jobs:
       # The full-width comparison uses strips above the Metal texture limit.
       # Preserve the per-sample result even if another sample fails to render.
       - name: Compare the reader samples with WebKit
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        id: full-width
+        if: (success() || failure()) && steps.build.outcome == 'success'
         continue-on-error: true
         run: |
-          cargo build --release --locked -p waftmail-reader-snapshot
           mkdir -p target/compare/each
           for theme in light dark; do
             summary="target/compare/summary.$theme.jsonl"
@@ -742,8 +871,8 @@ jobs:
               if WAFT_COMPARE_OUT="$out" scripts/compare.sh "$theme" "$slug" > "$out.$theme.txt" 2>&1; then
                 grep -F "\"slug\":\"$slug\"," "$out/summary.$theme.jsonl" >> "$summary"
               else
-                reason="$(tail -n 3 "$out.$theme.txt" | tr -d '"\\' | tr '\n' ' ' | cut -c1-300)"
-                echo "{\"slug\":\"$slug\",\"error\":\"$reason\"}" >> "$summary"
+                # Keep diagnostic output on the runner, including on renderer failure.
+                echo "{\"slug\":\"$slug\",\"error\":\"comparison exited $?\"}" >> "$summary"
               fi
             done
           done
@@ -768,11 +897,11 @@ jobs:
       # Keep the runner's actual WebKit metrics with the comparisons. The
       # hosted macOS 26 and local macOS 27 engines can differ in line height.
       - name: Check WebKit line heights, baselines and borders at both display scales
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
           python3 scripts/ci/line-metrics.py --check --out target/compare/line-metrics.json
       - name: Compare fitted mail at 375 and 521 pixels
-        if: matrix.compare && (success() || failure()) && steps.build.outcome == 'success'
+        if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
           mkdir -p target/compare/columns
           for theme in light dark; do
@@ -814,9 +943,9 @@ jobs:
                             f"{statistics.mean(diffs):.3f} | {max(diffs):.3f} |")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.compare && (success() || failure())
+        if: (success() || failure())
         with:
-          name: reader-compare-${{ matrix.target }}
+          name: reader-compare-aarch64-apple-darwin
           path: |
             native/target/compare/summary.*.jsonl
             native/target/compare/line-metrics.json
@@ -833,14 +962,13 @@ jobs:
       - name: Record the results for the summary of all jobs
         if: always()
         env:
-          JOB_NAME: ${{ matrix.name }}
-          OUTCOME_BUILD: ${{ steps.build.outcome }}
-          OUTCOME_BINARY_CHECK: ${{ steps.binary.outcome }}
+          JOB_NAME: *reader-name
+          OUTCOME_FULL_WIDTH: ${{ steps.full-width.outcome }}
         run: sh scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: results-native-${{ matrix.target }}
+          name: results-reader-aarch64-apple-darwin
           path: |
             ${{ runner.temp }}/waft-results/results.tsv
             ${{ runner.temp }}/waft-results/compare.md
@@ -853,7 +981,7 @@ jobs:
   # The setup is ci.yml's: the frontend build for dist/ (tauri::generate_context! embeds it),
   # and the same isolated credential stores for the tests that need one.
   desktop:
-    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    if: *full-native
     name: Desktop Rust tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
@@ -940,18 +1068,53 @@ jobs:
             cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml webdav_native_ -- --ignored 2>&1 | tee -a "$RESULTS/credentials.log"
           '
       - name: Record the results for the summary of all jobs
+        id: desktop-results
         if: always()
         shell: bash
         env:
           JOB_NAME: Desktop Rust tests (${{ matrix.name }})
         run: sh native/scripts/ci/results.sh "$RESULTS" > "$RESULTS/results.tsv"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload the desktop Rust results
+        id: desktop-upload
         if: always()
-        with:
+        continue-on-error: ${{ matrix.target == 'aarch64-apple-darwin' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &desktop-results-upload
           name: results-desktop-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/results.tsv
-          if-no-files-found: warn
+          if-no-files-found: ${{ matrix.target == 'aarch64-apple-darwin' && 'error' || 'warn' }}
           retention-days: 7
+
+      # CreateArtifact failed at DNS lookup after both suites finished on Apple silicon.
+      # Retry only the generated summary, with its original name and no overwrite.
+      - name: Retry the Apple silicon desktop results upload once
+        id: desktop-retry
+        if: >-
+          !cancelled() && matrix.target == 'aarch64-apple-darwin' &&
+          steps.desktop-results.outcome == 'success' && steps.desktop-upload.outcome == 'failure' &&
+          steps.desktop-upload.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *desktop-results-upload
+      - name: Require the Apple silicon desktop results artifact
+        if: "!cancelled() && matrix.target == 'aarch64-apple-darwin'"
+        shell: bash
+        env:
+          RECORDED: ${{ steps.desktop-results.outcome }}
+          FIRST: ${{ steps.desktop-upload.outcome }}
+          FIRST_ID: ${{ steps.desktop-upload.outputs.artifact-id }}
+          RETRIED: ${{ steps.desktop-retry.outcome }}
+          RETRY_ID: ${{ steps.desktop-retry.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          test "$RECORDED" = success
+          if [[ "$FIRST" == success && "$RETRIED" == skipped && -z "$RETRY_ID" ]]; then
+            id="$FIRST_ID"
+          elif [[ "$FIRST" == failure && -z "$FIRST_ID" && "$RETRIED" == success ]]; then
+            id="$RETRY_ID"
+          else
+            exit 1
+          fi
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing desktop results artifact ID"; exit 1; }
 
   # The native client's installers, made as the desktop's are (native/scripts/package/package.sh:
   # the repository's Tauri bundler around a prebuilt waftmail-native without the e2e drivers):
@@ -965,7 +1128,7 @@ jobs:
   # (macOS), not notarized, and carry no updater signatures (package.sh without the APPLE_* and
   # TAURI_SIGNING_* variables). Signing stays with release.yml and its release environments.
   package:
-    if: github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push'
+    if: *full-native
     name: Package (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 120 }}
@@ -1070,6 +1233,7 @@ jobs:
         if: matrix.inspect_run == ''
         with:
           workspaces: native -> target
+          shared-key: package
           key: package-${{ matrix.target }}
           cache-on-failure: true
 
@@ -1173,28 +1337,30 @@ jobs:
 
       # Intel runners can lose DNS while creating the artifact. Keep the
       # original files and require a successful upload before the job ends.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload test package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-test
         if: (success() || failure()) && matrix.fresh != true && matrix.production_only != true
         continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
         with: &test-bundle
-          name: waftmail-native-package-test-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}waftmail-native-package-test-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-packages/test
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload production inspection package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-production
         if: (success() || failure()) && matrix.inspect_run == '' && matrix.test_only != true
         continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
         with: &production-bundle
-          name: waftmail-native-package-production-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}waftmail-native-package-production-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-packages/production
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
-          name: waftmail-native-package-screenshots-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}waftmail-native-package-screenshots-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-native-package-shots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
@@ -1238,7 +1404,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: results-package-${{ matrix.target }}
+          name: ${{ inputs.pr_probe && 'pr-fix-' || '' }}results-package-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-package-results/results.tsv
           if-no-files-found: warn
           retention-days: 7
@@ -1265,8 +1431,10 @@ jobs:
   # results each job uploaded (scripts/ci/summary.py). Reads only this run's artifacts and jobs.
   summary:
     name: All jobs
-    needs: [native, desktop, package]
-    if: always() && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')
+    needs: [native, desktop, package, reader-compare]
+    if: always() && !inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')
+    outputs:
+      checked: ${{ steps.coverage.outputs.checked }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1278,6 +1446,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: native/scripts/ci
       - name: Summarize every job
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -1293,3 +1462,9 @@ jobs:
           done
           gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
           python3 native/scripts/ci/summary.py "$results" "$RUNNER_TEMP/jobs.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Confirm full native coverage
+        id: coverage
+        if: >-
+          needs.native.result == 'success' && needs.desktop.result == 'success' &&
+          needs.package.result == 'success' && needs.reader-compare.result == 'success'
+        run: echo "checked=true" >> "$GITHUB_OUTPUT"
