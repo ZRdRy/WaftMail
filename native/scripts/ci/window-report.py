@@ -330,6 +330,18 @@ def report(lines):
                 info["empty_placeholder"] = r'placeholder \"sk-...\"' in state
                 if saving := re.search(r"\bsaving Some\((\d{1,6})\)", state):
                     info["pending_saves"] = int(saving[1])
+            elif prefix == "settings-ai-e2e:" and line.startswith("settings-ai-e2e: clear toast: "):
+                duration = line.removeprefix("settings-ai-e2e: clear toast: ")
+                if duration == "active":
+                    info["clear_toast_active"] = True
+                elif re.fullmatch(r"[0-9]{1,6}", duration):
+                    info["clear_toast_closed_ms"] = int(duration)
+            elif prefix == "settings-ai-e2e:" and line.startswith("settings-ai-e2e: 清除后复核: "):
+                state, _, toasts = line.partition(" | toasts ")
+                info["settled_clear_toast"] = '"已清除 API Key"' in toasts
+                info["settled_empty_placeholder"] = r'placeholder \"sk-...\"' in state
+                if saving := re.search(r"\bsaving Some\((\d{1,6})\)", state):
+                    info["settled_pending_saves"] = int(saving[1])
             elif prefix == "[list-e2e]" and line.startswith(prefix):
                 # The same test launches two processes. Keep the first PASS
                 # separate from the second child's waits and last milestone.

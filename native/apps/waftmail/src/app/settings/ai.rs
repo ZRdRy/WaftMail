@@ -630,13 +630,50 @@ impl WaftApp {
                 app.set_ai_auto_phishing(true, cx);
             });
             executor.timer(step(800)).await;
-            let _ = this.update_in(cx, |app, window, cx| {
+            // A busy window can resume an 800 ms timer after a toast has already
+            // expired. Take one live snapshot on the first idle notification of
+            // this save, regardless of its outcome. Keep the timed read as well.
+            // No receipt, or the new toast's ID and its lifetime if it closed.
+            let receipt = std::rc::Rc::new(std::cell::Cell::new(None::<(u64, Option<std::time::Duration>)>));
+            let watch = this.update_in(cx, |app, window, cx| {
                 report(app, "AI 复核意见 on", window, cx);
+                let started = std::time::Instant::now();
                 app.clear_ai_key(cx);
+                let observed = cx.entity();
+                let toast = receipt.clone();
+                let mut sampled = false;
+                cx.observe_in(&observed, window, move |app, _, window, cx| {
+                    if !sampled {
+                        if app.settings.ai.page.as_ref().is_none_or(|p| p.saving != 0) {
+                            return;
+                        }
+                        sampled = true;
+                        report(app, "清除密钥", window, cx);
+                        if let Some((id, born, None)) = app.success_toast_times("已清除 API Key") {
+                            if born >= started {
+                                toast.set(Some((id, None)));
+                            }
+                        }
+                    } else if let Some((id, None)) = toast.get() {
+                        // Keep the first dismissal. A replacement or a missing
+                        // close event cannot prove the original toast's lifetime.
+                        match app.success_toast_times("已清除 API Key") {
+                            Some((same, born, closing)) if id == same => {
+                                toast.set(Some((id, closing.map(|t| t.duration_since(born)))));
+                            }
+                            _ => toast.set(None),
+                        }
+                    }
+                })
             });
             executor.timer(step(800)).await;
+            drop(watch);
             let _ = this.update_in(cx, |app, window, cx| {
-                report(app, "清除密钥", window, cx);
+                if let Some((_, closed)) = receipt.get() {
+                    let state = closed.map_or_else(|| "active".to_owned(), |duration| duration.as_millis().to_string());
+                    println!("settings-ai-e2e: clear toast: {state}");
+                }
+                report(app, "清除后复核", window, cx);
                 app.choose_setting("ai-preset", "ollama".into(), window, cx);
             });
             executor.timer(step(800)).await;
