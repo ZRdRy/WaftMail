@@ -28,6 +28,20 @@ MENU_MARKERS = {
     "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
 }
 DRIVERS = {
+    "the_list_pages_scopes_filters_and_refreshes_like_the_app": ("[list-e2e]", {
+        "[list-e2e] after retrying the second page": "page_retry",
+        "[list-e2e] after J at the end": "keyboard_page",
+        "[list-e2e] acct-team Inbox, two pages": "account_page",
+        "[list-e2e] acct-team Inbox refreshed": "search_refresh",
+        "[list-e2e] reader: skeleton": "stale_read",
+        "[list-e2e] reader: opened again": "prefetch",
+        "[list-e2e] reader: trimming": "trim",
+        "[list-e2e] reader: an overtaken": "search_drop",
+        "[list-e2e] reader: one outside": "outside_list",
+        "[list-e2e] a refresh mid-page": "refresh_paging",
+        "[list-e2e] narrow: ": "resize",
+        "[list-e2e] narrow start: ": "narrow_start",
+    }),
     # Each milestone starts the next calendar check, which can also fail
     # without a FAIL line if the wrapper loses contact with the app.
     "the_calendar_chooses_days_within_the_limit_and_follows_the_field": ("[calendar-e2e]", {
@@ -122,6 +136,29 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[list-e2e]": {
+        "unified Inbox at start": "initial_list",
+        "the folders and counts": "folders",
+        "automatic second page started": "page_start",
+        "the failed page was reported": "page_error",
+        "the retry button loaded page two": "page_retry",
+        "J at the end": "keyboard_page",
+        "the search hit opened": "search_hit",
+        "acct-team Inbox refreshed": "search_refresh",
+        "A ready for delivery": "a_ready",
+        "B ready for delivery": "b_ready",
+        "B read": "b_read",
+        "the neighbours read ahead": "prefetch",
+        "the one outside the list": "outside_list",
+        "the conversation opened marked read": "mark_read",
+        "the refresh started while the page is read": "refresh_during_page",
+        "the page after a refresh mid-page": "page_after_refresh",
+        "the refresh under way": "refresh_start",
+        "the page after a refresh it waited for": "queued_page",
+        "the window narrowed": "resize",
+        "narrow start: unified Inbox": "narrow_unified",
+        "narrow start: acct-work Inbox": "narrow_account",
+    },
     "[oauth-e2e]": {
         "the same mailbox synced and indexed the message after renewal": "renewal_sync",
         "已重新授权, and the mailbox no longer waits": "reauthorization",
@@ -202,12 +239,46 @@ def report(lines):
                     current = None  # The rest is the wrapper's duplicate debug dump.
             elif current in panics:
                 # Only the first line of the wrapper's assertion can carry its exit status.
+                if prefix == "[list-e2e]":
+                    if demo := re.match(r"^list-e2e(-narrow)?: ", line):
+                        mode = "narrow" if demo[1] else "wide"
+                        if mode == "narrow" and info.get("mode") != "narrow":
+                            info.clear()  # Second child exited without producing output.
+                        info["mode"] = mode
+                        line = line[demo.end():]
+                    elif line.startswith("the app did not finish:"):
+                        info["result"] = "timeout"
                 status = re.match(r"(exit status|exit code|signal): (-?\d{1,10})\b", line)
                 if status:
                     info["signal" if status[1] == "signal" else "exit_code"] = int(status[2])
                 if prefix == "[text-menu]" and line == "--demo text-menu-e2e did not finish in 90s":
                     info["result"] = "timeout"
                 current = None
+            elif prefix == "[list-e2e]" and line.startswith(prefix):
+                # The same test launches two processes. Keep the first PASS
+                # separate from the second child's waits and last milestone.
+                if info.get("result") == "pass_marker":
+                    info.clear()
+                    info["mode"] = "narrow"
+                info.setdefault("mode", "wide")
+                if line == "[list-e2e] PASS":
+                    info["result"] = "pass_marker"
+                elif line.startswith("[list-e2e] FAIL:"):
+                    info["result"] = "failed"
+                    if wait := re.match(r"\[list-e2e\] FAIL: (?:timed out|the list did not settle): ([^(]+)", line):
+                        info["result"] = "timeout"
+                        stage = WAITS[prefix].get(wait[1].rstrip())
+                        if stage:
+                            info["failed_wait"] = stage
+                elif delayed := re.fullmatch(
+                        r"\[list-e2e\] delayed ([AB]): newer=(true|false), selected=(true|false), waiting=(true|false)", line):
+                    info["delayed"] = dict(read=delayed[1], newer=delayed[2] == "true",
+                                           selected=delayed[3] == "true", waiting=delayed[4] == "true")
+                else:
+                    for marker, label in markers.items():
+                        if line.startswith(marker):
+                            info["last_marker"] = label
+                            break
             elif line.startswith(prefix + " FAIL:"):
                 info["result"] = "timeout" if line.startswith(prefix + " FAIL: timed out") else "failed"
                 timeout = prefix + " FAIL: timed out waiting for"

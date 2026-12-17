@@ -1,4 +1,4 @@
-"""Select Mac regressions from a previous Native client run, never from shell arguments in a commit."""
+"""Select Mac regressions from verified workflow results, never from shell arguments in a commit."""
 import io
 import json
 import os
@@ -172,6 +172,33 @@ def required_pr_run():
     return None
 
 
+def main_window_jobs(source, jobs, requested):
+    """Retry failed Mac windows from the main push directly underneath this fix."""
+    # The checkout is shallow. Read the actual parent from the commit header,
+    # not a trailer supplied by the author or a run number from another workflow.
+    head = os.environ["GITHUB_SHA"]
+    header = subprocess.check_output(["git", "cat-file", "commit", head]).split(b"\n\n", 1)[0]
+    parents = re.findall(rb"^parent ([0-9a-f]{40})$", header, re.M)
+    require(os.environ["GITHUB_REF_NAME"] == "codex/gpui-acceptance-20261214"
+            and requested == {"windows"} and source["event"] == "push"
+            and source["head_branch"] == "main" and source["path"] == ".github/workflows/ci.yml"
+            and source["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+            and parents == [source["head_sha"].encode()], "Expected an immediate fix of the main push")
+    selected = []
+    for job in jobs:
+        # Aggregates (including verify) and other platforms are not window tests.
+        name = job["name"].removeprefix("GPUI / ")
+        if name not in MACS or job["name"] != f"GPUI / {name}":
+            continue
+        if not any(s["name"] == WINDOW and s["conclusion"] == "failure" for s in job["steps"]):
+            continue
+        require(job["head_sha"] == source["head_sha"] and job["run_id"] == source["id"]
+                and job["run_attempt"] == source["run_attempt"], "Unexpected window job")
+        selected.append(dict(job, name=name))
+    require(selected, "No failed Mac window step in the main push")
+    return selected
+
+
 def plan():
     # A trailer pins late failures to the original run even when another fix is already in CI.
     message = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["head_commit"]["message"]
@@ -196,15 +223,18 @@ def plan():
         require(previous, "No previous Native client run for this branch")
         source = max(previous, key=lambda r: r["run_number"])
         run, requested = source["id"], set()
-    require(source["head_branch"] == os.environ["GITHUB_REF_NAME"]
-            and source["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
-            and source["path"] == ".github/workflows/native.yml"
-            and source["head_sha"] != os.environ["GITHUB_SHA"]
-            and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]), "Invalid source run")
+    main_retry = match and source["path"] == ".github/workflows/ci.yml"
+    if not main_retry:
+        require(source["head_branch"] == os.environ["GITHUB_REF_NAME"]
+                and source["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+                and source["path"] == ".github/workflows/native.yml"
+                and source["head_sha"] != os.environ["GITHUB_SHA"]
+                and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]), "Invalid source run")
     jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
+    candidates = main_window_jobs(source, jobs["jobs"], requested) if main_retry else jobs["jobs"]
     matrix, selected = [], set()
-    for job in jobs["jobs"]:
+    for job in candidates:
         failed = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"}
         if not failed and job["conclusion"] not in ("failure", "timed_out"):
             continue

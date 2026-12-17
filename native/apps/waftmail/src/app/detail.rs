@@ -86,6 +86,21 @@ struct Read {
     open_at: Option<String>,
 }
 
+/// The demo waits for a real read of this conversation. A refresh can replace
+/// the queued request with a newer one before the worker starts it.
+struct DelayedReply {
+    first_version: u64,
+    key: Key,
+    wait: oneshot::Receiver<()>,
+}
+
+impl DelayedReply {
+    fn matches(&self, read: &Read, current: u64) -> bool {
+        read.version >= self.first_version && read.version == current
+            && read.spam == self.key.0 && read.thread_id == self.key.1
+    }
+}
+
 pub(crate) struct DetailState {
     /// `detailVersion`.
     version: u64,
@@ -108,8 +123,8 @@ pub(crate) struct DetailState {
     pub stats: Cell<(u64, Duration)>,
     /// A slow disk, for app/list_e2e.rs: each read waits this long before it comes back.
     pub delay: Option<Duration>,
-    /// The list demo can stop one delayed read just before delivery, by request version.
-    delayed_reply: Option<(u64, oneshot::Receiver<()>)>,
+    /// Used only while exercising slow reads in the list demo.
+    delayed_reply: Option<DelayedReply>,
     /// The conversation just opened by the user, to mark read once it is read
     /// (`markReadOnOpen`; not one opened by a refresh or in place of one moved away).
     pub mark_on_open: Option<String>,
@@ -119,10 +134,14 @@ pub(crate) struct DetailState {
 }
 
 impl DetailState {
-    pub(super) fn hold_delayed_reply(&mut self) -> oneshot::Sender<()> {
+    pub(super) fn hold_delayed_reply(&mut self, id: &str, spam: bool) -> oneshot::Sender<()> {
         let (release, wait) = oneshot::channel();
-        self.delayed_reply = Some((self.version, wait));
+        self.delayed_reply = Some(DelayedReply { first_version: self.version, key: (spam, id.to_owned()), wait });
         release
+    }
+
+    pub(super) fn delayed_reply_superseded(&self) -> bool {
+        self.delayed_reply.as_ref().is_some_and(|reply| self.version > reply.first_version)
     }
 
     pub(super) fn delayed_reply_ready(&self) -> bool {
@@ -152,11 +171,12 @@ impl DetailState {
                 if let Some(delay) = delay {
                     cx.background_executor().timer(delay).await;
                     let Ok(gate) = this.update(cx, |app, _| {
-                        app.detail.delayed_reply.take_if(|(version, _)| *version == read.version)
+                        let current = app.detail.version;
+                        app.detail.delayed_reply.take_if(|gate| gate.matches(&read, current))
                     }) else { break };
-                    if let Some((_, wait)) = gate {
+                    if let Some(gate) = gate {
                         // Dropping the demo's sender on an early exit also releases the worker.
-                        let _ = wait.await;
+                        let _ = gate.wait.await;
                     }
                 }
                 if this.update(cx, |app, cx| app.detail_read(read, result, cx)).is_err() {
@@ -587,6 +607,19 @@ impl WaftApp {
 mod tests {
     use super::*;
     use waftmail_core::ThreadSummary;
+
+    #[test]
+    fn delayed_reply_follows_only_the_current_read_of_the_requested_conversation() {
+        let (_, wait) = oneshot::channel();
+        let gate = DelayedReply { first_version: 2, key: (false, "a".into()), wait };
+        let read = |version, id: &str, spam| Read { version, thread_id: id.into(), spam, open_at: None };
+        assert!(gate.matches(&read(2, "a", false), 2));
+        assert!(gate.matches(&read(3, "a", false), 3));
+        assert!(!gate.matches(&read(1, "a", false), 1));
+        assert!(!gate.matches(&read(2, "a", false), 3));
+        assert!(!gate.matches(&read(3, "b", false), 3));
+        assert!(!gate.matches(&read(3, "a", true), 3));
+    }
 
     fn detail(id: &str, spam: bool, messages: usize) -> ThreadDetail {
         let summary: ThreadSummary = serde_json::from_value(serde_json::json!({
