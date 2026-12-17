@@ -28,6 +28,15 @@ MENU_MARKERS = {
     "[text-menu] timeout main_thread_unidentified": "main_thread_unidentified",
 }
 DRIVERS = {
+    "ai_settings_save_test_and_keep_keys_as_the_app_does": ("settings-ai-e2e:", {
+        "settings-ai-e2e: opened:": "opened",
+        "settings-ai-e2e: 仍然保存:": "kept",
+        "settings-ai-e2e: 测试连接:": "tested",
+        "settings-ai-e2e: AI 复核意见 on:": "review",
+        "settings-ai-e2e: 本地 Ollama:": "ollama",
+        "settings-ai-e2e: AI off:": "off",
+        "settings-ai-e2e: done": "done",
+    }),
     "the_list_pages_scopes_filters_and_refreshes_like_the_app": ("[list-e2e]", {
         "[list-e2e] after retrying the second page": "page_retry",
         "[list-e2e] after J at the end": "keyboard_page",
@@ -312,6 +321,15 @@ def report(lines):
                 if prefix == "[text-menu]" and line == "--demo text-menu-e2e did not finish in 90s":
                     info["result"] = "timeout"
                 current = None
+            elif prefix == "settings-ai-e2e:" and line.startswith("settings-ai-e2e: 清除密钥: "):
+                # The assertion combines the toast and field. Never publish the
+                # settings snapshot, which also contains the server address.
+                state, _, toasts = line.partition(" | toasts ")
+                info["last_marker"] = "cleared"
+                info["clear_toast"] = '"已清除 API Key"' in toasts
+                info["empty_placeholder"] = r'placeholder \"sk-...\"' in state
+                if saving := re.search(r"\bsaving Some\((\d{1,6})\)", state):
+                    info["pending_saves"] = int(saving[1])
             elif prefix == "[list-e2e]" and line.startswith(prefix):
                 # The same test launches two processes. Keep the first PASS
                 # separate from the second child's waits and last milestone.

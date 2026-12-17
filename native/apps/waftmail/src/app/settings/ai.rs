@@ -133,6 +133,21 @@ pub(super) fn instant_key(since: std::time::Instant) -> u64 {
 }
 
 impl AiPage {
+    /// Keep the field consistent with the completed save before the next paint.
+    /// A different address or preset must not inherit the saved-key hint.
+    pub(super) fn sync_key_placeholder(&self, saved: &AiConfig, lang: crate::i18n::Lang, cx: &mut Context<WaftApp>) {
+        let hint = if saved.has_api_key && saved.provider_preset == self.preset && saved.base_url == self.base_url.read(cx).text() {
+            lang.t("••••••••（已保存）")
+        } else if self.preset == "ollama" {
+            lang.t("本地 Ollama 可留空")
+        } else {
+            "sk-...".to_owned()
+        };
+        if self.key.read(cx).placeholder() != hint.as_str() {
+            self.key.update(cx, |field, cx| field.set_placeholder(hint, cx));
+        }
+    }
+
     pub(super) fn button(&self, target: Option<AiDetail>) -> &AiButton {
         &self.buttons[match target { None => 0, Some(AiDetail::Reply) => 1, Some(AiDetail::Todos) => 2 }]
     }
@@ -661,6 +676,9 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, req: SaveAiConfi
         let ok = result.is_ok();
         match result {
             Ok(cfg) => {
+                if let Some(page) = &app.settings.ai.page {
+                    page.sync_key_placeholder(&cfg, lang, cx);
+                }
                 app.settings.ai.config = Some(cfg);
                 if let Some(done) = done {
                     app.toast(ToastKind::Success, done, None, cx);
