@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import zipfile
 
 import failed_units
+import mail_ui
 
 MACS = {
     "macOS (Apple silicon)": ("macos-26", "aarch64-apple-darwin"),
@@ -35,7 +36,8 @@ PRODUCTION_PACKAGE = "Build, bundle and inspect the production flavour"
 SELECTOR_FILES = {
     ".github/workflows/native.yml", "native/scripts/ci/failed-checks.py",
     "native/scripts/ci/test_failed_checks.py", "native/scripts/ci/failed_units.py",
-    "native/scripts/ci/test_failed_units.py", "docs/native-rewrite/09-gpui-acceptance.md",
+    "native/scripts/ci/test_failed_units.py", "native/scripts/ci/mail_ui.py",
+    "docs/native-rewrite/09-gpui-acceptance.md",
 }
 
 
@@ -294,11 +296,41 @@ def select_mail_ui(source, jobs):
               "Skipped steps and other jobs remain unverified.", file=out)
 
 
+def recheck_mail_tap(source, jobs):
+    """A count-only correction can reuse the direct parent's complete browser evidence."""
+    head = os.environ["GITHUB_SHA"]
+    require(source["event"] == "push" and source["path"] == ".github/workflows/native.yml"
+            and source["head_branch"] == "codex/gpui-acceptance-20261214"
+            and source["status"] == "completed" and source["conclusion"] == "failure"
+            and commit_info(head)[1] == [source["head_sha"]] and selector_only(head),
+            "Expected a CI-only correction directly on the failed mail check")
+    bad = [j for j in jobs if j["conclusion"] not in ("success", "skipped")]
+    require(len(bad) == 1 and bad[0]["name"] == "Failed checks · Chromium mail interactions (Apple silicon)",
+            "Expected only one failed Chromium job")
+    job = bad[0]
+    require(job["run_id"] == source["id"] and job["run_attempt"] == source["run_attempt"]
+            and job["head_sha"] == source["head_sha"] and job["conclusion"] == "failure"
+            and [(s["name"], s["conclusion"]) for s in job["steps"]
+                 if s["conclusion"] not in ("success", "skipped")] == [(MAIL_UI_STEP, "failure")],
+            "Unexpected Chromium failure or attempt")
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{int(job['id'])}/logs"
+    # GitHub-hosted selector only. Do not emit or publish the job log.
+    log = Path("native/target/rc050") / f"main050-{int(job['id'])}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("xb") as out:
+        subprocess.run(["gh", "api", "--allow-escape-sequences", path], stdout=out, check=True)
+    result = mail_ui.recheck(log.read_text(errors="replace"))
+    summary = f"Run {source['id']}, job {job['id']}. Rechecked existing TAP only. {result}"
+    print(summary)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(summary, file=out)
+
+
 def request(message):
     if "GPUI-Retry:" not in message:
         return None, set()
     match = re.fullmatch(
-        r"GPUI-Retry: ([1-9][0-9]*)( mail-ui@apple|"
+        r"GPUI-Retry: ([1-9][0-9]*)( mail-(?:ui|tap)@apple|"
         r"(?: (?:windows|unit|reader|fixed|package)(?:@(?:apple|intel|windows|linux))?)*)",
         message.rstrip().splitlines()[-1])
     require(match and message.count("GPUI-Retry:") == 1 and "GPUI-Inspect:" not in message,
@@ -339,6 +371,7 @@ def plan():
             "Unrelated source run")
     main_retry = source["path"] == ".github/workflows/ci.yml"
     require(main_retry or requested != {"mail-ui@apple"}, "Mail UI requires a main CI push")
+    require(not main_retry or requested != {"mail-tap@apple"}, "TAP requires a targeted run")
     if main_retry:
         check_main_parent(source, requested)
     else:
@@ -347,6 +380,8 @@ def plan():
                 and source["run_number"] < int(os.environ["GITHUB_RUN_NUMBER"]), "Invalid source run")
     jobs = json.loads(fetch(f"runs/{run}/jobs?per_page=100"))
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
+    if requested == {"mail-tap@apple"}:
+        return recheck_mail_tap(source, jobs["jobs"])
     if requested == {"mail-ui@apple"}:
         return select_mail_ui(source, jobs["jobs"])
     matrix, packages, selected, pending = [], [], set(), []

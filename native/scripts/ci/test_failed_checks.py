@@ -38,6 +38,56 @@ def mail_job(**step_changes):
                steps=[step | step_changes, dict(name="Later check", conclusion="skipped")]) | {"name": APPLE}
 
 
+class MailTapTest(unittest.TestCase):
+    def setUp(self):
+        self.tap = "\n".join([
+            "TAP version 13",
+            *(f"    ok {i} - {name}" for i, name in enumerate(selector.mail_ui.NESTED, 1)),
+            "    1..2",
+            *(f"ok {i} - Chromium: {name} example" for i, name in enumerate(selector.mail_ui.SCENARIOS, 1)),
+            "1..6", "# tests 8", "# suites 0", "# pass 8", "# fail 0",
+            "# cancelled 0", "# skipped 0", "# todo 0", "# duration_ms 1500.2",
+        ])
+        command = ("##[group]Run node .github/scripts/run-ui-test.mjs --test-reporter=tap\n"
+                   "tests/browser/mail-interactions.test.mjs\nif (passed != 6) exit 1\n##[endgroup]\n")
+        record = command + self.tap + "\n##[error]Process completed with exit code 1."
+        self.log = "\n".join("2026-12-17T09:38:00.000Z " + line for line in record.splitlines())
+
+    def test_six_roots_including_two_nested_assertions(self):
+        self.assertIn("8 passed", selector.mail_ui.recheck(self.log))
+        self.assertIn("8 passed", selector.mail_ui.verify("TAP version 13\nnot ok 1\n" + self.tap))
+
+    def test_no_failed_incomplete_or_unrelated_coverage(self):
+        for token in ("    ok 1 - ", "Chromium: AI polish", "1..6", "1..2", "# pass 8",
+                      "# fail 0", "# skipped 0", "# todo 0", "# cancelled 0", "# duration_ms"):
+            with self.subTest(token=token), self.assertRaises(SystemExit):
+                selector.mail_ui.verify(self.tap.replace(token, "invalid"))
+        with self.assertRaises(SystemExit):
+            selector.mail_ui.verify(self.tap + "\nTAP version 13\nnot ok 1")
+
+    def test_recheck_only_the_isolated_count_error(self):
+        for record in (self.log * 2, self.log.replace("passed != 6", "other"),
+                       self.log.replace("exit code 1.", "exit code 2."),
+                       self.log.replace("##[error]", "other error\n##[error]")):
+            with self.assertRaises(SystemExit):
+                selector.mail_ui.recheck(record)
+
+    def test_reject_intervening_revision_or_different_failure(self):
+        source = dict(event="push", path=".github/workflows/native.yml", status="completed",
+                      conclusion="failure", head_branch="codex/gpui-acceptance-20261214",
+                      head_sha=SHA, run_attempt=1, id=123)
+        row = job(APPLE, "other") | {
+            "name": "Failed checks · Chromium mail interactions (Apple silicon)"}
+        with (patch.object(selector, "os", SimpleNamespace(environ={"GITHUB_SHA": FIX})),
+              patch.object(selector, "selector_only", return_value=True),
+              patch.object(selector, "commit_info", return_value=("tree", [SHA])) as info):
+            with self.assertRaises(SystemExit):
+                selector.recheck_mail_tap(source, [row])
+            info.return_value = ("tree", ["c" * 40])
+            with self.assertRaises(SystemExit):
+                selector.recheck_mail_tap(source, [row | {"steps": job(APPLE, selector.MAIL_UI_STEP)["steps"]}])
+
+
 class RetryPlanTest(unittest.TestCase):
     def plan(self, jobs, request="windows", *, failed=(CASE,), source=None, pr=None, key="matrix",
              parent_tree="2", parent=SHA, changes=None):
