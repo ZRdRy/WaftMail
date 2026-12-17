@@ -82,6 +82,13 @@ DRIVERS = {
         "[spelling] body on again:": "body_on_again",
         "[spelling] body typed again:": "body_typed_again",
     }),
+    "the_reader_exports_prints_and_opens_files_as_the_app_does": ("[reader-export-e2e]", {
+        "[reader-export-e2e] print:": "print",
+        "[reader-export-e2e] preview:": "preview",
+        "[reader-export-e2e] 已退订": "unsubscribe",
+        "[reader-export-e2e] the digest is archived": "archived",
+        "[reader-export-e2e] 撤销 brings the digest back": "undo_returned",
+    }),
     "the_palette_opens_finds_and_runs_like_the_app": ("[palette-check]", {
         "[palette-check] accounts ": "accounts",
         "[palette-check] scale entering ": "entrance",
@@ -159,6 +166,11 @@ ACCOUNT_WAITS = {
 }
 
 WAITS = {
+    "[reader-export-e2e]": {
+        "已退订": "unsubscribe",
+        "the digest is archived": "archive",
+        "撤销 brings the digest back": "undo_archive",
+    },
     "[palette-check]": {
         "a conversation opens": "initial_conversation",
         "⌘K opens the palette": "open",
@@ -513,7 +525,11 @@ def report(lines):
                             break
             else:
                 if prefix == "[palette-check]":
-                    if scoped := re.fullmatch(r"\[palette-check\] 包裹 in [^:\s]+: (\[.*\])", line):
+                    if line == "[palette-check] search timeout: no notice":
+                        info["search_notice"] = "missing_at_timeout"
+                    elif line == "[palette-check] search timeout: late notice":
+                        info["search_notice"] = "late"
+                    elif scoped := re.fullmatch(r"\[palette-check\] 包裹 in [^:\s]+: (\[.*\])", line):
                         palette_rows(info, "scoped", scoped[1])
                     elif line.startswith("[palette-check] 在全部账号中搜索: "):
                         palette_rows(info, "expanded", line.partition(": ")[2])

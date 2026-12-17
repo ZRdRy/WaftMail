@@ -100,9 +100,13 @@ async fn wait_for_answer(
     let mut timeout = Box::pin(timeout.fuse());
     let (at, notice) = futures::select_biased! {
         answer = received => answer.map_err(|_| "the window closed")?,
-        _ = timeout => return Err(format!("timed out: {what}")),
+        _ = timeout => {
+            println!("[palette-check] search timeout: no notice");
+            return Err(format!("timed out: {what}"));
+        },
     };
     if at > due {
+        println!("[palette-check] search timeout: late notice");
         return Err(format!("timed out: {what}"));
     }
     match notice {
@@ -363,6 +367,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     pause(cx, 400).await;
     open(this, cx).await?;
     typed(this, cx, "包裹").await?;
+    expect_scope(this, cx, None)?;
     let found = results(this, cx, "包裹 in all mailboxes").await?;
     let parcel = found.iter().find(|r| r.subject.contains("包裹")).cloned().ok_or(format!("包裹 found {found:?}"))?;
     println!("[palette-check] 包裹: {:?}", parcel.highlighted_snippet);

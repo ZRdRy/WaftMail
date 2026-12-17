@@ -3893,6 +3893,112 @@ fn queue_archive(db: &Database, thread: &str) -> (PendingOp, crate::db::Mutation
     (op, payload)
 }
 
+fn mutate_inbox_thread(db: &Database, thread: &str, action: &str) -> Vec<PendingOp> {
+    db.mutate_thread_scope(&ThreadMutationRequest {
+        thread_ids: vec![thread.into()],
+        action: action.into(),
+        target_folder_id: None,
+        snooze_until: None,
+    }, Some(false)).unwrap()
+}
+
+#[tokio::test]
+async fn undoing_an_unsent_imap_archive_stops_even_a_move_already_read_by_sync() {
+    use crate::mail::imap;
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "undo", ProviderKind::CustomImap, AuthMethod::Password).id;
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    let thread = inbox_message(&db, &a, 7, "digest");
+    let location = || {
+        let summary = db.get_thread_detail(&thread).unwrap().unwrap().summary;
+        (summary.in_inbox, summary.is_archived)
+    };
+    assert_eq!(mutate_inbox_thread(&db, &thread, "archive").len(), 1);
+    assert_eq!(location(), (false, true));
+
+    // The worker has the old Inbox UID in hand, but hasn't started the MOVE.
+    let op = db.list_due_pending_ops(&a).unwrap().remove(0);
+    let payload: crate::db::MutationOpPayload = serde_json::from_str(&op.payload_json).unwrap();
+    assert_eq!(payload.action, "archive");
+    assert_eq!(payload.remote_uids, [("INBOX".to_owned(), 7)]);
+    assert_eq!(payload.uid_validities.get("INBOX"), Some(&10));
+    assert!(mutate_inbox_thread(&db, &thread, "unarchive").is_empty());
+    assert_eq!(location(), (true, false));
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+
+    let (stream, server) = archive_server(None, true, false);
+    let mut session = archive_session(stream).await;
+    let mut moves = imap::ImapMoveContext::default();
+    let mut started = false;
+    imap::apply_imap_action(&mut session, &db, &a, &op.op_id, &payload, None, &mut moves, &mut started)
+        .await
+        .unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(!started);
+    assert!(commands.iter().all(|cmd| !cmd.starts_with("UID MOVE ")));
+
+    // Opening the newsletter can queue its automatic read before the archive.
+    let read = mutate_inbox_thread(&db, &thread, "read").remove(0);
+    assert_eq!(mutate_inbox_thread(&db, &thread, "archive").len(), 1);
+    assert!(mutate_inbox_thread(&db, &thread, "unarchive").is_empty());
+    let remaining = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].op_id, read.op_id);
+    assert_eq!(location(), (true, false));
+}
+
+#[test]
+fn unarchive_keeps_an_imap_archive_under_review_or_with_a_newer_action_or_target() {
+    for case in ["review", "intervening", "prior_move", "uid", "epoch", "folder_epoch", "oauth"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = if case == "oauth" {
+            own_account(&db, "undo", ProviderKind::Gmail, AuthMethod::Oauth)
+        } else {
+            own_account(&db, "undo", ProviderKind::CustomImap, AuthMethod::Password)
+        }.id;
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let mut mail = source(&a, &format!("{a}:inbox"), 10, "digest");
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        let change = |action: &str| {
+            let mut ops = mutate_inbox_thread(&db, &thread, action);
+            assert_eq!(ops.len(), 1, "{case}: {action}");
+            ops.remove(0).op_id
+        };
+        let mut expected = Vec::new();
+        if case == "prior_move" {
+            expected.push(change("archive"));
+        }
+        let archive = change("archive");
+        expected.push(archive.clone());
+        match case {
+            "review" => assert!(db.mark_op_for_review(&archive, crate::mail::imap::MOVE_OUTCOME_UNKNOWN).unwrap()),
+            "intervening" => expected.push(change("star")),
+            "folder_epoch" => db.set_folder_sync_info(&a, "INBOX", 11, 8).unwrap(),
+            "oauth" | "prior_move" => {}
+            "uid" | "epoch" => {
+                mail.in_inbox = false;
+                if case == "uid" {
+                    mail.remote_uid = Some(8);
+                } else {
+                    mail.uid_validity = Some(11);
+                }
+                assert_eq!(db.upsert_message(mail).unwrap(), thread);
+            }
+            _ => unreachable!(),
+        }
+        expected.push(change("unarchive"));
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), expected.len() as i64, "{case}");
+        let due = db.list_due_pending_ops(&a).unwrap();
+        if case == "review" {
+            assert_eq!(db.sync_review_items().unwrap()[0].id, archive);
+            assert!(due.is_empty(), "an uncertain MOVE must block the undo");
+        } else {
+            assert_eq!(due.into_iter().map(|op| op.op_id).collect::<Vec<_>>(), expected, "{case}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn archiving_without_a_server_archive_folder_creates_one_and_keeps_using_it() {
     use crate::mail::imap;
