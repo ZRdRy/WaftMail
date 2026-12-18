@@ -31,7 +31,8 @@ jobs:
       (contains(github.event.head_commit.message, 'Upgrade-Proof: linux-deb') ||
        contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage'))
     env:
-      DELIVERY: ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') && 'AppImage' || 'deb' }}
+      DELIVERY: >-
+        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') && 'AppImage' || 'deb' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
