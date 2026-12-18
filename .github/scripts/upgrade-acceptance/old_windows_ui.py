@@ -218,6 +218,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print(f"old-ui failed step={phase} reason=interrupted", flush=True)
+        sys.exit(130)
     except (Exception, SystemExit) as error:
         reason = str(error) if type(error) is StageError else type(error).__name__
         print(f"old-ui failed step={phase} reason={reason}", flush=True)
