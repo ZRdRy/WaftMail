@@ -150,6 +150,41 @@ class ObservedMail(PasswordMail):
         return connected
 
 
+def observe_cold_retry(proc, binary, sync, baseline):
+    # 0.4.8 background_sync starts after 3 seconds. Its 60-second poll
+    # doubles after one error. Preserve the first 78-second deadline and
+    # observe one separate interval without another action or new mail.
+    require(sync.phases == 2 and len(sync.pending) == 2, "cold_challenge")
+    try:
+        sync.wait(proc, "old_recovery_cold")
+        return
+    except RuntimeError as error:
+        if str(error) != "Timed out waiting for authenticated mailbox sync":
+            raise
+        require(holds(proc, binary), "cold_window_lost")
+        with sync.mail.lock:
+            accepted = sync.mail.counts["accepted"]
+        print(f"proof cold_recovery_timeout=1 accepted={accepted}", flush=True)
+        if accepted != 0:
+            raise StageError("cold_rollback_sync_unverified") from error
+        unchanged(DB, sync, baseline)
+    stage("old_recovery_backoff")
+    require(sync.mail.listener.is_alive() and holds(proc, binary), "cold_retry_precondition")
+    try:
+        sync.wait(proc, "old_recovery_backoff")
+    except RuntimeError as error:
+        if str(error) != "Timed out waiting for authenticated mailbox sync":
+            raise
+        require(holds(proc, binary), "cold_retry_window_lost")
+        with sync.mail.lock:
+            accepted = sync.mail.counts["accepted"]
+        print(f"proof cold_backoff_timeout=1 accepted={accepted}", flush=True)
+        if accepted == 0:
+            unchanged(DB, sync, baseline)
+        raise StageError("cold_rollback_sync_unverified") from error
+    print("proof cold_after_backoff=1 first_timeout=1 same_challenge=1", flush=True)
+
+
 def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False, pending=False):
     stage(name)
     require(snapshot(DB) == baseline, "profile_changed_while_stopped")
@@ -161,7 +196,13 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
             if name == "old_recover_pending":
                 require(pending and not crash and not duplicate, "wrong_recovery")
             try:
-                sync.wait(proc, name)
+                if name == "old_recovery_cold":
+                    # This case only follows a failed automatic rollback.
+                    # Eventual recovery never permits a green job.
+                    require(pending and not crash and not duplicate, "wrong_cold_recovery")
+                    observe_cold_retry(proc, binary, sync, baseline)
+                else:
+                    sync.wait(proc, name)
             except RuntimeError as error:
                 if str(error) != "Timed out waiting for authenticated mailbox sync":
                     raise
@@ -175,14 +216,6 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
                     require(proc.wait(timeout=15) == -9, "no_forced_exit")
                     print("proof gpui_auth=0 gpui_sync=0 forced=1", flush=True)
                     raise NoConnection() from error
-                if name == "old_recovery_cold":
-                    require(holds(proc, binary), "cold_window_lost")
-                    with sync.mail.lock:
-                        accepted = sync.mail.counts["accepted"]
-                    print(f"proof cold_recovery_timeout=1 accepted={accepted}", flush=True)
-                    if accepted == 0:
-                        unchanged(DB, sync, baseline)
-                    raise StageError("cold_rollback_sync_unverified") from error
                 if name != "old_recover_pending":
                     raise
                 # The initial observation remains a timeout. Test recovery separately

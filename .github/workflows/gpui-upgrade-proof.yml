@@ -198,11 +198,15 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        # Fail visibly if the runner stalls before launching a client.
+        timeout-minutes: 3
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            .github/scripts
-            native/scripts
+            /.github/scripts/
+            /native/scripts/ci/
+            /native/scripts/window-id.swift
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
