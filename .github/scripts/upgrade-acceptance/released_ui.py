@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 
 
@@ -128,7 +129,8 @@ class Browser:
         self.enter("#waft-account-password", credential)
         ready = """(() => {
           const get = name => document.getElementById('waft-' + name);
-          return get('receive-only').checked && !get('smtp-host') &&
+          return get('receive-only').checked && !get('smtp-port') &&
+            get('incoming-protocol').value === 'imap' &&
             get('incoming-host').value === '127.0.0.1' &&
             get('incoming-security').value === 'tls' &&
             get('imap-port').value === '%d' &&
@@ -163,10 +165,22 @@ def installed_window(binary):
         browser.route = "/session/" + session["sessionId"]
         yield browser
     finally:
+        had_failure = sys.exc_info()[0] is not None
         try:
             if browser.route:
+                browser.control = "close"
                 browser.request("DELETE", "")
+        except Exception:
+            if not had_failure:
+                raise
+            print("old-ui webdriver_cleanup_failed=1", flush=True)
         finally:
             if proc.poll() is None:
                 proc.terminate()
-                proc.wait(timeout=10)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    if not had_failure:
+                        raise StageError("webdriver_not_stopped") from None

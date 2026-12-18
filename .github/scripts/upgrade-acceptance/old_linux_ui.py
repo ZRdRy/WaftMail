@@ -1,4 +1,5 @@
 """Old-client proof on a disposable, offline Linux VM. Never writes a release record."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from released_ui import StageError, installed_window, require, until
 from candidate_mail import MailServer, USERS
 from candidate_sync import Sync, check_runner, prepare_secret_service, read
 from candidate_tls import loopback_tls
+from profile_evidence import fixtures, snapshot
 
 SERVICE = "app.waftmail.desktop"
 ACCOUNTS = ("password@waft.invalid", "appcode@waft.invalid")
@@ -93,16 +95,19 @@ def profiles(db, port):
         settings = json.loads(config)
         require(settings["imapHost"] == "127.0.0.1" and settings["imapPort"] == port
                 and settings["imapTls"] is True and settings["receiveOnly"] is True
-                and not settings.get("smtpHost") and not settings.get("smtpPort"), "profile_endpoints")
+                and "pop3" not in settings and settings["smtpHost"] == "" and settings["smtpPort"] == 0
+                and settings["smtpTls"] == "", "profile_endpoints")
         refs = stored(uid)
         require(len(refs) == 1 and items.isdisjoint(refs), "missing_separate_vault_entries")
         items.update(refs)
         identities[name] = uid
     require(set(identities) == set(ACCOUNTS) and len(set(identities.values())) == 2, "profile_count")
+    require(stored() == items, "unexpected_store_items")
     return identities
 
 
 def exercise(binary, db, mail, credentials):
+    original = digest(binary)
     stage("old_first_open")
     challenge = mail.advance()
     with installed_window(binary) as browser:
@@ -124,6 +129,8 @@ def exercise(binary, db, mail, credentials):
     stage("stop")
     until(lambda: not running(binary), "old_process_still_live", 25)
     sync.persisted()
+    fixtures(db, sync.owner)
+    baseline = snapshot(db)
     sync.advance()
     # Start the installed application without automation or a WebDriver.
     stage("old_cold_start")
@@ -142,6 +149,58 @@ def exercise(binary, db, mail, credentials):
     sync.persisted()
     require(sync.phases == 2 and not sync.pending and len(sync.messages) == 4, "missing_challenge")
     require(profiles(db, mail.port) == accounts, "entries_after_stop")
+    require(baseline == snapshot(db), "old_draft_changed")
+    print("old-ui ui_saved=2 secret_service=2 receive_only=2 cold_synced=2 indexed=4", flush=True)
+    switch("upgrade", binary)
+    current = installed()
+    require(current == binary and digest(current) != original, "unexpected_new_executable")
+    subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
+                    "production", str(current)], check=True, capture_output=True, timeout=40)
+    probe(current, db, sync, baseline, "gpui_first", force=True)
+    probe(current, db, sync, baseline, "gpui_reopen")
+    switch("rollback", current)
+    previous = installed()
+    require(previous == binary and digest(previous) == original, "old_bytes_not_restored")
+    probe(previous, db, sync, baseline, "old_rollback")
+    require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "incomplete_handover")
+
+
+def digest(binary):
+    with binary.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").digest()
+
+
+def switch(name, current):
+    stage(name)
+    require(not running(current), "app_still_running")
+    work = Path(os.environ["RUNNER_TEMP"])
+    (work / (name + "-request")).touch(exist_ok=False)
+    until((work / (name + "-done")).is_dir, "package_switch", 65)
+
+
+def probe(binary, db, sync, baseline, name, force=False):
+    stage(name)
+    require(snapshot(db) == baseline, "profile_changed_while_stopped")
+    sync.advance()
+    with psutil.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL) as proc:
+        try:
+            current = client(binary, db)
+            require(current.pid == proc.pid, "not_the_installed_process")
+            sync.wait(current, name)
+            require(profiles(db, sync.mail.port) == sync.accounts, "profile_reconfigured")
+            if force:
+                proc.kill()
+                require(proc.wait(timeout=15) == -9, "no_forced_exit")
+        finally:
+            if proc.is_running():
+                proc.terminate()
+                proc.wait(timeout=15)
+    until(lambda: not running(binary), "process_not_stopped")
+    sync.persisted()
+    require(snapshot(db) == baseline, "local_data_changed")
+    print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
+          f"forced={int(force)}", flush=True)
 
 
 def run():
@@ -164,9 +223,8 @@ def run():
             exercise(binary, db, mail, credentials)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
-    print("old-ui release=0.4.8 deb=installed ui_saved=2 secret_service=2 "
-          "receive_only=2 cold_synced=2 indexed=4 oauth=unverified smtp=unverified "
-          "gpui_upgrade=unverified release_gate=unchanged", flush=True)
+    print("old-ui release=0.4.8 deb=inspection rollback=0.4.8 indexed=10 profiles=2 "
+          "oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
 
 
 if __name__ == "__main__":

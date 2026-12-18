@@ -15,7 +15,12 @@ umask 077
 work=$(mktemp -d "$RUNNER_TEMP/waft-private.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -m 700 "$work"/{home,data,runtime,tmp}
-# The privileged operation is only a fresh network namespace. Do not run
+# Pin packages before any application runs and check them again at install.
+current="$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.deb"
+previous="$RUNNER_TEMP/Waft_0.4.8_amd64.deb"
+current_hash=$(sha256sum "$current" | cut -d ' ' -f1)
+prior_hash=b8c157687b444b92b03f634c983fa82735f80537fd028e0b1f4447ae8b28c027
+# The desktop gets only a fresh network namespace. Do not run
 # repository code or fixture processes as root. No host networking fallback.
 sudo -n /usr/bin/unshare --net /bin/sh -ec '
   /usr/sbin/ip link set lo up
@@ -25,6 +30,40 @@ sudo -n /usr/bin/unshare --net /bin/sh -ec '
     USER="$3" LOGNAME="$3" HOME="$4/home" RUNNER_TEMP="$4" TMPDIR="$4/tmp" \
     XDG_DATA_HOME="$4/data" XDG_RUNTIME_DIR="$4/runtime" \
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 \
-    timeout -k 10s 330s native/scripts/ci/x11-session.sh \
+    timeout -k 10s 470s native/scripts/ci/x11-session.sh \
     /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/old_linux_ui.py
-' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work"
+' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" &
+desktop=$!
+finish() {
+  if kill -0 "$desktop" 2>/dev/null; then
+    kill "$desktop" 2>/dev/null || :
+    wait "$desktop" || :
+  fi
+  rm -rf -- "$work"
+}
+trap finish EXIT
+
+# Serve exactly two pre-defined switches. A request carries no command,
+# arguments, path, package or other data from the desktop. No sudo inside it.
+switch_package() {
+  local phase=$1 asset=$2 digest=$3 version=$4
+  until test -f "$work/$phase-request"; do
+    if ! jobs -pr | grep -qx "$desktop"; then
+      wait "$desktop" || :
+      echo "Desktop stopped before $phase"
+      exit 1
+    fi
+    sleep 0.25
+  done
+  test ! -L "$asset"
+  test "$(sha256sum "$asset" | cut -d ' ' -f1)" = "$digest"
+  sudo -n /usr/bin/apt-get -q --no-remove --no-install-recommends --allow-downgrades install -y "$asset"
+  test "$(dpkg-query -W -f='${Version}' waft)" = "$version"
+  echo "deb phase=$phase version=$version"
+  mkdir -- "$work/$phase-done"
+}
+switch_package upgrade "$current" "$current_hash" 0.5.0
+switch_package rollback "$previous" "$prior_hash" 0.4.8
+wait "$desktop"
+trap - EXIT
+rm -rf -- "$work"

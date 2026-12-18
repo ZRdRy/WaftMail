@@ -7,14 +7,21 @@ on:
     branches: [codex/gpui-acceptance-20261214]
     paths:
       - .github/workflows/gpui-upgrade-proof.yml
-      - .github/scripts/upgrade-acceptance/**
+      - .github/scripts/upgrade-acceptance/old_linux_ui.py
+      - .github/scripts/upgrade-acceptance/offline-linux.sh
+      - .github/scripts/upgrade-acceptance/released_ui.py
+      - .github/scripts/upgrade-acceptance/inspection.py
+      - .github/scripts/upgrade-acceptance/profile_evidence.py
 
 permissions:
   contents: read
 
 jobs:
   old-linux:
-    name: Released 0.4.8 Linux UI and cold login
+    name: Released 0.4.8 Linux UI and isolated DEB handover
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.repository == 'peng2132/WaftMail' && github.event_name == 'push' &&
       github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
@@ -43,6 +50,15 @@ jobs:
           test "$(dpkg-deb -f "$asset" Package)" = waft
           test "$(dpkg-deb -f "$asset" Version)" = 0.4.8
           test "$(dpkg-deb -f "$asset" Architecture)" = amd64
+      - name: Verify the pinned main inspection package without rebuilding or signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -IB .github/scripts/upgrade-acceptance/inspection.py
+          asset="$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.deb"
+          test "$(dpkg-deb -f "$asset" Package)" = waft
+          test "$(dpkg-deb -f "$asset" Version)" = 0.5.0
+          test "$(dpkg-deb -f "$asset" Architecture)" = amd64
       - name: Install the old app and a disposable desktop
         run: |
           set -euo pipefail
@@ -50,7 +66,7 @@ jobs:
           sudo apt-get -q install --no-install-recommends -y "$RUNNER_TEMP/Waft_0.4.8_amd64.deb" \
             libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xvfb xauth x11-utils xdotool openbox \
             dbus-x11 fonts-noto-cjk gnome-keyring libsecret-tools python3-cryptography python3-psutil \
-            webkit2gtk-driver python3-gi
+            webkit2gtk-driver python3-gi libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri
           test "$(dpkg-query -W -f='${Version}' waft)" = 0.4.8
-      - name: Save through the old UI, stop, reopen, and verify a different mailbox challenge
+      - name: Save through 0.4.8, reopen, upgrade, force exit, reopen and downgrade offline
         run: bash .github/scripts/upgrade-acceptance/offline-linux.sh
