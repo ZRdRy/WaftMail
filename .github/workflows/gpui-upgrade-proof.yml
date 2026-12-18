@@ -193,6 +193,7 @@ jobs:
       DELIVERY: ${{ matrix.target }}
       FAULTS: '1'
       WAFT_STAGE_ONLY: ${{ contains(github.event.head_commit.message, '+staging') && '1' || '0' }}
+      WAFT_EDITOR_ONLY: ${{ contains(github.event.head_commit.message, '+draft') && '1' || '0' }}
     runs-on: ${{ matrix.target == 'apple' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 18
     steps:

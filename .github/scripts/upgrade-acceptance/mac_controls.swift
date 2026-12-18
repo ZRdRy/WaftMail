@@ -316,6 +316,85 @@ func fill(_ marker: String, _ label: [String], _ token: String, _ value: String,
     stop("binding_" + marker)
 }
 
+// A separate data-only proof. The only payload is a recipient-free local
+// draft on this disposable desktop. No send commands or system panels.
+if CommandLine.arguments[2] == "draft" {
+    let env = ProcessInfo.processInfo.environment
+    guard env["WAFT_EDITOR_ONLY"] == "1",
+          let directory = env["RUNNER_TEMP"],
+          app.bundleURL?.standardizedFileURL.path == directory + "/Waft Install/Waft.app",
+          app.executableURL?.lastPathComponent == "Waft" else { stop("editor_owner") }
+    let file = URL(fileURLWithPath: directory).appendingPathComponent("offline-attachment.txt")
+    guard let bytes = try? Data(contentsOf: file), bytes == Data("Offline sample · 附件\n".utf8)
+    else { stop("editor_input") }
+    _ = app.activate(options: [])
+    sleepBriefly()
+    let names = ["Compose", "写邮件", "寫郵件", "Redactar", "Rédiger", "新規作成"]
+    let titles = ["邮件主题", "Message subject", "Asunto del mensaje", "Objet du message", "メールの件名", "郵件主題"]
+    func choose(_ role: String, _ choices: [String], _ id: String) -> AXUIElement {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        repeat {
+            let matching = controls().filter { n in
+                text(n, "AXRole") == role &&
+                    ["AXDescription", "AXTitle", "AXPlaceholderValue"].contains { choices.contains(text(n, $0)) }
+            }
+            if matching.count > 1 { stop("ambiguous_" + id) }
+            if let target = matching.first, app.isActive { return target }
+            sleepBriefly()
+        } while !app.isTerminated && ProcessInfo.processInfo.systemUptime < deadline
+        stop("missing_" + id)
+    }
+    let compose = choose("AXButton", names, "compose")
+    press(compose, "compose")
+    let title = choose("AXTextField", titles, "subject")
+    guard text(title,"AXValue").isEmpty,
+          AXUIElementSetAttributeValue(title, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    else { stop("editor_not_blank") }
+    func requireFocus(_ node: AXUIElement, _ which: String) {
+        guard app.isActive && !app.isTerminated, attribute(node, "AXFocused") as? Bool == true
+        else { stop("editor_focus_" + which) }
+    }
+    sleepBriefly()
+    for c in "Offline draft preservation" {
+        requireFocus(title, "subject")
+        key(0, String(c))
+    }
+    sleepBriefly()
+    requireFocus(title, "subject")
+    guard text(title, "AXValue") == "Offline draft preservation" else { stop("editor_subject") }
+    key(48)
+    sleepBriefly(0.5)
+    guard let focused = attribute(root, "AXFocusedUIElement"),
+          CFGetTypeID(focused) == AXUIElementGetTypeID() else { stop("editor_no_focus") }
+    let body = focused as! AXUIElement
+    guard text(body, "AXRole") == "AXTextArea" else { stop("editor_not_body") }
+    for c in "Local editor retention check" {
+        requireFocus(body, "body")
+        key(0, String(c))
+    }
+    sleepBriefly()
+    requireFocus(body, "body")
+    // Never read another clipboard item or replace pre-existing contents.
+    // Use the installed WebKit paste handler on this private GitHub guest.
+    let board = NSPasteboard.general
+    guard (board.types ?? []).isEmpty else { stop("pasteboard_in_use") }
+    requireFocus(body, "paste")
+    board.clearContents()
+    guard board.writeObjects([file as NSURL]) else { stop("pasteboard_file") }
+    let revision = board.changeCount
+    guard app.isActive && !app.isTerminated, attribute(body, "AXFocused") as? Bool == true else {
+        if board.changeCount == revision { board.clearContents() }
+        stop("editor_changed")
+    }
+    print("proof mac_control=draft_body")
+    key(9, command: true)
+    sleepBriefly(2)
+    guard board.changeCount == revision else { stop("pasteboard_changed") }
+    board.clearContents()
+    print("proof mac_control=draft_file")
+    exit(0)
+}
+
 // Only after an observed timeout in the restored, signed 0.4.8 process.
 // Do not touch any system dialog. At most one press, on Waft itself.
 if CommandLine.arguments[2] == "recover" {

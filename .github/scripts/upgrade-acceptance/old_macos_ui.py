@@ -254,6 +254,46 @@ def check_failed_reopen(binary, sync, baseline):
     unchanged(DB, sync, baseline)
 
 
+def create_editor_draft(proc, sync):
+    from ui_draft import NAME, PAYLOAD, snapshot as editor_snapshot
+    stage("old_editor")
+    require(sync and sync.phases == 1 and not sync.pending, "no_saved_accounts")
+    src = ROOT / NAME
+    with src.open("xb") as output:
+        output.write(PAYLOAD)
+    try:
+        controls(proc, "draft", timeout=64)
+        reference = until(lambda: editor_snapshot(DB, saving=True), "draft_not_autosaved", 28)
+    finally:
+        src.unlink()
+    require(reference[0][4] in sync.accounts.values() and not src.exists()
+            and editor_snapshot(DB) == reference, "draft_without_source")
+    print("proof old_editor=1 user_drafts=1 recipients=0 scheduled=0 staged=1 source_removed=1", flush=True)
+    return reference
+
+
+def verify_draft_handover(binary, sync, reference, name, *, force=False):
+    """This scenario verifies local editor data only, never auth or mailbox readiness."""
+    from ui_draft import snapshot as editor_snapshot
+    stage(name)
+
+    def preserved():
+        require(editor_snapshot(DB) == reference, "editor_draft_changed")
+        require(read_profiles(DB, sync.mail.port) == sync.accounts, "editor_account_changed")
+        sync.persisted()
+
+    preserved()
+    with session(binary) as proc:
+        time.sleep(5)
+        require(holds(proc, binary), "editor_lost_owner")
+        preserved()
+        if force:
+            proc.kill()
+            require(proc.wait(timeout=15) == -9, "no_forced_exit")
+    preserved()
+    print(f"proof editor_snapshot={name} unchanged=1 staged=1 recipients=0 forced={int(force)}", flush=True)
+
+
 def exercise(stack):
     check_runner()
     target = os.environ["DELIVERY"]
@@ -293,6 +333,8 @@ def exercise(stack):
     store = mac_keychain(stack)
     sync = None
     unavailable = False
+    editor = os.environ.get("WAFT_EDITOR_ONLY") == "1"
+    require(not editor or os.environ.get("WAFT_STAGE_ONLY") == "0", "mixed_scenarios")
     stage("old_first_open")
     with session(binary) as first:
         check_inactive()
@@ -303,6 +345,8 @@ def exercise(stack):
             mail = stack.enter_context(ObservedMail(tls, credentials))
             try:
                 sync = configure(first, store, mail, credentials)
+                if editor:
+                    baseline = create_editor_draft(first, sync)
             finally:
                 print("old-ui transport", mail.summary(), flush=True)
         else:
@@ -310,13 +354,17 @@ def exercise(stack):
             # make the unexercised UI explicit in both the job and its log.
             unavailable = True
             print("proof credential_ui=unavailable data_only=1", flush=True)
-    if sync:
-        sync.persisted()
-        fixtures(DB, sync.owner)
+    if editor:
+        require(not unavailable and sync, "old_editor_unavailable")
+        verify_draft_handover(binary, sync, baseline, "old_cold")
     else:
-        offline_drafts(DB)
-    baseline = snapshot(DB)
-    observe(binary, sync, store, baseline, "old_cold")
+        if sync:
+            sync.persisted()
+            fixtures(DB, sync.owner)
+        else:
+            offline_drafts(DB)
+        baseline = snapshot(DB)
+        observe(binary, sync, store, baseline, "old_cold")
     if os.environ.get("WAFT_STAGE_ONLY") == "1":
         from mac_staging import interrupted_copy, read_only_destination
         require(sync and not unavailable and sync.phases == 2, "missing_cold_login")
@@ -345,17 +393,21 @@ def exercise(stack):
     try:
         updated.rename(legacy)
         require(digest(binary) == next_hash, "installed_bytes")
-        try:
-            observe(binary, sync, store, baseline, "gpui_first", crash=True)
-        except NoConnection:
-            interrupted = True
-            try:
-                check_failed_reopen(binary, sync, baseline)
-            except (StageError, subprocess.TimeoutExpired) as error:
-                reopen_failure = str(error) if type(error) is StageError else "timeout"
-                print("proof failed_reopen=" + reopen_failure, flush=True)
+        if editor:
+            verify_draft_handover(binary, sync, baseline, "gpui_first", force=True)
+            verify_draft_handover(binary, sync, baseline, "gpui_reopen")
         else:
-            observe(binary, sync, store, baseline, "gpui_reopen", duplicate=True)
+            try:
+                observe(binary, sync, store, baseline, "gpui_first", crash=True)
+            except NoConnection:
+                interrupted = True
+                try:
+                    check_failed_reopen(binary, sync, baseline)
+                except (StageError, subprocess.TimeoutExpired) as error:
+                    reopen_failure = str(error) if type(error) is StageError else "timeout"
+                    print("proof failed_reopen=" + reopen_failure, flush=True)
+            else:
+                observe(binary, sync, store, baseline, "gpui_reopen", duplicate=True)
     finally:
         require(alone(binary), "application_busy")
         if legacy.exists() and not updated.exists():
@@ -366,6 +418,10 @@ def exercise(stack):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
                        timeout=35, capture_output=True, check=True)
         require(inspect_identity(legacy) == old_team, "rollback_team")
+    if editor:
+        verify_draft_handover(binary, sync, baseline, "old_rollback")
+        print("proof old_draft=1 profile_intact=1 auth=unverified updater=unverified signed=0", flush=True)
+        return
     if interrupted:
         # This is the old application consuming the outstanding challenge,
         # followed by a different cold start with entirely fresh subjects.
