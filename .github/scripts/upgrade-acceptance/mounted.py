@@ -11,8 +11,12 @@ from released_ui import require
 
 
 def checksum(file):
+    # The distribution's PyGObject on the packaging VM uses Python 3.10.
+    digest = hashlib.sha256()
     with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").digest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.digest()
 
 
 def place(image, package):

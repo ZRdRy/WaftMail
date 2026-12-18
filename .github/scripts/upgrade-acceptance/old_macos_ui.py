@@ -374,8 +374,21 @@ def verify_draft_handover(binary, sync, reference, name, *, force=False):
 def exercise(stack):
     check_runner()
     target = os.environ["DELIVERY"]
+    candidate = os.environ.get("WAFT_CANDIDATE_UI") == "1"
+    ref = os.environ.get("GITHUB_REF", "")
+    if candidate:
+        require(re.fullmatch(r"refs/tags/v0\.5\.0-rc\.[1-9][0-9]*", ref)
+                and os.environ.get("GITHUB_WORKFLOW_REF") ==
+                f"peng2132/WaftMail/.github/workflows/gpui-candidate.yml@{ref}"
+                and os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"]
+                and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                and ROOT.name == "saved-by-ui-" + target
+                and all(os.environ.get(k, "0") == "0" for k in (
+                    "WAFT_OFFLINE_UPDATE", "WAFT_EDITOR_ONLY", "WAFT_STAGE_ONLY", "WAFT_DIRECT_ROLLBACK")),
+                "candidate_source")
+    else:
+        require(ref == "refs/heads/codex/gpui-acceptance-20261214", "inspection_source")
     require(sys.platform == "darwin" and os.environ.get("WAFT_LOCAL_ONLY") == "mac"
-            and os.environ.get("GITHUB_REF") == "refs/heads/codex/gpui-acceptance-20261214"
             and os.environ.get("GITHUB_EVENT_NAME") == "push" and os.getuid() != 0, "guest")
     require(target in ("apple", "intel")
             and platform.machine() == {"apple": "arm64", "intel": "x86_64"}[target], "architecture")
@@ -409,12 +422,12 @@ def exercise(stack):
                 and replacement.resolve() == replacement, "wrong_bundle")
         original = digest(binary)
         next_hash = digest(replacement)
-        if os.environ.get("WAFT_EDITOR_ONLY") == "1":
+        if candidate or os.environ.get("WAFT_EDITOR_ONLY") == "1":
             # Require a native slice in each bundle, including on the Intel runner.
             for executable in (binary, replacement):
                 subprocess.run(["/usr/bin/lipo", str(executable), "-verify_arch", platform.machine()],
                                check=True, timeout=20, capture_output=True)
-            print("proof editor_native_slices=2", flush=True)
+            print("proof native_slices=2", flush=True)
         require(next_hash != original, "same_build")
         legacy = prior / "Waft.app"
         updated = staged / "Waft.app"
@@ -422,10 +435,15 @@ def exercise(stack):
         inspection_team = inspect_identity(updated)
         require(old_team, "old_team_missing")
         print(f"proof mac={target} old_signature=1 incoming_team_matches={int(old_team == inspection_team)} "
-              "inspection_only=1", flush=True)
+              f"inspection_only={int(not candidate)}", flush=True)
         subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
                         "production", replacement], capture_output=True, check=True, timeout=40)
-        designated(legacy, updated)
+        matches = designated(legacy, updated)
+        if candidate:
+            require(matches is True and old_team == inspection_team, "changed_keychain_identity")
+            for bundle in (legacy, updated):
+                subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle],
+                               timeout=35, capture_output=True, check=True)
     stage("temporary_vault")
     store = mac_keychain(stack)
     sync = None
@@ -451,6 +469,7 @@ def exercise(stack):
             finally:
                 print("old-ui transport", mail.summary(), flush=True)
         else:
+            require(not candidate, "missing_released_ui")
             # Continue the independent old-data/recovery assertions, and
             # make the unexercised UI explicit in both the job and its log.
             unavailable = True
@@ -584,8 +603,9 @@ def exercise(stack):
     observe(binary, sync, store, baseline, "old_rollback")
     if sync:
         require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "missing_sync")
-    print(f"old-ui release=0.4.8 mac=inspection rollback=0.4.8 indexed={len(sync.messages) if sync else 0} "
-          f"profiles={2 if sync else 0} discovery=unverified oauth=unverified smtp=unverified signed=0 "
+    package = "candidate" if candidate else "inspection"
+    print(f"old-ui release=0.4.8 mac={package} rollback=0.4.8 indexed={len(sync.messages) if sync else 0} "
+          f"profiles={2 if sync else 0} discovery=unverified oauth=unverified smtp=unverified "
           "release_gate=unchanged", flush=True)
     require(not unavailable, "unverified_ui")
 

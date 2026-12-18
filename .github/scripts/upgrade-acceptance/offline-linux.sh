@@ -6,7 +6,16 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${GITHUB_REPOSITORY:-}" = peng2132/WaftMail
-test "${GITHUB_REF:-}" = refs/heads/codex/gpui-acceptance-20261214
+if [[ "${WAFT_CANDIDATE_UI:-0}" == 1 ]]; then
+  [[ "$GITHUB_REF" =~ ^refs/tags/v0\.5\.0-rc\.[1-9][0-9]*$ ]]
+  test "$GITHUB_WORKFLOW_REF" = "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$GITHUB_REF"
+  test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+  test "$GITHUB_RUN_ATTEMPT" = 1
+  test "${RUNNER_TEMP##*/}" = "saved-by-ui-$DELIVERY"
+  test "$FAULTS" = 1
+else
+  test "${GITHUB_REF:-}" = refs/heads/codex/gpui-acceptance-20261214
+fi
 test "${GITHUB_EVENT_NAME:-}" = push
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${TAURI_SIGNING_PRIVATE_KEY:-}"
@@ -49,10 +58,10 @@ sudo -n /usr/bin/unshare --net --mount --propagation private /bin/sh -ec '
     USER="$3" LOGNAME="$3" HOME="$4/home" RUNNER_TEMP="$4" TMPDIR="$4/tmp" \
     XDG_DATA_HOME="$4/data" XDG_RUNTIME_DIR="$4/runtime" \
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 WAFT_DELIVERY="$5" WAFT_FAULTS="$6" \
-    WAFT_INBOX_ONLY="$7" \
+    WAFT_INBOX_ONLY="$7" WAFT_CANDIDATE_UI="$8" \
     timeout -k 10s 470s native/scripts/ci/x11-session.sh \
     /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/old_linux_ui.py
-' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" "$FAULTS" "$INBOX_ONLY" &
+' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" "$FAULTS" "$INBOX_ONLY" "${WAFT_CANDIDATE_UI:-0}" &
 desktop=$!
 finish() {
   if kill -0 "$desktop" 2>/dev/null; then

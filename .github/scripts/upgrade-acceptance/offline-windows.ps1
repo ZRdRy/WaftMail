@@ -3,9 +3,16 @@
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'peng2132/WaftMail' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
-    $env:GITHUB_REF -ne 'refs/heads/codex/gpui-acceptance-20261214' -or $env:DELIVERY -ne 'windows' -or
+    $env:DELIVERY -ne 'windows' -or
     $env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:TAURI_SIGNING_PRIVATE_KEY -or
     (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong desktop' }
+if ($env:WAFT_CANDIDATE_UI -eq '1') {
+    if ($env:GITHUB_REF -cnotmatch '^refs/tags/v0\.5\.0-rc\.[1-9][0-9]*$' -or
+        $env:GITHUB_WORKFLOW_REF -cne "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$env:GITHUB_REF" -or
+        $env:GITHUB_WORKFLOW_SHA -ne $env:GITHUB_SHA -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or
+        (Split-Path -Leaf $env:RUNNER_TEMP) -ne 'saved-by-ui-windows' -or
+        $env:FAULTS -ne '0' -or $env:WAFT_OFFLINE_UPDATE -ne '0') { throw 'Wrong candidate source' }
+} elseif ($env:GITHUB_REF -ne 'refs/heads/codex/gpui-acceptance-20261214') { throw 'Wrong inspection source' }
 $guest = Join-Path $env:RUNNER_TEMP 'Waft Install'
 if (Test-Path -LiteralPath $guest) { throw 'Dirty install location' }
 $apps = @(

@@ -41,6 +41,7 @@ def source(version):
         return
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
     require(re.fullmatch(r"refs/tags/v" + re.escape(version) + r"-rc\.[1-9][0-9]*", ref)
+            and env["GITHUB_RUN_ATTEMPT"] == "1"
             and event["created"] and not event["deleted"] and not event["forced"]
             and event["after"] == sha and env["GITHUB_WORKFLOW_SHA"] == sha
             and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@{ref}",
@@ -70,7 +71,10 @@ def separation(version):
             and "github.workflow_ref" in build["if"], "Signing must require a candidate tag")
     # Run the installed clients in a fresh step after signature verification.
     # Do not let a signing or repository token leak into the mail fixture.
-    rehearsal = build["steps"][-1]
+    handoff, rehearsal = build["steps"][-2:]
+    require(handoff.get("run") == "python -IB .github/scripts/upgrade-acceptance/candidate_handoff.py"
+            and set(handoff) == {"name", "run"},
+            "The old UI must create its own credentials before the seeded rehearsal")
     require(rehearsal.get("run") == "python -I native/scripts/ci/candidate-transition.py rehearse"
             and set(rehearsal) == {"name", "run"}
             and not any("secrets." in v or "github.token" in v for v in build.get("env", {}).values()),

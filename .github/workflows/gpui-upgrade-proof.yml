@@ -7,6 +7,11 @@ on:
     branches: [codex/gpui-acceptance-20261214]
     paths:
       - .github/workflows/gpui-upgrade-proof.yml
+      - .github/workflows/gpui-candidate.yml
+      - .github/scripts/check-candidate-policy.py
+      - .github/scripts/upgrade-acceptance/candidate_handoff.py
+      - .github/scripts/upgrade-acceptance/test_candidate_handoff.py
+      - .github/scripts/upgrade-acceptance/old_update_contract.mjs
       - .github/scripts/upgrade-acceptance/old_linux_ui.py
       - .github/scripts/upgrade-acceptance/offline-linux.sh
       - .github/scripts/upgrade-acceptance/released_ui.py
@@ -33,6 +38,47 @@ permissions:
   contents: read
 
 jobs:
+  contract:
+    name: Released updater hook and isolated candidate checks
+    if: >-
+      github.repository == 'peng2132/WaftMail' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
+      !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, 'Upgrade-Proof: candidate-handoff')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Parse the changed desktop launchers without installing an application
+        run: |
+          set -euo pipefail
+          bash -n .github/scripts/upgrade-acceptance/offline-linux.sh
+          /usr/bin/python3 -IB - <<'PY'
+          import ast
+          import pathlib
+          for path in pathlib.Path('.github/scripts/upgrade-acceptance').glob('*.py'):
+              ast.parse(path.read_text('utf-8'), filename=str(path), feature_version=(3, 10))
+          PY
+      - name: Check the Windows launcher syntax
+        shell: pwsh
+        run: |
+          $file = (Resolve-Path '.github/scripts/upgrade-acceptance/offline-windows.ps1').Path
+          $problems = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$problems)
+          if ($problems.Count) { throw 'Invalid Windows proof script' }
+      - name: Exercise source checks, fixture signatures, packaging and the 0.4.8 hook
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -q --no-install-recommends install -y minisign python3-yaml
+          /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/test_candidate_handoff.py
+
   old-linux:
     name: Released 0.4.8 Linux UI and offline package handover (${{ matrix.delivery }})
     permissions:

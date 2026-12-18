@@ -252,8 +252,18 @@ def main():
         print("proof offline_checks=2 install_unchanged=1 original_db=1 cold_reopen=1 indexed=6 accounts=2 "
               "update_discovered=0 installation=0", flush=True)
         return
-    print("old-ui release=0.4.8 nsis=inspection passive=1 rollback=0.4.8 indexed=10 profiles=2 "
-          "discovery=unverified oauth=unverified smtp=old_auth_only signed=0 release_gate=unchanged", flush=True)
+    candidate = os.environ.get("WAFT_CANDIDATE_UI") == "1"
+    if candidate:
+        # Release only this installation's NSIS registration before the
+        # independent seeded rehearsal. Preserve the just-verified profile.
+        stage("unregister_proof_install")
+        uninstaller = folder / "uninstall.exe"
+        require(not active(binary) and uninstaller.resolve(strict=True) == uninstaller, "rollback_busy")
+        subprocess.run(f'"{uninstaller}" /S _?={folder}', check=True, timeout=150, capture_output=True)
+        require(not binary.exists() and db.is_file() and len(stored()) == 2, "profile_after_uninstall")
+    package = "candidate" if candidate else "inspection"
+    print(f"old-ui release=0.4.8 nsis={package} passive=1 rollback=0.4.8 indexed=10 profiles=2 "
+          "discovery=unverified oauth=unverified smtp=old_auth_only release_gate=unchanged", flush=True)
 
 
 if __name__ == "__main__":

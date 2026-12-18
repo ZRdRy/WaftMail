@@ -1,5 +1,4 @@
 """Old-client proof on a disposable, offline Linux VM. Never writes a release record."""
-import hashlib
 import json
 import os
 from contextlib import ExitStack
@@ -199,8 +198,7 @@ def exercise(binary, db, mail, credentials, smtp):
 
 
 def digest(binary):
-    with binary.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").digest()
+    return mounted.checksum(binary)
 
 
 def switch(name, current):
@@ -286,8 +284,9 @@ def run():
             indexed = exercise(binary, db, mail, credentials, smtp)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
-    print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed={indexed} profiles=2 "
-          f"oauth=unverified smtp={'old_auth_only' if CHECK_SENDER else 'unverified'} signed=0 release_gate=unchanged",
+    package = "candidate" if os.environ.get("WAFT_CANDIDATE_UI") == "1" else "inspection"
+    print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}={package} rollback=0.4.8 indexed={indexed} profiles=2 "
+          f"oauth=unverified smtp={'old_auth_only' if CHECK_SENDER else 'unverified'} release_gate=unchanged",
           flush=True)
 
 
