@@ -33,6 +33,7 @@ class Browser:
     def __init__(self, port):
         self.port = port
         self.route = ""
+        self.control = "session"
 
     def request(self, method, path, args=None):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=30)
@@ -43,7 +44,12 @@ class Browser:
             response = connection.getresponse()
             value = json.loads(response.read(262144))["value"]
             if response.status != 200:
-                raise StageError("webdriver_command_failed")
+                code = value.get("error") if isinstance(value, dict) else None
+                if code not in ("element click intercepted", "element not interactable",
+                                "stale element reference", "no such element", "invalid element state",
+                                "javascript error", "invalid argument", "no such window"):
+                    code = "command failed"
+                raise StageError("webdriver_" + self.control + "_" + code.replace(" ", "_"))
             return value
         finally:
             connection.close()
@@ -62,35 +68,57 @@ class Browser:
         self.element(selector, "click", {})
 
     def element(self, selector, action, data):
-        key = "element-6066-11e4-a52e-4f735466cecf"
+        self.control = selector.removeprefix("#waft-") if selector.startswith("#waft-") else "navigate"
+        self.control = self.control.replace("-", "_") + "_" + action
         node = until(lambda: self.inspect("document.querySelector(" + json.dumps(selector) + ")"),
                      "control_not_found")
+        return self.perform(node, action, data)
+
+    def perform(self, node, action, data):
+        key = "element-6066-11e4-a52e-4f735466cecf"
         require(key in node and re.fullmatch(r"[-\w.]+", node[key]), "invalid_element")
         return self.request("POST", "/element/" + node[key] + "/" + action, data)
 
     def enter(self, selector, value):
         self.element(selector, "value", {"text": value})
 
-    def open_account(self):
+    def open_account(self, first):
         until(lambda: self.inspect("!!document.querySelector('[data-tour=add-account]')"),
               "no_sidebar", 40)
-        time.sleep(0.55)
-        if self.inspect("!!document.querySelector('[data-tour-card]')"):
-            self.click("[data-tour-card] button:not([data-tour-primary])")
+        if first:
+            # The sidebar is already in the DOM under a full-screen welcome.
+            # Entering opens the first gallery automatically, before the tour.
+            if self.inspect("!!document.querySelector('.waftmail-intro-enter')"):
+                shown = ".waftmail-intro-enter[data-state=shown]"
+                until(lambda: self.inspect(f"!!document.querySelector('{shown}')"), "intro_hidden", 40)
+                self.click(shown)
+                until(lambda: self.inspect("!document.querySelector('.waftmail-intro-enter')"),
+                      "intro_not_dismissed")
+        else:
+            skip = """Array.from(document.querySelectorAll('[data-tour-card] button')).find(b =>
+              ['跳过引导','Skip tour','Passer la visite','Omitir la visita','ガイドをスキップ','跳過引導']
+                .includes(b.textContent.trim()))"""
+            self.control = "tour"
+            until(lambda: self.inspect("!!" + skip), "no_tour")
+            time.sleep(0.35)
+            self.perform(self.inspect(skip), "click", {})
             until(lambda: self.inspect("!document.querySelector('[data-tour-card]')"), "tour_open")
-        self.click("[data-tour=add-account]")
+            time.sleep(0.3)
+            self.click("[data-tour=add-account]")
         # Match the one actual provider button, not a preset for a live domain.
         custom = """Array.from(document.querySelectorAll('button')).filter(b =>
           Array.from(b.querySelectorAll('div')).some(d =>
-            ['自定义邮箱','Custom mailbox','Compte personnalisé'].includes(d.textContent.trim())))"""
+            ['自定义邮箱','Custom mailbox','Compte personnalisé','Cuenta personalizada',
+             'カスタムメール','自訂郵箱'].includes(d.textContent.trim())))"""
+        self.control = "gallery"
         until(lambda: self.inspect(custom + ".length === 1"), "no_custom_provider")
         time.sleep(0.3)
-        self.inspect(custom + "[0].click()")
+        self.perform(self.inspect(custom + "[0]"), "click", {})
         until(lambda: self.inspect("!!document.getElementById('waft-incoming-host')"), "custom_form")
         time.sleep(0.35)
 
     def add_receive_only(self, mailbox, credential, port):
-        self.open_account()
+        self.open_account(first=mailbox == "password@waft.invalid")
         # Fill the host *before* the address to avoid the auto-discovery on blur.
         self.click("#waft-receive-only")
         self.enter("#waft-incoming-host", "127.0.0.1")
@@ -109,6 +137,7 @@ class Browser:
             get('account-password').value.length === %d;
         })()""" % (port, mailbox, len(credential))
         until(lambda: self.inspect(ready), "form_not_bound", 4)
+        print("old-ui form_bound=1 loopback=1 receive_only=1", flush=True)
         self.enter("#waft-account-password", "\ue007")
         until(lambda: self.inspect("!document.getElementById('waft-account-password')"),
               "old_client_did_not_save", 40)
