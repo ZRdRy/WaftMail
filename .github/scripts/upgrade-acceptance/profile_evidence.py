@@ -16,6 +16,19 @@ def fixtures(db, owner):
         require(c.execute("select count(*) from accounts where id=? and email='password@waft.invalid' "
                           "and auth_method='password' and needs_reauth=0", (owner,)).fetchone() == (1,),
                 "fixture_owner")
+    _drafts(db, owner)
+
+
+def offline_drafts(db):
+    # A separate data-only case on a guest without accessibility access.
+    # The released demo account is never counted as a credential or sync.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+        require(c.execute("SELECT id,provider FROM accounts").fetchall() == [("demo-waftmail", "demo")],
+                "expected_demo_only")
+    _drafts(db, "demo-waftmail")
+
+
+def _drafts(db, owner):
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "gpui-transition.py"))["seed"](db, owner)
     with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True)) as c, c:
         c.execute("PRAGMA foreign_keys=ON")

@@ -1,0 +1,249 @@
+"""Offline macOS handover of previously built artifacts. No changes to code signing or Keychain ACLs."""
+from contextlib import ExitStack, contextmanager
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import runpy
+import secrets
+import subprocess
+import sys
+import time
+
+import psutil
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from candidate_mail import USERS
+from candidate_sync import check_runner, read
+from candidate_tls import loopback_tls
+from candidate_vault import mac_keychain
+from desktop_packages import BUILDS
+from mail_profile import ACCOUNTS, SERVICE, PasswordMail, first_sync, read_profiles
+from profile_evidence import fixtures, offline_drafts, snapshot
+from released_ui import StageError, require, until
+
+TOOLS = runpy.run_path(str(HERE.parent / "gpui-transition.py"))
+ROOT = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+DB = Path.home() / "Library" / "Application Support" / SERVICE / "waftmail.sqlite"
+RULE = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
+phase = "isolation"
+
+
+def stage(name):
+    global phase
+    phase = name
+    print("old-ui step=" + name, flush=True)
+
+
+def controls(proc, operation, data=""):
+    command = [ROOT / "waft-mac-controls", str(proc.pid), operation]
+    result = subprocess.run(command, input=data.encode(), capture_output=True, timeout=110)
+    for value in result.stdout.decode(errors="ignore").splitlines():
+        if re.fullmatch(r"proof (?:accessibility=[01] key_events=[01]|mac_control=[a-z_]{1,45}( receive_only=1)?)", value):
+            print(value, flush=True)
+    if operation == "preflight" and result.returncode == 77:
+        return False
+    require(result.returncode == 0, "control_" + operation)
+    return True
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def command(binary):
+    return ["/usr/bin/sandbox-exec", "-p", RULE, str(binary)]
+
+
+def holds(proc, binary):
+    return (psutil.Process(proc.pid).exe() == str(binary) and DB.is_file() and TOOLS["window"](proc.pid)
+            and any(Path(f.path) == DB for f in proc.open_files()))
+
+
+def alone(binary):
+    return not any(p.info["exe"] == str(binary) for p in psutil.process_iter(["exe"]))
+
+
+@contextmanager
+def session(binary):
+    require(alone(binary), "previous_still_running")
+    proc = psutil.Popen(command(binary), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+    try:
+        def ready():
+            status = proc.poll()
+            if status is not None:
+                print("proof app_exit=" + str(status), flush=True)
+                raise StageError("early_exit")
+            return holds(proc, binary)
+        until(ready, "window_and_database", 75)
+        yield proc
+    finally:
+        if proc.is_running():
+            proc.terminate()
+        proc.wait(timeout=15)
+    require(alone(binary), "app_not_stopped")
+
+
+def metadata(proc, store, accounts):
+    wanted = ",".join(sorted(accounts.values()))
+    controls(proc, "vault", str(store) + "\n" + wanted + "\n")
+
+
+def configure(proc, store, mail, credentials):
+    metadata(proc, store, {})
+    challenge = mail.advance()
+    for index, email in enumerate(ACCOUNTS, start=1):
+        stage("old_save_" + str(index))
+        controls(proc, str(index), f"{email}\n{mail.port}\n{credentials[email]}\n")
+
+        def saved():
+            with read(DB) as db:
+                return db.execute("SELECT count(*) FROM accounts WHERE provider!='demo'").fetchone() == (index,)
+        until(saved, "old_save_incomplete", 45)
+        time.sleep(0.8)
+    stage("old_first_sync")
+    identities = read_profiles(DB, mail.port)
+    metadata(proc, store, identities)
+    return first_sync(DB, mail, identities, challenge, proc)
+
+
+def inspect_identity(app):
+    output = subprocess.run(["codesign", "-d", "--verbose=4", app], capture_output=True, check=True, timeout=25)
+    identifiers = re.findall(rb"^TeamIdentifier=([A-Z0-9]{10})$", output.stderr, re.M)
+    require(len(identifiers) <= 1, "ambiguous_team")
+    return identifiers[0] if identifiers else None
+
+
+def check_inactive():
+    with read(DB) as db:
+        require(db.execute("SELECT id,provider FROM accounts").fetchall() == [("demo-waftmail", "demo")],
+                "unexpected_account")
+
+
+def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False):
+    stage(name)
+    require(snapshot(DB) == baseline, "profile_changed_while_stopped")
+    if sync:
+        sync.advance()
+    with session(binary) as proc:
+        if sync:
+            sync.wait(proc, name)
+            require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
+            metadata(proc, store, sync.accounts)
+        else:
+            time.sleep(4)
+            check_inactive()
+        require(holds(proc, binary), "lost_original_database")
+        if duplicate:
+            second = subprocess.run(command(binary), stdin=subprocess.DEVNULL, capture_output=True, timeout=18)
+            require(second.returncode == 0 and holds(proc, binary), "duplicate_handover")
+            print("proof duplicate_exit=0 original_db_owner=1", flush=True)
+        if crash:
+            proc.kill()
+            require(proc.wait(timeout=15) == -9, "app_not_killed")
+    if sync:
+        sync.persisted()
+    require(snapshot(DB) == baseline, "changed_original_records")
+    print(f"upgrade phase={name} accounts={2 if sync else 0} drafts=1 uncertain=1 attachment_copies=2 "
+          f"forced={int(crash)}", flush=True)
+
+
+def exercise(stack):
+    check_runner()
+    target = os.environ["DELIVERY"]
+    require(sys.platform == "darwin" and os.environ.get("WAFT_LOCAL_ONLY") == "mac"
+            and os.environ.get("GITHUB_REF") == "refs/heads/codex/gpui-acceptance-20261214"
+            and os.environ.get("GITHUB_EVENT_NAME") == "push" and os.getuid() != 0, "guest")
+    require(target in ("apple", "intel")
+            and platform.machine() == {"apple": "arm64", "intel": "x86_64"}[target], "architecture")
+    for key in list(os.environ):
+        if (key.startswith(("GITHUB_", "ACTIONS_", "RUNNER_"))
+                and key not in ("GITHUB_ACTIONS", "GITHUB_REPOSITORY", "RUNNER_ENVIRONMENT", "RUNNER_TEMP")):
+            os.environ.pop(key)
+    require(not DB.parent.exists() and not DB.parent.is_symlink(), "existing_profile")
+    stage("install_original")
+    prior, staged = ROOT / "Waft Install", ROOT / "incoming"
+    prior.mkdir(mode=0o700)
+    staged.mkdir(mode=0o700)
+    _, old, incoming, *_ = BUILDS[target]
+    binary, previous = TOOLS["install_mac"](ROOT / "previous" / old, prior)
+    replacement, new = TOOLS["install_mac"](ROOT / "inspected" / incoming, staged)
+    require((previous, new) == ("0.4.8", "0.5.0") and binary.resolve() == binary
+            and replacement.resolve() == replacement, "wrong_bundle")
+    original = digest(binary)
+    next_hash = digest(replacement)
+    require(next_hash != original, "same_build")
+    legacy = prior / "Waft.app"
+    updated = staged / "Waft.app"
+    old_team = inspect_identity(legacy)
+    inspection_team = inspect_identity(updated)
+    require(old_team, "old_team_missing")
+    print(f"proof mac={target} old_signature=1 incoming_team_matches={int(old_team == inspection_team)} "
+          "inspection_only=1", flush=True)
+    subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
+                    "production", replacement], capture_output=True, check=True, timeout=40)
+    stage("temporary_vault")
+    store = mac_keychain(stack)
+    sync = None
+    unavailable = False
+    stage("old_first_open")
+    with session(binary) as first:
+        check_inactive()
+        if controls(first, "preflight"):
+            stage("private_imap")
+            credentials = {account: secrets.token_hex(16) for account in USERS}
+            tls = stack.enter_context(loopback_tls())
+            mail = stack.enter_context(PasswordMail(tls, credentials))
+            try:
+                sync = configure(first, store, mail, credentials)
+            finally:
+                print("old-ui transport", mail.summary(), flush=True)
+        else:
+            # Continue the independent old-data/recovery assertions, and
+            # make the unexercised UI explicit in both the job and its log.
+            unavailable = True
+            print("proof credential_ui=unavailable data_only=1", flush=True)
+    if sync:
+        sync.persisted()
+        fixtures(DB, sync.owner)
+    else:
+        offline_drafts(DB)
+    baseline = snapshot(DB)
+    observe(binary, sync, store, baseline, "old_cold")
+    stage("offline_replace")
+    previous_bundle = prior / "previous.app"
+    require(not previous_bundle.exists() and alone(binary), "old_app_in_use")
+    legacy.rename(previous_bundle)
+    try:
+        updated.rename(legacy)
+        require(digest(binary) == next_hash, "installed_bytes")
+        observe(binary, sync, store, baseline, "gpui_first", crash=True)
+        observe(binary, sync, store, baseline, "gpui_reopen", duplicate=True)
+    finally:
+        require(alone(binary), "application_busy")
+        if legacy.exists() and not updated.exists():
+            legacy.rename(updated)
+        require(not legacy.exists(), "original_location_in_use")
+        previous_bundle.rename(legacy)
+        require(digest(binary) == original, "rollback_bytes")
+    observe(binary, sync, store, baseline, "old_rollback")
+    if sync:
+        require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "missing_sync")
+    print(f"old-ui release=0.4.8 mac=inspection rollback=0.4.8 indexed={len(sync.messages) if sync else 0} "
+          f"profiles={2 if sync else 0} discovery=unverified oauth=unverified smtp=unverified signed=0 "
+          "release_gate=unchanged", flush=True)
+    require(not unavailable, "unverified_ui")
+
+
+if __name__ == "__main__":
+    try:
+        with ExitStack() as sessions:
+            exercise(sessions)
+    except (Exception, SystemExit) as error:
+        reason = str(error) if type(error) is StageError else type(error).__name__
+        print(f"old-ui failed step={phase} reason={reason}", flush=True)
+        sys.exit(1)

@@ -19,6 +19,8 @@ on:
       - .github/scripts/upgrade-acceptance/windows_view.py
       - .github/scripts/upgrade-acceptance/old_windows_ui.py
       - .github/scripts/upgrade-acceptance/offline-windows.ps1
+      - .github/scripts/upgrade-acceptance/old_macos_ui.py
+      - .github/scripts/upgrade-acceptance/mac_controls.swift
 
 permissions:
   contents: read
@@ -137,3 +139,57 @@ jobs:
       - name: Exercise real account controls and passive installer on a restricted guest
         shell: powershell
         run: ./.github/scripts/upgrade-acceptance/offline-windows.ps1
+
+  old-mac:
+    name: Released Mac UI and offline bundle handover (${{ matrix.target }})
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.repository == 'peng2132/WaftMail' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
+      !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha && github.run_attempt == '1' &&
+      (contains(github.event.head_commit.message, 'Upgrade-Proof: mac-both') ||
+       contains(github.event.head_commit.message, 'Upgrade-Proof: mac-apple') ||
+       contains(github.event.head_commit.message, 'Upgrade-Proof: mac-intel'))
+    strategy:
+      fail-fast: false
+      matrix:
+        target: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, 'Upgrade-Proof: mac-both') && '["apple","intel"]' ||
+                      contains(github.event.head_commit.message, 'Upgrade-Proof: mac-apple') && '["apple"]' || '["intel"]') }}
+    env:
+      DELIVERY: ${{ matrix.target }}
+      FAULTS: '1'
+    runs-on: ${{ matrix.target == 'apple' && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            native/scripts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare the disposable desktop tools
+        run: >-
+          python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5
+      - name: Pin the previous signed update and the existing main inspection build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
+        run: python -IB .github/scripts/upgrade-acceptance/desktop_packages.py
+      - name: Compile only the window and guest-accessibility probes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -x /usr/bin/sandbox-exec
+          swiftc native/scripts/window-id.swift -o "$RUNNER_TEMP/waft-transition-window-id"
+          swiftc .github/scripts/upgrade-acceptance/mac_controls.swift -o "$RUNNER_TEMP/waft-mac-controls"
+      - name: Check old account controls, force exit and restore the exact previous bundle
+        env:
+          WAFT_LOCAL_ONLY: mac
+        run: python -IB .github/scripts/upgrade-acceptance/old_macos_ui.py
