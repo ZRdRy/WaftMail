@@ -30,8 +30,14 @@ def gate(filename, job, *, step=None, **env):
 
 class WorkflowGateTest(unittest.TestCase):
     def test_desktop_results_require_one_successful_upload_and_its_own_id(self):
+        self.check_upload("desktop", "Require the Apple silicon desktop results artifact")
+
+    def test_mac_window_report_requires_one_successful_upload_and_its_own_id(self):
+        self.check_upload("native", "Require the Mac window report artifact")
+
+    def check_upload(self, job, step):
         def accepted(**env):
-            return gate("native.yml", "desktop", step="Require the Apple silicon desktop results artifact", **env)[0]
+            return gate("native.yml", job, step=step, **env)[0]
 
         first = dict(RECORDED="success", FIRST="success", FIRST_ID="101", RETRIED="skipped", RETRY_ID="")
         retry = dict(RECORDED="success", FIRST="failure", FIRST_ID="", RETRIED="success", RETRY_ID="102")
@@ -41,7 +47,9 @@ class WorkflowGateTest(unittest.TestCase):
                 self.assertFalse(accepted(**(env | {key: value})))
             self.assertFalse(accepted(**(env | {"RECORDED": "failure"})))
         for env in (first | dict(RETRIED="success", RETRY_ID="102"), first | dict(FIRST="failure"),
+                    first | dict(RETRY_ID="102"), first | dict(RECORDED="skipped"),
                     retry | dict(FIRST_ID="101"), retry | dict(FIRST="cancelled"),
+                    retry | dict(FIRST="skipped"), retry | dict(RETRIED="cancelled"),
                     retry | dict(RETRIED="failure"), retry | dict(RETRIED="skipped")):
             self.assertFalse(accepted(**env))
 

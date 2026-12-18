@@ -663,7 +663,7 @@ jobs:
       - name: Publish window test counts and failed checks
         id: upload-window-report
         if: (success() || failure()) && steps.build.outcome == 'success'
-        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
+        continue-on-error: ${{ runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: &window-report-upload
           name: window-report-${{ matrix.target }}
@@ -671,29 +671,36 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # The report was written but the upload failed on the Intel runner.
-      # Reuse that file once, without overwriting an artifact or rerunning tests.
-      - name: Retry the Intel window report upload once
+      # Both Mac runners have lost a generated report during upload. Retry the
+      # same file only when the first upload returned no ID. Never overwrite it.
+      - name: Retry the Mac window report upload once
         id: retry-window-report
         if: >-
-          !cancelled() && matrix.target == 'x86_64-apple-darwin' &&
-          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure'
+          !cancelled() && runner.os == 'macOS' &&
+          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure' &&
+          steps.upload-window-report.outputs.artifact-id == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: *window-report-upload
 
-      - name: Require an artifact ID for the Intel window report
-        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.build.outcome == 'success'"
+      - name: Require the Mac window report artifact
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
         env:
+          RECORDED: ${{ steps.window-summary.outcome }}
+          FIRST: ${{ steps.upload-window-report.outcome }}
           FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
+          RETRIED: ${{ steps.retry-window-report.outcome }}
           RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
         run: |
-          id=''
-          if [[ "${{ steps.upload-window-report.outcome }}" == success ]]; then
+          set -euo pipefail
+          test "$RECORDED" = success
+          if [[ "$FIRST" == success && "$RETRIED" == skipped && -z "$RETRY_ID" ]]; then
             id="$FIRST_ID"
-          elif [[ "${{ steps.retry-window-report.outcome }}" == success ]]; then
+          elif [[ "$FIRST" == failure && -z "$FIRST_ID" && "$RETRIED" == success ]]; then
             id="$RETRY_ID"
+          else
+            exit 1
           fi
-          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel window report artifact ID"; exit 1; }
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Mac window report artifact ID"; exit 1; }
 
       # Run known differences separately. The acceptance branch checks the two
       # WebKit reports together below.
