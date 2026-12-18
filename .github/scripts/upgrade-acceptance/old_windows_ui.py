@@ -16,7 +16,7 @@ from candidate_mail import USERS
 from candidate_sync import check_runner, read
 from candidate_tls import loopback_tls
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
-from profile_evidence import fixtures, snapshot
+from profile_evidence import fixtures, snapshot as specimen_snapshot
 from released_ui import StageError, require, until
 from windows_view import attached, control_port
 from windows_credential import verify_partial
@@ -28,6 +28,12 @@ TRANSITION = runpy.run_path(str(SCRIPTS.parent / "gpui-transition.py"))
 phase = "isolation"
 TRANSFER = os.environ.get("FAULTS") == "2"
 INSTALL_FAULT = os.environ.get("FAULTS") == "3"
+DRAFT = os.environ.get("FAULTS") == "4"
+if DRAFT:
+    from ui_draft import snapshot
+    from windows_view import save_draft
+else:
+    snapshot = specimen_snapshot
 
 
 def stage(name):
@@ -107,7 +113,7 @@ def observe(binary, db, sync, baseline, name, outgoing, restarted=False):
             sync.wait(current, name)
             require(opened(current, db), "lost_window_or_database")
         require(check_profiles(db, sync.mail.port, stored, outgoing=outgoing) == sync.accounts, "accounts_changed")
-        if name == "gpui_reopen" and not TRANSFER:
+        if name == "gpui_reopen" and not (TRANSFER or DRAFT):
             second = subprocess.run([str(binary)], stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
             require(second.returncode == 0 and opened(current, db) and active(binary).pid == current.pid,
                     "second_launch")
@@ -117,8 +123,11 @@ def observe(binary, db, sync, baseline, name, outgoing, restarted=False):
             current.wait(timeout=20)
     sync.persisted()
     require(snapshot(db) == baseline, "changed_after_stop")
-    print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
-          f"forced={int(restarted)}", flush=True)
+    if DRAFT:
+        print(f"proof editor_snapshot={name} unchanged=1 staged=1 recipients=0", flush=True)
+    else:
+        print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
+              f"forced={int(restarted)}", flush=True)
 
 
 def exercise(root, binary, db, mail, passwords, language, smtp):
@@ -140,9 +149,15 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
             stage("old_first_sync")
             accounts = check_profiles(db, mail.port, stored, outgoing=smtp.port)
             sync = first_sync(db, mail, accounts, challenge, first)
+            if DRAFT:
+                stage("old_editor")
+                baseline = save_draft(browser, port, first, db, accounts)
     sync.persisted()
-    fixtures(db, sync.owner)
-    baseline = snapshot(db)
+    if DRAFT:
+        require(snapshot(db) == baseline, "changed_at_old_exit")
+    else:
+        fixtures(db, sync.owner)
+        baseline = snapshot(db)
     observe(binary, db, sync, baseline, "old_cold", smtp.port)
     print("old-ui ui_saved=2 dpapi_files=2 receive_only=1 cold_synced=2 indexed=4", flush=True)
     if INSTALL_FAULT:
@@ -168,7 +183,7 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     observe(binary, db, sync, baseline, "gpui_first", smtp.port, restarted=True)
     if TRANSFER:
         observe(binary, db, sync, baseline, "partial_recovered", smtp.port)
-    elif not INSTALL_FAULT:
+    elif not (INSTALL_FAULT or DRAFT):
         stage("dpapi_unavailable")
         verify_partial(session, opened, binary, db, sync)
         require(snapshot(db) == baseline, "changed_while_locked")

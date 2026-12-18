@@ -17,6 +17,7 @@ on:
       - .github/scripts/upgrade-acceptance/faults.py
       - .github/scripts/upgrade-acceptance/desktop_packages.py
       - .github/scripts/upgrade-acceptance/windows_view.py
+      - .github/scripts/upgrade-acceptance/ui_draft.py
       - .github/scripts/upgrade-acceptance/old_windows_ui.py
       - .github/scripts/upgrade-acceptance/offline-windows.ps1
       - .github/scripts/upgrade-acceptance/windows_credential.py
@@ -140,7 +141,8 @@ jobs:
     env:
       DELIVERY: windows
       FAULTS: >-
-        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+installer') && '3' ||
+        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+draft') && '4' ||
+            contains(github.event.head_commit.message, 'Upgrade-Proof: windows+installer') && '3' ||
             (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all') ||
             contains(github.event.head_commit.message, 'Upgrade-Proof: windows+transfer')) && '2' || '1' }}
     runs-on: windows-2025

@@ -16,7 +16,7 @@ from released_ui import Browser, StageError, require, until
 
 @contextmanager
 def control_port():
-    """Only the test copy of Waft, only for the original two account saves."""
+    """Only the disposable original app, while provisioning through its UI."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -40,7 +40,7 @@ def control_port():
                 raise StageError("policy_changed")
 
 
-def webview(port, client):
+def webview(port, client, *, previous=None):
     sockets = [s for s in psutil.net_connections("tcp") if s.laddr.port == port and s.status == psutil.CONN_LISTEN]
     if not sockets:
         return None
@@ -67,6 +67,11 @@ def webview(port, client):
                and re.match(r"^(https?://tauri\.localhost(/|$)|tauri://localhost(/|$))", target.get("url", ""))]
     if not matches:
         return None
+    if previous is not None:
+        require(sum(t.get("id") == previous for t in matches) == 1, "lost_main_view")
+        matches = [t for t in matches if t.get("id") != previous]
+        if not matches:
+            return None
     require(len(matches) == 1, "ambiguous_webview")
     url = urlsplit(matches[0]["webSocketDebuggerUrl"])
     require(url.scheme == "ws" and url.hostname in ("localhost", "127.0.0.1") and url.port == port
@@ -151,4 +156,14 @@ class Controls(Browser):
 def attached(port, client):
     url = until(lambda: webview(port, client), "no_waft_view", 35)
     with connect(url, proxy=None, open_timeout=5, close_timeout=3) as channel:
-        yield Controls(channel)
+        browser = Controls(channel)
+        browser.page_id = url.rsplit("/", 1)[1]
+        yield browser
+
+
+def save_draft(browser, port, client, db, accounts):
+    from ui_draft import open_editor, write
+    open_editor(browser, db)
+    url = until(lambda: webview(port, client, previous=browser.page_id), "no_compose_view", 30)
+    with connect(url, proxy=None, open_timeout=5, close_timeout=3) as channel:
+        return write(Controls(channel), db, accounts)
