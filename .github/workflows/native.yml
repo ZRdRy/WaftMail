@@ -671,37 +671,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Both Mac runners have lost a generated report during upload. Retry the
-      # same file only when the first upload returned no ID. Never overwrite it.
-      - name: Retry the Mac window report upload once
-        id: retry-window-report
-        if: >-
-          !cancelled() && runner.os == 'macOS' &&
-          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure' &&
-          steps.upload-window-report.outputs.artifact-id == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: *window-report-upload
-
-      - name: Require the Mac window report artifact
-        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
-        env:
-          RECORDED: ${{ steps.window-summary.outcome }}
-          FIRST: ${{ steps.upload-window-report.outcome }}
-          FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
-          RETRIED: ${{ steps.retry-window-report.outcome }}
-          RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
-        run: |
-          set -euo pipefail
-          test "$RECORDED" = success
-          if [[ "$FIRST" == success && "$RETRIED" == skipped && -z "$RETRY_ID" ]]; then
-            id="$FIRST_ID"
-          elif [[ "$FIRST" == failure && -z "$FIRST_ID" && "$RETRIED" == success ]]; then
-            id="$RETRY_ID"
-          else
-            exit 1
-          fi
-          [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Mac window report artifact ID"; exit 1; }
-
       # Run known differences separately. The acceptance branch checks the two
       # WebKit reports together below.
       - name: Known failures
@@ -727,9 +696,11 @@ jobs:
 
       # Publish only synthetic fixture counts while the other checks run.
       - name: Publish WebKit layout counts
+        id: upload-layout
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
+        with: &layout-upload
           name: webkit-boxes-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/boxes-*.json
           if-no-files-found: error
@@ -793,6 +764,60 @@ jobs:
           path: ${{ runner.temp }}/waft-native-screenshots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
+
+      # On the same Mac, the two report uploads failed six minutes apart
+      # before the screenshot upload succeeded. Let the checks above run
+      # before retrying each missing upload once, with no new test or overwrite.
+      - name: Retry the Mac window report upload once
+        id: retry-window-report
+        if: >-
+          !cancelled() && runner.os == 'macOS' &&
+          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure' &&
+          steps.upload-window-report.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *window-report-upload
+
+      - name: Retry the Mac layout report upload once
+        id: retry-layout
+        if: >-
+          !cancelled() && runner.os == 'macOS' &&
+          steps.webkit_boxes.outcome == 'success' && steps.upload-layout.outcome == 'failure' &&
+          steps.upload-layout.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *layout-upload
+
+      - name: Require both Mac report artifacts
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
+        env:
+          RECORDED: ${{ steps.window-summary.outcome }}
+          FIRST: ${{ steps.upload-window-report.outcome }}
+          FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
+          RETRIED: ${{ steps.retry-window-report.outcome }}
+          RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
+          LAYOUT_FIRST: ${{ steps.upload-layout.outcome }}
+          LAYOUT_FIRST_ID: ${{ steps.upload-layout.outputs.artifact-id }}
+          LAYOUT_RETRIED: ${{ steps.retry-layout.outcome }}
+          LAYOUT_RETRY_ID: ${{ steps.retry-layout.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          upload_id() {
+            local first="$1" first_id="$2" retry="$3" retry_id="$4" id
+            if [[ "$first" == success && "$retry" == skipped && -z "$retry_id" ]]; then
+              id="$first_id"
+            elif [[ "$first" == failure && -z "$first_id" && "$retry" == success ]]; then
+              id="$retry_id"
+            else
+              return 1
+            fi
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+            echo "$id"
+          }
+          test "$RECORDED" = success
+          window=$(upload_id "$FIRST" "$FIRST_ID" "$RETRIED" "$RETRY_ID") ||
+            { echo "::error::Missing Mac window report artifact ID"; exit 1; }
+          layout=$(upload_id "$LAYOUT_FIRST" "$LAYOUT_FIRST_ID" "$LAYOUT_RETRIED" "$LAYOUT_RETRY_ID") ||
+            { echo "::error::Missing Mac layout report artifact ID"; exit 1; }
+          test "$window" != "$layout"
 
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
         id: reader

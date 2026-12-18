@@ -33,11 +33,29 @@ class WorkflowGateTest(unittest.TestCase):
         self.check_upload("desktop", "Require the Apple silicon desktop results artifact")
 
     def test_mac_window_report_requires_one_successful_upload_and_its_own_id(self):
-        self.check_upload("native", "Require the Mac window report artifact")
+        self.check_upload("native", "Require both Mac report artifacts", LAYOUT_FIRST="success",
+                          LAYOUT_FIRST_ID="201", LAYOUT_RETRIED="skipped", LAYOUT_RETRY_ID="")
 
-    def check_upload(self, job, step):
+    def test_mac_reports_must_succeed_independently_with_distinct_ids(self):
+        def accepted(window, layout):
+            return gate("native.yml", "native", step="Require both Mac report artifacts",
+                        RECORDED="success", **window, **{"LAYOUT_" + k: v for k, v in layout.items()})[0]
+
+        first = dict(FIRST="success", FIRST_ID="101", RETRIED="skipped", RETRY_ID="")
+        retry = dict(FIRST="failure", FIRST_ID="", RETRIED="success", RETRY_ID="102")
+        for window in (first, retry):
+            for layout in (first | dict(FIRST_ID="201"), retry | dict(RETRY_ID="202")):
+                self.assertTrue(accepted(window, layout))
+            self.assertFalse(accepted(window, window))
+            for layout in (first | dict(FIRST_ID=""), first | dict(FIRST_ID="0"), retry | dict(RETRY_ID=""),
+                           retry | dict(RETRY_ID="01"), retry | dict(FIRST_ID="201"),
+                           retry | dict(FIRST="cancelled"), retry | dict(RETRIED="failure"),
+                           dict(FIRST="failure", FIRST_ID="", RETRIED="skipped", RETRY_ID="")):
+                self.assertFalse(accepted(window, layout))
+
+    def check_upload(self, job, step, **other):
         def accepted(**env):
-            return gate("native.yml", job, step=step, **env)[0]
+            return gate("native.yml", job, step=step, **other, **env)[0]
 
         first = dict(RECORDED="success", FIRST="success", FIRST_ID="101", RETRIED="skipped", RETRY_ID="")
         retry = dict(RECORDED="success", FIRST="failure", FIRST_ID="", RETRIED="success", RETRY_ID="102")
