@@ -141,7 +141,8 @@ jobs:
        contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all'))
     env:
       DELIVERY: windows
-      WAFT_OFFLINE_UPDATE: ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+offline') && '1' || '0' }}
+      WAFT_OFFLINE_UPDATE: >-
+        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+offline') && '1' || '0' }}
       FAULTS: >-
         ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+draft') && '4' ||
             contains(github.event.head_commit.message, 'Upgrade-Proof: windows+installer') && '3' ||
