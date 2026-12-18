@@ -127,7 +127,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Prepare the disposable desktop tools
-        run: python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5 websockets==15.0.1
+        run: >-
+          python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5 websockets==15.0.1
       - name: Pin the previous signed update and the existing main inspection build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,4 +136,4 @@ jobs:
         run: python -IB .github/scripts/upgrade-acceptance/desktop_packages.py
       - name: Exercise real account controls and passive installer on a restricted guest
         shell: powershell
-        run: .github/scripts/upgrade-acceptance/offline-windows.ps1
+        run: ./.github/scripts/upgrade-acceptance/offline-windows.ps1
