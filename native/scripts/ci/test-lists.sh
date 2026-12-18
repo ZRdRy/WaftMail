@@ -20,7 +20,9 @@ known_list=scripts/ci/known-failures.txt
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 entries() { grep -vE '^[[:space:]]*(#|$)' "$1"; }
 known_on() { entries "$known_list" | awk -v os="$1" '$1 == os { print $2, $3, $4 }'; }
-is_window_target() { entries "$windows_list" | awk '{ print $1 }' | grep -qx "$1"; }
+is_window_target() {
+  awk -v target="$1" '$1 == target { found = 1 } END { exit !found }' "$windows_list"
+}
 
 # The directory of a workspace package, from its Cargo.toml.
 package_dir() {
@@ -52,7 +54,9 @@ case "${1:-}" in
       target="$(basename "$file" .rs)"
       # The functions marked #[test] in it.
       for fn in $(awk '/#\[test\]/ { want = 1; next } want && /fn [A-Za-z0-9_]+/ { match($0, /fn [A-Za-z0-9_]+/); print substr($0, RSTART + 3, RLENGTH - 3); want = 0 }' "$file"); do
-        if ! entries "$windows_list" | grep -qx "$target $fn"; then
+        # A quiet grep may close a pipe on its first match. With pipefail,
+        # the writer's broken pipe then looks like a missing test.
+        if ! grep -Fqx -- "$target $fn" "$windows_list"; then
           echo "::error file=native/$windows_list::$target::$fn starts the app's window but is not listed in native/$windows_list"
           problems=1
         fi

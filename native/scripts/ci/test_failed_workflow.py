@@ -29,6 +29,36 @@ def gate(filename, job, *, step=None, **env):
 
 
 class WorkflowGateTest(unittest.TestCase):
+    def test_window_list_accepts_an_early_match_and_rejects_missing_or_stale_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts/ci"
+            tests = root / "apps/waftmail/tests"
+            scripts.mkdir(parents=True)
+            tests.mkdir(parents=True)
+            check = scripts / "test-lists.sh"
+            check.write_bytes(Path(__file__).with_name(check.name).read_bytes())
+            (scripts / "known-failures.txt").write_text("")
+
+            def check_list(cases, manifest):
+                (tests / "restore_e2e.rs").write_text(
+                    'const APP: &str = env!("CARGO_BIN_EXE_waftmail-native");\n'
+                    + "".join(f"#[test]\nfn {case}() {{}}\n" for case in cases))
+                (scripts / "window-tests.txt").write_text(manifest)
+                return subprocess.run(["bash", str(check), "check"], cwd=root, capture_output=True)
+
+            # Keep writing well beyond a pipe buffer after the first match.
+            cases = ["restore"] + [f"case_{i}_" + "x" * 1024 for i in range(96)]
+            result = check_list(cases, "".join(f"restore_e2e {case}\n" for case in cases))
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn(b"Broken pipe", result.stderr)
+            missing = check_list(["restore"], "# restore_e2e restore\nrestore_e2e restored\n")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b"restore_e2e::restore starts", missing.stdout)
+            stale = check_list(["restore"], "restore_e2e restore\nrestore_e2e removed\n")
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn(b"restore_e2e::removed is listed", stale.stdout)
+
     def test_desktop_results_require_one_successful_upload_and_its_own_id(self):
         self.check_upload("desktop", "Require the Apple silicon desktop results artifact")
 
