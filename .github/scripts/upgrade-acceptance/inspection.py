@@ -59,5 +59,7 @@ def fetch(directory, *, asset_id, digest, package, files):
 
 
 if __name__ == "__main__":
+    delivery = os.environ["DELIVERY"]
+    check(delivery in ("deb", "AppImage"))
     fetch(Path(os.environ["RUNNER_TEMP"]) / "inspected", asset_id=LINUX[0], digest=LINUX[1], package=PACKAGE,
-          files=["Waft_0.5.0_amd64.deb", "Waft_0.5.0_amd64.AppImage"])
+          files=[f"Waft_0.5.0_amd64.{delivery}"])

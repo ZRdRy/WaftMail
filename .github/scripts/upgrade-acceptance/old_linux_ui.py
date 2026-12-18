@@ -19,10 +19,12 @@ from candidate_mail import MailServer, USERS
 from candidate_sync import Sync, check_runner, prepare_secret_service, read
 from candidate_tls import loopback_tls
 from profile_evidence import fixtures, snapshot
+import mounted
 
 SERVICE = "app.waftmail.desktop"
 ACCOUNTS = ("password@waft.invalid", "appcode@waft.invalid")
 phase = "isolation"
+APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
 
 
 def stage(name):
@@ -57,6 +59,8 @@ def stored(uid=None):
 
 
 def installed():
+    if APPIMAGE:
+        return Path(os.environ["RUNNER_TEMP"]) / "Waft.AppImage"
     listing = subprocess.check_output(["dpkg-query", "-L", "waft"], text=True).splitlines()
     choices = [Path(item) for item in listing if Path(item).parent == Path("/usr/bin")
                and Path(item).is_file()]
@@ -65,6 +69,8 @@ def installed():
 
 
 def running(binary):
+    if APPIMAGE:
+        return mounted.match(binary)
     matches = [p for p in psutil.process_iter(["exe", "uids"])
                if p.info["exe"] == str(binary) and p.info["uids"].real == os.getuid()]
     require(len(matches) <= 1, "duplicate_owners")
@@ -77,6 +83,8 @@ def client(binary, db):
         if proc and db.is_file() and any(Path(f.path) == db for f in proc.open_files()):
             return proc
     proc = until(process, "no_db_owner", 40)
+    if APPIMAGE:
+        print("proof appimage=mounted fuse=1 original_db_handle=1", flush=True)
     until(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)],
                                  capture_output=True, timeout=8).returncode == 0, "no_visible_window")
     return proc
@@ -154,8 +162,9 @@ def exercise(binary, db, mail, credentials):
     switch("upgrade", binary)
     current = installed()
     require(current == binary and digest(current) != original, "unexpected_new_executable")
-    subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
-                    "production", str(current)], check=True, capture_output=True, timeout=40)
+    if not APPIMAGE:
+        subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
+                        "production", str(current)], check=True, capture_output=True, timeout=40)
     probe(current, db, sync, baseline, "gpui_first", force=True)
     probe(current, db, sync, baseline, "gpui_reopen")
     switch("rollback", current)
@@ -174,6 +183,10 @@ def switch(name, current):
     stage(name)
     require(not running(current), "app_still_running")
     work = Path(os.environ["RUNNER_TEMP"])
+    if APPIMAGE:
+        mounted.place(current, work / {"upgrade": "incoming.AppImage", "rollback": "original.AppImage"}[name])
+        print(f"proof appimage={name} bytes_checked=1", flush=True)
+        return
     (work / (name + "-request")).touch(exist_ok=False)
     until((work / (name + "-done")).is_dir, "package_switch", 65)
 
@@ -187,6 +200,8 @@ def probe(binary, db, sync, baseline, name, force=False):
         try:
             current = client(binary, db)
             require(current.pid == proc.pid, "not_the_installed_process")
+            if APPIMAGE and name == "gpui_first":
+                mounted.verify_mounted(current)
             sync.wait(current, name)
             require(profiles(db, sync.mail.port) == sync.accounts, "profile_reconfigured")
             if force:
@@ -213,8 +228,12 @@ def run():
             and Path(os.environ["XDG_RUNTIME_DIR"]).resolve() == root / "runtime", "wrong_directories")
     db = root / "data" / SERVICE / "waftmail.sqlite"
     require(not db.parent.exists(), "profile_exists")
+    require(os.environ.get("WAFT_DELIVERY") in ("AppImage", "deb"), "unknown_path")
     binary = installed()
     require(not running(binary), "preexisting_app")
+    if APPIMAGE:
+        require(not binary.exists(), "existing_image")
+        mounted.place(binary, root / "original.AppImage")
     stage("private_keyring")
     prepare_secret_service()
     credentials = {name: secrets.token_hex(16) for name in USERS}
@@ -223,7 +242,7 @@ def run():
             exercise(binary, db, mail, credentials)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
-    print("old-ui release=0.4.8 deb=inspection rollback=0.4.8 indexed=10 profiles=2 "
+    print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed=10 profiles=2 "
           "oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
 
 

@@ -15,24 +15,37 @@ umask 077
 work=$(mktemp -d "$RUNNER_TEMP/waft-private.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -m 700 "$work"/{home,data,runtime,tmp}
-# Pin packages before any application runs and check them again at install.
-current="$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.deb"
-previous="$RUNNER_TEMP/Waft_0.4.8_amd64.deb"
-current_hash=$(sha256sum "$current" | cut -d ' ' -f1)
-prior_hash=b8c157687b444b92b03f634c983fa82735f80537fd028e0b1f4447ae8b28c027
+case "${DELIVERY:-}" in
+  AppImage)
+    cp -- "$RUNNER_TEMP/Waft_0.4.8_amd64.AppImage" "$work/original.AppImage"
+    cp -- "$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.AppImage" "$work/incoming.AppImage"
+    ;;
+  deb)
+    # Pin both installers before any application runs; recheck at installation.
+    current="$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.deb"
+    previous="$RUNNER_TEMP/Waft_0.4.8_amd64.deb"
+    current_hash=$(sha256sum "$current" | cut -d ' ' -f1)
+    prior_hash=b8c157687b444b92b03f634c983fa82735f80537fd028e0b1f4447ae8b28c027
+    ;;
+  *) exit 1 ;;
+esac
 # The desktop gets only a fresh network namespace. Do not run
 # repository code or fixture processes as root. No host networking fallback.
 sudo -n /usr/bin/unshare --net /bin/sh -ec '
   /usr/sbin/ip link set lo up
-  exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+  # The normal AppImage runtime uses the distro fusermount helper as a
+  # non-root user. Debian packages need no such helper.
+  flag=--no-new-privs
+  if [ "$5" = AppImage ]; then flag=; fi
+  exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups $flag \
     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
     GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted GITHUB_REPOSITORY=peng2132/WaftMail \
     USER="$3" LOGNAME="$3" HOME="$4/home" RUNNER_TEMP="$4" TMPDIR="$4/tmp" \
     XDG_DATA_HOME="$4/data" XDG_RUNTIME_DIR="$4/runtime" \
-    GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 \
+    GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 WAFT_DELIVERY="$5" \
     timeout -k 10s 470s native/scripts/ci/x11-session.sh \
     /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/old_linux_ui.py
-' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" &
+' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" &
 desktop=$!
 finish() {
   if kill -0 "$desktop" 2>/dev/null; then
@@ -62,8 +75,10 @@ switch_package() {
   echo "deb phase=$phase version=$version"
   mkdir -- "$work/$phase-done"
 }
-switch_package upgrade "$current" "$current_hash" 0.5.0
-switch_package rollback "$previous" "$prior_hash" 0.4.8
+if [[ "$DELIVERY" == deb ]]; then
+  switch_package upgrade "$current" "$current_hash" 0.5.0
+  switch_package rollback "$previous" "$prior_hash" 0.4.8
+fi
 wait "$desktop"
 trap - EXIT
 rm -rf -- "$work"
