@@ -20,11 +20,13 @@ from candidate_sync import Sync, check_runner, prepare_secret_service, read
 from candidate_tls import loopback_tls
 from profile_evidence import fixtures, snapshot
 import mounted
+import faults
 
 SERVICE = "app.waftmail.desktop"
 ACCOUNTS = ("password@waft.invalid", "appcode@waft.invalid")
 phase = "isolation"
 APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
+RECOVERY = os.environ.get("WAFT_FAULTS") == "1"
 
 
 def stage(name):
@@ -166,12 +168,26 @@ def exercise(binary, db, mail, credentials):
         subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
                         "production", str(current)], check=True, capture_output=True, timeout=40)
     probe(current, db, sync, baseline, "gpui_first", force=True)
+    if RECOVERY:
+        stage("space_exhausted")
+        faults.capacity_probe(current, db)
+        sync.persisted()
+        require(snapshot(db) == baseline and profiles(db, mail.port) == accounts, "changed_on_disk_full")
     probe(current, db, sync, baseline, "gpui_reopen")
+    if RECOVERY:
+        stage("vault_offline")
+        sync.advance()
+        faults.credentials_probe(current, db, sync, client)
+        sync.persisted()
+        require(snapshot(db) == baseline and profiles(db, mail.port) == accounts, "changed_while_locked")
+        probe(current, db, sync, baseline, "vault_restored", advance=False)
     switch("rollback", current)
     previous = installed()
     require(previous == binary and digest(previous) == original, "old_bytes_not_restored")
     probe(previous, db, sync, baseline, "old_rollback")
-    require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "incomplete_handover")
+    count = 6 if RECOVERY else 5
+    require(sync.phases == count and not sync.pending and len(sync.messages) == count * 2, "incomplete_handover")
+    return len(sync.messages)
 
 
 def digest(binary):
@@ -191,10 +207,11 @@ def switch(name, current):
     until((work / (name + "-done")).is_dir, "package_switch", 65)
 
 
-def probe(binary, db, sync, baseline, name, force=False):
+def probe(binary, db, sync, baseline, name, force=False, advance=True):
     stage(name)
     require(snapshot(db) == baseline, "profile_changed_while_stopped")
-    sync.advance()
+    if advance:
+        sync.advance()
     with psutil.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL) as proc:
         try:
@@ -204,6 +221,8 @@ def probe(binary, db, sync, baseline, name, force=False):
                 mounted.verify_mounted(current)
             sync.wait(current, name)
             require(profiles(db, sync.mail.port) == sync.accounts, "profile_reconfigured")
+            if RECOVERY and name == "gpui_reopen":
+                faults.second_open(binary, db, current)
             if force:
                 proc.kill()
                 require(proc.wait(timeout=15) == -9, "no_forced_exit")
@@ -239,10 +258,10 @@ def run():
     credentials = {name: secrets.token_hex(16) for name in USERS}
     with loopback_tls() as tls, PasswordMail(tls, credentials) as mail:
         try:
-            exercise(binary, db, mail, credentials)
+            indexed = exercise(binary, db, mail, credentials)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
-    print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed=10 profiles=2 "
+    print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed={indexed} profiles=2 "
           "oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
 
 

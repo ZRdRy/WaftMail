@@ -31,25 +31,33 @@ def place(image, package):
 
 
 def match(image):
+    # AppImage execs a different image under the launcher's PID. process_iter
+    # may reuse a Process whose exe() still names the pre-exec launcher. Read
+    # the kernel link anew, even when the PID and creation time didn't change.
     result = []
-    for proc in psutil.process_iter(["exe", "uids"]):
-        if proc.info["uids"].real != os.getuid() or not proc.info["exe"]:
-            continue
-        executable = Path(proc.info["exe"])
-        if executable.name != "Waft":
-            continue
+    for pid in psutil.pids():
+        directory = Path("/proc") / str(pid)
         try:
+            if directory.stat().st_uid != os.getuid():
+                continue
+            executable = Path(os.readlink(directory / "exe"))
+            if executable.name != "Waft":
+                continue
+            proc = psutil.Process(pid)
+            require(proc.uids().real == os.getuid(), "wrong_image_owner")
             env = proc.environ()
             if env.get("APPIMAGE") != str(image):
                 continue
             appdir = Path(env.get("APPDIR", ""))
             require(appdir.is_absolute() and executable.resolve().is_relative_to(appdir.resolve()),
                     "unrelated_process")
-            mountinfo = Path(f"/proc/{proc.pid}/mountinfo").read_text()
+            mountinfo = (directory / "mountinfo").read_text()
             require(any(line.split()[4] == str(appdir) and line.partition(" - ")[2].split()[0].startswith("fuse")
                         for line in mountinfo.splitlines()), "not_a_fuse_mount")
+            require(proc.is_running() and Path(os.readlink(directory / "exe")) == executable,
+                    "image_changed_during_check")
             result.append(proc)
-        except (psutil.NoSuchProcess, FileNotFoundError):
+        except (psutil.NoSuchProcess, FileNotFoundError, ProcessLookupError):
             continue
     require(len(result) <= 1, "duplicate_image_owners")
     return result[0] if result else None

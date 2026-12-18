@@ -22,6 +22,24 @@ def check(ok):
         raise SystemExit("Inspection build origin, member or digest mismatch")
 
 
+def intact(asset, expected):
+    with asset.open("rb") as f:
+        return expected == [hashlib.file_digest(f, "sha256").hexdigest()]
+
+
+def reject_damage(asset, expected):
+    # The installer never receives a corrupt file. Check the same decision
+    # function on an interrupted copy before allowing the intact package.
+    damaged = asset.with_suffix(".incomplete")
+    try:
+        with asset.open("rb") as source, damaged.open("xb") as target:
+            target.write(source.read(8192))
+        check(0 < damaged.stat().st_size < asset.stat().st_size and not intact(damaged, expected))
+    finally:
+        damaged.unlink(missing_ok=True)
+    print("proof partial_package_rejected=1 by=inspection_checksum", flush=True)
+
+
 def fetch(directory, *, asset_id, digest, package, files):
     check(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
           and os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_EVENT_NAME") == "push"
@@ -52,8 +70,9 @@ def fetch(directory, *, asset_id, digest, package, files):
         for name in files:
             matches = [row.split()[0] for row in rows if len(row.split()) == 2
                        and row.split()[1].lstrip("*") == name]
-            with (directory / name).open("rb") as f:
-                check(matches == [hashlib.file_digest(f, "sha256").hexdigest()])
+            if os.environ.get("FAULTS") == "1":
+                reject_damage(directory / name, matches)
+            check(intact(directory / name, matches))
     archive.unlink()
     print(f"inspect origin={RUN_ID} archive={asset_id} matched=1 signed_candidate=0", flush=True)
 

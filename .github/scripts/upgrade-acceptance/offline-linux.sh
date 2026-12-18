@@ -11,6 +11,7 @@ test "${GITHUB_EVENT_NAME:-}" = push
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${TAURI_SIGNING_PRIVATE_KEY:-}"
 test "$(id -u)" -ne 0
+[[ "${FAULTS:-}" == 0 || "$FAULTS" == 1 ]]
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/waft-private.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -31,8 +32,12 @@ case "${DELIVERY:-}" in
 esac
 # The desktop gets only a fresh network namespace. Do not run
 # repository code or fixture processes as root. No host networking fallback.
-sudo -n /usr/bin/unshare --net /bin/sh -ec '
+sudo -n /usr/bin/unshare --net --mount --propagation private /bin/sh -ec '
   /usr/sbin/ip link set lo up
+  if [ "$6" = 1 ]; then
+    # Only this namespace sees the bounded volume. Never fill the host disk.
+    /usr/bin/mount -t tmpfs -o "size=192m,nosuid,nodev,mode=0700,uid=$1,gid=$2" tmpfs "$4/data"
+  fi
   # The normal AppImage runtime uses the distro fusermount helper as a
   # non-root user. Debian packages need no such helper.
   flag=--no-new-privs
@@ -42,10 +47,10 @@ sudo -n /usr/bin/unshare --net /bin/sh -ec '
     GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted GITHUB_REPOSITORY=peng2132/WaftMail \
     USER="$3" LOGNAME="$3" HOME="$4/home" RUNNER_TEMP="$4" TMPDIR="$4/tmp" \
     XDG_DATA_HOME="$4/data" XDG_RUNTIME_DIR="$4/runtime" \
-    GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 WAFT_DELIVERY="$5" \
+    GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 WAFT_DELIVERY="$5" WAFT_FAULTS="$6" \
     timeout -k 10s 470s native/scripts/ci/x11-session.sh \
     /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/old_linux_ui.py
-' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" &
+' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" "$FAULTS" &
 desktop=$!
 finish() {
   if kill -0 "$desktop" 2>/dev/null; then

@@ -13,6 +13,7 @@ on:
       - .github/scripts/upgrade-acceptance/inspection.py
       - .github/scripts/upgrade-acceptance/profile_evidence.py
       - .github/scripts/upgrade-acceptance/mounted.py
+      - .github/scripts/upgrade-acceptance/faults.py
 
 permissions:
   contents: read
@@ -33,6 +34,8 @@ jobs:
     env:
       DELIVERY: >-
         ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') && 'AppImage' || 'deb' }}
+      FAULTS: >-
+        ${{ contains(github.event.head_commit.message, '+recovery') && '1' || '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
