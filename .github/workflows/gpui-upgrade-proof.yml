@@ -1,0 +1,56 @@
+name: Released client upgrade prerequisites
+
+# Only changes to this proof on the acceptance branch can start it. No
+# release environment, publishing rights, signing, product build or upload.
+on:
+  push:
+    branches: [codex/gpui-acceptance-20261214]
+    paths:
+      - .github/workflows/gpui-upgrade-proof.yml
+      - .github/scripts/upgrade-acceptance/**
+
+permissions:
+  contents: read
+
+jobs:
+  old-linux:
+    name: Released 0.4.8 Linux UI and cold login
+    if: >-
+      github.repository == 'peng2132/WaftMail' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
+      !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            native/scripts/ci
+      - name: Pin the unmodified published 0.4.8 Debian installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          asset=Waft_0.4.8_amd64.deb
+          gh release download v0.4.8 --repo peng2132/WaftMail -p "$asset" -p SHA256SUMS.txt
+          echo "b8c157687b444b92b03f634c983fa82735f80537fd028e0b1f4447ae8b28c027  $asset" | sha256sum -c -
+          echo "e5b4e691353d7f950513ce9906700389ff672afeab209d5d30792b49f99661a9  SHA256SUMS.txt" | sha256sum -c -
+          awk -v a="$asset" '$2 == a || $2 == ("*" a) { print; n++ } END { exit n!=1 }' SHA256SUMS.txt | sha256sum -c -
+          test "$(dpkg-deb -f "$asset" Package)" = waft
+          test "$(dpkg-deb -f "$asset" Version)" = 0.4.8
+          test "$(dpkg-deb -f "$asset" Architecture)" = amd64
+      - name: Install the old app and a disposable desktop
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -q install --no-install-recommends -y "$RUNNER_TEMP/Waft_0.4.8_amd64.deb" \
+            libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xvfb xauth x11-utils xdotool openbox \
+            dbus-x11 fonts-noto-cjk gnome-keyring libsecret-tools python3-cryptography python3-psutil \
+            webkit2gtk-driver python3-gi
+          test "$(dpkg-query -W -f='${Version}' waft)" = 0.4.8
+      - name: Save through the old UI, stop, reopen, and verify a different mailbox challenge
+        run: bash .github/scripts/upgrade-acceptance/offline-linux.sh
