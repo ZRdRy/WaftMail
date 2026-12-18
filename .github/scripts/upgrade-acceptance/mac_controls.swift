@@ -256,16 +256,57 @@ func fill(_ marker: String, _ label: [String], _ token: String, _ value: String,
         guard Date() < focusLimit else { stop("lost_focus_" + marker) }
         sleepBriefly(0.08)
     }
-    key(0, command: true)
-    key(51)
-    for character in value { key(0, String(character)) }
-    sleepBriefly()
-    guard attribute(node, "AXFocused") as? Bool == true else { stop("changed_focus_" + marker) }
-    if !secret {
-        let current = attribute(node, "AXValue")
-        guard (current as? String) == value || (current as? NSNumber)?.stringValue == value
-        else { stop("binding_" + marker) }
+    func focused() {
+        guard app.isActive, !app.isTerminated, attribute(node, "AXFocused") as? Bool == true
+        else { stop("changed_focus_" + marker) }
     }
+    func visibleValue() -> String? {
+        guard !secret else { stop("private_field") }
+        let raw = attribute(node, "AXValue")
+        return (raw as? String) ?? (raw as? NSNumber)?.stringValue
+    }
+    // WebKit updates the focused editor asynchronously. Don't send select-all
+    // into an empty host field or move on to the email field on stale AX data.
+    sleepBriefly(0.12)
+    focused()
+    for attempt in 0..<(marker == "host" && !secret ? 2 : 1) {
+        if secret || marker != "host" || visibleValue() != "" {
+            key(0, command: true)
+            key(51)
+            if marker == "host" && !secret {
+                let limit = Date().addingTimeInterval(2)
+                while visibleValue() != "" {
+                    focused()
+                    guard Date() < limit else { stop("host_not_cleared") }
+                    sleepBriefly(0.08)
+                }
+            }
+        }
+        for character in value {
+            focused()
+            key(0, String(character))
+            if attempt > 0 { sleepBriefly(0.08) }
+        }
+        sleepBriefly()
+        focused()
+        if secret { return }
+        let limit = Date().addingTimeInterval(3)
+        repeat {
+            focused()
+            if visibleValue() == value {
+                sleepBriefly(0.10)
+                focused()
+                if visibleValue() == value { return }
+            }
+            sleepBriefly(0.08)
+        } while Date() < limit
+        if attempt == 0 && marker == "host" {
+            print("proof mac_control=refill_host")
+            continue
+        }
+        stop("binding_" + marker + (visibleValue() == nil ? "_unavailable" : "_mismatch"))
+    }
+    stop("binding_" + marker)
 }
 
 guard ["1","2"].contains(CommandLine.arguments[2]),
