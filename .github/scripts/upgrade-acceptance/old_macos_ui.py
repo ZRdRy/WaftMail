@@ -23,6 +23,7 @@ from desktop_packages import BUILDS
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, first_sync, read_profiles
 from profile_evidence import fixtures, offline_drafts, snapshot
 from released_ui import StageError, require, until
+from mac_recovery import designated, unchanged, waiting_at
 
 TOOLS = runpy.run_path(str(HERE.parent / "gpui-transition.py"))
 ROOT = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -126,14 +127,40 @@ def check_inactive():
                 "unexpected_account")
 
 
-def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False):
+class NoConnection(RuntimeError):
+    """Never count this as a successful upgrade, even after a good rollback."""
+
+
+class ObservedMail(PasswordMail):
+    def get_request(self):
+        connected = super().get_request()
+        with self.lock:
+            self.counts["accepted"] += 1
+        return connected
+
+
+def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False, pending=False):
     stage(name)
     require(snapshot(DB) == baseline, "profile_changed_while_stopped")
-    if sync:
+    if sync and not pending:
         sync.advance()
     with session(binary) as proc:
         if sync:
-            sync.wait(proc, name)
+            try:
+                sync.wait(proc, name)
+            except RuntimeError as error:
+                if (name != "gpui_first" or not crash or
+                        str(error) != "Timed out waiting for authenticated mailbox sync"):
+                    raise
+                require(holds(proc, binary), "lost_first_window")
+                with sync.mail.lock:
+                    print(f"proof accepted={sync.mail.counts['accepted']} primary_timeout=1", flush=True)
+                waiting_at(proc, binary)
+                unchanged(DB, sync, baseline)
+                proc.kill()
+                require(proc.wait(timeout=15) == -9, "no_forced_exit")
+                print("proof gpui_auth=0 gpui_sync=0 forced=1", flush=True)
+                raise NoConnection() from error
             require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
             metadata(proc, store, sync.accounts)
         else:
@@ -152,6 +179,19 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
     require(snapshot(DB) == baseline, "changed_original_records")
     print(f"upgrade phase={name} accounts={2 if sync else 0} drafts=1 uncertain=1 attachment_copies=2 "
           f"forced={int(crash)}", flush=True)
+
+
+def check_failed_reopen(binary, sync, baseline):
+    stage("gpui_after_failed_sync")
+    unchanged(DB, sync, baseline)
+    with session(binary) as proc:
+        time.sleep(6)
+        require(holds(proc, binary), "reopen_lost_db")
+        unchanged(DB, sync, baseline)
+        second = subprocess.run(command(binary), stdin=subprocess.DEVNULL, capture_output=True, timeout=18)
+        require(second.returncode == 0 and holds(proc, binary), "duplicate_handover")
+        print("proof duplicate_exit=0 original_db_owner=1", flush=True)
+    unchanged(DB, sync, baseline)
 
 
 def exercise(stack):
@@ -189,6 +229,7 @@ def exercise(stack):
     subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
                     "production", replacement], capture_output=True, check=True, timeout=40)
     stage("temporary_vault")
+    designated(legacy, updated)
     store = mac_keychain(stack)
     sync = None
     unavailable = False
@@ -199,7 +240,7 @@ def exercise(stack):
             stage("private_imap")
             credentials = {account: secrets.token_hex(16) for account in USERS}
             tls = stack.enter_context(loopback_tls())
-            mail = stack.enter_context(PasswordMail(tls, credentials))
+            mail = stack.enter_context(ObservedMail(tls, credentials))
             try:
                 sync = configure(first, store, mail, credentials)
             finally:
@@ -219,12 +260,23 @@ def exercise(stack):
     stage("offline_replace")
     previous_bundle = prior / "previous.app"
     require(not previous_bundle.exists() and alone(binary), "old_app_in_use")
+    interrupted = False
+    reopen_failure = None
     legacy.rename(previous_bundle)
     try:
         updated.rename(legacy)
         require(digest(binary) == next_hash, "installed_bytes")
-        observe(binary, sync, store, baseline, "gpui_first", crash=True)
-        observe(binary, sync, store, baseline, "gpui_reopen", duplicate=True)
+        try:
+            observe(binary, sync, store, baseline, "gpui_first", crash=True)
+        except NoConnection:
+            interrupted = True
+            try:
+                check_failed_reopen(binary, sync, baseline)
+            except (StageError, subprocess.TimeoutExpired) as error:
+                reopen_failure = str(error) if type(error) is StageError else "timeout"
+                print("proof failed_reopen=" + reopen_failure, flush=True)
+        else:
+            observe(binary, sync, store, baseline, "gpui_reopen", duplicate=True)
     finally:
         require(alone(binary), "application_busy")
         if legacy.exists() and not updated.exists():
@@ -232,6 +284,19 @@ def exercise(stack):
         require(not legacy.exists(), "original_location_in_use")
         previous_bundle.rename(legacy)
         require(digest(binary) == original, "rollback_bytes")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
+                       timeout=35, capture_output=True, check=True)
+        require(inspect_identity(legacy) == old_team, "rollback_team")
+    if interrupted:
+        # This is the old application consuming the outstanding challenge,
+        # followed by a different cold start with entirely fresh subjects.
+        unchanged(DB, sync, baseline)
+        observe(binary, sync, store, baseline, "old_recover_pending", pending=True)
+        observe(binary, sync, store, baseline, "old_rollback")
+        require(sync.phases == 4 and not sync.pending and len(sync.messages) == 8, "incomplete_rollback")
+        print("proof rollback_recovered=1 original_signer=1 indexed=8 profiles=2 gpui_sync=0", flush=True)
+        require(reopen_failure is None, "gpui_first_sync_and_reopen_failed")
+        raise StageError("gpui_first_sync_unverified")
     observe(binary, sync, store, baseline, "old_rollback")
     if sync:
         require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "missing_sync")

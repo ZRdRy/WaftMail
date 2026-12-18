@@ -23,6 +23,7 @@ on:
       - .github/scripts/upgrade-acceptance/auth_only.py
       - .github/scripts/upgrade-acceptance/old_macos_ui.py
       - .github/scripts/upgrade-acceptance/mac_controls.swift
+      - .github/scripts/upgrade-acceptance/mac_recovery.py
 
 permissions:
   contents: read
