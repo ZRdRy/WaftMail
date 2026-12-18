@@ -41,7 +41,9 @@ def controls(proc, operation, data=""):
     command = [ROOT / "waft-mac-controls", str(proc.pid), operation]
     result = subprocess.run(command, input=data.encode(), capture_output=True, timeout=110)
     for value in result.stdout.decode(errors="ignore").splitlines():
-        if re.fullmatch(r"proof (?:accessibility=[01] key_events=[01]|mac_control=[a-z_]{1,45}( receive_only=1)?)", value):
+        if re.fullmatch(r"proof (?:accessibility=[01] key_events=[01]|mac_control=[a-z_]{1,45}( receive_only=1)?"
+                        r"|intro_(focused|dismissed)=1|provider=(unique_button|verified_window)"
+                        r"|dialog=[01] provider_pair=[01] custom_count=\d{1,4} buttons=\d{1,4})", value):
             print(value, flush=True)
     if operation == "preflight" and result.returncode == 77:
         return False

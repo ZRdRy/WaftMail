@@ -3,6 +3,7 @@
 import AppKit
 import ApplicationServices
 import Security
+import Vision
 
 func stop(_ code: String) -> Never {
     print("proof mac_control=" + code)
@@ -66,7 +67,7 @@ func sleepBriefly(_ seconds: Double = 0.25) {
 }
 
 func controls() -> [AXUIElement] {
-    guard let window = attribute(root, "AXMainWindow"),
+    guard let window = attribute(root, "AXFocusedWindow") ?? attribute(root, "AXMainWindow"),
           CFGetTypeID(window) == AXUIElementGetTypeID() else { return [] }
     var found: [AXUIElement] = []
     var stack = [window as! AXUIElement]
@@ -125,6 +126,105 @@ func press(_ node: AXUIElement, _ marker: String) {
     guard !app.isTerminated && AXUIElementPerformAction(node, kAXPressAction as CFString) == .success
     else { stop("press_" + marker) }
     sleepBriefly(0.65)
+}
+
+// Only during onboarding, before typing anything in this form. Restrict the
+// image to the installed bundle's window, and retain no pixels or strings.
+func visibleCustomMailbox() -> Bool {
+    guard CGPreflightScreenCaptureAccess(), app.isActive, !app.isTerminated,
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]],
+          let win = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int32) == pid
+              && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+          let id = win[kCGWindowNumber as String] as? Int,
+          let box = win[kCGWindowBounds as String] as? [String: CGFloat],
+          let x = box["X"], let y = box["Y"], let width = box["Width"], let height = box["Height"],
+          width >= 600, height >= 400 else { return false }
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let snap = Process()
+    snap.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    snap.arguments = ["-x","-o","-l",String(id),tmp.path]
+    do { try snap.run() } catch { return false }
+    snap.waitUntilExit()
+    guard snap.terminationStatus == 0 else { return false }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLanguages = ["en-US","zh-Hans"]
+    request.recognitionLevel = .accurate
+    request.customWords = ["Custom mailbox", "Add email account", "自定义邮箱", "添加邮箱账号"]
+    do { try VNImageRequestHandler(url: tmp).perform([request]) } catch { return false }
+    var title = false
+    var buttons: [CGPoint] = []
+    for item in request.results ?? [] {
+        guard let candidate = item.topCandidates(1).first, candidate.confidence >= 0.55 else { continue }
+        let value = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["add email account","添加邮箱账号"].contains(value) { title = true }
+        let rect = item.boundingBox
+        if ["custom mailbox","自定义邮箱"].contains(value) {
+            buttons.append(CGPoint(x: x + width * rect.midX, y: y + height * (1 - rect.midY)))
+        }
+    }
+    guard title && buttons.count == 1, app.isActive, !app.isTerminated else { return false }
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(root, Float(buttons[0].x), Float(buttons[0].y), &hit) == .success,
+          var target = hit else { return false }
+    for _ in 0..<6 {
+        if text(target, "AXRole") == "AXButton" {
+            press(target, "custom")
+            print("proof provider=verified_window")
+            return true
+        }
+        guard let parent = attribute(target, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID()
+        else { return false }
+        target = parent as! AXUIElement
+    }
+    return false
+}
+
+func knownCustom(_ node: AXUIElement) -> Bool {
+    guard text(node, "AXRole") == "AXButton" else { return false }
+    let labels = ["Custommailbox", "自定义邮箱"]
+    let subtitles = ["Findsyourserversandconnectstoconfirmthem", "自动查找服务器，并实际连接确认收发地址"]
+    for field in ["AXTitle","AXDescription","AXHelp","AXValue"] {
+        var value = text(node, field).filter { !$0.isWhitespace }
+        // ProviderIcon labels its SVG with "IMAP / SMTP". WebKit may
+        // combine its name, the title and the subtitle in one AX name.
+        if value.hasPrefix("IMAP/SMTP") { value.removeFirst("IMAP/SMTP".count) }
+        if zip(labels, subtitles).contains(where: { value == $0.0 || value == $0.0 + $0.1 }) { return true }
+    }
+    return labeled(node, ["Custom mailbox","自定义邮箱"])
+}
+
+func chooseCustom() {
+    let until = Date().addingTimeInterval(22)
+    var dialog = false, provider = false, extras = false
+    var lastCount = 0, buttonCount = 0
+    repeat {
+        let buttons = controls().filter { text($0, "AXRole") == "AXButton" }
+        buttonCount = buttons.count
+        let closedBy = buttons.contains { labeled($0, ["Close account setup", "关闭添加邮箱"]) }
+        let gmail = buttons.contains { labeled($0, ["Gmail", "Google"]) }
+        let outlook = buttons.contains { labeled($0, ["Outlook", "Microsoft"]) }
+        dialog = closedBy
+        provider = gmail && outlook
+        var matches: [AXUIElement] = []
+        for item in buttons where knownCustom(item) {
+            if !matches.contains(where: { CFEqual(item, $0) }) { matches.append(item) }
+        }
+        lastCount = matches.count
+        if lastCount == 1 && (dialog || provider) {
+            press(matches[0], "custom")
+            print("proof provider=unique_button")
+            return
+        }
+        if !extras && until.timeIntervalSinceNow < 17 && matches.count < 2 {
+            extras = true
+            if visibleCustomMailbox() { return }
+        }
+        sleepBriefly()
+    } while Date() < until
+    print("proof dialog=\(dialog ? 1 : 0) provider_pair=\(provider ? 1 : 0) custom_count=\(lastCount) buttons=\(buttonCount)")
+    stop("missing_custom")
 }
 
 func key(_ code: CGKeyCode, _ chars: String = "", command: Bool = false) {
@@ -198,7 +298,7 @@ if CommandLine.arguments[2] == "1" {
     press(find("tour", ["Skip tour", "跳过引导"], ["AXButton"]), "tour")
     press(find("add", ["Add account", "添加邮箱"], ["AXButton"]), "add")
 }
-press(find("custom", ["Custom mailbox", "自定义邮箱"], ["AXButton"]), "custom")
+chooseCustom()
 let only = find("receive_only", ["Receive only, without SMTP", "仅收信，不配置 SMTP"],
                 ["AXCheckBox"], "waft-receive-only")
 press(only, "receive_only")
