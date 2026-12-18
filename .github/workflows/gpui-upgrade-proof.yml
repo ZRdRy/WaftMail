@@ -26,6 +26,7 @@ on:
       - .github/scripts/upgrade-acceptance/old_macos_ui.py
       - .github/scripts/upgrade-acceptance/mac_controls.swift
       - .github/scripts/upgrade-acceptance/mac_recovery.py
+      - .github/scripts/upgrade-acceptance/mac_staging.py
 
 permissions:
   contents: read
@@ -188,6 +189,7 @@ jobs:
     env:
       DELIVERY: ${{ matrix.target }}
       FAULTS: '1'
+      WAFT_STAGE_ONLY: ${{ contains(github.event.head_commit.message, '+staging') && '1' || '0' }}
     runs-on: ${{ matrix.target == 'apple' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 18
     steps:
@@ -215,7 +217,7 @@ jobs:
           test -x /usr/bin/sandbox-exec
           swiftc native/scripts/window-id.swift -o "$RUNNER_TEMP/waft-transition-window-id"
           swiftc .github/scripts/upgrade-acceptance/mac_controls.swift -o "$RUNNER_TEMP/waft-mac-controls"
-      - name: Check old account controls, force exit and restore the exact previous bundle
+      - name: Check the installed release and the selected isolated recovery case
         env:
           WAFT_LOCAL_ONLY: mac
         run: python -IB .github/scripts/upgrade-acceptance/old_macos_ui.py

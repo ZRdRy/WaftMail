@@ -309,6 +309,25 @@ def exercise(stack):
         offline_drafts(DB)
     baseline = snapshot(DB)
     observe(binary, sync, store, baseline, "old_cold")
+    if os.environ.get("WAFT_STAGE_ONLY") == "1":
+        from mac_staging import interrupted_copy, read_only_destination
+        require(sync and not unavailable and sync.phases == 2, "missing_cold_login")
+        for step, exercise_failure in (
+            ("staging_full", lambda: interrupted_copy(ROOT / "inspected" / incoming, digest)),
+            ("staging_read_only", lambda: read_only_destination(legacy)),
+        ):
+            stage(step)
+            require(alone(binary), "old_app_busy")
+            exercise_failure()
+            require(digest(binary) == original and inspect_identity(legacy) == old_team, "changed_on_refusal")
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", legacy],
+                           check=True, capture_output=True, timeout=35)
+            sync.persisted()
+            observe(binary, sync, store, baseline, "after_" + step)
+        require(sync.phases == 4 and not sync.pending and len(sync.messages) == 8, "old_login_incomplete")
+        print("proof staging_only=1 cold_recovery=2 indexed=8 old_signer=1 gpui_launch=0 "
+              "app_updater=unverified release_gate=unchanged", flush=True)
+        return
     stage("offline_replace")
     previous_bundle = prior / "previous.app"
     require(not previous_bundle.exists() and alone(binary), "old_app_in_use")
