@@ -118,7 +118,7 @@ class Browser:
         until(lambda: self.inspect("!!document.getElementById('waft-incoming-host')"), "custom_form")
         time.sleep(0.35)
 
-    def add_login_only_fixture(self, mailbox, credential, port, outgoing):
+    def submit_sender_form(self, mailbox, credential, port, outgoing):
         require(mailbox == "password@waft.invalid" and port > 1024 and outgoing > 1024, "synthetic_only")
         self.open_account(first=True)
         self.enter("#waft-incoming-host", "127.0.0.1")
@@ -142,8 +142,21 @@ class Browser:
         })()""" % (port, outgoing, host, mailbox, len(credential))
         until(lambda: self.inspect(ready), "sender_form_not_bound", 5)
         self.enter("#waft-account-password", "\ue007")
+
+    def add_login_only_fixture(self, mailbox, credential, port, outgoing):
+        self.submit_sender_form(mailbox, credential, port, outgoing)
         until(lambda: self.inspect("!document.getElementById('waft-account-password')"),
               "old_client_did_not_save_sender", 40)
+        time.sleep(0.45)
+
+    def save_incoming_after_rejection(self):
+        self.click("#waft-receive-only")
+        until(lambda: self.inspect("document.getElementById('waft-receive-only')?.checked === true && "
+                                  "!document.getElementById('waft-smtp-port')"),
+              "incoming_not_selected", 5)
+        self.enter("#waft-account-password", "\ue007")
+        until(lambda: self.inspect("!document.getElementById('waft-account-password')"),
+              "old_client_did_not_save_incoming", 40)
         time.sleep(0.45)
 
     def add_receive_only(self, mailbox, credential, port):

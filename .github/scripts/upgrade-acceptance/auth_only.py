@@ -4,7 +4,9 @@ import hmac
 import os
 import socket
 import socketserver
+import ssl
 import threading
+from contextlib import contextmanager
 
 from released_ui import require
 
@@ -86,3 +88,37 @@ class Session(socketserver.BaseRequestHandler):
                     tls.sendall(b"554 Command not supported\r\n")
                     return
             server.failure.set()
+
+
+@contextmanager
+def refusal(context):
+    """This negative fixture can neither read a password nor accept a message."""
+    require(os.environ.get("WAFT_INBOX_ONLY") == "1" and os.environ.get("WAFT_FAULTS") == "2"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and {name for _, name in socket.if_nameindex()} == {"lo"}, "wrong_rejection_guest")
+    no_cipher = threading.Event()
+    unexpected = threading.Event()
+
+    class Refusal(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(10)
+            try:
+                with context.wrap_socket(self.request, server_side=True):
+                    unexpected.set()
+            except ssl.SSLError as error:
+                if error.reason == "NO_SHARED_CIPHER":
+                    no_cipher.set()
+                else:
+                    unexpected.set()
+            except Exception:
+                unexpected.set()
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Refusal) as peer:
+        thread = threading.Thread(target=peer.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield peer.server_address[1], no_cipher
+        finally:
+            peer.shutdown()
+            thread.join()
+        require(no_cipher.is_set() and not unexpected.is_set(), "smtp_rejection_missing")

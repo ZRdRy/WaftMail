@@ -55,6 +55,11 @@ jobs:
                       '["AppImage"]' || '["deb"]') }}
     env:
       DELIVERY: ${{ matrix.delivery }}
+      # The released Linux SMTP client has an independent trust policy.
+      # Keep that check separate from the incoming-only interruption proof.
+      INBOX_ONLY: >-
+        ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-linux-inbox') ||
+            contains(github.event.head_commit.message, '+transfer-inbox')) && '1' || '0' }}
       FAULTS: >-
         ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-') ||
             contains(github.event.head_commit.message, '+transfer')) && '2' ||

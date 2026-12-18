@@ -12,6 +12,7 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${TAURI_SIGNING_PRIVATE_KEY:-}"
 test "$(id -u)" -ne 0
 [[ "${FAULTS:-}" == 0 || "$FAULTS" == 1 || "$FAULTS" == 2 ]]
+[[ "$INBOX_ONLY" == 0 || ( "$INBOX_ONLY" == 1 && "$FAULTS" == 2 ) ]]
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/waft-private.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -48,9 +49,10 @@ sudo -n /usr/bin/unshare --net --mount --propagation private /bin/sh -ec '
     USER="$3" LOGNAME="$3" HOME="$4/home" RUNNER_TEMP="$4" TMPDIR="$4/tmp" \
     XDG_DATA_HOME="$4/data" XDG_RUNTIME_DIR="$4/runtime" \
     GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 GTK_A11Y=1 WAFT_DELIVERY="$5" WAFT_FAULTS="$6" \
+    WAFT_INBOX_ONLY="$7" \
     timeout -k 10s 470s native/scripts/ci/x11-session.sh \
     /usr/bin/python3 -IB .github/scripts/upgrade-acceptance/old_linux_ui.py
-' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" "$FAULTS" &
+' waft-offline "$(id -u)" "$(id -g)" "$(id -un)" "$work" "$DELIVERY" "$FAULTS" "$INBOX_ONLY" &
 desktop=$!
 finish() {
   if kill -0 "$desktop" 2>/dev/null; then

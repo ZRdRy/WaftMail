@@ -19,7 +19,7 @@ from candidate_sync import check_runner, prepare_secret_service, read
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from candidate_tls import loopback_tls
 from profile_evidence import fixtures, snapshot
-from auth_only import LoginOnly
+from auth_only import LoginOnly, refusal
 from interrupted_fetch import InterruptedMail
 import mounted
 import faults
@@ -28,6 +28,7 @@ phase = "isolation"
 APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
 RECOVERY = os.environ.get("WAFT_FAULTS") == "1"
 TRANSFER = os.environ.get("WAFT_FAULTS") == "2"
+CHECK_SENDER = TRANSFER and os.environ.get("WAFT_INBOX_ONLY") != "1"
 
 
 def stage(name):
@@ -83,7 +84,7 @@ def client(binary, db):
 
 
 def profiles(db, mail):
-    return check_profiles(db, mail.port, stored, outgoing=mail.outgoing if TRANSFER else None)
+    return check_profiles(db, mail.port, stored, outgoing=mail.outgoing if CHECK_SENDER else None)
 
 
 def exercise(binary, db, mail, credentials, smtp):
@@ -98,7 +99,25 @@ def exercise(binary, db, mail, credentials, smtp):
         require(not stored(), "nonempty_keyring")
         for n, name in enumerate(ACCOUNTS, start=1):
             stage(f"old_save_{n}")
-            if smtp and name == ACCOUNTS[0]:
+            if TRANSFER and not CHECK_SENDER and n == 1:
+                # Keep the failed sender case explicit. Prove no half-account
+                # survives TLS rejection, then opt into receive-only via the UI.
+                with refusal(mail.context) as (outgoing, rejected):
+                    browser.submit_sender_form(name, credentials[name], mail.port, outgoing)
+                    require(rejected.wait(25), "missing_smtp_handshake_refusal")
+                    until(lambda: browser.inspect(
+                        "document.getElementById('waft-receive-only')?.disabled === false && "
+                        "document.getElementById('waft-receive-only')?.checked === false"),
+                        "form_not_returned", 10)
+                    with read(db) as conn:
+                        require(conn.execute("SELECT id,provider FROM accounts").fetchall() ==
+                                [("demo-waftmail", "demo")], "partial_profile")
+                    require(not stored(), "partial_keyring_entry")
+                    with mail.lock:
+                        require(mail.auth == {name} and not mail.counts["denied"], "incoming_auth_not_seen")
+                print("proof smtp_no_cipher=1 partial_accounts=0 partial_credentials=0", flush=True)
+                browser.save_incoming_after_rejection()
+            elif smtp and name == ACCOUNTS[0]:
                 browser.add_login_only_fixture(name, credentials[name], mail.port, smtp.port)
                 require(smtp.success.is_set() and not smtp.failure.is_set(), "old_authentication")
             else:
@@ -239,14 +258,16 @@ def run():
     with loopback_tls() as tls, server(tls, credentials) as mail, ExitStack() as stack:
         try:
             smtp = None
-            if TRANSFER:
+            if CHECK_SENDER:
                 smtp = stack.enter_context(LoginOnly(tls, ACCOUNTS[0], credentials[ACCOUNTS[0]]))
                 mail.outgoing = smtp.port
+            elif TRANSFER:
+                print("proof transfer_receive_only=2 smtp=unverified", flush=True)
             indexed = exercise(binary, db, mail, credentials, smtp)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
     print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed={indexed} profiles=2 "
-          f"oauth=unverified smtp={'old_auth_only' if TRANSFER else 'unverified'} signed=0 release_gate=unchanged",
+          f"oauth=unverified smtp={'old_auth_only' if CHECK_SENDER else 'unverified'} signed=0 release_gate=unchanged",
           flush=True)
 
 
