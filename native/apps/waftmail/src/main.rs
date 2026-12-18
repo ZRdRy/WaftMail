@@ -87,6 +87,7 @@ use gpui::{
 use gpui_platform::application;
 
 use app::{Archive, Copy, MoveTo, NextMail, Options, PreviousMail, Quit, Snooze, ThemeChoice, ToggleRead, ToggleSidebar, ToggleStar, Trash, WaftApp};
+use system::single_instance::{self, Claim, Instance};
 
 struct Assets;
 
@@ -104,6 +105,14 @@ impl AssetSource for Assets {
     }
 }
 
+struct OpenedMailbox {
+    mailbox: model::Mailbox,
+    // Only the in-memory sample has no lock. The main thread owns it even when
+    // the optional listener cannot be published or its worker cannot start.
+    lock: Option<std::fs::File>,
+    instance: Option<Instance>,
+}
+
 /// Opens the database in `dir` (created if missing), seeding an empty one with the sample
 /// mailbox when `seed` is set. The installed app keeps its data in a directory named after its
 /// identifier (`app.waftmail.desktop`); any path through such a directory is refused, so a
@@ -114,7 +123,8 @@ fn open_data_dir(
     seed_large: Option<usize>,
     web_storage: Option<&std::path::Path>,
     own: bool,
-) -> anyhow::Result<model::Mailbox> {
+    minimized: bool,
+) -> anyhow::Result<Option<OpenedMailbox>> {
     // `own`: this build's own location with no `--data-dir` (identity.rs), which for the
     // production identity is the desktop's data directory on purpose.
     let refuse = |dir: &std::path::Path| -> anyhow::Result<()> {
@@ -129,6 +139,14 @@ fn open_data_dir(
     std::fs::create_dir_all(dir).map_err(startup::locate_failure)?;
     let dir = dir.canonicalize().map_err(startup::locate_failure)?;
     refuse(&dir)?;
+    // The core recovers the outbox on open. A second process must not recover
+    // deliveries that are still in progress in the first process.
+    let (lock, instance) = match single_instance::claim(&dir, minimized).map_err(startup::locate_failure)? {
+        Claim::First { lock, instance } => (lock, instance),
+        Claim::Handed => return Ok(None),
+        Claim::Busy => anyhow::bail!("another Waft process still owns the data directory and did not acknowledge the launch"),
+    };
+    app::list_perf_phase("arguments read, single instance claimed");
     let core = waftmail_core::Core::open_at_startup(&dir)?;
     app::list_perf_phase("database open");
     // Seeding reads the source tree's fixtures: only builds with the test drivers can.
@@ -171,7 +189,7 @@ fn open_data_dir(
             Err(_) => eprintln!("[web-storage] not brought over: the reader stopped"),
         }
     }
-    model::Mailbox::open(core)
+    Ok(Some(OpenedMailbox { mailbox: model::Mailbox::open(core)?, lock: Some(lock), instance }))
 }
 
 /// Whether every account in the database is one of the seeded sample mailbox's (`--seed`):
@@ -306,16 +324,6 @@ fn main() {
         let identifier = if identity::production() { identity::DESKTOP_IDENTIFIER } else { identity::IDENTIFIER };
         eprintln!("[identity] {identifier}: {}", location.data_dir.display());
     }
-    // One Waft per data directory: a later launch hands over to the first and exits, before
-    // it opens the database (src/system/single_instance.rs).
-    let instance = match system::single_instance::claim(data_dir.as_deref(), minimized) {
-        system::single_instance::Claim::Handed => {
-            eprintln!("Waft is already running on this data directory; it was asked to come forward");
-            return;
-        }
-        system::single_instance::Claim::First(instance) => Some(instance),
-        system::single_instance::Claim::Alone => None,
-    };
     // `--demo startup-failure` / `startup-locate`: the startup card with the reference page's
     // failure (native/ui-reference/startup-setup.ts), for screenshots.
     #[cfg(feature = "e2e-drivers")]
@@ -323,13 +331,20 @@ fn main() {
         startup::run_failure(issue, lang, theme, window_size, false);
         return;
     }
-    app::list_perf_phase("arguments read, single instance claimed");
     let loaded = match &data_dir {
-        None => sample_mailbox(),
-        Some(dir) => open_data_dir(dir, seed, seed_large, web_storage.as_deref(), location.is_some()),
+        None => {
+            app::list_perf_phase("arguments read, single instance claimed");
+            sample_mailbox().map(|mailbox| Some(OpenedMailbox { mailbox, lock: None, instance: None }))
+        }
+        Some(dir) => open_data_dir(dir, seed, seed_large, web_storage.as_deref(), location.is_some(), minimized),
     };
-    let mailbox = match loaded {
-        Ok(m) => m,
+    // Keep the lock on this stack across application.run, outside its startup closure.
+    let OpenedMailbox { mailbox, lock: _instance_lock, instance } = match loaded {
+        Ok(Some(opened)) => opened,
+        Ok(None) => {
+            eprintln!("Waft is already running on this data directory; it was asked to come forward");
+            return;
+        }
         Err(e) => {
             // The mail data could not be opened: the startup card says why, as the app does.
             // (`--demo startup-check`: print the card once drawn and quit, for tests/startup_e2e.rs.)

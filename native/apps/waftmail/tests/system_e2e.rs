@@ -369,6 +369,34 @@ impl Drop for Running {
 }
 
 #[test]
+fn a_busy_profile_without_a_listener_is_not_opened_again() {
+    let _serial = serial();
+    let dir = data_dir("busy");
+    std::fs::create_dir(&dir).unwrap();
+    // Model the first launch after it takes the lock but before the listener
+    // can answer. Even an empty profile must not get a database on this path.
+    let lock = std::fs::File::create(dir.join("native-instance.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let child = app().arg("--data-dir").arg(&dir).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut running = Running(child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = running.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "a busy profile must reject the second launch");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(1));
+    assert!(BufReader::new(running.0.stderr.take().unwrap()).lines().map_while(Result::ok)
+        .any(|line| line.contains("another Waft process still owns the data directory")));
+    assert!(!dir.join("waftmail.sqlite").exists());
+    assert!(!dir.join("native-instance").exists());
+    drop(lock);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_second_launch_on_the_same_data_directory_hands_over_to_the_first() {
     let _serial = serial();
     let dir = data_dir("single");

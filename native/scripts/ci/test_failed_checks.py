@@ -88,6 +88,53 @@ class MailTapTest(unittest.TestCase):
                 selector.recheck_mail_tap(source, [row | {"steps": job(APPLE, selector.MAIL_UI_STEP)["steps"]}])
 
 
+class DuplicateLaunchPlanTest(unittest.TestCase):
+    def launch(self, *, parent=SHA, artifact_sha=SHA, expired=False, extra=None, pr=None, suffix=""):
+        name = "waftmail-native-x86_64-unknown-linux-gnu"
+        repo = "peng2132/WaftMail"
+        origin = dict(id=123, head_branch="main", head_sha=artifact_sha, head_repository_id=4, repository_id=4)
+        responses = {
+            "runs/123": dict(id=123, head_sha=SHA, head_branch="main", event="push", head_repository={"full_name": repo},
+                             path=".github/workflows/ci.yml", conclusion="success"),
+            f"runs/123/artifacts?name={name}": dict(artifacts=[dict(
+                id=45, name=name, expired=expired, workflow_run=origin, digest="sha256:" + "1" * 64)]),
+        }
+        paths = {"native/apps/waftmail/src/system/single_instance.rs", "native/apps/waftmail/tests/system_e2e.rs"}
+        if extra:
+            paths.add(extra)
+        with tempfile.TemporaryDirectory() as directory:
+            event, output, summary = (Path(directory) / part for part in ("event", "output", "summary"))
+            event.write_text(json.dumps({"head_commit": {"message": "Guard\n\nGPUI-Launch-Check: 123" + suffix}}))
+            env = dict(GITHUB_SHA=FIX, GITHUB_REPOSITORY=repo, GITHUB_REF_NAME=selector.ACCEPTANCE, GITHUB_EVENT_NAME="push",
+                       GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+            with (
+                patch.object(selector, "os", SimpleNamespace(environ=env)),
+                patch.object(selector, "required_pr_run", return_value=pr),
+                patch.object(selector, "commit_info", return_value=("tree", [parent])),
+                patch.object(selector, "changed_paths", return_value=paths),
+                patch.object(selector, "fetch", side_effect=lambda path: json.dumps(responses[path])),
+            ):
+                selector.plan()
+            key, value = output.read_text().strip().split("=", 1)
+            self.assertEqual(key, "matrix")
+            return json.loads(value)["include"]
+
+    def test_only_linux_launch_cases_are_selected(self):
+        row, = self.launch()
+        self.assertEqual((row["runner"], row["launch_artifact"], row["targets"]), ("ubuntu-24.04", "45", ["system_e2e"]))
+        self.assertEqual(row["cases"], ["a_busy_profile_without_a_listener_is_not_opened_again",
+                                       "a_second_launch_on_the_same_data_directory_hands_over_to_the_first"])
+        unit, = selector.failed_units.validated(row["units"])
+        self.assertEqual(len(unit["cases"]), 3)
+        self.assertTrue(all(case.startswith("system::single_instance::tests::") for case in unit["cases"]))
+
+    def test_launch_probe_rejects_stale_inputs_and_other_scopes(self):
+        for args in (dict(parent=FIX), dict(artifact_sha=FIX), dict(expired=True), dict(pr=1),
+                     dict(extra="src-tauri/src/lib.rs"), dict(suffix="\nGPUI-Retry: 123 windows@apple")):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.launch(**args)
+
+
 class RetryPlanTest(unittest.TestCase):
     def plan(self, jobs, request="windows", *, failed=(CASE,), source=None, pr=None, key="matrix",
              parent_tree="2", parent=SHA, changes=None):
