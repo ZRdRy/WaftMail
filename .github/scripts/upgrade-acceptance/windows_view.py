@@ -147,35 +147,6 @@ class Controls(Browser):
 
 
 
-    def add_login_only_fixture(self, mailbox, credential, port, outgoing):
-        require(mailbox == "password@waft.invalid" and port > 1024 and outgoing > 1024, "synthetic_only")
-        self.open_account(first=True)
-        self.enter("#waft-incoming-host", "127.0.0.1")
-        self.element("#waft-imap-port", "clear", {})
-        self.enter("#waft-imap-port", str(port))
-        host = """Array.from(document.querySelectorAll('label')).find(label =>
-            ['SMTP host','SMTP 主机'].includes(label.textContent.trim()))?.parentElement.querySelector('input')"""
-        self.control = "smtp_host"
-        self.perform(until(lambda: self.inspect(host), "smtp_field"), "value", {"text": "127.0.0.1"})
-        self.element("#waft-smtp-port", "clear", {})
-        self.enter("#waft-smtp-port", str(outgoing))
-        self.enter("#waft-account-email", mailbox)
-        self.enter("#waft-account-password", credential)
-        ready = """(() => {
-          const get = name => document.getElementById('waft-' + name);
-          return !get('receive-only').checked && get('incoming-protocol').value === 'imap' &&
-            get('incoming-host').value === '127.0.0.1' && get('incoming-security').value === 'tls' &&
-            get('imap-port').value === '%d' && get('smtp-port').value === '%d' &&
-            (%s).value === '127.0.0.1' && get('account-email').value === '%s' &&
-            get('account-password').type === 'password' && get('account-password').value.length === %d;
-        })()""" % (port, outgoing, host, mailbox, len(credential))
-        until(lambda: self.inspect(ready), "sender_form_not_bound", 5)
-        self.enter("#waft-account-password", "\ue007")
-        until(lambda: self.inspect("!document.getElementById('waft-account-password')"),
-              "old_client_did_not_save_sender", 40)
-        time.sleep(0.45)
-
-
 @contextmanager
 def attached(port, client):
     url = until(lambda: webview(port, client), "no_waft_view", 35)

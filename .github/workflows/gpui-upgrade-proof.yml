@@ -21,6 +21,7 @@ on:
       - .github/scripts/upgrade-acceptance/offline-windows.ps1
       - .github/scripts/upgrade-acceptance/windows_credential.py
       - .github/scripts/upgrade-acceptance/auth_only.py
+      - .github/scripts/upgrade-acceptance/interrupted_fetch.py
       - .github/scripts/upgrade-acceptance/old_macos_ui.py
       - .github/scripts/upgrade-acceptance/mac_controls.swift
       - .github/scripts/upgrade-acceptance/mac_recovery.py
@@ -30,7 +31,7 @@ permissions:
 
 jobs:
   old-linux:
-    name: Released 0.4.8 Linux UI and offline package handover
+    name: Released 0.4.8 Linux UI and offline package handover (${{ matrix.delivery }})
     permissions:
       contents: read
       actions: read
@@ -40,12 +41,24 @@ jobs:
       !github.event.deleted && !github.event.forced &&
       github.event.after == github.sha && github.run_attempt == '1' &&
       (contains(github.event.head_commit.message, 'Upgrade-Proof: linux-deb') ||
-       contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage'))
+       contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') ||
+       contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-linux') ||
+       contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all'))
+    strategy:
+      fail-fast: false
+      matrix:
+        delivery: >-
+          ${{ fromJSON((contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-linux') ||
+                       contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all')) &&
+                      '["deb","AppImage"]' ||
+                      contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') &&
+                      '["AppImage"]' || '["deb"]') }}
     env:
-      DELIVERY: >-
-        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: linux-appimage') && 'AppImage' || 'deb' }}
+      DELIVERY: ${{ matrix.delivery }}
       FAULTS: >-
-        ${{ contains(github.event.head_commit.message, '+recovery') && '1' || '0' }}
+        ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-') ||
+            contains(github.event.head_commit.message, '+transfer')) && '2' ||
+            contains(github.event.head_commit.message, '+recovery') && '1' || '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -115,10 +128,13 @@ jobs:
       github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
       !github.event.deleted && !github.event.forced &&
       github.event.after == github.sha && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, 'Upgrade-Proof: windows')
+      (contains(github.event.head_commit.message, 'Upgrade-Proof: windows') ||
+       contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all'))
     env:
       DELIVERY: windows
-      FAULTS: '1'
+      FAULTS: >-
+        ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all') ||
+            contains(github.event.head_commit.message, 'Upgrade-Proof: windows+transfer')) && '2' || '1' }}
     runs-on: windows-2025
     timeout-minutes: 15
     steps:

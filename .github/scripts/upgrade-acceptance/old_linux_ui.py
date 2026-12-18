@@ -1,6 +1,7 @@
 """Old-client proof on a disposable, offline Linux VM. Never writes a release record."""
 import hashlib
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import secrets
 import socket
@@ -18,12 +19,15 @@ from candidate_sync import check_runner, prepare_secret_service, read
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from candidate_tls import loopback_tls
 from profile_evidence import fixtures, snapshot
+from auth_only import LoginOnly
+from interrupted_fetch import InterruptedMail
 import mounted
 import faults
 
 phase = "isolation"
 APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
 RECOVERY = os.environ.get("WAFT_FAULTS") == "1"
+TRANSFER = os.environ.get("WAFT_FAULTS") == "2"
 
 
 def stage(name):
@@ -78,11 +82,11 @@ def client(binary, db):
     return proc
 
 
-def profiles(db, port):
-    return check_profiles(db, port, stored)
+def profiles(db, mail):
+    return check_profiles(db, mail.port, stored, outgoing=mail.outgoing if TRANSFER else None)
 
 
-def exercise(binary, db, mail, credentials):
+def exercise(binary, db, mail, credentials, smtp):
     original = digest(binary)
     stage("old_first_open")
     challenge = mail.advance()
@@ -94,9 +98,13 @@ def exercise(binary, db, mail, credentials):
         require(not stored(), "nonempty_keyring")
         for n, name in enumerate(ACCOUNTS, start=1):
             stage(f"old_save_{n}")
-            browser.add_receive_only(name, credentials[name], mail.port)
+            if smtp and name == ACCOUNTS[0]:
+                browser.add_login_only_fixture(name, credentials[name], mail.port, smtp.port)
+                require(smtp.success.is_set() and not smtp.failure.is_set(), "old_authentication")
+            else:
+                browser.add_receive_only(name, credentials[name], mail.port)
         stage("old_first_sync")
-        accounts = profiles(db, mail.port)
+        accounts = profiles(db, mail)
         sync = first_sync(db, mail, accounts, challenge, first)
     stage("stop")
     until(lambda: not running(binary), "old_process_still_live", 25)
@@ -112,7 +120,7 @@ def exercise(binary, db, mail, credentials):
             current = client(binary, db)
             require(current.pid == proc.pid and first.pid != proc.pid, "reused_process")
             sync.wait(current, "old_cold")
-            require(profiles(db, mail.port) == accounts, "accounts_changed")
+            require(profiles(db, mail) == accounts, "accounts_changed")
         finally:
             if proc.is_running():
                 proc.terminate()
@@ -120,9 +128,9 @@ def exercise(binary, db, mail, credentials):
     until(lambda: not running(binary), "second_process_still_live")
     sync.persisted()
     require(sync.phases == 2 and not sync.pending and len(sync.messages) == 4, "missing_challenge")
-    require(profiles(db, mail.port) == accounts, "entries_after_stop")
+    require(profiles(db, mail) == accounts, "entries_after_stop")
     require(baseline == snapshot(db), "old_draft_changed")
-    print("old-ui ui_saved=2 secret_service=2 receive_only=2 cold_synced=2 indexed=4", flush=True)
+    print(f"old-ui ui_saved=2 secret_service=2 receive_only={1 if smtp else 2} cold_synced=2 indexed=4", flush=True)
     switch("upgrade", binary)
     current = installed()
     require(current == binary and digest(current) != original, "unexpected_new_executable")
@@ -130,18 +138,20 @@ def exercise(binary, db, mail, credentials):
         subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
                         "production", str(current)], check=True, capture_output=True, timeout=40)
     probe(current, db, sync, baseline, "gpui_first", force=True)
+    if TRANSFER:
+        probe(current, db, sync, baseline, "partial_recovered", advance=False)
     if RECOVERY:
         stage("space_exhausted")
         faults.capacity_probe(current, db)
         sync.persisted()
-        require(snapshot(db) == baseline and profiles(db, mail.port) == accounts, "changed_on_disk_full")
+        require(snapshot(db) == baseline and profiles(db, mail) == accounts, "changed_on_disk_full")
     probe(current, db, sync, baseline, "gpui_reopen")
     if RECOVERY:
         stage("vault_offline")
         sync.advance()
         faults.credentials_probe(current, db, sync, client)
         sync.persisted()
-        require(snapshot(db) == baseline and profiles(db, mail.port) == accounts, "changed_while_locked")
+        require(snapshot(db) == baseline and profiles(db, mail) == accounts, "changed_while_locked")
         probe(current, db, sync, baseline, "vault_restored", advance=False)
     switch("rollback", current)
     previous = installed()
@@ -174,6 +184,8 @@ def probe(binary, db, sync, baseline, name, force=False, advance=True):
     require(snapshot(db) == baseline, "profile_changed_while_stopped")
     if advance:
         sync.advance()
+    if TRANSFER and force:
+        sync.mail.begin_transfer(sync)
     with psutil.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL) as proc:
         try:
@@ -181,11 +193,14 @@ def probe(binary, db, sync, baseline, name, force=False, advance=True):
             require(current.pid == proc.pid, "not_the_installed_process")
             if APPIMAGE and name == "gpui_first":
                 mounted.verify_mounted(current)
-            sync.wait(current, name)
-            require(profiles(db, sync.mail.port) == sync.accounts, "profile_reconfigured")
+            if TRANSFER and force:
+                sync.mail.interrupt(proc, sync, baseline)
+            else:
+                sync.wait(current, name)
+            require(profiles(db, sync.mail) == sync.accounts, "profile_reconfigured")
             if RECOVERY and name == "gpui_reopen":
                 faults.second_open(binary, db, current)
-            if force:
+            if force and not TRANSFER:
                 proc.kill()
                 require(proc.wait(timeout=15) == -9, "no_forced_exit")
         finally:
@@ -220,13 +235,19 @@ def run():
     stage("private_keyring")
     prepare_secret_service()
     credentials = {name: secrets.token_hex(16) for name in USERS}
-    with loopback_tls() as tls, PasswordMail(tls, credentials) as mail:
+    server = InterruptedMail if TRANSFER else PasswordMail
+    with loopback_tls() as tls, server(tls, credentials) as mail, ExitStack() as stack:
         try:
-            indexed = exercise(binary, db, mail, credentials)
+            smtp = None
+            if TRANSFER:
+                smtp = stack.enter_context(LoginOnly(tls, ACCOUNTS[0], credentials[ACCOUNTS[0]]))
+                mail.outgoing = smtp.port
+            indexed = exercise(binary, db, mail, credentials, smtp)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
     print(f"old-ui release=0.4.8 {os.environ['WAFT_DELIVERY']}=inspection rollback=0.4.8 indexed={indexed} profiles=2 "
-          "oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
+          f"oauth=unverified smtp={'old_auth_only' if TRANSFER else 'unverified'} signed=0 release_gate=unchanged",
+          flush=True)
 
 
 if __name__ == "__main__":

@@ -21,9 +21,11 @@ from released_ui import StageError, require, until
 from windows_view import attached, control_port
 from windows_credential import verify_partial
 from auth_only import LoginOnly
+from interrupted_fetch import InterruptedMail
 
 TRANSITION = runpy.run_path(str(SCRIPTS.parent / "gpui-transition.py"))
 phase = "isolation"
+TRANSFER = os.environ.get("FAULTS") == "2"
 
 
 def stage(name):
@@ -93,18 +95,22 @@ def old_install(setup, directory):
 
 def observe(binary, db, sync, baseline, name, outgoing, restarted=False):
     stage(name)
-    if not restarted:
+    if not restarted and name != "partial_recovered":
         sync.advance()
     with session(binary, db, restarted) as current:
-        sync.wait(current, name)
+        if TRANSFER and restarted:
+            require(opened(current, db), "lost_window_or_database")
+            sync.mail.interrupt(current, sync, baseline)
+        else:
+            sync.wait(current, name)
+            require(opened(current, db), "lost_window_or_database")
         require(check_profiles(db, sync.mail.port, stored, outgoing=outgoing) == sync.accounts, "accounts_changed")
-        require(opened(current, db), "lost_window_or_database")
-        if name == "gpui_reopen":
+        if name == "gpui_reopen" and not TRANSFER:
             second = subprocess.run([str(binary)], stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
             require(second.returncode == 0 and opened(current, db) and active(binary).pid == current.pid,
                     "second_launch")
             print("proof duplicate_exit=0 original_db_owner=1", flush=True)
-        if restarted:
+        if restarted and not TRANSFER:
             current.kill()
             current.wait(timeout=20)
     sync.persisted()
@@ -139,6 +145,8 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     print("old-ui ui_saved=2 dpapi_files=2 receive_only=1 cold_synced=2 indexed=4", flush=True)
     stage("passive_install")
     sync.advance()
+    if TRANSFER:
+        mail.begin_transfer(sync)
     TRANSITION["passive_update"](root / "inspected" / "Waft_0.5.0_x64-setup.exe")
     current_language = TRANSITION["nsis_language"]("0.5.0")
     require(current_language and (not language or current_language == language), "language_changed")
@@ -146,9 +154,12 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity", "production",
                     binary.as_posix()], timeout=40, capture_output=True, check=True)
     observe(binary, db, sync, baseline, "gpui_first", smtp.port, restarted=True)
-    stage("dpapi_unavailable")
-    verify_partial(session, opened, binary, db, sync)
-    require(snapshot(db) == baseline, "changed_while_locked")
+    if TRANSFER:
+        observe(binary, db, sync, baseline, "partial_recovered", smtp.port)
+    else:
+        stage("dpapi_unavailable")
+        verify_partial(session, opened, binary, db, sync)
+        require(snapshot(db) == baseline, "changed_while_locked")
     observe(binary, db, sync, baseline, "gpui_reopen", smtp.port)
     stage("rollback")
     folder = binary.parent
@@ -180,7 +191,8 @@ def main():
     language = old_install(root / "previous" / "Waft_0.4.8_x64-setup.exe", folder)
     stage("local_fixture")
     passwords = {name: secrets.token_hex(16) for name in USERS}
-    with loopback_tls() as tls, PasswordMail(tls, passwords) as mail:
+    server = InterruptedMail if TRANSFER else PasswordMail
+    with loopback_tls() as tls, server(tls, passwords) as mail:
         try:
             with LoginOnly(tls, ACCOUNTS[0], passwords[ACCOUNTS[0]]) as smtp:
                 exercise(root, binary, db, mail, passwords, language, smtp)

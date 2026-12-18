@@ -2,6 +2,7 @@
 import base64
 import hmac
 import os
+import socket
 import socketserver
 import threading
 
@@ -12,8 +13,12 @@ class LoginOnly(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, context, user, secret):
-        require(os.environ.get("WAFT_LOCAL_ONLY") == "windows" and user == "password@waft.invalid"
-                and len(secret) == 32 and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+        private = (os.name == "nt" and os.environ.get("WAFT_LOCAL_ONLY") == "windows") or (
+            os.name == "posix" and os.environ.get("WAFT_FAULTS") == "2"
+            and {name for _, name in socket.if_nameindex()} == {"lo"})
+        require(private and user == "password@waft.invalid" and len(secret) == 32
+                and os.environ.get("GITHUB_REPOSITORY") == "peng2132/WaftMail"
+                and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
                 "auth_fixture")
         self.context = context
         self._user = user.encode("ascii")
