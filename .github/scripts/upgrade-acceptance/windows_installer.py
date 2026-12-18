@@ -5,13 +5,11 @@ from ctypes import wintypes as wt
 import os
 from pathlib import Path
 import subprocess
-import sys
+import stat
 import time
 
 import psutil
 
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from released_ui import require
 
 
@@ -77,69 +75,47 @@ def verify_paths(setup, binary):
             "wrong_interruption_target")
 
 
-def hold_install():
-    # Only the helper owns Waft.exe. No console, window, user inputs or
-    # inherited credentials. The parent owns the installer and cancellation.
-    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    binary = root / "Waft Install" / "Waft.exe"
-    verify_paths(root / "inspected" / "Waft_0.5.0_x64-setup.exe", binary)
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    open_file = kernel.CreateFileW
-    open_file.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE]
-    open_file.restype = wt.HANDLE
-    kernel.CloseHandle.argtypes = [wt.HANDLE]
-    kernel.CloseHandle.restype = wt.BOOL
-    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING. Allow inspection, deny replacement.
-    handle = open_file(str(binary), 0x80000000, 1, None, 3, 0x80, None)
-    require(handle not in (None, ctypes.c_void_p(-1).value), "old_install_not_protected")
-    try:
-        ready = root / "waft-installer-held"
-        ready.touch(exist_ok=False)
-        # EOF releases the handle, including on controller death.
-        if sys.stdin.buffer.read(1) != b"":
-            raise RuntimeError("unexpected_input")
-    finally:
-        require(kernel.CloseHandle(handle), "installer_lock_not_released")
-
-
 @contextmanager
-def held_install():
-    ready = Path(os.environ["RUNNER_TEMP"]) / "waft-installer-held"
-    require(not ready.exists() and not ready.is_symlink(), "unexpected_lock_marker")
-    with subprocess.Popen([sys.executable, "-IB", str(Path(__file__).resolve()), "hold"],
-                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          creationflags=subprocess.CREATE_NO_WINDOW) as keeper:
+def blocked_target(binary):
+    """Model a directory at the destination, without a file holder NSIS may stop.
+
+    Only on a new, private guest installation. No ACL or trust changes. The
+    launcher is deliberately parked during this fault, so this is NOT evidence
+    that an ordinary locked executable could be relaunched in place.
+    """
+    def identity(path, expected_type):
+        info = path.lstat()
+        require(expected_type(info.st_mode) and info.st_ino != 0
+                and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                "untrusted_install_entry")
+        return info.st_dev, info.st_ino
+
+    identity(binary.parent, stat.S_ISDIR)
+    original = identity(binary, stat.S_ISREG)
+    saved = binary.with_name("Waft.original-held")
+    # Windows rename fails if the destination already exists. Never replace
+    # unexpected entries or delete a tree, including during cleanup.
+    binary.rename(saved)
+    try:
+        require(identity(saved, stat.S_ISREG) == original, "misplaced_original")
+        binary.mkdir()
+        guard = identity(binary, stat.S_ISDIR)
         try:
-            deadline = time.monotonic() + 12
-            while not ready.is_file():
-                require(keeper.poll() is None and time.monotonic() < deadline, "no_install_guard")
-                time.sleep(0.1)
-            require(keeper.poll() is None, "guard_exited")
-            print("proof isolated_file_guard=1", flush=True)
-            yield keeper
+            print("proof target_directory=1 original_parked=1", flush=True)
+            yield
         finally:
-            keeper.stdin.close()
-            try:
-                status = keeper.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                keeper.kill()
-                keeper.wait(timeout=10)
-                raise
-            finally:
-                ready.unlink(missing_ok=True)
-        require(status == 0, "guard_did_not_release")
+            require(identity(binary, stat.S_ISDIR) == guard, "changed_install_target")
+            binary.rmdir()
+    finally:
+        require(identity(saved, stat.S_ISREG) == original, "original_not_retained")
+        saved.rename(binary)
+        require(identity(binary, stat.S_ISREG) == original, "original_not_restored")
 
 
 def interrupt_update(setup, binary):
-    """Stop an actual passive update only when its copy of Waft.exe is blocked.
-
-    Never touch another process or open the executable for modification.
-    The old program and profile are checked by the caller before trying again.
-    """
+    """Interrupt the actual passive installer on a verified path collision."""
     verify_paths(setup, binary)
-    with held_install() as keeper:
-        # Isolate the faulting installer from the controller's console, leaving
-        # its GUI on this desktop. Do not ignore interrupts in the controller.
+    with blocked_target(binary):
         with subprocess.Popen([str(setup), "/P", "/UPDATE", "/R"],
                               creationflags=subprocess.CREATE_NEW_CONSOLE, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as task:
@@ -149,16 +125,14 @@ def interrupt_update(setup, binary):
                 require(Path(owner.exe()).resolve() == setup, "wrong_installer")
                 observations = set()
                 while not write_conflict(task.pid, binary, observations):
-                    if keeper.poll() is not None or task.poll() is not None or time.monotonic() >= until:
-                        print(f"proof keeper_alive={int(keeper.poll() is None)} installer_live={int(task.poll() is None)} "
+                    if task.poll() is not None or time.monotonic() >= until:
+                        print(f"proof installer_live={int(task.poll() is None)} "
                               f"dialog={int('dialog' in observations)} conflict_buttons={int('abort_retry_ignore' in observations)}",
                               flush=True)
-                    require(keeper.poll() is None, "guard_interrupted")
-                    require(task.poll() is None and time.monotonic() < until, "no_installer_write_conflict")
+                        require(False, "no_installer_write_conflict")
                     time.sleep(0.2)
                 require(task.poll() is None and owner.is_running() and Path(owner.exe()).resolve() == setup,
                         "installer_changed")
-                require(keeper.poll() is None, "guard_lost")
                 task.kill()
                 require(task.wait(timeout=18) != 0, "unexpected_completion")
                 print("proof installer_write_conflict=1 interrupted_before_replace=1", flush=True)
@@ -166,8 +140,3 @@ def interrupt_update(setup, binary):
                 if task.poll() is None:
                     task.kill()
                     task.wait(timeout=18)
-
-
-if __name__ == "__main__":
-    require(sys.argv[1:] == ["hold"], "bad_action")
-    hold_install()
