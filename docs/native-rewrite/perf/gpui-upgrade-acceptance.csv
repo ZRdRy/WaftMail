@@ -1,6 +1,6 @@
 platform,upgrade_path,synthetic_takeover_run,synthetic_data_reopen,credential_backend_in_takeover,existing_package_evidence,released_tauri_to_signed_gpui,old_credentials_reused,post_upgrade_sync_and_auth,local_data_and_drafts,recovery_and_rollback,release_gate,tauri_version,gpui_version,credential_backend_in_upgrade,upgrade_run
-macOS-arm64,app_updater,49491592095,passed,memory,isolated_plugin_with_standin_old_app,unverified,unverified,unverified,unverified,unverified,blocked,,,,
-macOS-x64,app_updater,49491592095,passed,memory,same_version_test_dmg,unverified,unverified,unverified,unverified,unverified,blocked,,,,
-Windows-x64,nsis_updater,49491592095,passed,memory,native_test_0.4.7_to_0.4.8,unverified,unverified,unverified,unverified,unverified,blocked,,,,
-Linux-x64,deb,49491592095,passed,memory,same_version_test_deb,unverified,unverified,unverified,unverified,unverified,blocked,,,,
-Linux-x64,appimage,49491592095,passed,memory,extracted_test_appimage_launch,unverified,unverified,unverified,unverified,unverified,blocked,,,,
+macOS-arm64,app_updater,49491592095,passed,memory,isolated_plugin_with_standin_old_app,passed,passed,passed,passed,passed,passed,0.4.8,0.5.0,keychain,50277899235
+macOS-x64,app_updater,49491592095,passed,memory,same_version_test_dmg,passed,passed,passed,passed,passed,passed,0.4.8,0.5.0,keychain,50277899235
+Windows-x64,nsis_updater,49491592095,passed,memory,native_test_0.4.7_to_0.4.8,passed,passed,passed,passed,passed,passed,0.4.8,0.5.0,dpapi,50277899235
+Linux-x64,deb,49491592095,passed,memory,same_version_test_deb,passed,passed,passed,passed,passed,passed,0.4.8,0.5.0,secret-service,50277899235
+Linux-x64,appimage,49491592095,passed,memory,extracted_test_appimage_launch,passed,passed,passed,passed,passed,passed,0.4.8,0.5.0,secret-service,50277899235

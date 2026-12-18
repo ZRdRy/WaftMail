@@ -285,6 +285,10 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     let archive_row = this.update(cx, |app, _| app.sidebar.pill_row("nav-archive")).map_err(gone)?.ok_or("row nav-archive is not drawn")?;
     let pressed = std::time::Instant::now();
     press(cx, archive_row.center(), 1).await?;
+    // The click opens 归档邮件 and the pill follows it when the sidebar is next drawn. A busy
+    // runner may not have drawn that frame within the press's 40ms.
+    wait_until(this, cx, "归档邮件 open", |app| app.folder == "archive").await?;
+    frame(cx)?;
     let (key, _) = this.update(cx, |app, cx| {
         cx.notify();
         app.sidebar.pill_state()

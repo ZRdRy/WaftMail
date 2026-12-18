@@ -581,33 +581,21 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-binary
         continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
-        with: &release-binary
+        with:
           name: waftmail-native-${{ matrix.target }}
           path: native/target/release/waftmail-native${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: 3
 
-      # CreateArtifact can fail DNS resolution on the Intel host. Only retry
-      # here, while the file is still the checked, feature-free release build.
-      - name: Retry the Intel release binary upload once
-        id: retry-binary
-        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.upload-binary.outcome == 'failure'"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: *release-binary
-
-      - name: Require an artifact ID for the Intel release binary
-        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.binary.outcome == 'success'"
-        env:
-          FIRST_ID: ${{ steps.upload-binary.outputs.artifact-id }}
-          RETRY_ID: ${{ steps.retry-binary.outputs.artifact-id }}
+      # CreateArtifact can fail DNS resolution on the Intel host, and an
+      # immediate retry failed within the same second (run 50310703302). Keep
+      # the checked, feature-free build aside before `cargo test` rebuilds
+      # target/release, and retry it once after the window tests.
+      - name: Keep the checked Intel release binary for one later upload
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.binary.outcome == 'success' && steps.upload-binary.outcome == 'failure'"
         run: |
-          id=''
-          if [[ "${{ steps.upload-binary.outcome }}" == success ]]; then
-            id="$FIRST_ID"
-          elif [[ "${{ steps.retry-binary.outcome }}" == success ]]; then
-            id="$RETRY_ID"
-          fi
-          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel release binary artifact ID"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/waft-release-binary"
+          cp -p target/release/waftmail-native "$RUNNER_TEMP/waft-release-binary/waftmail-native"
 
       # Every test of these packages except the window tests (next step) and the tests listed in
       # scripts/ci/known-failures.txt for this system (the step after). The step prints what it
@@ -663,37 +651,13 @@ jobs:
       - name: Publish window test counts and failed checks
         id: upload-window-report
         if: (success() || failure()) && steps.build.outcome == 'success'
-        continue-on-error: ${{ matrix.target == 'x86_64-apple-darwin' }}
+        continue-on-error: ${{ runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: &window-report-upload
           name: window-report-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/window-report.json
           if-no-files-found: error
           retention-days: 7
-
-      # The report was written but the upload failed on the Intel runner.
-      # Reuse that file once, without overwriting an artifact or rerunning tests.
-      - name: Retry the Intel window report upload once
-        id: retry-window-report
-        if: >-
-          !cancelled() && matrix.target == 'x86_64-apple-darwin' &&
-          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: *window-report-upload
-
-      - name: Require an artifact ID for the Intel window report
-        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.build.outcome == 'success'"
-        env:
-          FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
-          RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
-        run: |
-          id=''
-          if [[ "${{ steps.upload-window-report.outcome }}" == success ]]; then
-            id="$FIRST_ID"
-          elif [[ "${{ steps.retry-window-report.outcome }}" == success ]]; then
-            id="$RETRY_ID"
-          fi
-          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel window report artifact ID"; exit 1; }
 
       # Run known differences separately. The acceptance branch checks the two
       # WebKit reports together below.
@@ -720,9 +684,11 @@ jobs:
 
       # Publish only synthetic fixture counts while the other checks run.
       - name: Publish WebKit layout counts
+        id: upload-layout
         if: runner.os == 'macOS' && (success() || failure()) && steps.build.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
+        with: &layout-upload
           name: webkit-boxes-${{ matrix.target }}
           path: ${{ runner.temp }}/waft-results/boxes-*.json
           if-no-files-found: error
@@ -786,6 +752,84 @@ jobs:
           path: ${{ runner.temp }}/waft-native-screenshots/**/*.png
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Retry the Intel release binary upload once
+        id: retry-binary
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.binary.outcome == 'success' && steps.upload-binary.outcome == 'failure'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: waftmail-native-${{ matrix.target }}
+          path: ${{ runner.temp }}/waft-release-binary/waftmail-native
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Require an artifact ID for the Intel release binary
+        if: "!cancelled() && matrix.target == 'x86_64-apple-darwin' && steps.binary.outcome == 'success'"
+        env:
+          FIRST_ID: ${{ steps.upload-binary.outputs.artifact-id }}
+          RETRY_ID: ${{ steps.retry-binary.outputs.artifact-id }}
+        run: |
+          id=''
+          if [[ "${{ steps.upload-binary.outcome }}" == success ]]; then
+            id="$FIRST_ID"
+          elif [[ "${{ steps.retry-binary.outcome }}" == success ]]; then
+            id="$RETRY_ID"
+          fi
+          [[ "${id:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing Intel release binary artifact ID"; exit 1; }
+
+      # On the same Mac, the two report uploads failed six minutes apart
+      # before the screenshot upload succeeded. Let the checks above run
+      # before retrying each missing upload once, with no new test or overwrite.
+      - name: Retry the Mac window report upload once
+        id: retry-window-report
+        if: >-
+          !cancelled() && runner.os == 'macOS' &&
+          steps.window-summary.outcome == 'success' && steps.upload-window-report.outcome == 'failure' &&
+          steps.upload-window-report.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *window-report-upload
+
+      - name: Retry the Mac layout report upload once
+        id: retry-layout
+        if: >-
+          !cancelled() && runner.os == 'macOS' &&
+          steps.webkit_boxes.outcome == 'success' && steps.upload-layout.outcome == 'failure' &&
+          steps.upload-layout.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *layout-upload
+
+      - name: Require both Mac report artifacts
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
+        env:
+          RECORDED: ${{ steps.window-summary.outcome }}
+          FIRST: ${{ steps.upload-window-report.outcome }}
+          FIRST_ID: ${{ steps.upload-window-report.outputs.artifact-id }}
+          RETRIED: ${{ steps.retry-window-report.outcome }}
+          RETRY_ID: ${{ steps.retry-window-report.outputs.artifact-id }}
+          LAYOUT_FIRST: ${{ steps.upload-layout.outcome }}
+          LAYOUT_FIRST_ID: ${{ steps.upload-layout.outputs.artifact-id }}
+          LAYOUT_RETRIED: ${{ steps.retry-layout.outcome }}
+          LAYOUT_RETRY_ID: ${{ steps.retry-layout.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          upload_id() {
+            local first="$1" first_id="$2" retry="$3" retry_id="$4" id
+            if [[ "$first" == success && "$retry" == skipped && -z "$retry_id" ]]; then
+              id="$first_id"
+            elif [[ "$first" == failure && -z "$first_id" && "$retry" == success ]]; then
+              id="$retry_id"
+            else
+              return 1
+            fi
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+            echo "$id"
+          }
+          test "$RECORDED" = success
+          window=$(upload_id "$FIRST" "$FIRST_ID" "$RETRIED" "$RETRY_ID") ||
+            { echo "::error::Missing Mac window report artifact ID"; exit 1; }
+          layout=$(upload_id "$LAYOUT_FIRST" "$LAYOUT_FIRST_ID" "$LAYOUT_RETRIED" "$LAYOUT_RETRY_ID") ||
+            { echo "::error::Missing Mac layout report artifact ID"; exit 1; }
+          test "$window" != "$layout"
 
       - name: Verify selection, quoted history and fitted mail with this Mac's WebKit
         id: reader

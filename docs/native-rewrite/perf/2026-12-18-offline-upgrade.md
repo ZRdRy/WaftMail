@@ -1,6 +1,6 @@
 # 0.4.8 到 GPUI 0.5.0 的离线升级预验
 
-截至 2026-12-18，五条正式升级记录仍为 `blocked`。这份记录只说明离线桌面的实际结果。正式判定见 [签名升级验收表](gpui-upgrade-acceptance.csv) 和 [验收要求](../09-gpui-acceptance.md)。
+截至 2026-12-18，五条正式升级记录仍为 `blocked`。之后签名候选 `v0.5.0-rc.3` 的结果和放行结论见 [验收记录](../09-gpui-acceptance.md#2026-年-12-月-18-日--050-签名候选与放行)。这份记录只说明离线桌面的实际结果。正式判定见 [签名升级验收表](gpui-upgrade-acceptance.csv) 和 [验收要求](../09-gpui-acceptance.md)。
 
 ## 先看结论
 

@@ -29,9 +29,63 @@ def gate(filename, job, *, step=None, **env):
 
 
 class WorkflowGateTest(unittest.TestCase):
+    def test_window_list_accepts_an_early_match_and_rejects_missing_or_stale_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts/ci"
+            tests = root / "apps/waftmail/tests"
+            scripts.mkdir(parents=True)
+            tests.mkdir(parents=True)
+            check = scripts / "test-lists.sh"
+            check.write_bytes(Path(__file__).with_name(check.name).read_bytes())
+            (scripts / "known-failures.txt").write_text("")
+
+            def check_list(cases, manifest):
+                (tests / "restore_e2e.rs").write_text(
+                    'const APP: &str = env!("CARGO_BIN_EXE_waftmail-native");\n'
+                    + "".join(f"#[test]\nfn {case}() {{}}\n" for case in cases))
+                (scripts / "window-tests.txt").write_text(manifest)
+                return subprocess.run(["bash", str(check), "check"], cwd=root, capture_output=True)
+
+            # Keep writing well beyond a pipe buffer after the first match.
+            cases = ["restore"] + [f"case_{i}_" + "x" * 1024 for i in range(96)]
+            result = check_list(cases, "".join(f"restore_e2e {case}\n" for case in cases))
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn(b"Broken pipe", result.stderr)
+            missing = check_list(["restore"], "# restore_e2e restore\nrestore_e2e restored\n")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b"restore_e2e::restore starts", missing.stdout)
+            stale = check_list(["restore"], "restore_e2e restore\nrestore_e2e removed\n")
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn(b"restore_e2e::removed is listed", stale.stdout)
+
     def test_desktop_results_require_one_successful_upload_and_its_own_id(self):
+        self.check_upload("desktop", "Require the Apple silicon desktop results artifact")
+
+    def test_mac_window_report_requires_one_successful_upload_and_its_own_id(self):
+        self.check_upload("native", "Require both Mac report artifacts", LAYOUT_FIRST="success",
+                          LAYOUT_FIRST_ID="201", LAYOUT_RETRIED="skipped", LAYOUT_RETRY_ID="")
+
+    def test_mac_reports_must_succeed_independently_with_distinct_ids(self):
+        def accepted(window, layout):
+            return gate("native.yml", "native", step="Require both Mac report artifacts",
+                        RECORDED="success", **window, **{"LAYOUT_" + k: v for k, v in layout.items()})[0]
+
+        first = dict(FIRST="success", FIRST_ID="101", RETRIED="skipped", RETRY_ID="")
+        retry = dict(FIRST="failure", FIRST_ID="", RETRIED="success", RETRY_ID="102")
+        for window in (first, retry):
+            for layout in (first | dict(FIRST_ID="201"), retry | dict(RETRY_ID="202")):
+                self.assertTrue(accepted(window, layout))
+            self.assertFalse(accepted(window, window))
+            for layout in (first | dict(FIRST_ID=""), first | dict(FIRST_ID="0"), retry | dict(RETRY_ID=""),
+                           retry | dict(RETRY_ID="01"), retry | dict(FIRST_ID="201"),
+                           retry | dict(FIRST="cancelled"), retry | dict(RETRIED="failure"),
+                           dict(FIRST="failure", FIRST_ID="", RETRIED="skipped", RETRY_ID="")):
+                self.assertFalse(accepted(window, layout))
+
+    def check_upload(self, job, step, **other):
         def accepted(**env):
-            return gate("native.yml", "desktop", step="Require the Apple silicon desktop results artifact", **env)[0]
+            return gate("native.yml", job, step=step, **other, **env)[0]
 
         first = dict(RECORDED="success", FIRST="success", FIRST_ID="101", RETRIED="skipped", RETRY_ID="")
         retry = dict(RECORDED="success", FIRST="failure", FIRST_ID="", RETRIED="success", RETRY_ID="102")
@@ -41,7 +95,9 @@ class WorkflowGateTest(unittest.TestCase):
                 self.assertFalse(accepted(**(env | {key: value})))
             self.assertFalse(accepted(**(env | {"RECORDED": "failure"})))
         for env in (first | dict(RETRIED="success", RETRY_ID="102"), first | dict(FIRST="failure"),
+                    first | dict(RETRY_ID="102"), first | dict(RECORDED="skipped"),
                     retry | dict(FIRST_ID="101"), retry | dict(FIRST="cancelled"),
+                    retry | dict(FIRST="skipped"), retry | dict(RETRIED="cancelled"),
                     retry | dict(RETRIED="failure"), retry | dict(RETRIED="skipped")):
             self.assertFalse(accepted(**env))
 

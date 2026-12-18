@@ -286,6 +286,13 @@ fn the_update_is_found_verified_held_back_and_installed_like_the_app() {
                     "busy" => {
                         let untouched = std::fs::read_to_string(bundle.join("Contents/MacOS/Waft")).ok().as_deref() == Some("old")
                             && !launch_log.exists();
+                        // The preview holds the gate from its start; on a slow runner its first
+                        // request can still be on the way here (run 50310703302, Intel). Held
+                        // requests never end on their own, so one arriving shows the sync runs.
+                        let deadline = Instant::now() + Duration::from_secs(15);
+                        while dav_state.lock().unwrap().waiting == 0 && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
                         let mut dav = dav_state.lock().unwrap();
                         let syncing = dav.waiting > 0;
                         dav.held = false;

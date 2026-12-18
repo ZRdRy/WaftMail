@@ -48,6 +48,7 @@ CI_FILES = SELECTOR_FILES | {
     ".github/workflows/ci.yml", "native/scripts/ci/test_failed_window_evidence.py",
     "native/scripts/ci/test_failed_pr.py", "native/scripts/ci/reader_report.py",
     "native/scripts/ci/test_failed_reader.py", "native/scripts/ci/summary.py",
+    "native/scripts/ci/test-lists.sh",
     "native/scripts/ci/window-report.py", "native/scripts/ci/test_failed_workflow.py",
 }
 
