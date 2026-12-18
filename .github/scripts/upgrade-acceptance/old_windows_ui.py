@@ -1,0 +1,190 @@
+"""Offline NSIS inspection. UI provisioning, handover and rollback on one disposable VM."""
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+import sys
+
+import psutil
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(SCRIPTS), str(SCRIPTS.parent)]
+from candidate_mail import USERS
+from candidate_sync import check_runner, read
+from candidate_tls import loopback_tls
+from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
+from profile_evidence import fixtures, snapshot
+from released_ui import StageError, require, until
+from windows_view import attached, control_port
+
+TRANSITION = runpy.run_path(str(SCRIPTS.parent / "gpui-transition.py"))
+phase = "isolation"
+
+
+def stage(name):
+    global phase
+    phase = name
+    print("old-ui step=" + name, flush=True)
+
+
+def stored(uid=None):
+    # Never decrypt the files or seed a credential. Only the installed
+    # client can prove decryption by completing a fresh IMAP login.
+    folder = Path(os.environ["LOCALAPPDATA"]) / SERVICE / "account-secrets"
+    expected = hashlib.sha256(uid.encode("ascii")).hexdigest() + ".bin" if uid else None
+    if not folder.exists():
+        return set()
+    require(folder.is_dir() and not folder.is_symlink() and not folder.is_junction(), "vault_location")
+    entries = set()
+    for path in folder.iterdir():
+        require(path.is_file() and not path.is_symlink() and path.suffix == ".bin"
+                and path.stat().st_size > 0, "vault_contents")
+        if not expected or path.name == expected:
+            entries.add(path.name)
+    return entries
+
+
+def active(binary):
+    matches = [p for p in psutil.process_iter(["exe"]) if p.info["exe"] and Path(p.info["exe"]) == binary]
+    require(len(matches) <= 1, "duplicate_processes")
+    return matches[0] if matches else None
+
+
+def opened(proc, db):
+    require(proc.is_running(), "unexpected_exit")
+    return (db.is_file() and TRANSITION["window"](proc.pid)
+            and any(Path(file.path) == db for file in proc.open_files()))
+
+
+@contextmanager
+def session(binary, db, restarted=False):
+    if restarted:
+        proc = until(lambda: active(binary), "nsis_not_restarted", 75)
+    else:
+        require(not active(binary), "previous_process")
+        proc = psutil.Popen([str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    try:
+        until(lambda: opened(proc, db), "no_db_owner", 75)
+        require(active(binary).pid == proc.pid, "wrong_owner")
+        yield proc
+    finally:
+        if proc.is_running():
+            proc.terminate()
+        proc.wait(timeout=20)
+    until(lambda: not active(binary), "not_stopped")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def old_install(setup, directory):
+    subprocess.run(f'"{setup}" /S /D={directory}', check=True, timeout=150, capture_output=True)
+    require((directory / "Waft.exe").is_file() and (directory / "uninstall.exe").is_file(), "install")
+    return TRANSITION["nsis_language"]("0.4.8")
+
+
+def observe(binary, db, sync, baseline, name, restarted=False):
+    stage(name)
+    if not restarted:
+        sync.advance()
+    with session(binary, db, restarted) as current:
+        sync.wait(current, name)
+        require(check_profiles(db, sync.mail.port, stored) == sync.accounts, "accounts_changed")
+        require(opened(current, db), "lost_window_or_database")
+        if name == "gpui_reopen":
+            second = subprocess.run([str(binary)], stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            require(second.returncode == 0 and opened(current, db) and active(binary).pid == current.pid,
+                    "second_launch")
+            print("proof duplicate_exit=0 original_db_owner=1", flush=True)
+        if restarted:
+            current.kill()
+            current.wait(timeout=20)
+    sync.persisted()
+    require(snapshot(db) == baseline, "changed_after_stop")
+    print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
+          f"forced={int(restarted)}", flush=True)
+
+
+def exercise(root, binary, db, mail, passwords, language):
+    stage("old_first_open")
+    original = digest(binary)
+    challenge = mail.advance()
+    with control_port() as port, session(binary, db) as first:
+        with read(db) as conn:
+            require(conn.execute("SELECT id,provider FROM accounts").fetchall() ==
+                    [("demo-waftmail", "demo")], "profile_not_pristine")
+        require(not stored(), "preexisting_credentials")
+        with attached(port, first) as browser:
+            for index, email in enumerate(ACCOUNTS, 1):
+                stage(f"old_save_{index}")
+                browser.add_receive_only(email, passwords[email], mail.port)
+            stage("old_first_sync")
+            accounts = check_profiles(db, mail.port, stored)
+            sync = first_sync(db, mail, accounts, challenge, first)
+    sync.persisted()
+    fixtures(db, sync.owner)
+    baseline = snapshot(db)
+    observe(binary, db, sync, baseline, "old_cold")
+    print("old-ui ui_saved=2 dpapi_files=2 receive_only=2 cold_synced=2 indexed=4", flush=True)
+    stage("passive_install")
+    sync.advance()
+    TRANSITION["passive_update"](root / "inspected" / "Waft_0.5.0_x64-setup.exe")
+    current_language = TRANSITION["nsis_language"]("0.5.0")
+    require(current_language and (not language or current_language == language), "language_changed")
+    require(digest(binary) != original, "no_new_executable")
+    subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity", "production",
+                    binary.as_posix()], timeout=40, capture_output=True, check=True)
+    observe(binary, db, sync, baseline, "gpui_first", restarted=True)
+    observe(binary, db, sync, baseline, "gpui_reopen")
+    stage("rollback")
+    folder = binary.parent
+    uninstaller = folder / "uninstall.exe"
+    subprocess.run(f'"{uninstaller}" /S _?={folder}', check=True, timeout=150, capture_output=True)
+    require(not binary.exists() and snapshot(db) == baseline, "rollback_removed_profile")
+    old_install(root / "previous" / "Waft_0.4.8_x64-setup.exe", folder)
+    require(digest(binary) == original, "old_bytes_not_restored")
+    observe(binary, db, sync, baseline, "old_rollback")
+    require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "incomplete_handover")
+
+
+def main():
+    check_runner()
+    require(sys.platform == "win32" and os.environ.get("WAFT_LOCAL_ONLY") == "windows"
+            and os.environ.get("DELIVERY") == "windows", "guest")
+    # Do not expose Actions command files, tokens or runner IPC to the client.
+    for key in list(os.environ):
+        if (key.upper().startswith(("GITHUB_", "ACTIONS_", "RUNNER_"))
+                and key.upper() not in ("GITHUB_ACTIONS", "GITHUB_REPOSITORY", "RUNNER_ENVIRONMENT", "RUNNER_TEMP")):
+            os.environ.pop(key)
+    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    folder = root / "Waft Install"
+    db = Path(os.environ["APPDATA"]) / SERVICE / "waftmail.sqlite"
+    require(not db.parent.exists() and not stored() and not folder.exists(), "profile_exists")
+    folder.mkdir()
+    binary = folder / "Waft.exe"
+    stage("install_original")
+    language = old_install(root / "previous" / "Waft_0.4.8_x64-setup.exe", folder)
+    stage("local_fixture")
+    passwords = {name: secrets.token_hex(16) for name in USERS}
+    with loopback_tls() as tls, PasswordMail(tls, passwords) as mail:
+        try:
+            exercise(root, binary, db, mail, passwords, language)
+        finally:
+            print("old-ui transport", mail.summary(), flush=True)
+    print("old-ui release=0.4.8 nsis=inspection passive=1 rollback=0.4.8 indexed=10 profiles=2 "
+          "discovery=unverified oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, SystemExit) as error:
+        reason = str(error) if type(error) is StageError else type(error).__name__
+        print(f"old-ui failed step={phase} reason={reason}", flush=True)
+        sys.exit(1)

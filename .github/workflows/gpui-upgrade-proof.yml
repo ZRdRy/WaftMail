@@ -15,6 +15,10 @@ on:
       - .github/scripts/upgrade-acceptance/mail_profile.py
       - .github/scripts/upgrade-acceptance/mounted.py
       - .github/scripts/upgrade-acceptance/faults.py
+      - .github/scripts/upgrade-acceptance/desktop_packages.py
+      - .github/scripts/upgrade-acceptance/windows_view.py
+      - .github/scripts/upgrade-acceptance/old_windows_ui.py
+      - .github/scripts/upgrade-acceptance/offline-windows.ps1
 
 permissions:
   contents: read
@@ -95,3 +99,40 @@ jobs:
           fi
       - name: Save through 0.4.8, reopen, upgrade, force exit, reopen and downgrade offline
         run: bash .github/scripts/upgrade-acceptance/offline-linux.sh
+
+  old-windows:
+    name: Released Windows UI and offline NSIS handover
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.repository == 'peng2132/WaftMail' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gpui-acceptance-20261214' &&
+      !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, 'Upgrade-Proof: windows')
+    env:
+      DELIVERY: windows
+      FAULTS: '1'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            native/scripts/ci
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare the disposable desktop tools
+        run: python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5 websockets==15.0.1
+      - name: Pin the previous signed update and the existing main inspection build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
+        run: python -IB .github/scripts/upgrade-acceptance/desktop_packages.py
+      - name: Exercise real account controls and passive installer on a restricted guest
+        shell: powershell
+        run: .github/scripts/upgrade-acceptance/offline-windows.ps1
