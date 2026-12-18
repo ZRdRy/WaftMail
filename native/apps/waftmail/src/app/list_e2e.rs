@@ -374,8 +374,9 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
             thread_ids: ids.then(|| vec![target.clone()]),
         };
         update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
-        // Gathered for 70 ms first.
-        pause(cx, 120).await;
+        // Gathered for 70 ms first. A busy runner can fire that timer late, and the list
+        // counts as settled until the read starts, so wait for the gathered refresh itself.
+        wait_until(this, cx, what, |app| !app.mail.refresh_pending()).await?;
         let got = check(this, &core, cx, what, 3 * PAGE_SIZE).await?;
         let (selected, now_top, unread) = this
             .update(cx, |app, _| {
@@ -410,7 +411,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
         thread_ids: Some(vec![archived.id.clone()]),
     };
     update(cx, &mut |app, window, cx| app.on_mail_event(MailEvent::DataChanged(Some(change.clone())), window, cx))?;
-    pause(cx, 120).await;
+    wait_until(this, cx, "a conversation archived elsewhere", |app| !app.mail.refresh_pending()).await?;
     let got = check(this, &core, cx, "a conversation archived elsewhere", 3 * PAGE_SIZE).await?;
     if got.ids.contains(&archived.id) {
         return Err("the archived conversation is still listed".into());

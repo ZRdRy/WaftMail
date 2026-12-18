@@ -525,13 +525,20 @@ pub fn run(name: &str, cx: &mut App) -> bool {
             cx.spawn(async |cx| {
                 let log = std::env::var_os("WAFT_NOTIFY_LOG").map(std::path::PathBuf::from);
                 // Somewhere else than where it opens: a mailbox, its third conversation, scrolled.
-                wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
+                if !wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await {
+                    println!("system: release initial body did not paint");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 for step in 0..3u8 {
                     cx.update(|cx| on_main(cx, |app, _, cx| app.place_for_release_demo(step, cx)));
                     wait(cx, 1500).await;
                 }
-                wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
-                wait(cx, 1000).await;
+                if !ready_for_shot(cx, 1000).await {
+                    println!("system: release before did not settle");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 let before = cx.update(|cx| {
                     println!("system: release before {}", describe(cx));
                     println!("system: release frame before {}", frame(cx));
@@ -552,7 +559,12 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 println!("system: release trimmed {trimmed} {}", super::release::trims() - trims);
                 // The Dock icon clicked (application.on_reopen).
                 cx.update(super::show_main);
-                let back = back_again(cx, 1).await;
+                let back = rebuilt(cx, 1).await;
+                if !back || !ready_for_shot(cx, 1500).await {
+                    println!("system: release dock did not settle");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 cx.update(|cx| {
                     let after = window_shot(cx, "dock");
                     let changed = match (&before, &after) {
@@ -867,9 +879,13 @@ async fn let_go(cx: &mut AsyncApp) -> bool {
     wait_until(cx, 20_000, move |cx| super::release::counts().0 > before && super::main_window(cx).is_none()).await
 }
 
+async fn rebuilt(cx: &mut AsyncApp, n: u64) -> bool {
+    wait_until(cx, 20_000, move |cx| super::release::counts().1 >= n && super::main_window(cx).is_some()).await
+}
+
 /// Waits for the window to have been built `n` times, and its letter laid out.
 async fn back_again(cx: &mut AsyncApp, n: u64) -> bool {
-    let built = wait_until(cx, 20_000, move |cx| super::release::counts().1 >= n && super::main_window(cx).is_some()).await;
+    let built = rebuilt(cx, n).await;
     wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await;
     // The list and the letter put back where they were (each within a few frames).
     wait(cx, 1500).await;
@@ -1032,6 +1048,56 @@ async fn notch_pins(cx: &mut AsyncApp) {
         }
     }
     cx.update(|_| super::macos::notch_unpin());
+}
+
+/// A body records its first paint while building the scene. GPUI calls next-frame
+/// handlers *before* it draws and submits the frame. Cross that boundary before
+/// screencapture blocks the UI thread. Each shot stands alone, with no pixel input.
+#[cfg(target_os = "macos")]
+async fn ready_for_shot(cx: &mut AsyncApp, settle_ms: u64) -> bool {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let deadline = Instant::now() + Duration::from_millis(15_000 + settle_ms);
+    if !wait_until(cx, 15_000, |cx| on_main(cx, |app, _, _| app.first_body_painted()).unwrap_or(false)).await {
+        return false;
+    }
+    let earliest = Instant::now() + Duration::from_millis(settle_ms);
+    let mut watched = None;
+    let mut crossed_frame = Rc::new(Cell::new(false));
+    while Instant::now() < deadline {
+        let ready = cx.update(|cx| {
+            on_main(cx, |app, window, _| {
+                if !window.is_visible() || !window.is_window_active() {
+                    watched = None;
+                    return false;
+                }
+                let Some(state) = app.release_shot_state() else {
+                    watched = None;
+                    return false;
+                };
+                let current = (window.window_handle().window_id(), state);
+                if watched.as_ref() == Some(&current) {
+                    return crossed_frame.get();
+                }
+                watched = Some(current);
+                crossed_frame = Rc::new(Cell::new(false));
+                let done = crossed_frame.clone();
+                // Let the product do its own drawing. Forcing a redraw could hide
+                // a missed invalidation during restore.
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |_, _| done.set(true));
+                });
+                false
+            }).unwrap_or(false)
+        });
+        let now = Instant::now();
+        if ready && now >= earliest {
+            return now <= deadline;
+        }
+        wait(cx, 100).await;
+    }
+    false
 }
 
 /// The main window as the window server shows it (`screencapture -l`, as

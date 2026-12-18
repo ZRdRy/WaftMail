@@ -313,6 +313,23 @@ impl WaftApp {
         ].map(|v| v.round() as i32))
     }
 
+    /// A first paint stays recorded even while a different conversation or layout is
+    /// pending. Identify this particular painted body and the view it belongs to.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn release_shot_state(&self) -> Option<(Instant, ReleasedView, [i32; 6])> {
+        let thread = self.reader.thread.as_ref()?;
+        if !self.list_settled() || self.reader_waits() || self.selected_thread()?.id != thread.thread_id
+            || thread.cards.iter().any(|c| c.building)
+        {
+            return None;
+        }
+        let body = self.reader_bodies().next()?.borrow();
+        if body.doc.needs_layout() || body.doc.remote_image_requests() != body.doc.remote_image_answers() {
+            return None;
+        }
+        Some((body.first_painted()?, self.capture_view(), self.release_reader_geometry()?))
+    }
+
     /// `--demo system-release`: somewhere other than where the window opens, for the window
     /// built again to come back to: a mailbox's Inbox (step 0), its third conversation (1),
     /// the list and the letter scrolled (2).

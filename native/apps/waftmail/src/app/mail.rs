@@ -169,6 +169,11 @@ pub(crate) struct MailState {
 }
 
 impl MailState {
+    /// Changes were heard and the gathered refresh has not started yet.
+    pub(super) fn refresh_pending(&self) -> bool {
+        self.refresh_timer.is_some()
+    }
+
     pub(super) fn visible_address<'a>(&'a self, id: &str, saved: &'a str) -> &'a str {
         self.outlook_addresses.get(id).map_or(saved, String::as_str)
     }
