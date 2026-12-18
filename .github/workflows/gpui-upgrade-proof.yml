@@ -141,6 +141,7 @@ jobs:
        contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-all'))
     env:
       DELIVERY: windows
+      WAFT_OFFLINE_UPDATE: ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+offline') && '1' || '0' }}
       FAULTS: >-
         ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: windows+draft') && '4' ||
             contains(github.event.head_commit.message, 'Upgrade-Proof: windows+installer') && '3' ||
@@ -161,12 +162,12 @@ jobs:
       - name: Prepare the disposable desktop tools
         run: >-
           python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5 websockets==15.0.1
-      - name: Pin the previous signed update and the existing main inspection build
+      - name: Pin the previous signed update and only the selected inspection payload
         env:
           GH_TOKEN: ${{ github.token }}
           WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}
         run: python -IB .github/scripts/upgrade-acceptance/desktop_packages.py
-      - name: Exercise real account controls and passive installer on a restricted guest
+      - name: Exercise the requested old-client scenario on a restricted guest
         shell: powershell
         run: ./.github/scripts/upgrade-acceptance/offline-windows.ps1
 
@@ -193,6 +194,10 @@ jobs:
       DELIVERY: ${{ matrix.target }}
       FAULTS: '1'
       WAFT_STAGE_ONLY: ${{ contains(github.event.head_commit.message, '+staging') && '1' || '0' }}
+      WAFT_OFFLINE_UPDATE: >-
+        ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: mac-both+offline') ||
+            contains(github.event.head_commit.message, 'Upgrade-Proof: mac-apple+offline') ||
+            contains(github.event.head_commit.message, 'Upgrade-Proof: mac-intel+offline')) && '1' || '0' }}
       WAFT_EDITOR_ONLY: ${{ contains(github.event.head_commit.message, '+draft') && '1' || '0' }}
     runs-on: ${{ matrix.target == 'apple' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 18
@@ -213,7 +218,7 @@ jobs:
       - name: Prepare the disposable desktop tools
         run: >-
           python -m pip install --only-binary=:all: psutil==7.0.0 cryptography==46.0.5
-      - name: Pin the previous signed update and the existing main inspection build
+      - name: Pin the previous signed update and only the selected inspection payload
         env:
           GH_TOKEN: ${{ github.token }}
           WAFT_UPDATER_PUBLIC_KEY: ${{ vars.WAFT_UPDATER_PUBLIC_KEY }}

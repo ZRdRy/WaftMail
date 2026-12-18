@@ -18,7 +18,7 @@ from candidate_tls import loopback_tls
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from profile_evidence import fixtures, snapshot as specimen_snapshot
 from released_ui import StageError, require, until
-from windows_view import attached, control_port
+from windows_view import attached, control_port, offline_checks
 from windows_credential import verify_partial
 from windows_installer import interrupt_update
 from auth_only import LoginOnly
@@ -29,6 +29,7 @@ phase = "isolation"
 TRANSFER = os.environ.get("FAULTS") == "2"
 INSTALL_FAULT = os.environ.get("FAULTS") == "3"
 DRAFT = os.environ.get("FAULTS") == "4"
+OFFLINE_UPDATE = os.environ.get("WAFT_OFFLINE_UPDATE") == "1"
 if DRAFT:
     from ui_draft import snapshot
     from windows_view import save_draft
@@ -158,6 +159,27 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     else:
         fixtures(db, sync.owner)
         baseline = snapshot(db)
+    if OFFLINE_UPDATE:
+        require(not (TRANSFER or INSTALL_FAULT or DRAFT) and not (root / "inspected").exists(),
+                "invalid_offline_case")
+        stage("old_update_cold")
+        file_id = db.stat()
+        sync.advance()
+        with control_port() as port, session(binary, db) as current:
+            sync.wait(current, "old_update_cold")
+            require(snapshot(db) == baseline and opened(current, db), "not_ready_for_update")
+            stage("update_offline")
+            with attached(port, current) as browser:
+                offline_checks(browser)
+            require(opened(current, db) and active(binary).pid == current.pid, "updater_restarted")
+            require(check_profiles(db, mail.port, stored, outgoing=smtp.port) == accounts, "updated_accounts")
+        sync.persisted()
+        require(snapshot(db) == baseline and digest(binary) == original
+                and TRANSITION["nsis_language"]("0.4.8") == language, "changed_during_check")
+        observe(binary, db, sync, baseline, "old_after_checks", smtp.port)
+        require(os.path.samestat(file_id, db.stat()) and not sync.pending and sync.phases == 3
+                and len(sync.messages) == 6 and digest(binary) == original, "post_check_reopen")
+        return
     observe(binary, db, sync, baseline, "old_cold", smtp.port)
     print("old-ui ui_saved=2 dpapi_files=2 receive_only=1 cold_synced=2 indexed=4", flush=True)
     if INSTALL_FAULT:
@@ -226,6 +248,10 @@ def main():
                 exercise(root, binary, db, mail, passwords, language, smtp)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
+    if OFFLINE_UPDATE:
+        print("proof offline_checks=2 install_unchanged=1 original_db=1 cold_reopen=1 indexed=6 accounts=2 "
+              "update_discovered=0 installation=0", flush=True)
+        return
     print("old-ui release=0.4.8 nsis=inspection passive=1 rollback=0.4.8 indexed=10 profiles=2 "
           "discovery=unverified oauth=unverified smtp=old_auth_only signed=0 release_gate=unchanged", flush=True)
 

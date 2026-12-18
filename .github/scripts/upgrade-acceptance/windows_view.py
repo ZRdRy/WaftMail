@@ -152,6 +152,57 @@ class Controls(Browser):
 
 
 
+def offline_checks(browser):
+    """Two deliberate checks on the released app in the isolated desktop.
+
+    Automatic checks do not issue the manual error toast. Require it to be
+    absent, present and gone twice, with the button again available.
+    """
+    same = r"/^https?:\/\/tauri\.localhost(\/|$)/.test(location.href)"
+    require(browser.inspect(same), "unexpected_settings_origin")
+    dialog = "document.querySelector('[role=dialog][aria-modal=true]')"
+    error = r"""Array.from(document.querySelectorAll('[data-sonner-toast][data-type=error]'))
+        .filter(n => n.getClientRects().length && [...n.querySelectorAll('[data-title]')].some(
+          t => ["Couldn't check for updates. Try again later.", "无法检查更新，请稍后重试",
+                "無法檢查更新，請稍後重試"].includes(t.textContent.trim()))).length"""
+    version = """Array.from(root.querySelectorAll('div')).some(n => !n.children.length &&
+      ['Version 0.4.8 · A quiet desktop email client', '版本 0.4.8 · 安静的桌面邮箱客户端',
+       '版本 0.4.8 · 安靜的桌面電子郵件用戶端'].includes(n.textContent.trim()))"""
+
+    def button(name, labels, *, press=True):
+        browser.control = name
+        scope = "document" if name == "settings" else dialog
+        gate = version if name == "update" else "true"
+        selector = f"""(() => {{
+            if (!({same})) return null;
+            const root = {scope};
+            if (!root || !({gate})) return null;
+            const names = {json.dumps(labels)};
+            const buttons = [...root.querySelectorAll('button')].filter(b =>
+              !b.disabled && b.getClientRects().length &&
+              names.includes((b.getAttribute('aria-label') || b.textContent).trim()));
+            return buttons.length === 1 ? buttons[0] : null;
+        }})()"""
+        if press:
+            node = until(lambda: browser.inspect(selector), "missing_" + name, 26)
+            browser.perform(node, "click", {})
+        else:
+            until(lambda: browser.inspect("!!" + selector), "unavailable_" + name, 7)
+
+    button("settings", ["Settings", "设置", "設定"])
+    button("about", ["About", "关于", "關於"])
+    update = ["Check for updates", "检查更新", "檢查更新"]
+    for attempt in (1, 2):
+        until(lambda: browser.inspect(f"({same}) && ({error})===0"), "existing_offline_notice", 12)
+        button("update", update)
+        until(lambda: browser.inspect(f"({same}) && ({error})===1"), "missing_offline_notice", 25)
+        button("update", update, press=False)
+        print(f"proof manual_offline={attempt} version=0.4.8 visible_error=1 enabled=1", flush=True)
+    until(lambda: browser.inspect(f"({same}) && ({error})===0"), "offline_notice_not_cleared", 12)
+    button("close_settings", ["Close settings", "关闭设置", "關閉設定"])
+    until(lambda: browser.inspect(f"({same}) && !{dialog}"), "settings_not_closed", 8)
+
+
 @contextmanager
 def attached(port, client):
     url = until(lambda: webview(port, client), "no_waft_view", 35)

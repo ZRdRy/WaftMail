@@ -30,8 +30,13 @@ BUILDS = {
 def prepare(target):
     triple, old, incoming, checksum, uid, archive_hash = BUILDS[target]
     root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    fetch(root / "inspected", asset_id=uid, digest=archive_hash, files=[incoming],
-          package="waftmail-native-package-production-" + triple)
+    if os.environ.get("WAFT_OFFLINE_UPDATE") == "1":
+        # Negative discovery only. No manifest injection or 0.5.0 payload on the guest.
+        check(not (root / "inspected").exists())
+        print("proof negative_check=1 incoming_payload=0", flush=True)
+    else:
+        fetch(root / "inspected", asset_id=uid, digest=archive_hash, files=[incoming],
+              package="waftmail-native-package-production-" + triple)
     folder = root / "previous"
     folder.mkdir(mode=0o700)
     subprocess.run(["gh", "release", "download", "v0.4.8", "--repo", REPO,

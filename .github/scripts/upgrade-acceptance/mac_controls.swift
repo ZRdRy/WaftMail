@@ -73,7 +73,7 @@ func sleepBriefly(_ seconds: Double = 0.25) {
     Thread.sleep(forTimeInterval: seconds)
 }
 
-func controls() -> [AXUIElement] {
+func controls(includingText: Bool = false) -> [AXUIElement] {
     guard let window = attribute(root, "AXFocusedWindow") ?? attribute(root, "AXMainWindow"),
           CFGetTypeID(window) == AXUIElementGetTypeID() else { return [] }
     var found: [AXUIElement] = []
@@ -83,7 +83,8 @@ func controls() -> [AXUIElement] {
         seen += 1
         guard seen <= 4096 else { stop("tree_limit") }
         let role = text(node, "AXRole")
-        if ["AXButton", "AXTextField", "AXCheckBox", "AXComboBox", "AXIncrementor"].contains(role) {
+        if ["AXButton", "AXTextField", "AXCheckBox", "AXComboBox", "AXIncrementor"].contains(role)
+            || (includingText && role == "AXStaticText") {
             found.append(node)
         }
         stack += children(node).reversed()
@@ -91,7 +92,7 @@ func controls() -> [AXUIElement] {
     return found
 }
 
-func labeled(_ node: AXUIElement, _ labels: [String]) -> Bool {
+func labeled(_ node: AXUIElement, _ labels: [String], exact: Bool = false) -> Bool {
     var names = ["AXTitle", "AXDescription", "AXHelp"].map { text(node, $0) }
     if let title = attribute(node, "AXTitleUIElement"), CFGetTypeID(title) == AXUIElementGetTypeID() {
         names.append(text(title as! AXUIElement, "AXValue"))
@@ -109,7 +110,7 @@ func labeled(_ node: AXUIElement, _ labels: [String]) -> Bool {
     }
     return names.contains { value in
         let n = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return labels.contains { n == $0 || n.hasPrefix($0 + " ") }
+        return labels.contains { n == $0 || (!exact && n.hasPrefix($0 + " ")) }
     }
 }
 
@@ -392,6 +393,86 @@ if CommandLine.arguments[2] == "draft" {
     guard board.changeCount == revision else { stop("pasteboard_changed") }
     board.clearContents()
     print("proof mac_control=draft_file")
+    exit(0)
+}
+
+// Only the released app, with external connections blocked. The manual
+// failure notice is distinct from a background check (no user message).
+if CommandLine.arguments[2] == "check_update" {
+    let env = ProcessInfo.processInfo.environment
+    guard env["WAFT_OFFLINE_UPDATE"] == "1",
+          let directory = env["RUNNER_TEMP"],
+          app.bundleURL?.standardizedFileURL.path == directory + "/Waft Install/Waft.app",
+          app.executableURL?.lastPathComponent == "Waft" else { stop("updater_owner") }
+    let versionLabels = ["Version 0.4.8 · A quiet desktop email client", "版本 0.4.8 · 安静的桌面邮箱客户端",
+                         "版本 0.4.8 · 安靜的桌面電子郵件用戶端"]
+    let errorLabels = ["Couldn't check for updates. Try again later.", "无法检查更新，请稍后重试",
+                       "無法檢查更新，請稍後重試"]
+    let checkLabels = ["Check for updates", "检查更新", "檢查更新"]
+    let settingsLabels = ["Settings", "设置", "設定"]
+    let closeLabels = ["Close settings", "关闭设置", "關閉設定"]
+    _ = app.activate(options: [])
+    sleepBriefly()
+    func verifyOwner(_ node: AXUIElement) {
+        var owner: pid_t = 0
+        guard app.isActive && !app.isTerminated,
+              AXUIElementGetPid(node, &owner) == .success, owner == pid else { stop("updater_owner") }
+    }
+    func button(_ names: [String], _ code: String, within: Double = 10) -> AXUIElement {
+        let end = ProcessInfo.processInfo.systemUptime + within
+        repeat {
+            let choices = controls().filter { text($0, "AXRole") == "AXButton" && labeled($0, names, exact: true) }
+            guard choices.count < 2 else { stop("ambiguous_" + code) }
+            if let item = choices.first, attribute(item, "AXEnabled") as? Bool == true {
+                verifyOwner(item)
+                return item
+            }
+            sleepBriefly(0.1)
+        } while ProcessInfo.processInfo.systemUptime < end
+        stop("missing_" + code)
+    }
+    func visibleText(_ names: [String]) -> Bool {
+        for item in controls(includingText: true) where text(item, "AXRole") == "AXStaticText" {
+            let value = text(item, "AXValue").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            if names.contains(value) {
+                verifyOwner(item)
+                return true
+            }
+        }
+        return false
+    }
+    func waitText(_ names: [String], _ present: Bool, _ code: String, within: Double) {
+        let end = ProcessInfo.processInfo.systemUptime + within
+        repeat {
+            if visibleText(names) == present { return }
+            sleepBriefly(0.12)
+        } while ProcessInfo.processInfo.systemUptime < end
+        stop(code)
+    }
+    for attempt in ["first", "second"] {
+        let settings = button(settingsLabels, "settings")
+        guard !visibleText(errorLabels) else { stop("existing_update_error") }
+        verifyOwner(settings)
+        press(settings, "settings")
+        press(button(["About", "关于", "關於"], "about"), "about")
+        waitText(versionLabels, true, "wrong_update_version", within: 8)
+        let check = button(checkLabels, "check", within: 25)
+        guard !visibleText(errorLabels) else { stop("unexpected_notice") }
+        verifyOwner(check)
+        guard AXUIElementPerformAction(check, kAXPressAction as CFString) == .success else { stop("press_update") }
+        print("proof mac_control=check_" + attempt)
+        sleepBriefly(0.25)
+        // The modal can hide the application's sibling live region from
+        // assistive technology. Close only Waft settings to observe it.
+        _ = button(checkLabels, "reenabled", within: 25)
+        let close = button(closeLabels, "close_settings")
+        guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { stop("press_close") }
+        waitText(errorLabels, true, "offline_notice_" + attempt, within: 6)
+        print("proof mac_control=error_" + attempt)
+        _ = button(settingsLabels, "returned")
+        waitText(errorLabels, false, "notice_remaining", within: 12)
+    }
+    print("proof mac_control=offline_retry_complete")
     exit(0)
 }
 

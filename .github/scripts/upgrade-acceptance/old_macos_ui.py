@@ -255,6 +255,11 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
                     raise
             require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
             metadata(proc, store, sync.accounts)
+            if name == "old_update_cold":
+                stage("update_offline")
+                require(snapshot(DB) == baseline and holds(proc, binary), "update_precondition")
+                controls(proc, "check_update", timeout=134)
+                require(holds(proc, binary) and snapshot(DB) == baseline, "changed_after_checks")
         else:
             time.sleep(4)
             check_inactive()
@@ -350,29 +355,43 @@ def exercise(stack):
     staged.mkdir(mode=0o700)
     _, old, incoming, *_ = BUILDS[target]
     binary, previous = TOOLS["install_mac"](ROOT / "previous" / old, prior)
-    replacement, new = TOOLS["install_mac"](ROOT / "inspected" / incoming, staged)
-    require((previous, new) == ("0.4.8", "0.5.0") and binary.resolve() == binary
-            and replacement.resolve() == replacement, "wrong_bundle")
-    original = digest(binary)
-    next_hash = digest(replacement)
-    if os.environ.get("WAFT_EDITOR_ONLY") == "1":
-        # Require a native slice in each bundle, including on the Intel runner.
-        for executable in (binary, replacement):
-            subprocess.run(["/usr/bin/lipo", str(executable), "-verify_arch", platform.machine()],
-                           check=True, timeout=20, capture_output=True)
-        print("proof editor_native_slices=2", flush=True)
-    require(next_hash != original, "same_build")
-    legacy = prior / "Waft.app"
-    updated = staged / "Waft.app"
-    old_team = inspect_identity(legacy)
-    inspection_team = inspect_identity(updated)
-    require(old_team, "old_team_missing")
-    print(f"proof mac={target} old_signature=1 incoming_team_matches={int(old_team == inspection_team)} "
-          "inspection_only=1", flush=True)
-    subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
-                    "production", replacement], capture_output=True, check=True, timeout=40)
+    offline_update = os.environ.get("WAFT_OFFLINE_UPDATE") == "1"
+    if offline_update:
+        require(os.environ["WAFT_STAGE_ONLY"] == "0" and os.environ["WAFT_EDITOR_ONLY"] == "0"
+                and previous == "0.4.8" and binary.resolve() == binary
+                and not (ROOT / "inspected").exists(), "wrong_offline_bundle")
+        legacy = prior / "Waft.app"
+        original = digest(binary)
+        old_team = inspect_identity(legacy)
+        require(old_team, "old_team_missing")
+        subprocess.run(["/usr/bin/lipo", str(binary), "-verify_arch", platform.machine()],
+                       check=True, timeout=20, capture_output=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
+                       timeout=35, capture_output=True, check=True)
+    else:
+        replacement, new = TOOLS["install_mac"](ROOT / "inspected" / incoming, staged)
+        require((previous, new) == ("0.4.8", "0.5.0") and binary.resolve() == binary
+                and replacement.resolve() == replacement, "wrong_bundle")
+        original = digest(binary)
+        next_hash = digest(replacement)
+        if os.environ.get("WAFT_EDITOR_ONLY") == "1":
+            # Require a native slice in each bundle, including on the Intel runner.
+            for executable in (binary, replacement):
+                subprocess.run(["/usr/bin/lipo", str(executable), "-verify_arch", platform.machine()],
+                               check=True, timeout=20, capture_output=True)
+            print("proof editor_native_slices=2", flush=True)
+        require(next_hash != original, "same_build")
+        legacy = prior / "Waft.app"
+        updated = staged / "Waft.app"
+        old_team = inspect_identity(legacy)
+        inspection_team = inspect_identity(updated)
+        require(old_team, "old_team_missing")
+        print(f"proof mac={target} old_signature=1 incoming_team_matches={int(old_team == inspection_team)} "
+              "inspection_only=1", flush=True)
+        subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
+                        "production", replacement], capture_output=True, check=True, timeout=40)
+        designated(legacy, updated)
     stage("temporary_vault")
-    designated(legacy, updated)
     store = mac_keychain(stack)
     sync = None
     unavailable = False
@@ -407,6 +426,19 @@ def exercise(stack):
         else:
             offline_drafts(DB)
         baseline = snapshot(DB)
+        if offline_update:
+            require(sync and not unavailable and sync.phases == 1, "no_offline_accounts")
+            file_id = DB.stat()
+            observe(binary, sync, store, baseline, "old_update_cold")
+            require(digest(binary) == original and inspect_identity(legacy) == old_team, "update_replaced_app")
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
+                           timeout=35, capture_output=True, check=True)
+            observe(binary, sync, store, baseline, "old_after_checks")
+            require(os.path.samestat(file_id, DB.stat()) and sync.phases == 3 and not sync.pending
+                    and len(sync.messages) == 6 and digest(binary) == original, "post_check_reopen")
+            print("proof offline_checks=2 install_unchanged=1 original_db=1 cold_reopen=1 indexed=6 accounts=2 "
+                  "update_discovered=0 installation=0", flush=True)
+            return
         observe(binary, sync, store, baseline, "old_cold")
     if os.environ.get("WAFT_STAGE_ONLY") == "1":
         from mac_staging import interrupted_copy, read_only_destination
