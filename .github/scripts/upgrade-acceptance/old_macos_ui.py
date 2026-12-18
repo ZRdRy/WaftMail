@@ -279,6 +279,41 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
     return automatic_missed
 
 
+def inspect_then_quit(binary, sync, store, baseline):
+    """A separate rollback scenario. Do not kill or relaunch the new app."""
+    stage("gpui_direct")
+    require(sync and sync.phases == 2 and not sync.pending and snapshot(DB) == baseline, "direct_precondition")
+    sync.advance()
+    pending = False
+    with session(binary) as proc:
+        try:
+            sync.wait(proc, "gpui_direct")
+        except RuntimeError as error:
+            if str(error) != "Timed out waiting for authenticated mailbox sync":
+                raise
+            unchanged(DB, sync, baseline)
+            pending = True
+            print("proof gpui_direct_timeout=1 accepted=0 pending=2", flush=True)
+        if not pending:
+            require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
+            metadata(proc, store, sync.accounts)
+        stage("gpui_quit")
+        require(holds(proc, binary), "direct_lost_owner")
+        controls(proc, "quit_gpui", timeout=10)
+        try:
+            status = proc.wait(timeout=25)
+        except subprocess.TimeoutExpired as error:
+            # session() will clean up the guest. Never treat cleanup as a quit.
+            raise StageError("normal_exit_unconfirmed") from error
+        require(status == 0 and alone(binary), "normal_exit_failed")
+        print("proof normal_quit=1 exited_zero=1 forced=0 relaunch=0", flush=True)
+    if pending:
+        unchanged(DB, sync, baseline)
+    sync.persisted()
+    require(snapshot(DB) == baseline, "changed_at_normal_quit")
+    return pending
+
+
 def check_failed_reopen(binary, sync, baseline):
     stage("gpui_after_failed_sync")
     unchanged(DB, sync, baseline)
@@ -396,6 +431,10 @@ def exercise(stack):
     sync = None
     unavailable = False
     editor = os.environ.get("WAFT_EDITOR_ONLY") == "1"
+    direct = os.environ.get("WAFT_DIRECT_ROLLBACK") == "1"
+    if direct:
+        require(target == "intel" and not editor and not offline_update
+                and os.environ["WAFT_STAGE_ONLY"] == "0", "invalid_direct_case")
     require(not editor or os.environ.get("WAFT_STAGE_ONLY") == "0", "mixed_scenarios")
     stage("old_first_open")
     with session(binary) as first:
@@ -468,7 +507,10 @@ def exercise(stack):
     try:
         updated.rename(legacy)
         require(digest(binary) == next_hash, "installed_bytes")
-        if editor:
+        if direct:
+            original_db = DB.stat()
+            outstanding = inspect_then_quit(binary, sync, store, baseline)
+        elif editor:
             verify_draft_handover(binary, sync, baseline, "gpui_first", force=True)
             verify_draft_handover(binary, sync, baseline, "gpui_reopen")
         else:
@@ -493,6 +535,21 @@ def exercise(stack):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
                        timeout=35, capture_output=True, check=True)
         require(inspect_identity(legacy) == old_team, "rollback_team")
+    if direct:
+        require(os.path.samestat(original_db, DB.stat()), "changed_direct_db")
+        if outstanding:
+            unchanged(DB, sync, baseline)
+            # Same two messages, no button, re-login or second GPUI launch.
+            observe(binary, sync, store, baseline, "old_recovery_cold", pending=True)
+            require(sync.phases == 3 and not sync.pending and len(sync.messages) == 6, "direct_not_recovered")
+            print("proof direct_recovery=1 same_challenge=1 indexed=6", flush=True)
+        observe(binary, sync, store, baseline, "old_rollback")
+        require(os.path.samestat(original_db, DB.stat()) and sync.phases == 4
+                and not sync.pending and len(sync.messages) == 8, "direct_reopen")
+        print(f"proof direct_rollback=1 indexed=8 original_db=1 gpui_sync={int(not outstanding)} "
+              "signed=0 discovery=unverified", flush=True)
+        require(not outstanding, "gpui_direct_sync_unverified")
+        return
     if editor:
         verify_draft_handover(binary, sync, baseline, "old_rollback")
         print("proof old_draft=1 profile_intact=1 auth=unverified updater=unverified signed=0", flush=True)

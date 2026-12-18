@@ -396,6 +396,26 @@ if CommandLine.arguments[2] == "draft" {
     exit(0)
 }
 
+// One normal Quit command to this copy of Waft, never a generic keypress
+// on the desktop. The caller must independently observe a clean exit.
+if CommandLine.arguments[2] == "quit_gpui" {
+    let env = ProcessInfo.processInfo.environment
+    guard env["WAFT_DIRECT_ROLLBACK"] == "1", env["DELIVERY"] == "intel",
+          let directory = env["RUNNER_TEMP"],
+          app.bundleURL?.standardizedFileURL.path == directory + "/Waft Install/Waft.app",
+          app.executableURL?.lastPathComponent == "Waft",
+          !app.isTerminated else { stop("quit_owner") }
+    _ = app.activate(options: [])
+    let limit = ProcessInfo.processInfo.systemUptime + 3
+    while !app.isActive && !app.isTerminated && ProcessInfo.processInfo.systemUptime < limit {
+        sleepBriefly(0.1)
+    }
+    guard app.isActive && !app.isTerminated else { stop("quit_inactive") }
+    key(12, command: true)
+    print("proof mac_control=quit_requested")
+    exit(0)
+}
+
 // Only the released app, with external connections blocked. The manual
 // failure notice is distinct from a background check (no user message).
 if CommandLine.arguments[2] == "check_update" {

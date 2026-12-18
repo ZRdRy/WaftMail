@@ -195,6 +195,8 @@ jobs:
       DELIVERY: ${{ matrix.target }}
       FAULTS: '1'
       WAFT_STAGE_ONLY: ${{ contains(github.event.head_commit.message, '+staging') && '1' || '0' }}
+      WAFT_DIRECT_ROLLBACK: >-
+        ${{ contains(github.event.head_commit.message, 'Upgrade-Proof: mac-intel+quit') && '1' || '0' }}
       WAFT_OFFLINE_UPDATE: >-
         ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: mac-both+offline') ||
             contains(github.event.head_commit.message, 'Upgrade-Proof: mac-apple+offline') ||
