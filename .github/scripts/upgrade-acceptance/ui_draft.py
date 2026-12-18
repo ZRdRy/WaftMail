@@ -70,27 +70,24 @@ def snapshot(db, *, saving=False):
 def write(browser, db, accounts, *, check_editor=None):
     if sys.platform == "linux":
         require(check_editor is not None, "missing_editor_guard")
-        check_editor()
-    one(browser, TITLE, "no_subject_field")
-    one(browser, EDITOR, "no_editor")
-    one(browser, PICKER, "no_file_control")
-    if check_editor:
-        check_editor()
-    browser.enter(TITLE, SUBJECT)
-    if check_editor:
-        check_editor()
-    browser.enter(EDITOR, BODY)
+        for selector, value, stage in ((TITLE, SUBJECT, "draft_subject"), (EDITOR, BODY, "draft_body")):
+            browser.control = stage
+            browser.perform(check_editor(selector), "value", {"text": value})
+            print(f"proof {stage}=1", flush=True)
+    else:
+        one(browser, TITLE, "no_subject_field")
+        one(browser, EDITOR, "no_editor")
+        one(browser, PICKER, "no_file_control")
+        browser.enter(TITLE, SUBJECT)
+        browser.enter(EDITOR, BODY)
     # Select only this guest's isolated synthetic file. No address input, key
     # chords, send button, programmatic IPC calls or mail delivery are involved.
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as private:
         path = Path(private) / NAME
         path.write_bytes(PAYLOAD)
-        if check_editor:
-            check_editor()
-            one(browser, PICKER, "changed_picker")
-            check_editor()
         browser.control = "choose_fixture"
-        node = browser.inspect("document.querySelector(" + json.dumps(PICKER) + ")")
+        node = check_editor(PICKER) if check_editor else browser.inspect(
+            "document.querySelector(" + json.dumps(PICKER) + ")")
         require(node, "no_file_element")
         if sys.platform == "win32":
             try:
@@ -123,13 +120,29 @@ def save_linux(browser, db, accounts):
     # pageLoadStrategy is "none". A newly published handle may still be at
     # about:blank. Do not inspect controls or provide a file until navigation
     # to the same bundled origin as the original window has finished.
-    def document(origin=None):
-        current = browser.request("GET", "/url")
-        if current in ("", "about:blank"):
+
+    def allowed(url, expected=None):
+        if url in ("", "about:blank"):
             return None
-        matched = re.fullmatch(r"(tauri://localhost|https?://tauri\.localhost)(?:/(?:index\.html)?)?", current)
-        require(matched and (not origin or matched[1] == origin), "wrong_origin")
-        return matched[1] if browser.inspect("document.readyState === 'complete'") else None
+        matched = re.fullmatch(r"(tauri://localhost|https?://tauri\.localhost)(?:/(?:index\.html)?)?", url)
+        require(matched and (not expected or matched[1] == expected), "wrong_origin")
+        return matched[1]
+
+    def document(expected=None):
+        # GET /url can already name the incoming page while the JS context
+        # still points at the previous empty document. Bind both observations.
+        reported = browser.request("GET", "/url")
+        origin = allowed(reported, expected)
+        selectors = json.dumps([TITLE, EDITOR, PICKER] if expected else [])
+        href, loaded, top, bound = browser.inspect(
+            "[location.href, document.readyState === 'complete', window === window.top, "
+            + selectors + ".every((s,i) => { const el = document.querySelectorAll(s); "
+            "return el.length === 1 && (i === 2 || el[0].getClientRects().length > 0) })]")
+        actual = allowed(href, expected)
+        require(top is True, "not_top_level")
+        if not (origin and actual and reported == href and loaded is True and bound is True):
+            return None
+        return origin
 
     origin = until(document, "main_navigation")
     open_editor(browser, db)
@@ -141,14 +154,23 @@ def save_linux(browser, db, accounts):
 
     editor = until(new_window, "missing_editor_window", 30)
     browser.request("POST", "/window", {"handle": editor})
+
     def ready():
         require(browser.request("GET", "/window") == editor and new_window() == editor, "not_editor")
         return document(origin) == origin
 
-    until(ready, "editor_navigation", 30)
+    until(ready, "compose_not_bound", 30)
     print("proof draft_same_origin=1", flush=True)
 
-    def bound():
-        require(ready(), "editor_changed")
+    def bound(selector):
+        require(ready(), "editor_changed_" + browser.control)
+        # Use that document's specific element handle. Navigation during the
+        # actual input will invalidate the handle, never retarget another view.
+        paths = json.dumps([origin, origin + "/", origin + "/index.html"])
+        probe = json.dumps(selector)
+        node = browser.inspect("(window === window.top && document.readyState === 'complete' && " +
+                               paths + ".includes(location.href) && document.querySelectorAll(" + probe +
+                               ").length === 1) ? document.querySelector(" + probe + ") : null")
+        return require(node, "editor_lost_" + browser.control)
 
     return write(browser, db, accounts, check_editor=bound)
