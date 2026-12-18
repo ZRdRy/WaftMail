@@ -40,7 +40,14 @@ def match(image):
         try:
             if directory.stat().st_uid != os.getuid():
                 continue
-            executable = Path(os.readlink(directory / "exe"))
+            try:
+                executable = Path(os.readlink(directory / "exe"))
+            except PermissionError:
+                # A non-dumpable service can share the runner UID. Never
+                # ignore an inaccessible Waft, or substitute comm as proof.
+                name = (directory / "comm").read_bytes().rstrip(b"\n")
+                require(bool(name) and name.lower() not in (b"waft", b"waft.appimage"), "inaccessible_image")
+                continue
             if executable.name != "Waft":
                 continue
             proc = psutil.Process(pid)

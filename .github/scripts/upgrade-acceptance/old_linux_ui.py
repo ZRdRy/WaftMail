@@ -248,9 +248,11 @@ def run():
     db = root / "data" / SERVICE / "waftmail.sqlite"
     require(not db.parent.exists(), "profile_exists")
     require(os.environ.get("WAFT_DELIVERY") in ("AppImage", "deb"), "unknown_path")
+    stage("installed_owner_check")
     binary = installed()
     require(not running(binary), "preexisting_app")
     if APPIMAGE:
+        stage("place_released_image")
         require(not binary.exists(), "existing_image")
         mounted.place(binary, root / "original.AppImage")
     stage("private_keyring")
