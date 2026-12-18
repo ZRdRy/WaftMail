@@ -269,7 +269,7 @@ def create_editor_draft(proc, sync):
     require(reference[0][4] in sync.accounts.values() and not src.exists()
             and editor_snapshot(DB) == reference, "draft_without_source")
     print("proof old_editor=1 user_drafts=1 recipients=0 scheduled=0 staged=1 source_removed=1", flush=True)
-    return reference
+    return reference, DB.stat()
 
 
 def verify_draft_handover(binary, sync, reference, name, *, force=False):
@@ -277,8 +277,11 @@ def verify_draft_handover(binary, sync, reference, name, *, force=False):
     from ui_draft import snapshot as editor_snapshot
     stage(name)
 
+    draft, source_db = reference
+
     def preserved():
-        require(editor_snapshot(DB) == reference, "editor_draft_changed")
+        require(not DB.is_symlink() and os.path.samestat(source_db, DB.stat()), "editor_database_replaced")
+        require(editor_snapshot(DB) == draft, "editor_draft_changed")
         require(read_profiles(DB, sync.mail.port) == sync.accounts, "editor_account_changed")
         sync.persisted()
 
@@ -291,7 +294,8 @@ def verify_draft_handover(binary, sync, reference, name, *, force=False):
             proc.kill()
             require(proc.wait(timeout=15) == -9, "no_forced_exit")
     preserved()
-    print(f"proof editor_snapshot={name} unchanged=1 staged=1 recipients=0 forced={int(force)}", flush=True)
+    print(f"proof editor_snapshot={name} unchanged=1 staged=1 recipients=0 original_db=1 forced={int(force)}",
+          flush=True)
 
 
 def exercise(stack):
@@ -318,6 +322,12 @@ def exercise(stack):
             and replacement.resolve() == replacement, "wrong_bundle")
     original = digest(binary)
     next_hash = digest(replacement)
+    if os.environ.get("WAFT_EDITOR_ONLY") == "1":
+        # Require a native slice in each bundle, including on the Intel runner.
+        for executable in (binary, replacement):
+            subprocess.run(["/usr/bin/lipo", str(executable), "-verify_arch", platform.machine()],
+                           check=True, timeout=20, capture_output=True)
+        print("proof editor_native_slices=2", flush=True)
     require(next_hash != original, "same_build")
     legacy = prior / "Waft.app"
     updated = staged / "Waft.app"
