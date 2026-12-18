@@ -356,8 +356,17 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     })
     .map_err(|e| e.to_string())?;
     update(cx, &mut |app, _, _| app.reader.translation.config = None)?;
-    keys(this, cx, &["t"]).await?;
+    // The card's conversation is read after the card moves on, and T, R and I wait for it
+    // (`flow_reply_card`). A busy runner can still be reading it when the keys arrive.
     let card_id = ids[5].clone();
+    let shown = card_id.clone();
+    wait_until(this, cx, "mail 6's conversation in the card", move |app| {
+        app.selected.as_deref() == Some(shown.as_str())
+            && !app.reader_waits()
+            && app.flow_reply_card().is_some_and(|(view, _)| view.thread_id == shown)
+    })
+    .await?;
+    keys(this, cx, &["t"]).await?;
     wait_until(this, cx, "the card's translation after T", move |app| {
         app.reader.translation.current.as_ref().is_some_and(|t| t.thread_id == card_id)
     })
