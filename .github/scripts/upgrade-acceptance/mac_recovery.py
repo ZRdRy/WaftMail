@@ -33,6 +33,22 @@ def designated(original, installed):
     return code == 0
 
 
+def check_store_location(store):
+    """Observe the isolated guest's default and search list. Never grant access."""
+    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(store.resolve(strict=True).parent == root and not store.is_symlink()
+            and store.name.startswith("waft-") and store.suffix == ".keychain-db", "wrong_keychain")
+
+    def paths(command):
+        result = subprocess.run(["/usr/bin/security", command, "-d", "user"], capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=10, check=True)
+        return [Path(s.strip().strip('"')).resolve() for s in result.stdout.decode().splitlines() if s.strip()]
+
+    default = paths("default-keychain") == [store.resolve()]
+    listed = store.resolve() in paths("list-keychains")
+    print(f"proof vault_default={int(default)} vault_listed={int(listed)}", flush=True)
+
+
 def waiting_at(proc, binary):
     # An optional one-second snapshot of the test process only. Nothing is
     # retained, uploaded, or printed other than the three category flags.

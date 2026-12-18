@@ -23,7 +23,7 @@ from desktop_packages import BUILDS
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, first_sync, read_profiles
 from profile_evidence import fixtures, offline_drafts, snapshot
 from released_ui import StageError, require, until
-from mac_recovery import designated, unchanged, waiting_at
+from mac_recovery import check_store_location, designated, unchanged, waiting_at
 
 TOOLS = runpy.run_path(str(HERE.parent / "gpui-transition.py"))
 ROOT = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -144,23 +144,53 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
     require(snapshot(DB) == baseline, "profile_changed_while_stopped")
     if sync and not pending:
         sync.advance()
+    automatic_missed = False
     with session(binary) as proc:
         if sync:
+            if name == "old_recover_pending":
+                require(pending and not crash and not duplicate, "wrong_recovery")
+                check_store_location(store)
+                controls(proc, "store_status", str(store) + "\n\n")
             try:
                 sync.wait(proc, name)
             except RuntimeError as error:
-                if (name != "gpui_first" or not crash or
-                        str(error) != "Timed out waiting for authenticated mailbox sync"):
+                if str(error) != "Timed out waiting for authenticated mailbox sync":
                     raise
-                require(holds(proc, binary), "lost_first_window")
+                if name == "gpui_first" and crash:
+                    require(holds(proc, binary), "lost_first_window")
+                    with sync.mail.lock:
+                        print(f"proof accepted={sync.mail.counts['accepted']} primary_timeout=1", flush=True)
+                    waiting_at(proc, binary)
+                    unchanged(DB, sync, baseline)
+                    proc.kill()
+                    require(proc.wait(timeout=15) == -9, "no_forced_exit")
+                    print("proof gpui_auth=0 gpui_sync=0 forced=1", flush=True)
+                    raise NoConnection() from error
+                if name != "old_recover_pending":
+                    raise
+                # The initial observation remains a timeout. Test recovery separately
+                # using the installed client's actual sync action and the same mail.
+                automatic_missed = True
+                require(holds(proc, binary), "rollback_lost_owner")
+                alive = sync.mail.listener.is_alive()
                 with sync.mail.lock:
-                    print(f"proof accepted={sync.mail.counts['accepted']} primary_timeout=1", flush=True)
-                waiting_at(proc, binary)
+                    print(f"proof old_auto_timeout=1 listener={int(alive)} accepted={sync.mail.counts['accepted']}",
+                          flush=True)
+                require(alive, "fixture_stopped")
                 unchanged(DB, sync, baseline)
-                proc.kill()
-                require(proc.wait(timeout=15) == -9, "no_forced_exit")
-                print("proof gpui_auth=0 gpui_sync=0 forced=1", flush=True)
-                raise NoConnection() from error
+                waiting_at(proc, binary)
+                controls(proc, "store_status", str(store) + "\n\n")
+                stage("old_recovery_action")
+                controls(proc, "recover")
+                # If the toolbar is disabled, only the client's own backoff can
+                # finish the pending sync. Never queue another click or login.
+                try:
+                    sync.wait(proc, "old_recovery_action")
+                except RuntimeError as retry_error:
+                    if str(retry_error) == "Timed out waiting for authenticated mailbox sync":
+                        unchanged(DB, sync, baseline)
+                        raise StageError("rollback_sync_unverified") from retry_error
+                    raise
             require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
             metadata(proc, store, sync.accounts)
         else:
@@ -179,6 +209,7 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
     require(snapshot(DB) == baseline, "changed_original_records")
     print(f"upgrade phase={name} accounts={2 if sync else 0} drafts=1 uncertain=1 attachment_copies=2 "
           f"forced={int(crash)}", flush=True)
+    return automatic_missed
 
 
 def check_failed_reopen(binary, sync, baseline):
@@ -291,10 +322,11 @@ def exercise(stack):
         # This is the old application consuming the outstanding challenge,
         # followed by a different cold start with entirely fresh subjects.
         unchanged(DB, sync, baseline)
-        observe(binary, sync, store, baseline, "old_recover_pending", pending=True)
+        missed = observe(binary, sync, store, baseline, "old_recover_pending", pending=True)
         observe(binary, sync, store, baseline, "old_rollback")
         require(sync.phases == 4 and not sync.pending and len(sync.messages) == 8, "incomplete_rollback")
         print("proof rollback_recovered=1 original_signer=1 indexed=8 profiles=2 gpui_sync=0", flush=True)
+        require(not missed, "gpui_first_sync_and_rollback_auto_timeout")
         require(reopen_failure is None, "gpui_first_sync_and_reopen_failed")
         raise StageError("gpui_first_sync_unverified")
     observe(binary, sync, store, baseline, "old_rollback")

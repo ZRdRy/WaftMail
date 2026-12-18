@@ -16,11 +16,18 @@ guard ProcessInfo.processInfo.environment["WAFT_LOCAL_ONLY"] == "mac",
       let pid = Int32(CommandLine.arguments[1]),
       let app = NSRunningApplication(processIdentifier: pid),
       app.bundleIdentifier == "app.waftmail.desktop" else { stop("guest") }
-if CommandLine.arguments[2] == "vault" {
+if ["vault", "store_status"].contains(CommandLine.arguments[2]) {
     // Only metadata for this application's disposable keychain. No returned data.
     guard let location = readLine(), let expected = readLine() else { stop("vault_input") }
     var store: SecKeychain?
     guard SecKeychainOpen(location, &store) == errSecSuccess, let chain = store else { stop("vault_open") }
+    if CommandLine.arguments[2] == "store_status" {
+        var state: UInt32 = 0
+        guard SecKeychainGetStatus(chain, &state) == errSecSuccess else { stop("vault_status_error") }
+        let unlocked = (state & UInt32(kSecUnlockStateStatus)) != 0
+        print(unlocked ? "proof mac_control=vault_unlocked" : "proof mac_control=vault_locked")
+        exit(0)
+    }
     let q: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "app.waftmail.desktop",
@@ -307,6 +314,27 @@ func fill(_ marker: String, _ label: [String], _ token: String, _ value: String,
         stop("binding_" + marker + (visibleValue() == nil ? "_unavailable" : "_mismatch"))
     }
     stop("binding_" + marker)
+}
+
+// Only after an observed timeout in the restored, signed 0.4.8 process.
+// Do not touch any system dialog. At most one press, on Waft itself.
+if CommandLine.arguments[2] == "recover" {
+    guard app.bundleURL?.lastPathComponent == "Waft.app",
+          app.bundleURL?.deletingLastPathComponent().lastPathComponent == "Waft Install",
+          app.executableURL?.lastPathComponent == "Waft" else { stop("recovery_owner") }
+    let labels = ["Sync mail", "同步邮箱", "同步信箱", "Sincronizar correo",
+                  "Synchroniser le courrier", "メールを同期"]
+    let matches = controls().filter { node in
+        text(node, "AXRole") == "AXButton" &&
+            ["AXTitle", "AXDescription"].contains(where: { labels.contains(text(node, $0)) })
+    }
+    if matches.count != 1 || attribute(matches[0], "AXEnabled") as? Bool != true {
+        print(matches.count == 1 ? "proof mac_control=recovery_disabled" : "proof mac_control=recovery_unavailable")
+        exit(0)
+    }
+    press(matches[0], "recover")
+    print("proof mac_control=recovery_pressed")
+    exit(0)
 }
 
 guard ["1","2"].contains(CommandLine.arguments[2]),
