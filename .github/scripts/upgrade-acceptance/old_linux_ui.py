@@ -1,5 +1,6 @@
 """Old-client proof on a disposable, offline Linux VM. Never writes a release record."""
 import hashlib
+import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -133,10 +134,15 @@ def exercise(binary, db, mail, credentials, smtp):
         if DRAFT:
             stage("old_editor")
             baseline = save_linux(browser, db, accounts)
+            if APPIMAGE:
+                token = json.loads(baseline[0][1])["attachments"][0]["stagedId"]
+                old_mount = mounted.draft_volume(first, db, token)
     stage("stop")
     until(lambda: not running(binary), "old_process_still_live", 25)
     sync.persisted()
     if DRAFT:
+        if APPIMAGE:
+            mounted.after_unmount(old_mount)
         require(snapshot(db) == baseline, "changed_at_old_exit")
     else:
         fixtures(db, sync.owner)

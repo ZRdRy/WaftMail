@@ -70,6 +70,30 @@ def match(image):
     return result[0] if result else None
 
 
+def draft_volume(process, db, token):
+    """AppImage data must survive unmount, outside the private FUSE bundle."""
+    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    mount = Path(process.environ()["APPDIR"]).resolve(strict=True)
+    store = root / "data" / "app.waftmail.desktop"
+    staged = store / "staged-attachments" / token
+    require(db.resolve(strict=True) == store / "waftmail.sqlite" and staged.resolve(strict=True) == staged
+            and not store.is_relative_to(mount) and staged.stat().st_dev == db.stat().st_dev
+            and staged.stat().st_dev != mount.stat().st_dev, "mounted_draft_location")
+    require(any(row.split()[4] == str(mount) and row.partition(" - ")[2].split()[0].startswith("fuse")
+                for row in Path("/proc/self/mountinfo").read_text().splitlines()), "unobserved_mount")
+    print("proof draft_on_profile_volume=1", flush=True)
+    return mount
+
+
+def after_unmount(mount):
+    # Check only. The launcher owns its mount and may finish tearing it down
+    # just after the application exits. Never unmount any other file system.
+    from released_ui import until
+    until(lambda: not any(row.split()[4] == str(mount) for row in
+                          Path("/proc/self/mountinfo").read_text().splitlines()), "image_still_mounted", 15)
+    print("proof source_image_unmounted=1", flush=True)
+
+
 def verify_mounted(process):
     subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity",
                     "production", process.exe()], check=True, capture_output=True, timeout=40)
