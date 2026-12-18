@@ -20,12 +20,14 @@ from profile_evidence import fixtures, snapshot
 from released_ui import StageError, require, until
 from windows_view import attached, control_port
 from windows_credential import verify_partial
+from windows_installer import interrupt_update
 from auth_only import LoginOnly
 from interrupted_fetch import InterruptedMail
 
 TRANSITION = runpy.run_path(str(SCRIPTS.parent / "gpui-transition.py"))
 phase = "isolation"
 TRANSFER = os.environ.get("FAULTS") == "2"
+INSTALL_FAULT = os.environ.get("FAULTS") == "3"
 
 
 def stage(name):
@@ -143,6 +145,16 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     baseline = snapshot(db)
     observe(binary, db, sync, baseline, "old_cold", smtp.port)
     print("old-ui ui_saved=2 dpapi_files=2 receive_only=1 cold_synced=2 indexed=4", flush=True)
+    if INSTALL_FAULT:
+        stage("interrupt_passive_install")
+        require(not active(binary), "old_process_still_live")
+        interrupt_update(root / "inspected" / "Waft_0.5.0_x64-setup.exe", binary)
+        require(not active(binary) and digest(binary) == original, "old_bytes_missing")
+        require(TRANSITION["nsis_language"]("0.4.8") == language, "old_registration_changed")
+        sync.persisted()
+        require(snapshot(db) == baseline, "changed_during_install")
+        observe(binary, db, sync, baseline, "old_after_interruption", smtp.port)
+        print("proof original_install=1 original_login=2 indexed=6", flush=True)
     stage("passive_install")
     sync.advance()
     if TRANSFER:
@@ -156,11 +168,12 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     observe(binary, db, sync, baseline, "gpui_first", smtp.port, restarted=True)
     if TRANSFER:
         observe(binary, db, sync, baseline, "partial_recovered", smtp.port)
-    else:
+    elif not INSTALL_FAULT:
         stage("dpapi_unavailable")
         verify_partial(session, opened, binary, db, sync)
         require(snapshot(db) == baseline, "changed_while_locked")
-    observe(binary, db, sync, baseline, "gpui_reopen", smtp.port)
+    if not INSTALL_FAULT:
+        observe(binary, db, sync, baseline, "gpui_reopen", smtp.port)
     stage("rollback")
     folder = binary.parent
     uninstaller = folder / "uninstall.exe"
