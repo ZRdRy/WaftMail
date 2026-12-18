@@ -85,10 +85,24 @@ func controls() -> [AXUIElement] {
 
 func labeled(_ node: AXUIElement, _ labels: [String]) -> Bool {
     var names = ["AXTitle", "AXDescription", "AXHelp"].map { text(node, $0) }
-    for child in children(node) where text(child, "AXRole") == "AXStaticText" {
-        names.append(text(child, "AXValue"))
+    if let title = attribute(node, "AXTitleUIElement"), CFGetTypeID(title) == AXUIElementGetTypeID() {
+        names.append(text(title as! AXUIElement, "AXValue"))
     }
-    return names.contains { n in labels.contains { n == $0 || n.hasPrefix($0 + " ") } }
+    if text(node, "AXRole") == "AXButton" {
+        var level = children(node)
+        for _ in 0..<4 {
+            var sub: [AXUIElement] = []
+            for child in level.prefix(24) {
+                if text(child, "AXRole") == "AXStaticText" { names.append(text(child, "AXValue")) }
+                else if text(child, "AXRole") == "AXGroup" { sub += children(child) }
+            }
+            level = sub
+        }
+    }
+    return names.contains { value in
+        let n = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return labels.contains { n == $0 || n.hasPrefix($0 + " ") }
+    }
 }
 
 func find(_ marker: String, _ labels: [String], _ roles: [String], _ token: String = "") -> AXUIElement {
@@ -129,12 +143,19 @@ func key(_ code: CGKeyCode, _ chars: String = "", command: Bool = false) {
 }
 
 func fill(_ marker: String, _ label: [String], _ token: String, _ value: String, secret: Bool = false) {
-    let node = find(marker, label, ["AXTextField", "AXComboBox"], token)
+    let fields = marker == "port" ? ["AXTextField", "AXComboBox", "AXIncrementor"] : ["AXTextField", "AXComboBox"]
+    let target = find(marker, label, fields, token)
+    let node = text(target, "AXRole") == "AXIncrementor"
+        ? (children(target).first(where: { text($0, "AXRole") == "AXTextField" }) ?? target)
+        : target
     if secret && text(node, "AXSubrole") != "AXSecureTextField" { stop("no_secure_control") }
     guard AXUIElementSetAttributeValue(node, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     else { stop("focus_" + marker) }
-    sleepBriefly()
-    guard attribute(node, "AXFocused") as? Bool == true else { stop("lost_focus_" + marker) }
+    let focusLimit = Date().addingTimeInterval(4)
+    while attribute(node, "AXFocused") as? Bool != true {
+        guard Date() < focusLimit else { stop("lost_focus_" + marker) }
+        sleepBriefly(0.08)
+    }
     key(0, command: true)
     key(51)
     for character in value { key(0, String(character)) }
@@ -155,7 +176,24 @@ guard ["1","2"].contains(CommandLine.arguments[2]),
 _ = app.activate(options: [])
 sleepBriefly()
 if CommandLine.arguments[2] == "1" {
-    press(find("intro", ["Get started", "开始使用"], ["AXButton"]), "intro")
+    // The released welcome control exists from the first frame. showButton()
+    // focuses it when buttonShown becomes true. Earlier presses are ignored.
+    let labels = ["Get started", "开始使用"]
+    let intro = find("intro", labels, ["AXButton"])
+    let ready = Date().addingTimeInterval(24)
+    while attribute(intro, "AXFocused") as? Bool != true {
+        if let focused = attribute(root, "AXFocusedUIElement"), CFEqual(focused, intro) { break }
+        guard Date() < ready else { stop("intro_not_focused") }
+        sleepBriefly(0.15)
+    }
+    print("proof intro_focused=1")
+    press(intro, "intro")
+    let gone = Date().addingTimeInterval(12)
+    while controls().contains(where: { text($0, "AXRole") == "AXButton" && labeled($0, labels) }) {
+        guard Date() < gone else { stop("intro_not_dismissed") }
+        sleepBriefly()
+    }
+    print("proof intro_dismissed=1")
 } else {
     press(find("tour", ["Skip tour", "跳过引导"], ["AXButton"]), "tour")
     press(find("add", ["Add account", "添加邮箱"], ["AXButton"]), "add")
