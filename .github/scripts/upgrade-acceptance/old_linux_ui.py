@@ -1,9 +1,7 @@
 """Old-client proof on a disposable, offline Linux VM. Never writes a release record."""
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
 import secrets
 import socket
 import subprocess
@@ -15,15 +13,14 @@ from gi.repository import Gio, GLib
 SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS.parent)]
 from released_ui import StageError, installed_window, require, until
-from candidate_mail import MailServer, USERS
-from candidate_sync import Sync, check_runner, prepare_secret_service, read
+from candidate_mail import USERS
+from candidate_sync import check_runner, prepare_secret_service, read
+from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from candidate_tls import loopback_tls
 from profile_evidence import fixtures, snapshot
 import mounted
 import faults
 
-SERVICE = "app.waftmail.desktop"
-ACCOUNTS = ("password@waft.invalid", "appcode@waft.invalid")
 phase = "isolation"
 APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
 RECOVERY = os.environ.get("WAFT_FAULTS") == "1"
@@ -33,17 +30,6 @@ def stage(name):
     global phase
     phase = name
     print("old-ui step=" + name, flush=True)
-
-
-class PasswordMail(MailServer):
-    """The third fixture identity may never authenticate in this test."""
-    def advance(self):
-        subjects = super().advance()
-        return {name: subjects[name] for name in ACCOUNTS}
-
-    def ready(self):
-        with self.lock:
-            return self.auth == self.fetch == set(ACCOUNTS) and not self.counts["denied"]
 
 
 def stored(uid=None):
@@ -93,27 +79,7 @@ def client(binary, db):
 
 
 def profiles(db, port):
-    with read(db) as conn:
-        rows = conn.execute("SELECT id,email,provider,auth_method,needs_reauth,server_config_json "
-                            "FROM accounts WHERE provider!='demo'").fetchall()
-        require(conn.execute("PRAGMA quick_check").fetchall() == [("ok",)], "sqlite_integrity")
-    identities = {}
-    items = set()
-    for uid, name, provider, method, needs_login, config in rows:
-        require(name in ACCOUNTS and name not in identities and re.fullmatch(r"acc-[0-9a-f-]{36}", uid)
-                and method == "password" and provider == "customImap" and not needs_login, "profile_identity")
-        settings = json.loads(config)
-        require(settings["imapHost"] == "127.0.0.1" and settings["imapPort"] == port
-                and settings["imapTls"] is True and settings["receiveOnly"] is True
-                and "pop3" not in settings and settings["smtpHost"] == "" and settings["smtpPort"] == 0
-                and settings["smtpTls"] == "", "profile_endpoints")
-        refs = stored(uid)
-        require(len(refs) == 1 and items.isdisjoint(refs), "missing_separate_vault_entries")
-        items.update(refs)
-        identities[name] = uid
-    require(set(identities) == set(ACCOUNTS) and len(set(identities.values())) == 2, "profile_count")
-    require(stored() == items, "unexpected_store_items")
-    return identities
+    return check_profiles(db, port, stored)
 
 
 def exercise(binary, db, mail, credentials):
@@ -131,11 +97,7 @@ def exercise(binary, db, mail, credentials):
             browser.add_receive_only(name, credentials[name], mail.port)
         stage("old_first_sync")
         accounts = profiles(db, mail.port)
-        sync = Sync(db, mail, accounts)
-        sync.before = dict.fromkeys(accounts.values(), 0)
-        sync.pending = {(accounts[name], subject) for name, subject in challenge.items()}
-        sync.first_inbox = {(uid, subject, f"{uid}:inbox") for uid, subject in sync.pending}
-        sync.wait(first, "old_ui")
+        sync = first_sync(db, mail, accounts, challenge, first)
     stage("stop")
     until(lambda: not running(binary), "old_process_still_live", 25)
     sync.persisted()

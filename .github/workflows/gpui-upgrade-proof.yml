@@ -12,6 +12,7 @@ on:
       - .github/scripts/upgrade-acceptance/released_ui.py
       - .github/scripts/upgrade-acceptance/inspection.py
       - .github/scripts/upgrade-acceptance/profile_evidence.py
+      - .github/scripts/upgrade-acceptance/mail_profile.py
       - .github/scripts/upgrade-acceptance/mounted.py
       - .github/scripts/upgrade-acceptance/faults.py
 

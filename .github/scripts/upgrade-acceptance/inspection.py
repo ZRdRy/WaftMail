@@ -35,6 +35,13 @@ def reject_damage(asset, expected):
         with asset.open("rb") as source, damaged.open("xb") as target:
             target.write(source.read(8192))
         check(0 < damaged.stat().st_size < asset.stat().st_size and not intact(damaged, expected))
+        if asset.suffix == ".deb":
+            # Independently exercise the real package reader on an incomplete
+            # data member. Never install or execute the damaged copy.
+            valid = subprocess.run(["dpkg-deb", "--contents", asset], capture_output=True, timeout=40)
+            partial = subprocess.run(["dpkg-deb", "--contents", damaged], capture_output=True, timeout=40)
+            check(valid.returncode == 0 and valid.stdout and partial.returncode != 0)
+            print("proof deb_contents=intact_only partial_read_rejected=1", flush=True)
     finally:
         damaged.unlink(missing_ok=True)
     print("proof partial_package_rejected=1 by=inspection_checksum", flush=True)
