@@ -28,20 +28,26 @@ def inaccessible(uid):
     # GENERIC_READ, share mode zero, OPEN_EXISTING. No plaintext or DPAPI
     # operation, no writing, moving or replacing any credential.
     handle = open_file(str(target), 0x80000000, 0, None, 3, 0x80, None)
-    require(handle != ctypes.c_void_p(-1).value, "could_not_hold_fixture")
+    invalid = ctypes.c_void_p(-1).value
+    require(handle not in (None, invalid), "could_not_hold_fixture")
     try:
-        try:
-            check = target.open("rb")
-        except OSError as exc:
-            require(exc.winerror == 32, "not_sharing_violation")
-        else:
-            check.close()
+        # Python's CRT file object may expose EACCES with no native code.
+        # Use the same Windows API twice, preserving the actual last error.
+        # The probe itself permits all sharing. Only the first handle denies it.
+        ctypes.set_last_error(0)
+        probe = open_file(str(target), 0x80000000, 7, None, 3, 0x80, None)
+        code = ctypes.get_last_error()
+        if probe not in (None, invalid):
+            kernel.CloseHandle(probe)
             require(False, "fixture_still_readable")
+        require(probe == invalid and code == 32, "not_sharing_violation")
+        print("proof native_sharing_violation=32", flush=True)
         yield
     finally:
         require(kernel.CloseHandle(handle), "credential_unlock")
-    with target.open("rb"):
-        pass
+    restored = open_file(str(target), 0x80000000, 7, None, 3, 0x80, None)
+    require(restored not in (None, invalid), "fixture_not_restored")
+    require(kernel.CloseHandle(restored), "cannot_close_probe")
 
 
 def verify_partial(session, opened, binary, db, sync):
