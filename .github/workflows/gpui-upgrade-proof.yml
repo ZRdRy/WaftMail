@@ -19,6 +19,8 @@ on:
       - .github/scripts/upgrade-acceptance/windows_view.py
       - .github/scripts/upgrade-acceptance/old_windows_ui.py
       - .github/scripts/upgrade-acceptance/offline-windows.ps1
+      - .github/scripts/upgrade-acceptance/windows_credential.py
+      - .github/scripts/upgrade-acceptance/auth_only.py
       - .github/scripts/upgrade-acceptance/old_macos_ui.py
       - .github/scripts/upgrade-acceptance/mac_controls.swift
 

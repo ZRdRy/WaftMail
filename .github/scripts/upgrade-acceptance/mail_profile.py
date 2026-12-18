@@ -21,7 +21,7 @@ class PasswordMail(MailServer):
             return self.auth == self.fetch == set(ACCOUNTS) and not self.counts["denied"]
 
 
-def read_profiles(db, port):
+def read_profiles(db, port, *, outgoing=None):
     with read(db) as conn:
         rows = conn.execute("SELECT id,email,provider,auth_method,needs_reauth,server_config_json "
                             "FROM accounts WHERE provider!='demo'").fetchall()
@@ -32,16 +32,21 @@ def read_profiles(db, port):
                 and method == "password" and provider == "customImap" and not needs_login, "profile_identity")
         settings = json.loads(config)
         require(settings["imapHost"] == "127.0.0.1" and settings["imapPort"] == port
-                and settings["imapTls"] is True and settings["receiveOnly"] is True
-                and "pop3" not in settings and settings["smtpHost"] == "" and settings["smtpPort"] == 0
-                and settings["smtpTls"] == "", "profile_endpoints")
+                and settings["imapTls"] is True and "pop3" not in settings, "profile_endpoints")
+        if outgoing is not None and name == ACCOUNTS[0]:
+            require(outgoing > 1024 and settings.get("receiveOnly", False) is False
+                    and settings["smtpHost"] == "127.0.0.1" and settings["smtpPort"] == outgoing
+                    and settings["smtpTls"] == "tls", "outgoing_endpoints")
+        else:
+            require(settings["receiveOnly"] is True and settings["smtpHost"] == ""
+                    and settings["smtpPort"] == 0 and settings["smtpTls"] == "", "receive_only_endpoints")
         identities[name] = uid
     require(set(identities) == set(ACCOUNTS) and len(set(identities.values())) == 2, "profile_count")
     return identities
 
 
-def check_profiles(db, port, stored):
-    identities = read_profiles(db, port)
+def check_profiles(db, port, stored, *, outgoing=None):
+    identities = read_profiles(db, port, outgoing=outgoing)
     items = set()
     for uid in identities.values():
         refs = stored(uid)

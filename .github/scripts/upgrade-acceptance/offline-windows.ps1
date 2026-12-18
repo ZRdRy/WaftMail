@@ -21,6 +21,9 @@ $views = @(foreach ($base in @([Environment]::GetFolderPath('ProgramFilesX86'), 
     }
 })
 if ($views.Count -eq 0) { throw 'No installed local WebView2 runtime' }
+if (Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $views }) {
+    throw 'WebView2 runtime already in use on this guest'
+}
 if ($env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER -or $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS) { throw 'Unexpected browser' }
 $apps += $views
 $rules = @()
@@ -34,6 +37,10 @@ try {
         $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
         if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Outbound' -or
             ($rule | Get-NetFirewallApplicationFilter).Program -ne $file) { throw 'Rule not active' }
+        $ranges = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress)
+        if ($ranges.Count -ne $remote.Count -or (Compare-Object ($remote | Sort-Object) ($ranges | Sort-Object))) {
+            throw 'Remote ranges differ'
+        }
     }
     Write-Output 'proof windows_egress=loopback_only webview_covered=1'
     $env:WAFT_LOCAL_ONLY = 'windows'
@@ -47,6 +54,11 @@ try {
     foreach ($app in @(Get-Process -Name Waft -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $testExe })) {
         Stop-Process -InputObject $app -Force
         if (-not $app.WaitForExit(10000)) { throw 'Test process remained active' }
+    }
+    $stopAt = [DateTime]::UtcNow.AddSeconds(25)
+    while (Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $views }) {
+        if ([DateTime]::UtcNow -ge $stopAt) { throw 'Test browser still active, retaining isolation on guest' }
+        Start-Sleep -Milliseconds 500
     }
     foreach ($rule in $rules) {
         Remove-NetFirewallRule -Name $rule.Name

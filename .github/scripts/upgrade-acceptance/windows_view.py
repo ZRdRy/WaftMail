@@ -44,7 +44,13 @@ def webview(port, client):
     sockets = [s for s in psutil.net_connections("tcp") if s.laddr.port == port and s.status == psutil.CONN_LISTEN]
     if not sockets:
         return None
-    children = {p.pid for p in client.children(recursive=True) if p.name().lower() == "msedgewebview2.exe"}
+    children = set()
+    for process in client.children(recursive=True):
+        try:
+            if process.name().lower() == "msedgewebview2.exe":
+                children.add(process.pid)
+        except psutil.NoSuchProcess:
+            continue
     require(client.is_running() and all(s.pid in children and s.laddr.ip in ("::1", "127.0.0.1")
                                        for s in sockets), "unexpected_webview")
     channel = HTTPConnection("127.0.0.1", port, timeout=4)
@@ -53,6 +59,8 @@ def webview(port, client):
         reply = channel.getresponse()
         require(reply.status == 200, "webview_response")
         targets = json.loads(reply.read(131072))
+    except (ConnectionRefusedError, ConnectionResetError):
+        return None
     finally:
         channel.close()
     matches = [target for target in targets if target.get("type") == "page"
@@ -121,6 +129,10 @@ class Controls(Browser):
                                    returnByValue=True)["result"]["value"]
                 require(active, "port_focus")
                 self.key("Backspace", 8)
+                empty = self.call("Runtime.callFunctionOn", objectId=node,
+                                  functionDeclaration="function(){return this.value===''}",
+                                  returnByValue=True)["result"]["value"]
+                require(empty, "port_not_cleared")
             elif action == "value":
                 focused = self.call("Runtime.callFunctionOn", objectId=node,
                                     functionDeclaration="function(){return document.activeElement===this}",
@@ -132,6 +144,36 @@ class Controls(Browser):
                     self.call("Input.insertText", text=data["text"])
         finally:
             self.call("Runtime.releaseObject", objectId=node)
+
+
+
+    def add_login_only_fixture(self, mailbox, credential, port, outgoing):
+        require(mailbox == "password@waft.invalid" and port > 1024 and outgoing > 1024, "synthetic_only")
+        self.open_account(first=True)
+        self.enter("#waft-incoming-host", "127.0.0.1")
+        self.element("#waft-imap-port", "clear", {})
+        self.enter("#waft-imap-port", str(port))
+        host = """Array.from(document.querySelectorAll('label')).find(label =>
+            ['SMTP host','SMTP 主机'].includes(label.textContent.trim()))?.parentElement.querySelector('input')"""
+        self.control = "smtp_host"
+        self.perform(until(lambda: self.inspect(host), "smtp_field"), "value", {"text": "127.0.0.1"})
+        self.element("#waft-smtp-port", "clear", {})
+        self.enter("#waft-smtp-port", str(outgoing))
+        self.enter("#waft-account-email", mailbox)
+        self.enter("#waft-account-password", credential)
+        ready = """(() => {
+          const get = name => document.getElementById('waft-' + name);
+          return !get('receive-only').checked && get('incoming-protocol').value === 'imap' &&
+            get('incoming-host').value === '127.0.0.1' && get('incoming-security').value === 'tls' &&
+            get('imap-port').value === '%d' && get('smtp-port').value === '%d' &&
+            (%s).value === '127.0.0.1' && get('account-email').value === '%s' &&
+            get('account-password').type === 'password' && get('account-password').value.length === %d;
+        })()""" % (port, outgoing, host, mailbox, len(credential))
+        until(lambda: self.inspect(ready), "sender_form_not_bound", 5)
+        self.enter("#waft-account-password", "\ue007")
+        until(lambda: self.inspect("!document.getElementById('waft-account-password')"),
+              "old_client_did_not_save_sender", 40)
+        time.sleep(0.45)
 
 
 @contextmanager

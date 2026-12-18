@@ -19,6 +19,8 @@ from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_
 from profile_evidence import fixtures, snapshot
 from released_ui import StageError, require, until
 from windows_view import attached, control_port
+from windows_credential import verify_partial
+from auth_only import LoginOnly
 
 TRANSITION = runpy.run_path(str(SCRIPTS.parent / "gpui-transition.py"))
 phase = "isolation"
@@ -89,13 +91,13 @@ def old_install(setup, directory):
     return TRANSITION["nsis_language"]("0.4.8")
 
 
-def observe(binary, db, sync, baseline, name, restarted=False):
+def observe(binary, db, sync, baseline, name, outgoing, restarted=False):
     stage(name)
     if not restarted:
         sync.advance()
     with session(binary, db, restarted) as current:
         sync.wait(current, name)
-        require(check_profiles(db, sync.mail.port, stored) == sync.accounts, "accounts_changed")
+        require(check_profiles(db, sync.mail.port, stored, outgoing=outgoing) == sync.accounts, "accounts_changed")
         require(opened(current, db), "lost_window_or_database")
         if name == "gpui_reopen":
             second = subprocess.run([str(binary)], stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
@@ -111,7 +113,7 @@ def observe(binary, db, sync, baseline, name, restarted=False):
           f"forced={int(restarted)}", flush=True)
 
 
-def exercise(root, binary, db, mail, passwords, language):
+def exercise(root, binary, db, mail, passwords, language, smtp):
     stage("old_first_open")
     original = digest(binary)
     challenge = mail.advance()
@@ -121,17 +123,20 @@ def exercise(root, binary, db, mail, passwords, language):
                     [("demo-waftmail", "demo")], "profile_not_pristine")
         require(not stored(), "preexisting_credentials")
         with attached(port, first) as browser:
-            for index, email in enumerate(ACCOUNTS, 1):
-                stage(f"old_save_{index}")
-                browser.add_receive_only(email, passwords[email], mail.port)
+            sender, receiver = ACCOUNTS
+            stage("old_save_login_capable")
+            browser.add_login_only_fixture(sender, passwords[sender], mail.port, smtp.port)
+            require(smtp.success.is_set() and not smtp.failure.is_set(), "old_authentication")
+            stage("old_save_receive_only")
+            browser.add_receive_only(receiver, passwords[receiver], mail.port)
             stage("old_first_sync")
-            accounts = check_profiles(db, mail.port, stored)
+            accounts = check_profiles(db, mail.port, stored, outgoing=smtp.port)
             sync = first_sync(db, mail, accounts, challenge, first)
     sync.persisted()
     fixtures(db, sync.owner)
     baseline = snapshot(db)
-    observe(binary, db, sync, baseline, "old_cold")
-    print("old-ui ui_saved=2 dpapi_files=2 receive_only=2 cold_synced=2 indexed=4", flush=True)
+    observe(binary, db, sync, baseline, "old_cold", smtp.port)
+    print("old-ui ui_saved=2 dpapi_files=2 receive_only=1 cold_synced=2 indexed=4", flush=True)
     stage("passive_install")
     sync.advance()
     TRANSITION["passive_update"](root / "inspected" / "Waft_0.5.0_x64-setup.exe")
@@ -140,8 +145,11 @@ def exercise(root, binary, db, mail, passwords, language):
     require(digest(binary) != original, "no_new_executable")
     subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity", "production",
                     binary.as_posix()], timeout=40, capture_output=True, check=True)
-    observe(binary, db, sync, baseline, "gpui_first", restarted=True)
-    observe(binary, db, sync, baseline, "gpui_reopen")
+    observe(binary, db, sync, baseline, "gpui_first", smtp.port, restarted=True)
+    stage("dpapi_unavailable")
+    verify_partial(session, opened, binary, db, sync)
+    require(snapshot(db) == baseline, "changed_while_locked")
+    observe(binary, db, sync, baseline, "gpui_reopen", smtp.port)
     stage("rollback")
     folder = binary.parent
     uninstaller = folder / "uninstall.exe"
@@ -149,7 +157,7 @@ def exercise(root, binary, db, mail, passwords, language):
     require(not binary.exists() and snapshot(db) == baseline, "rollback_removed_profile")
     old_install(root / "previous" / "Waft_0.4.8_x64-setup.exe", folder)
     require(digest(binary) == original, "old_bytes_not_restored")
-    observe(binary, db, sync, baseline, "old_rollback")
+    observe(binary, db, sync, baseline, "old_rollback", smtp.port)
     require(sync.phases == 5 and not sync.pending and len(sync.messages) == 10, "incomplete_handover")
 
 
@@ -174,11 +182,12 @@ def main():
     passwords = {name: secrets.token_hex(16) for name in USERS}
     with loopback_tls() as tls, PasswordMail(tls, passwords) as mail:
         try:
-            exercise(root, binary, db, mail, passwords, language)
+            with LoginOnly(tls, ACCOUNTS[0], passwords[ACCOUNTS[0]]) as smtp:
+                exercise(root, binary, db, mail, passwords, language, smtp)
         finally:
             print("old-ui transport", mail.summary(), flush=True)
     print("old-ui release=0.4.8 nsis=inspection passive=1 rollback=0.4.8 indexed=10 profiles=2 "
-          "discovery=unverified oauth=unverified smtp=unverified signed=0 release_gate=unchanged", flush=True)
+          "discovery=unverified oauth=unverified smtp=old_auth_only signed=0 release_gate=unchanged", flush=True)
 
 
 if __name__ == "__main__":
