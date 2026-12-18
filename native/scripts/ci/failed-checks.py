@@ -477,6 +477,49 @@ def select_pr(event):
     return True
 
 
+def launch_check(run):
+    """Compare an actual main binary with a direct fix, without inventing a failed CI job."""
+    head = os.environ["GITHUB_SHA"]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    require(os.environ["GITHUB_REF_NAME"] == ACCEPTANCE and os.environ["GITHUB_EVENT_NAME"] == "push"
+            and repo == "peng2132/WaftMail", "Launch checks require the acceptance branch")
+    source = json.loads(fetch(f"runs/{run}"))
+    parent = source["head_sha"]
+    require(source["id"] == run and source["event"] == "push" and source["head_branch"] == "main"
+            and source["path"] == ".github/workflows/ci.yml" and source["conclusion"] == "success"
+            and source["head_repository"]["full_name"] == repo and commit_info(head)[1] == [parent],
+            "Expected a direct child of successful main CI")
+    changed = changed_paths(parent, head)
+    product = {"native/apps/waftmail/src/main.rs", "native/apps/waftmail/src/system/single_instance.rs"}
+    require(changed & product and "native/apps/waftmail/tests/system_e2e.rs" in changed
+            and changed <= product | {"native/apps/waftmail/tests/system_e2e.rs", "native/scripts/ci/window-tests.txt",
+                                      "native/scripts/ci/check-locked-start.py", ".github/workflows/native.yml",
+                                      "native/scripts/ci/failed-checks.py", "native/scripts/ci/test_failed_checks.py"},
+            "Expected an isolated launch fix and its regression case")
+    runner, target = PLATFORMS["Linux (x64)"]
+    name = f"waftmail-native-{target}"
+    items = json.loads(fetch(f"runs/{run}/artifacts?name={name}"))["artifacts"]
+    require(len(items) == 1 and items[0]["name"] == name and not items[0]["expired"], "Missing launch baseline")
+    item = items[0]
+    origin = item["workflow_run"]
+    require(origin["id"] == run and origin["head_sha"] == parent and origin["head_branch"] == "main"
+            and origin["head_repository_id"] == origin["repository_id"]
+            and type(item["id"]) is int and item["id"] > 0
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"]), "Unverified launch baseline")
+    cases = ["a_busy_profile_without_a_listener_is_not_opened_again",
+             "a_second_launch_on_the_same_data_directory_hands_over_to_the_first"]
+    units = ["system::single_instance::tests::" + case for case in (
+        "a_second_claim_on_the_same_folder_is_handed_to_the_first",
+        "a_failed_address_publish_does_not_release_the_data_lock", "a_lock_file_error_stops_the_claim")]
+    row = dict(name="Linux (x64)", runner=runner, target=target, launch_artifact=str(item["id"]),
+               launch_digest=item["digest"], windows=True, targets=["system_e2e"], cases=cases, unit=True,
+               units=[dict(package="waftmail-native", target="bin", cases=units)])
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("matrix=" + json.dumps({"include": [row]}), file=out)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(f"Duplicate launch only, Linux. Main binary from {run}. No PR or release coverage.", file=out)
+
+
 def plan():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     if os.environ.get("GPUI_PR_PROBE") == "true":
@@ -485,6 +528,13 @@ def plan():
             print("requested=" + str(requested).lower(), file=out)
         return
     message = event["head_commit"]["message"]
+    if "GPUI-Launch-Check:" in message:
+        match = re.fullmatch(r"GPUI-Launch-Check: ([1-9][0-9]*)", message.rstrip().splitlines()[-1])
+        require(match and message.count("GPUI-Launch-Check:") == 1 and not any(
+            tag in message for tag in (PR_RETRY, "GPUI-Retry:", "GPUI-Gaps:", "GPUI-Inspect:")),
+            "Expected a single launch check on the last line")
+        require(required_pr_run() is None, "PR CI already owns this commit")
+        return launch_check(int(match[1]))
     if PR_RETRY in message:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
             print("Only PR CI can process GPUI-PR-Retry. No push retries selected.", file=out)

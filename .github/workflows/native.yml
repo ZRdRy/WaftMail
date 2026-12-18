@@ -143,9 +143,12 @@ jobs:
     uses: ./.github/workflows/gpui-candidate.yml
 
   regression:
-    name: ${{ matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}
+    name: ${{ matrix.launch_artifact && 'Duplicate launch' || matrix.gaps && 'Open checks' || 'Failed checks' }} · ${{ matrix.name }}
     needs: select
     if: needs.select.outputs.matrix != ''
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
@@ -294,6 +297,20 @@ jobs:
       - name: Verify preformatted mail in both themes and both affected widths at 1x
         if: "!cancelled() && contains(matrix.gaps, 'pre')"
         run: bash scripts/ci/check-preformatted.sh
+      - name: Fetch the checked parent binary for the duplicate launch comparison
+        if: matrix.launch_artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.launch_artifact }}
+          DIGEST: ${{ matrix.launch_digest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          baseline="$RUNNER_TEMP/launch-baseline.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$baseline"
+          printf '%s  %s\n' "${DIGEST#sha256:}" "$baseline" | sha256sum --check --status
+      - name: Confirm that the parent opens a locked empty profile
+        if: matrix.launch_artifact
+        run: scripts/ci/x11-session.sh python3 -B scripts/ci/check-locked-start.py "$RUNNER_TEMP/launch-baseline.zip"
       - name: Test the mail core, reader, editor and app
         id: unit
         if: matrix.unit

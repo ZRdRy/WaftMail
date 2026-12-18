@@ -5,11 +5,11 @@
 //!
 //! Scoped to the `--data-dir`: the first instance holds a lock on `native-instance.lock` there
 //! and listens on a loopback port it writes, with a random token, to `native-instance`. A
-//! launch on another data directory, or the shipping app, never meets it. The sample mailbox
-//! (no data directory) is not limited.
+//! launch on another data directory never meets it. The sample mailbox (no data directory)
+//! is not limited. Older Tauri builds do not participate in this lock.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,9 +19,8 @@ use super::{send, SystemEvent};
 const LOCK_FILE: &str = "native-instance.lock";
 const ADDRESS_FILE: &str = "native-instance";
 
-/// The first instance: its lock, its listener and the token a second launch must bring.
+/// The optional handover channel. Losing this channel must never release the data lock.
 pub struct Instance {
-    _lock: File,
     listener: TcpListener,
     token: String,
 }
@@ -29,56 +28,49 @@ pub struct Instance {
 /// What a launch found.
 pub enum Claim {
     /// This is the first instance.
-    First(Instance),
+    First { lock: File, instance: Option<Instance> },
     /// Another instance holds the data directory and was told about this launch.
     Handed,
-    /// Neither: run on (no data directory, or the lock could not be read).
-    Alone,
+    /// Another process still owns the directory but could not acknowledge the handover.
+    Busy,
 }
 
 fn token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Claims `data_dir` for this process, or hands the launch to the process that has it.
-pub fn claim(data_dir: Option<&Path>, minimized: bool) -> Claim {
-    let Some(dir) = data_dir else { return Claim::Alone };
-    // The installed app's folders are refused before anything is created there (main.rs),
-    // except this build's own with no `--data-dir` (the production identity's, identity.rs).
-    if dir.components().any(|c| c.as_os_str().to_string_lossy().starts_with("app.waftmail"))
-        && !crate::identity::is_default_data_dir(dir)
-    {
-        return Claim::Alone;
-    }
-    if std::fs::create_dir_all(dir).is_err() {
-        return Claim::Alone;
-    }
-    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)) else {
-        return Claim::Alone;
-    };
+/// The caller checks and resolves the data directory before opening any file here.
+pub fn claim(dir: &Path, minimized: bool) -> io::Result<Claim> {
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE))?;
     match lock.try_lock() {
-        Ok(()) => {
-            let Ok(listener) = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))) else { return Claim::Alone };
-            let Ok(address) = listener.local_addr() else { return Claim::Alone };
-            let token = token();
-            // Written whole, then renamed into place: a second launch never reads half of it.
-            let partial = dir.join(format!("{ADDRESS_FILE}.partial"));
-            if std::fs::write(&partial, format!("{} {token}", address.port())).is_err()
-                || std::fs::rename(&partial, dir.join(ADDRESS_FILE)).is_err()
-            {
-                return Claim::Alone;
-            }
-            Claim::First(Instance { _lock: lock, listener, token })
-        }
+        Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             if hand_over(dir, minimized).is_ok() {
-                Claim::Handed
-            } else {
-                Claim::Alone
+                return Ok(Claim::Handed);
+            }
+            // The owner might have exited during handover. Starting is safe only
+            // after actually acquiring the lock, including on a slow first launch.
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(Claim::Busy),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
             }
         }
-        Err(_) => Claim::Alone,
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
     }
+    let instance = publish(dir).inspect_err(|e| eprintln!("Waft launch handover unavailable: {}", e.kind())).ok();
+    Ok(Claim::First { lock, instance })
+}
+
+fn publish(dir: &Path) -> io::Result<Instance> {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let address = listener.local_addr()?;
+    let token = token();
+    // Written whole, then renamed into place: a second launch never reads half of it.
+    let partial = dir.join(format!("{ADDRESS_FILE}.partial"));
+    std::fs::write(&partial, format!("{} {token}", address.port()))?;
+    std::fs::rename(&partial, dir.join(ADDRESS_FILE))?;
+    Ok(Instance { listener, token })
 }
 
 /// Tells the first instance about this launch: `show`, or `background` for `--minimized`.
@@ -126,12 +118,10 @@ impl Instance {
     /// Listens for later launches for the rest of the run: each shows the window (as the
     /// desktop's plugin callback does) unless it asked for the background.
     pub fn listen(self) {
-        let Instance { _lock, listener, token } = self;
-        std::thread::Builder::new()
+        let Instance { listener, token } = self;
+        if let Err(error) = std::thread::Builder::new()
             .name("waft-single-instance".into())
             .spawn(move || {
-                // The lock lives as long as this thread, which is the whole run.
-                let _lock = _lock;
                 for stream in listener.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut reader = BufReader::new(&stream);
@@ -147,7 +137,9 @@ impl Instance {
                     }
                 }
             })
-            .ok();
+        {
+            eprintln!("Waft launch listener unavailable: {}", error.kind());
+        }
     }
 }
 
@@ -166,9 +158,9 @@ mod tests {
 
     #[test]
     fn a_second_claim_on_the_same_folder_is_handed_to_the_first() {
-        let dir = std::env::temp_dir().join(format!("waft-single-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let Claim::First(first) = claim(Some(&dir), false) else { panic!("the first claim must win") };
+        let dir = std::env::temp_dir().join(format!("waft-single-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let Claim::First { lock, instance: Some(first) } = claim(&dir, false).unwrap() else { panic!("the first claim must win") };
         let token = first.token.clone();
         let listener = first.listener.try_clone().unwrap();
         // The first instance answers one launch.
@@ -180,12 +172,39 @@ mod tests {
             (&stream).write_all(b"ok\n").unwrap();
             wish
         });
-        assert!(matches!(claim(Some(&dir), true), Claim::Handed));
+        assert!(matches!(claim(&dir, true).unwrap(), Claim::Handed));
         assert_eq!(answered.join().unwrap(), Some(false));
         // Another folder is another instance.
         let other = dir.join("other");
-        assert!(matches!(claim(Some(&other), false), Claim::First(_)));
+        std::fs::create_dir(&other).unwrap();
+        assert!(matches!(claim(&other, false).unwrap(), Claim::First { .. }));
         drop(first);
+        drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_address_publish_does_not_release_the_data_lock() {
+        let dir = std::env::temp_dir().join(format!("waft-no-listener-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let partial = dir.join(format!("{ADDRESS_FILE}.partial"));
+        std::fs::create_dir(&partial).unwrap();
+        let Claim::First { lock, instance: None } = claim(&dir, false).unwrap() else { panic!("expected lock only") };
+        std::fs::remove_dir(partial).unwrap();
+        let contender = std::fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)).unwrap();
+        assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(lock);
+        assert!(matches!(claim(&dir, false).unwrap(), Claim::First { instance: Some(_), .. }));
+        drop(contender);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lock_file_error_stops_the_claim() {
+        let dir = std::env::temp_dir().join(format!("waft-lock-error-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(LOCK_FILE)).unwrap();
+        assert!(claim(&dir, false).is_err());
+        assert!(!dir.join(ADDRESS_FILE).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
