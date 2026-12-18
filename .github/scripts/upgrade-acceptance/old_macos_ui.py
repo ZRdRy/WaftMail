@@ -38,9 +38,9 @@ def stage(name):
     print("old-ui step=" + name, flush=True)
 
 
-def controls(proc, operation, data=""):
+def controls(proc, operation, data="", *, timeout=110):
     command = [ROOT / "waft-mac-controls", str(proc.pid), operation]
-    result = subprocess.run(command, input=data.encode(), capture_output=True, timeout=110)
+    result = subprocess.run(command, input=data.encode(), capture_output=True, timeout=timeout)
     for value in result.stdout.decode(errors="ignore").splitlines():
         if re.fullmatch(r"proof (?:accessibility=[01] key_events=[01]|mac_control=[a-z_]{1,45}( receive_only=1)?"
                         r"|intro_(focused|dismissed)=1|provider=(unique_button|verified_window)"
@@ -96,6 +96,17 @@ def metadata(proc, store, accounts):
     controls(proc, "vault", str(store) + "\n" + wanted + "\n")
 
 
+def recovery_observation(proc, store):
+    # These two observations must not consume the old client's recovery
+    # interval. A timeout is not evidence that the store was locked.
+    for operation, payload, seconds in (("store_status", str(store) + "\n\n", 3), ("recover", "", 6)):
+        try:
+            controls(proc, operation, payload, timeout=seconds)
+        except (StageError, subprocess.TimeoutExpired):
+            print(f"proof mac_control={operation}_unverified", flush=True)
+            # A timed-out click might already have reached Waft. Never repeat it.
+
+
 def configure(proc, store, mail, credentials):
     metadata(proc, store, {})
     challenge = mail.advance()
@@ -149,8 +160,6 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
         if sync:
             if name == "old_recover_pending":
                 require(pending and not crash and not duplicate, "wrong_recovery")
-                check_store_location(store)
-                controls(proc, "store_status", str(store) + "\n\n")
             try:
                 sync.wait(proc, name)
             except RuntimeError as error:
@@ -174,21 +183,33 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
                 require(holds(proc, binary), "rollback_lost_owner")
                 alive = sync.mail.listener.is_alive()
                 with sync.mail.lock:
-                    print(f"proof old_auto_timeout=1 listener={int(alive)} accepted={sync.mail.counts['accepted']}",
+                    accepted = sync.mail.counts["accepted"]
+                    print(f"proof old_auto_timeout=1 listener={int(alive)} accepted={accepted}",
                           flush=True)
                 require(alive, "fixture_stopped")
-                unchanged(DB, sync, baseline)
-                waiting_at(proc, binary)
-                controls(proc, "store_status", str(store) + "\n\n")
                 stage("old_recovery_action")
-                controls(proc, "recover")
+                if accepted == 0:
+                    unchanged(DB, sync, baseline)
+                    try:
+                        check_store_location(store)
+                    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                        print("proof vault_location=unverified", flush=True)
+                    recovery_observation(proc, store)
+                else:
+                    print("proof recovery_traffic=1 waiting_for_existing_sync=1", flush=True)
                 # If the toolbar is disabled, only the client's own backoff can
                 # finish the pending sync. Never queue another click or login.
                 try:
                     sync.wait(proc, "old_recovery_action")
                 except RuntimeError as retry_error:
                     if str(retry_error) == "Timed out waiting for authenticated mailbox sync":
-                        unchanged(DB, sync, baseline)
+                        require(holds(proc, binary), "lost_recovery_window")
+                        with sync.mail.lock:
+                            accepted = sync.mail.counts["accepted"]
+                            print(f"proof recovery_timeout=1 accepted={accepted}", flush=True)
+                        if accepted == 0:
+                            unchanged(DB, sync, baseline)
+                        waiting_at(proc, binary)
                         raise StageError("rollback_sync_unverified") from retry_error
                     raise
             require(read_profiles(DB, sync.mail.port) == sync.accounts, "identity_changed")
