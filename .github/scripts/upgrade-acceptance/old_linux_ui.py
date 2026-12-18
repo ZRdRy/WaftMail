@@ -18,7 +18,7 @@ from candidate_mail import USERS
 from candidate_sync import check_runner, prepare_secret_service, read
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from candidate_tls import loopback_tls
-from profile_evidence import fixtures, snapshot
+from profile_evidence import fixtures, snapshot as specimen_snapshot
 from auth_only import LoginOnly, refusal
 from interrupted_fetch import InterruptedMail
 import mounted
@@ -29,6 +29,11 @@ APPIMAGE = os.environ.get("WAFT_DELIVERY") == "AppImage"
 RECOVERY = os.environ.get("WAFT_FAULTS") == "1"
 TRANSFER = os.environ.get("WAFT_FAULTS") == "2"
 CHECK_SENDER = TRANSFER and os.environ.get("WAFT_INBOX_ONLY") != "1"
+DRAFT = os.environ.get("WAFT_FAULTS") == "4"
+if DRAFT:
+    from ui_draft import snapshot, save_linux
+else:
+    snapshot = specimen_snapshot
 
 
 def stage(name):
@@ -125,11 +130,17 @@ def exercise(binary, db, mail, credentials, smtp):
         stage("old_first_sync")
         accounts = profiles(db, mail)
         sync = first_sync(db, mail, accounts, challenge, first)
+        if DRAFT:
+            stage("old_editor")
+            baseline = save_linux(browser, db, accounts)
     stage("stop")
     until(lambda: not running(binary), "old_process_still_live", 25)
     sync.persisted()
-    fixtures(db, sync.owner)
-    baseline = snapshot(db)
+    if DRAFT:
+        require(snapshot(db) == baseline, "changed_at_old_exit")
+    else:
+        fixtures(db, sync.owner)
+        baseline = snapshot(db)
     sync.advance()
     # Start the installed application without automation or a WebDriver.
     stage("old_cold_start")
@@ -229,8 +240,11 @@ def probe(binary, db, sync, baseline, name, force=False, advance=True):
     until(lambda: not running(binary), "process_not_stopped")
     sync.persisted()
     require(snapshot(db) == baseline, "local_data_changed")
-    print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
-          f"forced={int(force)}", flush=True)
+    if DRAFT:
+        print(f"proof editor_snapshot={name} unchanged=1 staged=1 recipients=0", flush=True)
+    else:
+        print(f"upgrade phase={name} accounts=2 unchanged=1 drafts=1 uncertain=1 attachment_copies=2 "
+              f"forced={int(force)}", flush=True)
 
 
 def run():

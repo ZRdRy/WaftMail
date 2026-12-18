@@ -103,3 +103,22 @@ def open_editor(browser, db):
     one(browser, COMPOSE, "no_compose_control")
     browser.click(COMPOSE)
     print("proof compose_open_requested=1", flush=True)
+
+
+def save_linux(browser, db, accounts):
+    """Use only the new window in this isolated old WebKit session."""
+    original = browser.request("GET", "/window")
+    require(browser.request("GET", "/window/handles") == [original], "ambiguous_session")
+    open_editor(browser, db)
+
+    def new_window():
+        opened = browser.request("GET", "/window/handles")
+        require(original in opened and len(opened) <= 2, "unexpected_windows")
+        return next((h for h in opened if h != original), None)
+
+    editor = until(new_window, "missing_editor_window", 30)
+    browser.request("POST", "/window", {"handle": editor})
+    require(browser.request("GET", "/window") == editor, "not_editor")
+    require(browser.inspect("['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost']"
+                            ".includes(location.protocol+'//'+location.host)"), "wrong_origin")
+    return write(browser, db, accounts)

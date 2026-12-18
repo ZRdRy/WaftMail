@@ -11,7 +11,7 @@ test "${GITHUB_EVENT_NAME:-}" = push
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${TAURI_SIGNING_PRIVATE_KEY:-}"
 test "$(id -u)" -ne 0
-[[ "${FAULTS:-}" == 0 || "$FAULTS" == 1 || "$FAULTS" == 2 ]]
+[[ "${FAULTS:-}" == 0 || "$FAULTS" == 1 || "$FAULTS" == 2 || "$FAULTS" == 4 ]]
 [[ "$INBOX_ONLY" == 0 || ( "$INBOX_ONLY" == 1 && "$FAULTS" == 2 ) ]]
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/waft-private.XXXXXXXX")

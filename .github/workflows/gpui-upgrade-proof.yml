@@ -64,7 +64,8 @@ jobs:
         ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-linux-inbox') ||
             contains(github.event.head_commit.message, '+transfer-inbox')) && '1' || '0' }}
       FAULTS: >-
-        ${{ (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-') ||
+        ${{ contains(github.event.head_commit.message, '+draft') && '4' ||
+            (contains(github.event.head_commit.message, 'Upgrade-Proof: transfer-') ||
             contains(github.event.head_commit.message, '+transfer')) && '2' ||
             contains(github.event.head_commit.message, '+recovery') && '1' || '0' }}
     runs-on: ubuntu-24.04
