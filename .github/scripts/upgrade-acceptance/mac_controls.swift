@@ -324,16 +324,35 @@ if CommandLine.arguments[2] == "recover" {
           app.executableURL?.lastPathComponent == "Waft" else { stop("recovery_owner") }
     let labels = ["Sync mail", "同步邮箱", "同步信箱", "Sincronizar correo",
                   "Synchroniser le courrier", "メールを同期"]
-    let matches = controls().filter { node in
-        text(node, "AXRole") == "AXButton" &&
+    // Like provisioning, let the verified Waft window expose its web view.
+    // Never activate a system prompt or press a guessed toolbar position.
+    _ = app.activate(options: [])
+    let deadline = ProcessInfo.processInfo.systemUptime + 3.5
+    var reason = "recovery_no_window"
+    repeat {
+        sleepBriefly(0.2)
+        guard !app.isTerminated else { stop("recovery_terminated") }
+        let buttons = controls().filter { text($0, "AXRole") == "AXButton" }
+        let matches = buttons.filter { node in
             ["AXTitle", "AXDescription"].contains(where: { labels.contains(text(node, $0)) })
-    }
-    if matches.count != 1 || attribute(matches[0], "AXEnabled") as? Bool != true {
-        print(matches.count == 1 ? "proof mac_control=recovery_disabled" : "proof mac_control=recovery_unavailable")
-        exit(0)
-    }
-    press(matches[0], "recover")
-    print("proof mac_control=recovery_pressed")
+        }
+        guard matches.count < 2 else { stop("recovery_ambiguous") }
+        if let button = matches.first {
+            guard attribute(button, "AXEnabled") as? Bool == true else {
+                print("proof mac_control=recovery_disabled")
+                exit(0)
+            }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(button, &owner) == .success, owner == pid,
+                  app.isActive else { stop("recovery_owner") }
+            press(button, "recover")
+            print("proof mac_control=recovery_pressed")
+            exit(0)
+        }
+        if !buttons.isEmpty { reason = "recovery_no_match" }
+        else if attribute(root, "AXMainWindow") != nil { reason = "recovery_no_buttons" }
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    print("proof mac_control=" + reason)
     exit(0)
 }
 

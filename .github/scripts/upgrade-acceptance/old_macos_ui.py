@@ -175,6 +175,14 @@ def observe(binary, sync, store, baseline, name, *, crash=False, duplicate=False
                     require(proc.wait(timeout=15) == -9, "no_forced_exit")
                     print("proof gpui_auth=0 gpui_sync=0 forced=1", flush=True)
                     raise NoConnection() from error
+                if name == "old_recovery_cold":
+                    require(holds(proc, binary), "cold_window_lost")
+                    with sync.mail.lock:
+                        accepted = sync.mail.counts["accepted"]
+                    print(f"proof cold_recovery_timeout=1 accepted={accepted}", flush=True)
+                    if accepted == 0:
+                        unchanged(DB, sync, baseline)
+                    raise StageError("cold_rollback_sync_unverified") from error
                 if name != "old_recover_pending":
                     raise
                 # The initial observation remains a timeout. Test recovery separately
@@ -362,7 +370,23 @@ def exercise(stack):
         # This is the old application consuming the outstanding challenge,
         # followed by a different cold start with entirely fresh subjects.
         unchanged(DB, sync, baseline)
-        missed = observe(binary, sync, store, baseline, "old_recover_pending", pending=True)
+        try:
+            missed = observe(binary, sync, store, baseline, "old_recover_pending", pending=True)
+        except StageError as error:
+            # One distinct cold-relaunch recovery scenario. Neither the initial
+            # miss nor a failed action can be converted to a pass. Do not
+            # regenerate the pending mail or touch any Keychain setting.
+            if str(error) != "rollback_sync_unverified":
+                raise
+            require(alone(binary) and digest(binary) == original, "old_restart_precondition")
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", legacy],
+                           timeout=35, capture_output=True, check=True)
+            require(inspect_identity(legacy) == old_team, "old_restart_identity")
+            unchanged(DB, sync, baseline)
+            missed = True
+            observe(binary, sync, store, baseline, "old_recovery_cold", pending=True)
+            require(sync.phases == 3 and not sync.pending and len(sync.messages) == 6, "cold_not_recovered")
+            print("proof old_cold_recovered=1 same_challenge=1 indexed=6 previous_timeout=1", flush=True)
         observe(binary, sync, store, baseline, "old_rollback")
         require(sync.phases == 4 and not sync.pending and len(sync.messages) == 8, "incomplete_rollback")
         print("proof rollback_recovered=1 original_signer=1 indexed=8 profiles=2 gpui_sync=0", flush=True)
