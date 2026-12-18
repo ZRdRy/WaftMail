@@ -67,17 +67,28 @@ def snapshot(db, *, saving=False):
     return row, meta
 
 
-def write(browser, db, accounts):
+def write(browser, db, accounts, *, check_editor=None):
+    if sys.platform == "linux":
+        require(check_editor is not None, "missing_editor_guard")
+        check_editor()
     one(browser, TITLE, "no_subject_field")
     one(browser, EDITOR, "no_editor")
     one(browser, PICKER, "no_file_control")
+    if check_editor:
+        check_editor()
     browser.enter(TITLE, SUBJECT)
+    if check_editor:
+        check_editor()
     browser.enter(EDITOR, BODY)
     # Select only this guest's isolated synthetic file. No address input, key
     # chords, send button, programmatic IPC calls or mail delivery are involved.
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as private:
         path = Path(private) / NAME
         path.write_bytes(PAYLOAD)
+        if check_editor:
+            check_editor()
+            one(browser, PICKER, "changed_picker")
+            check_editor()
         browser.control = "choose_fixture"
         node = browser.inspect("document.querySelector(" + json.dumps(PICKER) + ")")
         require(node, "no_file_element")
@@ -109,6 +120,18 @@ def save_linux(browser, db, accounts):
     """Use only the new window in this isolated old WebKit session."""
     original = browser.request("GET", "/window")
     require(browser.request("GET", "/window/handles") == [original], "ambiguous_session")
+    # pageLoadStrategy is "none". A newly published handle may still be at
+    # about:blank. Do not inspect controls or provide a file until navigation
+    # to the same bundled origin as the original window has finished.
+    def document(origin=None):
+        current = browser.request("GET", "/url")
+        if current in ("", "about:blank"):
+            return None
+        matched = re.fullmatch(r"(tauri://localhost|https?://tauri\.localhost)(?:/(?:index\.html)?)?", current)
+        require(matched and (not origin or matched[1] == origin), "wrong_origin")
+        return matched[1] if browser.inspect("document.readyState === 'complete'") else None
+
+    origin = until(document, "main_navigation")
     open_editor(browser, db)
 
     def new_window():
@@ -118,7 +141,14 @@ def save_linux(browser, db, accounts):
 
     editor = until(new_window, "missing_editor_window", 30)
     browser.request("POST", "/window", {"handle": editor})
-    require(browser.request("GET", "/window") == editor, "not_editor")
-    require(browser.inspect("['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost']"
-                            ".includes(location.protocol+'//'+location.host)"), "wrong_origin")
-    return write(browser, db, accounts)
+    def ready():
+        require(browser.request("GET", "/window") == editor and new_window() == editor, "not_editor")
+        return document(origin) == origin
+
+    until(ready, "editor_navigation", 30)
+    print("proof draft_same_origin=1", flush=True)
+
+    def bound():
+        require(ready(), "editor_changed")
+
+    return write(browser, db, accounts, check_editor=bound)
