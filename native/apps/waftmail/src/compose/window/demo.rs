@@ -105,6 +105,34 @@ impl ComposeWindow {
                 }
             }
             "send-empty" => self.send(window, cx),
+            // The body's / menu (window/slash.rs): `/` typed on the empty body, and `ai` typed
+            // after it, a key at a time as typing arrives; `slash-e2e` is its end-to-end run.
+            // The pointer resting on 存草稿 (`tip`) or on 舍弃 (`tip-discard`), by the window's
+            // right edge, until its tooltip shows: one line, in Chinese too.
+            "tip" | "tip-discard" => {
+                let x = if part_of(demo) == "tip" { 547. } else { 470. };
+                cx.spawn_in(window, async move |_, cx| {
+                    for nudge in [0., 1.] {
+                        cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                        let position = gpui::point(gpui::px(x + nudge), gpui::px(616.));
+                        let moved = gpui::MouseMoveEvent { position, pressed_button: None, modifiers: gpui::Modifiers::default() };
+                        let _ = cx.update(|window, cx| _ = window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx));
+                    }
+                })
+                .detach();
+            }
+            "slash-e2e" => self.run_slash_e2e(window, cx),
+            // The body's `/` menu: itself, with `ai` typed, or with a family's list open.
+            "slash" | "slash-ai" | "slash-rewrite" | "slash-templates" => {
+                self.type_body("/", window, cx);
+                let part = part_of(demo).to_owned();
+                cx.defer_in(window, move |this, window, cx| match part.as_str() {
+                    "slash-ai" => this.type_body("ai", window, cx),
+                    "slash-rewrite" => this.slash_open(super::slash::Sub::Rewrite, window, cx),
+                    "slash-templates" => this.slash_open(super::slash::Sub::Templates, window, cx),
+                    _ => {}
+                });
+            }
             // The app's end-to-end run (app/mail.rs `mail-e2e`): a reply with Cc, Bcc and an
             // attachment, sent with any warning accepted; `send-as-is` sends what the window
             // opened with (a draft back from 撤销发送).
@@ -300,6 +328,15 @@ impl ComposeWindow {
     pub(crate) fn focus_subject(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.subject.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    /// Types into the body as the platform's text input does.
+    pub(crate) fn type_body(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        self.editor.update(cx, |editor, cx| {
+            editor.focus(window, cx);
+            editor.replace_text_in_range(None, text, window, cx);
+        });
     }
 
     /// Simulate a platform input method marking, then cancelling, a Chinese candidate.

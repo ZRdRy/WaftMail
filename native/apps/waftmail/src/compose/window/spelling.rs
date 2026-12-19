@@ -69,12 +69,14 @@ impl ComposeWindow {
     /// After the body changed or its selection moved: the underlines follow the edit, typing
     /// is checked (a substitution goes in as an edit of its own) and a selection leaving words
     /// checks them. Then the editor gets the underlines to draw.
-    pub(super) fn body_spelling_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns the text typed since the last time, for what else reads the typing (`slash`).
+    pub(super) fn body_spelling_update(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let window_id = window.window_handle().window_id();
         let (text, selection, typed) = self.editor.update(cx, |editor, _| {
             let (text, selection) = editor.input_text();
             (text, selection, editor.take_typed())
         });
+        let just_typed = typed.clone();
         let state = &mut self.body_spelling;
         let edited = text != state.text;
         if edited {
@@ -112,6 +114,7 @@ impl ComposeWindow {
             self.editor.update(cx, |editor, cx| editor.replace_input_range(range, &with, window, cx));
         }
         self.body_spelling_show(cx);
+        just_typed
     }
 
     /// Leaving the body checks the words the selection is in.

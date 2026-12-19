@@ -11,11 +11,12 @@ use crate::app::WaftApp;
 use crate::compose::exact::exact_box;
 use crate::widgets::{icon, tabular_nums};
 
-const ENGINES: [(&str, &str); 5] = [
+const ENGINES: [(&str, &str); 6] = [
     ("google", "Google 翻译（免配置 · 免费）"),
+    ("bing", "微软翻译（免配置 · 免费）"),
     ("ai", "复用当前「AI 助手」（术语更自然）"),
     ("deepl", "DeepL API（需 API Key）"),
-    ("microsoft", "微软翻译 Azure Translator"),
+    ("microsoft", "微软翻译 Azure Translator（需密钥）"),
     ("custom_llm", "自定义 OpenAI 兼容模型"),
 ];
 
@@ -185,6 +186,15 @@ impl WaftApp {
                 .line_height(px(19.5))
                 .text_color(t.ink_2)
                 .child(lang.t("客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。")),
+            "bing" => div()
+                .rounded(px(10.))
+                .bg(p.bg)
+                .px(px(12.))
+                .py(px(10.))
+                .text_size(px(12.))
+                .line_height(px(19.5))
+                .text_color(t.ink_2)
+                .child(lang.t("客户端自动按段落切分邮件正文，直连微软翻译（必应），翻译后原位还原链接、加粗与图片，无需填写任何密钥。")),
             "ai" => div()
                 .rounded(px(10.))
                 .bg(p.bg)

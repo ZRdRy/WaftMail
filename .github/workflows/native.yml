@@ -60,9 +60,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The selector's own checks read the release gate's script too
+          # (test_failed_workflow.py, main-ci-state.sh).
           sparse-checkout: |
             native/scripts/ci
             .github/workflows
+            .github/scripts
           # Verify the actual fix parent, including one selector-only rollout.
           fetch-depth: 3
       - name: Check retry selection on synthetic failures

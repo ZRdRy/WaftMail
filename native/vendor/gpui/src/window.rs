@@ -4745,6 +4745,17 @@ impl Window {
                 size: self.viewport_size(),
             };
 
+            // Over its element when the element's bounds are known, kept inside the window.
+            let source = tooltip_request.tooltip.source_bounds.as_ref().map(|bounds| bounds.get());
+            if let Some(source) = source.filter(|source| source.size.width > Pixels::ZERO) {
+                let (gap, margin) = (px(6.), px(4.));
+                let centred = source.center().x - tooltip_size.width / 2.;
+                let furthest = cmp::max(margin, window_bounds.right() - tooltip_size.width - margin);
+                tooltip_bounds.origin.x = cmp::min(cmp::max(centred, margin), furthest);
+                let above = source.top() - tooltip_size.height - gap;
+                tooltip_bounds.origin.y = if above >= margin { above } else { source.bottom() + gap };
+            }
+
             if tooltip_bounds.right() > window_bounds.right() {
                 let new_x = mouse_position.x - tooltip_bounds.size.width - px(1.);
                 if new_x >= Pixels::ZERO {

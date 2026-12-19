@@ -1,6 +1,6 @@
 //! The reader's own interactions around the mail body, as the WebView reader has them:
 //!
-//! - the text menu: 复制 / 翻译 / 问 AI / 复制并打开必应翻译 for the selected text, opened by a
+//! - the text menu: 复制 / 翻译 / 问 AI for the selected text, opened by a
 //!   right click (or Control-click) on the selection, the ContextMenu key or Shift+F10 in the
 //!   body. 复制 copies, 翻译 and 问 AI open the selection's panel (`reader/translation_panel.rs`);
 //! - the keys of the focused body (the frame's `keydown` listener in SandboxedEmailFrame.tsx):
@@ -164,18 +164,14 @@ enum TextAction {
     Copy,
     Translate,
     AskAi,
-    CopyAndOpenBing,
 }
 
-const ITEMS: [(TextAction, &str, &str); 4] = [
+/// Microsoft's translation is one of 翻译's engines (设置 → 翻译), not an entry here.
+const ITEMS: [(TextAction, &str, &str); 3] = [
     (TextAction::Copy, "copy", "复制"),
     (TextAction::Translate, "languages", "翻译"),
     (TextAction::AskAi, "sparkles", "问 AI"),
-    (TextAction::CopyAndOpenBing, "external-link", "复制并打开必应翻译"),
 ];
-// Keep the selection out of URLs, browser history and automatic provider requests.
-// Only the user can paste the copied text into the external translator.
-const BING_TRANSLATOR: &str = "https://www.bing.com/translator";
 /// `min-w-32`.
 const MENU_MIN_W: f32 = 128.;
 /// 1px border and `p-1` on each side.
@@ -388,13 +384,10 @@ impl WaftApp {
         // Escape and 复制 give the focus back to the reader; the panels take it in the app.
         self.close_text_menu(true, window, cx);
         match action {
-            TextAction::Copy | TextAction::CopyAndOpenBing => {
+            TextAction::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let title = self.lang.t("已复制");
                 self.toast_for(toast::ToastKind::Success, title, None, std::time::Duration::from_millis(1000), cx);
-                if action == TextAction::CopyAndOpenBing {
-                    cx.open_url(BING_TRANSLATOR);
-                }
             }
             TextAction::Translate => self.open_translation_panel(text, anchor, &source, window, cx),
             TextAction::AskAi => self.open_text_panel(translation_panel::PanelKind::Ai, text, anchor, &source, window, cx),
@@ -700,18 +693,14 @@ mod tests {
     use super::{place, toolbar_background};
 
     #[test]
-    fn bing_requires_its_own_action_and_opens_a_blank_translator() {
-        use super::{TextAction, BING_TRANSLATOR, ITEMS};
+    fn the_text_menu_copies_translates_and_asks_ai_and_opens_no_website() {
+        use super::{TextAction, ITEMS};
         use crate::i18n::Lang;
-        assert_eq!(ITEMS.map(|entry| entry.0), [
-            TextAction::Copy, TextAction::Translate, TextAction::AskAi, TextAction::CopyAndOpenBing,
-        ]);
-        let url = url::Url::parse(BING_TRANSLATOR).unwrap();
-        assert_eq!(url.origin().ascii_serialization(), "https://www.bing.com");
-        assert_eq!(url.path(), "/translator");
-        assert!(url.query().is_none() && url.fragment().is_none());
+        assert_eq!(ITEMS.map(|entry| entry.0), [TextAction::Copy, TextAction::Translate, TextAction::AskAi]);
         for lang in [Lang::En, Lang::ZhHant, Lang::Es, Lang::Fr, Lang::Ja] {
-            assert_ne!(lang.t(ITEMS[3].2), ITEMS[3].2);
+            for (_, _, label) in ITEMS {
+                assert_ne!(lang.t(label), label, "{label} in {lang:?}");
+            }
         }
     }
 

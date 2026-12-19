@@ -13,6 +13,7 @@ mod attachments;
 mod demo;
 mod saving;
 mod sending;
+mod slash;
 mod spelling;
 
 pub(crate) use demo::demo_partial;
@@ -157,6 +158,8 @@ pub struct ComposeWindow {
     dark: bool,
     /// The body's spelling underlines (window/spelling.rs).
     body_spelling: spelling::BodySpelling,
+    /// The body's `/` menu while it shows (window/slash.rs).
+    slash: Option<slash::Slash>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -264,7 +267,7 @@ impl ComposeWindow {
         let t: &Theme = if dark { &DARK } else { &LIGHT };
         let (editor_html, quote) = extract_compose_quoted_reply(&draft.html_body, draft.quoted_reply.as_ref());
         let body_scroll = ScrollHandle::new();
-        let placeholder = ui_text(lang, "输入正文内容…（支持 {0} 发送）", &[SEND_SHORTCUT]);
+        let placeholder = ui_text(lang, "输入正文，或输入 / 唤出命令…（支持 {0} 发送）", &[SEND_SHORTCUT]);
         let editor = cx.new(|cx| {
             let mut editor = RichTextEditor::new(&editor_html, placeholder, window, cx);
             editor.set_theme(Some(if dark { EditorTheme::dark() } else { EditorTheme::light() }), cx);
@@ -376,6 +379,7 @@ impl ComposeWindow {
             env,
             compose: draft,
             body_spelling: Default::default(),
+            slash: None,
             _subscriptions: subscriptions,
         };
         view.initial = Some(view.draft_fingerprint(cx));
@@ -716,14 +720,17 @@ impl ComposeWindow {
             RichTextEvent::Changed => {
                 self.revision += 1;
                 self.changed(cx);
-                self.body_spelling_update(window, cx);
+                let typed = self.body_spelling_update(window, cx);
+                self.slash_update(typed.as_deref(), cx);
             }
             RichTextEvent::SelectionChanged => {
                 self.body_spelling_update(window, cx);
+                self.slash_update(None, cx);
                 cx.notify();
             }
             RichTextEvent::Blurred => {
                 self.body_spelling_blurred(window, cx);
+                self.slash_close(cx);
                 cx.notify();
             }
             RichTextEvent::Send => self.send(window, cx),
@@ -1495,34 +1502,8 @@ impl ComposeWindow {
                             .tooltip(tip(lang.t("添加附件"), t, dark))
                             .tooltip_show_delay(tooltip::DELAY)
                             .on_click(cx.listener(|view, _, window, cx| view.pick_files(window, cx))),
-                    )
-                    .child(div().mx(px(4.)).h(px(14.)).w(px(1.)).bg(t.border))
-                    .child(
-                        div()
-                            .id("ai")
-                            .h(px(28.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(9999.))
-                            .text_size(px(11.5))
-                            .line_height(px(17.25))
-                            .font_weight(FontWeight::MEDIUM)
-                            .map(|d| {
-                                if self.ai_open {
-                                    d.bg(t.accent_soft).text_color(t.accent_text).hover(move |s| s.bg(wash))
-                                } else {
-                                    d.text_color(t.ink_2).hover(move |s| s.bg(wash).text_color(ink))
-                                }
-                            })
-                            .child(icon("sparkles", 14., if self.ai_open { t.accent_text } else { t.ink_2 }))
-                            .child(exact_text(window, lang.t("AI 润色整理"), 11.5, FontWeight::MEDIUM))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.ai_open = !view.ai_open;
-                                cx.notify();
-                            })),
                     ),
+                // AI is in the body's `/` menu (window/slash.rs); its drawer closes itself.
             )
             .child(
                 div()
@@ -1822,6 +1803,7 @@ impl ComposeWindow {
         let confirm = self.render_confirm(t, window, cx);
         let toasts = self.render_toasts(window, cx);
         let (ai_drawer, ai_menu) = self.render_ai(t, window, cx);
+        let slash = self.render_slash(t, window, cx);
         div()
             .id("compose-window")
             .relative()
@@ -1834,6 +1816,8 @@ impl ComposeWindow {
             .text_color(t.ink)
             .key_context("ComposeWindow")
             .track_focus(&self.focus)
+            // The `/` menu's keys, before the body's own.
+            .capture_key_down(cx.listener(Self::slash_key))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| view.drop_files(paths, cx)))
             .child(self.render_title_bar(t))
@@ -1850,6 +1834,7 @@ impl ComposeWindow {
             .children(toasts)
             .children(confirm)
             .children(ai_menu)
+            .children(slash)
             // Last: the `title`s drawn this frame to the system's tool tips (app/title_tip.rs).
             .child(crate::app::title_tip::apply())
     }

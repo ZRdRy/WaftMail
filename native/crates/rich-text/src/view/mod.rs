@@ -868,6 +868,44 @@ impl RichTextEditor {
         (flat.text.clone(), byte(from)..byte(to))
     }
 
+    /// Whether an input method is composing (its marked text is in the document).
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// The caret's line up to the caret, and where that text starts in [`Self::input_text`]
+    /// (a byte offset). Nothing while text is selected. For what a host reads as it is typed
+    /// (a `/` command), without copying the whole document.
+    pub fn line_before_caret(&mut self) -> Option<(String, usize)> {
+        let doc = self.editor.doc().clone();
+        let (from, to) = (self.editor.selection().from(&doc), self.editor.selection().to(&doc));
+        if from != to {
+            return None;
+        }
+        let flat = self.flat();
+        let byte = flat.byte_for_utf16(flat.utf16_for_pos(from));
+        let start = flat.text[..byte].rfind('\n').map_or(0, |i| i + 1);
+        Some((flat.text[start..byte].to_owned(), start))
+    }
+
+    /// Where the character at `byte` of [`Self::input_text`] starts, in the window, as the
+    /// editor was last painted: what a host anchors a popup to.
+    pub fn input_byte_bounds(&mut self, byte: usize, window: &mut Window) -> Option<Bounds<Pixels>> {
+        let origin = self.last_bounds?.origin;
+        let flat = self.flat();
+        let pos = Self::pos_for_input_byte(&flat, byte);
+        let layout = self.current_layout(window)?;
+        let caret = layout.caret_bounds(pos, false)?;
+        Some(Bounds::new(origin + caret.origin, caret.size))
+    }
+
+    /// Puts `html` in place of the selection, as a paste of it does.
+    pub fn insert_html(&mut self, html: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let done = self.editor.paste_html(html);
+        self.sync(window, cx);
+        done
+    }
+
     fn pos_for_input_byte(flat: &FlatText, byte: usize) -> usize {
         let byte = layout::floor_char_boundary(&flat.text, byte.min(flat.text.len()));
         flat.pos_for_utf16(flat.text[..byte].encode_utf16().count())

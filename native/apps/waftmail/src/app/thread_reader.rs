@@ -481,32 +481,9 @@ pub(crate) fn default_expanded(ids: &[&str], focused: Option<&str>) -> Vec<bool>
     ids.iter().enumerate().map(|(ix, id)| focused.map_or(ix + 1 == n, |f| *id == f)).collect()
 }
 
-/// `middleEllipsizeFilename` (src/lib/emailSanitizer.ts): long names keep their start, their end
-/// and their extension.
-pub(crate) fn middle_ellipsize_filename(filename: &str, max_len: usize) -> String {
-    let chars: Vec<char> = filename.chars().collect();
-    if chars.len() <= max_len {
-        return filename.to_owned();
-    }
-    let slice = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
-    if let Some(dot) = chars.iter().rposition(|&c| c == '.').filter(|&d| d > 0 && chars.len() - d <= 8) {
-        let ext = slice(dot, chars.len());
-        let stem = &chars[..dot];
-        let keep = 8.max(max_len.saturating_sub(chars.len() - dot + 3));
-        let head = ((keep as f64) * 0.65).ceil() as usize;
-        let tail = keep - head;
-        let head = head.min(stem.len());
-        let tail = tail.min(stem.len() - head);
-        let start: String = stem[..head].iter().collect();
-        let end: String = stem[stem.len() - tail..].iter().collect();
-        return format!("{start}…{end}{ext}");
-    }
-    let head = (((max_len - 1) as f64) * 0.6).ceil() as usize;
-    let tail = max_len - 1 - head;
-    format!("{}…{}", slice(0, head), slice(chars.len() - tail, chars.len()))
-}
+/// The height of a file's icon in the attachment rows.
+const ATTACHMENT_ICON: f32 = 32.;
 
-/// `formatBytes`: B, then KB and MB with one decimal (`toFixed(1)`, halves rounded up).
 pub(crate) fn format_bytes(bytes: i64) -> String {
     let fixed = |v: f64| format!("{:.1}", (v * 10.).round() / 10.);
     if bytes < 1024 {
@@ -1828,8 +1805,8 @@ impl WaftApp {
             .into_any_element()
     }
 
-    /// `AttachmentList`: the count, total size and 全部保存 when there are several, then a card
-    /// per file with its save button on hover.
+    /// The attachments: the count, total size and 全部保存 when there are several, then a row
+    /// per file.
     fn attachment_list(&self, card: &Card, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme();
         let lang = self.lang;
@@ -1882,62 +1859,72 @@ impl WaftApp {
                         }),
                 )
         });
-        let cards = files.iter().enumerate().map(|(i, a)| {
-            let own = SharedString::from(format!("attachment-{}-{i}", card.msg.id));
+        // One row a file, the list's whole width: its kind's icon, its whole name (a long one
+        // wraps), its size, and 下载 always in view.
+        let rows = files.iter().enumerate().map(|(i, a)| {
             let working = self.attachment_busy(&a.id);
             let (open_att, save_att) = ((*a).clone(), (*a).clone());
             div()
                 .id(("attachment", i))
-                .group(own.clone())
-                .relative()
-                .w(px(232.))
-                .max_w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .when(i > 0, |d| d.border_t_1().border_color(t.border))
+                // `disabled:pointer-events-none` while it works.
+                .when(!working, |d| d.hover(move |s| s.bg(wash)))
                 .child(
                     div()
                         .id("open")
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .w_full()
                         .items_center()
                         .gap(px(10.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.list_bg)
-                        // `disabled:pointer-events-none` while it works.
-                        .when(!working, |d| d.hover(move |s| s.bg(wash)))
                         .py(px(8.))
-                        .pl(px(12.))
-                        .pr(px(40.))
-                        .child(
+                        .child(if working {
                             div()
                                 .flex_none()
-                                .w(px(32.))
-                                .h(px(36.))
-                                .rounded(px(8.))
-                                .bg(t.accent_soft)
+                                .w(px(ATTACHMENT_ICON * 0.82))
+                                .h(px(ATTACHMENT_ICON))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(if working {
-                                    super::mail::controls::spinner(format!("attachment-busy-{}", a.id), 16., t.accent_text)
-                                } else {
-                                    icon("paperclip", 16., t.accent_text).into_any_element()
-                                }),
-                        )
+                                .child(super::mail::controls::spinner(format!("attachment-busy-{}", a.id), 16., t.accent_text))
+                                .into_any_element()
+                        } else {
+                            crate::file_icon::file_icon(&a.filename, &a.mime_type, ATTACHMENT_ICON).into_any_element()
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_x(px(8.))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .text_size(px(12.5))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.ink)
-                                        .truncate()
-                                        .child(middle_ellipsize_filename(&a.filename, 28)),
+                                        .child(a.filename.clone()),
                                 )
-                                .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(format_bytes(a.size))),
+                                // A size the message didn't give says nothing.
+                                .when(a.size > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.5))
+                                            .line_height(px(18.))
+                                            .text_color(t.ink_3)
+                                            .child(format_bytes(a.size)),
+                                    )
+                                }),
                         )
                         .when(!working, |d| {
                             d.on_click(cx.listener(move |app, _, window, cx| {
@@ -1947,25 +1934,24 @@ impl WaftApp {
                         }),
                 )
                 .child(
-                    // `absolute right-2 top-1/2 -translate-y-1/2 size-7`, on the 54px card.
                     div()
                         .id("save")
-                        .absolute()
-                        .right(px(8.))
-                        .top(px(13.))
-                        .size(px(28.))
-                        .rounded(px(6.))
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .opacity(0.)
-                        .group_hover(own, |s| s.opacity(1.))
-                        .hover(move |s| s.bg(strong))
-                        .child(icon("download", 14., t.ink_2))
-                        // `disabled:hidden` while the card works.
-                        .when(working, |d| d.hidden())
+                        .gap(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.accent_text)
+                        .child(icon("download", 12., t.accent_text))
+                        .child(lang.t("下载"))
+                        .when(working, |d| d.opacity(0.5))
                         .when(!working, |d| {
-                            d.on_click(cx.listener(move |app, _, window, cx| {
+                            d.hover(move |s| s.bg(soft)).active(move |s| s.bg(strong)).on_click(cx.listener(move |app, _, window, cx| {
                                 let action = FileAction::SaveAttachments { attachments: vec![save_att.clone()], from_preview: false };
                                 app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
                             }))
@@ -1979,7 +1965,17 @@ impl WaftApp {
                 .flex_col()
                 .gap(px(6.))
                 .children(header)
-                .child(div().flex().flex_wrap().gap(px(8.)).children(cards)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.list_bg)
+                        .overflow_hidden()
+                        .children(rows),
+                ),
         )
     }
 
@@ -2217,13 +2213,9 @@ mod tests {
         assert!(default_expanded(&[], None).is_empty());
     }
 
-    // middleEllipsizeFilename and formatBytes, as src/lib/emailSanitizer.ts gives them.
+    // formatBytes, as src/lib/emailSanitizer.ts gives it.
     #[test]
-    fn file_names_and_sizes_read_as_in_the_app() {
-        assert_eq!(middle_ellipsize_filename("migration-timeline.xlsx", 28), "migration-timeline.xlsx");
-        assert_eq!(middle_ellipsize_filename("eu-cluster-rollback-plan-final-v3-reviewed.pdf", 28), "eu-cluster-rol…eviewed.pdf");
-        assert_eq!(middle_ellipsize_filename("a-very-long-file-name-without-any-extension-at-all", 28), "a-very-long-file-…ion-at-all");
-        assert_eq!(middle_ellipsize_filename("archive.backup-2026-12-01-full", 28), "archive.backup-20…12-01-full");
+    fn file_sizes_read_as_in_the_app() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(182_340), "178.1 KB");
         assert_eq!(format_bytes(182_340 + 48_212), "225.1 KB");

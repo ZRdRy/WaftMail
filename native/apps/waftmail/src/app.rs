@@ -645,6 +645,21 @@ impl WaftApp {
                 demo if demo.starts_with("triage") => app.triage_demo(demo, window, cx),
                 demo if demo.starts_with("todo") => app.todos_demo(demo, window, cx),
                 // The 更多 menu's export actions and attachments (app/reader/export_demo.rs).
+                // The pointer resting at `tip:<x>,<y>` until the tooltip of what is there shows.
+                demo if demo.starts_with("tip:") => {
+                    let mut at = demo["tip:".len()..].split(',').filter_map(|n| n.parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (at.next(), at.next()) {
+                        cx.spawn_in(window, async move |_, cx| {
+                            for nudge in [0., 1.] {
+                                cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+                                let position = gpui::point(px(x + nudge), px(y));
+                                let moved = gpui::MouseMoveEvent { position, pressed_button: None, modifiers: gpui::Modifiers::default() };
+                                let _ = cx.update(|window, cx| _ = window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx));
+                            }
+                        })
+                        .detach();
+                    }
+                }
                 demo if demo.starts_with("reader-export") => app.reader_export_demo(demo, window, cx),
                 demo if demo.starts_with("reader-") => app.reader_demo(demo, window, cx),
                 // A conversation's cards: `thread-expand:3`, `thread-focus:2`, … (app/thread_reader.rs).

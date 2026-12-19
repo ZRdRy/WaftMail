@@ -387,7 +387,7 @@ impl WaftApp {
                     }
                 }
                 let has_api_key = match req.provider.as_str() {
-                    "google" => true,
+                    "google" | "bing" => true,
                     "ai" => false,
                     "custom_llm" => keys.contains_key("custom_llm") || loopback(&req.custom_base_url),
                     other => keys.contains_key(other),

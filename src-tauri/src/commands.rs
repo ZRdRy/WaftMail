@@ -1347,7 +1347,7 @@ pub fn save_translation_config(
     }
 
     let has_api_key = match req.provider.as_str() {
-        "google" => true,
+        "google" | "bing" => true,
         "ai" => {
             let ai = state.db.get_ai_config().unwrap_or_default();
             ai.enabled && (ai.has_api_key || local_ai(&ai.base_url))

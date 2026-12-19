@@ -32,6 +32,7 @@ mod prefs_e2e;
 pub mod translation;
 pub mod values;
 mod view;
+pub(crate) use view::{select_list_top, SELECT_ITEM, SELECT_PAD};
 /// WebDAV 同步 on 账号 (`WebDavSettings`, `WebDavCredentialSettings`).
 pub mod webdav;
 

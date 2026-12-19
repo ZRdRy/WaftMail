@@ -1402,6 +1402,18 @@ blitz-paint draws it (`render/broken_image.rs`).
   dragged into a compose window after typing in it was lost. Tests: `window.rs`
   `files_dropped_after_typing_reach_the_drop_target`; in the app, the compose end-to-end
   run's `documents` step drops files after the From picker's keystrokes.
+- **Tooltips over their element** (`app.rs` `AnyTooltip::source_bounds`, `elements/div.rs`
+  `register_tooltip_mouse_handlers`, `handle_tooltip_mouse_move`, `show_tooltip`,
+  `window.rs` `prepaint_tooltip`). A div's tooltip carries the bounds its element was last
+  laid out with (the hitbox the tooltip's hover check already keeps) and is placed 6px above
+  the element, centred on it and kept 4px inside the window, or 6px below where there is no
+  room above. Upstream places every tooltip at the pointer, where it covered the button it
+  describes. A tooltip on a range of text (`elements/text.rs`) has no bounds of its own and
+  stays at the pointer, as does one whose element is scrolled out of sight. Checked in the
+  app: `--demo compose:tip`, `compose:tip-discard` and the main window's `--demo tip:<x>,<y>`
+  show 保存草稿, 舍弃草稿, 设置 and 收起侧栏 over or under their buttons; the accounts window
+  test still closes 关闭添加邮箱's tooltip with Escape. GPUI's own tooltip tests are not run in
+  this workspace (see above).
 
 ## gpui_platform_apple
 

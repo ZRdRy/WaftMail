@@ -144,6 +144,50 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
     let now = this.update(cx, |app, _| unread(app))?;
     ok &= say(was.is_some() && now == was.map(|u| !u), "gmail shift-i", format!("unread {was:?} -> {now:?}"));
 
+    // 列表密度 chosen with the pointer: the select clicked, the pointer moved onto another row
+    // and a little within it, then the click. The list must stay where it opened, so the row
+    // under the pointer is still the one it reached.
+    this.update_in(cx, |app, window, cx| app.open_settings(Some("general"), window, cx))?;
+    wait(cx, 400).await;
+    let pointer = |cx: &mut AsyncWindowContext, at: gpui::Point<gpui::Pixels>, click: bool| {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        cx.update(|window, cx| {
+            let modifiers = Modifiers::default();
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
+            if click {
+                let button = MouseButton::Left;
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 }), cx);
+            }
+        })
+    };
+    let (anchor, viewport, choices, was) = this.update_in(cx, |app, window, _| {
+        let anchor = app.settings.select_bounds.borrow().get("density").copied().unwrap_or_default();
+        (anchor, window.viewport_size(), values::density_choices(), app.settings.values.list_density.clone())
+    })?;
+    pointer(cx, anchor.center(), true)?;
+    wait(cx, 200).await;
+    let opened = this.update(cx, |app, _| app.settings.select.as_ref().map(|p| p.highlighted))?;
+    let chosen = choices.iter().position(|(value, _)| *value == was).unwrap_or(0);
+    let target = (chosen + 1) % choices.len();
+    let height = choices.len() as f32 * super::SELECT_ITEM + 2. * super::SELECT_PAD;
+    let top = super::select_list_top(f32::from(anchor.top()), f32::from(anchor.size.height), chosen, height, f32::from(viewport.height));
+    let row = gpui::point(anchor.left() + gpui::px(24.), gpui::px(top + super::SELECT_PAD + (target as f32 + 0.5) * super::SELECT_ITEM));
+    pointer(cx, row, false)?;
+    wait(cx, 150).await;
+    pointer(cx, row + gpui::point(gpui::px(2.), gpui::px(1.)), false)?;
+    wait(cx, 150).await;
+    let lit = this.update(cx, |app, _| app.settings.select.as_ref().map(|p| p.highlighted))?;
+    pointer(cx, row + gpui::point(gpui::px(2.), gpui::px(1.)), true)?;
+    wait(cx, 200).await;
+    let (now, open) = this.update(cx, |app, _| (app.settings.values.list_density.clone(), app.settings.select.is_some()))?;
+    ok &= say(
+        opened == Some(chosen) && lit == Some(target) && now == choices[target].0 && !open,
+        "pointer select",
+        format!("opened on {opened:?} (value {was:?}), over row {target} lit {lit:?}, clicked: {now:?}, list open {open}"),
+    );
+    this.update_in(cx, |app, window, cx| app.choose_setting("density", was.clone(), window, cx))?;
+
     // 文字大小: the preview moves to the new size over 150 ms.
     this.update_in(cx, |app, window, cx| {
         app.open_settings(Some("reading"), window, cx);
