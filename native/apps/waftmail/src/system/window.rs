@@ -97,6 +97,8 @@ pub fn hide(main: &MainWindow, cx: &mut App) {
         core.set_window_in_use(false);
     }
     super::shell::window_hidden(cx);
+    // 关闭窗口时锁定: it comes back asking for the password (app/lock.rs).
+    crate::app::lock::window_hidden(cx);
     // 120 s from now, a window still hidden is let go if nothing holds it (release.rs).
     super::release::hidden(cx);
 }

@@ -502,6 +502,8 @@ impl WaftApp {
                     )),
                 ],
             ),
+            // 应用锁 (settings/app_lock.rs).
+            self.app_lock_card(window, cx),
             card(
                 t,
                 p,

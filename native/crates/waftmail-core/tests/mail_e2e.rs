@@ -26,6 +26,9 @@ use waftmail_core::{Core, MailEvent, MailOptions, ThreadChange, ThreadQuery};
 
 const USER: &str = "reader@example.test";
 const POP_USER: &str = "pop-reader@example.test";
+/// A mailbox whose servers take a directory name at sign-in, as an on-premises Exchange does.
+const NAMED_LOGIN: &str = r"CORP\wen.li";
+const NAMED_EMAIL: &str = "wen.li@corp.example.test";
 const PASSWORD: &str = "loopback-app-password";
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -115,6 +118,7 @@ fn mail_end_to_end_against_loopback_servers() {
         smtp_tls: "tls".into(),
         needs_imap_id: false,
         oauth_client_id: None,
+        login_name: None,
     };
 
     // Connection test, as the account dialog runs it.
@@ -366,6 +370,7 @@ fn mail_end_to_end_against_loopback_servers() {
         smtp_tls: "tls".into(),
         needs_imap_id: false,
         oauth_client_id: None,
+        login_name: None,
     };
     let pop_account = block_on(core.add_password_account(AddPasswordAccountRequest {
         provider: ProviderKind::CustomImap,
@@ -411,13 +416,94 @@ fn mail_end_to_end_against_loopback_servers() {
     assert!(!core.is_body_evicted(&message.id, version).unwrap());
     assert!(core.get_message_body(&message.id, version).unwrap().is_some_and(|b| b.text_body.contains("Figures from 2024")));
 
-    // Remove both accounts: their mail goes, nothing changes on the servers.
+    // A mailbox its servers know by a directory name, not by its address (an Exchange
+    // `DOMAIN\user`): the name signs in to IMAP, POP3 and SMTP, and the address stays the
+    // sender. Signing in with the address, as an account without the name does, is refused.
+    let mut named_inbox = ImapFolder::new("INBOX", "", 31);
+    named_inbox.add(mail("d1@example.test", "Alice <alice@example.test>", NAMED_EMAIL, "Directory sign-in", "Signed in by name."), &[]);
+    let named_imap = servers.block_on(MockImap::start(&tls, NAMED_LOGIN, PASSWORD, vec![named_inbox, ImapFolder::new("Sent", r"\Sent", 32)]));
+    let named_smtp = servers.block_on(MockSmtp::start(&tls, NAMED_LOGIN, PASSWORD));
+    let named_pop3 = servers.block_on(MockPop3::start(&tls, NAMED_LOGIN, PASSWORD, Vec::new()));
+    let by_address = ServerConfig { imap_port: named_imap.addr.port(), smtp_port: named_smtp.addr.port(), ..config.clone() };
+    let refused = block_on(core.test_connection(by_address.clone(), NAMED_EMAIL, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(!refused.ok, "{}", refused.message);
+    let mut by_name = by_address.clone();
+    by_name.set_login_name(&format!("  {NAMED_LOGIN} "), NAMED_EMAIL);
+    assert_eq!(by_name.login_name.as_deref(), Some(NAMED_LOGIN));
+    let checked = block_on(core.test_connection(by_name.clone(), NAMED_EMAIL, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(checked.ok, "{}", checked.message);
+    let pop_by_name = ServerConfig {
+        pop3: Some(Pop3Config { host: "127.0.0.1".into(), port: named_pop3.addr.port(), security: Pop3Security::Tls }),
+        ..by_name.clone()
+    };
+    let refused = block_on(core.test_connection(ServerConfig { login_name: None, ..pop_by_name.clone() }, NAMED_EMAIL, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(!refused.ok, "{}", refused.message);
+    let checked = block_on(core.test_connection(pop_by_name, NAMED_EMAIL, PASSWORD, Some(ProviderKind::CustomImap))).unwrap();
+    assert!(checked.ok, "{}", checked.message);
+    let named = block_on(core.add_password_account(AddPasswordAccountRequest {
+        provider: ProviderKind::CustomImap,
+        email: NAMED_EMAIL.into(),
+        display_name: Some("Wen Li".into()),
+        password: PASSWORD.into(),
+        color: None,
+        server_config: by_name,
+    }))
+    .unwrap();
+    assert_eq!(named.email, NAMED_EMAIL);
+    let named_threads = ThreadQuery::role("inbox").account(named.id.clone());
+    wait_for("the named mailbox to sync", || (core.list_threads(&named_threads).unwrap().len() == 1).then_some(()));
+    let stored = core.list_accounts().unwrap().into_iter().find(|a| a.id == named.id).unwrap();
+    assert_eq!(stored.server_config.login_name.as_deref(), Some(NAMED_LOGIN), "the name is kept with the account");
+    core.queue_delivery(
+        ComposeRequest {
+            account_id: named.id.clone(),
+            to: vec!["alice@example.test".into()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Sent by the address".into(),
+            html_body: "<p>Hello.</p>".into(),
+            text_body: "Hello.".into(),
+            in_reply_to: None,
+            references: None,
+            thread_id: None,
+            draft_id: None,
+            attachments: Vec::new(),
+        },
+        0,
+    )
+    .unwrap();
+    let sent = wait_for("the named mailbox's message to be sent", || named_smtp.state.lock().unwrap().messages.first().cloned());
+    assert!(sent.confirmed);
+    assert_eq!(sent.mail_from, NAMED_EMAIL, "the envelope sender is the address");
+    let parsed = MessageParser::default().parse(&sent.data).unwrap();
+    assert!(header(&parsed, "From").unwrap().contains(NAMED_EMAIL));
+    assert!(!String::from_utf8_lossy(&sent.data).contains("CORP"), "the sign-in name is in no header");
+    wait_for("the named mailbox's Sent copy", || named_imap.state.lock().unwrap().folder("Sent").is_some_and(|f| f.messages.len() == 1).then_some(()));
+    // An account saved before the name existed reads as one without it, and is written back
+    // as it was.
+    let before: ServerConfig = serde_json::from_str(r#"{"imapHost":"imap.example.test","imapPort":993,"imapTls":true,"smtpHost":"smtp.example.test","smtpPort":465,"smtpTls":"tls","needsImapId":false,"oauthClientId":null}"#).unwrap();
+    assert_eq!(before.login_name, None);
+    assert_eq!(before.login("a@example.test"), "a@example.test");
+    assert!(!serde_json::to_string(&before).unwrap().contains("loginName"));
+    block_on(core.remove_account(&named.id)).unwrap();
+
+    // 应用锁's 忘记密码 with both mailboxes still here: the lock is set, forgotten, and both
+    // accounts go with their mail before the lock does. Nothing changes on the servers.
     let on_server = imap.state.lock().unwrap().folders.iter().map(|f| f.messages.len()).sum::<usize>();
+    let lock = waftmail_core::app_lock::AppLockRecord::new("forgotten", Default::default()).unwrap();
+    core.save_app_lock(&lock).unwrap();
+    assert!(core.app_lock().unwrap().is_some_and(|stored| stored.verify("forgotten")));
+    assert_eq!(core.list_accounts().unwrap().len(), 2);
+    block_on(core.forget_app_lock()).unwrap();
+    assert!(core.app_lock().unwrap().is_none(), "the lock is off once the mailboxes are gone");
+    assert!(core.list_accounts().unwrap().is_empty());
     for id in [&account.id, &pop_account.id] {
-        block_on(core.remove_account(id)).unwrap();
-        assert!(!core.list_accounts().unwrap().iter().any(|a| &a.id == id));
         assert!(core.list_threads(&ThreadQuery::role("inbox").account(id.clone())).unwrap().is_empty());
     }
+    // With no mailbox left it only turns the lock off.
+    core.save_app_lock(&lock).unwrap();
+    block_on(core.forget_app_lock()).unwrap();
+    assert!(core.app_lock().unwrap().is_none());
     assert_eq!(imap.state.lock().unwrap().folders.iter().map(|f| f.messages.len()).sum::<usize>(), on_server);
     let _ = std::fs::remove_dir_all(&root);
 }

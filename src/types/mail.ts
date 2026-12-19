@@ -57,6 +57,8 @@ export interface ServerConfig {
   smtpTls: string;
   needsImapId: boolean;
   oauthClientId?: string | null;
+  /** What signs in when the servers do not take the address. Absent for the address. */
+  loginName?: string | null;
 }
 
 export interface Pop3Config {

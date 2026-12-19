@@ -91,7 +91,7 @@ async fn verify_password_connection(
         return TestConnectionResult { ok: false, message: message.into(), capabilities: vec![] };
     }
     let (protocol, incoming) = if let Some(config) = &server_config.pop3 {
-        let result = pop3::test_connection(config, email, password).await;
+        let result = pop3::test_connection(config, server_config.login(email), password).await;
         (
             "POP3",
             match result {
@@ -262,10 +262,17 @@ pub async fn update_account_password(
     state: State<'_, AppState>,
     account_id: String,
     password: String,
+    // 登录用户名, when the form has the field: the name the servers sign the mailbox in by,
+    // empty for the address. Absent, the name stays as it is.
+    login_name: Option<String>,
 ) -> Result<Account, String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let (account, password) = password_update_target(&state.db, &account_id, &password)?;
-    let check = check_password_connection(&account.server_config, &account.email, &password).await;
+    let mut server_config = account.server_config.clone();
+    if let Some(name) = login_name.as_deref() {
+        server_config.set_login_name(name, &account.email);
+    }
+    let check = check_password_connection(&server_config, &account.email, &password).await;
     if !check.ok {
         return Err(check.message);
     }
@@ -276,7 +283,12 @@ pub async fn update_account_password(
     {
         return Err(crate::account_sync::LOCAL_CHANGED.into());
     }
-    let account = store_account_password(&state.db, &account_id, password, save_secret)?;
+    let mut account = store_account_password(&state.db, &account_id, password, save_secret)?;
+    if server_config != account.server_config {
+        // The password just saved goes with this name: the servers accepted the two together.
+        state.db.set_account_login_name(&account_id, &server_config)?;
+        account.server_config = server_config;
+    }
     let _ = app.emit("waftmail://data-changed", ());
     let (db, handle) = (state.db.clone(), app.clone());
     tauri::async_runtime::spawn(async move {

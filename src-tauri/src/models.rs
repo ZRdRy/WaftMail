@@ -134,6 +134,12 @@ pub struct ServerConfig {
     pub smtp_tls: String,
     pub needs_imap_id: bool,
     pub oauth_client_id: Option<String>,
+    /// The name the mail servers know the mailbox's owner by, when it is not the address
+    /// (an Exchange `DOMAIN\user`, a directory account). Password logins use it for IMAP,
+    /// POP3 and SMTP AUTH; the address stays the sender. Omitted when unset, as
+    /// `receive_only` is, so profiles saved before it read and write as they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -152,6 +158,21 @@ pub enum Pop3Security {
 }
 
 impl ServerConfig {
+    /// What a password login gives as the user: the login name when one is set, else the
+    /// address.
+    pub fn login<'a>(&'a self, email: &'a str) -> &'a str {
+        match self.login_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => name,
+            _ => email,
+        }
+    }
+
+    /// The login name as it is stored: trimmed, and none when it is empty or the address.
+    pub fn set_login_name(&mut self, name: &str, email: &str) {
+        let name = name.trim();
+        self.login_name = (!name.is_empty() && name != email.trim()).then(|| name.to_owned());
+    }
+
     pub(crate) fn require_sending(&self) -> Result<(), String> {
         if self.receive_only {
             return Err("此账号仅收信，请选择其他发件账号".into());

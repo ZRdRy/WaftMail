@@ -86,6 +86,9 @@ pub(crate) struct AccountDetails {
     pub pop3: bool,
     /// 仅收信 (`serverConfig.receiveOnly`): it has no outgoing server.
     pub receive_only: bool,
+    /// 登录用户名 (`serverConfig.loginName`): what signs in when it is not the address, else
+    /// empty.
+    pub login_name: String,
 }
 
 /// `ProviderKind` as the app writes it.
@@ -265,6 +268,7 @@ fn details_of(a: waftmail_core::models::Account) -> AccountDetails {
         smtp_host: a.server_config.smtp_host.clone(),
         pop3: a.server_config.pop3.is_some(),
         receive_only: a.server_config.receive_only,
+        login_name: a.server_config.login_name.clone().unwrap_or_default(),
         needs_reauth: a.needs_reauth,
         last_synced_at: a.last_synced_at,
         signature: a.signature,
@@ -308,6 +312,7 @@ fn account_details(
                     smtp_host: if receive_only { String::new() } else { "smtp.example.test".into() },
                     pop3: a.pop3,
                     receive_only,
+                    login_name: String::new(),
                 }
             })
             .collect(),

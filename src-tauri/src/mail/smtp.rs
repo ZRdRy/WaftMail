@@ -131,15 +131,15 @@ async fn connect_and_authenticate_smtp(
             .await
             .map_err(smtp_verification_error)?;
     }
-    authenticate_smtp(connection, email, password).await
+    authenticate_smtp(connection, cfg.login(email), password).await
 }
 
 async fn authenticate_smtp(
     mut connection: AsyncSmtpConnection,
-    email: &str,
+    user: &str,
     password: &str,
 ) -> Result<AsyncSmtpConnection, String> {
-    let credentials = Credentials::new(email.to_owned(), password.to_owned());
+    let credentials = Credentials::new(user.to_owned(), password.to_owned());
     let response = connection
         .auth(DEFAULT_MECHANISMS, &credentials)
         .await
@@ -212,7 +212,7 @@ async fn check_smtp_starttls(
             .map_err(smtp_pre_auth_error)?;
         let tls = TlsParameters::new(host.clone()).map_err(smtp_check_error)?;
         connection.starttls(tls, &hello_name).await.map_err(smtp_pre_auth_error)?;
-        authenticate_smtp(connection, email, password)
+        authenticate_smtp(connection, cfg.login(email), password)
             .await
             .map_err(StartTlsCheckError::Other)
     };

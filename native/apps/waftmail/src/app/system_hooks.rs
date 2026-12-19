@@ -10,6 +10,11 @@ use super::WaftApp;
 impl WaftApp {
     /// The unified Inbox, with conversation `id` open once the list has read it.
     pub(crate) fn show_conversation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Locked: it opens (and is marked read) once the password is given (app/lock.rs).
+        if super::lock::locked(cx) {
+            self.lock.pending_conversation = Some(id.to_owned());
+            return;
+        }
         let id = id.to_owned();
         if self.folder != "inbox" || self.sidebar.label.is_some() {
             self.select_folder("inbox", None, cx);
@@ -22,6 +27,9 @@ impl WaftApp {
 
     /// 写新邮件 (menu_bar.rs's `request_compose`).
     pub(crate) fn compose_from_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if super::lock::locked(cx) {
+            return;
+        }
         self.run_compose_action(ComposeAction::New, window, cx);
     }
 

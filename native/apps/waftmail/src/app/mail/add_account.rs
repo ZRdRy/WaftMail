@@ -150,6 +150,8 @@ pub(crate) enum Field {
     Pop3Port,
     SmtpHost,
     SmtpPort,
+    /// 登录用户名: what signs in when the servers don't take the address (自定义邮箱 only).
+    LoginName,
 }
 
 /// A `<select>`'s list (the system pop-up menu), or the address domain menu.
@@ -398,6 +400,7 @@ impl AddAccount {
                 smtp_tls: p.smtp_tls.clone(),
                 needs_imap_id: p.needs_imap_id,
                 oauth_client_id: None,
+                login_name: None,
             });
         }
         receiving_only(self.receive_only, ServerConfig {
@@ -415,7 +418,19 @@ impl AddAccount {
             smtp_tls: self.smtp_tls.clone(),
             needs_imap_id: self.needs_imap_id,
             oauth_client_id: None,
+            login_name: self.login_name(cx),
         })
+    }
+
+    /// 登录用户名 as it is saved: only 自定义邮箱 has the field, and a name that is empty or
+    /// the address itself is no name (`ServerConfig::set_login_name`).
+    fn login_name(&self, cx: &gpui::App) -> Option<String> {
+        if !self.is("customImap") {
+            return None;
+        }
+        let mut config = ServerConfig::default();
+        config.set_login_name(&self.text(Field::LoginName, cx), &self.email);
+        config.login_name
     }
 
     fn valid_email(&self) -> bool {
@@ -550,6 +565,9 @@ impl AddAccount {
             if !self.receive_only {
                 fields.extend([Field::SmtpHost, Field::SmtpPort]);
             }
+            if self.is("customImap") {
+                fields.push(Field::LoginName);
+            }
         }
         fields
     }
@@ -578,6 +596,7 @@ impl WaftApp {
             (Field::Pop3Port, String::new(), 12., 18.),
             (Field::SmtpHost, String::new(), 12., 18.),
             (Field::SmtpPort, String::new(), 12., 18.),
+            (Field::LoginName, lang.t("留空则使用邮箱地址"), 12., 18.),
         ] {
             let style = field_style(t, size, line);
             let input = cx.new(|cx| {
@@ -768,6 +787,7 @@ impl WaftApp {
         self.set_field(Field::Pop3Port, "995", cx);
         self.set_field(Field::SmtpHost, &preset.smtp_host, cx);
         self.set_field(Field::SmtpPort, &preset.smtp_port.to_string(), cx);
+        self.set_field(Field::LoginName, "", cx);
         self.update_email_placeholder(cx);
         self.netease_hosts(cx);
         // The form takes the keys; the dialog keeps the focus until a field is clicked, as
@@ -2311,6 +2331,24 @@ impl WaftApp {
                                 .child(cell(port_field(Field::SmtpPort, lang.t("SMTP 端口"))))
                                 .child(cell(div().child(small_label(lang.t("SMTP 加密"))).child(smtp_security))),
                         )
+                    })
+                    // 登录用户名: for servers that sign their users in by a directory name
+                    // (an Exchange `域\用户名`) while mail is sent from the address. It signs
+                    // in for receiving too, so it stays with 仅收信.
+                    .when(custom, |grid| {
+                        grid.child(
+                            div()
+                                .child(small_label(lang.t("登录用户名（可选）")))
+                                .child(self.form_box(Field::LoginName, 32., 10., 10., false).children(probe("add-account-login-name")))
+                                .child(
+                                    div()
+                                        .mt(px(4.))
+                                        .text_size(px(10.5))
+                                        .line_height(px(15.75))
+                                        .text_color(t.ink_3)
+                                        .child(lang.t("服务器的登录名与邮箱地址不同时填写，例如 域\\用户名。发件人仍是邮箱地址。")),
+                                ),
+                        )
                     });
                 let protocol = custom.then(|| {
                     let choices = vec![("imap".to_owned(), "IMAP".to_owned()), ("pop3".to_owned(), "POP3".to_owned())];
@@ -2814,6 +2852,7 @@ mod tests {
             smtp_tls: "tls".into(),
             needs_imap_id: false,
             oauth_client_id: None,
+            login_name: None,
         };
         assert_eq!(receiving_only(false, filled.clone()), filled);
         let sent = serde_json::to_value(receiving_only(true, filled)).unwrap();
