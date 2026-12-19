@@ -6,8 +6,12 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${GITHUB_REPOSITORY:-}" = peng2132/WaftMail
+# The version taking over: a signed candidate's own, or the pinned 0.5.0 inspection packages.
+incoming=0.5.0
 if [[ "${WAFT_CANDIDATE_UI:-0}" == 1 ]]; then
-  [[ "$GITHUB_REF" =~ ^refs/tags/v0\.5\.0-rc\.[1-9][0-9]*$ ]]
+  incoming=$VERSION
+  [[ "$incoming" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$incoming" != 0.[0-4].* ]]
+  [[ "$GITHUB_REF" == "refs/tags/v$incoming-rc."* && "${GITHUB_REF#"refs/tags/v$incoming-rc."}" =~ ^[1-9][0-9]*$ ]]
   test "$GITHUB_WORKFLOW_REF" = "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$GITHUB_REF"
   test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
   test "$GITHUB_RUN_ATTEMPT" = 1
@@ -29,11 +33,11 @@ mkdir -m 700 "$work"/{home,data,runtime,tmp}
 case "${DELIVERY:-}" in
   AppImage)
     cp -- "$RUNNER_TEMP/Waft_0.4.8_amd64.AppImage" "$work/original.AppImage"
-    cp -- "$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.AppImage" "$work/incoming.AppImage"
+    cp -- "$RUNNER_TEMP/inspected/Waft_${incoming}_amd64.AppImage" "$work/incoming.AppImage"
     ;;
   deb)
     # Pin both installers before any application runs; recheck at installation.
-    current="$RUNNER_TEMP/inspected/Waft_0.5.0_amd64.deb"
+    current="$RUNNER_TEMP/inspected/Waft_${incoming}_amd64.deb"
     previous="$RUNNER_TEMP/Waft_0.4.8_amd64.deb"
     current_hash=$(sha256sum "$current" | cut -d ' ' -f1)
     prior_hash=b8c157687b444b92b03f634c983fa82735f80537fd028e0b1f4447ae8b28c027
@@ -92,7 +96,7 @@ switch_package() {
   mkdir -- "$work/$phase-done"
 }
 if [[ "$DELIVERY" == deb ]]; then
-  switch_package upgrade "$current" "$current_hash" 0.5.0
+  switch_package upgrade "$current" "$current_hash" "$incoming"
   switch_package rollback "$previous" "$prior_hash" 0.4.8
 fi
 wait "$desktop"

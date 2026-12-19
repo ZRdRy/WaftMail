@@ -17,7 +17,7 @@ from candidate_sync import check_runner, read
 from candidate_tls import loopback_tls
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, check_profiles, first_sync
 from profile_evidence import fixtures, snapshot as specimen_snapshot
-from released_ui import StageError, require, until
+from released_ui import StageError, incoming_version, require, until
 from windows_view import attached, control_port, offline_checks
 from windows_credential import verify_partial
 from windows_installer import interrupt_update
@@ -185,7 +185,7 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     if INSTALL_FAULT:
         stage("interrupt_passive_install")
         require(not active(binary), "old_process_still_live")
-        interrupt_update(root / "inspected" / "Waft_0.5.0_x64-setup.exe", binary)
+        interrupt_update(root / "inspected" / f"Waft_{incoming_version()}_x64-setup.exe", binary)
         require(not active(binary) and digest(binary) == original, "old_bytes_missing")
         require(TRANSITION["nsis_language"]("0.4.8") == language, "old_registration_changed")
         sync.persisted()
@@ -196,8 +196,8 @@ def exercise(root, binary, db, mail, passwords, language, smtp):
     sync.advance()
     if TRANSFER:
         mail.begin_transfer(sync)
-    TRANSITION["passive_update"](root / "inspected" / "Waft_0.5.0_x64-setup.exe")
-    current_language = TRANSITION["nsis_language"]("0.5.0")
+    TRANSITION["passive_update"](root / "inspected" / f"Waft_{incoming_version()}_x64-setup.exe")
+    current_language = TRANSITION["nsis_language"](incoming_version())
     require(current_language and (not language or current_language == language), "language_changed")
     require(digest(binary) != original, "no_new_executable")
     subprocess.run(["sh", "native/scripts/ci/check-release-binary.sh", "--packaged", "--identity", "production",

@@ -22,7 +22,7 @@ from candidate_vault import mac_keychain
 from desktop_packages import BUILDS
 from mail_profile import ACCOUNTS, SERVICE, PasswordMail, first_sync, read_profiles
 from profile_evidence import fixtures, offline_drafts, snapshot
-from released_ui import StageError, require, until
+from released_ui import StageError, incoming_version, require, until
 from mac_recovery import check_store_location, designated, unchanged, waiting_at
 
 TOOLS = runpy.run_path(str(HERE.parent / "gpui-transition.py"))
@@ -377,7 +377,7 @@ def exercise(stack):
     candidate = os.environ.get("WAFT_CANDIDATE_UI") == "1"
     ref = os.environ.get("GITHUB_REF", "")
     if candidate:
-        require(re.fullmatch(r"refs/tags/v0\.5\.0-rc\.[1-9][0-9]*", ref)
+        require(re.fullmatch(r"refs/tags/v" + re.escape(incoming_version()) + r"-rc\.[1-9][0-9]*", ref)
                 and os.environ.get("GITHUB_WORKFLOW_REF") ==
                 f"peng2132/WaftMail/.github/workflows/gpui-candidate.yml@{ref}"
                 and os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ["GITHUB_SHA"]
@@ -418,7 +418,7 @@ def exercise(stack):
                        timeout=35, capture_output=True, check=True)
     else:
         replacement, new = TOOLS["install_mac"](ROOT / "inspected" / incoming, staged)
-        require((previous, new) == ("0.4.8", "0.5.0") and binary.resolve() == binary
+        require((previous, new) == ("0.4.8", incoming_version()) and binary.resolve() == binary
                 and replacement.resolve() == replacement, "wrong_bundle")
         original = digest(binary)
         next_hash = digest(replacement)

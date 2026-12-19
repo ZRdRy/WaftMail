@@ -14,6 +14,8 @@ import yaml
 
 REPO = "peng2132/WaftMail"
 BRANCH = "codex/gpui-acceptance-20261214"
+# The last release built with Tauri, whose UI saves the accounts a candidate takes over.
+LAST_TAURI = "0.4.8"
 WORKFLOW = ".github/workflows/gpui-candidate.yml"
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -136,6 +138,10 @@ if __name__ == "__main__":
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", latest)
             and tuple(map(int, latest[1:].split("."))) < tuple(map(int, version.split("."))),
             "Candidate must be newer than the installed release")
-    digests = previous_signatures(latest[1:])
+    # The handover drives the last Tauri release's own UI (upgrade-acceptance/old_*_ui.py), so it
+    # starts from that release after GPUI releases too. Latest's updates must still verify.
+    if latest[1:] != LAST_TAURI:
+        previous_signatures(latest[1:])
+    digests = previous_signatures(LAST_TAURI)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print("version=" + version, "previous=" + latest[1:], "digests=" + json.dumps(digests), sep="\n", file=out)
+        print("version=" + version, "previous=" + LAST_TAURI, "digests=" + json.dumps(digests), sep="\n", file=out)
