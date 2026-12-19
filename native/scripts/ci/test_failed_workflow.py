@@ -1,4 +1,5 @@
 """Exercise the actual CI shell gates with synthetic job outcomes on Linux."""
+import json
 import os
 from pathlib import Path
 import re
@@ -132,3 +133,68 @@ class WorkflowGateTest(unittest.TestCase):
             for change in (dict(FIX_RESULT="failure"), dict(FIX_RESULT="cancelled"),
                            dict(FIX_RESULT="success", FIX_CHECKED="")):
                 self.assertFalse(gate("ci.yml", "verify", **(env | change))[0])
+
+    def test_only_a_pull_request_may_leave_checks_to_the_push_after_it(self):
+        def coverage(**env):
+            return gate("native.yml", "summary", step="Confirm native coverage", **env)
+
+        done = dict(NATIVE_RESULT="success", DESKTOP_RESULT="success", PACKAGE_RESULT="success")
+        full = done | dict(FAST="false", READER_RESULT="success")
+        fast = done | dict(FAST="true", EVENT="pull_request", READER_RESULT="skipped")
+        for event in ("push", "workflow_dispatch", "pull_request"):
+            self.assertEqual(coverage(**full, EVENT=event), (True, "checked=true\n"))
+        self.assertEqual(coverage(**fast), (True, "checked=true\n"))
+        # The run a release waits for is a push's, and it is never the shorter one.
+        for event in ("push", "workflow_dispatch", "schedule", ""):
+            self.assertEqual(coverage(**(fast | dict(EVENT=event))), (False, ""))
+        for env in (full | dict(EVENT="push"), fast):
+            for field in ("NATIVE_RESULT", "DESKTOP_RESULT", "PACKAGE_RESULT", "READER_RESULT"):
+                for value in ("success", "skipped", "failure", "cancelled", ""):
+                    if value == env[field]:
+                        continue
+                    with self.subTest(fast=env["FAST"], field=field, value=value):
+                        self.assertEqual(coverage(**(env | {field: value})), (False, ""))
+            for value in ("", "True", "1"):
+                self.assertEqual(coverage(**(env | dict(FAST=value))), (False, ""))
+
+    def test_a_pull_request_runs_rows_of_the_full_lists_and_no_others(self):
+        lists = re.compile(r"include: >-\n\s+\$\{\{ fromJSON\((\S+(?: == 'pull_request')?) && '(\[.*?\])' \|\| '(\[.*?\])'\) \}\}\n", re.S)
+        everywhere = ["macOS (Apple silicon)", "macOS (Intel)", "Windows (x64)", "Linux (x64)"]
+        one_per_system = ["macOS (Apple silicon)", "Windows (x64)", "Linux (x64)"]
+        expected = {"ci.yml": [("github.event_name == 'pull_request'", one_per_system)],
+                    "native.yml": [("inputs.fast", ["Linux (x64)"]), ("inputs.fast", one_per_system)]}
+        for filename, wanted in expected.items():
+            workflow = (WORKFLOWS / filename).read_text()
+            found = lists.findall(workflow)
+            self.assertEqual(len(found), len(wanted), filename)
+            self.assertEqual(workflow.count("fromJSON(inputs.fast") + workflow.count("fromJSON(github.event_name"),
+                             len(wanted), filename)
+            for (condition, short, full), (when, names) in zip(found, wanted):
+                short, full = json.loads(short), json.loads(full)
+                self.assertEqual(condition, when)
+                self.assertEqual([row["name"] for row in full], everywhere)
+                self.assertEqual([row["name"] for row in short], names)
+                for row in short:
+                    self.assertIn(row, full)
+                self.assertEqual(len({row["target"] for row in full}), len(full))
+        caller = (WORKFLOWS / "ci.yml").read_text()
+        self.assertEqual(caller.count("      fast: ${{ github.event_name == 'pull_request' }}\n"), 1)
+        self.assertEqual(len(re.findall(r"^\s*fast:", caller, re.M)), 1)
+        # A release reads the push run alone.
+        state = (WORKFLOWS.parent / "scripts" / "main-ci-state.sh").read_text()
+        self.assertIn('-f branch=main -f event=push', state)
+        self.assertIn('.head_branch == "main" and .event == "push"', state)
+
+    def test_the_test_steps_select_one_set_of_packages(self):
+        script = Path(__file__).with_name("test-lists.sh")
+        packages = subprocess.run(["bash", str(script), "packages"], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(packages[::2], ["-p"] * (len(packages) // 2))
+        self.assertIn("waftmail-native", packages[1::2])
+        self.assertEqual(len(set(packages[1::2])), len(packages) // 2)
+        workflow = (WORKFLOWS / "native.yml").read_text()
+        full = workflow.split("\n  native:\n", 1)[1].split("\n  reader-compare:\n", 1)[0]
+        self.assertIn("cargo test --release --locked --no-fail-fast $(scripts/ci/test-lists.sh packages) \\\n", full)
+        text = script.read_text()
+        self.assertEqual(text.count('cargo test --release --locked --no-fail-fast "${selection[@]}" "${targets[@]}"'), 1)
+        self.assertEqual(text.count('cargo test --release --locked "${chosen[@]}" "${selector[@]}"'), 1)
+        self.assertNotIn("-p waftmail-native", text)

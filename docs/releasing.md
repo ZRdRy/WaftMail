@@ -14,7 +14,7 @@
 
 ## GitHub 的一次性设置
 
-- 在 **Actions** 确认 `verify` 已成功运行。它汇总 macOS、Windows 和 Linux 的原生检查。在 **Settings → Rules → Rulesets** 为 `main` 要求通过 PR 合并、禁止强推与删除，并设置必过检查 `verify`。有独立审阅人时再设置最低审批人数。
+- 在 **Actions** 确认 `main` 上由推送触发的 `verify` 已成功运行。它汇总 macOS、Windows 和 Linux 的全部原生检查。PR 上的 `verify` 只跑[其中一部分](testing.md#合并检查)。在 **Settings → Rules → Rulesets** 为 `main` 要求通过 PR 合并、禁止强推与删除，并设置必过检查 `verify`。有独立审阅人时再设置最低审批人数。
 - 在 **Settings → Environments** 配置 `macos-release`、`windows-release` 和 `linux-release`，允许 `main` 与发布标签 `v*`。签名凭据放在对应发布环境，公开 PR 的 CI 使用只读仓库权限和测试配置。
 - 在 **Settings → Advanced Security** 启用 **Private vulnerability reporting**，使 [安全政策](../SECURITY.md) 中的私密报告入口可用。
 

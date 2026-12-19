@@ -41,22 +41,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macOS (Apple silicon)
-            runner: macos-26
-            target: aarch64-apple-darwin
-            arch: arm64
-          - name: macOS (Intel)
-            runner: macos-26-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
-            timeout: 75
-          - name: Windows (x64)
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          - name: Linux (x64)
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+        # A pull request runs one runner per system and the GPUI checks' shorter share
+        # (native.yml `fast`), half an hour in all. The push that follows its merge runs every
+        # runner and every check, as does a run started by hand on any branch. A release waits
+        # for that push run (release.yml, main-ci-state.sh), never for a pull request's.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+          {"name": "macOS (Apple silicon)", "runner": "macos-26", "target": "aarch64-apple-darwin", "arch": "arm64"},
+          {"name": "Windows (x64)", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"},
+          {"name": "Linux (x64)", "runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"}
+          ]' || '[
+          {"name": "macOS (Apple silicon)", "runner": "macos-26", "target": "aarch64-apple-darwin", "arch": "arm64"},
+          {"name": "macOS (Intel)", "runner": "macos-26-intel", "target": "x86_64-apple-darwin", "arch": "x86_64", "timeout": 75},
+          {"name": "Windows (x64)", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"},
+          {"name": "Linux (x64)", "runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"}
+          ]') }}
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -208,6 +207,8 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/native.yml
+    with:
+      fast: ${{ github.event_name == 'pull_request' }}
 
   verify:
     name: verify

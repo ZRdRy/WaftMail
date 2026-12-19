@@ -408,7 +408,17 @@ jobs:
           printf '%s\n' "${attachments[@]##*/}" |
             LC_ALL=C sort | diff - "$RUNNER_TEMP/waftmail-release-assets.txt"
           gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file "$notes"
-          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 2 \
-            --max-time 20 --output "$RUNNER_TEMP/waft-latest-public.json" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          # releases/latest can go on serving the previous release's manifest for a moment
+          # after the edit above. Run 50465949457 read it one second later, got 0.5.0's and
+          # failed with 0.5.1 already public. Read it again for up to two minutes.
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 2 \
+                --max-time 20 --output "$RUNNER_TEMP/waft-latest-public.json" \
+                "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" &&
+              cmp -s "$assets/latest.json" "$RUNNER_TEMP/waft-latest-public.json"; then
+              break
+            fi
+            echo "releases/latest does not serve $RELEASE_TAG's manifest yet (attempt $attempt)."
+            if [[ "$attempt" != 12 ]]; then sleep 10; fi
+          done
           cmp "$assets/latest.json" "$RUNNER_TEMP/waft-latest-public.json"

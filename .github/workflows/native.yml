@@ -21,6 +21,12 @@ on:
         type: boolean
         default: false
         description: Check the explicitly requested failed cases before full PR CI
+      fast:
+        type: boolean
+        default: false
+        description: >-
+          A pull request's share of the checks. The push that follows its merge runs them all,
+          and a release waits for that run
     outputs:
       checked:
         description: The requested phase completed its required jobs
@@ -433,30 +439,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The images the desktop CI (ci.yml) uses. macos-13 is retired; the WebKit values the
-          # reader tests were recorded with come from a current macOS, whose fonts macos-26 has.
-          - name: macOS (Apple silicon)
-            runner: macos-26
-            target: aarch64-apple-darwin
-            gpui_tests: true
-          # The Intel runner lost its connection to GitHub while building with as many
-          # compilers as cores (run 49114078088): two at a time, with more time to do it.
-          - name: macOS (Intel)
-            runner: macos-26-intel
-            target: x86_64-apple-darwin
-            jobs: 2
-            timeout: 300
-          # The mail code verifies certificates through Windows there, as the desktop does: the
-          # loopback servers' authority is added to the VM's root store (mock_servers.rs).
-          - name: Windows (x64)
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            trust_test_ca: machine-root
-          - name: Linux (x64)
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            gpui_tests: true
+        # The images the desktop CI (ci.yml) uses. macos-13 is retired; the WebKit values the
+        # reader tests were recorded with come from a current macOS, whose fonts macos-26 has.
+        # The Intel runner lost its connection to GitHub while building with as many compilers
+        # as cores (run 49114078088): two at a time, with more time to do it.
+        # On Windows the mail code verifies certificates through Windows, as the desktop does:
+        # the loopback servers' authority is added to the VM's root store (mock_servers.rs).
+        # A pull request runs the Linux row, the quickest (25 minutes against 91 on Intel, run
+        # 50465889105). The push to main runs all four, and so does a run started by hand.
+        include: >-
+          ${{ fromJSON(inputs.fast && '[
+          {"name": "Linux (x64)", "runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "gpui_tests": true}
+          ]' || '[
+          {"name": "macOS (Apple silicon)", "runner": "macos-26", "target": "aarch64-apple-darwin", "gpui_tests": true},
+          {"name": "macOS (Intel)", "runner": "macos-26-intel", "target": "x86_64-apple-darwin", "jobs": 2, "timeout": 300},
+          {"name": "Windows (x64)", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc", "trust_test_ca": "machine-root"},
+          {"name": "Linux (x64)", "runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "gpui_tests": true}
+          ]') }}
     defaults:
       run:
         shell: bash
@@ -607,10 +606,8 @@ jobs:
         run: |
           skip="$(scripts/ci/test-lists.sh skip "$RUNNER_OS")"
           echo "Left to the next two steps: $skip"
-          cargo test --release --locked --no-fail-fast \
-            -p waftmail-core -p waftmail-mail-html -p waftmail-mail-view \
-            -p waftmail-remote-images -p waftmail-rich-text -p waftmail-native \
-            -p waftmail-keychain -p waftmail-dirs -p waftmail-mail-print -p waftmail-avif \
+          # The packages the next two steps select too, so they find this build as it is.
+          cargo test --release --locked --no-fail-fast $(scripts/ci/test-lists.sh packages) \
             -- --exact $skip 2>&1 | tee "$RESULTS/unit.log"
 
       # Publish only validated names and target types. A missing parser result
@@ -633,6 +630,9 @@ jobs:
         # Keep the Share… menu item and selection checks, report the untested UI.
         env:
           WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
+          # A failed window comparison leaves its two shots of the sample mailbox with the
+          # screenshots published below.
+          WAFT_FAILED_SHOTS: ${{ runner.temp }}/waft-native-screenshots/failed
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
       # Publish the sanitized failure evidence before the job log becomes available.
@@ -680,7 +680,7 @@ jobs:
           WAFT_WEBKIT_BOX_DIR="$(mktemp -d "$RUNNER_TEMP/waft-boxes.XXXXXX")"
           export WAFT_WEBKIT_BOX_DIR
           scripts/record-webkit-boxes.sh > /dev/null
-          cargo test --release --locked -p waftmail-mail-html --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
+          cargo test --release --locked $(scripts/ci/test-lists.sh packages) --test webkit_boxes 2>&1 | tee "$RESULTS/webkit.log"
 
       # Publish only synthetic fixture counts while the other checks run.
       - name: Publish WebKit layout counts
@@ -859,7 +859,7 @@ jobs:
   # Run the reader on a separate Mac alongside the native window tests. Both
   # sides of each comparison still render on this same runner.
   reader-compare:
-    if: *full-native
+    if: "!inputs.fast && !inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')"
     name: &reader-name Reader comparison (Apple silicon)
     runs-on: macos-26
     timeout-minutes: 150
@@ -1196,25 +1196,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macOS (Apple silicon)
-            runner: macos-26
-            target: aarch64-apple-darwin
-            arch: arm64
-          - name: macOS (Intel)
-            runner: macos-26-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
-            jobs: 2
-            timeout: 300
-          - name: Windows (x64)
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          # As release.yml builds the desktop's Linux packages: on 22.04, so the packages need no
-          # newer glibc (2.35) than the desktop's.
-          - name: Linux (x64)
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+        # Linux as release.yml builds the desktop's packages: on 22.04, so the packages need no
+        # newer glibc (2.35) than the desktop's.
+        # A pull request builds, installs and starts the app on one runner per system. The
+        # Intel Mac, the slowest, is left to the push to main.
+        include: >-
+          ${{ fromJSON(inputs.fast && '[
+          {"name": "macOS (Apple silicon)", "runner": "macos-26", "target": "aarch64-apple-darwin", "arch": "arm64"},
+          {"name": "Windows (x64)", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"},
+          {"name": "Linux (x64)", "runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"}
+          ]' || '[
+          {"name": "macOS (Apple silicon)", "runner": "macos-26", "target": "aarch64-apple-darwin", "arch": "arm64"},
+          {"name": "macOS (Intel)", "runner": "macos-26-intel", "target": "x86_64-apple-darwin", "arch": "x86_64", "jobs": 2, "timeout": 300},
+          {"name": "Windows (x64)", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"},
+          {"name": "Linux (x64)", "runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"}
+          ]') }}
     defaults: &package-defaults
       run:
         shell: bash
@@ -1523,9 +1519,28 @@ jobs:
           done
           gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
           python3 native/scripts/ci/summary.py "$results" "$RUNNER_TEMP/jobs.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Confirm full native coverage
+      # A pull request leaves the reader comparison and the slow runners to the push that
+      # follows its merge. No other event may, so a release never rests on the shorter run.
+      - name: Confirm native coverage
         id: coverage
-        if: >-
-          needs.native.result == 'success' && needs.desktop.result == 'success' &&
-          needs.package.result == 'success' && needs.reader-compare.result == 'success'
-        run: echo "checked=true" >> "$GITHUB_OUTPUT"
+        shell: bash
+        env:
+          FAST: ${{ inputs.fast && 'true' || 'false' }}
+          EVENT: ${{ github.event_name }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+          READER_RESULT: ${{ needs.reader-compare.result }}
+        run: |
+          set -euo pipefail
+          test "$NATIVE_RESULT" = success
+          test "$DESKTOP_RESULT" = success
+          test "$PACKAGE_RESULT" = success
+          if test "$FAST" = true; then
+            test "$EVENT" = pull_request
+            test "$READER_RESULT" = skipped
+          else
+            test "$FAST" = false
+            test "$READER_RESULT" = success
+          fi
+          echo "checked=true" >> "$GITHUB_OUTPUT"

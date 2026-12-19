@@ -23,5 +23,7 @@ for target in "$@"; do
 done
 if "$snapshot"; then swiftc -O scripts/webkit-snapshot.swift -o "$tmp/webkit-snapshot"; fi
 if "$selection"; then bash scripts/record-webkit-selection.sh; fi
-cargo test --release --locked --no-fail-fast -p waftmail-mail-html \
+# The packages the CI test steps select (test-lists.sh), so this run finds their build.
+# shellcheck disable=SC2046
+cargo test --release --locked --no-fail-fast $(scripts/ci/test-lists.sh packages) \
     "${tests[@]}" -- --test-threads=1 --nocapture
