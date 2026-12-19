@@ -6,6 +6,7 @@
 #                               apps/waftmail/tests that start the app and their #[test]
 #                               functions, and every line of known-failures.txt names a test
 #                               that exists
+#   test-lists.sh packages      prints `-p <package>` for every package the test steps select
 #   test-lists.sh skip <os>     prints `--skip <test>` for each window test and each known
 #                               failure on <os> (use with --exact)
 #   test-lists.sh window <os>   runs the window tests, except the known failures on <os>
@@ -20,6 +21,20 @@ known_list=scripts/ci/known-failures.txt
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 entries() { grep -vE '^[[:space:]]*(#|$)' "$1"; }
 known_on() { entries "$known_list" | awk -v os="$1" '$1 == os { print $2, $3, $4 }'; }
+# Every test step selects these packages. Cargo resolves features for the selected set, so a
+# step that names fewer of them builds the app and the vendored crates again before it runs
+# (ten minutes for the window tests and seven for the known failures on the Intel runner,
+# run 50465889105). The unit, window and known steps therefore share one build.
+packages=(waftmail-core waftmail-mail-html waftmail-mail-view waftmail-remote-images
+  waftmail-rich-text waftmail-native waftmail-keychain waftmail-dirs waftmail-mail-print
+  waftmail-avif)
+selection=()
+for package in "${packages[@]}"; do selection+=(-p "$package"); done
+is_selected() {
+  local package
+  for package in "${packages[@]}"; do [[ "$package" == "$1" ]] && return 0; done
+  return 1
+}
 is_window_target() {
   awk -v target="$1" '$1 == target { found = 1 } END { exit !found }' "$windows_list"
 }
@@ -84,6 +99,10 @@ case "${1:-}" in
     exit "$problems"
     ;;
 
+  packages)
+    echo "${selection[*]}"
+    ;;
+
   skip)
     os="${2:?usage: $0 skip <os>}"
     { entries "$windows_list" | awk '{ print $2 }'; known_on "$os" | awk '{ print $3 }'; } \
@@ -105,7 +124,7 @@ case "${1:-}" in
       echo "ci-skipped: text_menu_e2e share_picker: hosted Intel macOS 26 cannot present the system picker, checking menu and selection only"
     fi
     log="$(mktemp)"
-    in_session cargo test --release --locked --no-fail-fast -p waftmail-native "${targets[@]}" \
+    in_session cargo test --release --locked --no-fail-fast "${selection[@]}" "${targets[@]}" \
       -- --exact "${skips[@]}" 2>&1 | tee "$log"
     status=${PIPESTATUS[0]}
     {
@@ -144,7 +163,10 @@ case "${1:-}" in
       esac
       echo "::group::$package $target $test"
       if is_window_target "$target"; then run=(in_session); else run=(); fi
-      if "${run[@]}" cargo test --release --locked -p "$package" "${selector[@]}" -- --exact "$test"; then
+      # With the shared selection, Cargo also starts the other packages' targets of that kind,
+      # where the exact name matches nothing. A package outside it is built by itself.
+      if is_selected "$package"; then chosen=("${selection[@]}"); else chosen=(-p "$package"); fi
+      if "${run[@]}" cargo test --release --locked "${chosen[@]}" "${selector[@]}" -- --exact "$test"; then
         result="passes now: take it off the list"
         echo "::notice file=native/$known_list::$test passes on $os now; take it off native/$known_list"
       else
@@ -160,7 +182,7 @@ case "${1:-}" in
     ;;
 
   *)
-    echo "usage: $0 check | skip <os> | window <os> | known <os>" >&2
+    echo "usage: $0 check | packages | skip <os> | window <os> | known <os>" >&2
     exit 2
     ;;
 esac

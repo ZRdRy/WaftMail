@@ -4,7 +4,16 @@
 
 ## 合并检查
 
-GitHub 的 `verify` 要求 Apple 芯片 Mac、Intel Mac、Windows x64 和 Linux x64 的检查通过。保留原有浏览器和 Rust 回归，并通过 `Native client` 检查 GPUI 窗口、邮件阅读和实际安装。安装矩阵覆盖两份 DMG、NSIS、DEB 和 AppImage。测试包与生产身份检查包分开，核对已安装程序启动、数据复开和移除。合成测试不能取代[旧版升级验收](automatic-updates.md#实施与验收)。
+`verify` 分两档运行，测试内容和通过标准相同，区别只在跑哪些平台。
+
+| 何时运行 | 范围 | 用时 |
+| --- | --- | --- |
+| PR | Linux 上的 GPUI 构建、单元测试和窗口测试。Apple 芯片 Mac、Windows 和 Linux 各自打包、安装并启动应用。三个系统的浏览器和 Rust 回归 | 约半小时 |
+| 推送到 `main`，或在任意分支手动运行 `CI` | 以上全部，加上 Apple 芯片 Mac、Intel Mac 和 Windows 的 GPUI 单元测试与窗口测试、Intel Mac 的安装包和回归、邮件阅读与 WebKit 的排版对照 | 约一个半小时 |
+
+发版只认 `main` 上由推送触发的那次完整运行，PR 的结果不能放行发版。改动涉及 Mac 或 Windows 特有的行为时，合并前在该分支手动运行一次 `CI`。
+
+安装矩阵覆盖两份 DMG、NSIS、DEB 和 AppImage。测试包与生产身份检查包分开，核对已安装程序启动、数据复开和移除。合成测试不能取代[旧版升级验收](automatic-updates.md#实施与验收)。
 
 本机常用检查从仓库根目录运行。首次准备环境见 [README](../README.zh-CN.md)。
 
