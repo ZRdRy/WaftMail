@@ -206,6 +206,17 @@ fn the_hidden_window_is_let_go_and_built_again_as_it_was() {
         let _ = writeln!(std::io::stdout(), "[system-e2e] reader {name} {values:?}");
         values
     });
+    // Both shots show the sample mailbox only. Kept where CI publishes screenshots, so a
+    // difference seen on a runner alone (runs 50265716472 and 50479790974, 10.68% each) can
+    // be looked at.
+    if changed >= 2.0 {
+        if let Some(kept) = std::env::var_os("WAFT_FAILED_SHOTS").map(PathBuf::from) {
+            let _ = std::fs::create_dir_all(&kept);
+            for name in ["before", "dock"] {
+                let _ = std::fs::copy(shots.join(format!("{name}.png")), kept.join(format!("window-rebuild-{name}.png")));
+            }
+        }
+    }
     assert!(changed < 2.0, "built again, the window looks as it did ({changed}% of pixels changed)");
     assert_eq!(geometry[0], geometry[1], "painted body origin, size, scroll and extent after Dock restore");
     assert_eq!(line(&lines, "release menu bar let go "), "release menu bar let go true chose open true");

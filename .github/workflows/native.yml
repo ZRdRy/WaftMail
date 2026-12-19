@@ -630,6 +630,9 @@ jobs:
         # Keep the Share… menu item and selection checks, report the untested UI.
         env:
           WAFT_INTEL_MENU_ONLY: ${{ runner.environment == 'github-hosted' && matrix.runner == 'macos-26-intel' && '1' || '0' }}
+          # A failed window comparison leaves its two shots of the sample mailbox with the
+          # screenshots published below.
+          WAFT_FAILED_SHOTS: ${{ runner.temp }}/waft-native-screenshots/failed
         run: scripts/ci/test-lists.sh window "$RUNNER_OS" 2>&1 | tee "$RESULTS/window.log"
 
       # Publish the sanitized failure evidence before the job log becomes available.
