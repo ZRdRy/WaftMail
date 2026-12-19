@@ -6,8 +6,13 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:DELIVERY -ne 'windows' -or
     $env:GH_TOKEN -or $env:GITHUB_TOKEN -or $env:TAURI_SIGNING_PRIVATE_KEY -or
     (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong desktop' }
+# The version taking over: a signed candidate's own, or the pinned 0.5.0 inspection packages.
+$incoming = '0.5.0'
 if ($env:WAFT_CANDIDATE_UI -eq '1') {
-    if ($env:GITHUB_REF -cnotmatch '^refs/tags/v0\.5\.0-rc\.[1-9][0-9]*$' -or
+    $incoming = $env:VERSION
+    if ($incoming -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        [version]$incoming -lt [version]'0.5.0' -or
+        $env:GITHUB_REF -cnotmatch ('^refs/tags/v' + [regex]::Escape($incoming) + '-rc\.[1-9][0-9]*$') -or
         $env:GITHUB_WORKFLOW_REF -cne "peng2132/WaftMail/.github/workflows/gpui-candidate.yml@$env:GITHUB_REF" -or
         $env:GITHUB_WORKFLOW_SHA -ne $env:GITHUB_SHA -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or
         (Split-Path -Leaf $env:RUNNER_TEMP) -ne 'saved-by-ui-windows' -or
@@ -19,7 +24,7 @@ $apps = @(
     (Join-Path $guest 'Waft.exe')
     (Join-Path $guest 'uninstall.exe')
     (Join-Path $env:RUNNER_TEMP 'previous\Waft_0.4.8_x64-setup.exe')
-    (Join-Path $env:RUNNER_TEMP 'inspected\Waft_0.5.0_x64-setup.exe')
+    (Join-Path $env:RUNNER_TEMP "inspected\Waft_${incoming}_x64-setup.exe")
 )
 $views = @(foreach ($base in @([Environment]::GetFolderPath('ProgramFilesX86'), $env:ProgramFiles, $env:LOCALAPPDATA)) {
     $folder = Join-Path $base 'Microsoft\EdgeWebView\Application'

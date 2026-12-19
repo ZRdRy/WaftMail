@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from released_ui import require
+from released_ui import incoming_version, require
 
 
 def write_conflict(pid, expected, observations):
@@ -71,7 +71,7 @@ def verify_paths(setup, binary):
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("GITHUB_REPOSITORY") == "peng2132/WaftMail"
             and binary.resolve(strict=True) == root / "Waft Install" / "Waft.exe"
-            and setup.resolve(strict=True) == root / "inspected" / "Waft_0.5.0_x64-setup.exe",
+            and setup.resolve(strict=True) == root / "inspected" / f"Waft_{incoming_version()}_x64-setup.exe",
             "wrong_interruption_target")
 
 

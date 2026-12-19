@@ -49,14 +49,15 @@ def validate_source(env, event, checkout, platform):
             and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF_TYPE") == "tag"
             and env.get("GITHUB_RUN_ATTEMPT") == "1"
-            and re.fullmatch(r"refs/tags/v0\.5\.0-rc\.[1-9][0-9]*", ref)
+            and candidate(env.get("VERSION"))
+            and re.fullmatch(r"refs/tags/v" + re.escape(env["VERSION"]) + r"-rc\.[1-9][0-9]*", ref)
             and env.get("GITHUB_WORKFLOW_REF") == f"{REPO}/{WORKFLOW}@{ref}"
             and re.fullmatch(r"[a-f0-9]{40}", checkout)
             and env.get("GITHUB_WORKFLOW_SHA") == env.get("GITHUB_SHA") == checkout
             and event.get("after") == checkout and event.get("ref") == ref
             and event.get("created") is True and event.get("forced") is False
             and event.get("deleted") is False, "unexpected candidate source")
-    require(env.get("PREVIOUS") == "0.4.8" and env.get("VERSION") == "0.5.0"
+    require(env.get("PREVIOUS") == "0.4.8" and candidate(env.get("VERSION"))
             and not any(env.get(k) for k in SECRETS), "unsafe candidate environment")
     target = env.get("TARGET")
     require(target in TRIPLES and TRIPLES[target][:2] == (platform, env.get("RUNNER_ARCH")),
@@ -64,10 +65,21 @@ def validate_source(env, event, checkout, platform):
     return TRIPLES[target][2]
 
 
+def candidate(version):
+    # The release this candidate becomes, newer than 0.4.8, the last Tauri release (PREVIOUS).
+    parts = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version or "")
+    return bool(parts) and tuple(map(int, parts.groups())) >= (0, 5, 0)
+
+
 def files(kind):
+    version = os.environ["VERSION"]
+    require(candidate(version), "unexpected candidate version")
     if kind in LINUX_OLD:
-        return (f"Waft_0.4.8_amd64.{kind}", f"Waft_0.5.0_amd64.{kind}", LINUX_OLD[kind])
-    return BUILDS[kind][1:4]
+        return (f"Waft_0.4.8_amd64.{kind}", f"Waft_{version}_amd64.{kind}", LINUX_OLD[kind])
+    old, new, checksum = BUILDS[kind][1:4]
+    if kind == "windows":
+        new = f"Waft_{version}_x64-setup.exe"
+    return old, new, checksum
 
 
 def digest(file):
@@ -174,7 +186,7 @@ def run_ui(kind, root):
             require(os.access("/dev/fuse", os.R_OK | os.W_OK), "missing FUSE")
         else:
             source = root / files(kind)[0]
-            for asset, version in ((source, "0.4.8"), (root / "inspected" / files(kind)[1], "0.5.0")):
+            for asset, version in ((source, "0.4.8"), (root / "inspected" / files(kind)[1], os.environ["VERSION"])):
                 for field, expected in (("Package", "waft"), ("Architecture", "amd64"), ("Version", version)):
                     actual = subprocess.check_output(["dpkg-deb", "-f", asset, field], text=True, timeout=15)
                     require(actual.strip() == expected, "wrong DEB metadata")
@@ -195,7 +207,7 @@ def main():
     output = Path.cwd().resolve(strict=True) / "gpui-release"
     require(output.resolve(strict=True) == output, "redirected output")
     verify = runpy.run_path(str(HERE.parent / "verify-gpui-candidate.py"))["verify_candidate"]
-    verify(os.environ["TARGET"], output, "0.5.0")
+    verify(os.environ["TARGET"], output, os.environ["VERSION"])
     for kind in kinds:
         run_ui(kind, stage(root, output, kind))
 

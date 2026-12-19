@@ -20,6 +20,17 @@ def require(value, stage):
     return value
 
 
+def incoming_version():
+    """The GPUI version taking over: a signed candidate's own (gpui-candidate.yml VERSION), or
+    0.5.0 for the acceptance branch's pinned inspection packages."""
+    if os.environ.get("WAFT_CANDIDATE_UI") != "1":
+        return "0.5.0"
+    version = os.environ.get("VERSION", "")
+    parts = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version)
+    require(parts and tuple(map(int, parts.groups())) >= (0, 5, 0), "candidate_version")
+    return version
+
+
 def until(check, stage, seconds=20):
     end = time.monotonic() + seconds
     while time.monotonic() < end:

@@ -41,6 +41,21 @@ class Handoff(unittest.TestCase):
             observed.extend(actual)
         self.assertEqual(len(set(observed)), 5)
 
+    def test_candidate_version_follows_its_tag(self):
+        # A later GPUI candidate still takes over from 0.4.8, under its own tag and file names.
+        ref = "refs/tags/v0.5.1-rc.2"
+        later = dict(ENV, VERSION="0.5.1", GITHUB_REF=ref, GITHUB_WORKFLOW_REF=f"{proof.REPO}/{proof.WORKFLOW}@{ref}")
+        self.assertEqual(proof.validate_source(later, dict(EVENT, ref=ref), CHECKOUT, "darwin"), ("apple",))
+        for version, tag, previous in (("0.5.1", REF, "0.4.8"), ("0.4.9", "refs/tags/v0.4.9-rc.1", "0.4.8"),
+                                       ("0.5.01", "refs/tags/v0.5.01-rc.1", "0.4.8"), ("0.5.1", ref, "0.5.0")):
+            env = dict(later, VERSION=version, PREVIOUS=previous, GITHUB_REF=tag,
+                       GITHUB_WORKFLOW_REF=f"{proof.REPO}/{proof.WORKFLOW}@{tag}")
+            with self.subTest(version=version, tag=tag, previous=previous), self.assertRaises(ValueError):
+                proof.validate_source(env, dict(EVENT, ref=tag), CHECKOUT, "darwin")
+        with patch.dict(os.environ, VERSION="0.5.1"):
+            self.assertEqual(proof.files("windows")[:2], ("Waft_0.4.8_x64-setup.exe", "Waft_0.5.1_x64-setup.exe"))
+            self.assertEqual(proof.files("deb")[1], "Waft_0.5.1_amd64.deb")
+
     def test_wrong_source_never_installs(self):
         for key, value in (
             ("GITHUB_REF", "refs/heads/main"), ("GITHUB_REF", "refs/tags/v0.5.0"),
@@ -88,7 +103,8 @@ class Handoff(unittest.TestCase):
 
     def test_staging_is_bound_to_bytes_and_platform(self):
         for kind in ("apple", "intel", "windows", "AppImage", "deb"):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(os.environ, VERSION=ENV["VERSION"]):
                 root = Path(folder).resolve()
                 source = root / ("transition-" + kind) / "previous"
                 source.mkdir(parents=True)
