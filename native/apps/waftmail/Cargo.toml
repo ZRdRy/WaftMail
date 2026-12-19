@@ -2,7 +2,7 @@
 name = "waftmail-native"
 # The desktop app's version (src-tauri/tauri.conf.json `version`), so the updater never offers an
 # older Tauri release as an update; src/identity.rs's test and scripts/ci/check-version.sh check it.
-version = "0.5.0"
+version = "0.5.1"
 description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
 edition.workspace = true
 license.workspace = true

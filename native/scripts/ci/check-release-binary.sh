@@ -80,6 +80,19 @@ if [ "$packaged" = 1 ]; then
   check "$drivers: the source tree's fixtures (main.rs source_root: --seed, --seed-large, the sample mailbox)" "fixtures/"
 fi
 
+# A Windows executable must be a GUI program (PE optional header Subsystem 2), or every launch
+# opens a console window that ends the app when closed (issue #110, src/main.rs).
+if [ "$(LC_ALL=C head -c 2 "$bin")" = MZ ]; then
+  pe=$(od -An -t u4 -j 60 -N 4 "$bin" | tr -d ' ')
+  subsystem=$(od -An -t u2 -j $((pe + 92)) -N 2 "$bin" | tr -d ' ')
+  if [ "$subsystem" = 2 ]; then
+    echo "windows subsystem: GUI"
+  else
+    echo "FAIL: $bin has Windows subsystem ${subsystem:-unknown}, not 2 (GUI): it opens a console window" >&2
+    found=1
+  fi
+fi
+
 identity=""
 if LC_ALL=C grep -a -q -F 'WAFT-IDENTITY:production:app.waftmail.desktop;' "$bin"; then identity=production; fi
 if LC_ALL=C grep -a -q -F 'WAFT-IDENTITY:development:app.waft.native;' "$bin"; then

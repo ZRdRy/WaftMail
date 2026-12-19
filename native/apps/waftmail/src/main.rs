@@ -35,6 +35,10 @@
 //! never read the build machine's files; the code only those drivers reach is then dead, never
 //! linked, and allowed as such here.
 #![cfg_attr(not(feature = "e2e-drivers"), allow(dead_code, unused_imports, unused_variables))]
+// A Windows GUI app, as the desktop's src-tauri/src/main.rs is: without this, Windows gives each
+// launch a console window that ends the app when closed (issue #110). Output a test or script
+// redirects still arrives; scripts/ci/check-release-binary.sh checks the subsystem.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod body_cache;
