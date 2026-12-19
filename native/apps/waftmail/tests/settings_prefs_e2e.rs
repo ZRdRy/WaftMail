@@ -82,6 +82,7 @@ fn language_text_size_and_shortcut_scheme_work_and_stay() {
             "gmail keys",
             "gmail down and j",
             "gmail shift-i",
+            "pointer select",
             "preview size",
             "language en",
             "language zh-Hant",

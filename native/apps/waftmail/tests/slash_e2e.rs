@@ -59,15 +59,20 @@ fn the_slash_menu_opens_narrows_runs_and_keeps_templates() {
         out.lines().find_map(|l| l.strip_prefix(&prefix)).unwrap_or_else(|| panic!("no `{step}` step")).to_owned()
     };
     assert!(out.contains("[slash-e2e] PASS"), "the demo failed");
-    // Ten AI rows, four of templates, nine of format, three to insert, two of the mail.
-    assert_eq!(line("opened"), "menu 28 rows from \"AI 帮我写\" on 0 | body \"/\"");
-    assert_eq!(line("moved"), "menu 28 rows from \"AI 帮我写\" on 27 | body \"/\"");
+    // The menu itself: four AI rows, four to insert, five of format, two of the mail.
+    assert_eq!(line("opened"), "menu 15 rows from \"AI 帮我写\" on 0 | body \"/\"");
+    assert_eq!(line("moved"), "menu 15 rows from \"AI 帮我写\" on 14 | body \"/\"");
+    // A family's row opens its list in the menu's place; ← and Escape come back to the row.
+    assert_eq!(line("改写 opened"), "menu [\"更简洁\", \"更详尽\", \"更专业\", \"更友好\", \"整理结构\", \"纠错排版\"] on 0 | body \"/\"");
+    assert_eq!(line("back"), "menu 15 rows from \"AI 帮我写\" on 2 | body \"/\"");
+    assert_eq!(line("翻译 opened"), "menu [\"译英文\", \"译中文\"] on 0 | body \"/\"");
+    assert_eq!(line("escaped back"), "menu 15 rows from \"AI 帮我写\" on 3 | body \"/\"");
     assert_eq!(line("narrowed"), "menu [\"标题 2\"] on 0 | body \"/h2\"");
     assert!(line("heading").starts_with("menu closed | "), "{}", line("heading"));
     assert!(line("templates").starts_with("menu [\"跟进提醒\", \"会议邀请\", \"感谢回复\", \"把正文存为模板\"] on 0 | "), "{}", line("templates"));
     assert!(line("template").contains("你好，") && !line("template").contains('/'), "{}", line("template"));
     assert!(line("inside a word").starts_with("menu closed | "), "{}", line("inside a word"));
-    assert!(line("saved").starts_with("menu 29 rows "), "{}", line("saved"));
+    assert!(line("模板 opened").starts_with("menu [\"Plan\", \"跟进提醒\", \"会议邀请\", \"感谢回复\", \"把正文存为模板\"] on 0 | "), "{}", line("模板 opened"));
     assert!(out.contains("[slash-e2e] kept: \"Plan\""), "the template is named after the body's first line");
-    assert!(line("removed").starts_with("menu 28 rows "), "{}", line("removed"));
+    assert!(line("removed").starts_with("menu [\"跟进提醒\", \"会议邀请\", \"感谢回复\", \"把正文存为模板\"] on 0 | "), "{}", line("removed"));
 }

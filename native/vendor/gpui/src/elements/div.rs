@@ -3350,6 +3350,7 @@ impl Interactivity {
                     check_is_hovered_during_prepaint,
                     long_press_tooltip_active,
                     self.tooltip_show_delay,
+                    element_state.tooltip_source_bounds.clone(),
                     window,
                 );
             }
@@ -3844,6 +3845,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
     check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool>,
     long_press_tooltip_active: Rc<Cell<bool>>,
     show_delay: Option<Duration>,
+    source_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
     window: &mut Window,
 ) {
     let current_view = window.current_view();
@@ -3854,12 +3856,14 @@ pub(crate) fn register_tooltip_mouse_handlers(
         let build_tooltip = build_tooltip.clone();
         let check_is_hovered = check_is_hovered.clone();
         let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
+        let source_bounds = source_bounds.clone();
         move |_: &MouseMoveEvent, phase, window, cx| {
             handle_tooltip_mouse_move(
                 &active_tooltip,
                 &build_tooltip,
                 &check_is_hovered,
                 &check_is_hovered_during_prepaint,
+                &source_bounds,
                 tooltip_id,
                 current_view,
                 phase,
@@ -3894,6 +3898,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
                         &active_tooltip,
                         &build_tooltip,
                         &check_is_hovered_during_prepaint,
+                        &source_bounds,
                         Some(long_press_tooltip_active.clone()),
                         window,
                         cx,
@@ -3951,6 +3956,7 @@ fn handle_tooltip_mouse_move(
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
+    source_bounds: &Option<Rc<Cell<Bounds<Pixels>>>>,
     tooltip_id: Option<TooltipId>,
     current_view: EntityId,
     phase: DispatchPhase,
@@ -4018,6 +4024,7 @@ fn handle_tooltip_mouse_move(
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
                 let build_tooltip = build_tooltip.clone();
                 let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
+                let source_bounds = source_bounds.clone();
                 async move |cx| {
                     cx.background_executor().timer(show_delay).await;
                     let Some(active_tooltip) = weak_active_tooltip.upgrade() else {
@@ -4032,6 +4039,7 @@ fn handle_tooltip_mouse_move(
                             &active_tooltip,
                             &build_tooltip,
                             &check_is_hovered_during_prepaint,
+                            &source_bounds,
                             None,
                             window,
                             cx,
@@ -4054,6 +4062,7 @@ fn show_tooltip(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
+    source_bounds: &Option<Rc<Cell<Bounds<Pixels>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
     window: &mut Window,
     cx: &mut App,
@@ -4065,6 +4074,7 @@ fn show_tooltip(
             tooltip: AnyTooltip {
                 view,
                 mouse_position: window.mouse_position(),
+                source_bounds: source_bounds.clone(),
                 check_visible_and_update: Rc::new(move |tooltip_bounds, window, cx| {
                     if long_press_tooltip_active
                         .as_ref()

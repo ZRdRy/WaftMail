@@ -1502,34 +1502,8 @@ impl ComposeWindow {
                             .tooltip(tip(lang.t("添加附件"), t, dark))
                             .tooltip_show_delay(tooltip::DELAY)
                             .on_click(cx.listener(|view, _, window, cx| view.pick_files(window, cx))),
-                    )
-                    .child(div().mx(px(4.)).h(px(14.)).w(px(1.)).bg(t.border))
-                    .child(
-                        div()
-                            .id("ai")
-                            .h(px(28.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(9999.))
-                            .text_size(px(11.5))
-                            .line_height(px(17.25))
-                            .font_weight(FontWeight::MEDIUM)
-                            .map(|d| {
-                                if self.ai_open {
-                                    d.bg(t.accent_soft).text_color(t.accent_text).hover(move |s| s.bg(wash))
-                                } else {
-                                    d.text_color(t.ink_2).hover(move |s| s.bg(wash).text_color(ink))
-                                }
-                            })
-                            .child(icon("sparkles", 14., if self.ai_open { t.accent_text } else { t.ink_2 }))
-                            .child(exact_text(window, lang.t("AI 润色整理"), 11.5, FontWeight::MEDIUM))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.ai_open = !view.ai_open;
-                                cx.notify();
-                            })),
                     ),
+                // AI is in the body's `/` menu (window/slash.rs); its drawer closes itself.
             )
             .child(
                 div()

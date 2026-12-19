@@ -588,14 +588,38 @@ impl ComposeWindow {
             )
             .child(
                 div()
-                    .id("compose-ai-model")
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.ink_3)
-                    .hover(|s| s.text_color(t.ink))
-                    .child(if usable { cfg.model.clone() } else { lang.t("未配置") })
-                    .on_click(cx.listener(|_, _, _, cx| ai_ui::open_ai_settings(cx))),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id("compose-ai-model")
+                            .text_size(px(11.))
+                            .line_height(px(16.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink_3)
+                            .hover(|s| s.text_color(t.ink))
+                            .child(if usable { cfg.model.clone() } else { lang.t("未配置") })
+                            .on_click(cx.listener(|_, _, _, cx| ai_ui::open_ai_settings(cx))),
+                    )
+                    // The drawer is opened from the body's `/` menu and closed here.
+                    .child(
+                        div()
+                            .id("compose-ai-close")
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(t.wash))
+                            .child(icon("x", 13., t.ink_3))
+                            .tooltip(crate::compose::tooltip::tip(lang.t("关闭 AI 面板"), t, t.dark))
+                            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.ai_open = false;
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let mut content = div().flex().flex_col().gap(px(10.));
@@ -1613,7 +1637,7 @@ impl ComposeWindow {
         self.ai.focus_prompt = true;
     }
 
-    /// The toolbar's AI button.
+    /// Opens or closes the AI drawer, as the `/` menu's AI rows and the drawer's × do.
     pub(crate) fn press_ai_button(&mut self, cx: &mut Context<Self>) {
         self.ai_open = !self.ai_open;
         cx.notify();

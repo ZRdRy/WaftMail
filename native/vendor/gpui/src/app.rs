@@ -3875,6 +3875,11 @@ pub struct AnyTooltip {
     /// The absolute position of the mouse when the tooltip was deployed.
     pub mouse_position: Point<Pixels>,
 
+    /// The bounds of the element the tooltip is for, as last laid out, when it has them. The
+    /// tooltip is then placed 6px above the element, centred on it (below when there is no
+    /// room above), rather than by the mouse, where it covered the element it describes.
+    pub source_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
+
     /// Given the bounds of the tooltip, checks whether the tooltip should still be visible and
     /// updates its state accordingly. This is needed atop the hovered element's mouse move handler
     /// to handle the case where the element is not painted (e.g. via use of `visible_on_hover`).

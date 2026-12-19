@@ -1481,6 +1481,8 @@ impl Element for InteractiveText {
                         check_is_hovered_during_prepaint,
                         interactive_state.long_press_tooltip_active.clone(),
                         None,
+                        // A range of the text has no bounds of its own: by the mouse.
+                        None,
                         window,
                     );
                 }

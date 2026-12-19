@@ -2591,8 +2591,8 @@ impl WaftApp {
                     .into_any_element(),
             );
         }
-        const ITEM: f32 = 22.;
-        const PAD: f32 = 5.;
+        const ITEM: f32 = crate::app::settings::SELECT_ITEM;
+        const PAD: f32 = crate::app::settings::SELECT_PAD;
         let widest = popup
             .choices
             .iter()
@@ -2600,9 +2600,9 @@ impl WaftApp {
             .fold(0., f32::max);
         let width = (widest + 22. + 20. + 2. * PAD).max(f32::from(anchor.size.width) + 10.).ceil();
         let height = popup.choices.len() as f32 * ITEM + 2. * PAD;
-        let highlighted = popup.highlighted.min(popup.choices.len().saturating_sub(1));
-        let mut top = f32::from(anchor.top()) + (f32::from(anchor.size.height) - ITEM) / 2. - PAD - highlighted as f32 * ITEM;
-        top = top.min(f32::from(viewport.height) - height - 6.).max(6.);
+        // By the value it has, not the highlighted row: see `select_list_top`.
+        let chosen = popup.choices.iter().position(|(value, _)| *value == popup.current).unwrap_or(0);
+        let top = crate::app::settings::select_list_top(f32::from(anchor.top()), f32::from(anchor.size.height), chosen, height, f32::from(viewport.height));
         let left = (f32::from(anchor.left()) - 22. + 8. - PAD).max(6.).min(f32::from(viewport.width) - width - 6.);
         let items = popup.choices.iter().enumerate().map(|(ix, (value, label))| {
             let lit = ix == popup.highlighted;

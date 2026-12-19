@@ -195,6 +195,19 @@ fn shaped_width(window: &Window, text: &str, size: f32, font: gpui::Font) -> f32
     f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
 }
 
+/// A row of a select's list, and the list's padding around its rows.
+pub(crate) const SELECT_ITEM: f32 = 22.;
+pub(crate) const SELECT_PAD: f32 = 5.;
+
+/// Where a select's list opens: the row of the value it has over the select, as the system's
+/// pop-up menu opens, kept 6px inside the window. It stays there while the pointer and the
+/// arrow keys move the highlight. (Placed by the highlighted row, the list moved a row under
+/// the pointer each time the pointer reached another row, and no row could be clicked.)
+pub(crate) fn select_list_top(anchor_top: f32, anchor_height: f32, chosen: usize, list_height: f32, viewport_height: f32) -> f32 {
+    let top = anchor_top + (anchor_height - SELECT_ITEM) / 2. - SELECT_PAD - chosen as f32 * SELECT_ITEM;
+    top.min(viewport_height - list_height - 6.).max(6.)
+}
+
 /// A select's width: its widest choice plus `pl-3 pr-7` (WebKit sizes a `<select>` to fit
 /// every option).
 fn select_width(window: &Window, labels: &[String]) -> f32 {
@@ -1125,15 +1138,15 @@ impl WaftApp {
     fn render_select_popup(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let popup = self.settings.select.as_ref()?;
         let t = self.theme();
-        const ITEM: f32 = 22.;
-        const PAD: f32 = 5.;
+        const ITEM: f32 = SELECT_ITEM;
+        const PAD: f32 = SELECT_PAD;
         let viewport = window.viewport_size();
         let widest = popup.choices.iter().map(|(_, l)| text_width(window, l, 13., FontWeight::NORMAL)).fold(0., f32::max);
         let width = (widest + 22. + 20. + 2. * PAD).max(f32::from(popup.anchor.size.width) + 10.).ceil();
         let height = popup.choices.len() as f32 * ITEM + 2. * PAD;
         let anchor = popup.anchor;
-        let mut top = f32::from(anchor.top()) + (f32::from(anchor.size.height) - ITEM) / 2. - PAD - popup.highlighted as f32 * ITEM;
-        top = top.min(f32::from(viewport.height) - height - 6.).max(6.);
+        let chosen = popup.choices.iter().position(|(value, _)| *value == popup.current).unwrap_or(0);
+        let top = select_list_top(f32::from(anchor.top()), f32::from(anchor.size.height), chosen, height, f32::from(viewport.height));
         let left = (f32::from(anchor.left()) - 22. + 12. - PAD).max(6.).min(f32::from(viewport.width) - width - 6.);
         let items = popup.choices.iter().enumerate().map(|(ix, (value, label))| {
             let lit = ix == popup.highlighted;
@@ -1449,6 +1462,21 @@ fn page_thumb(t: &Theme, viewport: f32, content: f32, offset: f32) -> Div {
 mod tests {
     use super::*;
     use crate::motion::with_reduced_motion;
+
+    /// The list opens with the row of the select's value over the select and stays there:
+    /// nothing the pointer does while it is open moves it.
+    #[test]
+    fn a_selects_list_opens_on_its_value_and_stays_in_the_window() {
+        let (anchor_top, anchor_height, rows) = (300., 28., 3.);
+        let height = rows * SELECT_ITEM + 2. * SELECT_PAD;
+        // 5 秒, the second of 立即发送 / 5 秒 / 10 秒: its row is centred on the select.
+        let top = select_list_top(anchor_top, anchor_height, 1, height, 800.);
+        let row_middle = top + SELECT_PAD + 1.5 * SELECT_ITEM;
+        assert_eq!(row_middle, anchor_top + anchor_height / 2.);
+        // Near the window's edges it is kept 6px inside.
+        assert_eq!(select_list_top(2., anchor_height, 2, height, 800.), 6.);
+        assert_eq!(select_list_top(790., anchor_height, 0, height, 800.), 800. - height - 6.);
+    }
 
     #[test]
     fn the_dialog_comes_in_as_modal_dialog_brings_it() {

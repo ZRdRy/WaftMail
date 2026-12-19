@@ -1482,5 +1482,13 @@
   "［时间二］": "[Horario 2]",
   "如果都不合适，也请告诉我你方便的时间。": "Si ninguno te viene bien, dime qué momento te conviene.",
   "已收到，非常感谢你的帮助！有进展我会及时同步。": "Recibido, ¡muchas gracias por tu ayuda! Te mantendré al tanto de cualquier avance.",
-  "祝好": "Un saludo"
+  "祝好": "Un saludo",
+  "改写": "Reescribir",
+  "标题": "Título",
+  "列表": "Lista",
+  "返回": "Atrás",
+  "语气、长短、结构": "Tono, extensión, estructura",
+  "英文、中文": "Inglés, chino",
+  "常用回复": "Respuestas habituales",
+  "关闭 AI 面板": "Cerrar el panel de IA"
 }

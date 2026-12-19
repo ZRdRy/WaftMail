@@ -1482,5 +1482,13 @@
   "［时间二］": "[Time 2]",
   "如果都不合适，也请告诉我你方便的时间。": "If none of them suit you, please tell me a time that does.",
   "已收到，非常感谢你的帮助！有进展我会及时同步。": "Got it. Thank you very much for your help! I’ll keep you posted on any progress.",
-  "祝好": "Best regards"
+  "祝好": "Best regards",
+  "改写": "Rewrite",
+  "标题": "Heading",
+  "列表": "List",
+  "返回": "Back",
+  "语气、长短、结构": "Tone, length, structure",
+  "英文、中文": "English, Chinese",
+  "常用回复": "Common replies",
+  "关闭 AI 面板": "Close AI panel"
 }

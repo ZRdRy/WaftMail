@@ -145,6 +145,9 @@ impl Render for KeyTip {
             .line_height(px(16.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
+            // GPUI sizes a tooltip to its min-content width, where Chinese breaks after every
+            // character: one line, as the app's `whitespace-nowrap`.
+            .whitespace_nowrap()
             .shadow(shadows(&md))
             .child(self.text.clone())
             .children(self.key.clone().map(|key| {
