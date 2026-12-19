@@ -4012,7 +4012,7 @@ impl Database {
         };
         cfg.custom_model = crate::ai::current_model(&cfg.custom_base_url, &cfg.custom_model).to_string();
         cfg.has_api_key = match cfg.provider.as_str() {
-            "google" => true,
+            "google" | "bing" => true,
             "ai" => {
                 let ai = self.get_ai_config().unwrap_or_default();
                 ai.enabled && (ai.has_api_key || local_ai(&ai.base_url))

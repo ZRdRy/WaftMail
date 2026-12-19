@@ -93,6 +93,8 @@ struct Preview {
 pub(super) struct ComposeAi {
     /// The instruction field (`aiPrompt`), made when the drawer first shows.
     prompt: Option<Entity<Field>>,
+    /// The body's `/` menu asked for the instruction field: it takes the focus once it is there.
+    focus_prompt: bool,
     _prompt_subscription: Option<Subscription>,
     /// `aiBusy`, and the request on screen (`aiRunning`): pieces and results of any other
     /// are ignored.
@@ -560,6 +562,11 @@ impl ComposeWindow {
                 }
             }));
             self.ai.prompt = Some(prompt);
+        }
+        if std::mem::take(&mut self.ai.focus_prompt) && !setting_up {
+            if let Some(prompt) = self.ai.prompt.as_ref() {
+                window.focus(&gpui::Focusable::focus_handle(prompt.read(cx), cx), cx);
+            }
         }
 
         let header = div()
@@ -1599,6 +1606,11 @@ impl ComposeWindow {
             body_html: self.editor.read(cx).html(),
             subject: self.subject.read(cx).text().to_owned(),
         }
+    }
+
+    /// AI 帮我写 in the body's `/` menu: the drawer opens with the caret in its instruction.
+    pub(super) fn ai_focus_prompt(&mut self) {
+        self.ai.focus_prompt = true;
     }
 
     /// The toolbar's AI button.

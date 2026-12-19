@@ -105,6 +105,15 @@ impl ComposeWindow {
                 }
             }
             "send-empty" => self.send(window, cx),
+            // The body's / menu (window/slash.rs): `/` typed on the empty body, and `ai` typed
+            // after it, a key at a time as typing arrives; `slash-e2e` is its end-to-end run.
+            "slash-e2e" => self.run_slash_e2e(window, cx),
+            "slash" | "slash-ai" => {
+                self.type_body("/", window, cx);
+                if part_of(demo) == "slash-ai" {
+                    cx.defer_in(window, |this, window, cx| this.type_body("ai", window, cx));
+                }
+            }
             // The app's end-to-end run (app/mail.rs `mail-e2e`): a reply with Cc, Bcc and an
             // attachment, sent with any warning accepted; `send-as-is` sends what the window
             // opened with (a draft back from 撤销发送).
@@ -300,6 +309,15 @@ impl ComposeWindow {
     pub(crate) fn focus_subject(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.subject.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    /// Types into the body as the platform's text input does.
+    pub(crate) fn type_body(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        self.editor.update(cx, |editor, cx| {
+            editor.focus(window, cx);
+            editor.replace_text_in_range(None, text, window, cx);
+        });
     }
 
     /// Simulate a platform input method marking, then cancelling, a Chinese candidate.

@@ -54,6 +54,7 @@ mod deadline;
 mod perf_trace;
 // The website icons of mailboxes on their own domain (src/lib/domainIcon.ts).
 mod domain_icon;
+mod file_icon;
 mod i18n;
 // Which Waft this build is, and where it keeps its mail with no `--data-dir` (production identity).
 mod identity;

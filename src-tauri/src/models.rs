@@ -909,7 +909,7 @@ pub struct AiTestResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationConfig {
-    pub provider: String, // "google" | "ai" | "deepl" | "microsoft" | "custom_llm"
+    pub provider: String, // "google" | "bing" | "ai" | "deepl" | "microsoft" | "custom_llm"
     /// Empty (or "auto") follows the interface language until the user picks a target.
     #[serde(default)]
     pub target_language: String,

@@ -1,6 +1,6 @@
 //! The translation engines against stand-in services on this computer. No request leaves it:
 //!
-//! - Google, Microsoft and DeepL's default addresses are fixed in `translate.rs`. Their host
+//! - Google, Microsoft (with a key and without) and DeepL's default addresses are fixed in `translate.rs`. Their host
 //!   names resolve, for this test process only, to one HTTPS server on 127.0.0.1 with a
 //!   certificate for those names from a certificate authority made for the run (the hook in
 //!   `shim/mod.rs`, `http::following`). The desktop's URLs, queries, headers and bodies go out
@@ -22,8 +22,13 @@ use crate::models::{SaveAiConfigRequest, SaveTranslationConfigRequest, Translate
 use crate::Core;
 
 /// The host names `translate.rs` names, resolved to the HTTPS stand-in.
-const FIXED_HOSTS: [&str; 4] =
-    ["translate.googleapis.com", "api.cognitive.microsofttranslator.com", "api-free.deepl.com", "api.deepl.com"];
+const FIXED_HOSTS: [&str; 5] = [
+    "translate.googleapis.com",
+    "api.cognitive.microsofttranslator.com",
+    "edge.microsoft.com",
+    "api-free.deepl.com",
+    "api.deepl.com",
+];
 
 /// One request as the stand-in received it.
 #[derive(Clone, Debug)]
@@ -444,6 +449,92 @@ fn microsoft_sends_html_with_the_key_and_a_regional_resource_s_region() {
 }
 
 /// An OpenAI-compatible answer whose content is `content`.
+/// Microsoft's answer for each text: `texts` in the order asked.
+fn edge_answer(texts: &[&str]) -> Answer {
+    json_answer(Value::Array(
+        texts
+            .iter()
+            .map(|t| json!({ "detectedLanguage": { "language": "en", "score": 1.0 }, "translations": [{ "text": t, "to": "zh-Hans" }] }))
+            .collect(),
+    ))
+}
+
+#[test]
+fn microsoft_without_a_key_sends_text_with_marked_tags_and_puts_the_tags_back() {
+    let r = run(|seen| {
+        let asked: Vec<String> = serde_json::from_str(&seen.body).unwrap();
+        if asked[0].starts_with("Good morning") {
+            // The second comes back with a mark lost.
+            edge_answer(&["早上好，<x0>世界</x0> & 你", "查看门户<x0/>团队", "5 < 6"])
+        } else {
+            edge_answer(&["查看", "门户", "团队"])
+        }
+    });
+    r.core.save_translation_config(config("bing")).unwrap();
+    let saved = r.core.translation_config().unwrap();
+    assert!(saved.has_api_key, "the engine needs no key");
+    let out = block_on(r.core.translate_segments(segments(
+        "m1",
+        "zh-CN",
+        &["Good morning, <a i=\"0\">world</a> &amp; you", "See <b i=\"0\">the portal</b><br i=\"1\"> Team", "5 &lt; 6"],
+    )))
+    .unwrap();
+    assert_eq!(
+        out.translations,
+        vec![
+            Some("早上好，<a i=\"0\">世界</a> &amp; 你".into()),
+            // Its texts one by one, each tag where it was.
+            Some("查看 <b i=\"0\">门户</b><br i=\"1\"> 团队".into()),
+            Some("5 &lt; 6".into()),
+        ]
+    );
+    assert_eq!((out.detected_language.as_deref(), out.provider.as_str(), out.provider_label.as_str()), (Some("en"), "bing", "微软翻译"));
+
+    let seen = seen();
+    assert_eq!(seen.len(), 2);
+    for request in &seen {
+        assert_eq!((request.method.as_str(), request.host.as_str(), request.path()), ("POST", "edge.microsoft.com", "/translate/translatetext"));
+        assert_eq!(
+            request.query(),
+            vec![("from".into(), "".into()), ("to".into(), "zh-Hans".into()), ("isEnterpriseClient".into(), "false".into())]
+        );
+        assert!(request.header("user-agent").contains("Edg/"));
+        assert!(request.header("content-type").starts_with("application/json"));
+        assert_eq!(request.header("ocp-apim-subscription-key"), "", "no key goes with it");
+    }
+    assert_eq!(seen[0].json(), json!(["Good morning, <x0>world</x0> & you", "See <x0>the portal</x0><x2/> Team", "5 < 6"]));
+    assert_eq!(seen[1].json(), json!(["See", "the portal", "Team"]));
+}
+
+#[test]
+fn microsoft_without_a_key_asks_in_batches_and_reports_a_refusal() {
+    let r = run(|seen| {
+        let asked: Vec<String> = serde_json::from_str(&seen.body).unwrap();
+        let answers: Vec<String> = asked.iter().map(|t| format!("译{}", t.len())).collect();
+        edge_answer(&answers.iter().map(String::as_str).collect::<Vec<_>>())
+    });
+    r.core.save_translation_config(config("bing")).unwrap();
+    // 120 short texts go fifty at a time; a text over the size of a request goes alone.
+    let long = "word ".repeat(1040);
+    let mut texts: Vec<String> = (0..120).map(|i| format!("text {i}")).collect();
+    texts.push(long.clone());
+    texts.push("after".into());
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let out = block_on(r.core.translate_segments(segments("m2", "zh-TW", &refs))).unwrap();
+    assert_eq!(out.translations.len(), 122);
+    assert!(out.translations.iter().all(Option::is_some));
+    assert_eq!(out.translations[120].as_deref(), Some(format!("译{}", long.len()).as_str()));
+    let sizes: Vec<usize> = seen().iter().map(|s| s.json().as_array().map_or(0, Vec::len)).collect();
+    assert_eq!(sizes, vec![50, 50, 20, 1, 1]);
+    assert_eq!(seen()[0].query()[1], ("to".into(), "zh-Hant".into()));
+    drop(r);
+
+    let r = run(|_| (429, "application/json", "{\"error\":\"too many\"}".into()));
+    r.core.save_translation_config(config("bing")).unwrap();
+    let err = block_on(r.core.translate_segments(segments("m3", "zh-CN", &["Hello"]))).unwrap_err();
+    assert!(err.message().starts_with("微软翻译接口返回错误 (429"), "{}", err.message());
+}
+
 fn chat_answer(content: Value) -> Answer {
     json_answer(json!({ "choices": [{ "message": { "role": "assistant", "content": content.to_string() } }] }))
 }
