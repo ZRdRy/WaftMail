@@ -175,6 +175,7 @@ pub(super) async fn open_mail(
             smtp_tls: "tls".into(),
             needs_imap_id: false,
             oauth_client_id: None,
+            login_name: None,
         },
     })
     .await

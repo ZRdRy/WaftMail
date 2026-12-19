@@ -280,6 +280,7 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
             smtp_tls: "tls".into(),
             needs_imap_id: false,
             oauth_client_id: None,
+            login_name: None,
         },
     })
     .await

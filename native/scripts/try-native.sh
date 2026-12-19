@@ -154,7 +154,7 @@ done
 if [ "$handed_over" = 1 ]; then
   status="已经开着的预览版（进程 $(pgrep -f -- "$bin" | head -1 || true)）已把窗口带到前面。"
 else
-  status="预览版已打开（进程 $pid）。"
+  status="预览版已打开（进程 ${pid}）。"
 fi
 
 cat <<EOF

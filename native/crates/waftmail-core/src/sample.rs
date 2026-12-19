@@ -148,6 +148,7 @@ pub fn seed_ui_fixture(core: &Core, fixture_json: &Path, mail_dir: &Path) -> Res
                 smtp_tls: "tls".into(),
                 needs_imap_id: false,
                 oauth_client_id: None,
+                login_name: None,
             },
             _ => ServerConfig::default(),
         };
@@ -406,6 +407,7 @@ pub fn seed_large_mailbox(core: &Core, fixture_json: &Path, mail_dir: &Path, con
             smtp_tls: "tls".into(),
             needs_imap_id: false,
             oauth_client_id: None,
+            login_name: None,
         },
         needs_reauth: false,
         last_synced_at: Some(seeded.now_ms - 60_000),

@@ -325,6 +325,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
                 smtp_tls: "tls".into(),
                 needs_imap_id: false,
                 oauth_client_id: None,
+                login_name: None,
             },
         })
         .await

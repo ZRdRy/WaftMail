@@ -149,6 +149,8 @@ pub struct ComposeWindow {
     dirty: bool,
     autosave: Option<Task<()>>,
     title_task: Option<Task<()>>,
+    /// The app is locked and the window shows the lock's notice (`app/lock.rs`).
+    locked: bool,
     pub(super) toasts: Toasts,
     confirm: Option<Confirm>,
     body_scroll: ScrollHandle,
@@ -370,6 +372,7 @@ impl ComposeWindow {
             dirty: false,
             autosave: None,
             title_task: None,
+            locked: false,
             toasts: Toasts::shown_in(window),
             confirm: None,
             body_scroll,
@@ -1790,7 +1793,24 @@ impl Render for ComposeWindow {
         // fails to draw shows the error card with 重新加载 (startup.rs).
         let (lang, t) = (self.lang(), self.theme());
         crate::system::windows_appearance::apply(window, t.dark);
-        crate::startup::guard_render(self, lang, t, window, cx, |view, window, cx| view.render_compose(window, cx).into_any_element())
+        crate::startup::guard_render(self, lang, t, window, cx, |view, window, cx| {
+            // 应用锁: a locked app shows no draft, and the window is not named after one
+            // (app/lock.rs). The draft itself stays as it is, for when it is unlocked.
+            let locked = crate::app::lock::locked(cx);
+            if locked != view.locked {
+                view.locked = locked;
+                if locked {
+                    view.title_task = None;
+                    window.set_window_title("Waft");
+                } else {
+                    view.schedule_title(window, cx);
+                }
+            }
+            if locked {
+                return crate::app::lock::compose_notice(t, lang);
+            }
+            div().size_full().child(view.render_compose(window, cx)).child(crate::app::lock::activity_probe()).into_any_element()
+        })
     }
 }
 

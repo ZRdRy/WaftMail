@@ -156,7 +156,7 @@ pub(crate) async fn connect_imap(
     } else {
         tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            client.login(email, secret_or_token),
+            client.login(cfg.login(email), secret_or_token),
         )
         .await
         .map_err(|_| "IMAP 登录超时，请检查网络连接或授权码".to_string())?

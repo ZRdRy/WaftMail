@@ -541,7 +541,8 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
             .join("attachments");
         if let Some(config) = &account.server_config.pop3 {
             let password = secret.password.as_deref().ok_or("钥匙串中未找到密码")?;
-            return pop3::sync_account(db, account_id, config, &account.email, password, &attachments_dir).await;
+            let user = account.server_config.login(&account.email);
+            return pop3::sync_account(db, account_id, config, user, password, &attachments_dir).await;
         }
 
         // 2. Pull remote changes

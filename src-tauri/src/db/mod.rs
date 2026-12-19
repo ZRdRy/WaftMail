@@ -1034,6 +1034,23 @@ impl Database {
         Ok(())
     }
 
+    /// The name the account's servers sign it in by, changed after they accepted it
+    /// (`update_account_password`). The servers themselves stay as they were added.
+    pub(crate) fn set_account_login_name(&self, account_id: &str, config: &ServerConfig) -> Result<(), String> {
+        let json = serde_json::to_string(config).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let updated = conn
+            .execute(
+                "UPDATE accounts SET server_config_json = ?1 WHERE id = ?2 AND server_config_json IS NOT ?1",
+                params![json, account_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if updated > 0 {
+            self.record_sync_change(|changes| changes.account_changed = true);
+        }
+        Ok(())
+    }
+
     pub fn set_account_reauth(&self, account_id: &str, needs: bool) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let updated = conn.execute(

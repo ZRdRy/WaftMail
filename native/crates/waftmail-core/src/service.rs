@@ -289,16 +289,18 @@ impl Core {
     }
 
     /// `update_account_password`: checks a new password against the servers and stores it;
-    /// the account syncs again.
+    /// the account syncs again. `login_name` is 登录用户名 where the form has it (empty for
+    /// the address): it is checked with the password and saved with it.
     pub fn update_account_password(
         &self,
         account_id: &str,
         password: &str,
+        login_name: Option<&str>,
     ) -> impl Future<Output = Result<Account>> + Send + 'static {
         let app = self.host().clone();
-        let (account_id, password) = (account_id.to_owned(), password.to_owned());
+        let (account_id, password, login_name) = (account_id.to_owned(), password.to_owned(), login_name.map(str::to_owned));
         when_ready(self.mail_ready(), move || async move {
-            commands::update_account_password(app.clone(), app.state::<AppState>(), account_id, password).await
+            commands::update_account_password(app.clone(), app.state::<AppState>(), account_id, password, login_name).await
         })
     }
 

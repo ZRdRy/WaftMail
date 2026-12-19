@@ -17,6 +17,8 @@
 pub mod accounts;
 pub mod agent;
 pub mod ai;
+// 应用锁 in 通用 (app/lock.rs).
+mod app_lock;
 /// AI 回复 of AI 与安全 (AiReplySettings.tsx).
 pub mod ai_reply_page;
 pub mod contacts;
@@ -603,6 +605,13 @@ impl WaftApp {
             "zoom" => value.parse().ok().map(Change::TextZoom),
             "send-delay" => value.parse().ok().map(Change::SendDelaySeconds),
             "shortcut-preset" => Some(Change::ShortcutPreset(value)),
+            // 无操作后自动锁定, kept with the lock's password (app/lock.rs).
+            "lock-idle" => {
+                if let Ok(minutes) = value.parse::<u32>() {
+                    self.change_lock_options(|options| options.idle_minutes = minutes, cx);
+                }
+                None
+            }
             "agent-account" => {
                 self.choose_agent_account(value, cx);
                 None

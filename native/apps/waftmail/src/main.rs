@@ -456,6 +456,8 @@ fn main() {
         cx.on_action(|_: &Quit, cx| system::quit(cx));
         let core = mailbox.core.clone();
         system::start(cx, core.clone());
+        // 应用锁: with a password set, the first window opens locked (app/lock.rs).
+        app::lock::start(core.as_ref(), cx);
         if let Some(instance) = instance {
             instance.listen();
         }

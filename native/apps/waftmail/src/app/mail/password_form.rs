@@ -2,6 +2,10 @@
 //! whose server stopped accepting the old one. It is tried against the servers before it is
 //! saved (`update_account_password`); the mailbox then syncs again by itself. Opened from the
 //! strip under the list and from Settings › 账号.
+//!
+//! A 自定义邮箱 has 登录用户名 over the password: the name its servers sign it in by when that
+//! is not the address (an Exchange `域\用户名`). It opens with the name the mailbox has, is
+//! tried with the password, and is saved with it; mail is still sent from the address.
 
 use std::time::Duration;
 
@@ -29,6 +33,9 @@ pub(crate) enum FormPlace {
 pub(crate) struct PasswordForm {
     pub account_id: String,
     pub input: Entity<TextInput>,
+    /// 登录用户名, for a 自定义邮箱.
+    pub login: Option<Entity<TextInput>>,
+    pub login_focused: bool,
     /// The eye: the password shown as typed.
     pub visible: bool,
     pub saving: bool,
@@ -37,7 +44,7 @@ pub(crate) struct PasswordForm {
     pub closing: bool,
     /// The field has the focus (its border is the accent then).
     pub focused: bool,
-    _events: Subscription,
+    _events: Vec<Subscription>,
 }
 
 /// The help page for a new app password (`passwordHelpUrl`).
@@ -109,7 +116,10 @@ impl WaftApp {
     pub(crate) fn open_password_form(&mut self, place: FormPlace, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.theme();
         let lang = self.lang;
-        let gmail = self.mail.details.iter().any(|a| a.id == account_id && a.provider == "gmail");
+        let account = self.mail.details.iter().find(|a| a.id == account_id);
+        let gmail = account.is_some_and(|a| a.provider == "gmail");
+        // 登录用户名 only where the servers are the user's own to describe.
+        let login_name = account.filter(|a| a.provider == "customImap").map(|a| a.login_name.clone());
         let label = lang.t(if gmail { "应用专用密码" } else { "密码 / 授权码 / App 专用密码" });
         let style = field_style(t, 12., 18.);
         let input = cx.new(|cx| {
@@ -118,11 +128,27 @@ impl WaftApp {
             input.spellcheck = false;
             input
         });
-        let events = cx.subscribe_in(&input, window, move |app, _, event: &InputEvent, window, cx| app.password_form_event(place, event, window, cx));
+        let mut events = vec![cx.subscribe_in(&input, window, move |app, _, event: &InputEvent, window, cx| {
+            app.password_form_event(place, false, event, window, cx)
+        })];
+        let login = login_name.map(|name| {
+            let login = cx.new(|cx| {
+                let mut input = TextInput::new(lang.t("留空则使用邮箱地址"), style, window, cx);
+                input.spellcheck = false;
+                input.set_text(&name, cx);
+                input
+            });
+            events.push(cx.subscribe_in(&login, window, move |app, _, event: &InputEvent, window, cx| {
+                app.password_form_event(place, true, event, window, cx)
+            }));
+            login
+        });
         window.focus(&input.read(cx).focus_handle(cx), cx);
         let form = PasswordForm {
             account_id: account_id.to_owned(),
             input,
+            login,
+            login_focused: false,
             visible: false,
             saving: false,
             error: None,
@@ -171,7 +197,8 @@ impl WaftApp {
         cx.notify();
     }
 
-    fn password_form_event(&mut self, place: FormPlace, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the password field does, or 登录用户名 (`login`).
+    fn password_form_event(&mut self, place: FormPlace, login: bool, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::Changed => {
                 if let Some(form) = self.mail.password_form_mut(place) {
@@ -181,7 +208,21 @@ impl WaftApp {
             }
             InputEvent::Focused | InputEvent::Blurred => {
                 if let Some(form) = self.mail.password_form_mut(place) {
-                    form.focused = *event == InputEvent::Focused;
+                    let focused = *event == InputEvent::Focused;
+                    if login {
+                        form.login_focused = focused;
+                    } else {
+                        form.focused = focused;
+                    }
+                }
+                cx.notify();
+            }
+            // Tab goes between the two fields, as it does between a page's inputs.
+            InputEvent::Tab(_) => {
+                let other = self.mail.password_form(place).and_then(|f| if login { Some(f.input.clone()) } else { f.login.clone() });
+                if let Some(other) = other {
+                    window.focus(&other.read(cx).focus_handle(cx), cx);
+                    other.update(cx, |input, cx| input.select_all(cx));
                 }
                 cx.notify();
             }
@@ -199,6 +240,7 @@ impl WaftApp {
         if form.saving || password.trim().is_empty() {
             return;
         }
+        let login_name = form.login.as_ref().map(|login| login.read(cx).text().trim().to_owned());
         let account_id = form.account_id.clone();
         let Some(core) = self.mail_running() else {
             return self.run_menu_action(MenuAction::Pending("update-password (sample mailbox)"), window, cx);
@@ -209,7 +251,7 @@ impl WaftApp {
             form.error = None;
         }
         cx.notify();
-        let task = core.update_account_password(&account_id, &password);
+        let task = core.update_account_password(&account_id, &password, login_name.as_deref());
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -353,6 +395,27 @@ impl WaftApp {
                     )
                 })
         });
+        let login = form.login.clone().map(|login| {
+            let field = div()
+                .min_w_0()
+                .flex_1()
+                .h(px(28.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if form.login_focused { t.accent } else { t.border })
+                .bg(t.surface)
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .when(form.saving, |d| d.opacity(0.6))
+                .when(!measuring, |d| d.child(div().flex_1().min_w_0().child(login)));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(17.875)).text_color(t.ink_3).child(lang.t("登录用户名（可选）")))
+                .child(field)
+        });
         let error = form.error.clone().map(|e| small(e, t.red));
         let _ = id;
         let duration = if place == FormPlace::Strip { STRIP_REVEAL } else { SETTINGS_REVEAL };
@@ -367,6 +430,7 @@ impl WaftApp {
                 })
                 .children(servers)
                 .children(hint)
+                .children(login)
                 .child(div().flex().items_center().gap(px(6.)).child(field).child(submit))
                 .children(error)
                 .into_any_element();

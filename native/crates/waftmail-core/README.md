@@ -65,7 +65,9 @@ to the end even if the future is dropped, as a desktop command does.
 | `test_connection(ServerConfig, email, password, Option<ProviderKind>) -> fut Result<TestConnectionResult>` | `test_imap_connection` | IMAP or POP3, then SMTP; nothing stored |
 | `add_password_account(AddPasswordAccountRequest) -> fut Result<Account>` | `add_password_account` | IMAP+SMTP or POP3+SMTP (`server_config.pop3`) |
 | `start_oauth_account(ProviderKind, color, reauthorize_id) -> fut Result<Account>` | `start_oauth_account` | default browser + loopback callback; see "OAuth" |
-| `update_account_password(id, password) -> fut Result<Account>` | `update_account_password` | |
+| `update_account_password(id, password, login_name) -> fut Result<Account>` | `update_account_password` | `login_name`: `Some` sets 登录用户名 (empty clears it) and is checked with the password; `None` leaves it |
+| `app_lock() / save_app_lock(record) / clear_app_lock()` | — | 应用锁 (`src/app_lock.rs`): the salted Argon2id hash of the window lock's password and its options, kept as `ui.appLock`; native only |
+| `forget_app_lock() -> fut Result<()>` | — | 忘记密码: removes every mailbox of the user's from this computer (`remove_account`), then clears the lock; a mailbox that can't be removed keeps the lock on; the seeded sample mailboxes stay |
 | `account_removal_counts(id) -> Result<[i64; 3]>` | `account_removal_counts` | |
 | `local_storage_info(id) -> Result<LocalStorageInfo>` | `local_storage_info` | what can be read from the server again (Settings › 本地存储) |
 | `clear_local_storage(id, older_bodies) -> fut Result<StorageCleanup>` | `clear_local_storage` | attachment files, and with `older_bodies` the bodies of mail older than the sync range, after checking the server still has them (`UID SEARCH BEFORE`) |

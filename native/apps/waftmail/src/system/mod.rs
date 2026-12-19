@@ -206,6 +206,8 @@ fn handle(event: SystemEvent, cx: &mut App) {
                 }
             });
         }
+        // Locked: the window comes forward for its password instead (app/lock.rs).
+        SystemEvent::Compose if crate::app::lock::locked(cx) => show_main(cx),
         SystemEvent::Compose => {
             shell::window_shown(cx);
             // main_window.rs `request_compose`: a window let go is built, out of sight.
@@ -218,6 +220,8 @@ fn handle(event: SystemEvent, cx: &mut App) {
         }
         SystemEvent::Quit => quit(cx),
         SystemEvent::NewMail(news) => notify::announce(news, cx),
+        // A sign-in code is mail: it stays out of sight while the app is locked.
+        SystemEvent::SignInNotch(_) if crate::app::lock::locked(cx) => {}
         SystemEvent::SignInNotch(notch) => {
             #[cfg(target_os = "macos")]
             macos::notch_show(&notch);

@@ -99,6 +99,8 @@ pub use app::security::LinkPreview;
 pub const GMAIL_OAUTH_APPROVED: bool = false;
 
 mod api;
+// 应用锁: the password the window asks for before it shows mail (app_lock.rs).
+pub mod app_lock;
 mod events;
 pub mod sample;
 mod service;

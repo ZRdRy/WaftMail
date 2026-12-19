@@ -34,6 +34,8 @@ mod detail;
 pub(crate) mod flow;
 // The first run: the welcome scene and the guided tour (app/tour.rs, app/intro.rs).
 pub(crate) mod intro;
+// 应用锁: the password asked for before the window shows mail (app/lock.rs).
+pub(crate) mod lock;
 pub(crate) mod tour;
 mod mark_read_e2e;
 // 移到文件夹's IME guard, the row menu's snooze memory and 恢复 against a loopback server.
@@ -270,6 +272,9 @@ pub struct WaftApp {
     todos: todos::TodosState,
     /// The in-app update: what was found, downloaded, installing (`app/updater.rs`).
     updater: updater::UpdaterState,
+    /// 应用锁: the lock screen's field and Settings' dialog (`app/lock.rs`). Whether the
+    /// windows are locked is the app's, not this view's.
+    lock: lock::LockState,
 }
 
 const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
@@ -370,6 +375,7 @@ impl WaftApp {
             triage: Default::default(),
             todos: Default::default(),
             updater: updater::UpdaterState::new(),
+            lock: Default::default(),
         };
         app.load_sidebar();
         // The list width and the folded sidebar of the last run (app/layout_memory.rs).
@@ -1799,7 +1805,14 @@ impl Render for WaftApp {
         }
         // The title bar and frame in the theme's colours on Windows.
         crate::system::windows_appearance::apply(window, t.dark);
-        crate::startup::guard_render(self, lang, t, window, cx, |app, window, cx| app.render_window(window, cx).into_any_element())
+        crate::startup::guard_render(self, lang, t, window, cx, |app, window, cx| {
+            // Locked, the window is the lock screen and nothing else: the mailbox is not
+            // drawn, so no key, pointer or capture reaches it (app/lock.rs).
+            if app.sync_lock(window, cx) {
+                return app.render_lock_screen(window, cx);
+            }
+            app.render_window(window, cx).into_any_element()
+        })
     }
 }
 
@@ -1924,6 +1937,9 @@ impl WaftApp {
             .children(first_run)
             .children(update_notes)
             .children(self.render_install_shield())
+            // 应用锁's dialog over Settings, and the pointer counted as use (app/lock.rs).
+            .children(self.render_lock_dialog(window, cx))
+            .child(lock::activity_probe())
             // Last: the `title`s drawn this frame to the system's tool tips (app/title_tip.rs).
             .child(title_tip::apply())
     }

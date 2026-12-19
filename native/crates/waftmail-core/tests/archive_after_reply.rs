@@ -83,6 +83,7 @@ fn a_reply_archived_as_it_goes_out_ends_up_in_the_archive_under_its_subject() {
             smtp_tls: "tls".into(),
             needs_imap_id: false,
             oauth_client_id: None,
+            login_name: None,
         },
     }))
     .unwrap();
