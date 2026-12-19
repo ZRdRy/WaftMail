@@ -43,8 +43,10 @@ def check_signature(asset: Path, version: str, pubkey: Path, scratch: Path) -> t
     return signature_path, signature
 
 
-def verify_upgrade_path(repository: str, previous_tag: str, public_key: Path, scratch: Path):
-    """Check installed clients' three routes before changing Latest, including on resume."""
+def verify_upgrade_path(repository: str, previous_tag: str, public_key: Path, scratch: Path,
+                        manifest_url=None):
+    """Check installed clients' three routes before changing Latest, including on resume.
+    With `manifest_url`, check an earlier release by the manifest it was published with."""
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", previous_tag):
         raise ValueError("Missing previous stable release")
     base = f"https://github.com/{repository}/releases"
@@ -64,11 +66,12 @@ def verify_upgrade_path(repository: str, previous_tag: str, public_key: Path, sc
 
     previous = scratch / "previous"
     previous.mkdir()
-    download(endpoint, previous / "latest.json")
+    download(manifest_url or endpoint, previous / "latest.json")
     manifest = json.loads((previous / "latest.json").read_text(encoding="utf-8"))
     version = previous_tag[1:]
     if manifest["version"] != version:
-        raise ValueError("Latest does not point at the highest stable version")
+        raise ValueError("Latest does not point at the highest stable version" if manifest_url is None
+                         else f"{previous_tag}: its manifest is for another version")
     for target, filename in {
         "darwin-aarch64": "Waft.app.tar.gz",
         "darwin-x86_64": "Waft_x64.app.tar.gz",
