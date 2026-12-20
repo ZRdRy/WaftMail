@@ -6,6 +6,8 @@
 
 <p align="center">把多个邮箱放在一个桌面客户端里，查邮件、读会话、回信都顺手。</p>
 
+<p align="center">Waft 是用 Rust 编写的原生应用，收件箱、阅读器、写信窗口和设置都由 <a href="https://www.gpui.rs/">GPUI</a> 绘制，不使用 WebView。</p>
+
 <p align="center">
   <a href="#下载与登录"><strong>下载与登录</strong></a> ·
   <a href="#从源码运行">从源码运行</a> ·
@@ -43,14 +45,25 @@ Linux 登录需要桌面会话提供可用的 Secret Service，例如 GNOME Keyr
 
 ## 从源码运行
 
-需要 Node.js 26.13.1、pnpm 10.32.0 和 [rustup](https://rustup.rs/)。Rust 工具链由 [`rust-toolchain.toml`](rust-toolchain.toml) 指定。macOS 需要 Xcode 命令行工具，Windows x64 需要 MSVC、Windows SDK 和 WebView2 Runtime。Linux 需要 WebKitGTK 4.1 和 D-Bus 开发库（Ubuntu 或 Debian 上为 `libdbus-1-dev`）。安装说明见 [Tauri 开发环境](https://v2.tauri.app/start/prerequisites/)。
+桌面应用的代码在 [`native/`](native) 目录。先安装 [rustup](https://rustup.rs/)，Rust 版本由 [`native/rust-toolchain.toml`](native/rust-toolchain.toml) 指定。
+
+- **macOS** 需要安装 Xcode。GPUI 的着色器要用 Xcode 自带的 Metal 编译器构建，只装命令行工具不够。
+- **Windows x64** 需要 MSVC 和 Windows SDK，可以通过 Visual Studio Build Tools 安装。
+- **Linux x64** 需要 Vulkan 驱动。Ubuntu 或 Debian 上还要安装以下开发库：
+
+  ```sh
+  sudo apt-get install pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+    libgtk-3-dev libxdo-dev libayatana-appindicator3-dev
+  ```
 
 ```sh
 git clone https://github.com/peng2132/WaftMail.git
-cd WaftMail
-pnpm install --frozen-lockfile
-pnpm tauri dev
+cd WaftMail/native
+cargo run --release -p waftmail-native
 ```
+
+运行后会打开一个示例邮箱，里面都是虚构的邮件。想添加自己的邮箱，可以给应用指定一个数据目录：`cargo run --release -p waftmail-native -- --data-dir ~/waft-dev`。从源码运行的版本不会打开已安装 Waft 的邮箱数据，邮箱密码也只在本次运行期间保存在内存里。
 
 ## 参与贡献
 

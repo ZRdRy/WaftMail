@@ -6,6 +6,8 @@
 
 <p align="center">Bring your accounts into one desktop app. Find a message, follow the conversation, and get back to writing.</p>
 
+<p align="center">Waft is a native app written in Rust. Its inbox, reader, compose window, and settings are drawn with <a href="https://www.gpui.rs/">GPUI</a>, without a WebView.</p>
+
 <p align="center">
   <a href="#download-and-connect"><strong>Download and connect</strong></a> ·
   <a href="#run-from-source">Run from source</a> ·
@@ -43,14 +45,25 @@ Waftmail stores its mail index and drafts in a local database. The operating sys
 
 ## Run from source
 
-Install Node.js 26.13.1, pnpm 10.32.0, and [rustup](https://rustup.rs/). The repository pins Rust in [`rust-toolchain.toml`](rust-toolchain.toml). macOS requires the Xcode Command Line Tools. Windows x64 requires MSVC, the Windows SDK, and the WebView2 Runtime. Linux requires WebKitGTK 4.1 and the D-Bus development library (`libdbus-1-dev` on Ubuntu and Debian). See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for platform setup.
+The desktop app lives in [`native/`](native). Install [rustup](https://rustup.rs/). [`native/rust-toolchain.toml`](native/rust-toolchain.toml) pins the Rust version.
+
+- **macOS** requires Xcode. GPUI's shaders are built with its Metal compiler, which the Command Line Tools don't include.
+- **Windows x64** requires MSVC and the Windows SDK, for example from the Visual Studio Build Tools.
+- **Linux x64** requires a Vulkan driver and these development packages on Ubuntu or Debian:
+
+  ```sh
+  sudo apt-get install pkg-config libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+    libgtk-3-dev libxdo-dev libayatana-appindicator3-dev
+  ```
 
 ```sh
 git clone https://github.com/peng2132/WaftMail.git
-cd WaftMail
-pnpm install --frozen-lockfile
-pnpm tauri dev
+cd WaftMail/native
+cargo run --release -p waftmail-native
 ```
+
+This opens a sample mailbox with made-up messages. To add your own accounts, give the app a folder for its data: `cargo run --release -p waftmail-native -- --data-dir ~/waft-dev`. A build from source never opens the installed Waft's mailbox, and it keeps account passwords in memory for that run only.
 
 ## Contributing
 
