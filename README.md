@@ -14,6 +14,8 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+![Waft's main window showing a sample mailbox: the folder sidebar, the message list, and an open message](docs/assets/waftmail-screenshot-en.png)
+
 ## Everyday email
 
 - **Find a message** with local search across subjects and message bodies. Browse mail by account, folder, or conversation.
