@@ -1,0 +1,45 @@
+# Comments and issues from outside the project that tell readers to download and run a program
+# (the "paste this into PowerShell" answers that appear under new bug reports): the comment is
+# hidden as spam and a warning is posted under it. See .github/scripts/comment-guard.py.
+#
+# These events always run the default branch's copy of this file and of the script, with the
+# event's text read as data from the event file.
+name: Comment guard
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  # Runs the script's own cases, and nothing else.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Fold download-and-run commands
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+      github.event.comment.author_association || github.event.issue.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Hiding a comment and posting the warning, under an issue or a pull request.
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check the guard's own cases
+        run: python3 -IB .github/scripts/comment-guard.py --self-test
+      - name: Fold the comment and warn its readers
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB .github/scripts/comment-guard.py
