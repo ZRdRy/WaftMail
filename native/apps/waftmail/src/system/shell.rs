@@ -18,9 +18,15 @@ use super::{send, System, SystemEvent};
 /// The menu bar glyph (the desktop's `menubar@2x.png`, a template image).
 #[cfg(target_os = "macos")]
 const GLYPH: &[u8] = include_bytes!("../../../../../src-tauri/icons/menubar@2x.png");
-/// The notification-area icon (Tauri's default window icon, the first PNG in tauri.conf.json).
-#[cfg(not(target_os = "macos"))]
+/// The notification-area icon on Linux (Tauri's default window icon there, the first PNG in
+/// tauri.conf.json), and the fallback on Windows.
+#[cfg(any(not(target_os = "macos"), test))]
 const TRAY_ICON: &[u8] = include_bytes!("../../../../../src-tauri/icons/32x32.png");
+/// The notification-area icon on Windows. There Tauri's default window icon is the program's
+/// own icon (icon.ico), whose small sizes fill their square; the PNGs keep a margin around the
+/// mark, which made the icon a size smaller than its neighbours.
+#[cfg(any(target_os = "windows", test))]
+const TRAY_ICO: &[u8] = include_bytes!("../../../../../src-tauri/icons/icon.ico");
 
 /// Hiding the Dock icon straight after showing it can leave a stale icon behind, so it goes
 /// only once no Waft window has been on screen for this long (menu_bar.rs).
@@ -93,6 +99,53 @@ fn icon(bytes: &[u8]) -> Icon {
     decode_png(bytes)
         .and_then(|(rgba, w, h)| Icon::from_rgba(rgba, w, h).ok())
         .unwrap_or_else(|| Icon::from_rgba(vec![0; 4], 1, 1).expect("a 1x1 icon"))
+}
+
+/// The picture of an .ico that is `want` pixels wide: that size, else the next larger one, else
+/// the largest (Windows scales down better than up). `None` unless the entry is a PNG.
+#[cfg(any(target_os = "windows", test))]
+fn ico_entry(ico: &[u8], want: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let count = u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?) as usize;
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..count {
+        let entry = ico.get(6 + 16 * i..22 + 16 * i)?;
+        // A width of 0 stands for 256.
+        let width = if entry[0] == 0 { 256 } else { u32::from(entry[0]) };
+        let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+        let at = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+        let data = ico.get(at..at.checked_add(len)?)?;
+        let better = match best {
+            None => true,
+            Some((had, _)) if had >= want => width >= want && width < had,
+            Some((had, _)) => width > had,
+        };
+        if better {
+            best = Some((width, data));
+        }
+    }
+    decode_png(best?.1)
+}
+
+/// The notification-area icon's pixels. On Windows the program's icon at the system's icon
+/// size (32 at 100%, more on a scaled display), as the desktop's tray took it
+/// (`default_window_icon`); the shell draws it at the notification area's size.
+#[cfg(target_os = "windows")]
+fn tray_image() -> Option<(Vec<u8>, u32, u32)> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    const SM_CXICON: i32 = 11;
+    let want = match unsafe { GetSystemMetrics(SM_CXICON) } {
+        n if n > 0 => n as u32,
+        _ => 32,
+    };
+    ico_entry(TRAY_ICO, want).or_else(|| decode_png(TRAY_ICON))
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn tray_image() -> Option<(Vec<u8>, u32, u32)> {
+    decode_png(TRAY_ICON)
 }
 
 /// The entries' clicks, from whichever thread the menu reports them on.
@@ -194,7 +247,7 @@ fn build_item(language: &str) -> Result<Item, String> {
     #[cfg(target_os = "macos")]
     let glyph = icon(GLYPH);
     #[cfg(not(target_os = "macos"))]
-    let glyph = icon(TRAY_ICON);
+    let glyph = tray_image().and_then(|(rgba, w, h)| Icon::from_rgba(rgba, w, h).ok()).unwrap_or_else(|| icon(TRAY_ICON));
     let icon = TrayIconBuilder::new()
         .with_id("waft-menu-bar")
         .with_icon(glyph)
@@ -266,7 +319,7 @@ fn build_tray(language: &str) -> Result<Tray, String> {
     let quit = MenuItem::with_id("tray-quit", quit_label, true, None);
     let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit]).map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "macos"))]
-    let (rgba, w, h) = decode_png(TRAY_ICON).ok_or("the tray icon is not a PNG")?;
+    let (rgba, w, h) = tray_image().ok_or("the tray icon is not a PNG")?;
     #[cfg(target_os = "macos")]
     let (rgba, w, h) = decode_png(GLYPH).ok_or("the glyph is not a PNG")?;
     let marked_rgba = unread_mark(&rgba, w, h);
@@ -578,4 +631,61 @@ pub fn show_bubble_now(cx: &mut App) -> bool {
     }
     let _ = (title, detail);
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How much of the picture's width and height its mark covers (alpha above a faint edge).
+    fn covered(rgba: &[u8], w: u32, h: u32) -> (u32, u32) {
+        let solid = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize] > 40;
+        let columns = (0..w).filter(|&x| (0..h).any(|y| solid(x, y))).count() as u32;
+        let rows = (0..h).filter(|&y| (0..w).any(|x| solid(x, y))).count() as u32;
+        (columns, rows)
+    }
+
+    /// Whether the mark reaches the picture's edges, give or take the soft pixel around it.
+    fn fills(rgba: &[u8], w: u32, h: u32) -> bool {
+        let (columns, rows) = covered(rgba, w, h);
+        columns * 100 >= w * 95 && rows * 100 >= h * 95
+    }
+
+    #[test]
+    fn the_windows_tray_icon_fills_its_square_as_the_desktops_did() {
+        // The sizes Windows asks for at 100%, 125%, 150% and 200%.
+        for want in [32, 40, 48, 64] {
+            let (rgba, w, h) = ico_entry(TRAY_ICO, want).expect("the size is in icon.ico as a PNG");
+            assert_eq!((w, h), (want, want));
+            assert!(fills(&rgba, w, h), "{want}: the mark covers {:?}", covered(&rgba, w, h));
+        }
+        // The PNG the tray showed in 0.5.0 to 0.5.3 keeps a margin: a size smaller on screen.
+        let (rgba, w, h) = decode_png(TRAY_ICON).unwrap();
+        assert_eq!(covered(&rgba, w, h), (28, 28));
+        assert_eq!((w, h), (32, 32));
+        assert!(!fills(&rgba, w, h));
+    }
+
+    /// What the notification area is given on this computer.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_tray_shows_the_programs_icon_at_the_systems_size() {
+        let (rgba, w, h) = tray_image().expect("the tray icon");
+        assert_eq!(w, h);
+        assert!(w >= 32, "{w}");
+        assert!(fills(&rgba, w, h), "the mark covers {:?} of {w}x{h}", covered(&rgba, w, h));
+        assert_eq!(unread_mark(&rgba, w, h).len(), rgba.len());
+        Icon::from_rgba(rgba, w, h).expect("an icon Windows accepts");
+    }
+
+    #[test]
+    fn an_ico_size_that_is_missing_takes_the_next_larger_one() {
+        let width = |want| ico_entry(TRAY_ICO, want).map(|(_, w, _)| w);
+        assert_eq!(width(16), Some(16));
+        assert_eq!(width(33), Some(36));
+        assert_eq!(width(100), Some(128));
+        assert_eq!(width(600), Some(256));
+        assert_eq!(ico_entry(&[0, 0, 1, 0, 0, 0], 32), None);
+        assert_eq!(ico_entry(&[0, 0, 1, 0, 1, 0, 32], 32), None);
+    }
 }

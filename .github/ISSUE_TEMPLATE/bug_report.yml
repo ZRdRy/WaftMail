@@ -5,6 +5,8 @@ body:
     attributes:
       value: |
         请使用示例邮箱和脱敏附件。涉及凭据或邮件安全的问题请通过 [私密漏洞报告](https://github.com/peng2132/WaftMail/security/advisories/new) 提交。
+
+        **安全提示**：维护者不会在回复里让你下载程序或运行命令，修复只会随新版本发布。如果有人在评论里给出“复制到 PowerShell 或终端里运行”的命令，请不要执行。
   - type: input
     id: environment
     attributes:

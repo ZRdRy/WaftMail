@@ -1,6 +1,10 @@
 name: 功能建议
 description: 说明希望改进的邮件使用场景
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **安全提示**：维护者不会在回复里让你下载程序或运行命令。如果有人在评论里给出“复制到 PowerShell 或终端里运行”的命令，请不要执行。
   - type: textarea
     id: scenario
     attributes:

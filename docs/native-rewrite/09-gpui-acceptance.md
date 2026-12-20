@@ -959,3 +959,15 @@ Apple 芯片 Mac 运行 macOS 26.7.3，WebKit 21624.5.1.11.3。第三、五、�
 - `WAFT_LANE=test scripts/locked.sh cargo test --release --locked -p waftmail-native --bin waftmail-native` 通过 384 项。`WAFT_LANE=test scripts/locked.sh scripts/test-gpui.sh` 通过 GPUI 562 项、忽略 2 项，Apple 平台 45 项通过。修复了带相反符号 NaN 的矩形在绘制树与直接比较之间的排序差异。原始随机用例和缩小后的复现用例都通过。
 - `cargo test --locked --manifest-path src-tauri/Cargo.toml` 通过 382 项、忽略 15 项。`pnpm build` 在原前端文件的独立副本中通过，保留构建工具原有的大分块提示。
 - 独立测试分支 [codex/gpui-acceptance-20261214](https://github.com/peng2132/WaftMail/tree/codex/gpui-acceptance-20261214)。[第一轮](https://github.com/peng2132/WaftMail/actions/runs/49315207556) Intel 打包下载 npm 依赖超时，推送新提交时工作流自动取消旧任务。[第二轮](https://github.com/peng2132/WaftMail/actions/runs/49318638602) 增加一次保留锁文件的低并发重试，并运行升级和渲染回归。第二轮三个桌面 Rust 任务和 macOS 两架构、Linux 的打包任务通过。Windows 旧版本打包、Linux、Windows、Apple 芯片的原生测试有失败，需在修正提交上重新判断。普通桌面 Rust 测试与原生 GPUI 窗口和打包为不同任务。
+
+## 2026 年 12 月 20 日 · 0.5.4 签名候选
+
+0.5.4 只改 Windows 通知区域的图标：0.5.0 至 0.5.3 显示的是四周留边的 `32x32.png`，比其他应用小一圈（[#118](https://github.com/peng2132/WaftMail/issues/118)），现在按系统图标尺寸取程序自带的 `icon.ico`，与 0.4.x 的 Tauri 默认窗口图标一致。不改数据库、凭据和邮件收发。[签名候选 50631182934](https://github.com/peng2132/WaftMail/actions/runs/50631182934) 由轻量标签 `v0.5.4-rc.1` 触发，构建提交为 `8e3de98`，包含当时的 main `b5082f8`。四台 GitHub 托管机使用现有发布环境签名，安装包只留在临时虚拟机内。
+
+五条路径与 0.5.3 候选相同：0.4.8 界面保存账号，换入签名 0.5.4 后首启和复开用原凭据认证、取信，草稿与附件保留，回退 0.4.8 后可检索。[升级验收表](perf/gpui-upgrade-acceptance.csv)的五条路径改记 `gpui_version` 0.5.4，`upgrade_run` 为上述运行。
+
+未覆盖的项目：
+
+- Windows 通知区域里图标的实际大小没有人工查看，也没有截图比对。Windows 专用单测只核对取到的图标为正方形、铺满方块并能建成系统图标，在全量 CI 的 Windows 作业里运行。
+- 0.5.0 至 0.5.3 用户经 GPUI 自身的应用内更新升到 0.5.4，以及原版 0.4.8 从公开 `Latest` 自行发现 0.5.4，都在公开后检查。
+- 真实微软账号的 OAuth 令牌续期和签名 GPUI 的发信认证，与 0.5.0 时相同。
