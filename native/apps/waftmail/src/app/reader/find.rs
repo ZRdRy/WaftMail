@@ -34,7 +34,7 @@ use crate::widgets::icon;
 actions!(reader_find, [FindInMail, FindNext, FindPrevious]);
 
 /// Where the find keys work: the main window, unless a dialog, the palette or Settings has them.
-const WHERE: &str = "MailWindow && !Confirm && !Palette && !Settings";
+const WHERE: &str = "(MailWindow || ReaderWindow) && !Confirm && !Palette && !Settings";
 
 /// The find field's key context.
 const FIELD: &str = "ReaderFind";

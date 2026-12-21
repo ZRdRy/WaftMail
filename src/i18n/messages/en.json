@@ -1547,5 +1547,6 @@
   "服务器的登录名与邮箱地址不同时填写，例如 域\\用户名。发件人仍是邮箱地址。": "Fill this in when the server’s login name differs from the email address, for example DOMAIN\\username. The sender stays the email address.",
   "应用锁数据无效": "The app lock’s data is invalid",
   "无法处理应用锁密码": "The app lock password couldn’t be processed",
-  "无法生成应用锁密码的随机盐": "Couldn’t generate random data for the app lock password"
+  "无法生成应用锁密码的随机盐": "Couldn’t generate random data for the app lock password",
+  "在新窗口打开": "Open in new window"
 }

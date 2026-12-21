@@ -1547,5 +1547,6 @@
   "服务器的登录名与邮箱地址不同时填写，例如 域\\用户名。发件人仍是邮箱地址。": "Rellénalo cuando el nombre de inicio de sesión del servidor sea distinto de la dirección de correo, por ejemplo DOMINIO\\usuario. El remitente sigue siendo la dirección de correo.",
   "应用锁数据无效": "Los datos del bloqueo no son válidos",
   "无法处理应用锁密码": "No se pudo procesar la contraseña de bloqueo",
-  "无法生成应用锁密码的随机盐": "No se pudieron generar datos aleatorios para la contraseña de bloqueo"
+  "无法生成应用锁密码的随机盐": "No se pudieron generar datos aleatorios para la contraseña de bloqueo",
+  "在新窗口打开": "Abrir en una ventana nueva"
 }

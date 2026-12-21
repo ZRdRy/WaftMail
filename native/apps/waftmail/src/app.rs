@@ -56,6 +56,7 @@ mod mail;
 mod menu;
 mod move_picker;
 pub(crate) mod reader;
+pub(crate) mod reader_window;
 pub(crate) mod settings;
 mod ai_reply;
 pub(crate) mod ai_ui;
@@ -120,6 +121,8 @@ pub(crate) enum MenuAction {
     ToggleDarken,
     /// 拷贝邮件信息: the subject and sender, put on the clipboard.
     CopyInfo(String),
+    /// 在新窗口打开: the conversation in a window of its own (`app/reader_window.rs`).
+    OpenInWindow(String),
     /// 自定义提醒时间: the dialog that asks for a date and time (`app/custom_snooze.rs`).
     CustomSnooze(Vec<String>),
     /// 移到 a destination (`moveThreads`, `app/move_picker.rs`).
@@ -275,6 +278,9 @@ pub struct WaftApp {
     /// 应用锁: the lock screen's field and Settings' dialog (`app/lock.rs`). Whether the
     /// windows are locked is the app's, not this view's.
     lock: lock::LockState,
+    /// The view of one conversation in a window of its own (`app/reader_window.rs`): the
+    /// reader only, with what belongs to the main window left to it.
+    own_window: bool,
 }
 
 const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
@@ -290,6 +296,14 @@ const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
 
 impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(mailbox, options, false, window, cx)
+    }
+
+    /// The main window's view, or with `own_window` the view of the conversation in
+    /// `options.select` in a window of its own (app/reader_window.rs). That one starts none
+    /// of what there is one of for the run: the mail code and its events (`options.mail` is
+    /// `None`), the Agent bridge, the decision model, the updater, the saved layout.
+    fn build(mailbox: Mailbox, options: Options, own_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         list_perf::phase("main window open");
         // The display the first bodies choose their `srcset` pictures for (app/thread_reader.rs).
         waftmail_mail_view::note_display_scale(window.scale_factor());
@@ -376,10 +390,13 @@ impl WaftApp {
             todos: Default::default(),
             updater: updater::UpdaterState::new(),
             lock: Default::default(),
+            own_window,
         };
         app.load_sidebar();
         // The list width and the folded sidebar of the last run (app/layout_memory.rs).
-        app.load_layout();
+        if !own_window {
+            app.load_layout();
+        }
         // Reduce Motion read again, and the rows' focus ring shown or hidden, as the window
         // comes to the front or leaves it (app/layout.rs, app/multiselect.rs).
         crate::motion::refresh_reduced_motion();
@@ -412,14 +429,17 @@ impl WaftApp {
         // Website icons for the mailboxes on their own domain, up front (src/domain_icon.rs).
         app.load_domain_icons(cx);
         list_perf::phase("domain icons asked for");
-        app.start_agent_bridge(window, cx);
-        list_perf::phase("agent bridge started");
-        // The decision model's configuration and events (app/triage.rs).
-        app.start_triage(window, cx);
-        list_perf::phase("triage started");
-        // The update checks, where updates are supported (app/updater.rs).
-        app.start_updater(options.demo.as_deref(), cx);
-        list_perf::phase("updater started");
+        // One of each for the run, in the main window.
+        if !own_window {
+            app.start_agent_bridge(window, cx);
+            list_perf::phase("agent bridge started");
+            // The decision model's configuration and events (app/triage.rs).
+            app.start_triage(window, cx);
+            list_perf::phase("triage started");
+            // The update checks, where updates are supported (app/updater.rs).
+            app.start_updater(options.demo.as_deref(), cx);
+            list_perf::phase("updater started");
+        }
         if let Some(id) = options.select {
             app.select_thread(&id);
         } else if !crate::system::release::restoring_view(cx) {
@@ -430,7 +450,9 @@ impl WaftApp {
         list_perf::phase("first conversation asked for");
         // The folders and counts after the list (app/list.rs), once nothing here reads the
         // database any more: their read holds it for a few hundred ms on a large mailbox.
-        app.read_folders_at_start(cx);
+        if !own_window {
+            app.read_folders_at_start(cx);
+        }
         // WAFT_PROBE_TEXT="13:500:Lumen Cloud|11:400:18分钟前" prints each text's width as the
         // interface lays it out (size in px, CSS weight), for comparisons with WebKit.
         #[cfg(feature = "e2e-drivers")]
@@ -978,6 +1000,10 @@ impl WaftApp {
             entries.push(Entry::Label(lang.tf("已选 {0} 个会话", &[&ids.len().to_string()])));
         } else {
             entries.push(Entry::item("reply", t.ink_2, lang.t("回复邮件"), None, composing::ComposeAction::reply(&ids)));
+            // The same as a double click on the row (app/reader_window.rs).
+            if let Some(id) = ids.first().filter(|_| !self.own_window) {
+                entries.push(Entry::item("external-link", t.ink_2, lang.t("在新窗口打开"), None, MenuAction::OpenInWindow(id.clone())));
+            }
         }
         entries.push(Entry::item("archive", t.ink_2, lang.t("归档完成"), Some(Hint::Key("E".into())), MenuAction::Thread(ids.clone(), ThreadAction::Archive)));
         entries.push(Entry::item(
@@ -1059,6 +1085,7 @@ impl WaftApp {
             }
             MenuAction::DiscardThreads(ids) => self.discard_threads(ids, cx),
             MenuAction::Compose(action) => self.run_compose_action(action, window, cx),
+            MenuAction::OpenInWindow(id) => self.open_in_window(&id, window, cx),
             MenuAction::Pending(what) => {
                 // A test build says so rather than doing nothing.
                 eprintln!("[waftmail-native] not available yet: {what}");
@@ -1230,6 +1257,11 @@ impl WaftApp {
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
         // Text selected in the window itself (a panel's answer) when that has focus.
         if let Some(text) = self.selected_window_text(window, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
+        // The subject, or a name or address in the recipient details (reader/header_text.rs).
+        if let Some(text) = self.reader.header.selected(window) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             return;
         }
@@ -1659,9 +1691,14 @@ impl WaftApp {
                             app.press_thread(&press_id, e, cx);
                         }
                     }))
-                    .on_click(cx.listener(move |app, e: &gpui::ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |app, e: &gpui::ClickEvent, window, cx| {
                         if (e.modifiers().control && cfg!(target_os = "macos")) || app.drag_just_ended() {
                             return;
+                        }
+                        // A double click opens the conversation in a window of its own, as it
+                        // does in Outlook (app/reader_window.rs). Its first click opened it here.
+                        if reader_window::opens_own_window(e.click_count(), e.modifiers()) {
+                            return app.open_in_window(&id, window, cx);
                         }
                         // Shift picks a range, ⌘ (Ctrl) ticks, else it opens (app/multiselect.rs).
                         app.click_row(&id, e.modifiers(), cx);
@@ -1761,7 +1798,14 @@ impl WaftApp {
 
         // Nothing to show yet: the toolbar without a detail, and the skeleton (app/detail.rs).
         let waits = self.reader_waits();
-        let toolbar = if waits || self.selected_thread().is_none() { self.bare_reader_toolbar(_cx) } else { toolbar };
+        let toolbar = if self.own_window {
+            // 回复, 全部回复 and 转发 only (app/reader_window.rs).
+            self.own_window_toolbar(_cx)
+        } else if waits || self.selected_thread().is_none() {
+            self.bare_reader_toolbar(_cx)
+        } else {
+            toolbar
+        };
         if !waits {
             self.reader_shown();
         }
@@ -1799,7 +1843,7 @@ impl Render for WaftApp {
         // System appearance follows AppKit automatically. A missing view uses the same
         // opaque base as --backdrop, so the sidebar never sits on bare transparency.
         #[cfg(target_os = "macos")]
-        if !self.backdrop && self.sidebar_appearance != Some(self.theme_choice) {
+        if !self.own_window && !self.backdrop && self.sidebar_appearance != Some(self.theme_choice) {
             self.backdrop = !crate::system::macos::sidebar_material(window, self.theme_choice);
             self.sidebar_appearance = Some(self.theme_choice);
         }
@@ -1810,6 +1854,10 @@ impl Render for WaftApp {
             // drawn, so no key, pointer or capture reaches it (app/lock.rs).
             if app.sync_lock(window, cx) {
                 return app.render_lock_screen(window, cx);
+            }
+            // One conversation in a window of its own (app/reader_window.rs).
+            if app.own_window {
+                return app.render_own_window(window, cx);
             }
             app.render_window(window, cx).into_any_element()
         })
@@ -1829,6 +1877,8 @@ impl WaftApp {
         // app/multiselect.rs).
         self.note_viewport(window);
         self.note_row_focus(window);
+        // Whether the subject's or a recipient's selection is the active one (reader/header_text.rs).
+        self.reader.header.note(window);
         self.resume_automatic_paging();
         // The link Tab is on in a body, and its ring (app/link_focus.rs).
         self.note_link_focus(window);

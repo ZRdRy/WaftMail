@@ -186,12 +186,25 @@ pub(crate) fn selectable_text(
     t: &Theme,
     window: &Window,
 ) -> Stateful<Div> {
+    selectable_text_drawn(id, state, text, focus, t, focus.is_focused(window) && window.is_window_active())
+}
+
+/// The same where the window isn't at hand while drawing: `active` is whether `focus` has the
+/// focus in an active window, as its owner read it for this frame.
+pub(crate) fn selectable_text_drawn(
+    id: impl Into<ElementId>,
+    state: &Selectable,
+    text: impl Into<SharedString>,
+    focus: &FocusHandle,
+    t: &Theme,
+    is_active: bool,
+) -> Stateful<Div> {
     let text = text.into();
     let (active, inactive) = selection_colors(t);
     let mut st = state.borrow_mut();
     st.set_text(text.clone());
     let range = st.range();
-    let color = if focus.is_focused(window) && window.is_window_active() { active } else { inactive };
+    let color = if is_active { active } else { inactive };
     let styled = if range.is_empty() {
         StyledText::new(text)
     } else {

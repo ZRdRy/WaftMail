@@ -32,7 +32,7 @@ use waftmail_core::models::{ComposeAttachment, ComposeRequest, ContactSuggestion
 use waftmail_rich_text::{EditorTheme, Format, RichTextEditor, RichTextEvent};
 
 use super::exact::{exact_gap, exact_text, exact_truncated};
-use super::checks::{incomplete_address, with_pending_addresses};
+use super::checks::{address_domain, domain_completions, domain_lacks_suffix, incomplete_address, typed_domain, unsendable_address, with_pending_addresses};
 use super::input::{InputEvent, InputStyle, TextInput};
 use super::quote_view::{parse_quote, render_quote, QuoteColors, QuoteNode};
 use super::reply::{append_quoted_html, append_quoted_text, extract_compose_quoted_reply, quote_to_inline_editor_html, ui_text, QuotedReply};
@@ -510,7 +510,8 @@ impl ComposeWindow {
 
     fn finish_input(&mut self, ix: usize, cx: &mut Context<Self>) {
         let input = self.fields[ix].input.read(cx).text().to_owned();
-        if !input.trim().is_empty() && incomplete_address(input.trim()) {
+        // `name@example` stays to be completed too: mail to it only comes back.
+        if !input.trim().is_empty() && (incomplete_address(input.trim()) || domain_lacks_suffix(&input)) {
             self.fields[ix].needs_address = true;
             cx.notify();
         } else {
@@ -528,9 +529,23 @@ impl ComposeWindow {
             return;
         }
         let store = self.env.store.clone();
+        // With a domain being typed (`name@exam`), the domains this window already knows:
+        // the addresses in its fields and in the mail it answers, then the mailboxes' own.
+        let own_domains: Vec<String> = typed_domain(&query).map_or_else(Vec::new, |_| self.known_domains());
         self.fields[ix].lookup = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(80)).await;
-            let items = store.suggest(&query).await;
+            let mut items = store.suggest(&query).await;
+            // The domain completed from the ones known and the contacts' (`name@example.com`),
+            // after the contacts that match as typed.
+            if let Some((_, partial)) = typed_domain(&query) {
+                let contacts = store.suggest(&format!("@{partial}")).await;
+                let domains = own_domains.iter().map(String::as_str).chain(contacts.iter().filter_map(|c| address_domain(&c.email)));
+                for email in domain_completions(&query, domains, 3) {
+                    if !items.iter().any(|item| item.email.eq_ignore_ascii_case(&email)) {
+                        items.push(ContactSuggestion { email, name: String::new(), score: 0 });
+                    }
+                }
+            }
             let _ = this.update(cx, |view, cx| {
                 // Typed on meanwhile: the next lookup answers.
                 if view.fields[ix].query(cx) != query {
@@ -543,6 +558,28 @@ impl ComposeWindow {
                 cx.notify();
             });
         }));
+    }
+
+    /// The domains of the addresses in this window: its recipients, those of the mail it
+    /// answers, and the mailboxes that can send it.
+    fn known_domains(&self) -> Vec<String> {
+        let compose = &self.compose;
+        let mut domains: Vec<String> = Vec::new();
+        let addresses = self
+            .fields
+            .iter()
+            .flat_map(|field| field.list.iter())
+            .chain(compose.to.iter().chain(&compose.cc).chain(&compose.bcc))
+            .map(String::as_str)
+            .chain(self.env.accounts.iter().map(|account| account.email.as_str()));
+        for address in addresses {
+            if let Some(domain) = address_domain(address) {
+                if !domains.iter().any(|known| known.eq_ignore_ascii_case(domain)) {
+                    domains.push(domain.to_owned());
+                }
+            }
+        }
+        domains
     }
 
     fn focus_field(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -609,7 +646,7 @@ impl ComposeWindow {
                     return;
                 }
                 let input = self.fields[ix].input.read(cx).text().to_owned();
-                if incomplete_address(&input) && suggestions.len() == 1 {
+                if unsendable_address(&input) && suggestions.len() == 1 {
                     let email = suggestions[0].email.clone();
                     self.commit(ix, &email, cx);
                 } else {
@@ -1134,10 +1171,10 @@ impl ComposeWindow {
     fn render_recipient_row(&self, ix: usize, last: bool, t: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = &self.fields[ix];
         let label = ["收件人", "抄送", "密送"][ix];
-        let has_error = field.needs_address || field.list.iter().any(|a| incomplete_address(a));
+        let has_error = field.needs_address || field.list.iter().any(|a| unsendable_address(a));
         let chip_focused = field.chips_focus.is_focused(window);
         let chips = field.list.iter().enumerate().map(|(i, address)| {
-            let incomplete = incomplete_address(address);
+            let incomplete = unsendable_address(address);
             let (bg, fg) = if incomplete { (t.wash, t.red) } else { (t.accent_soft, t.accent_text) };
             let ring = chip_focused && field.chip == Some(i);
             div()

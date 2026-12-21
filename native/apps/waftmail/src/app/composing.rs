@@ -173,6 +173,11 @@ impl WaftApp {
 
     /// `openCompose(partial)`: a compose window over this one.
     pub(super) fn open_compose(&mut self, partial: ComposePartial, demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // From a conversation's own window the main window opens it: the compose window
+        // reports to the app that opened it, which must outlive it (app/reader_window.rs).
+        if self.own_window {
+            return self.in_main_window(cx, move |app, window, cx| app.open_compose(partial, demo, window, cx));
+        }
         self.begin_compose_intent(cx);
         // The compose window's AI goes through this window's settings.
         cx.set_global(super::ai_ui::MainAi(cx.entity().downgrade()));
@@ -280,6 +285,12 @@ impl WaftApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // In the main window, which has the mail code a forward's attachments are read with
+        // (app/reader_window.rs).
+        if self.own_window {
+            let msg = msg.clone();
+            return self.in_main_window(cx, move |app, window, cx| app.open_reply_compose(&msg, mode, fields, demo, window, cx));
+        }
         let core = self.mail_running().filter(|_| mode == ReplyMode::Forward);
         let Some(core) = core else {
             return self.open_compose(ComposePartial::from_reply(fields, Vec::new()), demo, window, cx);
@@ -592,6 +603,12 @@ impl WaftApp {
     }
 
     pub(super) fn run_compose_action(&mut self, action: ComposeAction, window: &mut Window, cx: &mut Context<Self>) {
+        // A draft opened, edited again or discarded from a conversation's own window: in the
+        // main window, which the drafts report to (app/reader_window.rs). A reply is read
+        // here, from the conversation this window shows, and its compose window opened there.
+        if self.own_window && !matches!(action, ComposeAction::Reply(..)) {
+            return self.in_main_window(cx, move |app, window, cx| app.run_compose_action(action, window, cx));
+        }
         match action {
             ComposeAction::New => self.open_compose(ComposePartial::default(), None, window, cx),
             ComposeAction::Reply(id, mode) => self.open_reply(&id, mode, None, window, cx),

@@ -1547,5 +1547,6 @@
   "服务器的登录名与邮箱地址不同时填写，例如 域\\用户名。发件人仍是邮箱地址。": "À renseigner lorsque l’identifiant du serveur diffère de l’adresse e-mail, par exemple DOMAINE\\utilisateur. L’expéditeur reste l’adresse e-mail.",
   "应用锁数据无效": "Les données du verrouillage sont invalides",
   "无法处理应用锁密码": "Impossible de traiter le mot de passe de verrouillage",
-  "无法生成应用锁密码的随机盐": "Impossible de générer les données aléatoires du mot de passe de verrouillage"
+  "无法生成应用锁密码的随机盐": "Impossible de générer les données aléatoires du mot de passe de verrouillage",
+  "在新窗口打开": "Ouvrir dans une nouvelle fenêtre"
 }

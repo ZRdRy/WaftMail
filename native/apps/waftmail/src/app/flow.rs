@@ -941,7 +941,7 @@ impl WaftApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(-0.022 * 20.))
                         .text_color(t.ink)
-                        .child(subject),
+                        .child(self.reader.header.subject(subject, &t)),
                 )
                 .children(reply.and_then(|(ix, c)| self.recipients(c, ix, cx)))
                 .into_any_element(),

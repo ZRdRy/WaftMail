@@ -185,6 +185,9 @@ fn ask(cx: &mut App) -> bool {
     // A message being written reports back to this window when it is sent or saved.
     let holds = if !crate::compose::open_windows(cx).is_empty() {
         vec!["composing"]
+    } else if crate::app::reader_window::open_count(cx) > 0 {
+        // A conversation in a window of its own writes its replies through this window.
+        vec!["readerWindow"]
     } else {
         main.handle.update(cx, |app, window, cx| app.release_holds(window, cx)).unwrap_or_else(|_| vec!["unreadable"])
     };

@@ -23,6 +23,7 @@ use waftmail_mail_view::{LinkEvent, MailBodyState, TextEvent};
 use super::{toast, WaftApp};
 
 pub(crate) mod find;
+pub(crate) mod header_text;
 mod find_e2e;
 mod keys_e2e;
 // The 更多 menu's export, print and unsubscribe actions, the 退订 chip, and attachments.
@@ -76,6 +77,8 @@ pub(crate) struct ReaderState {
     /// The press that closed recipient details, so the same press on their button doesn't
     /// open them again.
     pub recipients_closed: Option<(String, Point<Pixels>)>,
+    /// The subject and the recipient details' text, selectable (`reader/header_text.rs`).
+    pub header: header_text::HeaderText,
     /// The message whose one-time code was just copied.
     pub copied_code: Option<String>,
     /// Its 复制 / 已复制 swap, while it moves (`thread_reader::CodeSwap`).
@@ -122,6 +125,7 @@ impl ReaderState {
             link_source: None,
             recipients: None,
             recipients_closed: None,
+            header: header_text::HeaderText::new(cx),
             copied_code: None,
             code_swap: None,
             translation: Default::default(),
