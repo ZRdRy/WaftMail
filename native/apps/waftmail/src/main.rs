@@ -472,17 +472,19 @@ fn main() {
         // How the main window is built: now, and again when it was let go in the background
         // and is asked for (src/system/release.rs). Out of sight unless `show`; at `at`, or
         // where it was last time unless --size asks for a size.
-        let open_main: Rc<dyn Fn(model::Mailbox, Options, Option<WindowBounds>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>> =
-            Rc::new(move |mailbox: model::Mailbox, opts: Options, at: Option<WindowBounds>, show: bool, cx: &mut App| {
+        let open_main: Rc<dyn Fn(model::Mailbox, Options, Option<system::window::Placement>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>> =
+            Rc::new(move |mailbox: model::Mailbox, opts: Options, at: Option<system::window::Placement>, show: bool, cx: &mut App| {
                 let mut bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
                 // At a whole point, as tao centres the desktop window: from a half point AppKit
                 // widens the window by a pixel on a 1x screen (--size 963x820 came out 964 wide,
                 // past the one-column breakpoint).
                 bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
                 let restored = at.or_else(|| if sized { None } else { system::window::restored_bounds(mailbox.core.as_ref(), cx) });
-                let asked = restored.unwrap_or(WindowBounds::Windowed(bounds));
+                let asked = restored.map_or(WindowBounds::Windowed(bounds), |at| at.bounds);
                 let options = WindowOptions {
                     window_bounds: Some(asked),
+                    // The screen the place is on (the main screen when none is known).
+                    display_id: restored.and_then(|at| at.display),
                     show,
                     focus: show,
                     // On macOS the content runs under a transparent title bar, the window buttons over

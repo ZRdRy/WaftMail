@@ -71,7 +71,8 @@ fn font_size(text_zoom: f32) -> String {
 
 /// The reader document around a prepared (sanitized, and for `DarkDimmed` dark-transformed)
 /// mail body. Mirrors `SandboxedEmailFrame.tsx` line for line; the CSP meta is kept for
-/// fidelity, while the native resource loader enforces the same rules.
+/// fidelity, while the native resource loader enforces its rules, except that it also loads
+/// `http:` pictures, trying them over `https` first (net.rs).
 pub fn frame_document(prepared_html: &str, theme: FrameTheme, text_zoom: f32, allow_remote_images: bool) -> String {
     let color_scheme = theme.color_scheme();
     let remote = if allow_remote_images { "https:" } else { "" };

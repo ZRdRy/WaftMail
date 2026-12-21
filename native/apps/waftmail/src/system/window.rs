@@ -2,13 +2,13 @@
 //! them: closing it only hides it while Waft keeps running in the background (关闭窗口后继续
 //! 在后台收信, or 轻量模式 on the Mac), a full-screen window leaves full screen before it hides,
 //! and the Dock, the tray or a second launch brings it back. Its size and place are kept
-//! between runs (the desktop keeps them only while it runs) and put back on a screen that is
-//! still there.
+//! between runs (the desktop keeps them only while it runs), with the screen it was on, and
+//! put back on that screen while it is there.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui::{point, px, size, App, Bounds, Entity, Pixels, Window, WindowBounds};
+use gpui::{point, px, size, App, Bounds, DisplayId, Entity, Pixels, Window, WindowBounds};
 
 use super::{MainWindow, System};
 use crate::app::WaftApp;
@@ -200,8 +200,10 @@ pub fn main_hidden(cx: &App) -> bool {
 
 // ---- The window's place between runs -----------------------------------------------------
 
-/// A kept place: windowed or maximized, with the windowed frame in screen points (GPUI's
-/// display coordinates: top-left origin).
+/// A kept place: windowed or maximized, with the windowed frame in screen points, and the
+/// screen it was on (its UUID; none in a place kept before 0.5.6, or where the system names
+/// none). GPUI gives a window's place on macOS in its own screen's points (top-left origin),
+/// on Windows and Linux in points shared by all the screens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub maximized: bool,
@@ -209,10 +211,21 @@ pub struct Frame {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub screen: Option<u128>,
 }
 
 impl Frame {
+    /// As kept: the place, then the screen. Versions before 0.5.6 read the place and leave
+    /// the screen.
     pub fn encode(&self) -> String {
+        match self.screen {
+            Some(screen) => format!("{} screen={screen:032x}", self.place()),
+            None => self.place(),
+        }
+    }
+
+    /// The place alone.
+    pub fn place(&self) -> String {
         format!("{} {} {} {} {}", if self.maximized { "maximized" } else { "windowed" }, self.x, self.y, self.w, self.h)
     }
 
@@ -225,7 +238,11 @@ impl Frame {
         };
         let mut n = || parts.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
         let (x, y, w, h) = (n()?, n()?, n()?, n()?);
-        (w > 0. && h > 0.).then_some(Frame { maximized, x, y, w, h })
+        let screen = parts
+            .next()
+            .and_then(|p| p.strip_prefix("screen="))
+            .and_then(|hex| u128::from_str_radix(hex, 16).ok());
+        (w > 0. && h > 0.).then_some(Frame { maximized, x, y, w, h, screen })
     }
 }
 
@@ -238,45 +255,90 @@ pub struct Area {
     pub h: f32,
 }
 
+/// A screen as a place is put back on it: its UUID (when the system names one), whether it is
+/// the main screen, and its usable area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub uuid: Option<u128>,
+    pub primary: bool,
+    pub area: Area,
+}
+
 fn overlap(f: &Frame, a: &Area) -> f32 {
     let w = (f.x + f.w).min(a.x + a.w) - f.x.max(a.x);
     let h = (f.y + f.h).min(a.y + a.h) - f.y.max(a.y);
     w.max(0.) * h.max(0.)
 }
 
-/// Where a kept frame goes on the screens there are now: on the screen it overlaps most, made
-/// to fit that screen (no smaller than the window's minimum) and moved fully onto it. `None`
-/// when it overlaps no screen (it was on a screen that is gone): the window opens centred.
-pub fn clamp(frame: Frame, screens: &[Area]) -> Option<Frame> {
-    let screen = screens
-        .iter()
-        .map(|a| (overlap(&frame, a), a))
-        .filter(|(o, _)| *o > 0.)
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, a)| *a)?;
+/// A frame made to fit a screen (no smaller than the window's minimum) and moved fully onto it.
+fn fit(frame: Frame, screen: &Area) -> Frame {
     let w = frame.w.min(screen.w).max(MIN_SIZE.0.min(screen.w));
     let h = frame.h.min(screen.h).max(MIN_SIZE.1.min(screen.h));
     let x = frame.x.clamp(screen.x, screen.x + screen.w - w);
     let y = frame.y.clamp(screen.y, screen.y + screen.h - h);
-    Some(Frame { maximized: frame.maximized, x, y, w, h })
+    Frame { x, y, w, h, ..frame }
 }
 
-fn screens(cx: &App) -> Vec<Area> {
+/// Where a kept frame goes on the screens there are now, and on which of them (its index):
+/// - on the screen it was on, while that one is there, made to fit it (its size may have
+///   changed since);
+/// - otherwise (a place kept before the screen was, or its screen gone): where every screen's
+///   points are shared (`shared_points`: Windows, Linux), the screen it overlaps most; where
+///   each screen has its own (macOS), the main one, as GPUI puts a window given no screen;
+/// - `None` when it overlaps none of those (it was on a screen that is gone): the window opens
+///   centred on the main screen.
+pub fn place(frame: Frame, screens: &[Screen], shared_points: bool) -> Option<(Frame, usize)> {
+    if let Some(at) = frame.screen.and_then(|kept| screens.iter().position(|s| s.uuid == Some(kept))) {
+        return Some((fit(frame, &screens[at].area), at));
+    }
+    let (at, _) = screens
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| shared_points || s.primary)
+        .map(|(at, s)| (at, overlap(&frame, &s.area)))
+        .filter(|(_, o)| *o > 0.)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some((fit(frame, &screens[at].area), at))
+}
+
+fn screens(cx: &App) -> Vec<(Screen, DisplayId)> {
+    let primary = cx.primary_display().map(|d| d.id());
     cx.displays()
         .iter()
         .map(|d| {
             let b = d.visible_bounds();
-            Area { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: f32::from(b.size.width), h: f32::from(b.size.height) }
+            let area = Area { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: f32::from(b.size.width), h: f32::from(b.size.height) };
+            let uuid = d.uuid().ok().map(|u| u.as_u128());
+            (Screen { uuid, primary: Some(d.id()) == primary, area }, d.id())
         })
         .collect()
 }
 
-/// The kept place, fitted to the screens there are now.
-pub fn restored_bounds(core: Option<&waftmail_core::Core>, cx: &App) -> Option<WindowBounds> {
+/// Where a window opens: its frame, and the screen that frame is on. GPUI puts a frame on the
+/// main screen when it is given none (macOS reads it in the main screen's points, Windows
+/// centres a window whose frame is not on the main screen there).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub bounds: WindowBounds,
+    pub display: Option<DisplayId>,
+}
+
+/// The kept place, fitted to the screen it was on, or to the screens there are now.
+pub fn restored_bounds(core: Option<&waftmail_core::Core>, cx: &App) -> Option<Placement> {
     let text = core?.ui_value(FRAME_KEY).ok()??;
-    let frame = clamp(Frame::decode(&text)?, &screens(cx))?;
+    let screens = screens(cx);
+    let kept: Vec<Screen> = screens.iter().map(|(s, _)| *s).collect();
+    let (frame, at) = place(Frame::decode(&text)?, &kept, !cfg!(target_os = "macos"))?;
     let bounds: Bounds<Pixels> = Bounds { origin: point(px(frame.x), px(frame.y)), size: size(px(frame.w), px(frame.h)) };
-    Some(if frame.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
+    let bounds = if frame.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
+    Some(Placement { bounds, display: Some(screens[at].1) })
+}
+
+/// Where a window is now: its frame and its screen, for a window to be opened in the same
+/// place (the main window built again, release.rs) or near it (compose and reader windows,
+/// whose frames are worked out from the main window's).
+pub fn placement_of(window: &Window, cx: &App) -> Placement {
+    Placement { bounds: window.window_bounds(), display: window.display(cx).map(|d| d.id()) }
 }
 
 thread_local! {
@@ -304,7 +366,7 @@ pub fn last_opening() -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
     OPENED.with(|o| o.get())
 }
 
-pub fn current_frame(window: &Window) -> Option<Frame> {
+pub fn current_frame(window: &Window, cx: &App) -> Option<Frame> {
     let (maximized, b) = match window.window_bounds() {
         WindowBounds::Windowed(b) => (false, b),
         WindowBounds::Maximized(b) => (true, b),
@@ -317,12 +379,13 @@ pub fn current_frame(window: &Window) -> Option<Frame> {
         y: f32::from(b.origin.y),
         w: f32::from(b.size.width),
         h: f32::from(b.size.height),
+        screen: window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.as_u128()),
     })
 }
 
 /// Keeps the window's place now.
 pub fn save_frame(window: &Window, cx: &App) {
-    let Some(frame) = current_frame(window) else { return };
+    let Some(frame) = current_frame(window, cx) else { return };
     if let Some(core) = cx.try_global::<System>().and_then(|s| s.core.as_ref()) {
         core.save_ui_value(FRAME_KEY, &frame.encode());
     }
@@ -358,11 +421,27 @@ mod tests {
     const MAIN: Area = Area { x: 0., y: 25., w: 1920., h: 1055. };
     const LEFT: Area = Area { x: -1440., y: 0., w: 1440., h: 875. };
 
+    fn screen(uuid: u128, primary: bool, area: Area) -> Screen {
+        Screen { uuid: Some(uuid), primary, area }
+    }
+
+    /// Windows and Linux: one set of points for every screen.
+    fn shared(frame: Frame, screens: &[Area]) -> Option<Frame> {
+        let screens: Vec<Screen> = screens.iter().enumerate().map(|(i, a)| screen(i as u128 + 1, i == 0, *a)).collect();
+        place(frame, &screens, true).map(|(f, _)| f)
+    }
+
+    const PLACE: Frame = Frame { maximized: false, x: 200., y: 100., w: 1280., h: 820., screen: None };
+
     #[test]
     fn a_kept_place_reads_back() {
-        let f = Frame { maximized: false, x: 100.5, y: -20., w: 1280., h: 820. };
+        let f = Frame { maximized: false, x: 100.5, y: -20., w: 1280., h: 820., screen: None };
         assert_eq!(Frame::decode(&f.encode()), Some(f));
+        let on = Frame { screen: Some(0x6f1d_57a0_92c4_4f0e_8a1b_33d2_c0de_0042), ..f };
+        assert_eq!(Frame::decode(&on.encode()), Some(on));
+        assert!(on.encode().starts_with(&f.encode()), "versions before 0.5.6 read the place first: {}", on.encode());
         assert_eq!(Frame::decode("maximized 0 25 1920 1055").map(|f| f.maximized), Some(true));
+        assert_eq!(Frame::decode("windowed 1 2 800 600 screen=zz").map(|f| f.screen), Some(None));
         for bad in ["", "windowed 1 2 3", "sideways 0 0 10 10", "windowed 0 0 0 10", "windowed 0 0 NaN 10"] {
             assert_eq!(Frame::decode(bad), None, "{bad}");
         }
@@ -370,33 +449,71 @@ mod tests {
 
     #[test]
     fn a_window_on_a_screen_stays_where_it_was() {
-        let f = Frame { maximized: false, x: 200., y: 100., w: 1280., h: 820. };
-        assert_eq!(clamp(f, &[MAIN, LEFT]), Some(f));
-        let left = Frame { x: -1300., y: 10., ..f };
-        assert_eq!(clamp(left, &[MAIN, LEFT]), Some(left));
+        assert_eq!(shared(PLACE, &[MAIN, LEFT]), Some(PLACE));
+        let left = Frame { x: -1300., y: 10., ..PLACE };
+        assert_eq!(shared(left, &[MAIN, LEFT]), Some(left));
+    }
+
+    #[test]
+    fn a_window_goes_back_to_the_screen_it_was_on() {
+        // macOS: each screen has its own points, so a place on the side screen reads as one on
+        // the main screen too; the kept screen says which.
+        let main = screen(1, true, Area { x: 0., y: 25., w: 1512., h: 957. });
+        let side = screen(2, false, Area { x: 0., y: 0., w: 2560., h: 1415. });
+        let on_side = Frame { screen: Some(2), ..PLACE };
+        assert_eq!(place(on_side, &[main, side], false), Some((on_side, 1)));
+        // Listed in another order (screens plugged in again): still that screen.
+        assert_eq!(place(on_side, &[side, main], false), Some((on_side, 0)));
+        // Windows: the same with shared points, where the side screen is left of the main one.
+        let win_side = screen(2, false, LEFT);
+        let kept = Frame { x: -1300., y: 10., screen: Some(2), ..PLACE };
+        assert_eq!(place(kept, &[screen(1, true, MAIN), win_side], true), Some((kept, 1)));
+    }
+
+    #[test]
+    fn a_screen_made_smaller_takes_its_window_still() {
+        // The side screen at a lower resolution now: the window is made to fit it there.
+        let main = screen(1, true, MAIN);
+        let side = screen(2, false, Area { x: 0., y: 0., w: 1280., h: 775. });
+        let big = Frame { x: 1800., y: 600., w: 1600., h: 1000., screen: Some(2), ..PLACE };
+        let (fitted, at) = place(big, &[main, side], false).unwrap();
+        assert_eq!(at, 1);
+        assert_eq!((fitted.x, fitted.y, fitted.w, fitted.h), (0., 0., 1280., 775.));
+    }
+
+    #[test]
+    fn a_place_whose_screen_is_gone_or_unknown_goes_where_it_went_before() {
+        let main = screen(1, true, Area { x: 0., y: 25., w: 1512., h: 957. });
+        // A place kept before 0.5.6 (no screen), or on a screen no longer plugged in: on the
+        // Mac, the main screen when it is on it.
+        for kept in [None, Some(9)] {
+            let f = Frame { screen: kept, x: 100., y: 100., w: 1000., h: 700., ..PLACE };
+            assert_eq!(place(f, &[main], false), Some((f, 0)), "{kept:?}");
+        }
+        // On Windows, the screen it overlaps most.
+        let f = Frame { x: -1300., y: 10., screen: Some(9), ..PLACE };
+        assert_eq!(place(f, &[screen(1, true, MAIN), screen(2, false, LEFT)], true), Some((f, 1)));
+        // Nowhere it overlaps: centred.
+        let far = Frame { maximized: true, x: 3000., y: 0., screen: Some(9), ..PLACE };
+        assert_eq!(place(far, &[main], false), None);
+        assert_eq!(shared(far, &[MAIN]), None);
     }
 
     #[test]
     fn a_window_partly_off_screen_is_moved_onto_it() {
-        let f = Frame { maximized: false, x: 1500., y: 900., w: 1280., h: 820. };
-        let fitted = clamp(f, &[MAIN]).unwrap();
+        let f = Frame { maximized: false, x: 1500., y: 900., w: 1280., h: 820., screen: None };
+        let fitted = shared(f, &[MAIN]).unwrap();
         assert_eq!((fitted.x, fitted.y, fitted.w, fitted.h), (640., 260., 1280., 820.));
         // Above the menu bar: brought down below it.
         let high = Frame { y: -200., ..f };
-        assert_eq!(clamp(high, &[MAIN]).unwrap().y, 25.);
+        assert_eq!(shared(high, &[MAIN]).unwrap().y, 25.);
     }
 
     #[test]
     fn a_window_too_big_for_its_screen_is_made_to_fit() {
-        let f = Frame { maximized: false, x: -1400., y: 0., w: 2400., h: 1400. };
-        let fitted = clamp(f, &[MAIN, LEFT]).unwrap();
+        let f = Frame { maximized: false, x: -1400., y: 0., w: 2400., h: 1400., screen: None };
+        let fitted = shared(f, &[MAIN, LEFT]).unwrap();
         assert_eq!((fitted.x, fitted.y, fitted.w, fitted.h), (-1440., 0., 1440., 875.));
-    }
-
-    #[test]
-    fn a_window_on_a_screen_that_is_gone_opens_centred() {
-        let f = Frame { maximized: true, x: 3000., y: 0., w: 1280., h: 820. };
-        assert_eq!(clamp(f, &[MAIN]), None);
     }
 
     #[test]

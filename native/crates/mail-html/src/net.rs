@@ -5,12 +5,15 @@
 //! [`crate::frame_document`]):
 //! - `data:` URLs that are already inside the sanitized HTML,
 //! - `cid:` parts of the same message, supplied by the caller,
-//! - remote images over `https`, only when the caller allows remote images for this mail
-//!   (`allowRemoteImages`), and only for image requests (`<img>`, `background-image`, SVG
-//!   `<image>`): a remote font, stylesheet or `@import` stays refused, as `font-src data:` and
-//!   `default-src 'none'` refuse them in WebKit.
+//! - remote images over `https`, or over `http` (which the fetcher tries over `https` first),
+//!   only when the caller allows remote images for this mail (`allowRemoteImages`), and only
+//!   for image requests (`<img>`, `background-image`, SVG `<image>`): a remote font, stylesheet
+//!   or `@import` stays refused, as `font-src data:` and `default-src 'none'` refuse them in
+//!   WebKit. The frame's CSP refused `http:` pictures, which left mails that only link them
+//!   (12306's notices among them) with empty boxes; mail apps that load pictures themselves
+//!   (Apple Mail, Outlook) show them, as webmail shows them through its proxy.
 //!
-//! Anything else (`http:`, `file:`, `javascript:`, custom schemes) is refused. Requests refused
+//! Anything else (`file:`, `javascript:`, custom schemes) is refused. Requests refused
 //! while remote images are blocked are recorded, for the reader's "remote content blocked"
 //! state.
 //!
@@ -58,8 +61,8 @@ pub const MAX_REMOTE_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 /// Why a remote image URL is refused (see [`remote_image_allowed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Not `https:` (`http:` included: the frame's CSP allows `https:` only).
-    NotHttps,
+    /// Neither `https:` nor `http:`.
+    Scheme,
     /// The URL carries a user name or password.
     Credentials,
     /// No host to connect to.
@@ -70,19 +73,19 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Whether WebKit refuses such a URL too, without any request (the frame's CSP allows only
-    /// `https:`; a URL without a host is invalid): an `<img>` then shows only its alt text. It
-    /// would request the others and fail, and show its broken-image icon too
+    /// Whether WebKit refuses such a URL too, without any request (the frame's CSP allows no
+    /// other scheme; a URL without a host is invalid): an `<img>` then shows only its alt text.
+    /// It would request the others and fail, and show its broken-image icon too
     /// (blitz-dom `broken_image`).
     fn webkit_refuses(self) -> bool {
-        matches!(self, Refusal::NotHttps | Refusal::NoHost)
+        matches!(self, Refusal::Scheme | Refusal::NoHost)
     }
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Refusal::NotHttps => "remote images load over https only",
+            Refusal::Scheme => "remote images load over https or http only",
             Refusal::Credentials => "remote image URLs may not carry credentials",
             Refusal::NoHost => "remote image URL has no host",
             Refusal::ReservedName => "remote image host is a reserved name that never exists",
@@ -91,16 +94,16 @@ impl std::fmt::Display for Refusal {
 }
 
 /// Whether a remote image may be requested from `url`, as the first request or after a
-/// redirect: the frame's CSP source `https:` (WebKit refuses an `http:` image, and an image
-/// redirected to anything but `https:`), and, stricter than WebKit, never a URL with a user
-/// name or password in it (no credentials are ever sent with a mail's pictures), nor a name
-/// under a top-level domain reserved never to exist: WebKit would ask the DNS server about it
-/// and fail; refusing first fails the same way without telling the DNS server which name a
-/// mail used (and keeps the synthetic fixture mails, whose pictures are on `img.example.test`,
-/// off the network).
+/// redirect: `https:` or `http:` (the fetcher tries an `http:` picture over `https` first, and
+/// never follows a redirect from `https` down to `http`), and, stricter than WebKit, never a
+/// URL with a user name or password in it (no credentials are ever sent with a mail's
+/// pictures), nor a name under a top-level domain reserved never to exist: WebKit would ask
+/// the DNS server about it and fail; refusing first fails the same way without telling the
+/// DNS server which name a mail used (and keeps the synthetic fixture mails, whose pictures
+/// are on `img.example.test`, off the network).
 pub fn remote_image_allowed(url: &url::Url) -> Result<(), Refusal> {
-    if url.scheme() != "https" {
-        return Err(Refusal::NotHttps);
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(Refusal::Scheme);
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Refusal::Credentials);
@@ -364,7 +367,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_https_without_credentials() {
+    fn only_web_addresses_without_credentials() {
         let ok = |s: &str| remote_image_allowed(&url::Url::parse(s).unwrap());
         assert_eq!(ok("https://cdn.example.com/a.png"), Ok(()));
         assert_eq!(ok("https://cdn.example.com:8443/a.png?x=1"), Ok(()));
@@ -375,9 +378,13 @@ mod tests {
         assert_eq!(ok("https://cdn.lumen.example/a.png"), Err(Refusal::ReservedName));
         assert_eq!(ok("https://x.invalid/a.png"), Err(Refusal::ReservedName));
         assert_eq!(ok("https://testing.com/a.test.png"), Ok(()));
-        assert_eq!(ok("http://cdn.example.test/a.png"), Err(Refusal::NotHttps));
-        assert_eq!(ok("ftp://cdn.example.test/a.png"), Err(Refusal::NotHttps));
-        assert_eq!(ok("file:///etc/passwd"), Err(Refusal::NotHttps));
+        assert_eq!(ok("http://cdn.example.com/a.png"), Ok(()));
+        assert_eq!(ok("http://cdn.example.com:8080/a.png"), Ok(()));
+        assert_eq!(ok("http://cdn.example.test/a.png"), Err(Refusal::ReservedName));
+        assert_eq!(ok("http://user:pw@cdn.example.com/a.png"), Err(Refusal::Credentials));
+        assert_eq!(ok("ftp://cdn.example.com/f.png"), Err(Refusal::Scheme));
+        assert_eq!(ok("file:///etc/passwd"), Err(Refusal::Scheme));
+        assert_eq!(ok("data:image/png;base64,AA"), Err(Refusal::Scheme));
         assert_eq!(ok("https://user@cdn.example.test/a.png"), Err(Refusal::Credentials));
         assert_eq!(ok("https://user:pw@cdn.example.test/a.png"), Err(Refusal::Credentials));
     }

@@ -187,7 +187,7 @@ impl WaftApp {
         }
         // `openCompose`: from the mailbox shown, if one is (`activeAccountId`).
         let draft = compose::open_compose_draft(partial, &env.accounts, self.sidebar.active_account.as_deref());
-        compose::open_window(draft, env, Some(window.bounds()), cx);
+        compose::open_window(draft, env, Some(crate::system::window::placement_of(window, cx)), cx);
     }
 
     /// The message a reply answers and the address it was received at (`openReply`).

@@ -114,6 +114,8 @@ impl WaftApp {
         let options = Options { lang: self.lang, theme: self.theme_choice, backdrop: false, select: Some(thread.id.clone()), demo: None, mail: None };
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // The main window's screen: GPUI would put the frame on the main screen.
+            display_id: window.display(cx).map(|d| d.id()),
             // The system's own title bar on Windows and Linux, as for the main window (main.rs).
             titlebar: Some(TitlebarOptions {
                 title: Some(window_title(&thread.subject, self.lang.t("(无主题)")).into()),
