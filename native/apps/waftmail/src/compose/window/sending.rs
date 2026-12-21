@@ -13,7 +13,7 @@
 use gpui::{Context, Window};
 use waftmail_core::models::ComposeRequest;
 
-use super::super::checks::{concerns_recipients, incomplete_address, send_warnings, Opened, SendWarning, Sending};
+use super::super::checks::{concerns_recipients, send_warnings, unsendable_address, Opened, SendWarning, Sending};
 use super::super::reply::ui_text;
 use super::super::toast::ToastKind;
 use super::super::{Finished, Queued, LOOPBACK_SEND_RUN};
@@ -77,7 +77,8 @@ impl ComposeWindow {
         }
         let request = self.request_fields(cx);
         let everyone: Vec<&String> = request.to.iter().chain(&request.cc).chain(&request.bcc).collect();
-        if let Some(bad) = everyone.iter().find(|a| incomplete_address(a)) {
+        // Incomplete, or a domain without its suffix (`name@example`): nothing is sent.
+        if let Some(bad) = everyone.iter().find(|a| unsendable_address(a)) {
             let text = ui_text(lang, "请核对收件地址「{0}」", &[bad]);
             self.toast(ToastKind::Error, text, cx);
             return;

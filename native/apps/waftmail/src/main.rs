@@ -442,6 +442,11 @@ fn main() {
             KeyBinding::new("shift-r", compose::ReplyAllMail, Some(LIST)),
             KeyBinding::new("f", compose::ForwardMail, Some(LIST)),
             KeyBinding::new("shift-f", compose::ForwardMail, Some(LIST)),
+            // A conversation in a window of its own (app/reader_window.rs).
+            KeyBinding::new("r", compose::ReplyMail, Some(app::reader_window::KEYS)),
+            KeyBinding::new("shift-r", compose::ReplyAllMail, Some(app::reader_window::KEYS)),
+            KeyBinding::new("f", compose::ForwardMail, Some(app::reader_window::KEYS)),
+            KeyBinding::new("shift-f", compose::ForwardMail, Some(app::reader_window::KEYS)),
         ]);
         // The keys of the chosen 快捷键方案: ↑ ↓ in Waft 现代, A and ⇧I in Gmail 经典.
         app::settings::bind_scheme_keys(cx, LIST);

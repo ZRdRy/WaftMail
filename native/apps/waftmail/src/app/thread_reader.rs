@@ -1185,7 +1185,8 @@ impl WaftApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .letter_spacing(px(-0.022 * 19.))
                     .text_color(t.ink)
-                    .child(subject),
+                    // `waftmail-selectable` (reader/header_text.rs).
+                    .child(self.reader.header.subject(subject, &t)),
             )
             // The labels and the decision model's tag (`empty:hidden`, app/triage.rs).
             .map(|d| {
@@ -1251,7 +1252,7 @@ impl WaftApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .letter_spacing(px(-0.012 * 14.))
                                     .text_color(t.ink)
-                                    .child(subject),
+                                    .child(self.reader.header.subject(subject, &t)),
                             )
                             .children(th.labels.iter().map(|l| {
                                 div()
@@ -1587,6 +1588,13 @@ impl WaftApp {
             );
         let details = open.map(|label_w| {
             let closing = card.msg.id.clone();
+            // The names and addresses can be selected (`waftmail-selectable` on the `<dl>`),
+            // numbered as they are drawn (reader/header_text.rs).
+            let mut text_ix = 0usize;
+            let mut person_text = |text: String| {
+                text_ix += 1;
+                self.reader.header.person(text_ix - 1, text, &t)
+            };
             let rows = groups.iter().map(|(label, people)| {
                 div()
                     .flex()
@@ -1602,16 +1610,18 @@ impl WaftApp {
                             .when(people.len() > 1, |d| d.child(div().ml(px(4.)).font_features(tabular_nums()).child(people.len().to_string()))),
                     )
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).children(people.iter().map(|p| {
+                        let name = (!p.name.is_empty() && p.name != p.email).then(|| person_text(p.name.clone()));
+                        let email = (!p.email.is_empty()).then(|| person_text(p.email.clone()));
                         div()
                             .flex()
                             .flex_col()
                             .text_color(t.ink)
                             // `[overflow-wrap:anywhere]` (MessageRecipients.tsx).
                             .overflow_wrap(gpui::OverflowWrap::Anywhere)
-                            .when(!p.name.is_empty() && p.name != p.email, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(p.name.clone())))
-                            .when(!p.email.is_empty(), |d| d.child(div().text_color(t.ink_2).child(p.email.clone())))
-                    })))
-            });
+                            .children(name.map(|name| div().font_weight(FontWeight::MEDIUM).child(name)))
+                            .children(email.map(|email| div().text_color(t.ink_2).child(email)))
+                    }).collect::<Vec<_>>()))
+            }).collect::<Vec<_>>();
             let panel = div()
                 .id("recipients-details")
                 .occlude()
