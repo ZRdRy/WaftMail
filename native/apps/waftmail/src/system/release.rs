@@ -65,7 +65,7 @@ pub enum Then {
 /// How main.rs builds the main window, and what the command line asked of it.
 pub struct Builder {
     /// Opens the main window (`show` or not) at `bounds`, or where main.rs would.
-    pub open: Rc<dyn Fn(Mailbox, Options, Option<WindowBounds>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>>,
+    pub open: Rc<dyn Fn(Mailbox, Options, Option<super::window::Placement>, bool, &mut App) -> Task<anyhow::Result<WindowHandle<WaftApp>>>>,
     /// The command line's language and theme; Settings' win unless `--lang` / `--theme`
     /// were given (app::settings::startup_look).
     pub lang: Lang,
@@ -77,9 +77,9 @@ pub struct Builder {
 #[derive(Default)]
 struct Release {
     builder: Option<Builder>,
-    /// What the window let go showed, and where it was.
+    /// What the window let go showed, and where it was (on which screen).
     view: Option<ReleasedView>,
-    frame: Option<WindowBounds>,
+    frame: Option<super::window::Placement>,
     /// The view let go, which must be gone (the tests check).
     gone: Option<WeakEntity<WaftApp>>,
     /// Why the window stayed when it was last asked.
@@ -209,7 +209,7 @@ fn release(main: &super::MainWindow, cx: &mut App) {
         // The bodies read and laid out go with the window, as the desktop's go with its
         // WebView; the window built again reads the open conversation's again.
         app.drop_body_caches();
-        (app.capture_view(), window.window_bounds(), cx.entity().downgrade())
+        (app.capture_view(), super::window::placement_of(window, cx), cx.entity().downgrade())
     }) else {
         return;
     };
@@ -299,7 +299,7 @@ fn rebuild(cx: &mut App) {
         release.frame
     });
     // Full screen is left before hiding; a frame from then is not reopened.
-    let bounds = frame.filter(|f| !matches!(f, WindowBounds::Fullscreen(_)));
+    let bounds = frame.filter(|f| !matches!(f.bounds, WindowBounds::Fullscreen(_)));
     // Built out of sight, in its place; shown (or not) once it is there.
     let opening = open(mailbox, options, bounds, false, cx);
     cx.spawn(async move |cx| {

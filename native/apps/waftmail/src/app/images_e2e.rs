@@ -245,17 +245,18 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     //    they arrive.
     set_block(cx, false)?;
     let early = wait_for(this, cx, "A is made again with its pictures allowed", 20, |app| {
-        shown(app, "Pictures A").filter(|s| s.has_body && s.made && s.remote && s.height > 0. && s.requests == 4)
+        shown(app, "Pictures A").filter(|s| s.has_body && s.made && s.remote && s.height > 0. && s.requests == 5)
     })
     .await?;
     // The loopback server holds the unsized chart until we have measured its placeholder.
     println!("[images-e2e] release a-big");
     let loaded = settled(this, cx, "Pictures A").await?;
     println!("[images-e2e] A: {early:?} first, then {loaded:?}");
-    // Four requests: the three pictures and the one redirected to plain http (refused at the
-    // redirect); the plain http picture is refused before asking, the tracker pixel removed.
-    if loaded.blocked != 0 || loaded.requests != 4 {
-        return Err(format!("A should ask for four pictures and block none: {loaded:?}"));
+    // Five requests: the three pictures, the plain http one (asked for at its own address,
+    // its port not http's) and the one redirected to plain http (refused at the redirect); the
+    // tracker pixel removed.
+    if loaded.blocked != 0 || loaded.requests != 5 {
+        return Err(format!("A should ask for five pictures and block none: {loaded:?}"));
     }
     // The 300×200 picture arrives where a line of text was.
     if early.answers == early.requests || loaded.height < early.height + 150. {

@@ -2,7 +2,8 @@
 //! three mails on a loopback IMAP server show pictures from a loopback HTTPS picture server; the
 //! window checks which load by default, 阻止远程图片 switched while a mail is open, and
 //! 显示这封邮件的图片. This test then checks on the picture server what was asked for, and how:
-//! only https, no cookies, no Referer, nothing for a blocked mail, never a tracker pixel.
+//! https, and http only for a picture whose address is http (never a redirect from https down
+//! to it), no cookies, no Referer, nothing for a blocked mail, never a tracker pixel.
 //!
 //! Nothing leaves the machine: every server listens on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`, the `test-tls-roots`
@@ -152,10 +153,15 @@ fn remote_pictures_load_as_in_the_app() {
     let (c_wanted, c_not) = if scale >= 2.0 { ("/png/440x220/c-two", "/png/220x110/c-one") } else { ("/png/220x110/c-one", "/png/440x220/c-two") };
     assert_eq!(count(c_wanted), 1, "at {scale}x: {paths:?}");
     assert_eq!(count(c_not), 0, "at {scale}x: {paths:?}");
-    // Never the tracker pixel, and nothing over plain http (directly or redirected).
+    // Never the tracker pixel. Over plain http only the picture whose address is http (on a
+    // port of its own, so asked for as it is), as often as A's others, and never the one an
+    // https address redirected there.
     assert_eq!(count("/png/1x1/a-pixel"), 0, "{paths:?}");
-    assert_eq!(*pictures.plain_hits.lock().unwrap(), 0, "plain http was asked");
-    for s in &seen {
+    let plain_seen = pictures.plain_seen();
+    let plain_paths: Vec<&str> = plain_seen.iter().map(|s| s.path.as_str()).collect();
+    println!("plain http saw: {plain_paths:?}");
+    assert_eq!(plain_paths, ["/png/10x10/a-plain", "/png/10x10/a-plain"], "plain http");
+    for s in seen.iter().chain(&plain_seen) {
         for header in ["cookie", "referer", "authorization", "origin", "accept-language"] {
             assert!(s.header(header).is_none(), "{} sent {header}: {:?}", s.path, s.headers);
         }

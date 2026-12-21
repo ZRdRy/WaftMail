@@ -85,11 +85,14 @@ fn a_failed_load_takes_the_broken_image_box() {
         <div><img src="https://127.0.0.1/404/c.png" height="40"></div>
         <div><img src="https://127.0.0.1/404/d.png" width="120" height="30"></div>
         <div><img src="data:image/png;base64,AAAAAAAA"></div>
+        <div><img src="http://127.0.0.1/404/e.png"></div>
         </body>"#,
         &fetcher,
     );
     let sizes = settled(&mut doc);
-    let expected = [(20.0, 20.0), (200.0, 200.0), (40.0, 40.0), (120.0, 30.0), (20.0, 20.0)];
+    // An http picture is asked for too (over https first, crates/remote-images), so it fails
+    // as a load, where WebKit's CSP refused it.
+    let expected = [(20.0, 20.0), (200.0, 200.0), (40.0, 40.0), (120.0, 30.0), (20.0, 20.0), (20.0, 20.0)];
     assert!(close(&sizes, &expected), "failed loads are {sizes:?}, WebKit's {expected:?}");
 }
 
@@ -99,7 +102,7 @@ fn a_refused_picture_without_alt_text_takes_no_room() {
     let mut doc = document(
         r#"<body style="margin:0">
         <div><img src="cid:not-in-this-mail@example.test"></div>
-        <div><img src="http://127.0.0.1/plain-http.png"></div>
+        <div><img src="ftp://127.0.0.1/not-the-web.png"></div>
         <div><img src="cid:sized@example.test" width="200" height="100"></div>
         <div><img alt=""></div>
         </body>"#,

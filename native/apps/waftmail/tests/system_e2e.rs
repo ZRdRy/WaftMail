@@ -517,6 +517,15 @@ fn set_ui_value(dir: &Path, key: &str, value: &str) {
     .expect("store the ui value");
 }
 
+/// A `ui.` value as the app kept it (the app is not running).
+fn ui_value(dir: &Path, key: &str) -> Option<String> {
+    let db = rusqlite::Connection::open(dir.join("waftmail.sqlite")).expect("open the test database");
+    let json: String = db
+        .query_row("SELECT value_json FROM kv_settings WHERE key = ?1", rusqlite::params![format!("ui.{key}")], |row| row.get(0))
+        .ok()?;
+    serde_json::from_str(&json).ok()
+}
+
 #[test]
 fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     let _serial = serial();
@@ -542,6 +551,25 @@ fn the_window_opens_where_it_was_on_a_screen_that_is_there() {
     set_ui_value(&dir, "native.window.main.frame", "windowed 20000 200 1000 700");
     let gone = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
     assert_eq!(line(&gone, "frame "), centred);
+    // The screen is kept with the place (where the system names its screens), and a place on
+    // that screen opens there.
+    let kept = ui_value(&dir, "native.window.main.frame").expect("the place was kept");
+    let screen = kept.split_whitespace().find(|p| p.starts_with("screen="));
+    note(&format!("kept place: {}", if screen.is_some() { "with its screen" } else { "without a screen" }));
+    if cfg!(target_os = "macos") {
+        assert!(screen.is_some(), "the Mac names its screens: {kept}");
+        assert_eq!(line(&gone, "frame-screen "), "frame-screen kept");
+    }
+    if let Some(screen) = screen {
+        set_ui_value(&dir, "native.window.main.frame", &format!("windowed 100 200 1000 700 {screen}"));
+        let there = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
+        assert_eq!(line(&there, "frame "), "frame windowed 100 200 1000 700", "{}", line(&there, "place "));
+    }
+    // A place on a screen that is not plugged in now: where a place without a screen goes
+    // (this one is on the main screen).
+    set_ui_value(&dir, "native.window.main.frame", "windowed 100 200 1000 700 screen=0000000000000000000000000000c0de");
+    let unplugged = run(&["--data-dir", d, "--demo", "system-frame"], &[], Duration::from_secs(60));
+    assert_eq!(line(&unplugged, "frame "), "frame windowed 100 200 1000 700", "{}", line(&unplugged, "place "));
     let _ = std::fs::remove_dir_all(&dir);
     // An odd size, whose centre falls between pixels (x 319.5 on a 1920-wide screen): opened
     // at a whole point, as tao centres the desktop window, it is the size asked for.

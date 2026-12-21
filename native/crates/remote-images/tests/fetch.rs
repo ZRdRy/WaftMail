@@ -89,13 +89,90 @@ fn every_redirect_is_checked_against_the_policy() {
     assert_eq!(server.seen().iter().filter(|r| r.path.starts_with("/loop/")).count(), 6);
 }
 
+/// A client that tries the server's plain-HTTP port over its HTTPS port, as the app tries an
+/// `http:` address on port 80 over port 443.
+fn upgrading(server: &ImageServer) -> Arc<RemoteImages> {
+    let client = RemoteImages::with_roots(Limits::default(), server.ca_pem.as_bytes()).unwrap();
+    Arc::new(client.upgrading_port(server.plain_addr.port(), server.addr.port()))
+}
+
+fn sends_nothing_more(request: &server::Seen) {
+    assert_eq!(request.header("user-agent"), Some(USER_AGENT));
+    for header in ["cookie", "referer", "authorization", "accept-language", "origin"] {
+        assert_eq!(request.header(header), None, "{header} must not be sent: {request:?}");
+    }
+}
+
 #[test]
-fn plain_http_and_credentials_are_refused_before_asking() {
+fn a_plain_http_picture_is_asked_for_over_https_first() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = upgrading(&server);
+    let bytes = fetch(&rt, &client, server.plain_url("/png/6x4")).unwrap();
+    assert_eq!(dimensions(&bytes), (6, 4));
+    assert_eq!(server.seen().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/png/6x4"]);
+    assert_eq!(*server.plain_hits.lock().unwrap(), 0, "https answered, so http is never asked");
+    sends_nothing_more(&server.seen()[0]);
+}
+
+#[test]
+fn a_plain_http_picture_falls_back_to_http_when_https_cannot_give_it() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = upgrading(&server);
+    // https has no such picture (404), or answers with a page: its own http address gives it.
+    for (path, size) in [("/http-only/png/5x5", (5, 5)), ("/https-page/png/7x3", (7, 3))] {
+        let bytes = fetch(&rt, &client, server.plain_url(path)).unwrap();
+        assert_eq!(dimensions(&bytes), size, "{path}");
+        assert!(server.seen().iter().any(|r| r.path == path), "{path} was not tried over https first");
+        assert!(server.plain_seen().iter().any(|r| r.path == path), "{path} was not asked over http");
+    }
+    server.plain_seen().iter().for_each(sends_nothing_more);
+    // Over https a redirect down to http is refused; at the http address the same redirect
+    // stays on http and is followed.
+    let to = server::encode(&server.plain_url("/png/2x2").to_string());
+    let bytes = fetch(&rt, &client, server.plain_url(&format!("/redirect?to={to}"))).unwrap();
+    assert_eq!(dimensions(&bytes), (2, 2));
+    assert!(server.seen().iter().all(|r| r.path != "/png/2x2"));
+    assert!(server.plain_seen().iter().any(|r| r.path == "/png/2x2"));
+    // Neither answers: both reasons are kept.
+    let both = fetch(&rt, &client, server.plain_url("/status/404")).unwrap_err();
+    assert!(both.contains("over https: HTTP 404") && both.contains("over http: HTTP 404"), "{both}");
+}
+
+#[test]
+fn an_https_port_that_never_answers_holds_an_http_picture_only_briefly() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    let client = upgrading(&server);
+    let started = Instant::now();
+    let bytes = fetch(&rt, &client, server.plain_url("/https-stall/png/3x3")).unwrap();
+    assert_eq!(dimensions(&bytes), (3, 3));
+    let waited = started.elapsed();
+    assert!(waited >= waftmail_remote_images::UPGRADE_WAIT, "asked over http too early: {waited:?}");
+    assert!(waited < waftmail_remote_images::UPGRADE_WAIT + Duration::from_secs(5), "took {waited:?}");
+}
+
+#[test]
+fn a_plain_http_picture_on_another_port_is_asked_for_as_it_is() {
+    let rt = runtime();
+    let server = rt.block_on(ImageServer::start());
+    // The app's rule: only an address on http's default port is tried over https.
+    let client = client(&server, Limits::default());
+    let bytes = fetch(&rt, &client, server.plain_url("/png/3x2")).unwrap();
+    assert_eq!(dimensions(&bytes), (3, 2));
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+    assert_eq!(server.plain_seen().len(), 1);
+    sends_nothing_more(&server.plain_seen()[0]);
+}
+
+#[test]
+fn credentials_and_reserved_names_are_refused_before_asking() {
     let rt = runtime();
     let server = rt.block_on(ImageServer::start());
     let client = client(&server, Limits::default());
-    let http = url::Url::parse(&format!("http://{}/png/1x1", server.plain_addr)).unwrap();
-    assert!(fetch(&rt, &client, http).unwrap_err().contains("https"));
+    let plain_creds = url::Url::parse(&format!("http://a:b@{}/png/1x1", server.plain_addr)).unwrap();
+    assert!(fetch(&rt, &client, plain_creds).unwrap_err().contains("credentials"));
     assert_eq!(*server.plain_hits.lock().unwrap(), 0);
     let creds = url::Url::parse(&format!("https://a:b@{}/png/1x1", server.addr)).unwrap();
     assert!(fetch(&rt, &client, creds).is_err());

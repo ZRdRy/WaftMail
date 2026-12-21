@@ -1,7 +1,7 @@
 [package]
 name = "waftmail-remote-images"
 version = "0.1.0"
-description = "The native reader's HTTP client for remote pictures in mail bodies: https only, no cookies, no Referer, no credentials, bounded redirects, time and size limits"
+description = "The native reader's HTTP client for remote pictures in mail bodies: https, http tried over https first, no cookies, no Referer, no credentials, bounded redirects, time and size limits"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

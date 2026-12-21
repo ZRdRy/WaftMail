@@ -181,8 +181,9 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                             let display = w.display(cx).map(|d| (d.bounds(), d.visible_bounds()));
                             println!("system: place asked {asked:?} opened {got:?} screen {display:?} scale {}", w.scale_factor());
                         }
-                        if let Some(frame) = window::current_frame(w) {
-                            println!("system: frame {}", frame.encode());
+                        if let Some(frame) = window::current_frame(w, cx) {
+                            println!("system: frame {}", frame.place());
+                            println!("system: frame-screen {}", if frame.screen.is_some() { "kept" } else { "unknown" });
                         }
                         window::save_frame(w, cx);
                     });
@@ -904,7 +905,7 @@ fn describe(cx: &mut App) -> String {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn frame(cx: &mut App) -> String {
-    on_main(cx, |_, w, _| window::current_frame(w).map(|f| f.encode())).flatten().unwrap_or_default()
+    on_main(cx, |_, w, cx| window::current_frame(w, cx).map(|f| f.place())).flatten().unwrap_or_default()
 }
 
 /// `system-background`'s notch watch: nothing until the idle measurement is over (the first

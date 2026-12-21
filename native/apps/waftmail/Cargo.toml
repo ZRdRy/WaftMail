@@ -2,7 +2,7 @@
 name = "waftmail-native"
 # The desktop app's version (src-tauri/tauri.conf.json `version`), so the updater never offers an
 # older Tauri release as an update; src/identity.rs's test and scripts/ci/check-version.sh check it.
-version = "0.5.5"
+version = "0.5.6"
 description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
 edition.workspace = true
 license.workspace = true
@@ -44,7 +44,8 @@ gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 waftmail-mail-html = { path = "../../crates/mail-html" }
 waftmail-mail-view = { path = "../../crates/mail-view" }
 waftmail-core = { path = "../../crates/waftmail-core" }
-# Remote pictures in mail bodies (https only, no cookies or Referer; see its lib.rs).
+# Remote pictures in mail bodies (https, and http tried over https first; no cookies or Referer;
+# see its lib.rs).
 waftmail-remote-images = { path = "../../crates/remote-images" }
 # 导出为 PDF / 打印: the print document laid out by the reader's renderer as a PDF (app/reader/export.rs).
 waftmail-mail-print = { path = "../../crates/mail-print" }

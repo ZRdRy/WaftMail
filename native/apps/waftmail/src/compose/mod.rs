@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use gpui::{actions, point, px, size, App, AppContext, Bounds, Global, Pixels, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
+use gpui::{actions, point, px, size, App, AppContext, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
 use waftmail_core::models::{ComposeAttachment, ComposeRequest};
 
 use crate::app::ThemeChoice;
@@ -290,8 +290,9 @@ struct ComposeWindows {
 impl Global for ComposeWindows {}
 
 /// `open_compose_window`: a window for `draft`, or the one already editing it brought forward.
-/// `main` is the main window's frame, which the new window is centred over.
-pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds<Pixels>>, cx: &mut App) {
+/// `main` is the main window's frame and screen; the new window is centred over it, on that
+/// screen.
+pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<crate::system::window::Placement>, cx: &mut App) {
     if !cx.has_global::<ComposeWindows>() {
         cx.set_global(ComposeWindows::default());
     }
@@ -309,7 +310,8 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
     // `--demo compose…+min`: the smallest the window can be, for screenshots.
     let smallest = env.demo.as_deref().is_some_and(|d| d.split('+').any(|p| p == "min"));
     let window_size = if smallest { size(px(MIN_WIDTH), px(MIN_HEIGHT)) } else { size(px(WIDTH), px(HEIGHT)) };
-    let bounds = match main {
+    let display_id = main.and_then(|m| m.display);
+    let bounds = match main.map(|m| m.bounds.get_bounds()) {
         Some(m) => Bounds::new(
             point(
                 m.origin.x + px(((f32::from(m.size.width) - WIDTH) / 2.).max(24.) + cascade),
@@ -326,6 +328,8 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<Bounds
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // The main window's screen: GPUI would put the frame on the main screen.
+        display_id,
         // The system's own title bar on Windows and Linux, as for the main window (main.rs).
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),

@@ -1,8 +1,12 @@
 //! A picture server on 127.0.0.1 for tests and the local fixture check: HTTPS with a
 //! certificate authority made for the run (only clients given `ca_pem` trust it), plus a plain
-//! HTTP listener that only records what reaches it. Nothing leaves the machine.
+//! HTTP listener with the same paths, which records what reaches it apart. Nothing leaves the
+//! machine.
 //!
 //! Paths (any query string is ignored unless named):
+//! - `/http-only/<path>` 404 over HTTPS; `<path>` over plain HTTP
+//! - `/https-page/<path>` a web page over HTTPS; `<path>` over plain HTTP
+//! - `/https-stall/<path>` no answer over HTTPS; `<path>` over plain HTTP
 //! - `/png/<w>x<h>[/<anything>]` a PNG of that size (`?hold=<key>` waits until the test calls
 //!   `release(<key>)`; `?delay=<ms>` waits first; `?cache=<v>`
 //!   sends `Cache-Control: <v>`, percent-decoded; `?etag=<t>` sends `ETag: "<t>"` and answers
@@ -44,11 +48,13 @@ impl Seen {
 
 pub struct ImageServer {
     pub addr: SocketAddr,
-    /// The plain-HTTP listener's address (redirects to it must never be followed).
+    /// The plain-HTTP listener's address (a redirect from https to it must never be followed).
     pub plain_addr: SocketAddr,
     pub ca_pem: String,
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    /// The connections the plain listener took, and the requests it answered.
     pub plain_hits: Arc<Mutex<usize>>,
+    pub plain_seen: Arc<Mutex<Vec<Seen>>>,
     /// The most requests being answered at the same time.
     pub peak: Arc<AtomicUsize>,
     holds: Arc<Holds>,
@@ -82,7 +88,7 @@ impl ImageServer {
                         if let Ok(stream) = acceptor.accept(socket).await {
                             let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                             peak.fetch_max(now, Ordering::SeqCst);
-                            serve(stream, addr, seen, holds).await;
+                            serve(stream, addr, seen, holds, true).await;
                             in_flight.fetch_sub(1, Ordering::SeqCst);
                         }
                     });
@@ -92,19 +98,18 @@ impl ImageServer {
         let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let plain_addr = plain.local_addr().unwrap();
         let plain_hits = Arc::new(Mutex::new(0));
+        let plain_seen = Arc::new(Mutex::new(Vec::new()));
         {
-            let hits = plain_hits.clone();
+            let (hits, seen, holds) = (plain_hits.clone(), plain_seen.clone(), holds.clone());
             tokio::spawn(async move {
                 loop {
-                    let Ok((mut socket, _)) = plain.accept().await else { return };
+                    let Ok((socket, _)) = plain.accept().await else { return };
                     *hits.lock().unwrap() += 1;
-                    let _ = socket
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
+                    tokio::spawn(serve(socket, addr, seen.clone(), holds.clone(), false));
                 }
             });
         }
-        ImageServer { addr, plain_addr, ca_pem, seen, plain_hits, peak, holds }
+        ImageServer { addr, plain_addr, ca_pem, seen, plain_hits, plain_seen, peak, holds }
     }
 
     /// Lets the answers held by `?hold=<key>` go, and any asked for later.
@@ -116,6 +121,17 @@ impl ImageServer {
 
     pub fn url(&self, path: &str) -> url::Url {
         url::Url::parse(&format!("https://{}{path}", self.addr)).unwrap()
+    }
+
+    /// `path` on the plain-HTTP listener.
+    #[allow(dead_code)]
+    pub fn plain_url(&self, path: &str) -> url::Url {
+        url::Url::parse(&format!("http://{}{path}", self.plain_addr)).unwrap()
+    }
+
+    #[allow(dead_code)]
+    pub fn plain_seen(&self) -> Vec<Seen> {
+        self.plain_seen.lock().unwrap().clone()
     }
 
     pub fn seen(&self) -> Vec<Seen> {
@@ -213,10 +229,39 @@ async fn respond<S: AsyncWrite + Unpin>(stream: &mut S, status: &str, extra: &st
     let _ = stream.flush().await;
 }
 
-async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, addr: SocketAddr, seen: Arc<Mutex<Vec<Seen>>>, holds: Arc<Holds>) {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    holds: Arc<Holds>,
+    secure: bool,
+) {
     let Some(request) = read_request(&mut stream).await else { return };
     seen.lock().unwrap().push(request.clone());
     let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+    // The paths whose HTTPS answer differs from their plain one.
+    let mut path = path;
+    for prefix in ["/http-only", "/https-page", "/https-stall"] {
+        let Some(rest) = path.strip_prefix(prefix) else { continue };
+        if !secure {
+            path = rest;
+            break;
+        }
+        match prefix {
+            "/http-only" => respond(&mut stream, "404 Not Found", "", b"").await,
+            "/https-page" => {
+                let body = b"<!doctype html><title>Welcome</title>";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            }
+            _ => tokio::time::sleep(Duration::from_secs(60)).await,
+        }
+        return;
+    }
     let param = |name: &str| {
         query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v.to_owned()))
     };

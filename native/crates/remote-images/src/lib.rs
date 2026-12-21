@@ -10,7 +10,7 @@
 //!
 //! | | WebKit in the app | here |
 //! |---|---|---|
-//! | schemes | `https:` (CSP) | `https:` only, checked before the request and again on every redirect ([`remote_image_allowed`]); the client refuses plain `http` too (`https_only`) |
+//! | schemes | `https:` (CSP) | `https:`, and `http:` tried over `https` first ([`RemoteImages::fetch`]); checked before the request and again on every redirect ([`remote_image_allowed`]), and a redirect never goes from `https` down to `http` |
 //! | hosts | any; a name under `.test`/`.example`/`.invalid` is looked up in DNS and fails | the same hosts, except those reserved names, refused without a DNS query |
 //! | redirects | up to 20, each checked against the CSP | at most [`Limits::max_redirects`] (5), each checked |
 //! | cookies | the WebView's cookie store (sent with, and set by, image responses) | none: no cookie store, `Cookie` never sent, `Set-Cookie` ignored |
@@ -92,6 +92,11 @@ impl Default for Limits {
     }
 }
 
+/// How long the `https` try of an `http:` picture may take to answer (its headers) before the
+/// picture is asked of its own `http` address. A server that drops connections to its https
+/// port would otherwise hold the picture for the whole connect timeout.
+pub const UPGRADE_WAIT: Duration = Duration::from_secs(5);
+
 /// How often a running request looks whether its body is gone.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
@@ -108,6 +113,9 @@ pub struct RemoteImages {
     /// The requests waiting for each picture being fetched, by cache key: the first started
     /// the download, the others came while it ran and share it.
     waiting: Mutex<HashMap<String, Vec<RemoteRequest>>>,
+    /// Tests only ([`RemoteImages::upgrading_port`]): an `http:` address on the first port is
+    /// tried over `https` on the second.
+    upgrade_port: Option<(u16, u16)>,
 }
 
 impl RemoteImages {
@@ -132,12 +140,16 @@ impl RemoteImages {
             .user_agent(USER_AGENT)
             .default_headers(headers)
             .referer(false)
-            .https_only(true)
             .connect_timeout(limits.connect_timeout)
             .redirect(Policy::custom(move |attempt| {
                 // `previous` holds every address asked so far, the first one included.
                 if attempt.previous().len() > max_redirects {
                     return attempt.error(format!("more than {max_redirects} redirects"));
+                }
+                // A picture asked for over https stays on https, as WebKit's CSP kept it.
+                let secure = attempt.previous().first().is_some_and(|first| first.scheme() == "https");
+                if secure && attempt.url().scheme() != "https" {
+                    return attempt.error("redirected from https to http");
                 }
                 match remote_image_allowed(attempt.url()) {
                     Ok(()) => attempt.follow(),
@@ -164,7 +176,34 @@ impl RemoteImages {
             permits: Arc::new(Semaphore::new(limits.max_concurrent.max(1))),
             cache: PictureCache::new(limits.cache_bytes),
             waiting: Mutex::new(HashMap::new()),
+            upgrade_port: None,
         })
+    }
+
+    /// For tests, whose servers listen on ports of their own: an `http:` address on `plain` is
+    /// tried over `https` on `tls`. The app tries only an address on http's default port, over
+    /// https's default port.
+    pub fn upgrading_port(mut self, plain: u16, tls: u16) -> Self {
+        self.upgrade_port = Some((plain, tls));
+        self
+    }
+
+    /// The `https:` address an `http:` picture is tried at first, as browsers upgrade plain
+    /// addresses: only one on http's default port, since another port's https service is rarely
+    /// the same one.
+    fn upgraded(&self, url: &url::Url) -> Option<url::Url> {
+        if url.scheme() != "http" {
+            return None;
+        }
+        let port = match (url.port(), self.upgrade_port) {
+            (None, _) => None,
+            (Some(port), Some((plain, tls))) if port == plain => Some(tls),
+            (Some(_), _) => return None,
+        };
+        let mut secure = url.clone();
+        secure.set_scheme("https").ok()?;
+        secure.set_port(port).ok()?;
+        Some(secure)
     }
 
     /// The process-wide client with the default limits, made on first use.
@@ -185,7 +224,10 @@ impl RemoteImages {
 
     /// One picture's bytes, within the limits: from the cache while fresh, else downloaded
     /// (asking only whether it changed when the cache has a stale copy the server can
-    /// confirm). Stops early, with an error, once `cancelled` turns true.
+    /// confirm). An `http:` picture is asked for over `https` first; when that fails (no https
+    /// answer within [`UPGRADE_WAIT`], an error status, a page instead of a picture, a redirect
+    /// back to http), at its own `http` address. Stops early, with an error, once `cancelled`
+    /// turns true.
     pub async fn fetch(&self, url: url::Url, cancelled: &AtomicBool) -> Result<Bytes, String> {
         self.fetch_with(url, &|| cancelled.load(Ordering::Acquire)).await
     }
@@ -199,36 +241,18 @@ impl RemoteImages {
             Lookup::Miss => (None, HeaderMap::new()),
         };
         let download = async {
-            let mut response = self.client.get(url.clone()).headers(conditional).send().await.map_err(describe)?;
-            let received = (SystemTime::now(), Instant::now());
-            let status = response.status();
-            if let (StatusCode::NOT_MODIFIED, Some(body)) = (status, &stale) {
-                self.cache.revalidated(&key, body.clone(), response.headers(), received);
-                return Ok(body.clone());
-            }
-            if !status.is_success() {
-                self.cache.forget(&key);
-                return Err(format!("HTTP {status}"));
-            }
-            // Kept only when it is the address's own answer (no redirect on the way).
-            let keep = (status == StatusCode::OK && response.url() == &url).then(|| response.headers().clone());
-            let max = self.limits.max_bytes;
-            if response.content_length().is_some_and(|len| len > max as u64) {
-                return Err(format!("picture larger than {max} bytes"));
-            }
-            let mut body = BytesMut::with_capacity(response.content_length().map_or(0, |n| n as usize).min(max));
-            while let Some(chunk) = response.chunk().await.map_err(describe)? {
-                if body.len() + chunk.len() > max {
-                    return Err(format!("picture larger than {max} bytes"));
+            let mut over_https = None;
+            if let Some(secure) = self.upgraded(&url) {
+                match self.download(&secure, &key, conditional.clone(), stale.as_ref(), true).await {
+                    Ok(body) => return Ok(body),
+                    Err(e) => over_https = Some(e),
                 }
-                body.extend_from_slice(&chunk);
             }
-            let body = body.freeze();
-            match keep {
-                Some(headers) => self.cache.store(&key, body.clone(), &headers, received),
-                None => self.cache.forget(&key),
+            let result = self.download(&url, &key, conditional, stale.as_ref(), false).await;
+            match over_https {
+                Some(e) => result.map_err(|plain| format!("over https: {e}; over http: {plain}")),
+                None => result,
             }
-            Ok(body)
         };
         let watch = async {
             while !cancelled() {
@@ -241,6 +265,68 @@ impl RemoteImages {
             }
             () = watch => Err("cancelled".to_owned()),
         }
+    }
+
+    /// One address's answer to a picture's request. `upgrade`: the `https` try of an `http:`
+    /// picture, which must answer within [`UPGRADE_WAIT`] with a picture, and leaves the cache
+    /// to the address itself when it fails.
+    async fn download(
+        &self,
+        target: &url::Url,
+        key: &str,
+        conditional: HeaderMap,
+        stale: Option<&Bytes>,
+        upgrade: bool,
+    ) -> Result<Bytes, String> {
+        let request = self.client.get(target.clone()).headers(conditional).send();
+        let response = if upgrade {
+            tokio::time::timeout(UPGRADE_WAIT, request)
+                .await
+                .map_err(|_| format!("no answer within {UPGRADE_WAIT:?}"))?
+        } else {
+            request.await
+        };
+        let mut response = response.map_err(describe)?;
+        let received = (SystemTime::now(), Instant::now());
+        let status = response.status();
+        if let (StatusCode::NOT_MODIFIED, Some(body)) = (status, stale) {
+            self.cache.revalidated(key, body.clone(), response.headers(), received);
+            return Ok(body.clone());
+        }
+        if !status.is_success() {
+            if !upgrade {
+                self.cache.forget(key);
+            }
+            return Err(format!("HTTP {status}"));
+        }
+        // A server whose https port is another site's answers with that site's page.
+        let page = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/"));
+        if upgrade && page {
+            return Err("a page instead of a picture".to_owned());
+        }
+        // Kept only when it is the address's own answer (no redirect on the way).
+        let keep = (status == StatusCode::OK && response.url() == target).then(|| response.headers().clone());
+        let max = self.limits.max_bytes;
+        if response.content_length().is_some_and(|len| len > max as u64) {
+            return Err(format!("picture larger than {max} bytes"));
+        }
+        let mut body = BytesMut::with_capacity(response.content_length().map_or(0, |n| n as usize).min(max));
+        while let Some(chunk) = response.chunk().await.map_err(describe)? {
+            if body.len() + chunk.len() > max {
+                return Err(format!("picture larger than {max} bytes"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let body = body.freeze();
+        match keep {
+            Some(headers) => self.cache.store(key, body.clone(), &headers, received),
+            None => self.cache.forget(key),
+        }
+        Ok(body)
     }
 
     /// The fetcher for `waftmail-mail-html`: each picture is downloaded on the mail runtime,
