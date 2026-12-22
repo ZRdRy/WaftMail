@@ -152,6 +152,7 @@ fn tray_image() -> Option<(Vec<u8>, u32, u32)> {
 fn listen_for_clicks() {
     MenuEvent::set_event_handler(Some(|event: MenuEvent| match event.id().as_ref() {
         "menubar-open" | "tray-open" => send(SystemEvent::Show),
+        "menubar-unread" => send(SystemEvent::OpenNewestUnread),
         "menubar-compose" => send(SystemEvent::Compose),
         "menubar-quit" | "tray-quit" => send(SystemEvent::Quit),
         _ => {}
@@ -260,7 +261,7 @@ fn build_item(language: &str) -> Result<Item, String> {
     Ok(Item { icon, menu, unread, open, compose, quit })
 }
 
-/// Chooses `entry` ("open" or "compose") in the menu bar item's menu, as a click on it does
+/// Chooses `entry` ("open", "unread" or "compose") in the menu bar item's menu, as a click on it does
 /// (tests); false without the item.
 #[cfg(target_os = "macos")]
 pub fn choose_in_item_menu(cx: &App, entry: &str) -> bool {
@@ -268,6 +269,8 @@ pub fn choose_in_item_menu(cx: &App, entry: &str) -> bool {
     let Some(item) = cx.try_global::<Shell>().and_then(|s| s.item.as_ref()) else { return false };
     let title = match entry {
         "open" => item.open.text(),
+        // As the menu itself, which passes over an entry that is off.
+        "unread" if item.unread.is_enabled() => item.unread.text(),
         "compose" => item.compose.text(),
         _ => return false,
     };
@@ -294,6 +297,8 @@ fn relabel(s: &Shell) {
     item.compose.set_text(words::menu_bar_compose_label(&s.language));
     item.quit.set_text(quit);
     item.unread.set_text(words::menu_bar_unread_line(&s.language, s.unread));
+    // With unread mail the line opens the newest (`OpenNewestUnread`); without, it only says so.
+    item.unread.set_enabled(s.unread > 0);
 }
 
 // ---- The notification-area icon (Windows, Linux) -------------------------------------------

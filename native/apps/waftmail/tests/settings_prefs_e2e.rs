@@ -88,6 +88,7 @@ fn language_text_size_and_shortcut_scheme_work_and_stay() {
             "field cut",
             "field paste at caret",
             "preview size",
+            "notification details",
             "language en",
             "language zh-Hant",
             "language es",

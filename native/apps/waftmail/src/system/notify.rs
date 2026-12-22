@@ -2,8 +2,9 @@
 //! decides (waftmail-core's `mail_notifications::announce`, compiled from the desktop's): only
 //! new unread inbox mail, at most one notification per sync round with the round's count,
 //! only with 新邮件通知 on and no Waft window in use, in the interface language. This shows it:
-//! title "Waft", the desktop's sentence, the default sound, and a click opens the newest
-//! unread conversation in the main window (the desktop's notification opens the app only).
+//! title "Waft", the desktop's sentence, the default sound, and a click opens the conversation
+//! of the letter that came last in the main window (the desktop's notification opens the app
+//! only). With 显示新邮件详情 on, and the app not locked, it says who wrote and about what.
 //!
 //! The notification centre is reached through a [`Notifier`]: the system's (macOS:
 //! UserNotifications, which needs an app bundle; without one, nothing is shown and the
@@ -94,10 +95,28 @@ pub trait Notifier: Send + Sync {
     fn open_settings(&self) -> Result<(), String>;
 }
 
-/// The desktop's notification for `news`: "Waft" and its sentence in the interface
-/// language, opening `newest_unread` when clicked.
-pub fn notice_for(news: &NewMail, newest_unread: Option<String>) -> Notice {
-    Notice { title: "Waft".into(), body: news.text.clone(), thread: newest_unread }
+/// The notification for `news`: its details when it has them and the app is not `locked`,
+/// else "Waft" and the desktop's sentence in the interface language. A click opens the
+/// conversation it is about, or `newest_unread` when that isn't known.
+pub fn notice_for(news: &NewMail, newest_unread: Option<String>, locked: bool) -> Notice {
+    let thread = news.thread.clone().or(newest_unread);
+    match news.details.as_ref().filter(|_| !locked) {
+        Some(details) => Notice { title: details.title.clone(), body: details.body.clone(), thread },
+        None => Notice { title: "Waft".into(), body: news.text.clone(), thread },
+    }
+}
+
+/// The newest unread conversation in the unified Inbox. Reads the database.
+pub(super) fn newest_unread(core: &waftmail_core::Core) -> Option<String> {
+    let query = waftmail_core::ThreadQuery { only_unread: true, limit: 1, ..waftmail_core::ThreadQuery::role("inbox") };
+    core.list_threads(&query).ok()?.into_iter().next().map(|t| t.id)
+}
+
+/// The unread line of the menu bar item's menu: its newest unread conversation, as a click on
+/// a notification opens one. Only the window when there is none after all.
+pub fn open_newest_unread(cx: &mut App) {
+    let core = cx.try_global::<super::System>().and_then(|system| system.core.clone());
+    cx.background_spawn(async move { send(SystemEvent::OpenConversation(core.as_ref().and_then(newest_unread))) }).detach();
 }
 
 /// The mail code asked for a notification: shown unless a Waft window is in front. The mail
@@ -110,13 +129,10 @@ pub fn announce(news: NewMail, cx: &mut App) {
     let Some(system) = cx.try_global::<super::System>() else { return };
     let notifier = system.notifier.clone();
     let core = system.core.clone();
+    let locked = crate::app::lock::locked(cx);
     cx.background_spawn(async move {
-        // The newest unread conversation in the unified Inbox: the one a click opens.
-        let newest = core.and_then(|core| {
-            let query = waftmail_core::ThreadQuery { only_unread: true, limit: 1, ..waftmail_core::ThreadQuery::role("inbox") };
-            core.list_threads(&query).ok()?.into_iter().next().map(|t| t.id)
-        });
-        let notice = notice_for(&news, newest);
+        let newest = if news.thread.is_none() { core.as_ref().and_then(newest_unread) } else { None };
+        let notice = notice_for(&news, newest, locked);
         notifier.deliver(
             &notice,
             Box::new(|result| {
@@ -296,12 +312,13 @@ impl Notifier for MacNotifier {
     }
 }
 
-/// Windows: a toast from this client's AppUserModelID, as the desktop sends it with
-/// notify-rust (`app_id`, summary "Waft", the default sound); the permission is the
-/// toast notifier's setting, read as the desktop's windows_sender.rs reads it (compiled here
-/// in place). Linux: notify-rust over D-Bus, as the desktop's notification plugin sends it,
-/// and the permission reads 无法读取系统通知状态 (the desktop's `Unsupported`). Neither desktop notification
-/// opens a conversation when clicked; these don't either.
+/// Windows: a toast from this client's AppUserModelID with the default sound, as the desktop
+/// sends it with notify-rust, which leaves out clicks after the toast has gone to the
+/// notification centre; so it is sent with the crate under it, and a click opens the
+/// conversation as on macOS. The permission is the toast notifier's setting, read as the
+/// desktop's windows_sender.rs reads it (compiled here in place). Linux: notify-rust over
+/// D-Bus, as the desktop's notification plugin sends it, without clicks, and the permission
+/// reads 无法读取系统通知状态 (the desktop's `Unsupported`).
 #[cfg(not(target_os = "macos"))]
 pub struct OtherNotifier;
 
@@ -319,17 +336,39 @@ pub fn identify_process() {
 #[cfg(not(target_os = "macos"))]
 impl Notifier for OtherNotifier {
     fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        let (title, body) = (notice.title.clone(), notice.body.clone());
+        let notice = notice.clone();
         // D-Bus and WinRT calls wait on the system: off the UI thread, as the desktop's
         // `spawn_blocking`.
         std::thread::spawn(move || {
-            let mut n = notify_rust::Notification::new();
-            n.summary(&title).body(&body);
             #[cfg(target_os = "windows")]
-            n.app_id(super::autostart::IDENTIFIER).sound_name("Default");
+            {
+                use tauri_winrt_notification::{Duration, Sound, Toast};
+                // The subject and the first words on rows of their own; the plain sentence
+                // where notify-rust puts it.
+                let (first, second) = notice.body.split_once('\n').unwrap_or(("", &notice.body));
+                let thread = notice.thread.clone();
+                let toast = Toast::new(super::autostart::IDENTIFIER)
+                    .title(&notice.title)
+                    .text1(first)
+                    .text2(second)
+                    .sound(Some(Sound::Default))
+                    .duration(Duration::Short)
+                    // The conversation stays in this process: nothing about the mail is put in
+                    // the toast's own arguments.
+                    .on_activated(move |_| {
+                        send(SystemEvent::OpenConversation(thread.clone()));
+                        Ok(())
+                    });
+                done(toast.show().map_err(|e| e.to_string()));
+            }
             #[cfg(not(target_os = "windows"))]
-            n.appname("Waft");
-            done(n.show().map(|_| ()).map_err(|e| e.to_string()));
+            {
+                // Notification servers may read the body as markup.
+                let body = notice.body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let mut n = notify_rust::Notification::new();
+                n.summary(&notice.title).body(&body).appname("Waft");
+                done(n.show().map(|_| ()).map_err(|e| e.to_string()));
+            }
         });
     }
 
@@ -363,9 +402,24 @@ mod tests {
 
     #[test]
     fn the_notification_is_the_desktops_and_opens_the_newest_unread_conversation() {
-        let news = NewMail { count: 3, text: "You have new mail.".into() };
-        let notice = notice_for(&news, Some("t42".into()));
+        let news = NewMail { count: 3, text: "You have new mail.".into(), ..Default::default() };
+        let notice = notice_for(&news, Some("t42".into()), false);
         assert_eq!(notice, Notice { title: "Waft".into(), body: "You have new mail.".into(), thread: Some("t42".into()) });
+    }
+
+    /// #93: the details, when the mail code gives them, and none of them while the app is locked.
+    #[test]
+    fn a_locked_app_says_only_that_there_is_new_mail() {
+        let news = NewMail {
+            count: 1,
+            text: "You have new mail.".into(),
+            thread: Some("t7".into()),
+            details: Some(waftmail_core::NewMailDetails { title: "Sam Lee".into(), body: "Lunch on Friday\nSee you at noon".into() }),
+        };
+        let notice = notice_for(&news, Some("t42".into()), false);
+        assert_eq!(notice, Notice { title: "Sam Lee".into(), body: "Lunch on Friday\nSee you at noon".into(), thread: Some("t7".into()) });
+        let locked = notice_for(&news, Some("t42".into()), true);
+        assert_eq!(locked, Notice { title: "Waft".into(), body: "You have new mail.".into(), thread: Some("t7".into()) });
     }
 
     #[test]
@@ -417,7 +471,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let recorder = Recorder::new(path.clone(), Permission::Allowed);
         let (tx, rx) = std::sync::mpsc::channel();
-        recorder.deliver(&notice_for(&NewMail { count: 1, text: "你有新邮件。".into() }, None), Box::new(move |r| tx.send(r).unwrap()));
+        recorder.deliver(&notice_for(&NewMail { count: 1, text: "你有新邮件。".into(), ..Default::default() }, None, false), Box::new(move |r| tx.send(r).unwrap()));
         assert_eq!(rx.recv().unwrap(), Ok(()));
         let text = std::fs::read_to_string(&path).unwrap();
         let line: serde_json::Value = serde_json::from_str(text.trim()).unwrap();

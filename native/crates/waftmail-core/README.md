@@ -111,7 +111,7 @@ event, as JSON, to the listeners of `Core::subscribe` / `Core::events`, decoded 
 | `SyncStatus(SyncStatusPayload)` | `waftmail://sync-status` | an account starts/finishes syncing, retries, fails, needs a new password (`needs_reauth`) or the user's review (`needs_review`) |
 | `DataChanged(Option<DataChange>)` | `waftmail://data-changed` | stored mail changed: `None` = anything, `Some` = an account, its folders and/or listed conversations |
 | `Delivery(SendResponse)` | `waftmail://delivery` | an outbox send finished: `Sent`, `Failed` or `Uncertain` |
-| `NewMail(NewMail { count, text })` | `waftmail://new-mail` | new unread inbox mail, notifications on, no window in use: show a notification (`text` is the desktop's wording) |
+| `NewMail(NewMail { count, text, thread, details })` | `waftmail://new-mail` | new unread inbox mail, notifications on, no window in use: show a notification (`text` is the desktop's wording; `thread` is what a click opens; `details` says who wrote and about what, with 显示新邮件详情 on) |
 | `Other { name, payload }` | anything else | |
 
 ### OAuth

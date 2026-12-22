@@ -2,7 +2,7 @@
 name = "waftmail-native"
 # The desktop app's version (src-tauri/tauri.conf.json `version`), so the updater never offers an
 # older Tauri release as an update; src/identity.rs's test and scripts/ci/check-version.sh check it.
-version = "0.5.6"
+version = "0.5.7"
 description = "WaftMail desktop client built with GPUI - no WebView, browser engine or JavaScript runtime"
 edition.workspace = true
 license.workspace = true
@@ -119,9 +119,9 @@ embed-resource = "3.0"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.6"
 # New-mail notifications and their permission, as the desktop sends and reads them on Windows
-# (notify-rust's toasts; mail_notifications/windows_sender.rs, compiled in place, with its
-# `windows` features and its logging).
-notify-rust = "4"
+# (the toasts of the crate under notify-rust, for their clicks; windows_sender.rs, compiled in
+# place, with its `windows` features and its logging).
+tauri-winrt-notification = "0.8"
 # `Win32_System_Com` and `Win32_UI_Shell_Common`: 在资源管理器中显示 selects every saved file
 # (`SHOpenFolderAndSelectItems`, app/reader/reveal.rs).
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }

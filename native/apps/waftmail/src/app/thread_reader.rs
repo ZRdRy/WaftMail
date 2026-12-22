@@ -1158,7 +1158,7 @@ impl WaftApp {
             .child(column(wide).pt(px(16.)).pb(px(8.)).child(self.thread_subject(th, cx)))
             .children(cards.iter().enumerate().map(|(ix, card)| {
                 // `space-y-3` between the cards and the column's `pb-10` below the last.
-                column(wide).pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
+                column(wide).pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(card, ix, cx))
             }))
             .into_any_element()
     }
@@ -1280,7 +1280,7 @@ impl WaftApp {
 
     /// A message of a longer conversation (`rounded-xl border bg-surface`), folded to its
     /// header and snippet or expanded to its body.
-    fn message_card(&self, th: &Thread, card: &Card, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn message_card(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
         let msg = &card.msg;
         let expanded = card.expanded;

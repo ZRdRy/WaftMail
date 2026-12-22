@@ -1094,6 +1094,8 @@
   "在访达中显示": "Show in Finder",
   "在资源管理器中显示": "Show in File Explorer",
   "新邮件通知": "New mail notifications",
+  "显示新邮件详情": "Show new mail details",
+  "显示收件邮箱、发件人、主题和摘要，锁屏时也可能可见": "Show the receiving account, sender, subject and preview. These may also appear on the lock screen.",
   "Waft 在后台时通过系统提醒新邮件": "Show system notifications while Waft is in the background",
   "联系人": "Contacts",
   "导入联系人": "Import contacts",

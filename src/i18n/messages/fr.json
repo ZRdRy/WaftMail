@@ -1094,6 +1094,8 @@
   "在访达中显示": "Afficher dans le Finder",
   "在资源管理器中显示": "Afficher dans l’Explorateur de fichiers",
   "新邮件通知": "Notifications de nouveaux messages",
+  "显示新邮件详情": "Afficher les détails des nouveaux messages",
+  "显示收件邮箱、发件人、主题和摘要，锁屏时也可能可见": "Affiche le compte destinataire, l’expéditeur, l’objet et un aperçu. Ces informations peuvent apparaître sur l’écran verrouillé.",
   "Waft 在后台时通过系统提醒新邮件": "Afficher une notification système lorsque Waft est en arrière-plan",
   "联系人": "Contacts",
   "导入联系人": "Importer des contacts",

@@ -111,6 +111,8 @@ pub enum Change {
     ListDensity(String),
     MarkReadOnOpen(bool),
     NewMailNotifications(bool),
+    /// 显示新邮件详情.
+    NotificationDetails(bool),
     SignInNotch(bool),
     ArchiveAfterReply(bool),
     ConfirmBeforeTrash(bool),
@@ -145,6 +147,7 @@ impl Change {
             Change::ListDensity(v) => s.list_density = v.clone(),
             Change::MarkReadOnOpen(v) => s.mark_read_on_open = *v,
             Change::NewMailNotifications(v) => s.new_mail_notifications = *v,
+            Change::NotificationDetails(v) => s.show_notification_details = *v,
             Change::SignInNotch(v) => s.sign_in_notch = *v,
             Change::ArchiveAfterReply(v) => s.archive_after_reply = *v,
             Change::ConfirmBeforeTrash(v) => s.confirm_before_trash = *v,

@@ -20,7 +20,9 @@ pub(crate) fn present(app: &AppHandle, db: &Database) {
         None => (None, mails),
     };
     // A code the notch does not show is announced like any other new mail.
-    db.announce_as_new_mail(rest.iter().filter(|mail| mail.code.is_some()).count());
+    for mail in rest.iter().filter(|mail| mail.code.is_some()) {
+        db.announce_as_new_mail(mail);
+    }
     #[cfg(target_os = "macos")]
     if let (Some(mail), Some(settings)) = (chosen, settings) {
         show(app, db, mail, &settings.language, None);

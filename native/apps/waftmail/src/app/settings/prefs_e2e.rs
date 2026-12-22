@@ -255,6 +255,15 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
         wait(cx, 500).await;
     }
     this.update_in(cx, |app, window, cx| app.select_settings_page(Page::General, window, cx))?;
+    // 显示新邮件详情: off until asked for, then saved.
+    ok &= this.update(cx, |app, cx| {
+        let stored = |app: &WaftApp| app.mailbox.core.as_ref().and_then(|c| c.settings().ok()).map(|s| s.show_notification_details);
+        let before = stored(app);
+        app.change_setting(Change::NotificationDetails(true), cx);
+        let on = stored(app);
+        app.change_setting(Change::NotificationDetails(false), cx);
+        say((before, on, stored(app)) == (Some(false), Some(true), Some(false)), "notification details", format!("{before:?} then {on:?}"))
+    })?;
     for tag in ["en", "zh-Hant", "es", "zh-CN", "ja", "fr"] {
         this.update_in(cx, |app, window, cx| app.choose_setting("language", tag.into(), window, cx))?;
         wait(cx, 120).await;

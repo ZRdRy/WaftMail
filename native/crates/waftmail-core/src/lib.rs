@@ -140,7 +140,7 @@ pub use api::{
     DATABASE_FILE,
 };
 pub use api::StartupIssue;
-pub use events::{DataChange, Events, MailEvent, NewMail, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
+pub use events::{DataChange, Events, MailEvent, NewMail, NewMailDetails, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
 pub use service::{
     CredentialStore, LocalStorageInfo, MailOptions, QueuedDelivery, StorageCleanup, DESKTOP_SERVICE, NATIVE_DEV_SERVICE,
 };

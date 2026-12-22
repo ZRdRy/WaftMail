@@ -492,6 +492,16 @@ impl WaftApp {
                     )),
                     // `NotificationPermissionRow` (settings/notification_row.rs).
                     self.notification_permission_row(window, cx),
+                    v.new_mail_notifications.then(|| {
+                        self.toggle_row(
+                            "notification-details",
+                            "显示新邮件详情",
+                            Some("显示收件邮箱、发件人、主题和摘要，锁屏时也可能可见"),
+                            v.show_notification_details,
+                            |a, on, cx| a.change_setting(Change::NotificationDetails(on), cx),
+                            cx,
+                        )
+                    }),
                     Some(self.toggle_row(
                         "sign-in-notch",
                         "在屏幕顶部显示登录验证码",

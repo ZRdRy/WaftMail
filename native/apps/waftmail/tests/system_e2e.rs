@@ -687,6 +687,10 @@ fn the_menu_bar_item_shows_the_unread_count_and_the_dock_icon_follows_the_window
     // 打开 Waft and 写新邮件, chosen in the item's menu as a click chooses them.
     assert_eq!(line(&lines, "chose open "), "chose open true");
     assert_eq!(line(&lines, "after show "), "after show dock hidden false window shown true");
+    // The unread line opens the newest unread conversation (#108).
+    assert_eq!(line(&lines, "unread before "), "unread before true");
+    assert_eq!(line(&lines, "chose unread "), "chose unread true");
+    assert_eq!(line(&lines, "unread opened "), "unread opened true");
     assert_eq!(line(&lines, "chose compose "), "chose compose true");
     assert_eq!(line(&lines, "compose windows "), "compose windows 1");
     let _ = std::fs::remove_dir_all(&dir);

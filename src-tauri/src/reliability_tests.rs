@@ -979,6 +979,50 @@ fn incoming_notification_counts_only_new_unread_inbox_mail() {
     assert_eq!(tracked.take_new_inbox_count(), 0);
 }
 
+/// #93: the notification is about the letter the provider received last, whatever date its
+/// sender wrote, and only while it is unread in the inbox.
+#[test]
+fn a_notification_is_about_the_letter_received_last() {
+    let db = Database::open_in_memory().unwrap();
+    let account = account(&db);
+    let inbox = format!("{account}:inbox");
+    let tracked = db.clone().track_sync_changes(&account).track_inbox_notifications(&account, Some(60_200));
+    let letter = |uid: i64, date: i64, subject: &str| {
+        let mut mail = source(&account, &inbox, 42, subject);
+        mail.remote_uid = Some(uid);
+        mail.id = format!("{account}:about:{uid}");
+        mail.provider_msg_id = Some(format!("fixture:{uid}"));
+        mail.rfc_message_id = format!("<about-{uid}@example.test>");
+        mail.from = Participant { name: "Alex".into(), email: "alex@example.test".into() };
+        mail.date = date;
+        mail
+    };
+    tracked
+        .upsert_received_messages_batch(vec![
+            (letter(1, 100, "Received last"), Some(302)),
+            (letter(2, 900, "Dated later, received first"), Some(301)),
+        ])
+        .unwrap();
+    let pending = tracked.take_new_inbox();
+    assert_eq!(pending.count, 2);
+    let about = tracked.new_inbox_letter(&pending).unwrap().unwrap();
+    assert_eq!((about.subject.as_str(), about.from.name.as_str()), ("Received last", "Alex"));
+    // The sample mailbox is there too, so the notification has to say which one it came to.
+    assert!(about.describable && about.several_accounts);
+    assert_eq!(about.account_email, "sender@example.invalid");
+    assert_eq!(tracked.get_thread_view(&about.thread_id, false).unwrap().unwrap().messages[0].subject, "Received last");
+    // Read elsewhere before the notification went out: still opened by a click, not described.
+    db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![about.thread_id.clone()],
+        action: "read".into(),
+        target_folder_id: None,
+        snooze_until: None,
+    })
+    .unwrap();
+    assert!(!tracked.new_inbox_letter(&pending).unwrap().unwrap().describable);
+    assert!(tracked.new_inbox_letter(&tracked.take_new_inbox()).unwrap().is_none());
+}
+
 #[test]
 fn a_new_sign_in_code_is_left_to_the_notch_and_a_sign_in_link_is_also_announced() {
     let db = Database::open_in_memory().unwrap();
@@ -1016,11 +1060,21 @@ fn a_new_sign_in_code_is_left_to_the_notch_and_a_sign_in_link_is_also_announced(
         (Some("https://northwind.example/auth/verify?token=0123456789abcdef0123"), 202)
     );
     assert!(tracked.take_new_sign_in_mail().is_empty());
-    // The code waits for the notch; the link and the ordinary letter are announced as usual.
-    assert_eq!(tracked.take_new_inbox_count(), 2);
-    // A code the notch could not show is announced after all.
-    tracked.announce_as_new_mail(1);
-    assert_eq!(tracked.take_new_inbox_count(), 1);
+    // The code waits for the notch; the link and the ordinary letter are announced as usual,
+    // the notification about the ordinary one.
+    let pending = tracked.take_new_inbox();
+    assert_eq!(pending.count, 2);
+    let about = tracked.new_inbox_letter(&pending).unwrap().unwrap();
+    assert_eq!((about.subject.as_str(), about.describable), ("Lunch on Friday", true));
+    // A code the notch could not show is announced after all, but never described.
+    tracked.announce_as_new_mail(&mails[0]);
+    let pending = tracked.take_new_inbox();
+    assert_eq!(pending.count, 1);
+    let about = tracked.new_inbox_letter(&pending).unwrap().unwrap();
+    assert!(!about.describable && !about.thread_id.is_empty());
+    // Nor is a sign-in link, though the notch leaves it to the notification.
+    tracked.announce_as_new_mail(&mails[1]);
+    assert!(!tracked.new_inbox_letter(&tracked.take_new_inbox()).unwrap().unwrap().describable);
     // Sent mail and mail that was already there never reach the notch.
     let mut sent = letter(4, "Your code", "Your verification code is 111222", "");
     sent.is_sent = true;
