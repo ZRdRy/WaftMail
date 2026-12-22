@@ -23,7 +23,10 @@
 //! (the test's answer goes, the fields come back) and another ticks it again. 添加邮箱 stores
 //! the mailbox receiving only, without an outgoing server, and it syncs. A second mailbox added
 //! with the box left clear keeps its SMTP server. Settings › 账号 tags the first 仅收信, not the
-//! second. The test checks that the SMTP server saw no login until the second mailbox.
+//! second. The test checks that the SMTP server saw no login until the second mailbox. Then
+//! 开启发信 beside the tag opens 收发服务器: a server that doesn't answer is refused and not
+//! saved, the right one is signed in to and saved; the server button and the switch turn
+//! sending off again without a login, and the mail stays (`sending_on_and_off`).
 //!
 //! `mail-groups-e2e` (on `--seed`'s sample mailboxes, no servers): 邮箱分组's suggestions taken
 //! with Return and with a click (`groups_e2e_demo`).
@@ -334,6 +337,87 @@ impl Run {
             return Err(format!("the account page read {tagged:?}"));
         }
         println!("[accounts-e2e] Settings › 账号 tagged the 仅收信 mailbox and not the other");
+        self.sending_on_and_off(&first, smtp, cx).await
+    }
+
+    /// 收发服务器 on the 仅收信 mailbox `id`: 开启发信 with a server that isn't there (refused,
+    /// nothing saved), then with the right one; then sending switched off again. Its mail stays.
+    async fn sending_on_and_off(&self, id: &str, smtp: u16, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        let before = self.stored(cx, id)?.server_config;
+        let form = |cx: &mut AsyncWindowContext| {
+            self.update(cx, |app, _, cx| {
+                let form = app.mail.accounts_page.servers.as_ref().filter(|f| !f.closing)?;
+                Some((form.account.clone(), form.sending, form.host.read(cx).text().to_owned(), form.port.read(cx).text().to_owned(), form.tls.clone(), form.error.clone()))
+            })
+        };
+        let port = |cx: &mut AsyncWindowContext, text: String| {
+            self.update(cx, move |app, _, cx| {
+                if let Some(form) = app.mail.accounts_page.servers.as_ref() {
+                    form.port.clone().update(cx, |f, cx| f.set_text(&text, cx));
+                }
+            })
+        };
+        probe::click(cx, &format!("enable-sending-{id}")).await?;
+        self.wait(cx, "开启发信 opened 收发服务器", 10, |app| app.mail.accounts_page.servers.is_some()).await?;
+        probe::bounds(cx, "server-smtp-host", 10).await?;
+        let opened = form(cx)?;
+        let expected = Some((id.to_owned(), true, "127.0.0.1".to_owned(), "465".to_owned(), "tls".to_owned(), None));
+        if opened != expected {
+            return Err(format!("开启发信 opened 收发服务器 with {opened:?}"));
+        }
+        // Nothing listens on port 1.
+        port(cx, "1".into())?;
+        probe::click(cx, "servers-save").await?;
+        self.wait(cx, "验证并保存 with a server that isn't there was refused", 60, |app| {
+            app.mail.accounts_page.servers.as_ref().is_some_and(|f| !f.saving && f.error.is_some())
+        })
+        .await?;
+        if self.stored(cx, id)?.server_config != before {
+            return Err("a refused SMTP server was saved".into());
+        }
+        println!("[accounts-e2e] an SMTP server that didn't answer was not saved: {}", form(cx)?.and_then(|f| f.5).unwrap_or_default());
+        port(cx, smtp.to_string())?;
+        probe::click(cx, "servers-save").await?;
+        self.wait(cx, "验证并保存 turned sending on", 60, |app| {
+            app.mail.accounts_page.servers.is_none() && app.mail.details.iter().any(|a| a.id == id && !a.receive_only)
+        })
+        .await?;
+        let stored = self.stored(cx, id)?.server_config;
+        let mut on = before.clone();
+        (on.receive_only, on.smtp_host, on.smtp_port, on.smtp_tls) = (false, "127.0.0.1".into(), smtp, "tls".into());
+        if stored != on || self.drawn(cx, &format!("account-receive-only-{id}")).await {
+            return Err(format!("with sending on the mailbox was stored as {stored:?}, tag drawn: {}", self.drawn(cx, &format!("account-receive-only-{id}")).await));
+        }
+        self.ask(cx, "sending is turned on", "sending-on").await?;
+        println!("[accounts-e2e] 开启发信 verified the SMTP server, saved it and took the 仅收信 tag away");
+        // Off again, with the server button and the switch.
+        probe::click(cx, &format!("account-servers-{id}")).await?;
+        self.wait(cx, "the server button opened 收发服务器", 10, |app| app.mail.accounts_page.servers.is_some()).await?;
+        probe::bounds(cx, "server-smtp-host", 10).await?;
+        let opened = form(cx)?;
+        if opened != Some((id.to_owned(), true, "127.0.0.1".to_owned(), smtp.to_string(), "tls".to_owned(), None)) {
+            return Err(format!("the server button opened 收发服务器 with {opened:?}"));
+        }
+        probe::click(cx, "server-sending").await?;
+        self.wait(cx, "用这个邮箱发信 switched off", 10, |app| app.mail.accounts_page.servers.as_ref().is_some_and(|f| !f.sending)).await?;
+        if self.drawn(cx, "server-smtp-host").await {
+            return Err("用这个邮箱发信 off left the SMTP fields".into());
+        }
+        probe::click(cx, "servers-save").await?;
+        self.wait(cx, "保存 turned sending off", 30, |app| {
+            app.mail.accounts_page.servers.is_none() && app.mail.details.iter().any(|a| a.id == id && a.receive_only)
+        })
+        .await?;
+        probe::bounds(cx, &format!("account-receive-only-{id}"), 10).await?;
+        let stored = self.stored(cx, id)?.server_config;
+        if stored != before {
+            return Err(format!("with sending off again the mailbox was stored as {stored:?}, not {before:?}"));
+        }
+        self.ask(cx, "sending is turned off", "sending-off").await?;
+        if self.update(cx, |app, _, _| thread_by_subject(app, "Quarterly plan").is_none())? {
+            return Err("turning sending on and off lost the mailbox's mail".into());
+        }
+        println!("[accounts-e2e] sending switched off again: 仅收信 as before, its mail still listed");
         Ok(())
     }
 

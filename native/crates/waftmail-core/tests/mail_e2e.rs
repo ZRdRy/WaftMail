@@ -19,8 +19,8 @@ use futures::executor::block_on;
 use mail_parser::{MessageParser, MimeHeaders};
 use mock_servers::{ImapFolder, MockImap, MockPop3, MockSmtp, TestTls};
 use waftmail_core::models::{
-    AddPasswordAccountRequest, ComposeAttachment, ComposeRequest, Pop3Config, Pop3Security, ProviderKind, SendOutcome,
-    ServerConfig,
+    AddPasswordAccountRequest, ComposeAttachment, ComposeRequest, OutgoingServer, Pop3Config, Pop3Security, ProviderKind,
+    SendOutcome, ServerConfig,
 };
 use waftmail_core::{Core, MailEvent, MailOptions, ThreadChange, ThreadQuery};
 
@@ -467,24 +467,59 @@ fn mail_end_to_end_against_loopback_servers() {
     wait_for("the named mailbox to sync", || (core.list_threads(&named_threads).unwrap().len() == 1).then_some(()));
     let stored = core.list_accounts().unwrap().into_iter().find(|a| a.id == named.id).unwrap();
     assert_eq!(stored.server_config.login_name.as_deref(), Some(NAMED_LOGIN), "the name is kept with the account");
-    core.queue_delivery(
-        ComposeRequest {
-            account_id: named.id.clone(),
-            to: vec!["alice@example.test".into()],
-            cc: Vec::new(),
-            bcc: Vec::new(),
-            subject: "Sent by the address".into(),
-            html_body: "<p>Hello.</p>".into(),
-            text_body: "Hello.".into(),
-            in_reply_to: None,
-            references: None,
-            thread_id: None,
-            draft_id: None,
-            attachments: Vec::new(),
-        },
-        0,
-    )
-    .unwrap();
+    let note = |subject: &str| ComposeRequest {
+        account_id: named.id.clone(),
+        to: vec!["alice@example.test".into()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: subject.into(),
+        html_body: "<p>Hello.</p>".into(),
+        text_body: "Hello.".into(),
+        in_reply_to: None,
+        references: None,
+        thread_id: None,
+        draft_id: None,
+        attachments: Vec::new(),
+    };
+    // 收发服务器: sending turned off asks no server and keeps the mail, the draft and the
+    // sign-in name. Turned on again it is tried with the saved password first: a server that
+    // can't be trusted, or an incomplete one, changes nothing.
+    let servers_of = |id: &str| core.list_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap().server_config;
+    let smtp_logins = || named_smtp.state.lock().unwrap().logins;
+    let own_server = OutgoingServer { host: "127.0.0.1".into(), port: named_smtp.addr.port(), tls: "tls".into() };
+    let draft = core.save_draft(note("Kept draft")).unwrap();
+    let before = smtp_logins();
+    let off = block_on(core.update_account_outgoing(&named.id, None)).unwrap().server_config;
+    assert!(off.receive_only && off.smtp_host.is_empty() && off.smtp_port == 0 && off.smtp_tls.is_empty(), "{off:?}");
+    assert_eq!((off.imap_port, off.login_name.as_deref()), (named_imap.addr.port(), Some(NAMED_LOGIN)));
+    assert_eq!(servers_of(&named.id), off);
+    assert_eq!(smtp_logins(), before, "turning sending off signs in nowhere");
+    assert_eq!(core.list_threads(&named_threads).unwrap().len(), 1, "the mail stays");
+    assert!(core.edit_local_draft(&draft, false).unwrap().is_some(), "the draft stays");
+    assert!(core.queue_delivery(note("Refused"), 0).unwrap_err().to_string().contains("仅收信"));
+    for server in [
+        OutgoingServer { port: stranger_smtp.addr.port(), ..own_server.clone() },
+        OutgoingServer { host: " ".into(), ..own_server.clone() },
+        OutgoingServer { port: 0, ..own_server.clone() },
+        OutgoingServer { tls: "none".into(), ..own_server.clone() },
+    ] {
+        assert!(block_on(core.update_account_outgoing(&named.id, Some(server.clone()))).is_err(), "{server:?}");
+        assert_eq!(servers_of(&named.id), off, "{server:?}");
+    }
+    assert_eq!(stranger_smtp.state.lock().unwrap().logins, 0, "no password was sent to the untrusted SMTP server");
+    let on = block_on(core.update_account_outgoing(&named.id, Some(OutgoingServer { host: " 127.0.0.1 ".into(), ..own_server.clone() }))).unwrap();
+    assert_eq!(on.server_config, stored.server_config, "sending is on as the account was added");
+    assert_eq!(servers_of(&named.id), stored.server_config);
+    assert_eq!(smtp_logins(), before + 1);
+    // Not while a mail waits to go out; withdrawn, it can be turned off.
+    let waiting = core.queue_delivery(note("Waiting"), 60).unwrap();
+    let refused = block_on(core.update_account_outgoing(&named.id, None)).unwrap_err();
+    assert!(refused.to_string().contains("等待发送"), "{refused}");
+    assert_eq!(servers_of(&named.id), stored.server_config);
+    assert!(core.undo_scheduled_delivery(&waiting.delivery_id).unwrap().is_some());
+    assert!(block_on(core.update_account_outgoing(&named.id, None)).unwrap().server_config.receive_only);
+    block_on(core.update_account_outgoing(&named.id, Some(own_server))).unwrap();
+    core.queue_delivery(note("Sent by the address"), 0).unwrap();
     let sent = wait_for("the named mailbox's message to be sent", || named_smtp.state.lock().unwrap().messages.first().cloned());
     assert!(sent.confirmed);
     assert_eq!(sent.mail_from, NAMED_EMAIL, "the envelope sender is the address");

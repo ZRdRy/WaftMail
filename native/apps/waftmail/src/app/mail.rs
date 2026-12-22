@@ -37,7 +37,7 @@ use gpui::{
     div, percentage, prelude::*, px, Animation, AnimationExt, AnyElement, AsyncWindowContext, Context,
     Task, Transformation, WeakEntity, Window,
 };
-use waftmail_core::models::{MessageDetail, ProviderKind, ProviderPreset, SendOutcome, SendResponse, SyncStatusPayload};
+use waftmail_core::models::{MessageDetail, OutgoingServer, Pop3Security, ProviderKind, ProviderPreset, SendOutcome, SendResponse, SyncStatusPayload};
 use waftmail_core::{CredentialStore, DataChange, MailEvent, MailOptions};
 
 use super::toast::ToastKind;
@@ -83,12 +83,24 @@ pub(crate) struct AccountDetails {
     /// The incoming server (POP3's when it fetches with POP3) and the SMTP server.
     pub incoming_host: String,
     pub smtp_host: String,
+    /// The incoming server as 收发服务器 shows it: `IMAP · imap.example.com:993 · SSL / TLS`.
+    pub incoming_server: String,
+    /// The SMTP server it sends through; `None` for a 仅收信 mailbox.
+    pub outgoing: Option<OutgoingServer>,
     pub pop3: bool,
     /// 仅收信 (`serverConfig.receiveOnly`): it has no outgoing server.
     pub receive_only: bool,
     /// 登录用户名 (`serverConfig.loginName`): what signs in when it is not the address, else
     /// empty.
     pub login_name: String,
+}
+
+impl AccountDetails {
+    /// Whether it sends through an SMTP server of its own, which 收发服务器 can change: a mailbox
+    /// signed in with a password. The browser sign-ins send through their provider's service.
+    pub(crate) fn sets_servers(&self) -> bool {
+        self.auth_method == "password" && self.provider != "demo"
+    }
 }
 
 /// `ProviderKind` as the app writes it.
@@ -260,8 +272,20 @@ fn now_ms() -> i64 {
 /// sample mailboxes as the reference window serves them (synced a minute ago from
 /// example.test's servers, with the names and signatures saved in this run).
 /// What the account page and the strip need of a stored account.
-fn details_of(a: waftmail_core::models::Account) -> AccountDetails {
+pub(crate) fn details_of(a: waftmail_core::models::Account) -> AccountDetails {
+    let servers = &a.server_config;
+    let incoming_server = match &servers.pop3 {
+        Some(p) => format!("POP3 · {}:{} · {}", p.host, p.port, if p.security == Pop3Security::Tls { "SSL / TLS" } else { "STLS" }),
+        None => format!("IMAP · {}:{} · {}", servers.imap_host, servers.imap_port, if servers.imap_tls { "SSL / TLS" } else { "STARTTLS" }),
+    };
+    let outgoing = (!servers.receive_only).then(|| OutgoingServer {
+        host: servers.smtp_host.clone(),
+        port: servers.smtp_port,
+        tls: servers.smtp_tls.clone(),
+    });
     AccountDetails {
+        incoming_server,
+        outgoing,
         provider: provider_id(&a.provider),
         auth_method: serde_json::to_value(&a.auth_method).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
         incoming_host: a.server_config.pop3.as_ref().map_or_else(|| a.server_config.imap_host.clone(), |p| p.host.clone()),
@@ -310,6 +334,8 @@ fn account_details(
                     last_synced_at: (!sample_servers.never_synced.contains(&a.id)).then_some(mailbox.now_ms - 60_000),
                     incoming_host: "imap.example.test".into(),
                     smtp_host: if receive_only { String::new() } else { "smtp.example.test".into() },
+                    incoming_server: "IMAP · imap.example.test:993 · SSL / TLS".into(),
+                    outgoing: (!receive_only).then(|| OutgoingServer { host: "smtp.example.test".into(), port: 465, tls: "tls".into() }),
                     pop3: a.pop3,
                     receive_only,
                     login_name: String::new(),
@@ -456,7 +482,13 @@ impl WaftApp {
             let _ = this.update(cx, |app, cx| match accounts {
                 Ok((list, addresses)) => {
                     app.mail.outlook_addresses = addresses;
+                    let senders = |app: &Self| app.mail.details.iter().filter(|a| !a.receive_only).map(|a| a.id.clone()).collect::<HashSet<_>>();
+                    let before = senders(app);
                     app.mail.details = list.into_iter().map(details_of).collect();
+                    // Sending was turned on or off, here or by account sync.
+                    if senders(app) != before {
+                        app.refresh_compose_accounts(cx);
+                    }
                     cx.notify();
                 }
                 Err(e) => eprintln!("[waftmail-native] could not read the accounts: {e}"),

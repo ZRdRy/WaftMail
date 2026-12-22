@@ -27,9 +27,12 @@
 //! 8. `saved-and-discarded`: 存草稿 stores the draft and says so; 舍弃 takes a saved draft
 //!    out of Drafts (its conversation to the Trash) with 已舍弃草稿, and 撤销 brings it back.
 //! 9. `receive-only`: a second, 仅收信 account (same mailbox, no outgoing server): a window
-//!    sending from it has 发送 disabled; 发送 and ⌘↩ / Ctrl+Enter (from the subject and the
-//!    body) only say 此账号仅收信，请选择其他发件账号; the From picker's focus starts on and
-//!    stays with the account that can send, and Enter picks it. Nothing is sent.
+//!    sending from it has 发送 dimmed; 发送 and ⌘↩ / Ctrl+Enter (from the subject and the
+//!    body) only ask 这个邮箱还没有开启发信; 去开启发信 opens its 收发服务器 in the main
+//!    window's Settings, and once the SMTP server is saved the open window can send, and can't
+//!    once sending is off again. The From picker's focus starts on and stays with the account
+//!    that can send, and Enter picks it. A new mail in 全部邮箱 or with the 仅收信 mailbox
+//!    shown is written from that account too. Nothing is sent.
 //! 10. `documents`: in that window, a document pasted (as the Finder copies one: its path and
 //!    its name as text) and two dropped through the window's own file-drop events, one on the
 //!    To field and one on the body, are attached and nothing of them lands in the text; sent:
@@ -46,6 +49,7 @@ use waftmail_core::models::{ComposeRequest, MessageDetail};
 use waftmail_core::{Core, ThreadQuery};
 
 use super::super::settings::values::Change;
+use super::super::mail::probe;
 use super::super::WaftApp;
 use super::ComposeAction;
 use crate::compose::{self, ComposePartial, ComposeWindow, ReplyMode};
@@ -232,6 +236,44 @@ async fn send(cx: &mut AsyncWindowContext, handle: WindowHandle<ComposeWindow>) 
 /// The files the test made for the run, beside the data directory.
 fn test_file(core: &Core, name: &str) -> PathBuf {
     core.data_dir().parent().unwrap_or(core.data_dir()).join("files").join(name)
+}
+
+/// 去开启发信 in the 仅收信 account's window `w`: 收发服务器 in the main window's Settings,
+/// verified and saved there; the open window can send then. Sending is switched off again
+/// after, and the window follows.
+async fn sending_turned_on(this: &WeakEntity<WaftApp>, w: WindowHandle<ComposeWindow>, account: &str, smtp: u16, cx: &mut AsyncWindowContext) -> Step<()> {
+    let form = |app: &WaftApp| app.mail.accounts_page.servers.as_ref().filter(|f| !f.closing).map(|f| (f.account.clone(), f.sending));
+    with(cx, w, |view, window, cx| {
+        view.press_send(window, cx);
+        view.answer_confirm(true, window, cx);
+    })?;
+    wait_until(cx, "去开启发信 opened 收发服务器", 10, |cx| {
+        this.update(cx, |app, _| app.settings.open && form(app) == Some((account.to_owned(), true))).map_err(gone)
+    })
+    .await?;
+    if with(cx, w, |view, _, _| (view.confirm_title(), view.receive_only()))? != (None, true) {
+        return Err("去开启发信 left its question open, or turned sending on by itself".into());
+    }
+    this.update_in(cx, |app, window, cx| {
+        if let Some(form) = app.mail.accounts_page.servers.as_ref() {
+            form.port.clone().update(cx, |f, cx| f.set_text(&smtp.to_string(), cx));
+        }
+        app.submit_servers_form(window, cx);
+    })
+    .map_err(gone)?;
+    wait_until(cx, "验证并保存 let the open window send", 60, |cx| with(cx, w, |view, _, _| !view.receive_only() && !view.send_disabled())).await?;
+    println!("[compose-e2e] 去开启发信 led to 收发服务器, and the open window can send");
+    wait_until(cx, "收发服务器 closed", 10, |cx| this.update(cx, |app, _| app.mail.accounts_page.servers.is_none()).map_err(gone)).await?;
+    this.update_in(cx, |app, window, cx| {
+        app.open_servers_form(account, false, None, window, cx);
+        app.set_servers_sending(false, cx);
+        app.submit_servers_form(window, cx);
+    })
+    .map_err(gone)?;
+    wait_until(cx, "turning sending off reached the open window", 30, |cx| with(cx, w, |view, _, _| view.receive_only() && view.send_disabled())).await?;
+    this.update_in(cx, |app, window, cx| app.close_settings(window, cx)).map_err(gone)?;
+    println!("[compose-e2e] sending off again: the open window is 仅收信 again");
+    Ok(())
 }
 
 async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut AsyncWindowContext) -> Step<()> {
@@ -740,28 +782,65 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     press(cx, w, shortcut)?;
     let attempted = with(cx, w, |view, window, cx| {
         view.mark_subject_candidate(false, window, cx);
-        view.toast_list().iter().any(|t| t == "此账号仅收信，请选择其他发件账号")
+        view.confirm_title().is_some()
     })?;
     if attempted {
         return Err("the subject's marked text did not keep Enter from sending".into());
     }
     // The same shortcut must work once the marked text is gone, both here and in the body.
-    with(cx, w, |view, window, cx| view.press_send(window, cx))?;
-    press(cx, w, shortcut)?;
-    with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
-    pause(cx, 150).await;
-    press(cx, w, shortcut)?;
-    let asked = 3;
-    pause(cx, 300).await;
-    let (toasts, busy) = with(cx, w, |view, _, _| (view.toast_list(), view.is_checking() || view.is_submitting()))?;
-    let refusals = toasts.iter().filter(|t| *t == "此账号仅收信，请选择其他发件账号").count();
-    if refusals != asked || busy {
-        return Err(format!("sending from the 仅收信 account {asked} times: toasts {toasts:?}, still sending {busy}"));
+    probe::start();
+    for way in ["发送", "the shortcut in the subject", "the shortcut in the body"] {
+        match way {
+            "发送" => with(cx, w, |view, window, cx| view.press_send(window, cx))?,
+            "the shortcut in the subject" => {
+                with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
+                pause(cx, 150).await;
+                press(cx, w, shortcut)?;
+            }
+            _ => {
+                with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
+                pause(cx, 150).await;
+                press(cx, w, shortcut)?;
+            }
+        }
+        pause(cx, 200).await;
+        let (title, reason, busy) = with(cx, w, |view, _, _| (view.confirm_title(), view.confirm_reason(), view.is_checking() || view.is_submitting()))?;
+        if title.as_deref() != Some("这个邮箱还没有开启发信") || !reason.as_ref().is_some_and(|r| r.contains(USER) && r.contains("换一个邮箱")) || busy {
+            return Err(format!("{way} from the 仅收信 account asked {title:?} {reason:?}, still sending {busy}"));
+        }
+        // Its two buttons are the same size, and stay so while Tab moves between them.
+        let sizes = || ["confirm-cancel", "confirm-accept"].map(|id| probe::last(id).map(|b| (b.size.width, b.size.height)));
+        let first = sizes();
+        press(cx, w, "tab")?;
+        pause(cx, 200).await;
+        if first[0].is_none() || first[0] != first[1] || sizes() != first {
+            return Err(format!("the question's buttons (cancel, accept) are {first:?}, after Tab {:?}", sizes()));
+        }
+        with(cx, w, |view, window, cx| view.answer_confirm(false, window, cx))?;
     }
+    println!("[compose-e2e] the question's two buttons are the same size");
     if !drafts_titled(&core, cx, "Dropped documents").await?.iter().all(|d| d.local_state.is_none()) {
         return Err("the refused send went on to the outbox".into());
     }
     checkpoint(cx, "receive-only").await?;
+    sending_turned_on(this, w, &receive_only, ports[1], cx).await?;
+    // A new mail takes the account that can send, whichever mailbox is shown.
+    for shown in [None, Some(receive_only.clone())] {
+        let before = windows(cx)?;
+        update(cx, &mut |app, window, cx| {
+            app.sidebar.active_account = shown.clone();
+            app.open_compose(ComposePartial::default(), None, window, cx);
+            app.sidebar.active_account = None;
+        })?;
+        let new = new_window(cx, &before, "a new mail").await?;
+        let sender = with(cx, new, |view, _, _| (view.sender_id().to_owned(), view.send_disabled()))?;
+        if sender != (account_id.clone(), false) {
+            return Err(format!("a new mail with {shown:?} shown is written from (sender, 发送 disabled) {sender:?}"));
+        }
+        with(cx, new, |view, window, cx| view.press_discard(window, cx))?;
+        wait_until(cx, "the empty new mail closed", 10, |cx| Ok(!windows(cx)?.contains(&new))).await?;
+    }
+    println!("[compose-e2e] a new mail is written from the account that can send");
     // The picker: its focus starts on the account that can send and stays there (the 仅收信
     // one is disabled); Enter picks it, and 发送 is enabled.
     with(cx, w, |view, window, cx| view.open_from_picker(window, cx))?;

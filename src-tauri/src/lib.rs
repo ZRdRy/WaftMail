@@ -491,6 +491,7 @@ pub fn run() {
             commands::update_account_profile,
             commands::edit_account_profile,
             commands::update_account_password,
+            commands::update_account_outgoing,
             commands::review_sync_ops,
             commands::dismiss_review_op,
             commands::retry_review_flag,

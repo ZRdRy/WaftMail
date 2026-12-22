@@ -34,6 +34,8 @@ mod prefs_e2e;
 pub mod translation;
 pub mod values;
 mod view;
+/// 收发服务器 on 账号: turning a mailbox's sending on and off.
+pub mod servers;
 pub(crate) use view::{select_list_top, SELECT_ITEM, SELECT_PAD};
 /// WebDAV 同步 on 账号 (`WebDavSettings`, `WebDavCredentialSettings`).
 pub mod webdav;
@@ -630,6 +632,10 @@ impl WaftApp {
             }
             "storage-account" => {
                 self.choose_storage_account(value, cx);
+                None
+            }
+            servers::TLS_SELECT => {
+                self.choose_servers_tls(value, cx);
                 None
             }
             "tr-target" | "tr-auto" | "tr-provider" => {

@@ -69,6 +69,11 @@ pub(crate) async fn bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64
     }
 }
 
+/// Where `name` was last drawn, in any window.
+pub(crate) fn last(name: &str) -> Option<Bounds<Pixels>> {
+    DRAWN.with(|d| d.borrow().get(name).copied())
+}
+
 /// Where `name` is drawn once it stays put: the same in frames drawn 50 ms apart.
 async fn settled_bounds(cx: &mut AsyncWindowContext, name: &str, seconds: u64) -> Result<Bounds<Pixels>, String> {
     let started = Instant::now();

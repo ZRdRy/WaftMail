@@ -1109,11 +1109,25 @@ impl Database {
         Ok(())
     }
 
-    /// The name the account's servers sign it in by, changed after they accepted it
-    /// (`update_account_password`). The servers themselves stay as they were added.
-    pub(crate) fn set_account_login_name(&self, account_id: &str, config: &ServerConfig) -> Result<(), String> {
+    /// The account's servers and the name they sign it in by, changed after they accepted
+    /// them (`update_account_password`, `update_account_outgoing`). An account with mail still
+    /// waiting to go out keeps its SMTP server.
+    pub(crate) fn set_account_servers(&self, account_id: &str, config: &ServerConfig) -> Result<(), String> {
         let json = serde_json::to_string(config).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if config.receive_only {
+            let waiting: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM draft_payloads d JOIN messages m ON m.id=d.message_id
+                     WHERE m.account_id=?1 AND d.state IN ('queued','sending'))",
+                    [account_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if waiting {
+                return Err("这个邮箱还有邮件正在等待发送，请等它发出或撤销发送后再关闭发信".into());
+            }
+        }
         let updated = conn
             .execute(
                 "UPDATE accounts SET server_config_json = ?1 WHERE id = ?2 AND server_config_json IS NOT ?1",

@@ -45,7 +45,7 @@ use crate::model::{BodySource, ThreadAction};
 use crate::motion::{Spring, Transition, SPRING_GENTLE, TRANSITION_FAST};
 use crate::scrollbar::{scrollbar, Source};
 use crate::theme::shadows;
-use crate::widgets::icon;
+use crate::widgets::{equal_buttons, icon, labels_width};
 
 /// What the reader's file actions do (one menu action for all of them).
 #[derive(Clone, Debug)]
@@ -673,12 +673,10 @@ impl WaftApp {
         let width = (f32::from(viewport.width) - 48.).min(740.);
         let max_height = f32::from(viewport.height) * 0.82;
         let copied = source.copied.is_some();
-        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) }.flex_shrink_1();
-        // The two buttons give way to the title as flex items do in WebKit: a long title (English)
-        // squeezes them until their labels wrap, centered as a <button> centers its text. Every
-        // item shrinks with them, the icons and ✕ too (WebKit draws the title's icon 15.3px wide
-        // and ✕'s button 26.4px in English).
-        let give_way = |b: gpui::Stateful<gpui::Div>| b.flex_shrink_1().whitespace_normal().text_center();
+        let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) };
+        // Both as wide as the widest label either shows (已复制 too), an icon and its gap, the
+        // padding and the border: copying changes no sizes. The title wraps instead of them.
+        let least = px(labels_width(window, &[&lang.t("复制源码"), &lang.t("已复制"), &lang.t("下载 .eml")], 12., FontWeight::MEDIUM) + 42.);
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -690,6 +688,7 @@ impl WaftApp {
             .border_color(t.border)
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -697,27 +696,34 @@ impl WaftApp {
                     .line_height(px(19.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
-                    .child(icon("file-code2", 16., t.accent).flex_shrink_1())
-                    .child(lang.t("邮件正文导出预览（不含附件和原始投递头）")),
+                    .child(icon("file-code2", 16., t.accent))
+                    .child(div().min_w_0().child(lang.t("邮件正文导出预览（不含附件和原始投递头）"))),
             )
             .child(
                 div()
+                    .flex_none()
+                    .ml(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        give_way(press_button(t, "source-copy", lang.t(if copied { "已复制" } else { "复制源码" }), Some(copy_icon.into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
-                            .on_click(cx.listener(|app, _, _, cx| app.copy_source(cx))),
-                    )
-                    .child(
-                        give_way(press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).flex_shrink_1().into_any_element()), Variant::Subtle, Size::Sm, false, None, false))
-                            .on_click(cx.listener(|app, _, _, cx| app.download_eml(cx))),
+                        equal_buttons(2, 6.)
+                            .child(
+                                press_button(t, "source-copy", lang.t(if copied { "已复制" } else { "复制源码" }), Some(copy_icon.into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                                    .min_w(least)
+                                    .on_click(cx.listener(|app, _, _, cx| app.copy_source(cx))),
+                            )
+                            .child(
+                                press_button(t, "source-download", lang.t("下载 .eml"), Some(icon("file-down", 14., t.ink).into_any_element()), Variant::Subtle, Size::Sm, false, None, false)
+                                    .min_w(least)
+                                    .on_click(cx.listener(|app, _, _, cx| app.download_eml(cx))),
+                            ),
                     )
                     .child(
                         // `PressButton size="icon"` (ghost) with X.
                         div()
                             .id("source-close")
-                            .flex_shrink_1()
+                            .flex_none()
                             .size(px(28.))
                             .flex()
                             .items_center()

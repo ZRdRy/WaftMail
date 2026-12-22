@@ -16,7 +16,8 @@
 //!   draft (发送 pressed twice), it is delivered exactly once;
 //! - `windows`: closing two windows at once sent nothing and put nothing on the server;
 //! - `saved-and-discarded`: 存草稿 and 舍弃 (and its 撤销) sent nothing either;
-//! - `receive-only`: 发送 and ⌘↩ in a window sending from a 仅收信 account sent nothing;
+//! - `receive-only`: 发送 and ⌘↩ in a window sending from a 仅收信 account sent nothing
+//!   (turning its sending on in Settings, and off again, follows);
 //! - `documents`: a pasted document and two dropped ones arrive byte for byte, with the text
 //!   as typed.
 //!

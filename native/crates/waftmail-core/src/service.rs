@@ -27,7 +27,7 @@ use crate::mail_notifications::WindowInUse;
 use crate::main_window::SyncStatuses;
 use crate::models::{
     Account, AddPasswordAccountRequest, AutoconfigResult, ComposeAttachment, ComposeRequest, FolderReadResult,
-    MessageBody, PendingOp, ProviderKind, ProviderPreset, SendResponse, ServerConfig, SyncReviewItem,
+    MessageBody, OutgoingServer, PendingOp, ProviderKind, ProviderPreset, SendResponse, ServerConfig, SyncReviewItem,
     SyncStatusPayload, TestConnectionResult,
 };
 
@@ -301,6 +301,20 @@ impl Core {
         let (account_id, password, login_name) = (account_id.to_owned(), password.to_owned(), login_name.map(str::to_owned));
         when_ready(self.mail_ready(), move || async move {
             commands::update_account_password(app.clone(), app.state::<AppState>(), account_id, password, login_name).await
+        })
+    }
+
+    /// `update_account_outgoing`: turns sending on through `outgoing` once that server takes
+    /// the saved password, or off with `None` (仅收信). The mail and the drafts stay.
+    pub fn update_account_outgoing(
+        &self,
+        account_id: &str,
+        outgoing: Option<OutgoingServer>,
+    ) -> impl Future<Output = Result<Account>> + Send + 'static {
+        let app = self.host().clone();
+        let account_id = account_id.to_owned();
+        when_ready(self.mail_ready(), move || async move {
+            commands::update_account_outgoing(app.clone(), app.state::<AppState>(), account_id, outgoing).await
         })
     }
 

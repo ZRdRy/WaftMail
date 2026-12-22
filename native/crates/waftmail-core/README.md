@@ -66,6 +66,7 @@ to the end even if the future is dropped, as a desktop command does.
 | `add_password_account(AddPasswordAccountRequest) -> fut Result<Account>` | `add_password_account` | IMAP+SMTP or POP3+SMTP (`server_config.pop3`) |
 | `start_oauth_account(ProviderKind, color, reauthorize_id) -> fut Result<Account>` | `start_oauth_account` | default browser + loopback callback; see "OAuth" |
 | `update_account_password(id, password, login_name) -> fut Result<Account>` | `update_account_password` | `login_name`: `Some` sets 登录用户名 (empty clears it) and is checked with the password; `None` leaves it |
+| `update_account_outgoing(id, Option<OutgoingServer>) -> fut Result<Account>` | `update_account_outgoing` | `Some`: sends through that SMTP server once it takes the saved password; `None`: 仅收信, refused while a mail of the account waits to go out |
 | `app_lock() / save_app_lock(record) / clear_app_lock()` | — | 应用锁 (`src/app_lock.rs`): the salted Argon2id hash of the window lock's password and its options, kept as `ui.appLock`; native only |
 | `forget_app_lock() -> fut Result<()>` | — | 忘记密码: removes every mailbox of the user's from this computer (`remove_account`), then clears the lock; a mailbox that can't be removed keeps the lock on; the seeded sample mailboxes stay |
 | `account_removal_counts(id) -> Result<[i64; 3]>` | `account_removal_counts` | |

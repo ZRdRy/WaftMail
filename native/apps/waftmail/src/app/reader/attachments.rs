@@ -33,7 +33,7 @@ use super::super::toast::ToastKind;
 use super::super::{MenuAction, WaftApp};
 use super::export::{presence, FileAction, SCRIM};
 use crate::theme::shadows;
-use crate::widgets::icon;
+use crate::widgets::{equal_buttons, icon, labels_width};
 
 /// The image preview.
 pub(crate) struct PreviewView {
@@ -452,9 +452,12 @@ impl WaftApp {
         });
         let close = press_button(t, "preview-close", lang.t("关闭"), None, Variant::Ghost, Size::Sm, false, None, false)
             .on_click(cx.listener(|app, _, window, cx| app.run_file_action(FileAction::ClosePreview, window, cx)));
+        // Around a label: the icon and its gap, the padding and the border.
+        let least = px(labels_width(window, &[&lang.t("保存至下载"), &lang.t("打开文件")], 12., FontWeight::MEDIUM) + 42.);
         let save = {
             let attachment = attachment.clone();
             press_button(t, "preview-save", lang.t("保存至下载"), Some(icon("download", 14., t.ink).into_any_element()), Variant::Subtle, Size::Sm, false, None, busy)
+                .min_w(least)
                 .when(!busy, |b| {
                     b.on_click(cx.listener(move |app, _, window, cx| {
                         let action = FileAction::SaveAttachments { attachments: vec![attachment.clone()], from_preview: true };
@@ -465,6 +468,7 @@ impl WaftApp {
         let open = {
             let attachment = attachment.clone();
             press_button(t, "preview-open", lang.t("打开文件"), Some(icon("external-link", 14., gpui::rgba(0xffffffff)).into_any_element()), Variant::Primary, Size::Sm, false, None, busy)
+                .min_w(least)
                 .when(!busy, |b| {
                     b.on_click(cx.listener(move |app, _, window, cx| {
                         let action = FileAction::OpenAttachment { attachment: attachment.clone(), confirmed: false, from_preview: true };
@@ -513,7 +517,7 @@ impl WaftApp {
                     .child(format!("{} · {}", attachment.mime_type, format_bytes(attachment.size))),
             )
             .children(picture)
-            .child(div().pt(px(4.)).flex().items_center().justify_end().gap(px(8.)).child(save).child(open));
+            .child(div().pt(px(4.)).flex().justify_end().child(equal_buttons(2, 8.).child(save).child(open)));
         Some(
             deferred(
                 div()
