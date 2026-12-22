@@ -7,7 +7,10 @@
 //! - the sidebar toggle folds and unfolds the sidebar on its spring and saves the fold;
 //! - the divider: dragged 60px right, dragged past the reader's room, double-clicked back to
 //!   368px (easing there), each width saved in `ui.layout.v1`;
-//! - 切换主题 turns its icon as the theme cycles, and the gear opens Waft 设置;
+//! - the list's and the letter's scrollbars: the thumb dragged (the pane follows it from
+//!   anywhere in the window, and the list's end loads more), let go, and a press beside it;
+//! - 切换主题 turns its icon as the theme cycles, and the gear opens Waft 设置, whose page's
+//!   scrollbar is dragged as well;
 //! - the folder pill moves from the Inbox to 归档邮件 and comes to rest there;
 //! - the account popover: Enter presses its first button, Tab takes the focus away;
 //! - a label menu's colour grows under the pointer.
@@ -20,7 +23,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use gpui::{point, px, AsyncWindowContext, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Pixels, Point, WeakEntity, Window};
+use gpui::{point, px, AsyncWindowContext, Bounds, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Pixels, Point, WeakEntity, Window};
 
 use super::columns::{SYNTHETIC_PRESSES, WINDOW_DRAGS};
 use super::mail::probe;
@@ -148,6 +151,94 @@ fn row_point(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, key: &str)
         .ok_or_else(|| format!("row {key} is not drawn"))
 }
 
+/// A scrolling pane as last laid out: its viewport, how far it can scroll and how far it is.
+type Pane = fn(&WaftApp) -> (Bounds<Pixels>, f32, f32);
+
+fn list_pane(app: &WaftApp) -> (Bounds<Pixels>, f32, f32) {
+    let list = &app.list_state;
+    (list.viewport_bounds(), f32::from(list.max_offset_for_scrollbar().y), -f32::from(list.scroll_px_offset_for_scrollbar().y))
+}
+
+fn letter_pane(app: &WaftApp) -> (Bounds<Pixels>, f32, f32) {
+    let letter = &app.reader_scroll;
+    (letter.bounds(), f32::from(letter.max_offset().y), -f32::from(letter.offset().y))
+}
+
+fn settings_pane(app: &WaftApp) -> (Bounds<Pixels>, f32, f32) {
+    let page = &app.settings.scroll;
+    (page.bounds(), f32::from(page.max_offset().y), -f32::from(page.offset().y))
+}
+
+/// Drags the pane's thumb from its top as a person does, pages with a press beside it, and
+/// leaves the pane at its top. Returns what it did.
+async fn drag_thumb(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, name: &str, pane: Pane) -> Step<String> {
+    let read = |cx: &mut AsyncWindowContext| this.update(cx, |app, _| pane(app)).map_err(gone);
+    let near = |what: &str, got: f32, want: f32| {
+        if (got - want).abs() <= 1.5 { Ok(()) } else { Err(format!("{name}: {what}: scrolled {got}px, expected {want}px")) }
+    };
+    frame(cx)?;
+    let (view, max, offset) = read(cx)?;
+    near("before", offset, 0.)?;
+    let height = f32::from(view.size.height);
+    let thumb = (height * height / (height + max)).max(32.);
+    let travel = height - thumb;
+    let opened = this.update(cx, |app, _| app.selected.clone()).map_err(gone)?;
+    // On the thumb's colour, a little below its top.
+    let hold = point(view.right() - px(6.), view.top() + px(10.));
+    mouse(cx, move_to(hold, None))?;
+    pause(cx, 40).await;
+    frame(cx)?;
+    mouse(cx, down(hold, 1))?;
+    frame(cx)?;
+    near("pressed", read(cx)?.2, 0.)?;
+    let third = (travel / 3.).floor();
+    mouse(cx, move_to(point(hold.x, hold.y + px(third)), Some(MouseButton::Left)))?;
+    frame(cx)?;
+    near("dragged a third of the way", read(cx)?.2, third / travel * max)?;
+    // The pointer may leave the bar sideways.
+    let half = (travel / 2.).floor();
+    let aside = point(hold.x - px(120.), hold.y + px(half));
+    mouse(cx, move_to(aside, Some(MouseButton::Left)))?;
+    frame(cx)?;
+    let dragged = read(cx)?.2;
+    near("dragged halfway, the pointer off the bar", dragged, half / travel * max)?;
+    mouse(cx, up(aside, 1))?;
+    frame(cx)?;
+    mouse(cx, move_to(point(aside.x, aside.y + px(80.)), None))?;
+    frame(cx)?;
+    near("let go", read(cx)?.2, dragged)?;
+    expect(&format!("{name}: the conversation stays the one open"), this.update(cx, |app, _| app.selected.clone()).map_err(gone)?, opened)?;
+
+    // Back up past the top, with a release that never reached the window.
+    let (_, max, offset) = read(cx)?;
+    let hold = point(hold.x, view.top() + px(offset / max * travel + 10.));
+    mouse(cx, move_to(hold, None))?;
+    frame(cx)?;
+    mouse(cx, down(hold, 1))?;
+    frame(cx)?;
+    mouse(cx, move_to(point(hold.x, view.top() - px(40.)), Some(MouseButton::Left)))?;
+    frame(cx)?;
+    near("dragged past the top", read(cx)?.2, 0.)?;
+    mouse(cx, move_to(point(hold.x, view.top() + px(200.)), None))?;
+    frame(cx)?;
+    near("moved with no button down", read(cx)?.2, 0.)?;
+
+    // Beside the thumb: most of a pane down, then back.
+    let foot = point(hold.x, view.bottom() - px(4.));
+    press(cx, foot, 1).await?;
+    frame(cx)?;
+    let paged = read(cx)?.2;
+    near("a press below the thumb", paged, (height * 0.875).min(max))?;
+    this.update(cx, |app, cx| {
+        app.list_state.scroll_to(gpui::ListOffset::default());
+        app.reader_scroll.set_offset(point(px(0.), px(0.)));
+        app.settings.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }).map_err(gone)?;
+    frame(cx)?;
+    Ok(format!("{name} {dragged:.0} of {max:.0}px, paged {paged:.0}px"))
+}
+
 async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
     if !super::list::list_settles(this, cx, Duration::from_secs(20)).await {
         return Err("the list did not settle".into());
@@ -255,6 +346,46 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     expect("no press on the divider moved the window", drags_since(before), 2)?;
     say!("divider: 368 → 428 → {max} → (double click, {easing:.1} on the way) 368, each saved");
 
+    // ---------------------------------------------------------------- the scrollbars
+    let list = drag_thumb(this, cx, "the list", list_pane).await?;
+    // To its end, where it loads the next page as scrolling there does.
+    let loaded = this.update(cx, |app, _| app.mailbox.threads.len()).map_err(gone)?;
+    let (view, _, _) = this.update(cx, |app, _| list_pane(app)).map_err(gone)?;
+    let hold = point(view.right() - px(6.), view.top() + px(10.));
+    mouse(cx, move_to(hold, None))?;
+    frame(cx)?;
+    mouse(cx, down(hold, 1))?;
+    frame(cx)?;
+    let foot = point(hold.x, view.bottom());
+    mouse(cx, move_to(foot, Some(MouseButton::Left)))?;
+    wait_until(this, cx, "the list dragged to its end to load more", |app| app.mailbox.threads.len() > loaded).await?;
+    mouse(cx, up(foot, 1))?;
+    let more = this.update(cx, |app, cx| {
+        app.list_state.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+        app.mailbox.threads.len()
+    }).map_err(gone)?;
+    // The first conversation whose letter is longer than the reader.
+    let ids: Vec<String> = this.update(cx, |app, _| app.mailbox.threads.iter().take(40).map(|t| t.id.clone()).collect()).map_err(gone)?;
+    let mut letter = None;
+    for id in ids {
+        this.update(cx, |app, cx| {
+            app.select_thread(&id);
+            cx.notify();
+        }).map_err(gone)?;
+        wait_until(this, cx, "a letter to be laid out", |app| app.first_body_painted()).await?;
+        // Its pictures and the cards' heights settle within a few frames.
+        pause(cx, 300).await;
+        frame(cx)?;
+        if this.update(cx, |app, _| letter_pane(app).1).map_err(gone)? > 200. {
+            letter = Some(drag_thumb(this, cx, "the letter", letter_pane).await?);
+            break;
+        }
+    }
+    let letter = letter.ok_or("no letter is longer than the reader")?;
+    expect("no press on a scrollbar moved the window", drags_since(before), 2)?;
+    say!("scrollbars: dragged {list}; to its end {loaded} → {more} conversations; {letter}");
+
     // ---------------------------------------------------------------- footer
     let theme = this.update(cx, |app, _| app.theme_choice).map_err(gone)?;
     let next = |c: ThemeChoice| match c {
@@ -276,9 +407,13 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     wait_until(this, cx, "the theme back", |app| app.theme_choice == theme).await?;
     probe::click(cx, "settings").await?;
     wait_until(this, cx, "Waft 设置 to open", |app| app.settings.open).await?;
+    // Once it has come to rest at its full size.
+    pause(cx, 600).await;
+    let page = drag_thumb(this, cx, "the settings page", settings_pane).await?;
+    expect("设置 stays open under its scrollbar's drag", this.update(cx, |app, _| app.settings.open).map_err(gone)?, true)?;
     probe::key(cx, "escape").await?;
     wait_until(this, cx, "Waft 设置 to close", |app| !app.settings.open).await?;
-    say!("footer: 切换主题 cycled the theme with its icon turning; the gear opened 设置");
+    say!("footer: 切换主题 cycled the theme with its icon turning; the gear opened 设置, its scrollbar dragged: {page}");
 
     // ---------------------------------------------------------------- the folder pill
     let inbox_row = this.update(cx, |app, _| app.sidebar.pill_row("nav-inbox")).map_err(gone)?.ok_or("row nav-inbox is not drawn")?;

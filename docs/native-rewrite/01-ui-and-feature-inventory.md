@@ -860,7 +860,7 @@
 - **设置 AI 子页**：`PageArrival` 进入子页时滚到 0，返回时恢复之前的位置。
 - **WebDAV 表单**：出现时 `scrollIntoView({block:"nearest"})`。
 - **AI 流式输出框**：自动滚到底部。
-- **滚动条**：`.waftmail-scroll` 宽 10px，thumb 用 3px 透明边框，hover 时变为 2px，最小高 32px。
+- **滚动条**：`.waftmail-scroll` 宽 10px，thumb 用 3px 透明边框，hover 时变为 2px，最小高 32px。原生由 `native/apps/waftmail/src/scrollbar.rs` 绘制，所有面板共用：按住 thumb 拖动，点 thumb 上下的空白处翻 87.5% 屏（#126，`tests/layout_e2e.rs` 在邮件列表、正文和设置页各拖一次）。
 
 ### 3.9 列表虚拟化
 - **只有 `MessageList` 做了虚拟化**（`@tanstack/react-virtual`）：

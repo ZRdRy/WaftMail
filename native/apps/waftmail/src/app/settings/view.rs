@@ -24,7 +24,7 @@ thread_local! {
 use crate::compose::exact::{exact_box, text_width};
 use crate::i18n::Lang;
 use crate::motion::{Spring, Transition, Tween, EASE_TAILWIND, SPRING_GENTLE, TRANSITION_FAST};
-use crate::scrollbar::GUTTER;
+use crate::scrollbar::{page_scrollbar, GUTTER};
 use crate::theme::{shadows, Shadow, Theme};
 use crate::widgets::{icon, tabular_nums};
 
@@ -1299,7 +1299,7 @@ impl WaftApp {
         }
         let lang = self.lang;
         let handle = self.settings.scroll.clone();
-        let thumb = overflow.then(|| page_thumb(t, viewport_h, content_h, -f32::from(handle.offset().y)));
+        let thumb = overflow.then(|| page_scrollbar(t, viewport_h, content_h, &handle));
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -1448,27 +1448,6 @@ impl WaftApp {
 const LABEL_LINE: f32 = 24. + (16. - 11.5) * 0.711 + 1.2;
 /// Below the `<textarea>` (an inline block on its baseline) the line's descent goes on.
 const TEXTAREA_TAIL: f32 = 104.2 - 24. - 74.25;
-
-/// The `.waftmail-scroll` thumb of a page `content` tall in a `viewport` scrolled by `offset`
-/// (as `crate::scrollbar` draws it, from this frame's measurements).
-fn page_thumb(t: &Theme, viewport: f32, content: f32, offset: f32) -> Div {
-    let thumb_h = (viewport * viewport / content).max(32.).min(viewport);
-    let travel = viewport - thumb_h;
-    let top = offset.clamp(0., content - viewport) / (content - viewport) * travel;
-    let (thumb, hover) = (t.scroll_thumb, t.scroll_thumb_hover);
-    div().absolute().top_0().right_0().w(px(GUTTER)).h(px(viewport)).child(
-        div()
-            .id("settings-thumb")
-            .absolute()
-            .top(px(top))
-            .left(px(3.))
-            .w(px(4.))
-            .h(px(thumb_h))
-            .rounded(px(999.))
-            .bg(thumb)
-            .hover(move |s| s.left(px(2.)).w(px(6.)).bg(hover)),
-    )
-}
 
 #[cfg(test)]
 mod tests {
