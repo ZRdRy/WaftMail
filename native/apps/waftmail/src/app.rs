@@ -1210,8 +1210,8 @@ impl WaftApp {
             self.darken_messages.then_some(Hint::Check),
             MenuAction::ToggleDarken,
         ));
-        // 打开退订页面, when the newest message has an https unsubscribe address.
-        entries.extend(self.unsubscribe_menu_entry());
+        // 退订 and 打开退订页面, when a message offers them (app/reader/export.rs).
+        entries.extend(self.unsubscribe_menu_entries());
         entries
     }
 

@@ -1177,7 +1177,7 @@ impl WaftApp {
         let content: f32 = 16. + lines.iter().map(Line::height).sum::<f32>();
         let viewport = content.min(LIST_MAX_H);
         let offset = (-f32::from(p.scroll.offset().y)).clamp(0., content - viewport);
-        let bar = Source::Known { viewport, content, offset };
+        let bar = Source::Known { viewport, content, offset, scroll: &p.scroll };
         let overflows = crate::scrollbar::overflows(&bar);
 
         let heading = |text: String| {

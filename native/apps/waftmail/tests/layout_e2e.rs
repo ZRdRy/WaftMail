@@ -1,7 +1,8 @@
 //! The columns and the sidebar's moving parts end to end on a synthetic mailbox
 //! (`--seed-large`): `--demo layout-e2e` (src/app/columns_e2e.rs) presses the headers' drag
 //! regions and their buttons, folds and unfolds the sidebar, drags and double-clicks the
-//! divider between the list and the reader, cycles 切换主题, opens 设置 from the gear, moves the
+//! divider between the list and the reader, drags the list's and the letter's scrollbars,
+//! cycles 切换主题, opens 设置 from the gear, moves the
 //! folder pill, presses keys in the account popover and points at a label menu's colour,
 //! reading the saved layout (`ui.layout.v1`) after each change. It leaves the list 400px wide
 //! and the sidebar folded; a second run on the same data directory (`--demo
@@ -19,7 +20,7 @@ fn run(data: &Path, demo: &str) -> Vec<String> {
     let mut child = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()))
         .arg("--data-dir")
         .arg(data)
-        .args(["--seed-large", "200", "--lang", "zh-CN", "--size", "1280x820", "--demo", demo])
+        .args(["--seed-large", "600", "--lang", "zh-CN", "--size", "1280x820", "--demo", demo])
         // The system's Reduce motion setting is left alone; the run asks for full motion.
         .env("WAFT_REDUCE_MOTION", "0")
         .stdout(Stdio::piped())
@@ -63,6 +64,7 @@ fn the_columns_and_the_sidebar_move_and_are_kept_like_the_app() {
         "[layout-e2e] drag regions:",
         "[layout-e2e] sidebar: folded through",
         "[layout-e2e] divider: 368 → 428 →",
+        "[layout-e2e] scrollbars:",
         "[layout-e2e] footer:",
         "[layout-e2e] pill:",
         "[layout-e2e] popover:",

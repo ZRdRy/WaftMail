@@ -12,11 +12,12 @@
 //!   Linux the print portal's dialog, then a PDF of the pages printed through it (without a
 //!   portal, that PDF opened with the system's viewer). Only the newest message, without remote
 //!   pictures;
+//! - 退订 (`handleUnsubscribe`), on the newest message that says how to leave its list: one
+//!   RFC 8058 request, sent only once a dialog was answered because it can't be taken back,
+//!   then archived with 撤销; or a message to the list prepared. The desktop app has it as a
+//!   chip beside the sender, where it was pressed by accident;
 //! - 打开退订页面 (when the List-Unsubscribe header has an https address): through the link
-//!   check (`openMailLink`, app/links.rs);
-//!
-//! and the 退订 chip of a message's header (`handleUnsubscribe`): one RFC 8058 request, then
-//! archived with 撤销; or the page through the link check; or a message to the list prepared.
+//!   check (`openMailLink`, app/links.rs).
 //!
 //! Attachments (`AttachmentList`, the image preview, saving and 在访达中显示) are in
 //! `reader/attachments.rs`.
@@ -30,9 +31,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{deferred, div, prelude::*, px, ClipboardItem, Context, FocusHandle, FontWeight, MouseButton, ScrollHandle, SharedString, Window};
 use waftmail_core::models::{AttachmentInfo, MessageDetail};
-use waftmail_core::UnsubscribeOutcome;
+use waftmail_core::{UnsubscribeOutcome, UnsubscribeWay};
 use waftmail_mail_html::{sanitize_email_html, InlineAttachment, LinkHit, SanitizeOptions};
 
+use super::super::confirm::ConfirmState;
 use super::super::mail::controls::{press_button, Size, Variant};
 use super::super::menu::{Entry, Item};
 use super::super::toast::ToastKind;
@@ -60,7 +62,9 @@ pub(crate) enum FileAction {
     Print,
     /// 打开退订页面.
     OpenUnsubscribePage,
-    /// The 退订 chip of this message.
+    /// 退订 on this message, which asks first ([`Self::Unsubscribe`] once answered).
+    AskUnsubscribe(String),
+    /// Leaves the list that sent this message.
     Unsubscribe(String),
     /// A click on an attachment: the image preview for a picture, else open it (`from_preview`:
     /// the preview's 打开文件). `confirmed` once the risk question was answered.
@@ -84,7 +88,7 @@ pub(crate) struct FilesState {
     pub busy: std::collections::HashSet<String>,
     /// The preview's 保存至下载 or 打开文件 running (`attBusy`).
     pub preview_busy: bool,
-    /// The message whose 退订 chip is working (`unsubscribingId`).
+    /// The message 退订 is working on (`unsubscribingId`).
     pub unsubscribing: Option<String>,
     /// End-to-end runs: 打印 writes the PDF here instead of showing the print panel.
     pub print_to: Option<PathBuf>,
@@ -212,19 +216,64 @@ impl WaftApp {
         view.cards.last().map(|c| &c.msg)
     }
 
-    /// The menu's 打开退订页面, after 深色模式下调暗邮件, when the newest message has an https
-    /// unsubscribe address.
-    pub(crate) fn unsubscribe_menu_entry(&self) -> Option<Entry> {
-        unsubscribe_url(self.last_message()?)?;
-        let t = self.theme();
-        Some(Entry::Item(Item {
-            icon: Some(("bell-off", t.ink)),
-            label: self.lang.t("打开退订页面"),
-            hint: None,
-            danger: false,
-            action: MenuAction::ReaderFile(FileAction::OpenUnsubscribePage),
-            submenu: None,
-        }))
+    /// The newest message of the conversation that says how to leave its list, and how 退订
+    /// would do it. A reply written to the list since doesn't hide it.
+    pub(crate) fn unsubscribe_target(&self) -> Option<(&MessageDetail, UnsubscribeWay)> {
+        let view = self.reader.thread.as_ref().filter(|v| Some(&v.thread_id) == self.selected.as_ref())?;
+        view.cards.iter().rev().find_map(|c| Some((&c.msg, waftmail_core::unsubscribe_way(&c.msg)?)))
+    }
+
+    /// The menu's last entries, after 深色模式下调暗邮件: 退订 where Waft can do it (one request,
+    /// or a message to the list) and 打开退订页面 with an https unsubscribe address. Junk is never
+    /// answered: it only has the page, as before.
+    pub(crate) fn unsubscribe_menu_entries(&self) -> Vec<Entry> {
+        let Some((message, way)) = self.unsubscribe_target() else { return Vec::new() };
+        let junk = message.is_spam || self.selected_thread().is_some_and(|t| t.folder == "spam");
+        let ink = self.theme().ink;
+        let entry = |icon: &'static str, label: &str, action: FileAction| {
+            Entry::Item(Item {
+                icon: Some((icon, ink)),
+                label: self.lang.t(label),
+                hint: None,
+                danger: false,
+                action: MenuAction::ReaderFile(action),
+                submenu: None,
+            })
+        };
+        let leave = match way {
+            _ if junk => None,
+            UnsubscribeWay::OneClick => Some(FileAction::AskUnsubscribe(message.id.clone())),
+            UnsubscribeWay::Mail => Some(FileAction::Unsubscribe(message.id.clone())),
+            UnsubscribeWay::Page => None,
+        };
+        let page = unsubscribe_url(message).map(|_| FileAction::OpenUnsubscribePage);
+        let page_icon = if leave.is_some() { "external-link" } else { "bell-off" };
+        leave
+            .map(|action| entry("bell-off", "退订", action))
+            .into_iter()
+            .chain(page.map(|action| entry(page_icon, "打开退订页面", action)))
+            .collect()
+    }
+
+    /// 退订's question. The request leaves at once and can't be taken back (撤销 only returns the
+    /// mail to its folder), so 取消 has the focus.
+    fn ask_unsubscribe(&mut self, message_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((message, _)) = self.unsubscribe_target().filter(|(m, _)| m.id == message_id) else { return };
+        let lang = self.lang;
+        let from = &message.from;
+        let sender = if from.name.is_empty() { from.email.clone() } else { format!("{} <{}>", from.name, from.email) };
+        let state = ConfirmState {
+            title: lang.t("退订这个发件人的邮件？"),
+            reason: lang.t("Waft 会立即通知发件方停止发送，退订后不能撤销。这封邮件会移到归档。"),
+            rows: vec![(lang.t("发件人"), sender)],
+            cancel: lang.t("取消"),
+            accept: lang.t("退订"),
+            on_accept: MenuAction::ReaderFile(FileAction::Unsubscribe(message_id)),
+            focused: 0,
+            keyboard: false,
+            focus: cx.focus_handle(),
+        };
+        self.ask(state, window, cx);
     }
 
     pub(crate) fn run_file_action(&mut self, action: FileAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,13 +295,14 @@ impl WaftApp {
             FileAction::CopySource => self.copy_source(cx),
             FileAction::Print => self.print_last_message(window, cx),
             FileAction::OpenUnsubscribePage => {
-                let Some(message) = self.last_message() else { return };
+                let Some((message, _)) = self.unsubscribe_target() else { return };
                 let Some(url) = unsubscribe_url(message) else { return };
                 // `openMailLink(lastMessage.id, unsubUrl, uiText("退订"))`.
                 self.reader.link_source = Some(message.id.clone());
                 let label = self.lang.t("退订");
                 self.activate_link(LinkHit { href: url, label }, window, cx);
             }
+            FileAction::AskUnsubscribe(message_id) => self.ask_unsubscribe(message_id, window, cx),
             FileAction::Unsubscribe(message_id) => self.unsubscribe(message_id, window, cx),
             FileAction::OpenAttachment { attachment, confirmed, from_preview } => {
                 self.open_attachment(attachment, confirmed, from_preview, window, cx)
@@ -538,7 +588,8 @@ impl WaftApp {
         .detach();
     }
 
-    /// `handleUnsubscribe` for the 退订 chip.
+    /// `handleUnsubscribe`. While a request is on its way a toast says so (正在退订…), and what
+    /// came of it takes that toast's place.
     fn unsubscribe(&mut self, message_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.reader.files.unsubscribing.is_some() {
             return;
@@ -551,6 +602,10 @@ impl WaftApp {
             return self.toast(ToastKind::Error, text, None, cx);
         };
         self.reader.files.unsubscribing = Some(message_id.clone());
+        let key = format!("unsubscribe:{message_id}");
+        if waftmail_core::unsubscribe_way(&message) == Some(UnsubscribeWay::OneClick) {
+            self.toast_keyed(&key, ToastKind::Loading, self.lang.t("正在退订…"), None, cx);
+        }
         cx.notify();
         let task = core.unsubscribe_message(&message_id);
         cx.spawn_in(window, async move |this, cx| {
@@ -564,16 +619,19 @@ impl WaftApp {
                         let archived = app.apply_quietly(vec![thread_id.clone()], ThreadAction::Archive, cx);
                         let title = lang.t(if archived { "已退订，邮件已归档" } else { "已退订" });
                         let undo = archived.then(|| (lang.t("撤销"), MenuAction::Undo(vec![thread_id], ThreadAction::Unarchive)));
-                        app.toast(ToastKind::Success, title, undo, cx);
+                        app.settle_toast_with(Some(&key), ToastKind::Success, title, None, undo, cx);
                     }
                     Ok(UnsubscribeOutcome::OpenPage { url, one_click_failed }) => {
                         if one_click_failed {
-                            app.toast(ToastKind::Info, lang.t("未能直接退订，已改为打开退订页面"), None, cx);
+                            app.settle_toast(&key, ToastKind::Info, lang.t("未能直接退订，已改为打开退订页面"), cx);
+                        } else {
+                            app.dismiss_toast(&key, cx);
                         }
                         app.reader.link_source = Some(message.id.clone());
                         app.activate_link(LinkHit { href: url, label: lang.t("退订") }, window, cx);
                     }
                     Ok(UnsubscribeOutcome::ComposeMail { to, subject, body }) => {
+                        app.dismiss_toast(&key, cx);
                         let partial = crate::compose::ComposePartial {
                             mode: Some(crate::compose::ComposeMode::New),
                             account_id: Some(message.account_id.clone()),
@@ -586,7 +644,7 @@ impl WaftApp {
                     }
                     Err(e) => {
                         let text = lang.diagnostic(e.message());
-                        app.toast(ToastKind::Error, text, None, cx);
+                        app.settle_toast(&key, ToastKind::Error, text, cx);
                     }
                 }
                 cx.notify();
@@ -595,8 +653,8 @@ impl WaftApp {
         .detach();
     }
 
-    /// The 退订 chip's icon and words while it works (`unsubscribing`): a spinner and 正在退订….
-    pub(crate) fn unsubscribe_chip_busy(&self, message_id: &str) -> bool {
+    /// Whether 退订 is working on this message (`unsubscribing`).
+    pub(crate) fn unsubscribing(&self, message_id: &str) -> bool {
         self.reader.files.unsubscribing.as_deref() == Some(message_id)
     }
 

@@ -1007,6 +1007,7 @@ pub(crate) const ARCHIVE_CREATE_FAILED: &str = "邮箱服务器上没有归档�
 const ARCHIVE_FOLDER_NAME: &str = "Archive";
 /// Remembers that folder per account: servers may file it under a parent of their choosing.
 const CREATED_ARCHIVE_SCOPE: &str = "imap_created_archive";
+pub(crate) const ARCHIVED_NOT_FOUND: &str = "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。";
 pub(crate) const MOVE_OUTCOME_UNKNOWN: &str = "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。";
 
 #[derive(Default)]
@@ -1081,8 +1082,8 @@ pub(crate) async fn apply_imap_action(
     };
     let destination = match action {
         "move" => Some(target.ok_or(MOVE_TARGET_UNCLEAR)?),
-        "notSpam" | "unarchive" => Some("INBOX"),
-        "restore" => Some(target.unwrap_or("INBOX")),
+        "notSpam" => Some("INBOX"),
+        "restore" | "unarchive" => Some(target.unwrap_or("INBOX")),
         "trash" | "spam" | "archive" => {
             if moves.folders.is_none() {
                 moves.folders = Some(account_folders(session, db, account_id).await?);
@@ -1114,9 +1115,10 @@ pub(crate) async fn apply_imap_action(
     for (folder, uid) in &payload.remote_uids {
         by_folder.entry(folder.as_str()).or_default().push(*uid);
     }
-    // Mail restored before a sync has read it in the Trash is still listed in the folder
-    // it came from, under a number the server no longer uses.
-    let mut not_yet_read_in_trash = false;
+    // Mail restored before a sync has read it in the Trash (or taken back out of the archive
+    // before it was read there) is still listed in the folder it came from, under a number the
+    // server no longer uses.
+    let mut not_yet_read_there = false;
     for (folder, uids) in by_folder {
         // Marking a run of messages read (or starred) queues one operation per conversation,
         // usually all in the same folder. The folder selected for the previous flag change
@@ -1149,7 +1151,13 @@ pub(crate) async fn apply_imap_action(
         } else if let (Some(destination), Some(mode)) = (destination, mode) {
             let uid_set = uids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             if same_mailbox(destination, folder) {
-                not_yet_read_in_trash |= action == "restore";
+                not_yet_read_there |= action == "restore";
+                // Without Message-IDs there is nothing to look for (operations queued before
+                // they were noted). Mail that never left the folder is where it should be.
+                if action == "unarchive" && !payload.rfc_message_ids.is_empty() {
+                    let here = checked_uid_search(session, &format!("UID {uid_set}")).await?.ok_or(ARCHIVED_NOT_FOUND)?;
+                    not_yet_read_there |= !uids.iter().all(|uid| u32::try_from(*uid).is_ok_and(|uid| here.contains(&uid)));
+                }
                 continue;
             }
             // A disconnect or restart after the first write cannot safely be replayed.
@@ -1161,7 +1169,7 @@ pub(crate) async fn apply_imap_action(
         }
     }
     // An owned name: the folder list the search reads next is part of the same context.
-    if let (true, Some(destination), Some(mode)) = (not_yet_read_in_trash, destination.map(str::to_owned), mode) {
+    if let (true, Some(destination), Some(mode)) = (not_yet_read_there, destination.map(str::to_owned), mode) {
         restore_by_message_id(session, db, account_id, op_id, payload, &destination, mode, moves, move_started).await?;
     }
     Ok(())
@@ -1172,9 +1180,9 @@ fn same_mailbox(a: &str, b: &str) -> bool {
     a == b || (a.eq_ignore_ascii_case("INBOX") && b.eq_ignore_ascii_case("INBOX"))
 }
 
-/// Finds mail in the Trash by its Message-ID and moves it to `destination`. For each message
-/// it moves as many copies as were asked for, the ones that reached the Trash last: an older
-/// copy that was deleted before stays there.
+/// Finds mail in the Trash (or, taken back out of the archive, there) by its Message-ID and
+/// moves it to `destination`. For each message it moves as many copies as were asked for, the
+/// ones that got there last: an older copy that was deleted or archived before stays there.
 #[allow(clippy::too_many_arguments)]
 async fn restore_by_message_id(
     session: &mut ImapSession,
@@ -1190,9 +1198,14 @@ async fn restore_by_message_id(
     if moves.folders.is_none() {
         moves.folders = Some(account_folders(session, db, account_id).await?);
     }
-    let mut trash = moves.folders.iter().flatten().filter(|folder| folder.role == "trash");
-    let folder = trash.next().ok_or(MOVE_TARGET_UNCLEAR)?.remote_name.clone();
-    if trash.next().is_some() {
+    let (role, missing) = if payload.action == "unarchive" {
+        ("archive", ARCHIVED_NOT_FOUND)
+    } else {
+        ("trash", "无法在废纸篓中查找要恢复的邮件")
+    };
+    let mut places = moves.folders.iter().flatten().filter(|folder| folder.role == role);
+    let folder = places.next().ok_or(MOVE_TARGET_UNCLEAR)?.remote_name.clone();
+    if places.next().is_some() {
         return Err(MOVE_TARGET_UNCLEAR.into());
     }
     if same_mailbox(&folder, destination) {
@@ -1212,14 +1225,15 @@ async fn restore_by_message_id(
             continue;
         }
         let mut matches: Vec<u32> = checked_uid_search(session, &format!(r#"HEADER Message-ID "{id}""#)).await?
-            .ok_or("无法在废纸篓中查找要恢复的邮件")?
+            .ok_or(missing)?
             .into_iter()
             .collect();
         matches.sort_unstable_by(|a, b| b.cmp(a));
         found.extend(matches.into_iter().take(copies));
     }
     if found.is_empty() {
-        return Ok(());
+        // 撤销 said nothing yet; the user has to know that the mail stayed in the archive.
+        return if role == "archive" { Err(missing.into()) } else { Ok(()) };
     }
     if !*move_started && !db.mark_op_for_review(op_id, MOVE_OUTCOME_UNKNOWN)? {
         return Ok(());

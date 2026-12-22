@@ -559,6 +559,10 @@ pub struct AppSettings {
     pub send_delay_seconds: i64,
     #[serde(default = "default_new_mail_notifications")]
     pub new_mail_notifications: bool,
+    /// The notification names the mailbox, the sender, the subject and the first words. Off
+    /// unless the reader asks for it: a notification can show on the lock screen.
+    #[serde(default)]
+    pub show_notification_details: bool,
     /// macOS: a new sign-in code, or a sign-in link from a sender the provider vouches for,
     /// drops out of the notch at the top of the screen.
     #[serde(default = "default_sign_in_notch")]
@@ -675,6 +679,7 @@ impl Default for AppSettings {
             darken_messages: true,
             send_delay_seconds: 0,
             new_mail_notifications: default_new_mail_notifications(),
+            show_notification_details: false,
             sign_in_notch: default_sign_in_notch(),
             mark_read_on_open: true,
             archive_after_reply: false,

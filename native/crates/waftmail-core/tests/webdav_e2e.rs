@@ -392,13 +392,13 @@ fn two_computers_share_their_mailboxes_through_one_folder() {
     let before = server.state().file("waftmail-accounts.v1.enc").cloned();
     a.edit("alex@lumen.example", |p| p.group = "公司".into());
     server.state().faults.push(Fault { method: "PUT", file: "waftmail-accounts.v1.enc", skip: 0, times: 1, status: 500 });
-    assert_eq!(block_on(a.core.sync_webdav_accounts()).unwrap_err().message(), "无法保存 WebDAV 同步文件");
-    assert_eq!(a.core.webdav_status().unwrap().issue.as_deref(), Some("无法保存 WebDAV 同步文件"));
+    assert_eq!(block_on(a.core.sync_webdav_accounts()).unwrap_err().message(), "无法保存 WebDAV 同步文件（更新同步文件时服务器返回 500）");
+    assert_eq!(a.core.webdav_status().unwrap().issue.as_deref(), Some("无法保存 WebDAV 同步文件（更新同步文件时服务器返回 500）"));
     assert_eq!(server.state().file("waftmail-accounts.v1.enc").cloned(), before, "nothing half-written");
     assert_eq!(a.profile("alex@lumen.example").group, "公司", "the local edit is kept");
     // A read that fails, then a retry that goes through.
     server.state().faults.push(Fault { method: "GET", file: "waftmail-accounts.v1.enc", skip: 0, times: 1, status: 503 });
-    assert_eq!(block_on(a.core.sync_webdav_accounts()).unwrap_err().message(), "无法读取 WebDAV 同步文件");
+    assert_eq!(block_on(a.core.sync_webdav_accounts()).unwrap_err().message(), "无法读取 WebDAV 同步文件（服务器返回 503）");
     assert!(a.sync().is_none());
     assert_eq!(a.core.webdav_status().unwrap().issue, None);
     assert!(b.sync().is_none());

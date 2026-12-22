@@ -43,6 +43,8 @@ pub enum SystemEvent {
     Show,
     /// A click on a new-mail notification: that conversation, in the main window.
     OpenConversation(Option<String>),
+    /// The unread line in the menu bar item's menu: the newest unread conversation (#108).
+    OpenNewestUnread,
     /// 写新邮件 in the menu bar item's menu.
     Compose,
     /// 退出 Waft in the tray's or the menu bar item's menu.
@@ -206,6 +208,7 @@ fn handle(event: SystemEvent, cx: &mut App) {
                 }
             });
         }
+        SystemEvent::OpenNewestUnread => notify::open_newest_unread(cx),
         // Locked: the window comes forward for its password instead (app/lock.rs).
         SystemEvent::Compose if crate::app::lock::locked(cx) => show_main(cx),
         SystemEvent::Compose => {

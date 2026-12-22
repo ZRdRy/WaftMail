@@ -515,12 +515,6 @@ pub(crate) fn recipient_summary(groups: &[(String, &[Participant])]) -> Option<(
     Some((format!("{label} {who}"), more, rest))
 }
 
-/// `offersUnsubscribe`: a List-Unsubscribe with a web or mail address, never on a draft.
-pub(crate) fn offers_unsubscribe(msg: &MessageDetail) -> bool {
-    let header = msg.list_unsubscribe.as_deref().unwrap_or("").to_ascii_lowercase();
-    !msg.is_draft && (header.contains("https://") || header.contains("mailto:"))
-}
-
 /// The name a message is from, or its address.
 fn sender_label(msg: &MessageDetail) -> &str {
     if msg.from.name.is_empty() { &msg.from.email } else { &msg.from.name }
@@ -1164,7 +1158,7 @@ impl WaftApp {
             .child(column(wide).pt(px(16.)).pb(px(8.)).child(self.thread_subject(th, cx)))
             .children(cards.iter().enumerate().map(|(ix, card)| {
                 // `space-y-3` between the cards and the column's `pb-10` below the last.
-                column(wide).pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(th, card, ix, cx))
+                column(wide).pt(px(8.)).pb(px(if ix + 1 == n { 40. } else { 4. })).child(self.message_card(card, ix, cx))
             }))
             .into_any_element()
     }
@@ -1235,7 +1229,7 @@ impl WaftApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.sender_line(th, card, 0, true, cx))
+                    .child(self.sender_line(card, 0, true, cx))
                     .child(
                         div()
                             .mt(px(2.))
@@ -1286,7 +1280,7 @@ impl WaftApp {
 
     /// A message of a longer conversation (`rounded-xl border bg-surface`), folded to its
     /// header and snippet or expanded to its body.
-    fn message_card(&self, th: &Thread, card: &Card, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn message_card(&self, card: &Card, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme();
         let msg = &card.msg;
         let expanded = card.expanded;
@@ -1310,7 +1304,7 @@ impl WaftApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.sender_line(th, card, ix, false, cx))
+                    .child(self.sender_line(card, ix, false, cx))
                     .map(|d| {
                         if expanded {
                             d.children(self.recipients(card, ix, cx))
@@ -1374,51 +1368,15 @@ impl WaftApp {
         )
     }
 
-    /// Line 1 of a message's header: the sender, their address, the unsubscribe and draft chips,
-    /// then the replied mark, the card's reply buttons, the attachment mark, the time and the
+    /// Line 1 of a message's header: the sender, their address, the draft chip, then the
+    /// replied mark, the card's reply buttons, the attachment mark, the time and the
     /// chevron.
-    fn sender_line(&self, th: &Thread, card: &Card, ix: usize, flat: bool, cx: &mut Context<Self>) -> Div {
+    fn sender_line(&self, card: &Card, ix: usize, flat: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let lang = self.lang;
         let msg = &card.msg;
-        let expanded = card.expanded || flat;
         let (wash, ink) = (t.wash, t.ink);
         let group = SharedString::from(format!("card-{ix}"));
-        let unsubscribe = (expanded && offers_unsubscribe(msg) && th.folder != "spam" && !msg.is_spam).then(|| {
-            // While it works: a spinner, 正在退订…, and `disabled:opacity-60` (app/reader/export.rs).
-            let working = self.unsubscribe_chip_busy(&msg.id);
-            let id = msg.id.clone();
-            div()
-                .id("unsubscribe")
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .rounded(px(9999.))
-                .border_1()
-                .border_color(t.border)
-                .px(px(8.))
-                .py(px(2.))
-                .text_size(px(10.5))
-                .line_height(px(15.75))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink_2)
-                .when(!working, |d| d.hover(move |s| s.bg(wash).text_color(ink)))
-                .when(working, |d| d.opacity(0.6))
-                .child(if working {
-                    super::mail::controls::spinner(format!("unsubscribe-{id}"), 12., t.ink_2)
-                } else {
-                    icon("bell-off", 12., t.ink_2).into_any_element()
-                })
-                .child(lang.t(if working { "正在退订…" } else { "退订" }))
-                .on_mouse_down(MouseButton::Left, keep_press)
-                .when(!working, |d| {
-                    d.on_click(cx.listener(move |app, _, window, cx| {
-                        let action = super::reader::export::FileAction::Unsubscribe(id.clone());
-                        app.run_menu_action(MenuAction::ReaderFile(action), window, cx)
-                    }))
-                })
-        });
         let delivery = match msg.local_state.as_deref() {
             Some(state @ ("queued" | "failed")) => Some(
                 div()
@@ -1480,7 +1438,6 @@ impl WaftApp {
                         .on_click(cx.listener(move |app, _, _, cx| app.copy_sender(email.clone(), cx))),
                 )
             })
-            .children(unsubscribe)
             .children(self.draft_chips(msg, cx))
             .children(delivery);
 
@@ -2287,20 +2244,6 @@ mod tests {
         msg.security_analysis = Some(verdict("safe"));
         assert!(card_allows_remote_images(&msg, None, false));
         assert!(!card_allows_remote_images(&msg, None, true));
-    }
-
-    #[test]
-    fn unsubscribe_needs_a_web_or_mail_address() {
-        let mut msg = message(&[], &[]);
-        assert!(!offers_unsubscribe(&msg));
-        msg.list_unsubscribe = Some("<HTTPS://news.example/u?x=1>".into());
-        assert!(offers_unsubscribe(&msg));
-        msg.list_unsubscribe = Some("<http://news.example/u>".into());
-        assert!(!offers_unsubscribe(&msg));
-        msg.list_unsubscribe = Some("<mailto:u@news.example>".into());
-        assert!(offers_unsubscribe(&msg));
-        msg.is_draft = true;
-        assert!(!offers_unsubscribe(&msg));
     }
 
     // The code bar's button, as AnimatePresence mode="wait" swaps its labels: 复制 leaves

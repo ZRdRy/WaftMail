@@ -61,11 +61,25 @@ pub struct DataChange {
 }
 
 /// The new-mail notification: `text` is the desktop's own wording in the interface language.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct NewMail {
     /// New unread inbox messages since the last notification.
     pub count: usize,
     pub text: String,
+    /// The conversation of the letter that came last, for a click.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// What to say in place of `text` with 显示新邮件详情 on. Never of sign-in mail.
+    #[serde(default)]
+    pub details: Option<NewMailDetails>,
+}
+
+/// A notification that says who wrote and about what.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct NewMailDetails {
+    pub title: String,
+    /// One or two lines.
+    pub body: String,
 }
 
 impl MailEvent {

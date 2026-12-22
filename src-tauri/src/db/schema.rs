@@ -439,7 +439,21 @@ fn ensure_perf_aux_schema(conn: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY (account_id, rfc_message_id, folder_id)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_trash_origins_expiry ON trash_origins(trashed_at);
-         CREATE INDEX IF NOT EXISTS idx_trash_origins_thread ON trash_origins(thread_id);",
+         CREATE INDEX IF NOT EXISTS idx_trash_origins_thread ON trash_origins(thread_id);
+         -- Where an IMAP conversation just archived was, so 撤销 still finds it once the
+         -- server has moved it: the move replaces the rows, and the conversation with them.
+         CREATE TABLE IF NOT EXISTS archive_origins (
+             thread_id TEXT NOT NULL,
+             folder_id TEXT NOT NULL,
+             remote_uid INTEGER NOT NULL,
+             uid_validity INTEGER NOT NULL,
+             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             rfc_message_id TEXT NOT NULL,
+             archived_at INTEGER NOT NULL,
+             PRIMARY KEY (thread_id, folder_id, remote_uid)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_archive_origins_expiry ON archive_origins(archived_at);
+         CREATE INDEX IF NOT EXISTS idx_archive_origins_account ON archive_origins(account_id);",
     )?;
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;

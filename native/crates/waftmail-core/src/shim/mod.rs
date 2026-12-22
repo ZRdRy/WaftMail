@@ -105,6 +105,10 @@ pub(crate) mod mail_notifications {
     pub(crate) struct NewMail {
         pub count: usize,
         pub text: &'static str,
+        /// The conversation the notification is about.
+        pub thread: Option<String>,
+        /// The words with 显示新邮件详情 on (new_mail_details.rs).
+        pub details: Option<crate::events::NewMailDetails>,
     }
 
     pub(crate) fn in_use(app: &AppHandle) -> bool {
@@ -113,7 +117,8 @@ pub(crate) mod mail_notifications {
 
     /// Returns whether this sync round has handed off its notification.
     pub(crate) fn announce(app: &AppHandle, db: &Database) -> bool {
-        let count = db.take_new_inbox_count();
+        let pending = db.take_new_inbox();
+        let count = pending.count;
         if count == 0 {
             return false;
         }
@@ -123,10 +128,20 @@ pub(crate) mod mail_notifications {
         if !settings.new_mail_notifications || in_use(app) {
             return false;
         }
-        let _ = app.emit(NEW_MAIL_EVENT, NewMail { count, text: message(&settings.language) });
+        let letter = db.new_inbox_letter(&pending).unwrap_or_else(|_| {
+            tracing::warn!("could not read what a new-mail notification is about");
+            None
+        });
+        let thread = letter.as_ref().map(|letter| letter.thread_id.clone());
+        let details = letter
+            .filter(|letter| settings.show_notification_details && letter.describable)
+            .map(|letter| super::new_mail_details::words(&settings.language, count, &letter));
+        let _ = app.emit(NEW_MAIL_EVENT, NewMail { count, text: message(&settings.language), thread, details });
         true
     }
 }
+
+mod new_mail_details;
 
 /// `src-tauri/src/sign_in_notch.rs`, compiled in place: which sign-in letter the notch shows,
 /// the sender check for a link, and the notch's words. The panel itself is the native app's

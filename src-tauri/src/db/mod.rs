@@ -92,8 +92,9 @@ pub struct MutationOpPayload {
     pub provider_msg_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Message-IDs of mail being restored. An IMAP server gives mail a new number when it
-    /// moves to the Trash; until the next sync has read it, this is how it is found there.
+    /// Message-IDs of mail being restored or taken back out of the archive. An IMAP server
+    /// gives mail a new number when it moves; until the next sync has read it in the Trash or
+    /// the archive, this is how it is found there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rfc_message_ids: Vec<String>,
 }
@@ -191,10 +192,45 @@ const INBOX_NOTIFICATION_CURSOR: &str = "inbox_notification_round";
 struct NewInbox {
     since: Option<i64>,
     started_at: i64,
-    count: std::sync::atomic::AtomicUsize,
-    /// New sign-in letters, for the notch. A letter with a code is not in `count` unless
+    pending: Mutex<PendingInbox>,
+    /// New sign-in letters, for the notch. A letter with a code is not in `pending` unless
     /// the notch hands it back; a letter with a link is in both.
     sign_in: Mutex<Vec<crate::sign_in::SignInMail>>,
+}
+
+/// New inbox mail since the last notification: how much, and which letter it is about.
+#[derive(Default)]
+pub(crate) struct PendingInbox {
+    pub count: usize,
+    /// The newest letter that is not sign-in mail, by when the provider received it.
+    ordinary: Option<(i64, String)>,
+    /// The newest sign-in letter: its code or link never goes into a notification.
+    sign_in: Option<(i64, String)>,
+}
+
+impl PendingInbox {
+    fn add(&mut self, date: i64, id: String, sign_in: bool) {
+        self.count += 1;
+        let newest = if sign_in { &mut self.sign_in } else { &mut self.ordinary };
+        if newest.as_ref().is_none_or(|(last, _)| date >= *last) {
+            *newest = Some((date, id));
+        }
+    }
+}
+
+/// The letter a new-mail notification is about.
+pub(crate) struct NewInboxLetter {
+    /// The conversation a click opens.
+    pub thread_id: String,
+    pub account_name: String,
+    pub account_email: String,
+    /// Whether there are other mailboxes it could have come to.
+    pub several_accounts: bool,
+    pub from: Participant,
+    pub subject: String,
+    pub snippet: String,
+    /// Whether it may be described: still unread in the inbox, and not sign-in mail.
+    pub describable: bool,
 }
 
 /// Enough for any burst of sign-in mail. Codes beyond it are announced as ordinary mail.
@@ -390,7 +426,7 @@ impl Database {
             Ok(since) => {
                 // IMAP INTERNALDATE has one-second precision. Only first inserts count across the overlap.
                 let started_at = Utc::now().timestamp_millis().saturating_sub(1_000);
-                Some(Arc::new(NewInbox { since, started_at, count: 0.into(), sign_in: Mutex::default() }))
+                Some(Arc::new(NewInbox { since, started_at, pending: Mutex::default(), sign_in: Mutex::default() }))
             }
             Err(error) => {
                 tracing::warn!(%error, "could not read inbox notification checkpoint");
@@ -409,9 +445,45 @@ impl Database {
     }
 
     pub(crate) fn take_new_inbox_count(&self) -> usize {
-        self.new_inbox.as_ref().map_or(0, |inbox| {
-            inbox.count.swap(0, std::sync::atomic::Ordering::Relaxed)
+        self.take_new_inbox().count
+    }
+
+    pub(crate) fn take_new_inbox(&self) -> PendingInbox {
+        self.new_inbox.as_ref().map_or_else(PendingInbox::default, |inbox| {
+            std::mem::take(&mut *inbox.pending.lock().unwrap_or_else(|e| e.into_inner()))
         })
+    }
+
+    /// What a notification for `pending` is about: its newest letter, sign-in mail only when
+    /// there is nothing else. None once that letter is gone.
+    pub(crate) fn new_inbox_letter(&self, pending: &PendingInbox) -> Result<Option<NewInboxLetter>, String> {
+        let Some((_, id)) = pending.ordinary.as_ref().or(pending.sign_in.as_ref()) else {
+            return Ok(None);
+        };
+        let ordinary = pending.ordinary.is_some();
+        let conn = self.quick.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT m.thread_id, a.display_name, a.email, (SELECT COUNT(*) FROM accounts) > 1,
+                    m.from_name, m.from_email, m.subject, m.snippet,
+                    m.in_inbox=1 AND m.is_unread=1 AND m.is_spam=0 AND m.is_trash=0 AND m.otp_code IS NULL
+             FROM messages m JOIN accounts a ON a.id=m.account_id
+             WHERE m.id=?1",
+            [id],
+            |row| {
+                Ok(NewInboxLetter {
+                    thread_id: row.get(0)?,
+                    account_name: row.get(1)?,
+                    account_email: row.get(2)?,
+                    several_accounts: row.get(3)?,
+                    from: Participant { name: row.get(4)?, email: row.get(5)? },
+                    subject: row.get(6)?,
+                    snippet: row.get(7)?,
+                    describable: ordinary && row.get::<_, bool>(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     /// Sign-in letters that arrived since the last look, for the notch.
@@ -421,17 +493,20 @@ impl Database {
         })
     }
 
-    /// Letters the notch did not show are announced like any other new mail.
-    pub(crate) fn announce_as_new_mail(&self, letters: usize) {
+    /// A letter the notch did not show is announced like any other new mail.
+    pub(crate) fn announce_as_new_mail(&self, letter: &crate::sign_in::SignInMail) {
         if let Some(inbox) = &self.new_inbox {
-            inbox.count.fetch_add(letters, std::sync::atomic::Ordering::Relaxed);
+            let mut pending = inbox.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.add(letter.received_at, letter.message_id.clone(), true);
         }
     }
 
-    fn record_new_inbox(&self, date: Option<i64>, sign_in: Option<crate::sign_in::SignInMail>) {
-        if let (Some(inbox), Some(date)) = (&self.new_inbox, date) {
+    /// `arrival`: when the letter came and its id, for a letter that counts as new inbox mail.
+    fn record_new_inbox(&self, arrival: Option<(i64, String)>, sign_in: Option<crate::sign_in::SignInMail>) {
+        if let (Some(inbox), Some((date, id))) = (&self.new_inbox, arrival) {
             if inbox.since.is_some_and(|since| date >= since) {
                 let mut announced = true;
+                let private = sign_in.is_some();
                 if let Some(mut mail) = sign_in {
                     let mut waiting = inbox.sign_in.lock().unwrap_or_else(|e| e.into_inner());
                     if waiting.len() < MAX_NEW_SIGN_IN_MAIL {
@@ -442,7 +517,7 @@ impl Database {
                     }
                 }
                 if announced {
-                    inbox.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    inbox.pending.lock().unwrap_or_else(|e| e.into_inner()).add(date, id, private);
                 }
             }
         }
@@ -1380,9 +1455,9 @@ impl Database {
         let sign_in = prepared.sign_in.take();
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
-        let (thread, previous_thread, new_inbox_date) = Self::write_message_prepared(&conn, prepared)?;
+        let (thread, previous_thread, arrival) = Self::write_message_prepared(&conn, prepared)?;
         conn.commit().map_err(|e| e.to_string())?;
-        self.record_new_inbox(new_inbox_date.map(|date| received_at.unwrap_or(date)), sign_in);
+        self.record_new_inbox(arrival.map(|(date, id)| (received_at.unwrap_or(date), id)), sign_in);
         self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
         Ok(thread)
     }
@@ -1399,7 +1474,7 @@ impl Database {
             prepared.push((PreparedMessageWrite::new(input)?, received_at));
         }
         let count = prepared.len();
-        let mut inbox_dates = Vec::new();
+        let mut arrivals = Vec::new();
         let mut changed_threads = Vec::with_capacity(count);
         {
             let guard = self.conn.lock().map_err(|e| e.to_string())?;
@@ -1407,10 +1482,10 @@ impl Database {
             let mut incoming = BTreeSet::new();
             for (mut item, received_at) in prepared {
                 let sign_in = item.sign_in.take();
-                let (thread, previous_thread, new_inbox_date) =
+                let (thread, previous_thread, arrival) =
                     Self::write_message_in_batch(&tx, item, Some(&mut incoming))?;
-                if let Some(date) = new_inbox_date {
-                    inbox_dates.push((received_at.unwrap_or(date), sign_in));
+                if let Some((date, id)) = arrival {
+                    arrivals.push(((received_at.unwrap_or(date), id), sign_in));
                 }
                 changed_threads.push(thread);
                 if let Some(prev) = previous_thread {
@@ -1423,8 +1498,8 @@ impl Database {
             }
             tx.commit().map_err(|e| e.to_string())?;
         }
-        for (date, sign_in) in inbox_dates {
-            self.record_new_inbox(Some(date), sign_in);
+        for (arrival, sign_in) in arrivals {
+            self.record_new_inbox(Some(arrival), sign_in);
         }
         self.record_sync_threads(changed_threads.iter());
         Ok(count)
@@ -1475,9 +1550,9 @@ impl Database {
         ).map_err(|e| e.to_string())? == 0 {
             return Ok(false);
         }
-        let (thread, previous_thread, new_inbox_date) = Self::write_message_prepared(&tx, prepared)?;
+        let (thread, previous_thread, arrival) = Self::write_message_prepared(&tx, prepared)?;
         tx.commit().map_err(|e| e.to_string())?;
-        self.record_new_inbox(new_inbox_date.map(|_| Utc::now().timestamp_millis()), sign_in);
+        self.record_new_inbox(arrival.map(|(_, id)| (Utc::now().timestamp_millis(), id)), sign_in);
         self.record_sync_threads(std::iter::once(&thread).chain(previous_thread.as_ref()));
         Ok(true)
     }
@@ -1485,14 +1560,14 @@ impl Database {
     fn write_message(
         conn: &Connection,
         input: UpsertMessageInput,
-    ) -> Result<(String, Option<String>, Option<i64>), String> {
+    ) -> Result<(String, Option<String>, Option<(i64, String)>), String> {
         Self::write_message_prepared(conn, PreparedMessageWrite::new(input)?)
     }
 
     fn write_message_prepared(
         conn: &Connection,
         prepared: PreparedMessageWrite,
-    ) -> Result<(String, Option<String>, Option<i64>), String> {
+    ) -> Result<(String, Option<String>, Option<(i64, String)>), String> {
         Self::write_message_in_batch(conn, prepared, None)
     }
 
@@ -1500,7 +1575,7 @@ impl Database {
         conn: &Connection,
         prepared: PreparedMessageWrite,
         incoming: Option<&mut BTreeSet<String>>,
-    ) -> Result<(String, Option<String>, Option<i64>), String> {
+    ) -> Result<(String, Option<String>, Option<(i64, String)>), String> {
         let PreparedMessageWrite {
             mut input,
             otp_code,
@@ -1607,9 +1682,9 @@ impl Database {
         } else {
             None
         };
-        let new_inbox_date = (previous.is_none() && gmail_thread.is_none() && input.in_inbox
+        let arrival = (previous.is_none() && gmail_thread.is_none() && input.in_inbox
             && input.is_unread && !input.is_spam && !input.is_trash && !input.is_sent && !input.is_draft)
-            .then_some(input.date);
+            .then(|| (input.date, message_id.clone()));
         let thread_id = match gmail_thread {
             Some(thread) => thread,
             None => resolve_thread_id(
@@ -2093,7 +2168,7 @@ impl Database {
                 && !input.is_trash && !input.is_spam && !input.is_sent && !input.is_draft
             {
                 threads.insert(thread_id.clone());
-                return Ok((thread_id, None, new_inbox_date));
+                return Ok((thread_id, None, arrival));
             }
             threads.remove(&thread_id);
         }
@@ -2107,7 +2182,7 @@ impl Database {
             recompute_thread_aggregates(conn, old, &[])?;
             triage::refresh_thread_triage(conn, old)?;
         }
-        Ok((thread_id, previous_thread, new_inbox_date))
+        Ok((thread_id, previous_thread, arrival))
     }
 
     pub fn save_local_draft(
@@ -4370,6 +4445,8 @@ fn mutate_threads_in(
         &req.thread_ids
     };
     let mut lookup = conn.prepare_cached(&lookup).map_err(|e| e.to_string())?;
+    // Conversations to take out of the archive that are nowhere to be found any more.
+    let mut lost = 0;
     for tid in thread_ids {
         let acc_info: Option<(String, bool)> = lookup
             .query_row(
@@ -4380,6 +4457,13 @@ fn mutate_threads_in(
             .map_err(|e| e.to_string())?;
 
         let Some((account_id, local_only)) = acc_info else {
+            // An IMAP server that has moved the archived mail gives it a new number, and the
+            // conversation a new identifier with it; the note taken then leads to the mail.
+            if req.action == "unarchive" {
+                let ops = undo_sent_archive(conn, tid)?;
+                lost += usize::from(ops.is_empty());
+                created_ops.extend(ops);
+            }
             continue;
         };
 
@@ -4400,7 +4484,20 @@ fn mutate_threads_in(
                 },
                 spam,
             )?;
-            if req.action != "unarchive" || !cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)? {
+            let canceled = req.action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
+            if req.action == "unarchive" && !canceled {
+                let ops = undo_sent_archive(conn, tid)?;
+                if !ops.is_empty() {
+                    created_ops.extend(ops);
+                    continue;
+                }
+            }
+            if req.action == "archive" {
+                remember_archive_origins(conn, tid, spam, now)?;
+            } else if canceled || matches!(req.action.as_str(), "unarchive" | "trash" | "spam" | "notSpam" | "move") {
+                forget_archive_origins(conn, tid)?;
+            }
+            if !canceled {
                 created_ops.push(queue_mutation(conn, &account_id, payload)?);
             }
         }
@@ -4519,8 +4616,159 @@ fn mutate_threads_in(
             recompute_thread_aggregates(conn, tid, &[])?;
         }
     }
+    // An undo that would do nothing says so instead of seeming to have worked.
+    if lost > 0 && lost == thread_ids.len() {
+        return Err("找不到原邮件".into());
+    }
 
     Ok(created_ops)
+}
+
+/// Notes where the messages of an IMAP conversation are before they go to the archive, for
+/// [`undo_sent_archive`]. Gmail and Outlook keep their identifiers when mail moves.
+fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<bool>, now: i64) -> Result<(), String> {
+    const KEPT_FOR: i64 = 24 * 3_600_000;
+    forget_archive_origins(conn, thread_id)?;
+    conn.prepare_cached("DELETE FROM archive_origins WHERE archived_at < ?1")
+        .and_then(|mut stmt| stmt.execute([now - KEPT_FOR]))
+        .map_err(|e| e.to_string())?;
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO archive_origins
+            (thread_id, folder_id, remote_uid, uid_validity, account_id, rfc_message_id, archived_at)
+         SELECT m.thread_id, m.folder_id, m.remote_uid, m.uid_validity, m.account_id, m.rfc_message_id, ?3
+         FROM messages m JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id
+         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND f.role<>'archive' AND f.is_present IS NOT 0
+           AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND trim(m.rfc_message_id)<>''
+           AND NOT (a.provider IN ('gmail','outlook') AND a.auth_method='oauth')",
+    )
+    .and_then(|mut stmt| stmt.execute(params![thread_id, spam, now]))
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn forget_archive_origins(conn: &Connection, thread_id: &str) -> Result<(), String> {
+    conn.prepare_cached("DELETE FROM archive_origins WHERE thread_id=?1")
+        .and_then(|mut stmt| stmt.execute([thread_id]))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Takes a conversation back out of the archive once its move is on the way to the server or
+/// done: every message to the folder it was in. Mail the last sync has read in the archive is
+/// moved by its number there. For the rest the server is asked by Message-ID, since its number
+/// in the archive is not known here yet. Nothing is queued without a note from the archiving.
+fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp>, String> {
+    struct Origin {
+        account: String,
+        folder: String,
+        remote_name: String,
+        in_inbox: bool,
+        uid: i64,
+        epoch: i64,
+        message_id: String,
+    }
+    let origins: Vec<Origin> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT o.account_id, o.folder_id, f.remote_name, f.role='inbox', o.remote_uid, o.uid_validity, o.rfc_message_id
+             FROM archive_origins o JOIN folders f ON f.id=o.folder_id AND f.account_id=o.account_id
+             WHERE o.thread_id=?1 AND f.is_present IS NOT 0
+             ORDER BY f.role='inbox' DESC, o.folder_id, o.remote_uid",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([thread_id], |row| Ok(Origin {
+            account: row.get(0)?, folder: row.get(1)?, remote_name: row.get(2)?, in_inbox: row.get(3)?,
+            uid: row.get(4)?, epoch: row.get(5)?, message_id: row.get(6)?,
+        })).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+    };
+
+    // One operation per folder the mail goes back to, the Inbox first.
+    let mut ops: Vec<(String, MutationOpPayload)> = Vec::new();
+    let mut threads = BTreeSet::new();
+    let mut taken: Vec<String> = Vec::new();
+    for origin in &origins {
+        // Still listed where it was, or read there again under another number.
+        let mut here: Option<(String, String, i64, i64)> = None;
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, thread_id, remote_uid, uid_validity FROM messages
+                 WHERE account_id=?1 AND folder_id=?2 AND rfc_message_id=?3
+                   AND remote_uid IS NOT NULL AND COALESCE(uid_validity,0)>0
+                 ORDER BY remote_uid=?4 AND uid_validity=?5 DESC, remote_uid DESC",
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![origin.account, origin.folder, origin.message_id, origin.uid, origin.epoch], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            }).map_err(|e| e.to_string())?;
+            for row in rows {
+                let row: (String, String, i64, i64) = row.map_err(|e| e.to_string())?;
+                if !taken.contains(&row.0) {
+                    here = Some(row);
+                    break;
+                }
+            }
+        }
+        let mut archived: Option<(String, String, String, i64, i64)> = None;
+        if here.is_none() {
+            let mut stmt = conn.prepare_cached(
+                "SELECT m.id, m.thread_id, f.remote_name, m.remote_uid, m.uid_validity
+                 FROM messages m JOIN folders f ON f.id=m.folder_id
+                 WHERE m.account_id=?1 AND m.rfc_message_id=?2 AND f.role='archive' AND f.is_present IS NOT 0
+                   AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND m.is_trash=0 AND m.is_spam=0
+                 ORDER BY m.remote_uid DESC",
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![origin.account, origin.message_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            }).map_err(|e| e.to_string())?;
+            for row in rows {
+                let row: (String, String, String, i64, i64) = row.map_err(|e| e.to_string())?;
+                if !taken.contains(&row.0) {
+                    archived = Some(row);
+                    break;
+                }
+            }
+        }
+        let position = match ops.iter().position(|(folder, _)| *folder == origin.folder) {
+            Some(position) => position,
+            None => {
+                ops.push((origin.folder.clone(), MutationOpPayload {
+                    // The archive's own slot, so that this waits for a move still under way.
+                    thread_id: thread_id.to_owned(),
+                    action: "unarchive".into(),
+                    target_folder_id: Some(origin.folder.clone()),
+                    ..Default::default()
+                }));
+                ops.len() - 1
+            }
+        };
+        let payload = &mut ops[position].1;
+        if let Some((_, _, folder, uid, epoch)) = &archived {
+            payload.uid_validities.insert(folder.clone(), *epoch);
+            payload.remote_uids.push((folder.clone(), *uid));
+        } else {
+            let (uid, epoch) = here.as_ref().map_or((origin.uid, origin.epoch), |(_, _, uid, epoch)| (*uid, *epoch));
+            payload.uid_validities.insert(origin.remote_name.clone(), epoch);
+            payload.remote_uids.push((origin.remote_name.clone(), uid));
+            payload.rfc_message_ids.push(origin.message_id.clone());
+        }
+        if let Some((id, thread)) = here.map(|(id, thread, ..)| (id, thread)).or(archived.map(|(id, thread, ..)| (id, thread))) {
+            conn.execute("UPDATE messages SET in_inbox=?2 WHERE id=?1", params![id, origin.in_inbox])
+                .map_err(|e| e.to_string())?;
+            taken.push(id);
+            threads.insert((thread, origin.in_inbox));
+        }
+    }
+    let mut created = Vec::with_capacity(ops.len());
+    for (_, payload) in ops {
+        created.push(queue_mutation(conn, &origins[0].account, payload)?);
+    }
+    for (thread, in_inbox) in threads {
+        if in_inbox {
+            conn.execute("UPDATE threads SET in_inbox=1, is_archived=0 WHERE id=?1", [&thread])
+                .map_err(|e| e.to_string())?;
+        }
+        recompute_thread_aggregates(conn, &thread, &[])?;
+    }
+    forget_archive_origins(conn, thread_id)?;
+    Ok(created)
 }
 
 /// Notes where the messages of a conversation are before they go to the Trash. Mail that is

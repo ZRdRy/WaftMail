@@ -129,6 +129,32 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     let shown = super::main_window(cx).is_some_and(|m| window::on_screen(&m));
                     println!("system: after show dock hidden {} window shown {shown}", super::shell::dock_hidden(cx));
                 });
+                // The unread line in the item's menu: the newest unread conversation opens.
+                let selected = |cx: &mut AsyncApp| {
+                    cx.update(|cx| super::main_window(cx)?.handle.read_with(cx, |app, _| app.selected_conversation()).ok().flatten())
+                };
+                let newest = cx.update(|cx| super::system_mut(cx).and_then(|system| system.core.as_ref().and_then(super::notify::newest_unread)));
+                // From another conversation: the sample mailbox may start on that one.
+                let other = cx.update(|cx| {
+                    let query = waftmail_core::ThreadQuery { limit: 10, ..waftmail_core::ThreadQuery::role("inbox") };
+                    let threads = super::system_mut(cx)?.core.as_ref()?.list_threads(&query).ok()?;
+                    threads.into_iter().map(|t| t.id).find(|id| Some(id) != newest.as_ref())
+                });
+                send(SystemEvent::OpenConversation(other.clone()));
+                let started = Instant::now();
+                while selected(cx) != other && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                println!("system: unread before {}", newest.is_some() && other.is_some() && selected(cx) == other);
+                #[cfg(target_os = "macos")]
+                cx.update(|cx| println!("system: chose unread {}", super::shell::choose_in_item_menu(cx, "unread")));
+                #[cfg(not(target_os = "macos"))]
+                send(SystemEvent::OpenNewestUnread);
+                let started = Instant::now();
+                while selected(cx) != newest && started.elapsed() < Duration::from_secs(5) {
+                    wait(cx, 100).await;
+                }
+                println!("system: unread opened {}", selected(cx) == newest);
                 // 写新邮件 in the item's menu: a compose window, the main window staying where
                 // it is.
                 let before = cx.update(|cx| cx.windows().len());
@@ -200,7 +226,7 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                 let log = std::env::var_os("WAFT_NOTIFY_LOG").map(std::path::PathBuf::from);
                 let log_path = log.clone();
                 let lines = move || log.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-                let news = || waftmail_core::NewMail { count: 2, text: "你有新邮件。".into() };
+                let news = || waftmail_core::NewMail { count: 2, text: "你有新邮件。".into(), ..Default::default() };
                 let front = |cx: &mut AsyncApp, front: Option<bool>| {
                     cx.update(|cx| {
                         if let Some(system) = super::system_mut(cx) {
@@ -599,7 +625,7 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                         system.front = Some(false);
                     }
                 });
-                send(SystemEvent::NewMail(waftmail_core::NewMail { count: 2, text: "你有新邮件。".into() }));
+                send(SystemEvent::NewMail(waftmail_core::NewMail { count: 2, text: "你有新邮件。".into(), ..Default::default() }));
                 let read = log.clone();
                 let notified = move || read.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
                 let seen = notified.clone();

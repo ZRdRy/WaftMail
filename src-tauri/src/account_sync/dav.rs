@@ -20,6 +20,12 @@ const NUTSTORE_HOST: &str = "dav.jianguoyun.com";
 const CONNECTION_ERROR: &str = "无法连接 WebDAV，请检查地址和网络";
 const WRITE_ERROR: &str = "无法保存 WebDAV 同步文件";
 const UNSAFE_WRITES: &str = "WebDAV 服务器不支持安全的条件写入";
+/// What a write was for, in the message about the server's answer. The first of each pair is
+/// the backup, the second the disposable file `check_writes` tries the server with.
+const CREATE: [&str; 2] = ["新建同步文件", "新建测试文件"];
+const UPDATE: [&str; 2] = ["更新同步文件", "更新测试文件"];
+const UPLOAD: &str = "上传临时文件";
+const RENAME: &str = "把临时文件改名";
 pub(super) const REMOTE_CHANGED: &str = "WebDAV 上的配置已更新，请重新预览";
 
 pub(super) struct Dav {
@@ -30,6 +36,19 @@ pub(super) struct Dav {
     pinned: bool,
     /// The person started this from settings, so macOS may ask for local network access.
     asks: bool,
+    /// Writes the disposable file of `check_writes`, not the backup.
+    probing: bool,
+}
+
+/// A write the server answered with neither success nor "precondition failed". The status says
+/// what a NAS or the proxy before it objected to (#113).
+fn refused(step: &str, status: StatusCode) -> String {
+    format!("{WRITE_ERROR}（{step}时服务器返回 {}）", status.as_u16())
+}
+
+/// Which of the conditions a server didn't keep.
+fn unsafe_writes(why: &str) -> String {
+    format!("{UNSAFE_WRITES}（{why}）")
 }
 
 #[derive(PartialEq)]
@@ -88,6 +107,7 @@ impl Dav {
             file,
             pinned: false,
             asks: false,
+            probing: false,
         })
     }
 
@@ -193,35 +213,40 @@ impl Dav {
             file: self.collection.join(&filename).map_err(|_| UNSAFE_WRITES)?,
             pinned: self.pinned,
             asks: self.asks,
+            probing: true,
         };
         let first = filename.as_bytes();
         let next = format!("{filename}: updated");
         let next = next.as_bytes();
         let result = async {
             if !probe.write(user, password, None, first.to_vec()).await? {
-                return Err(UNSAFE_WRITES.into());
+                return Err(unsafe_writes("新文件被当作已存在"));
             }
             let old = probe.verify_write(user, password, first).await?;
             if probe.write(user, password, None, next.to_vec()).await? {
-                return Err(UNSAFE_WRITES.into());
+                return Err(unsafe_writes("新建时覆盖了已有文件"));
             }
-            if probe.verify_write(user, password, first).await?.etag != old.etag
-                || !probe
-                    .write(user, password, Some(&old), next.to_vec())
-                    .await?
+            if probe.verify_write(user, password, first).await?.etag != old.etag {
+                return Err(unsafe_writes("文件没变，ETag 变了"));
+            }
+            if !probe
+                .write(user, password, Some(&old), next.to_vec())
+                .await?
             {
-                return Err(UNSAFE_WRITES.into());
+                return Err(unsafe_writes("ETag 正确，更新仍被拒绝"));
             }
             let current = probe.verify_write(user, password, next).await?;
-            if current.etag == old.etag
-                || probe
-                    .write(user, password, Some(&old), first.to_vec())
-                    .await?
+            if current.etag == old.etag {
+                return Err(unsafe_writes("文件变了，ETag 没变"));
+            }
+            if probe
+                .write(user, password, Some(&old), first.to_vec())
+                .await?
             {
-                return Err(UNSAFE_WRITES.into());
+                return Err(unsafe_writes("ETag 过期，更新仍被接受"));
             }
             if probe.verify_write(user, password, next).await?.etag != current.etag {
-                return Err(UNSAFE_WRITES.into());
+                return Err(unsafe_writes("文件没变，ETag 变了"));
             }
             Ok::<(), String>(())
         }
@@ -246,9 +271,12 @@ impl Dav {
         password: &str,
         written: &[u8],
     ) -> Result<RemoteFile, String> {
-        let found = self.read(user, password).await?.ok_or(UNSAFE_WRITES)?;
+        let found = self
+            .read(user, password)
+            .await?
+            .ok_or_else(|| unsafe_writes("写入后读不到文件"))?;
         if found.etag.is_none() {
-            return Err(UNSAFE_WRITES.into());
+            return Err(unsafe_writes("服务器没有提供强 ETag"));
         }
         if found.blob != written {
             return Err(REMOTE_CHANGED.into());
@@ -295,7 +323,12 @@ impl Dav {
             StatusCode::NOT_MODIFIED => return Ok(ConditionalRead::NotModified),
             StatusCode::NOT_FOUND => return Ok(ConditionalRead::Fresh(None)),
             StatusCode::OK => {}
-            _ => return Err("无法读取 WebDAV 同步文件".into()),
+            status => {
+                return Err(format!(
+                    "无法读取 WebDAV 同步文件（服务器返回 {}）",
+                    status.as_u16()
+                ))
+            }
         }
         let etag = response
             .headers()
@@ -351,7 +384,10 @@ impl Dav {
         {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(true),
             StatusCode::PRECONDITION_FAILED => Ok(false),
-            _ => Err(WRITE_ERROR.into()),
+            status => {
+                let steps = if before.is_some() { UPDATE } else { CREATE };
+                Err(refused(steps[usize::from(self.probing)], status))
+            }
         }
     }
 
@@ -376,7 +412,7 @@ impl Dav {
                 uploaded,
                 StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT
             ) {
-                return Err(WRITE_ERROR.into());
+                return Err(refused(UPLOAD, uploaded));
             }
             let publish = self
                 .client
@@ -391,7 +427,7 @@ impl Dav {
                 StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(true),
                 StatusCode::PRECONDITION_FAILED => Ok(false),
                 StatusCode::CONFLICT if self.read(user, password).await?.is_some() => Ok(false),
-                _ => Err(WRITE_ERROR.into()),
+                _ => Err(refused(RENAME, status)),
             }
         }
         .await;

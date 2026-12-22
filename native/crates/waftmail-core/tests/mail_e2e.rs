@@ -349,6 +349,12 @@ fn mail_end_to_end_against_loopback_servers() {
     imap.deliver_to_inbox(mail("m3@example.test", "Frank <frank@example.test>", USER, "Arrived just now", "Hello"));
     wait_for("IDLE mail to sync", || core.list_threads(&inbox).unwrap().iter().any(|t| t.subject == "Arrived just now").then_some(()));
     wait_for("the new-mail event", || (seen(&|e| matches!(e, MailEvent::NewMail(n) if n.count >= 1)) > announced).then_some(()));
+    // It opens the letter that came, and says nothing about it until 显示新邮件详情 is on.
+    let last_news = || {
+        events.lock().unwrap().iter().rev().find_map(|e| if let MailEvent::NewMail(n) = e { Some(n.clone()) } else { None }).unwrap()
+    };
+    let thread_of = |subject: &str| core.list_threads(&inbox).unwrap().into_iter().find(|t| t.subject == subject).map(|t| t.id);
+    assert_eq!((last_news().details, last_news().thread), (None, thread_of("Arrived just now")));
     // Not while a window is in use.
     core.set_window_in_use(true);
     let announced = seen(&|e| matches!(e, MailEvent::NewMail(_)));
@@ -357,6 +363,13 @@ fn mail_end_to_end_against_loopback_servers() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(seen(&|e| matches!(e, MailEvent::NewMail(_))), announced);
     core.set_window_in_use(false);
+    // With 显示新邮件详情: who wrote, about what, and the first words.
+    core.update_settings(|s| s.show_notification_details = true).unwrap();
+    imap.deliver_to_inbox(mail("m5@example.test", "Heidi <heidi@example.test>", USER, "Named in the notification", "See you at noon"));
+    wait_for("the notification with details", || (seen(&|e| matches!(e, MailEvent::NewMail(_))) > announced).then_some(()));
+    let details = waftmail_core::NewMailDetails { title: "Heidi".into(), body: "Named in the notification\nSee you at noon".into() };
+    assert_eq!((last_news().details, last_news().thread), (Some(details), thread_of("Named in the notification")));
+    core.update_settings(|s| s.show_notification_details = false).unwrap();
 
     // A POP3 account.
     let pop_config = ServerConfig {

@@ -106,7 +106,7 @@ pub mod sample;
 mod service;
 // The reader's attachment, export and unsubscribe actions (reader_files.rs).
 mod reader_files;
-pub use reader_files::{attachment_open_warning, message_eml, FileOpener, SavedFile, UnsubscribeOutcome};
+pub use reader_files::{attachment_open_warning, message_eml, unsubscribe_way, FileOpener, SavedFile, UnsubscribeOutcome, UnsubscribeWay};
 mod settings;
 // Mail translation and the AI assistant (translate.rs, ai.rs).
 pub mod assistant;
@@ -140,7 +140,7 @@ pub use api::{
     DATABASE_FILE,
 };
 pub use api::StartupIssue;
-pub use events::{DataChange, Events, MailEvent, NewMail, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
+pub use events::{DataChange, Events, MailEvent, NewMail, NewMailDetails, Subscription, DATA_CHANGED, DELIVERY, NEW_MAIL, SYNC_STATUS};
 pub use service::{
     CredentialStore, LocalStorageInfo, MailOptions, QueuedDelivery, StorageCleanup, DESKTOP_SERVICE, NATIVE_DEV_SERVICE,
 };

@@ -583,6 +583,48 @@ async fn webdav_connection_probe_verifies_conditions_and_removes_its_test_file()
     server.abort();
 }
 
+/// #113: a NAS or the proxy before it that refuses a write is reported with the step and the
+/// status, and a condition that isn't kept with which one.
+#[tokio::test]
+async fn webdav_write_errors_name_the_step_and_what_the_server_answered() {
+    let (url, fixture, server) = server_file("probe-only").await;
+    let dav = Dav::new(url.clone()).unwrap();
+    let password = &secret().password;
+    let check = || async { dav.check_writes("fixture", password).await.unwrap_err() };
+
+    fixture.lock().unwrap().refuse_put = Some((0, "405 Method Not Allowed"));
+    assert_eq!(check().await, "无法保存 WebDAV 同步文件（新建测试文件时服务器返回 405）");
+    // The first two (creating, and creating over it) pass; the update is refused.
+    fixture.lock().unwrap().refuse_put = Some((2, "502 Bad Gateway"));
+    assert_eq!(check().await, "无法保存 WebDAV 同步文件（更新测试文件时服务器返回 502）");
+    assert!(fixture.lock().unwrap().blob.is_none(), "the test file is removed");
+    fixture.lock().unwrap().refuse_put = None;
+
+    fixture.lock().unwrap().weak_etag = true;
+    assert_eq!(check().await, "WebDAV 服务器不支持安全的条件写入（服务器没有提供强 ETag）");
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.weak_etag = false;
+        fixture.blob = None;
+        fixture.ignore_conditions = true;
+    }
+    assert_eq!(check().await, "WebDAV 服务器不支持安全的条件写入（新建时覆盖了已有文件）");
+
+    // The two-step creation (Nutstore's) names its own steps.
+    let nutstore = Dav::nutstore_fixture(url, Dav::new);
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.ignore_conditions = false;
+        fixture.nutstore = true;
+        fixture.refuse_put = Some((0, "507 Insufficient Storage"));
+    }
+    assert_eq!(
+        nutstore.check_writes("fixture", password).await.unwrap_err(),
+        "无法保存 WebDAV 同步文件（上传临时文件时服务器返回 507）"
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn webdav_nutstore_connection_probe_checks_create_and_update_conditions() {
     let (url, fixture, server) = server_file("probe-only").await;
@@ -733,6 +775,8 @@ async fn prepare(dav: &Dav, db: &Database, url: &reqwest::Url) -> Prepared {
 
 #[derive(Default)]
 pub(super) struct Fixture {
+    /// Answers every PUT with this status, once this many have been let through.
+    refuse_put: Option<(usize, &'static str)>,
     pub(super) blob: Option<Vec<u8>>,
     pub(super) uploads: BTreeMap<String, Vec<u8>>,
     etag: u64,
@@ -828,6 +872,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 None => ("404 Not Found", String::new(), vec![]),
             }
+        } else if request.starts_with("PUT ") && matches!(fixture.refuse_put, Some((0, _))) {
+            (fixture.refuse_put.unwrap().1, String::new(), vec![])
         } else if upload && request.starts_with("PUT ") {
             assert!(fixture.nutstore);
             assert!(fixture.uploads.insert(route.to_owned(), body).is_none());
@@ -845,6 +891,9 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                 assert_eq!(headers.get("if-none-match").map(String::as_str), Some("*"));
                 fixture.ignore_conditions || fixture.nutstore || fixture.blob.is_none()
             };
+            if let Some((left, _)) = fixture.refuse_put.as_mut() {
+                *left -= 1;
+            }
             if allowed {
                 if std::mem::take(&mut fixture.drop_next_write) {
                     return;
