@@ -190,3 +190,31 @@ fn a_list_message_is_left_through_its_page_without_a_one_click_header() {
     );
     let _ = std::fs::remove_dir_all(&f.root);
 }
+
+/// #123: what the reader asks about before it leaves a list, by the letter's own headers.
+#[test]
+fn the_reader_knows_how_a_list_would_be_left() {
+    let f = fixture();
+    let raw = |message_id: &str, header: &str| {
+        let list = "List-Unsubscribe: <https://news.lumen.example/unsubscribe?u=1>, <mailto:leave@lumen.example>\r\n";
+        let mail = String::from_utf8(raw_mail(message_id, "Weekly digest", "")).unwrap();
+        assert!(mail.contains(list));
+        mail.replace(list, header).into_bytes()
+    };
+    // One-click needs a public suffix, which `.example` is not.
+    let page = "List-Unsubscribe: <https://lists.example.com/unsubscribe?u=1>\r\n";
+    let one_click = format!("{page}List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n");
+    let way = |uid: i64, header: &str| {
+        let id = store(&f.core, uid, &raw(&format!("way-{uid}@lumen.example"), header));
+        let mut message = f.core.database().get_message_for_security(&id).unwrap().unwrap();
+        let ordinary = unsubscribe_way(&message);
+        message.is_spam = true;
+        (ordinary, unsubscribe_way(&message))
+    };
+    // Junk mail never gets the one-click request; its page is still there to be looked at.
+    assert_eq!(way(11, &one_click), (Some(UnsubscribeWay::OneClick), Some(UnsubscribeWay::Page)));
+    assert_eq!(way(12, page), (Some(UnsubscribeWay::Page), Some(UnsubscribeWay::Page)));
+    assert_eq!(way(13, "List-Unsubscribe: <mailto:leave@lumen.example>\r\n").0, Some(UnsubscribeWay::Mail));
+    assert_eq!(way(14, "").0, None);
+    let _ = std::fs::remove_dir_all(&f.root);
+}

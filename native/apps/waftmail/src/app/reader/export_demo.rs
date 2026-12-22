@@ -240,6 +240,21 @@ fn newest_toast(app: &WaftApp, starts: &str) -> Option<String> {
     app.toast_titles().into_iter().rev().find(|t| t.starts_with(starts))
 }
 
+/// The labels of 更多's unsubscribe entries, as the menu lists them.
+fn unsubscribe_labels(app: &WaftApp) -> Vec<String> {
+    app.unsubscribe_menu_entries()
+        .iter()
+        .filter_map(|e| if let Entry::Item(i) = e { Some(i.label.clone()) } else { None })
+        .collect()
+}
+
+/// Waits for the test to say what its mail server has done (a file it leaves beside the
+/// downloads): the window can't see the server.
+async fn server_did(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, scratch: &Path, what: &str) -> Step<()> {
+    let note = scratch.join(what);
+    wait_for(this, cx, &format!("the server says: {what}"), 60, |_, _, _| note.exists().then_some(())).await
+}
+
 /// The newest message of the open conversation, once both are shown, it has its security
 /// verdict, and its body is laid out with the remote pictures it asked for answered (laid out
 /// without a frame while the window is covered). With how many it asked for.
@@ -487,11 +502,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
         return Err(format!("在访达中显示 should select the three files: {selected}"));
     }
 
-    // 8. 打开退订页面 (offered for the https address) and the 退订 chip: both through the link
-    //    check, to the list's page.
-    let offered = this.update(cx, |app, _| app.unsubscribe_menu_entry().is_some()).map_err(gone)?;
-    if !offered {
-        return Err("打开退订页面 is not offered".into());
+    // 8. A list with a page only: 更多 offers 打开退订页面 and no 退订. The page, from the menu or
+    //    as 退订's answer (when the stored verdict rules one-click out), goes through the link
+    //    check.
+    let offered = this.update(cx, |app, _| unsubscribe_labels(app)).map_err(gone)?;
+    if offered != ["打开退订页面"] {
+        return Err(format!("a list with a page only is offered {offered:?}"));
     }
     let page = format!("open: {UNSUBSCRIBE}");
     act(this, cx, FileAction::OpenUnsubscribePage)?;
@@ -503,51 +519,95 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     })
     .await?;
     act(this, cx, FileAction::Unsubscribe(last.id.clone()))?;
-    let working = this.update(cx, |app, _| app.unsubscribe_chip_busy(&last.id)).map_err(gone)?;
+    let working = this.update(cx, |app, _| app.unsubscribing(&last.id)).map_err(gone)?;
     println!("[reader-export-e2e] 退订 working at once: {working}");
     wait_for(this, cx, "退订 opens the page", 30, |app, window, cx| {
         if let Some(title) = accept_confirm(app, window, cx) {
             println!("[reader-export-e2e] the link check asked: {title}");
         }
-        (count(&page) == 2 && !app.unsubscribe_chip_busy(&last.id)).then_some(())
+        (count(&page) == 2 && !app.unsubscribing(&last.id)).then_some(())
     })
     .await?;
     if !working {
-        return Err("the 退订 chip did not show it was working".into());
+        return Err("退订 was not at work".into());
     }
 
-    // 9. The 退订 chip with one-click (RFC 8058): one POST to the list's site (the test's loopback
-    //    server, which checks it), then the conversation archived and 已退订，邮件已归档 with 撤销,
-    //    which brings it back. Nothing is opened.
+    // 9. 退订 with one-click (RFC 8058): asked first, 取消 focused, and nothing sent by asking.
+    //    Once answered, one POST to the list's site (the test's loopback server, which checks
+    //    there was only one), then the conversation archived and 已退订，邮件已归档 with 撤销. The
+    //    mail server has moved the message by the time 撤销 is pressed (#115), and moves it back.
+    //    Nothing is opened.
     let digest = show(this, cx, ONE_CLICK_SUBJECT).await?;
     let verdict = digest.security_analysis.as_ref().map(|a| a.risk_level.clone()).unwrap_or_default();
     println!("[reader-export-e2e] {ONE_CLICK_SUBJECT} ({verdict}): one-click {:?}", digest.list_unsubscribe_post);
     let opened_before = captured_opens().len();
-    act(this, cx, FileAction::Unsubscribe(digest.id.clone()))?;
-    let working = this.update(cx, |app, _| app.unsubscribe_chip_busy(&digest.id)).map_err(gone)?;
+    let offered = this.update(cx, |app, _| unsubscribe_labels(app)).map_err(gone)?;
+    if offered != ["退订", "打开退订页面"] {
+        return Err(format!("a one-click list is offered {offered:?}"));
+    }
+    act(this, cx, FileAction::AskUnsubscribe(digest.id.clone()))?;
+    let asked = this
+        .update(cx, |app, cx| {
+            cx.notify();
+            app.confirm.take().map(|c| (c.title, c.focused, c.rows))
+        })
+        .map_err(gone)?;
+    let Some((question, 0, rows)) = asked else { return Err(format!("退订 did not ask with 取消 focused: {asked:?}")) };
+    if this.update(cx, |app, _| app.unsubscribing(&digest.id)).map_err(gone)? {
+        return Err("退订 was at work before it was answered".into());
+    }
+    println!("[reader-export-e2e] unsubscribe asked: {question} {rows:?}");
+    act(this, cx, FileAction::AskUnsubscribe(digest.id.clone()))?;
+    let (accepted, working) = this
+        .update_in(cx, |app, window, cx| {
+            let accepted = accept_confirm(app, window, cx).is_some();
+            (accepted, app.unsubscribing(&digest.id) && newest_toast(app, "正在退订…").is_some())
+        })
+        .map_err(gone)?;
+    if !accepted {
+        return Err("退订 did not ask again".into());
+    }
     // Whatever it ends in: a toast of its own, or a page opened (not one-click after all).
     let title = wait_for(this, cx, "已退订", 30, |app, _, _| {
         let opened = (captured_opens().len() > opened_before).then(|| format!("{:?}", &captured_opens()[opened_before..]));
-        newest_toast(app, "已退订").or_else(|| newest_toast(app, "未能直接退订")).or(opened).filter(|_| !app.unsubscribe_chip_busy(&digest.id))
+        newest_toast(app, "已退订").or_else(|| newest_toast(app, "未能直接退订")).or(opened).filter(|_| !app.unsubscribing(&digest.id))
     })
     .await?;
     if title != "已退订，邮件已归档" || !working {
         return Err(format!("one-click ended in {title:?} (working at once: {working}), not 已退订，邮件已归档"));
     }
+    if this.update(cx, |app, _| newest_toast(app, "正在退订…").is_some()).map_err(gone)? {
+        return Err("正在退订… stayed beside its outcome".into());
+    }
     wait_for(this, cx, "the digest is archived", 10, |app, _, _| (!listed(app, ONE_CLICK_SUBJECT)).then_some(())).await?;
-    let label = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
+    // The toast is held, as by a pointer over it, until the server has moved the message.
+    let scratch = core.data_dir().join("reader-export-e2e");
+    this.update(cx, |app, cx| app.set_toasts_hovered(true, cx)).map_err(gone)?;
+    server_did(this, cx, &scratch, "archived-on-server").await?;
+    let label = this
+        .update_in(cx, |app, window, cx| {
+            let label = app.press_newest_toast_action(window, cx);
+            app.set_toasts_hovered(false, cx);
+            label
+        })
+        .map_err(gone)?;
     if label.as_deref() != Some("撤销") {
         return Err(format!("the toast's button is {label:?}, not 撤销"));
     }
     wait_for(this, cx, "撤销 brings the digest back", 20, |app, _, _| listed(app, ONE_CLICK_SUBJECT).then_some(())).await?;
+    server_did(this, cx, &scratch, "back-on-server").await?;
     if captured_opens().len() != opened_before {
         return Err(format!("one-click opened something: {:?}", &captured_opens()[opened_before..]));
     }
     println!("[reader-export-e2e] one-click: {title}, pressed {label:?}, back in the inbox");
 
-    // 10. The 退订 chip of a list that is left by mail: a new message from the receiving account
+    // 10. 退订 of a list that is left by mail: a new message from the receiving account
     //     to the list's address, with its subject and body (`openCompose`), nothing sent.
     let notes = show(this, cx, MAILTO_SUBJECT).await?;
+    let offered = this.update(cx, |app, _| unsubscribe_labels(app)).map_err(gone)?;
+    if offered != ["退订"] {
+        return Err(format!("a list left by mail is offered {offered:?}"));
+    }
     let before = this.update(cx, |_, cx| crate::compose::open_windows(cx)).map_err(gone)?;
     act(this, cx, FileAction::Unsubscribe(notes.id.clone()))?;
     let handle = wait_for(this, cx, "退订 opens a message to the list", 20, |_, _, cx| {

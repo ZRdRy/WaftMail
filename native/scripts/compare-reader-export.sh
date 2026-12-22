@@ -25,7 +25,8 @@ if [ -z "${WAFT_EXPORT_REFDIR:-}" ]; then
   abs=$(mkdir -p "$refdir" && cd "$refdir" && pwd)
   (cd .. && node native/scripts/export-ui-reference.mjs "$abs" t01 "${demos[@]}" >/dev/null)
 fi
-# The attachment cards and the 退订 chip are in every demo (behind a scrim in the modal ones).
+# The attachment cards are in every demo (behind a scrim in the modal ones). The React window has
+# a 退订 chip beside the sender; here 退订 is in the menu, so reader-head and menu differ by it.
 regions_of() {
   case "$1" in
     reader-export-menu) echo "menu:1036,50,230,462 attachments:612,216,488,90 reader-head:588,52,692,160" ;;

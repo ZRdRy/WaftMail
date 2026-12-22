@@ -3,9 +3,9 @@
 //! loopback IMAP server, whose newest message has a picture, a program and a PDF attached, a
 //! `cid:` picture, a remote picture from a loopback HTTPS server and a List-Unsubscribe header.
 //! The window goes through 下载邮件正文 (.eml), 查看导出正文, 导出为 PDF / 打印, the image preview,
-//! the risk question, 全部保存 and 在访达中显示, 打开退订页面 and the 退订 chip; this test then checks
+//! the risk question, 全部保存 and 在访达中显示, 打开退订页面 and 退订; this test then checks
 //! the files it left in its own Downloads stand-in, the PDF (pages, text, pictures), what the
-//! picture server was asked, and what would have been opened. Then the 退订 chip of two more
+//! picture server was asked, and what would have been opened. Then 退订 of two more
 //! newsletters: one with one-click (RFC 8058), whose POST this test's loopback site for the
 //! list receives and checks (the window sends it there through WAFT_TEST_ONE_CLICK_ADDR, a
 //! test-build-only hook of waftmail-core's `test-support`), and one left by mail, whose message
@@ -40,6 +40,7 @@ const UNSUBSCRIBE: &str = "https://lumen-news.example/unsubscribe?u=42";
 /// The newsletter with one-click: a registered public name (one-click is only sent to one),
 /// which this test's site answers on 127.0.0.1.
 const ONE_CLICK_SUBJECT: &str = "Lumen weekly digest";
+const DIGEST_ID: &str = "digest-7@lists.example.com";
 const ONE_CLICK_HOST: &str = "lists.example.com";
 const ONE_CLICK: &str = "https://lists.example.com/unsubscribe/one-click?u=7";
 /// The newsletter left by mail (`mailto:` only).
@@ -224,7 +225,7 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     folders[0].add(newest(&now.to_rfc2822(), &remote, &logo, &photo), &[]);
     let earlier_by = |hours: i64| (now - chrono::Duration::hours(hours)).to_rfc2822();
     let digest_from = "Lumen Digest <digest@lists.example.com>";
-    folders[0].add(newsletter("digest-7@lists.example.com", digest_from, ONE_CLICK_SUBJECT, &earlier_by(3), ONE_CLICK, true), &[]);
+    folders[0].add(newsletter(DIGEST_ID, digest_from, ONE_CLICK_SUBJECT, &earlier_by(3), ONE_CLICK, true), &[]);
     let notes_from = "Lumen News <news@lumen-news.example>";
     folders[0].add(newsletter("notes-3@lumen-news.example", notes_from, MAILTO_SUBJECT, &earlier_by(4), MAILTO, false), &[]);
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
@@ -257,7 +258,22 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
         })
     };
     let started = Instant::now();
+    // The window waits for these before it presses 撤销 and before it goes on: the digest moved to
+    // the archive by the server, and moved back.
+    let digest_in = |folder: &str| {
+        let state = imap.state.lock().unwrap();
+        state.folder(folder).is_some_and(|f| f.messages.iter().any(|m| String::from_utf8_lossy(&m.raw).contains(DIGEST_ID)))
+    };
+    let note = |name: &str| std::fs::write(data.join("reader-export-e2e").join(name), b"").unwrap();
+    let (mut archived, mut back) = (false, false);
     let status = loop {
+        if !archived && digest_in("Archive") {
+            archived = true;
+            note("archived-on-server");
+        } else if archived && !back && digest_in("INBOX") && !digest_in("Archive") {
+            back = true;
+            note("back-on-server");
+        }
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
@@ -318,7 +334,7 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
 
     // What would have been opened: the program once, after the question; the PDF once; the
     // picture never (it was previewed). 在访达中显示 the picture, then the three saved by 全部保存.
-    // The unsubscribe page twice (the menu and the chip), and nothing else.
+    // The unsubscribe page twice (its own entry, then 退订 answered with it), and nothing else.
     let would: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("[reader-files] would ")).collect();
     let files: Vec<&str> = would.iter().filter_map(|w| w.strip_prefix("open-file: ")).collect();
     assert_eq!(files.len(), 2, "{would:?}");
@@ -336,9 +352,9 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
     assert_eq!(pages_opened, [UNSUBSCRIBE, UNSUBSCRIBE], "{would:?}");
     assert_eq!(would.len(), 6, "{would:?}");
 
-    // The 退订 chip with one-click: exactly one RFC 8058 request to the list's address (a POST
+    // 退订 with one-click, asked twice and answered once: exactly one RFC 8058 request to the list's address (a POST
     // of `List-Unsubscribe=One-Click`, form-encoded, without cookies, Referer or credentials),
-    // then archived with 撤销; and the chip of the list left by mail: the message prepared from
+    // then archived with 撤销; and 退订 of the list left by mail: the message prepared from
     // the receiving account to the list's address, discarded, nothing sent.
     let requests = one_click_seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:#?}");
@@ -351,6 +367,12 @@ fn the_reader_exports_prints_and_opens_files_as_the_app_does() {
         assert_eq!(request.header(private), None, "{private}: {request:#?}");
     }
     assert!(lines.iter().any(|l| l.starts_with(&format!("[reader-export-e2e] {ONE_CLICK_SUBJECT} (safe): one-click "))), "{lines:#?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("[reader-export-e2e] unsubscribe asked: 退订这个发件人的邮件？ [(\"发件人\", \"Lumen Digest <digest@lists.example.com>\")]")),
+        "{lines:#?}"
+    );
+    // 撤销 was pressed after the server had archived the message, and brought it back there too.
+    assert!(archived && back, "archived on the server: {archived}, back: {back}");
     assert!(lines.iter().any(|l| l == "[reader-export-e2e] one-click: 已退订，邮件已归档, pressed Some(\"撤销\"), back in the inbox"), "{lines:#?}");
     let mailto = line_after(&lines, "[reader-export-e2e] mailto: ").expect("the message to the list");
     assert!(mailto.starts_with("to [\"leave-notes@lumen-news.example\"] subject \"Unsubscribe notes\" "), "{mailto}");

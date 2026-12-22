@@ -403,7 +403,7 @@ impl WaftApp {
         Some(label)
     }
 
-    fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         // Sonner's `onMouseLeave` keeps the stack expanded while the pointer is down on it.
         if self.toaster.hovered == hovered || (!hovered && self.toaster.pressed) {
             return;

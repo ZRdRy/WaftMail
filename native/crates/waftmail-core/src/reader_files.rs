@@ -111,6 +111,30 @@ impl Core {
     }
 }
 
+/// How 退订 leaves the list that sent a message (`mail::unsubscribe::plan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsubscribeWay {
+    /// One request sent for the user, which can't be taken back.
+    OneClick,
+    /// The list's page, opened through the link check.
+    Page,
+    /// A message to the list, prepared for the user to send.
+    Mail,
+}
+
+/// What [`Core::unsubscribe_message`] would do for `message` by what is known of it here, so
+/// the reader can ask before a request is sent. Without a verdict yet it counts as ordinary
+/// mail: the reader then asks, and the command decides again by the stored verdict.
+pub fn unsubscribe_way(message: &crate::models::MessageDetail) -> Option<UnsubscribeWay> {
+    use crate::mail::unsubscribe::{plan, Plan};
+    let risk = message.security_analysis.as_ref().map_or("safe", |a| a.risk_level.as_str());
+    Some(match plan(message, risk)? {
+        Plan::OneClick(_) => UnsubscribeWay::OneClick,
+        Plan::Page(_) => UnsubscribeWay::Page,
+        Plan::Mail(_) => UnsubscribeWay::Mail,
+    })
+}
+
 /// Test builds only (feature `test-support`): with `WAFT_TEST_ONE_CLICK_ADDR=127.0.0.1:PORT`,
 /// the one-click request of a message that qualifies for one goes to that loopback server, so
 /// the app's end-to-end test (apps/waftmail/tests/reader_export_e2e.rs) can answer it.
