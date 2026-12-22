@@ -127,6 +127,7 @@ fn is_review_reason(error: &str) -> bool {
         imap::MOVE_UNSUPPORTED,
         imap::MOVE_TARGET_UNCLEAR,
         imap::ARCHIVE_CREATE_FAILED,
+        imap::ARCHIVED_NOT_FOUND,
         imap::CHANGED_FOLDER,
         MISSING_TARGET,
     ]

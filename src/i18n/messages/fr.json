@@ -956,6 +956,7 @@
   "有 {0} 项邮件操作需要你处理：{1}": "{0} actions sur les e-mails nécessitent votre attention : {1}",
   "去处理": "Vérifier",
   "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。": "Le serveur de messagerie n'a pas de dossier d'archive et sa création a échoué. L'archivage est suspendu.",
+  "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。": "Le message à remettre en place est introuvable dans le dossier d'archive. Déplacez-le manuellement depuis ce dossier.",
   "IMAP 创建归档文件夹超时": "Délai dépassé lors de la création du dossier d'archive IMAP",
   "无法确认唯一的系统文件夹，移动已暂停。": "Impossible d'identifier un seul dossier système correspondant. Le déplacement est suspendu.",
   "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。": "Cette boîte ne permet pas encore de déplacer les e-mails en toute sécurité. Utilisez sa version web.",

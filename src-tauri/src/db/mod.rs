@@ -92,8 +92,9 @@ pub struct MutationOpPayload {
     pub provider_msg_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Message-IDs of mail being restored. An IMAP server gives mail a new number when it
-    /// moves to the Trash; until the next sync has read it, this is how it is found there.
+    /// Message-IDs of mail being restored or taken back out of the archive. An IMAP server
+    /// gives mail a new number when it moves; until the next sync has read it in the Trash or
+    /// the archive, this is how it is found there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rfc_message_ids: Vec<String>,
 }
@@ -4370,6 +4371,8 @@ fn mutate_threads_in(
         &req.thread_ids
     };
     let mut lookup = conn.prepare_cached(&lookup).map_err(|e| e.to_string())?;
+    // Conversations to take out of the archive that are nowhere to be found any more.
+    let mut lost = 0;
     for tid in thread_ids {
         let acc_info: Option<(String, bool)> = lookup
             .query_row(
@@ -4380,6 +4383,13 @@ fn mutate_threads_in(
             .map_err(|e| e.to_string())?;
 
         let Some((account_id, local_only)) = acc_info else {
+            // An IMAP server that has moved the archived mail gives it a new number, and the
+            // conversation a new identifier with it; the note taken then leads to the mail.
+            if req.action == "unarchive" {
+                let ops = undo_sent_archive(conn, tid)?;
+                lost += usize::from(ops.is_empty());
+                created_ops.extend(ops);
+            }
             continue;
         };
 
@@ -4400,7 +4410,20 @@ fn mutate_threads_in(
                 },
                 spam,
             )?;
-            if req.action != "unarchive" || !cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)? {
+            let canceled = req.action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
+            if req.action == "unarchive" && !canceled {
+                let ops = undo_sent_archive(conn, tid)?;
+                if !ops.is_empty() {
+                    created_ops.extend(ops);
+                    continue;
+                }
+            }
+            if req.action == "archive" {
+                remember_archive_origins(conn, tid, spam, now)?;
+            } else if canceled || matches!(req.action.as_str(), "unarchive" | "trash" | "spam" | "notSpam" | "move") {
+                forget_archive_origins(conn, tid)?;
+            }
+            if !canceled {
                 created_ops.push(queue_mutation(conn, &account_id, payload)?);
             }
         }
@@ -4519,8 +4542,159 @@ fn mutate_threads_in(
             recompute_thread_aggregates(conn, tid, &[])?;
         }
     }
+    // An undo that would do nothing says so instead of seeming to have worked.
+    if lost > 0 && lost == thread_ids.len() {
+        return Err("找不到原邮件".into());
+    }
 
     Ok(created_ops)
+}
+
+/// Notes where the messages of an IMAP conversation are before they go to the archive, for
+/// [`undo_sent_archive`]. Gmail and Outlook keep their identifiers when mail moves.
+fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<bool>, now: i64) -> Result<(), String> {
+    const KEPT_FOR: i64 = 24 * 3_600_000;
+    forget_archive_origins(conn, thread_id)?;
+    conn.prepare_cached("DELETE FROM archive_origins WHERE archived_at < ?1")
+        .and_then(|mut stmt| stmt.execute([now - KEPT_FOR]))
+        .map_err(|e| e.to_string())?;
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO archive_origins
+            (thread_id, folder_id, remote_uid, uid_validity, account_id, rfc_message_id, archived_at)
+         SELECT m.thread_id, m.folder_id, m.remote_uid, m.uid_validity, m.account_id, m.rfc_message_id, ?3
+         FROM messages m JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id
+         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND f.role<>'archive' AND f.is_present IS NOT 0
+           AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND trim(m.rfc_message_id)<>''
+           AND NOT (a.provider IN ('gmail','outlook') AND a.auth_method='oauth')",
+    )
+    .and_then(|mut stmt| stmt.execute(params![thread_id, spam, now]))
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn forget_archive_origins(conn: &Connection, thread_id: &str) -> Result<(), String> {
+    conn.prepare_cached("DELETE FROM archive_origins WHERE thread_id=?1")
+        .and_then(|mut stmt| stmt.execute([thread_id]))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Takes a conversation back out of the archive once its move is on the way to the server or
+/// done: every message to the folder it was in. Mail the last sync has read in the archive is
+/// moved by its number there. For the rest the server is asked by Message-ID, since its number
+/// in the archive is not known here yet. Nothing is queued without a note from the archiving.
+fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp>, String> {
+    struct Origin {
+        account: String,
+        folder: String,
+        remote_name: String,
+        in_inbox: bool,
+        uid: i64,
+        epoch: i64,
+        message_id: String,
+    }
+    let origins: Vec<Origin> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT o.account_id, o.folder_id, f.remote_name, f.role='inbox', o.remote_uid, o.uid_validity, o.rfc_message_id
+             FROM archive_origins o JOIN folders f ON f.id=o.folder_id AND f.account_id=o.account_id
+             WHERE o.thread_id=?1 AND f.is_present IS NOT 0
+             ORDER BY f.role='inbox' DESC, o.folder_id, o.remote_uid",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([thread_id], |row| Ok(Origin {
+            account: row.get(0)?, folder: row.get(1)?, remote_name: row.get(2)?, in_inbox: row.get(3)?,
+            uid: row.get(4)?, epoch: row.get(5)?, message_id: row.get(6)?,
+        })).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+    };
+
+    // One operation per folder the mail goes back to, the Inbox first.
+    let mut ops: Vec<(String, MutationOpPayload)> = Vec::new();
+    let mut threads = BTreeSet::new();
+    let mut taken: Vec<String> = Vec::new();
+    for origin in &origins {
+        // Still listed where it was, or read there again under another number.
+        let mut here: Option<(String, String, i64, i64)> = None;
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, thread_id, remote_uid, uid_validity FROM messages
+                 WHERE account_id=?1 AND folder_id=?2 AND rfc_message_id=?3
+                   AND remote_uid IS NOT NULL AND COALESCE(uid_validity,0)>0
+                 ORDER BY remote_uid=?4 AND uid_validity=?5 DESC, remote_uid DESC",
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![origin.account, origin.folder, origin.message_id, origin.uid, origin.epoch], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            }).map_err(|e| e.to_string())?;
+            for row in rows {
+                let row: (String, String, i64, i64) = row.map_err(|e| e.to_string())?;
+                if !taken.contains(&row.0) {
+                    here = Some(row);
+                    break;
+                }
+            }
+        }
+        let mut archived: Option<(String, String, String, i64, i64)> = None;
+        if here.is_none() {
+            let mut stmt = conn.prepare_cached(
+                "SELECT m.id, m.thread_id, f.remote_name, m.remote_uid, m.uid_validity
+                 FROM messages m JOIN folders f ON f.id=m.folder_id
+                 WHERE m.account_id=?1 AND m.rfc_message_id=?2 AND f.role='archive' AND f.is_present IS NOT 0
+                   AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND m.is_trash=0 AND m.is_spam=0
+                 ORDER BY m.remote_uid DESC",
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![origin.account, origin.message_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            }).map_err(|e| e.to_string())?;
+            for row in rows {
+                let row: (String, String, String, i64, i64) = row.map_err(|e| e.to_string())?;
+                if !taken.contains(&row.0) {
+                    archived = Some(row);
+                    break;
+                }
+            }
+        }
+        let position = match ops.iter().position(|(folder, _)| *folder == origin.folder) {
+            Some(position) => position,
+            None => {
+                ops.push((origin.folder.clone(), MutationOpPayload {
+                    // The archive's own slot, so that this waits for a move still under way.
+                    thread_id: thread_id.to_owned(),
+                    action: "unarchive".into(),
+                    target_folder_id: Some(origin.folder.clone()),
+                    ..Default::default()
+                }));
+                ops.len() - 1
+            }
+        };
+        let payload = &mut ops[position].1;
+        if let Some((_, _, folder, uid, epoch)) = &archived {
+            payload.uid_validities.insert(folder.clone(), *epoch);
+            payload.remote_uids.push((folder.clone(), *uid));
+        } else {
+            let (uid, epoch) = here.as_ref().map_or((origin.uid, origin.epoch), |(_, _, uid, epoch)| (*uid, *epoch));
+            payload.uid_validities.insert(origin.remote_name.clone(), epoch);
+            payload.remote_uids.push((origin.remote_name.clone(), uid));
+            payload.rfc_message_ids.push(origin.message_id.clone());
+        }
+        if let Some((id, thread)) = here.map(|(id, thread, ..)| (id, thread)).or(archived.map(|(id, thread, ..)| (id, thread))) {
+            conn.execute("UPDATE messages SET in_inbox=?2 WHERE id=?1", params![id, origin.in_inbox])
+                .map_err(|e| e.to_string())?;
+            taken.push(id);
+            threads.insert((thread, origin.in_inbox));
+        }
+    }
+    let mut created = Vec::with_capacity(ops.len());
+    for (_, payload) in ops {
+        created.push(queue_mutation(conn, &origins[0].account, payload)?);
+    }
+    for (thread, in_inbox) in threads {
+        if in_inbox {
+            conn.execute("UPDATE threads SET in_inbox=1, is_archived=0 WHERE id=?1", [&thread])
+                .map_err(|e| e.to_string())?;
+        }
+        recompute_thread_aggregates(conn, &thread, &[])?;
+    }
+    forget_archive_origins(conn, thread_id)?;
+    Ok(created)
 }
 
 /// Notes where the messages of a conversation are before they go to the Trash. Mail that is

@@ -3999,6 +3999,175 @@ fn unarchive_keeps_an_imap_archive_under_review_or_with_a_newer_action_or_target
     }
 }
 
+/// A mail server that keeps its mail: moves give it a new number in the other folder, and a
+/// search only finds what is there. `INBOX` starts with 7, `Sent Messages` with 3.
+fn moving_server() -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    use std::collections::BTreeMap;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (client, wire) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(async move {
+        let (read, mut write) = tokio::io::split(wire);
+        let mut lines = BufReader::new(read).lines();
+        let mut commands = Vec::new();
+        let mut next = 40;
+        let mut selected = String::new();
+        let mut mail: BTreeMap<(String, u32), &str> = BTreeMap::from([
+            (("INBOX".to_owned(), 7), "<digest-7@example.invalid>"),
+            (("Sent Messages".to_owned(), 3), "<answer-3@example.invalid>"),
+        ]);
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let (tag, cmd) = line.split_once(' ').unwrap();
+            commands.push(cmd.to_owned());
+            let mut reply = String::new();
+            let quoted = |text: &str| text.trim().trim_matches('"').to_owned();
+            if cmd.starts_with("LIST ") {
+                for name in ["INBOX", "Sent Messages", "Drafts", "Deleted Messages", "Archive"] {
+                    reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
+                }
+            } else if cmd == "CAPABILITY" {
+                reply.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n");
+            } else if let Some(name) = cmd.strip_prefix("SELECT ") {
+                selected = quoted(name);
+                reply.push_str("* 1 EXISTS\r\n* OK [UIDVALIDITY 10] epoch\r\n* OK [UIDNEXT 60] next\r\n");
+            } else if let Some(query) = cmd.strip_prefix("UID SEARCH ") {
+                let found = mail.iter().filter(|((folder, uid), id)| *folder == selected && match query.strip_prefix("UID ") {
+                    Some(uids) => uids.split(',').any(|wanted| wanted.parse() == Ok(*uid)),
+                    None => quoted(query.trim_start_matches("HEADER Message-ID ")) == **id,
+                }).map(|((_, uid), _)| uid.to_string()).collect::<Vec<_>>();
+                reply += &format!("* SEARCH {}\r\n", found.join(" "));
+            } else if let Some(rest) = cmd.strip_prefix("UID MOVE ") {
+                let (uids, target) = rest.split_once(' ').unwrap();
+                for uid in uids.split(',') {
+                    if let Some(id) = mail.remove(&(selected.clone(), uid.parse().unwrap())) {
+                        next += 1;
+                        mail.insert((quoted(target), next), id);
+                    }
+                }
+            }
+            reply += &format!("{tag} OK done\r\n");
+            write.write_all(reply.as_bytes()).await.unwrap();
+        }
+        // Where everything ended up, after the commands.
+        commands.extend(mail.into_iter().map(|((folder, _), id)| format!("ends in {folder}: {id}")));
+        commands
+    });
+    (Box::new(client), task)
+}
+
+/// Undoing an archive the server has already carried out, at each point of the sync that
+/// follows: before any folder was read again, between the Inbox and the archive, and after.
+#[tokio::test]
+async fn an_archive_the_server_has_done_is_undone_wherever_the_sync_has_got_to() {
+    for reached in ["nothing", "inbox", "archive"] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "undo-late", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = account.id.clone();
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let sent = db.upsert_catalog_folder(&a, "Sent Messages", "Sent Messages", "sent", None, 20, None, None).unwrap();
+        let archive = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+        // The conversation has the user's own answer in it, which is archived along with it.
+        let thread = inbox_message(&db, &a, 7, "digest");
+        let mut answer = source(&a, &sent, 10, "digest");
+        answer.id = format!("{sent}:10:3");
+        answer.rfc_message_id = "<answer-3@example.invalid>".into();
+        answer.in_reply_to = "<digest-7@example.invalid>".into();
+        answer.remote_uid = Some(3);
+        answer.is_sent = true;
+        answer.in_inbox = false;
+        assert_eq!(db.upsert_message(answer).unwrap(), thread, "{reached}");
+
+        let (stream, server) = moving_server();
+        let mut session = Some(archive_session(stream).await);
+        assert_eq!(mutate_inbox_thread(&db, &thread, "archive").len(), 1, "{reached}");
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{reached}");
+
+        // The sync: gone from the Inbox (and Sent), then read again in the archive.
+        if reached != "nothing" {
+            db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+        }
+        if reached == "archive" {
+            db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();
+            for (uid, id, reply) in [(41, "<digest-7@example.invalid>", ""), (42, "<answer-3@example.invalid>", "<digest-7@example.invalid>")] {
+                let mut moved = source(&a, &archive, 10, "digest");
+                moved.id = format!("{archive}:10:{uid}");
+                moved.rfc_message_id = id.into();
+                moved.in_reply_to = reply.into();
+                moved.remote_uid = Some(uid);
+                moved.in_inbox = false;
+                assert_ne!(db.upsert_message(moved).unwrap(), thread, "read again as a new conversation");
+            }
+            assert!(db.get_thread_detail(&thread).unwrap().is_none());
+        }
+
+        let ops = mutate_inbox_thread(&db, &thread, "unarchive");
+        let targets: Vec<_> = ops.iter().map(|op| payload_of(op).target_folder_id.unwrap()).collect();
+        assert_eq!(targets, [format!("{a}:inbox"), sent.clone()], "{reached}: the Inbox first, the answer back to Sent");
+        if reached == "archive" {
+            assert_eq!(listed(&db, &a, "inbox", None).len(), 1, "listed in the Inbox at once");
+        }
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        drop(session);
+        let commands = server.await.unwrap();
+        let ends: Vec<_> = commands.iter().filter(|c| c.starts_with("ends in ")).cloned().collect();
+        assert_eq!(ends, [
+            "ends in INBOX: <digest-7@example.invalid>",
+            "ends in Sent Messages: <answer-3@example.invalid>",
+        ], "{reached}: {commands:?}");
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{reached}");
+
+        // Undone once. Pressed again with nothing left to undo, it says so.
+        if reached == "inbox" {
+            db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();
+            let again = db.mutate_thread_scope(&ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: "unarchive".into(), target_folder_id: None, snooze_until: None,
+            }, Some(false));
+            assert_eq!(again.unwrap_err(), "找不到原邮件");
+        }
+    }
+}
+
+#[tokio::test]
+async fn undoing_an_archive_reports_mail_that_left_the_archive_and_leaves_mail_that_never_moved() {
+    use crate::mail::imap;
+    // Moved elsewhere on another device meanwhile: the user is told where to look.
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "undo-gone", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = account.id.clone();
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    let thread = inbox_message(&db, &a, 5, "gone");
+    for op in mutate_inbox_thread(&db, &thread, "archive") {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    assert_eq!(mutate_inbox_thread(&db, &thread, "unarchive").len(), 1);
+    let (stream, server) = moving_server();
+    let mut session = Some(archive_session(stream).await);
+    let drained = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+    assert_eq!(drained.unwrap_err(), imap::ARCHIVED_NOT_FOUND);
+    assert_eq!(db.sync_review_items().unwrap()[0].reason, imap::ARCHIVED_NOT_FOUND);
+    drop(session);
+    assert!(server.await.unwrap().iter().all(|cmd| !cmd.starts_with("UID MOVE ")));
+
+    // The archive was refused and closed in Settings, so the mail is still in the Inbox.
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "undo-kept", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = account.id.clone();
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    let thread = inbox_message(&db, &a, 7, "digest");
+    let archive = mutate_inbox_thread(&db, &thread, "archive").remove(0);
+    db.mark_op_for_review(&archive.op_id, imap::ARCHIVE_CREATE_FAILED).unwrap();
+    db.dismiss_review_op(&archive.op_id).unwrap();
+    assert_eq!(mutate_inbox_thread(&db, &thread, "unarchive").len(), 1);
+    let (stream, server) = moving_server();
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(commands.iter().all(|cmd| !cmd.starts_with("UID MOVE ")), "{commands:?}");
+    assert!(commands.contains(&"ends in INBOX: <digest-7@example.invalid>".to_owned()), "{commands:?}");
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
 #[tokio::test]
 async fn archiving_without_a_server_archive_folder_creates_one_and_keeps_using_it() {
     use crate::mail::imap;

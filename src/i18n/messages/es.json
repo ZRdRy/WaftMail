@@ -956,6 +956,7 @@
   "有 {0} 项邮件操作需要你处理：{1}": "{0} acciones de correo requieren tu atención: {1}",
   "去处理": "Revisar",
   "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。": "El servidor de correo no tiene carpeta de archivo y no se pudo crear, así que el archivado está en pausa.",
+  "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。": "No se encontró en la carpeta de archivo el correo que se quería devolver. Devuélvelo desde allí manualmente.",
   "IMAP 创建归档文件夹超时": "Se agotó el tiempo al crear la carpeta de archivo por IMAP",
   "无法确认唯一的系统文件夹，移动已暂停。": "No se pudo identificar una única carpeta del sistema, así que el movimiento está en pausa.",
   "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。": "Este buzón aún no permite mover correos de forma segura. Usa su versión web.",

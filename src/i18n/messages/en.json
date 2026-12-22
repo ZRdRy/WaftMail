@@ -956,6 +956,7 @@
   "有 {0} 项邮件操作需要你处理：{1}": "{0} mail actions need your attention: {1}",
   "去处理": "Review",
   "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。": "The mail server has no archive folder and one could not be created, so archiving is paused.",
+  "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。": "The mail to move back was not found in the archive folder. Move it back from there by hand.",
   "IMAP 创建归档文件夹超时": "Timed out while creating the archive folder over IMAP",
   "无法确认唯一的系统文件夹，移动已暂停。": "Could not identify a single matching system folder, so the move is paused.",
   "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。": "This mailbox does not support moving mail safely yet. Please use its web version.",
