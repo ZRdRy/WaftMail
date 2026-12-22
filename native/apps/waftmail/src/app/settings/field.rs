@@ -487,6 +487,8 @@ impl Field {
         }
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        let pc_control = !cfg!(target_os = "macos") && m.control && !m.alt;
+        let primary = m.platform || pc_control;
         let mut handled = true;
         let keep_goal = matches!(ks.key.as_str(), "up" | "down");
         match ks.key.as_str() {
@@ -558,19 +560,19 @@ impl Field {
                     }
                 }
             }
-            "a" if m.platform => {
+            "a" if primary => {
                 self.selected = 0..self.content.len();
                 self.reversed = false;
                 cx.notify();
             }
-            "c" if m.platform => self.copy_selection(cx),
-            "x" if m.platform => {
+            "c" if primary => self.copy_selection(cx),
+            "x" if primary => {
                 if !self.selected.is_empty() && !self.secure {
                     self.copy_selection(cx);
                     self.replace(self.selected.clone(), "", cx);
                 }
             }
-            "v" if m.platform => {
+            "v" if primary => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.replace(self.selected.clone(), &text, cx);
                     cx.emit(FieldEvent::Pasted);

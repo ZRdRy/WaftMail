@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AsyncWindowContext, Context, Keystroke, WeakEntity, Window};
+use gpui::{AsyncWindowContext, ClipboardItem, Context, Focusable, Keystroke, WeakEntity, Window};
 
 use super::values::{self, Change, Page};
 use super::WaftApp;
@@ -188,6 +188,8 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
     );
     this.update_in(cx, |app, window, cx| app.choose_setting("density", was.clone(), window, cx))?;
 
+    ok &= field_clipboard_steps(this, cx).await?;
+
     // 文字大小: the preview moves to the new size over 150 ms.
     this.update_in(cx, |app, window, cx| {
         app.open_settings(Some("reading"), window, cx);
@@ -280,5 +282,50 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
         app.change_setting(Change::MenuBarMode(false), cx);
         let _ = (app, cx);
     })?;
+    Ok(ok)
+}
+
+async fn field_clipboard_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> anyhow::Result<bool> {
+    let (name, body, clipboard) = this.update_in(cx, |app, window, cx| {
+        app.select_settings_page(Page::Compose, window, cx);
+        let editor = app.settings.signature.as_ref().expect("seeded account has signature fields");
+        (editor.name.clone(), editor.body.clone(), cx.read_from_clipboard())
+    })?;
+    let (select, copy, cut, paste) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c", "cmd-x", "cmd-v")
+    } else {
+        ("ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v")
+    };
+    let mut ok = true;
+    for (field, text, expected) in [
+        (name, "测试😀\r\n粘贴", "测试😀粘贴"),
+        (body, "测试😀\r\n粘贴", "测试😀\n粘贴"),
+    ] {
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| f.set_text("replace me", cx));
+            window.focus(&field.focus_handle(cx), cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        })?;
+        wait(cx, 150).await;
+        press(select, cx)?;
+        press(paste, cx)?;
+        ok &= cx.update(|_, cx| {
+            say(field.read(cx).text() == expected, "field paste", format!("expected {expected:?}"))
+        })?;
+        press(select, cx)?;
+        press(copy, cx)?;
+        ok &= cx.update(|_, cx| {
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            say(copied.as_deref() == Some(expected), "field copy", format!("copied {copied:?}"))
+        })?;
+        press(cut, cx)?;
+        ok &= cx.update(|_, cx| say(field.read(cx).text().is_empty(), "field cut", "selection removed".into()))?;
+        press(paste, cx)?;
+        press(paste, cx)?;
+        ok &= cx.update(|_, cx| {
+            say(field.read(cx).text() == expected.repeat(2), "field paste at caret", "inserted twice".into())
+        })?;
+    }
+    cx.update(|_, cx| cx.write_to_clipboard(clipboard.unwrap_or_else(|| ClipboardItem::new_string(String::new()))))?;
     Ok(ok)
 }
