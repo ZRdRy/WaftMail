@@ -277,16 +277,11 @@ pub async fn update_account_password(
         return Err(check.message);
     }
     let _auth = sync::auth_lock(&account_id).await;
-    let current = state.db.get_account(&account_id)?.ok_or("账号不存在")?;
-    if current.email != account.email || current.provider != account.provider
-        || current.auth_method != account.auth_method || current.server_config != account.server_config
-    {
-        return Err(crate::account_sync::LOCAL_CHANGED.into());
-    }
+    require_unchanged_account(&state.db, &account)?;
     let mut account = store_account_password(&state.db, &account_id, password, save_secret)?;
     if server_config != account.server_config {
         // The password just saved goes with this name: the servers accepted the two together.
-        state.db.set_account_login_name(&account_id, &server_config)?;
+        state.db.set_account_servers(&account_id, &server_config)?;
         account.server_config = server_config;
     }
     let _ = app.emit("waftmail://data-changed", ());
@@ -294,6 +289,60 @@ pub async fn update_account_password(
     tauri::async_runtime::spawn(async move {
         let _ = sync::sync_account_now(&handle, &db, &account_id).await;
     });
+    Ok(account)
+}
+
+/// The account is still the one its servers were asked about: not removed, nor changed from
+/// another window or by account sync while they answered.
+fn require_unchanged_account(db: &Database, account: &Account) -> Result<(), String> {
+    let current = db.get_account(&account.id)?.ok_or("账号不存在")?;
+    if current.email != account.email || current.provider != account.provider
+        || current.auth_method != account.auth_method || current.server_config != account.server_config
+    {
+        return Err(crate::account_sync::LOCAL_CHANGED.into());
+    }
+    Ok(())
+}
+
+/// Turns sending on for an account, moves it to another SMTP server, or with no `outgoing`
+/// leaves it receiving only. The saved password is tried against the SMTP server first and
+/// nothing is stored if it is refused. The incoming server, the mail and the drafts stay as
+/// they are, so turning sending off asks no server.
+#[tauri::command]
+pub async fn update_account_outgoing(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    outgoing: Option<crate::models::OutgoingServer>,
+) -> Result<Account, String> {
+    let _activity = crate::desktop_update::begin_activity()?;
+    let mut account = state.db.get_account(&account_id)?.ok_or("账号不存在")?;
+    if account.auth_method != AuthMethod::Password || account.provider == ProviderKind::Demo {
+        return Err("这个邮箱不使用 SMTP 发信，无需设置发信服务器".into());
+    }
+    let mut server_config = account.server_config.clone();
+    server_config.set_outgoing(outgoing);
+    if !server_config.receive_only {
+        if !server_config.valid_outgoing_server() {
+            return Err("请填写有效的 SMTP 发信服务器和端口".into());
+        }
+        let mut secret = load_secret(&account_id)?;
+        let password = zeroize::Zeroizing::new(secret.password.take().unwrap_or_default());
+        zeroize::Zeroize::zeroize(&mut secret);
+        if password.is_empty() {
+            return Err("这个邮箱需要先更新密码，才能验证发信服务器".into());
+        }
+        if account.provider == ProviderKind::Gmail {
+            smtp::test_gmail_smtp_connection(&mut server_config, &account.email, &password).await?;
+        } else {
+            smtp::test_smtp_connection(&server_config, &account.email, &password).await?;
+        }
+    }
+    let _auth = sync::auth_lock(&account_id).await;
+    require_unchanged_account(&state.db, &account)?;
+    state.db.set_account_servers(&account_id, &server_config)?;
+    account.server_config = server_config;
+    let _ = app.emit("waftmail://data-changed", ());
     Ok(account)
 }
 

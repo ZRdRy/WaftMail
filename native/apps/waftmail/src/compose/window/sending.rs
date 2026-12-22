@@ -60,6 +60,33 @@ fn reason(lang: Lang, warnings: &[SendWarning]) -> String {
 }
 
 impl ComposeWindow {
+    /// 发送 (or ⌘↩) from a 仅收信 account: why it can't, with 去开启发信 to Settings.
+    fn explain_receive_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.lang();
+        let email = self.account_email(&self.account_id);
+        let others = self.env.accounts.iter().any(|a| !a.receive_only);
+        let reason = if others {
+            "{0} 目前只收信。你可以去设置里开启发信，也可以在“发件人”处换一个邮箱。草稿会保留。"
+        } else {
+            "{0} 目前只收信。去设置里填好发信服务器（SMTP）后就能发送，草稿会保留。"
+        };
+        self.ask(
+            Confirm {
+                title: lang.t("这个邮箱还没有开启发信"),
+                reason: lang.tf(reason, &[&email]),
+                rows: Vec::new(),
+                cancel: Some(lang.t("返回编辑")),
+                accept: lang.t("去开启发信"),
+                on_accept: ConfirmAction::EnableSending,
+                focused: 1,
+                keyboard: false,
+                focus: cx.focus_handle(),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn account_email(&self, id: &str) -> String {
         self.env.accounts.iter().find(|a| a.id == id).map(|a| a.email.clone()).unwrap_or_else(|| id.to_owned())
     }
@@ -70,10 +97,8 @@ impl ComposeWindow {
             return;
         }
         let lang = self.lang();
-        // 发送 is disabled for a 仅收信 account; ⌘↩ still asks, and is told why.
         if self.receive_only() {
-            self.toast(ToastKind::Error, lang.t("此账号仅收信，请选择其他发件账号"), cx);
-            return;
+            return self.explain_receive_only(window, cx);
         }
         let request = self.request_fields(cx);
         let everyone: Vec<&String> = request.to.iter().chain(&request.cc).chain(&request.bcc).collect();

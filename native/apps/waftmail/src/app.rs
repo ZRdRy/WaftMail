@@ -73,6 +73,7 @@ mod system_hooks;
 // What holds the hidden main window, what it shows and how a rebuilt one restores it
 // (src/system/release.rs).
 mod released;
+pub(crate) use mail::probe;
 pub(crate) use released::ReleasedView;
 mod thread_reader;
 // The reader's mail security: SecurityCard, its dialog, the list's risk shield (app/security.rs).

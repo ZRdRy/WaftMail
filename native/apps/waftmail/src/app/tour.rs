@@ -783,7 +783,7 @@ impl WaftApp {
             let p = (now.saturating_duration_since(since).as_secs_f32() / CARD_OUT.as_secs_f32()).clamp(0., 1.);
             if p < 1. {
                 moving = true;
-                card = Some(self.tour_card(old, 1. - p, 0., vw, vh, cx));
+                card = Some(self.tour_card(old, 1. - p, 0., vw, vh, window, cx));
             } else {
                 self.tour.leaving = None;
             }
@@ -791,7 +791,7 @@ impl WaftApp {
         if card.is_none() {
             let p = eased(self.tour.card_since, CARD_IN, now);
             moving |= p < 1.;
-            card = Some(self.tour_card(self.tour.index, p, 8. * (1. - p), vw, vh, cx));
+            card = Some(self.tour_card(self.tour.index, p, 8. * (1. - p), vw, vh, window, cx));
         }
         if moving {
             window.request_animation_frame();
@@ -836,7 +836,8 @@ impl WaftApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tour_card(&mut self, index: usize, opacity: f32, rise: f32, vw: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn tour_card(&mut self, index: usize, opacity: f32, rise: f32, vw: f32, vh: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
         let lang = self.lang;
         let steps = steps();
@@ -848,6 +849,8 @@ impl WaftApp {
         self.tour.index = saved_index;
         let focused = if self.tour.focus == usize::MAX { buttons.len() - 1 } else { self.tour.focus.min(buttons.len() - 1) };
         let ring_on = |id: &str| self.tour.focus_visible && buttons.get(focused) == Some(&id);
+        // Whole pixels, with the padding and border around the label (`equal_buttons`).
+        let own_width = |label: &str, around: f32| px(crate::widgets::labels_width(window, &[label], 13., FontWeight::MEDIUM) + around);
         let target = step.anchor.and_then(|name| self.tour_anchor_box(name, vh)).filter(|r| r.w > 8. && r.h > 8.);
         let height = self.tour.card_height.get();
         let (left, top) = place_card(target, step.side, step.align, height, vw, vh);
@@ -925,18 +928,17 @@ impl WaftApp {
                         None => div().into_any_element(),
                     })
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
+                        crate::widgets::equal_buttons(if index > 0 { 2 } else { 1 }, 6.)
                             .when(index > 0, |d| {
                                 d.child(
                                     press(t, "tour-back", lang.t("上一步"), Press::Subtle, ring_on("tour-back"))
+                                        .min_w(own_width(&lang.t("上一步"), 26.))
                                         .on_click(cx.listener(|app, _, window, cx| app.press_tour_button("tour-back", window, cx))),
                                 )
                             })
                             .child(
                                 press(t, "tour-primary", w.primary.clone(), Press::Primary, ring_on("tour-primary"))
+                                    .min_w(own_width(&w.primary, 28.))
                                     .on_click(cx.listener(|app, _, window, cx| app.press_tour_button("tour-primary", window, cx))),
                             ),
                     ),

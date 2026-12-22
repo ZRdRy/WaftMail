@@ -43,7 +43,7 @@ use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 use crate::scrollbar::{gutter_px, scrollbar, Source};
 use crate::theme::{parse_hex, shadows, Shadow, Theme, DARK, LIGHT};
-use crate::widgets::icon;
+use crate::widgets::{dialog_button, equal_buttons, icon, DialogButton};
 
 /// `SEND_SHORTCUT` (src/components/KeyCap.tsx), shared by the button and placeholder.
 const SEND_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘↩" } else { "Ctrl+Enter" };
@@ -91,6 +91,8 @@ impl Field {
 enum ConfirmAction {
     /// Verify that the message being approved is still the one that was checked.
     Send(sending::SendCheck),
+    /// 去开启发信: the account it is written from gets an SMTP server in Settings.
+    EnableSending,
     /// Only closes the dialog.
     Dismiss,
 }
@@ -439,7 +441,24 @@ impl ComposeWindow {
         self.account(&self.account_id).is_some_and(|a| a.receive_only)
     }
 
-    /// 发送's `disabled={receiveOnly || readingFiles > 0}`.
+    /// Which accounts only receive, after one was changed in Settings (or by account sync).
+    pub(crate) fn follow_receive_only(&mut self, receiving: &[(String, bool)], cx: &mut Context<Self>) {
+        let mut accounts = self.env.accounts.clone();
+        for account in &mut accounts {
+            if let Some((_, receive_only)) = receiving.iter().find(|(id, _)| *id == account.id) {
+                account.receive_only = *receive_only;
+            }
+        }
+        self.env = Rc::new(ComposeEnv { accounts, ..(*self.env).clone() });
+        // The question about an account that can send by now has nothing left to ask.
+        if !self.receive_only() && self.confirm.as_ref().is_some_and(|c| matches!(c.on_accept, ConfirmAction::EnableSending)) {
+            self.confirm = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether 发送 is dimmed: the account only receives (a click then says so and how to change
+    /// it), or files are still being read.
     pub(crate) fn send_disabled(&self) -> bool {
         self.receive_only() || self.reading_files > 0
     }
@@ -892,8 +911,10 @@ impl ComposeWindow {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
         cx.notify();
         if accepted {
-            if let ConfirmAction::Send(check) = confirm.on_accept {
-                self.send_confirmed(check, window, cx);
+            match confirm.on_accept {
+                ConfirmAction::Send(check) => self.send_confirmed(check, window, cx),
+                ConfirmAction::EnableSending => (self.env.enable_sending)(self.account_id.clone(), window.window_handle(), cx),
+                ConfirmAction::Dismiss => {}
             }
         }
     }
@@ -1584,11 +1605,14 @@ impl ComposeWindow {
                             .line_height(px(19.5))
                             .font_weight(FontWeight::MEDIUM)
                             .shadow(shadows(&t.shadow_sm))
-                            // `disabled={receiveOnly || readingFiles > 0}`: `disabled:opacity-45`, no click.
                             .when(send_disabled, |d| d.opacity(0.45))
+                            // Dimmed for a 仅收信 account it still answers: why, and where to change it.
+                            .when(self.receive_only(), |d| {
+                                d.tooltip(tip(lang.t("这个邮箱仅收信，点击查看如何开启发信"), t, dark)).tooltip_show_delay(tooltip::DELAY)
+                            })
                             .child(icon("send", 14., gpui::white().into()))
                             .child(exact_text(window, ui_text(lang, "发送 ({0})", &[SEND_SHORTCUT]), 13., FontWeight::MEDIUM))
-                            .when(!send_disabled, |d| d.on_click(cx.listener(|view, _, window, cx| view.send(window, cx)))),
+                            .when(self.reading_files == 0, |d| d.on_click(cx.listener(|view, _, window, cx| view.send(window, cx)))),
                     ),
             )
     }
@@ -1735,19 +1759,13 @@ impl ComposeWindow {
     fn render_confirm(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let confirm = self.confirm.as_ref()?;
         let width = (f32::from(window.viewport_size().width) * 0.92).min(420.);
+        // 去开启发信 is the way on, not a warning passed over: drawn as the main button.
+        let accept_kind = if matches!(confirm.on_accept, ConfirmAction::EnableSending) { DialogButton::Main } else { DialogButton::Accept };
         let button = |ix: usize, label: &str| {
-            let primary = ix == 1;
-            let ring = confirm.keyboard && confirm.focused == ix;
-            div()
-                .id(if primary { "confirm-accept" } else { "confirm-cancel" })
-                .rounded(px(8.))
-                .px(px(12.))
-                .py(px(6.))
-                .when(!primary, |d| d.border_1().border_color(t.border))
-                .when(primary, |d| d.bg(t.wash))
-                .when(ring, |d| d.border_2().border_color(t.accent))
-                .child(label.to_owned())
-                .on_click(cx.listener(move |view, _, window, cx| view.finish_confirm(primary, window, cx)))
+            let accept = ix == 1;
+            let (id, kind) = if accept { ("confirm-accept", accept_kind) } else { ("confirm-cancel", DialogButton::Cancel) };
+            dialog_button(t, id, label.to_owned(), kind, confirm.keyboard && confirm.focused == ix, window)
+                .on_click(cx.listener(move |view, _, window, cx| view.finish_confirm(accept, window, cx)))
         };
         const SHADOW_XL: [Shadow; 2] = [
             Shadow(0., 20., 25., -5., gpui::Rgba { r: 0., g: 0., b: 0., a: 0.1 }, false),
@@ -1806,16 +1824,11 @@ impl ComposeWindow {
                                 )
                             })
                             .child(
-                                div()
-                                    .mt(px(16.))
-                                    .flex()
-                                    .flex_wrap()
-                                    .justify_end()
-                                    .gap(px(8.))
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
-                                    .children(confirm.cancel.as_ref().map(|c| button(0, c)))
-                                    .child(button(1, &confirm.accept)),
+                                div().mt(px(16.)).flex().justify_end().child(
+                                    equal_buttons(if confirm.cancel.is_some() { 2 } else { 1 }, 8.)
+                                        .children(confirm.cancel.as_ref().map(|c| button(0, c)))
+                                        .child(button(1, &confirm.accept)),
+                                ),
                             ),
                     ),
             )

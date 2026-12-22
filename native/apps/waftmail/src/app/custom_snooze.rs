@@ -22,6 +22,7 @@ mod calendar_e2e;
 use crate::datetime_field::{an_hour_from, DateTimeField, Format};
 use crate::model::ThreadAction;
 use crate::theme::Shadow;
+use crate::widgets::{dialog_button, equal_buttons, DialogButton};
 
 pub struct CustomSnoozeState {
     pub ids: Vec<String>,
@@ -415,22 +416,9 @@ impl WaftApp {
                 }
             })
             .collect();
-        // At their exact widths (px-3 around the label), so 取消 sits where WebKit puts it.
         let button = |ix: usize, label: String, primary: bool| {
-            let ring = state.keyboard && state.focused == ix;
-            let width = crate::compose::exact::text_width(window, &label, 14., FontWeight::NORMAL) + 24.;
-            div()
-                .id(if primary { "custom-snooze-accept" } else { "custom-snooze-cancel" })
-                .relative()
-                .flex_none()
-                .rounded(px(8.))
-                .when(primary, |d| d.bg(t.accent).text_color(gpui::white()))
-                .when(!primary, |d| d.hover(|s| s.bg(t.wash)))
-                .child(crate::compose::exact::exact_box(width, 32.))
-                .child(div().absolute().top(px(6.)).left(px(12.)).whitespace_nowrap().child(label))
-                .when(ring, |d| {
-                    d.child(div().absolute().top_0().left_0().right_0().bottom_0().rounded(px(8.)).border_2().border_color(t.accent))
-                })
+            let (id, kind) = if primary { ("custom-snooze-accept", DialogButton::Main) } else { ("custom-snooze-cancel", DialogButton::Cancel) };
+            dialog_button(t, id, label, kind, state.keyboard && state.focused == ix, window)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     if primary {
                         app.submit_custom_snooze(window, cx);
@@ -548,11 +536,7 @@ impl WaftApp {
                                     .mt(px(16.))
                                     .flex()
                                     .justify_end()
-                                    .gap(px(8.))
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
-                                    .child(button(1, lang.t("取消"), false))
-                                    .child(button(2, lang.t("设置提醒"), true)),
+                                    .child(equal_buttons(2, 8.).child(button(1, lang.t("取消"), false)).child(button(2, lang.t("设置提醒"), true))),
                             ),
                     ),
             )

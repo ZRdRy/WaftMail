@@ -216,6 +216,8 @@ fn receive_only_is_stored_and_tagged() {
         match what {
             "the 仅收信 mailbox is added" => Some("receive-only"),
             "the mailbox that sends is added" => Some("sending"),
+            "sending is turned on" => Some("sending-on"),
+            "sending is turned off" => Some("sending-off"),
             _ => None,
         }
     });
@@ -224,7 +226,19 @@ fn receive_only_is_stored_and_tagged() {
     // one checked its SMTP sign-in.
     assert_eq!(logins.first(), Some(&("the 仅收信 mailbox is added".to_owned(), 0)), "{logins:?}");
     assert!(logins.get(1).is_some_and(|(what, n)| what == "the mailbox that sends is added" && *n >= 1), "{logins:?}");
-    for step in ["测试收信连接 passed", "stored without an outgoing server and synced", "kept its SMTP server", "tagged the 仅收信 mailbox and not the other"] {
+    // 开启发信 signed in to the SMTP server before it was saved; turning sending off didn't.
+    let [.., (_, added), (on, verified), (off, after)] = logins.as_slice() else { panic!("{logins:?}") };
+    assert_eq!((on.as_str(), off.as_str()), ("sending is turned on", "sending is turned off"), "{logins:?}");
+    assert_eq!((*verified, *after), (added + 1, added + 1), "{logins:?}");
+    for step in [
+        "测试收信连接 passed",
+        "stored without an outgoing server and synced",
+        "kept its SMTP server",
+        "tagged the 仅收信 mailbox and not the other",
+        "an SMTP server that didn't answer was not saved",
+        "开启发信 verified the SMTP server",
+        "sending switched off again",
+    ] {
         assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
     }
     assert!(servers._smtp.state.lock().unwrap().messages.is_empty());

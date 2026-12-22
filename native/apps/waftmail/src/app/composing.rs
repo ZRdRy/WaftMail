@@ -139,7 +139,7 @@ impl WaftApp {
                     provider: a.provider.clone(),
                     color: a.color.clone(),
                     signature: String::new(),
-                    receive_only: false,
+                    receive_only: self.mail.sample_servers.receive_only.contains(&a.id),
                 })
                 .collect(),
         };
@@ -155,6 +155,18 @@ impl WaftApp {
             store,
             on_finished: Rc::new(move |finished, cx: &mut App| {
                 let _ = me.update(cx, |app, cx| app.compose_finished(finished, cx));
+            }),
+            enable_sending: Rc::new(|account, from, cx: &mut App| {
+                // The compose window keeps the main window from being let go in the background
+                // (system/release.rs), so it is there to be shown.
+                crate::system::show_main(cx);
+                cx.defer(move |cx| {
+                    let Some(main) = crate::system::main_window(cx) else { return };
+                    let _ = main.handle.update(cx, |app, window, cx| {
+                        window.activate_window();
+                        app.enable_sending(&account, from, window, cx);
+                    });
+                });
             }),
             demo: None,
             // `decision_check_draft`: the core answers `None` while the decision model or
@@ -517,6 +529,22 @@ impl WaftApp {
         }
     }
 
+    /// Sending was turned on or off for a mailbox: the compose windows already open follow,
+    /// and new ones read the mailboxes again.
+    pub(super) fn refresh_compose_accounts(&mut self, cx: &mut Context<Self>) {
+        Self::forget_compose_accounts(cx);
+        let open = compose::open_windows(cx);
+        if open.is_empty() {
+            return;
+        }
+        let receiving: Vec<(String, bool)> = self.mail.details.iter().map(|a| (a.id.clone(), a.receive_only)).collect();
+        cx.defer(move |cx| {
+            for handle in open {
+                let _ = handle.update(cx, |view, _, cx| view.follow_receive_only(&receiving, cx));
+            }
+        });
+    }
+
     /// New compose windows read the mailboxes again (one was added, removed or renamed).
     pub(super) fn forget_compose_accounts(cx: &mut App) {
         if cx.has_global::<ComposeHost>() {
@@ -653,7 +681,7 @@ impl WaftApp {
     /// conversation (`--select`); a further `:quote`, `:cc`, `:from` or `:ai` opens that part,
     /// `:filled`, `:attachments`, `:suggest` and `:invalid` show those states, `:check-subject`,
     /// `:check-attachment` and `:check-reply` the confirmation before sending (compose/window/
-    /// demo.rs), and `:type`, `:send` or `:send-empty` exercise the draft and send checks. A
+    /// demo.rs), `:receive-only` (and `-all`) what 发送 says for a 仅收信 mailbox, and `:type`, `:send` or `:send-empty` exercise the draft and send checks. A
     /// `+min` after the part opens the window at its smallest.
     /// `compose-edit` reopens the draft of the selected conversation (with `--data-dir`).
     pub(super) fn compose_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -684,6 +712,19 @@ impl WaftApp {
                 None => eprintln!("[waftmail-native] {demo} needs --data-dir and --select on a conversation with a draft"),
             }
             return;
+        }
+        // A mail written from a 仅收信 mailbox, and what 发送 says then (`receive-only`), where
+        // no mailbox can send at all (`receive-only-all`).
+        if let Some(only) = part.as_deref().filter(|p| p.starts_with("receive-only")) {
+            let ids: Vec<String> = self.mailbox.accounts.iter().filter(|a| a.auth_method == "password").map(|a| a.id.clone()).collect();
+            let from = ids.first().cloned();
+            let all = only.starts_with("receive-only-all");
+            let receiving: Vec<String> = if all { self.mailbox.accounts.iter().map(|a| a.id.clone()).collect() } else { from.iter().cloned().collect() };
+            for id in receiving {
+                self.receive_only_sample(&id, false);
+            }
+            let partial = ComposePartial { account_id: from, ..compose::demo_partial(Some("filled")) };
+            return self.open_compose(partial, part, window, cx);
         }
         match (mode, self.selected.clone()) {
             (Some(mode), Some(id)) => self.open_reply(&id, mode, part, window, cx),

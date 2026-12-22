@@ -167,7 +167,7 @@ impl ComposePartial {
 }
 
 /// An account as the compose window shows and uses it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ComposeAccount {
     pub id: String,
     pub email: String,
@@ -179,15 +179,26 @@ pub struct ComposeAccount {
     pub receive_only: bool,
 }
 
+/// The account a new mail is written from when nothing names one: the mailbox shown, else the
+/// first of the user's own, else the first there is. A 仅收信 mailbox is passed over while
+/// another one can send.
+fn default_sender<'a>(accounts: &'a [ComposeAccount], active_account: Option<&'a str>) -> Option<&'a str> {
+    let own = |a: &&ComposeAccount| a.provider != "demo";
+    let sends = |id: &str| accounts.iter().any(|a| a.id == id && !a.receive_only);
+    active_account
+        .filter(|id| sends(id))
+        .or_else(|| accounts.iter().filter(own).find(|a| !a.receive_only).map(|a| a.id.as_str()))
+        .or(active_account)
+        .or_else(|| accounts.iter().find(own).or(accounts.first()).map(|a| a.id.as_str()))
+}
+
 /// `openCompose(partial)`: the draft a new compose window gets.
 pub fn open_compose_draft(partial: ComposePartial, accounts: &[ComposeAccount], active_account: Option<&str>) -> ComposeDraft {
     let default_account = partial
         .account_id
         .clone()
         .filter(|id| !id.is_empty())
-        .or_else(|| active_account.map(str::to_owned))
-        .or_else(|| accounts.iter().find(|a| a.provider != "demo").map(|a| a.id.clone()))
-        .or_else(|| accounts.first().map(|a| a.id.clone()))
+        .or_else(|| default_sender(accounts, active_account).map(str::to_owned))
         .unwrap_or_default();
     let signature = accounts.iter().find(|a| a.id == default_account).map(|a| a.signature.as_str()).unwrap_or("");
     let sig_html = reply::signature_html(signature);
@@ -256,6 +267,9 @@ pub struct ComposeEnv {
     pub accounts: Vec<ComposeAccount>,
     pub store: DraftStore,
     pub on_finished: Rc<dyn Fn(Finished, &mut App)>,
+    /// 去开启发信: opens Settings on the servers of an account that only receives. Given the
+    /// account and the window that asks.
+    pub enable_sending: Rc<dyn Fn(String, gpui::AnyWindowHandle, &mut App)>,
     /// Opens a startup demo in the new window (`--demo compose…`), for screenshots.
     pub demo: Option<String>,
     /// `decision_check_draft(subject, text)`: how likely the decision model finds it that the

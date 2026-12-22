@@ -157,7 +157,27 @@ pub enum Pop3Security {
     StartTls,
 }
 
+/// The SMTP server an account sends through, as Settings › 账号 › 收发服务器 gives it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingServer {
+    pub host: String,
+    pub port: u16,
+    /// `tls` or `starttls`.
+    pub tls: String,
+}
+
 impl ServerConfig {
+    /// Sends through `server` from now on, or with `None` only receives (仅收信). The incoming
+    /// server and the sign-in name stay.
+    pub(crate) fn set_outgoing(&mut self, server: Option<OutgoingServer>) {
+        self.receive_only = server.is_none();
+        let server = server.unwrap_or(OutgoingServer { host: String::new(), port: 0, tls: String::new() });
+        self.smtp_host = server.host.trim().to_owned();
+        self.smtp_port = server.port;
+        self.smtp_tls = server.tls;
+    }
+
     /// What a password login gives as the user: the login name when one is set, else the
     /// address.
     pub fn login<'a>(&'a self, email: &'a str) -> &'a str {

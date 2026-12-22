@@ -40,7 +40,7 @@ use crate::app::ai_ui::{self, press_button, AiHost, QuickSetup, QuickSetupHost, 
 use crate::app::settings::field::{Field, FieldEvent};
 use crate::i18n::Lang;
 use crate::theme::{shadows, Shadow, Theme};
-use crate::widgets::icon;
+use crate::widgets::{equal_buttons, icon, labels_width};
 
 /// `AI_POLISH_ACTIONS`.
 pub(crate) const POLISH_ACTIONS: [(&str, &str); 9] = [
@@ -830,7 +830,10 @@ impl ComposeWindow {
             busy,
         )
         .when(!busy, |d| d.on_click(cx.listener(|view, _, window, cx| view.retry_ai_polish(true, window, cx))));
+        // Around a label: the icon and its gap, the padding and the border.
+        let least = px(labels_width(window, &[&lang.t("追加到正文"), &lang.t("采用替换")], 12., FontWeight::MEDIUM) + 40.);
         let append = press_button(t, "compose-ai-append", lang.t("追加到正文"), None, Variant::Subtle, Size::Sm, false, None, false)
+            .min_w(least)
             .on_click(cx.listener(|view, _, window, cx| view.apply_ai_preview(false, window, cx)));
         let replace = press_button(
             t,
@@ -843,6 +846,7 @@ impl ComposeWindow {
             None,
             false,
         )
+        .min_w(least)
         .on_click(cx.listener(|view, _, window, cx| view.apply_ai_preview(true, window, cx)));
         Some(
             div()
@@ -948,7 +952,7 @@ impl ComposeWindow {
                             window,
                         )),
                 )
-                .child(div().flex().items_center().justify_end().gap(px(6.)).pt(px(4.)).child(redo).child(append).child(replace)),
+                .child(div().flex().items_center().justify_end().gap(px(6.)).pt(px(4.)).child(redo).child(equal_buttons(2, 6.).child(append).child(replace))),
         )
     }
 }

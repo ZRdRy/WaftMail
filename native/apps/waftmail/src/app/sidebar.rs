@@ -22,7 +22,6 @@ use gpui::{
 
 use super::confirm::ConfirmState;
 use super::{settings, toast, MenuAction, ThemeChoice, WaftApp, SYSTEM_FOLDERS};
-use crate::compose::exact::{exact_box, text_width};
 use crate::compose::input::{InputEvent, InputStyle, TextInput};
 use crate::model::{Account, Folder, ThreadAction};
 use crate::move_targets::{folder_segments, Destination, Target};
@@ -32,7 +31,7 @@ use crate::motion::{Spring, Transition, Tween, EASE_APPLE, EASE_TAILWIND, SPRING
 
 /// `transition-transform` (Tailwind's 150ms and ease).
 const SWATCH_TWEEN: Tween = Tween { duration: Duration::from_millis(150), ease: EASE_TAILWIND };
-use crate::widgets::{icon, icon_pill, tabular_nums, Hairline};
+use crate::widgets::{dialog_button, equal_buttons, icon, icon_pill, labels_width, tabular_nums, DialogButton, Hairline};
 
 /// Where the folded label branches are kept (`waftmail.collapsedLabels` in the WebView's
 /// localStorage): a JSON array of their keys.
@@ -2235,20 +2234,13 @@ impl WaftApp {
         let busy = self.sidebar.busy;
         let focused = rename.input.read(cx).focus_handle(cx).is_focused(window);
         let empty = rename.input.read(cx).text().trim().is_empty();
-        // At their exact widths (`px-3` around the label), as WebKit lays them out.
+        // As wide as 保存中… from the start: saving changes no sizes.
+        let least = labels_width(window, &[&lang.t("取消"), &lang.t("保存"), &lang.t("保存中…")], 14., FontWeight::MEDIUM) + 26.;
         let button = |id: &'static str, label: String, primary: bool, enabled: bool, cx: &mut Context<Self>| {
-            let weight = if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL };
-            let width = text_width(window, &label, 14., weight) + 24.;
-            div()
-                .id(id)
-                .relative()
-                .flex_none()
-                .rounded(px(8.))
-                .when(!primary, |d| d.border_1().border_color(t.border))
-                .when(primary, |d| d.bg(t.wash).font_weight(FontWeight::MEDIUM))
+            dialog_button(t, id, label, if primary { DialogButton::Accept } else { DialogButton::Cancel }, false, window)
+                .min_w(px(least))
+                .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!enabled, |d| d.opacity(0.5))
-                .child(exact_box(width, if primary { 34. } else { 32. }))
-                .child(div().absolute().top(px(if primary { 7. } else { 6. })).left(px(12.)).whitespace_nowrap().child(label))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     if !enabled {
                         return;
@@ -2295,11 +2287,11 @@ impl WaftApp {
                     .mt(px(16.))
                     .flex()
                     .justify_end()
-                    .gap(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child(button("rename-cancel", lang.t("取消"), false, !busy, cx))
-                    .child(button("rename-save", lang.t(if busy { "保存中…" } else { "保存" }), true, !busy && !empty, cx)),
+                    .child(
+                        equal_buttons(2, 8.)
+                            .child(button("rename-cancel", lang.t("取消"), false, !busy, cx))
+                            .child(button("rename-save", lang.t(if busy { "保存中…" } else { "保存" }), true, !busy && !empty, cx)),
+                    ),
             );
         Some(
             gpui::deferred(

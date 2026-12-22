@@ -132,3 +132,38 @@ fn reply_ui_text_substitutes_once() {
         "在 {1}，Lin 写道："
     );
 }
+
+#[test]
+fn a_new_mail_is_written_from_a_mailbox_that_can_send() {
+    use super::{open_compose_draft, ComposeAccount, ComposePartial};
+    // (id, provider, 仅收信)
+    let accounts = |list: &[(&str, &str, bool)]| -> Vec<ComposeAccount> {
+        list.iter()
+            .map(|(id, provider, receive_only)| ComposeAccount {
+                id: (*id).into(),
+                provider: (*provider).into(),
+                receive_only: *receive_only,
+                ..ComposeAccount::default()
+            })
+            .collect()
+    };
+    let from = |list: &[(&str, &str, bool)], active: Option<&str>| open_compose_draft(ComposePartial::default(), &accounts(list), active).account_id;
+    let mixed = [("only", "customImap", true), ("works", "customImap", false), ("other", "gmail", false)];
+    // 全部邮箱: the first that can send, not the 仅收信 one before it.
+    assert_eq!(from(&mixed, None), "works");
+    // The mailbox shown, unless it only receives.
+    assert_eq!(from(&mixed, Some("other")), "other");
+    assert_eq!(from(&mixed, Some("only")), "works");
+    // Nothing can send: as before, so that 发送 says how to turn it on for that mailbox.
+    let none = [("a", "customImap", true), ("b", "customImap", true)];
+    assert_eq!(from(&none, None), "a");
+    assert_eq!(from(&none, Some("b")), "b");
+    // The sample mailbox gives way to the user's own; it is not written from in its place.
+    assert_eq!(from(&[("demo", "demo", false), ("own", "gmail", false)], None), "own");
+    assert_eq!(from(&[("demo", "demo", false), ("own", "customImap", true)], None), "own");
+    assert_eq!(from(&[("demo", "demo", false)], None), "demo");
+    assert_eq!(from(&[], None), "");
+    // A reply, a draft or a forward keeps the account it belongs to.
+    let kept = ComposePartial { account_id: Some("only".into()), ..ComposePartial::default() };
+    assert_eq!(open_compose_draft(kept, &accounts(&mixed), Some("works")).account_id, "only");
+}

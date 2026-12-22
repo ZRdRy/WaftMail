@@ -3,7 +3,7 @@
 
 use gpui::{
     div, prelude::*, px, svg, AbsoluteLength, Div, FontWeight, Hsla, Pixels, Rgba, SharedString,
-    Styled,
+    Styled, Window,
 };
 
 use crate::theme::{avatar_tone, shadows, Theme};
@@ -120,6 +120,62 @@ pub fn avatar(t: &Theme, name: &str, email: &str, size: f32, font: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .shadow(shadows(&[crate::theme::Shadow(0., 0., 0., 0.5, gpui::Rgba { r: 0., g: 0., b: 0., a: if size >= 36. { 0.08 } else { 0.06 } }, true)]))
         .child(letter)
+}
+
+/// The widest of `labels` on one line, as a whole number of pixels: text widths have fractions,
+/// and columns that share those out come out a pixel apart on the screen.
+pub fn labels_width(window: &Window, labels: &[&str], size: f32, weight: FontWeight) -> f32 {
+    let widest = labels.iter().map(|l| crate::compose::exact::text_width(window, l, size, weight)).fold(0., f32::max);
+    (widest + 1. / 64.).ceil()
+}
+
+/// A row of `count` buttons that are all as wide as the widest of them, so that a longer word
+/// on one doesn't make the other look like a smaller button. Where the row has no room for
+/// that (long labels in some languages), each keeps at least the width of its own label.
+pub fn equal_buttons(count: u16, gap: f32) -> Div {
+    div().min_w_0().grid().grid_cols_min_content(count).gap(px(gap))
+}
+
+/// What a dialog's button is: the way out, an answer passed with care (删除, 确认发送), or the
+/// way on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DialogButton {
+    Cancel,
+    Accept,
+    Main,
+}
+
+/// A button under a dialog's question, for `equal_buttons`: 34px tall whatever its kind, its
+/// label in the middle. `ring`: reached with the keyboard, drawn over the button so that Tab
+/// changes no sizes.
+pub fn dialog_button(t: &Theme, id: &'static str, label: String, kind: DialogButton, ring: bool, window: &Window) -> gpui::Stateful<Div> {
+    let wash = t.wash;
+    let ring_color = if kind == DialogButton::Main { t.ink } else { t.accent };
+    div()
+        .id(id)
+        .relative()
+        .h(px(34.))
+        // Both sides' padding and border around the label.
+        .min_w(px(labels_width(window, &[&label], 14., FontWeight::NORMAL) + 26.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .border_1()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .whitespace_nowrap()
+        .map(|d| match kind {
+            DialogButton::Cancel => d.border_color(t.border).hover(move |s| s.bg(wash)),
+            DialogButton::Accept => d.border_color(gpui::transparent_black()).bg(t.wash),
+            DialogButton::Main => d.border_color(t.accent).bg(t.accent).text_color(gpui::white()),
+        })
+        .child(label)
+        .children(crate::app::probe::probe(id))
+        .when(ring, |d| {
+            d.child(div().absolute().top(px(-1.)).left(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(8.)).border_2().border_color(ring_color))
+        })
 }
 
 /// Text with the given size and the line height the web build inherits (1.5x unless set).

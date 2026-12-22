@@ -323,6 +323,7 @@ impl WaftApp {
                             .bg(gpui::white())
                             .shadow(shadows(&[Shadow(0., 1., 3., 0., rgba(0, 0, 0, 0.28), false)])),
                     )
+                    .children(crate::app::mail::probe::probe(id))
                     .on_click(cx.listener(move |app, _, _, cx| change(app, !on, cx))),
             )
             .into_any_element()
@@ -1115,17 +1116,22 @@ impl WaftApp {
                 }
             }
         }
-        // Into view, as little as it takes, with the stop's own height.
-        if let (Some(field), Some(view)) = (bounds, Some(self.settings.scroll.bounds())) {
-            let mut offset = self.settings.scroll.offset();
-            if field.top() < view.top() {
-                offset.y += view.top() - field.top();
-            } else if field.bottom() > view.bottom() {
-                offset.y -= (field.bottom() - view.bottom()).min(field.top() - view.top());
-            }
-            self.settings.scroll.set_offset(offset);
+        if let Some(field) = bounds {
+            self.scroll_settings_to(field);
         }
         cx.notify();
+    }
+
+    /// The page scrolled as little as it takes to show what was drawn at `bounds`.
+    pub(super) fn scroll_settings_to(&self, bounds: gpui::Bounds<gpui::Pixels>) {
+        let view = self.settings.scroll.bounds();
+        let mut offset = self.settings.scroll.offset();
+        if bounds.top() < view.top() {
+            offset.y += view.top() - bounds.top();
+        } else if bounds.bottom() > view.bottom() {
+            offset.y -= (bounds.bottom() - view.bottom()).min(bounds.top() - view.top());
+        }
+        self.settings.scroll.set_offset(offset);
     }
 
     /// The select with focus: the one Tab or a click last reached while the dialog itself

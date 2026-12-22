@@ -1,5 +1,5 @@
 //! 账号 (`SettingsModal.tsx`'s accounts tab): the mailboxes, each with what can be done to it
-//! (重新授权, 更新密码, 立即同步, 编辑邮箱, 移除账号), the changes the server refused
+//! (重新授权, 更新密码, 收发服务器, 立即同步, 编辑邮箱, 移除账号), the changes the server refused
 //! (待核对的操作), 添加邮箱账号, the sync range, 本地存储 (`AccountStoragePanel`) and WebDAV
 //! account sync (`webdav.rs`).
 //!
@@ -95,6 +95,9 @@ pub(crate) struct StoragePanel {
 pub(crate) struct AccountsPage {
     pub editor: Option<ProfileEditor>,
     pub editor_reveal: Option<Reveal>,
+    /// 收发服务器 (servers.rs).
+    pub servers: Option<super::servers::ServerForm>,
+    pub servers_reveal: Option<Reveal>,
     /// 移除账号's question: the mailbox and what it would discard.
     pub removal: Option<(String, [i64; 3])>,
     pub removing: bool,
@@ -161,6 +164,8 @@ impl WaftApp {
         let page = &mut self.mail.accounts_page;
         page.editor = None;
         page.editor_reveal = None;
+        page.servers = None;
+        page.servers_reveal = None;
         page.removal = None;
         page.storage.confirm = None;
         self.mail.settings_password = None;
@@ -629,6 +634,13 @@ impl WaftApp {
                 self.mail.settings_password_reveal.settle();
                 // The field takes the focus as it opens (`autoFocus`), as in the app.
             }
+            // 收发服务器 as the server button opens it, or with sending turned on (开启发信).
+            "accounts-servers" | "accounts-enable" => {
+                self.open_servers_form(&password, demo == "accounts-enable", None, window, cx);
+                if let Some(reveal) = self.mail.accounts_page.servers_reveal.as_mut() {
+                    reveal.settle();
+                }
+            }
             "accounts-storage" => {
                 self.mail.accounts_page.storage.open = true;
                 self.load_storage_info(cx);
@@ -794,6 +806,16 @@ impl WaftApp {
                     .on_click(cx.listener(move |app, _, window, cx| app.toggle_password_form(FormPlace::Settings, &id, window, cx))),
             );
         }
+        if account.sets_servers() {
+            let id = id.clone();
+            let saving = page.servers.as_ref().is_some_and(|f| f.saving);
+            buttons = buttons.child(
+                icon_button(t, ids("servers"), "server", 14., lang.t("收发服务器"), false, None, saving)
+                    .relative()
+                    .children(probe(format!("account-servers-{id}")))
+                    .when(!saving, |d| d.on_click(cx.listener(move |app, _, window, cx| app.toggle_servers_form(&id, window, cx)))),
+            );
+        }
         {
             let id = id.clone();
             buttons = buttons.child(
@@ -861,6 +883,7 @@ impl WaftApp {
                                     )
                                     .children(group)
                                     .children(receive_only)
+                                    .children(self.enable_sending_link(account, cx))
                                     .children(reauth),
                             )
                             .child(
@@ -928,6 +951,7 @@ impl WaftApp {
                         ),
                 )
         });
+        let servers = self.servers_form(account, measuring, window, cx);
         let editor = self.profile_editor(account, measuring, window, cx);
         div()
             .px(px(16.))
@@ -938,6 +962,7 @@ impl WaftApp {
             .child(header)
             .children(reviews)
             .children(password)
+            .children(servers)
             .children(removal)
             .children(editor)
             .into_any_element()

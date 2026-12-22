@@ -7,6 +7,7 @@ use gpui::{div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, 
 
 use super::{MenuAction, WaftApp};
 use crate::theme::{Shadow, Theme};
+use crate::widgets::{dialog_button, equal_buttons, DialogButton};
 
 pub struct ConfirmState {
     pub title: String,
@@ -79,22 +80,11 @@ impl WaftApp {
         let state = self.confirm.as_ref()?;
         let t = self.theme();
         let width = (f32::from(window.viewport_size().width) * 0.92).min(420.);
-        let button = |ix: usize, label: &str, primary: bool| {
-            let ring = state.keyboard && state.focused == ix;
-            div()
-                .id(if primary { "confirm-accept" } else { "confirm-cancel" })
-                // A <button> centres its label: the borderless accept is stretched to the
-                // bordered cancel's height, and its label sits 1px lower than its padding says.
-                .flex()
-                .items_center()
-                .rounded(px(8.))
-                .px(px(12.))
-                .py(px(6.))
-                .when(!primary, |d| d.border_1().border_color(t.border))
-                .when(primary, |d| d.bg(t.wash))
-                .when(ring, |d| d.border_2().border_color(t.accent))
-                .child(label.to_owned())
-                .on_click(cx.listener(move |app, _, window, cx| app.finish_confirm(primary, window, cx)))
+        let button = |ix: usize, label: &str| {
+            let accept = ix == 1;
+            let (id, kind) = if accept { ("confirm-accept", DialogButton::Accept) } else { ("confirm-cancel", DialogButton::Cancel) };
+            dialog_button(t, id, label.to_owned(), kind, state.keyboard && state.focused == ix, window)
+                .on_click(cx.listener(move |app, _, window, cx| app.finish_confirm(accept, window, cx)))
         };
         Some(
             gpui::deferred(
@@ -150,13 +140,8 @@ impl WaftApp {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
                                     .justify_end()
-                                    .gap(px(8.))
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
-                                    .child(button(0, &state.cancel, false))
-                                    .child(button(1, &state.accept, true)),
+                                    .child(equal_buttons(2, 8.).child(button(0, &state.cancel)).child(button(1, &state.accept))),
                             ),
                     ),
             )

@@ -91,7 +91,7 @@ impl ComposeWindow {
                 window.focus(&subject, cx);
             }
             // The checks before sending, each in its dialog: Send pressed on the opened draft.
-            "check-subject" | "check-attachment" | "check-reply" => self.send(window, cx),
+            "check-subject" | "check-attachment" | "check-reply" | "receive-only" | "receive-only-all" => self.send(window, cx),
             // Checks of the draft and send paths: `type` fills the window as typing would (the
             // autosave then stores it), `send` also presses Send, `send-empty` presses Send on
             // an empty window. Synthetic addresses only; nothing is ever sent.
