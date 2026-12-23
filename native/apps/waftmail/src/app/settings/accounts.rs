@@ -1,5 +1,5 @@
 //! 账号 (`SettingsModal.tsx`'s accounts tab): the mailboxes, each with what can be done to it
-//! (重新授权, 更新密码, 收发服务器, 立即同步, 编辑邮箱, 移除账号), the changes the server refused
+//! (重新授权, 更新密码, 服务器与网络, 立即同步, 编辑邮箱, 移除账号), the changes the server refused
 //! (待核对的操作), 添加邮箱账号, the sync range, 本地存储 (`AccountStoragePanel`) and WebDAV
 //! account sync (`webdav.rs`).
 //!
@@ -278,6 +278,7 @@ impl WaftApp {
                 match result {
                     Ok(()) => {
                         app.mail.accounts_page.removal = None;
+                        app.read_account_networks();
                         app.refresh_mailbox(None, window, cx);
                         app.load_account_details();
                         app.mail.accounts_page.review.retain(|op| op.account_id != id);
@@ -634,7 +635,27 @@ impl WaftApp {
                 self.mail.settings_password_reveal.settle();
                 // The field takes the focus as it opens (`autoFocus`), as in the app.
             }
-            // 收发服务器 as the server button opens it, or with sending turned on (开启发信).
+            // 网络连接: Lumen's 直接连接 (`-choices`: its list open), or Alex Chen's (signed in
+            // through the browser) 跟随系统代理.
+            "accounts-network" | "accounts-network-choices" | "accounts-network-oauth" => {
+                let own = demo != "accounts-network-oauth";
+                let id = if own { password } else { first };
+                self.open_servers_form(&id, false, None, window, cx);
+                if let Some(reveal) = self.mail.accounts_page.servers_reveal.as_mut() {
+                    reveal.settle();
+                }
+                let network = if own { "direct" } else { "system" };
+                self.settings.values.account_network.insert(id, network.to_owned());
+                self.settings.proxy.system = waftmail_core::SystemProxy::Address("127.0.0.1:7890".into());
+                if demo == "accounts-network-choices" {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                        let _ = this.update(cx, |app, cx| app.open_select_by_key(super::servers::NETWORK_SELECT, cx));
+                    })
+                    .detach();
+                }
+            }
+            // The server button's panel as it opens, or with sending turned on (开启发信).
             "accounts-servers" | "accounts-enable" => {
                 self.open_servers_form(&password, demo == "accounts-enable", None, window, cx);
                 if let Some(reveal) = self.mail.accounts_page.servers_reveal.as_mut() {
@@ -787,6 +808,8 @@ impl WaftApp {
             )
         });
         let synced = account.last_synced_at.map(|ms| lang.tf(" · 同步于 {0}", &[&synced_time(ms, lang)])).unwrap_or_default();
+        // A way of its own to be reached (网络连接); most have none.
+        let network = super::servers::own_network(self.account_network(&account.id)).map(|label| format!(" · {}", lang.t(label))).unwrap_or_default();
         let ids = |name: &str| SharedString::from(format!("{name}-{}", account.id));
         let mut buttons = div().flex().items_center().gap(px(2.)).flex_none();
         if account.auth_method == "oauth" && account.needs_reauth {
@@ -806,11 +829,12 @@ impl WaftApp {
                     .on_click(cx.listener(move |app, _, window, cx| app.toggle_password_form(FormPlace::Settings, &id, window, cx))),
             );
         }
-        if account.sets_servers() {
+        if account.connects() {
             let id = id.clone();
+            let title = if account.sets_servers() { "服务器与网络" } else { "网络连接" };
             let saving = page.servers.as_ref().is_some_and(|f| f.saving);
             buttons = buttons.child(
-                icon_button(t, ids("servers"), "server", 14., lang.t("收发服务器"), false, None, saving)
+                icon_button(t, ids("servers"), "server", 14., lang.t(title), false, None, saving)
                     .relative()
                     .children(probe(format!("account-servers-{id}")))
                     .when(!saving, |d| d.on_click(cx.listener(move |app, _, window, cx| app.toggle_servers_form(&id, window, cx)))),
@@ -892,7 +916,7 @@ impl WaftApp {
                                     .text_size(px(11.5))
                                     .line_height(px(17.25))
                                     .text_color(t.ink_3)
-                                    .child(format!("{address}{synced}")),
+                                    .child(format!("{address}{synced}{network}")),
                             ),
                     ),
             )

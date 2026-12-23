@@ -97,6 +97,7 @@ fn icon_client() -> Option<&'static reqwest::Client> {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(8))
                 .redirect(reqwest::redirect::Policy::limited(5))
+                .proxy(crate::net_proxy::of_client(crate::net_proxy::Traffic::Web))
                 .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Waft")
                 .build()
                 .ok()

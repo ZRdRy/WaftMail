@@ -9060,6 +9060,7 @@ dependencies = [
  "sha2 0.10.9",
  "strsim",
  "syn 2.0.119",
+ "system-configuration",
  "tar",
  "tempfile",
  "tokio",
@@ -9074,6 +9075,7 @@ dependencies = [
  "waftmail-host",
  "waftmail-keychain",
  "waftmail-tls-roots",
+ "windows-registry",
  "windows-sys 0.61.2",
  "zeroize",
 ]

@@ -1,4 +1,4 @@
-//! 收发服务器 (Settings › 账号): the SMTP server a mailbox signed in with a password sends
+//! 服务器与网络 (Settings › 账号): the SMTP server a mailbox signed in with a password sends
 //! through. A mailbox added 仅收信 is turned into one that sends here, one that sends moves to
 //! another SMTP server or stops sending, and its mail and drafts stay (`update_account_outgoing`).
 //! The saved password is tried against the server before anything is saved.
@@ -7,13 +7,20 @@
 //! compose window whose sender only receives (去开启发信), which comes back to the front once
 //! sending is on. The incoming server is shown and stays as it was added: the mail here belongs
 //! to it.
+//!
+//! 网络连接 is here too, and is all there is for a mailbox signed in through the browser: the
+//! mailbox goes as 网络代理 in 通用 says, or always directly (a company's, over its VPN), or
+//! always through the computer's proxy. It is used and saved as it is chosen, as settings are,
+//! and the mailbox syncs that way at once, so what is wrong with it shows.
 
 use std::time::Duration;
 
 use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, Bounds, Context, Div, Entity, Focusable, Pixels, SharedString, Subscription, Window};
 use waftmail_core::models::{Account, OutgoingServer, ProviderPreset};
+use waftmail_core::SystemProxy;
 
 use super::field::{Field, FieldEvent, FieldStyle};
+use super::values::Change;
 use super::WaftApp;
 use crate::app::mail::add_account::valid_port;
 use crate::app::mail::controls::{press_button, spinner, text_link, Reveal, Size, Variant};
@@ -28,8 +35,17 @@ const REVEAL: Duration = Duration::from_millis(150);
 const BELOW_HOST: f32 = 64.;
 
 pub(crate) const TLS_SELECT: &str = "server-smtp-security";
+pub(crate) const NETWORK_SELECT: &str = "account-network";
 
-/// 收发服务器's fields for one mailbox.
+/// 网络连接's choices, as `AppSettings::account_network` names them; empty for none of its own.
+pub(crate) const NETWORKS: [(&str, &str); 3] = [("", "跟随通用设置"), ("direct", "直接连接"), ("system", "跟随系统代理")];
+
+/// What a mailbox with a choice of its own is marked with.
+pub(crate) fn own_network(choice: &str) -> Option<&'static str> {
+    NETWORKS.iter().find(|(value, _)| !value.is_empty() && *value == choice).map(|(_, label)| *label)
+}
+
+/// 服务器与网络's fields for one mailbox.
 pub(crate) struct ServerForm {
     pub account: String,
     /// 用这个邮箱发信.
@@ -100,9 +116,10 @@ impl WaftApp {
         self.open_servers_form(id, false, None, window, cx);
     }
 
-    /// 收发服务器 for `id`; `enable`: with 用这个邮箱发信 already on.
+    /// 服务器与网络 for `id`; `enable`: with 用这个邮箱发信 already on.
     pub(crate) fn open_servers_form(&mut self, id: &str, enable: bool, back_to: Option<AnyWindowHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.mail.details.iter().find(|a| a.id == id && a.sets_servers()).cloned() else { return };
+        let Some(account) = self.mail.details.iter().find(|a| a.id == id && a.connects()).cloned() else { return };
+        self.settings.proxy.system = waftmail_core::system_proxy();
         let server = account
             .outgoing
             .clone()
@@ -134,7 +151,7 @@ impl WaftApp {
                 })
             })
             .into();
-        let sending = enable || account.outgoing.is_some();
+        let sending = account.sets_servers() && (enable || account.outgoing.is_some());
         if enable {
             window.focus(&host.focus_handle(cx), cx);
             host.update(cx, |f, cx| f.select_all(cx));
@@ -154,7 +171,12 @@ impl WaftApp {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REVEAL * 2).await;
             let _ = this.update(cx, |app, cx| {
-                let drawn = app.mail.accounts_page.servers.as_ref().filter(|f| !f.closing && f.sending).and_then(|f| f.host.read(cx).drawn_bounds());
+                let Some(form) = app.mail.accounts_page.servers.as_ref().filter(|f| !f.closing) else { return };
+                let drawn = if form.sending {
+                    form.host.read(cx).drawn_bounds()
+                } else {
+                    app.settings.select_bounds.borrow().get(NETWORK_SELECT).copied()
+                };
                 if let Some(host) = drawn {
                     let size = gpui::size(host.size.width, host.size.height + px(BELOW_HOST));
                     app.scroll_settings_to(Bounds::<Pixels>::new(host.origin, size));
@@ -203,6 +225,73 @@ impl WaftApp {
             self.show_servers_form(cx);
         }
         cx.notify();
+    }
+
+    /// The way the mailbox `id` is reached when it isn't the one in 通用, else empty.
+    pub(crate) fn account_network(&self, id: &str) -> &str {
+        self.settings.values.account_network.get(id).map_or("", String::as_str)
+    }
+
+    /// The mailbox added just now, or removed, may have had a choice of its own.
+    pub(crate) fn read_account_networks(&mut self) {
+        if let Some(Ok(saved)) = self.mailbox.core.as_ref().map(|core| core.settings()) {
+            self.settings.values.account_network = saved.account_network;
+        }
+    }
+
+    /// 网络连接 chosen for the mailbox whose panel is open.
+    pub(crate) fn choose_account_network(&mut self, network: String, cx: &mut Context<Self>) {
+        let Some(id) = self.servers_form_mut().map(|f| f.account.clone()) else { return };
+        self.settings.proxy.system = waftmail_core::system_proxy();
+        if self.account_network(&id) == network {
+            return cx.notify();
+        }
+        self.change_setting(Change::AccountNetwork(id.clone(), network.clone()), cx);
+        // It could not be saved, which was said.
+        if self.account_network(&id) != network {
+            return;
+        }
+        // What was refused may have been for the way it went.
+        if let Some(form) = self.servers_form_mut() {
+            form.error = None;
+        }
+        let lang = self.lang;
+        let account = self.mail.details.iter().find(|a| a.id == id);
+        let (email, signed_in) = account.map(|a| (a.email.clone(), !a.needs_reauth)).unwrap_or_default();
+        let label = NETWORKS.iter().find(|(value, _)| *value == network).map_or("", |(_, label)| *label);
+        self.toast(ToastKind::Success, lang.tf("{0} 的网络连接已改为“{1}”", &[&email, &lang.t(label)]), None, cx);
+        if signed_in {
+            if let Some(core) = self.mail_running() {
+                let task = core.sync_account(Some(&id));
+                cx.background_spawn(async move {
+                    let _ = task.await;
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// What 网络连接's choice means for the mailbox, and the computer's proxy when it is that.
+    pub(crate) fn network_note(&self, network: &str) -> String {
+        let lang = self.lang;
+        let system = || match &self.settings.proxy.system {
+            SystemProxy::Address(address) => lang.tf("当前系统代理：{0}", &[address]),
+            SystemProxy::None => lang.t("这台电脑没有设置系统代理"),
+            SystemProxy::Script => lang.t("系统代理使用的是自动配置脚本（PAC）"),
+        };
+        match network {
+            "direct" => lang.t("始终不走代理。适合连着公司 VPN 或在内网才能访问的邮箱"),
+            "system" => format!("{}\n{}", lang.t("始终使用这台电脑的系统代理。适合要开代理才能连上的邮箱"), system()),
+            _ => {
+                let general = match self.settings.values.network_proxy.mode.as_str() {
+                    "manual" => "手动设置",
+                    "system" => "跟随系统代理",
+                    _ => "直接连接",
+                };
+                lang.tf("使用“通用”里的网络代理设置，现在是：{0}", &[&lang.t(general)])
+            }
+        }
     }
 
     /// SMTP 加密 chosen; the port follows when it was the other encryption's usual one.
@@ -364,6 +453,16 @@ impl WaftApp {
         });
         let ready = form.ready(account, cx);
         let saving = form.saving;
+        let choices = NETWORKS.map(|(value, label)| (value.to_owned(), lang.t(label))).into();
+        let network = self.account_network(&account.id);
+        let network = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(super::view::row_text(t, lang.t("网络连接"), Some(self.network_note(network))).flex_1())
+            .child(self.select_box(NETWORK_SELECT, choices, network, window, cx));
+        let own_servers = account.sets_servers();
         let submit = if form.sending {
             if saving { "验证中…" } else { "验证并保存" }
         } else if saving {
@@ -379,19 +478,23 @@ impl WaftApp {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(super::view::row_text(t, lang.t("收信服务器"), None).flex_none())
-                    .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(account.incoming_server.clone())),
-            )
-            .child(switch)
+            // Used as it is chosen; what is under the line waits for 验证并保存.
+            .child(network)
+            .when(own_servers, |d| {
+                d.child(div().h(px(0.5)).bg(t.border)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .child(super::view::row_text(t, lang.t("收信服务器"), None).flex_none())
+                        .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(account.incoming_server.clone())),
+                )
+            })
+            .when(own_servers, |d| d.child(switch))
             .children(fields)
             .children(form.error.clone().map(|e| small(e, t.red).break_words()))
-            .child(
+            .when(own_servers, |d| d.child(
                 div()
                     .flex()
                     .justify_end()
@@ -406,7 +509,7 @@ impl WaftApp {
                             .children(probe("servers-save"))
                             .when(ready, |d| d.on_click(cx.listener(|app, _, window, cx| app.submit_servers_form(window, cx)))),
                     ),
-            );
+            ));
         let content = content.into_any_element();
         if measuring {
             return reveal.shown.then_some(content);

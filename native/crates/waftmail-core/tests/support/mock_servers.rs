@@ -12,7 +12,8 @@ use tokio::net::TcpListener;
 use tokio_rustls::rustls;
 use tokio_rustls::TlsAcceptor;
 
-/// A certificate authority made for one test run, and a server certificate for 127.0.0.1.
+/// A certificate authority made for one test run, and a server certificate for 127.0.0.1 and
+/// the names a loopback proxy gives the servers (tests/network_proxy.rs).
 pub struct TestTls {
     pub ca_pem: String,
     acceptor: TlsAcceptor,
@@ -39,7 +40,7 @@ impl TestTls {
         ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let issuer = Issuer::new(ca, ca_key);
-        let acceptor = acceptor_for(&issuer, &["127.0.0.1"]);
+        let acceptor = acceptor_for(&issuer, &["127.0.0.1", "imap.mail.test", "pop.mail.test", "smtp.mail.test"]);
         Self { ca_pem: ca_cert.pem(), acceptor, issuer }
     }
 

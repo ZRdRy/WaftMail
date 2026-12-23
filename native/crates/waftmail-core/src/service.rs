@@ -222,10 +222,11 @@ impl Core {
     }
 
     /// `discover_email_autoconfig`: the servers of an address's domain (built-in list,
-    /// autoconfig, DNS SRV/MX, probing). Reaches the network; no account is created.
-    pub fn discover_autoconfig(&self, email: &str) -> impl Future<Output = Result<AutoconfigResult>> + Send + 'static {
-        let email = email.to_owned();
-        on_mail_runtime(async move { Ok(commands::discover_email_autoconfig(email).await) })
+    /// autoconfig, DNS SRV/MX, probing). Reaches the network; no account is created. `network`:
+    /// how the servers are tried, as in [`Core::test_connection_over`].
+    pub fn discover_autoconfig(&self, network: &str, email: &str) -> impl Future<Output = Result<AutoconfigResult>> + Send + 'static {
+        let (email, network) = (email.to_owned(), network.to_owned());
+        on_mail_runtime(async move { Ok(commands::discover_email_autoconfig(email, Some(network)).await) })
     }
 
     /// `get_domain_icon`: the website icon of a custom mail domain, as the app shows it for an
@@ -253,8 +254,23 @@ impl Core {
         password: &str,
         provider: Option<ProviderKind>,
     ) -> impl Future<Output = Result<TestConnectionResult>> + Send + 'static {
-        let (email, password) = (email.to_owned(), password.to_owned());
-        on_mail_runtime(async move { Ok(commands::test_imap_connection(server_config, email, password, provider).await) })
+        self.test_connection_over("", server_config, email, password, provider)
+    }
+
+    /// [`Core::test_connection`] the way `network` says ("direct" | "system"), whatever the
+    /// choice for all mail; empty for that one.
+    pub fn test_connection_over(
+        &self,
+        network: &str,
+        server_config: ServerConfig,
+        email: &str,
+        password: &str,
+        provider: Option<ProviderKind>,
+    ) -> impl Future<Output = Result<TestConnectionResult>> + Send + 'static {
+        let (network, email, password) = (network.to_owned(), email.to_owned(), password.to_owned());
+        on_mail_runtime(async move {
+            Ok(commands::test_imap_connection(server_config, email, password, provider, Some(network)).await)
+        })
     }
 
     /// `add_password_account`: checks the incoming and outgoing servers, stores the password
@@ -264,9 +280,20 @@ impl Core {
         &self,
         req: AddPasswordAccountRequest,
     ) -> impl Future<Output = Result<Account>> + Send + 'static {
+        self.add_password_account_over("", req)
+    }
+
+    /// [`Core::add_password_account`] with a way of its own to be reached, from its first
+    /// check on ("direct" | "system"); empty for the choice for all mail.
+    pub fn add_password_account_over(
+        &self,
+        network: &str,
+        req: AddPasswordAccountRequest,
+    ) -> impl Future<Output = Result<Account>> + Send + 'static {
         let app = self.host().clone();
+        let network = network.to_owned();
         when_ready(self.mail_ready(), move || async move {
-            commands::add_password_account(app.clone(), app.state::<AppState>(), req).await
+            commands::add_password_account(app.clone(), app.state::<AppState>(), req, Some(network)).await
         })
     }
 
@@ -275,16 +302,19 @@ impl Core {
     /// minutes. A new account is added and synced; with `reauthorize_id`, that account gets
     /// fresh tokens. The client ids are the desktop's (`WAFT_GMAIL_CLIENT_ID` /
     /// `WAFT_OUTLOOK_CLIENT_ID` at build time, or the one saved with the account); without
-    /// one, sign-in is reported as not available, as in the desktop.
+    /// one, sign-in is reported as not available, as in the desktop. `network`: as in
+    /// [`Core::add_password_account_over`], for a new account (the browser goes its own way).
     pub fn start_oauth_account(
         &self,
         provider: ProviderKind,
         color: Option<String>,
         reauthorize_id: Option<String>,
+        network: &str,
     ) -> impl Future<Output = Result<Account>> + Send + 'static {
         let app = self.host().clone();
+        let network = network.to_owned();
         when_ready(self.mail_ready(), move || async move {
-            commands::start_oauth_account(app.clone(), app.state::<AppState>(), provider, color, reauthorize_id).await
+            commands::start_oauth_account(app.clone(), app.state::<AppState>(), provider, color, reauthorize_id, Some(network)).await
         })
     }
 
@@ -609,7 +639,7 @@ mod tests {
             sent.send((url.host_str().unwrap().to_owned(), client)).unwrap();
             Err(std::io::Error::other("fixture stopped before browser launch"))
         })));
-        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, None).await;
+        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, None, "").await;
         assert_eq!(result.unwrap_err(), "当前版本未启用 Google 登录。");
         assert!(opened.try_recv().is_err());
         assert!(db.list_accounts().unwrap().is_empty());
@@ -630,7 +660,7 @@ mod tests {
             created_at: 0,
         };
         db.insert_account(&account).unwrap();
-        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, Some(account.id.clone())).await;
+        let result = start_pkce_oauth_login(&app, &db, ProviderKind::Gmail, None, Some(account.id.clone()), "").await;
         assert!(result.unwrap_err().contains("fixture stopped before browser launch"));
         assert_eq!(opened.try_recv().unwrap(), ("accounts.google.com".to_owned(), "saved-client".to_owned()));
         assert!(db.get_account(&account.id).unwrap().unwrap().needs_reauth);
@@ -643,7 +673,7 @@ mod tests {
     fn oauth_sign_in_opens_the_page_and_reads_the_loopback_callback() {
         let dir = std::env::temp_dir().join(format!("waftmail-core-oauth-{}", uuid::Uuid::new_v4()));
         let core = Core::open(&dir).unwrap();
-        assert!(futures::executor::block_on(core.start_oauth_account(ProviderKind::Outlook, None, None)).is_err());
+        assert!(futures::executor::block_on(core.start_oauth_account(ProviderKind::Outlook, None, None, "")).is_err());
         // Only what OAuth needs: no outbox, no background sync in this shared test process.
         core.start_mail(MailOptions { background_sync: false, deliver_outbox: false, ..Default::default() }).unwrap();
         let account = Account {
@@ -698,14 +728,14 @@ mod tests {
         };
 
         // The user declined in the browser.
-        let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()));
+        let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()), "");
         let reply = answer(ProviderKind::Outlook, "/oauth/callback?error=access_denied&state={state}".into());
         assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
         let error = futures::executor::block_on(signing_in).unwrap_err();
         assert!(error.message().contains("授权未完成"), "{error}");
 
         // A callback that does not carry this sign-in's state is refused.
-        let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()));
+        let signing_in = core.start_oauth_account(ProviderKind::Outlook, None, Some(account.id.clone()), "");
         answer(ProviderKind::Outlook, "/oauth/callback?code=stolen&state=someone-else".into());
         let error = futures::executor::block_on(signing_in).unwrap_err();
         assert!(error.message().contains("state"), "{error}");
@@ -714,7 +744,7 @@ mod tests {
         assert_eq!(gmail.auth_method, AuthMethod::Password);
         assert_eq!(gmail.oauth_configured, crate::GMAIL_OAUTH_APPROVED
             && option_env!("WAFT_GMAIL_CLIENT_ID").is_some_and(|id| !id.trim().is_empty()));
-        let signing_in = core.start_oauth_account(ProviderKind::Gmail, None, None);
+        let signing_in = core.start_oauth_account(ProviderKind::Gmail, None, None, "");
         if gmail.oauth_configured {
             let reply = answer(ProviderKind::Gmail, "/oauth/callback?error=access_denied&state={state}".into());
             assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");

@@ -6271,6 +6271,7 @@ dependencies = [
  "serde_regex",
  "sha2 0.10.9",
  "strsim",
+ "system-configuration 0.8.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-notification",

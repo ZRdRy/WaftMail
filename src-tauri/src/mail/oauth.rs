@@ -1,10 +1,11 @@
 use crate::credentials::{save_secret, AccountSecret};
 use crate::db::Database;
 use crate::models::{Account, AuthMethod, ProviderKind, ServerConfig};
+use crate::net_proxy::Via;
 use crate::providers::presets::capabilities_for;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
@@ -92,12 +93,13 @@ fn login_client_id<'a>(saved: Option<&'a str>, configured: Option<&'a str>) -> O
         .find(|id| !id.is_empty())
 }
 
-pub async fn start_pkce_oauth_login(
+pub(crate) async fn start_pkce_oauth_login(
     app: &AppHandle,
     db: &Database,
     provider: ProviderKind,
     color: Option<String>,
     reauthorize_id: Option<String>,
+    network: &str,
 ) -> Result<Account, String> {
     if provider == ProviderKind::Gmail && reauthorize_id.is_none() && !crate::providers::new_gmail_oauth_enabled() {
         return Err("当前版本未启用 Google 登录。".into());
@@ -243,10 +245,8 @@ pub async fn start_pkce_oauth_login(
     }
     let auth_code = code.ok_or_else(|| "未收到授权码".to_string())?;
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let via = existing.as_ref().map_or(Via::named(network), |account| crate::net_proxy::via(&account.id));
+    let client = crate::http::one_mail_request(via, Some(std::time::Duration::from_secs(30)))?;
     let token_resp = client
         .post(token_url)
         .form(&[
@@ -345,6 +345,7 @@ pub async fn start_pkce_oauth_login(
     }
     let account_id = format!("acc-{}", Uuid::new_v4());
     save_secret(&account_id, &secret)?;
+    db.choose_new_account_network(&account_id, network)?;
 
     let account = Account {
         id: account_id.clone(),
@@ -464,10 +465,7 @@ pub async fn ensure_fresh_access_token(
         _ => return Err("当前账号不支持 OAuth 令牌刷新".into()),
     };
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::http::one_mail_request(crate::net_proxy::via(account_id), Some(std::time::Duration::from_secs(30)))?;
     let resp = client
         .post(token_url)
         .form(&[

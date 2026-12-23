@@ -1,6 +1,7 @@
 use super::tls;
 use crate::db::{Database, MutationOpPayload};
 use crate::models::{ServerConfig, TestConnectionResult};
+use crate::net_proxy::Via;
 use async_imap::types::{Flag, NameAttribute};
 use base64::Engine;
 use futures::StreamExt;
@@ -33,8 +34,8 @@ impl async_imap::Authenticator for XOAuth2Auth {
     }
 }
 
-async fn connect_tcp(addr: &str) -> Result<TcpStream, String> {
-    tokio::time::timeout(std::time::Duration::from_secs(15), TcpStream::connect(addr))
+async fn connect_tcp(via: Via, host: &str, port: u16, addr: &str) -> Result<TcpStream, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(15), crate::net_proxy::connect(via, host, port))
         .await
         .map_err(|_| format!("连接 IMAP 服务器超时（{addr}），请检查网络或代理设置"))?
         .map_err(|e| format!("无法连接 IMAP 服务器 {addr}: {e}"))
@@ -112,6 +113,7 @@ async fn open_stream(
 }
 
 pub(crate) async fn connect_imap(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     secret_or_token: &str,
@@ -122,11 +124,11 @@ pub(crate) async fn connect_imap(
         return Err("缺少 IMAP 服务器地址".into());
     }
     let addr = format!("{host}:{}", cfg.imap_port);
-    let tcp = connect_tcp(&addr).await?;
+    let tcp = connect_tcp(via, host, cfg.imap_port, &addr).await?;
     let stream = match open_stream(cfg, host, &addr, tcp, false).await {
         Ok(stream) => stream,
         Err(OpenError::Incompatible(first)) => {
-            let tcp = connect_tcp(&addr).await?;
+            let tcp = connect_tcp(via, host, cfg.imap_port, &addr).await?;
             open_stream(cfg, host, &addr, tcp, true)
                 .await
                 .map_err(|e| format!("{first}（系统 TLS 重试: {}）", e.message()))?
@@ -245,12 +247,13 @@ pub(crate) fn credentials_rejected(error: &async_imap::error::Error) -> bool {
     .any(|rejection| detail.contains(rejection))
 }
 
-pub async fn test_imap_connection(
+pub(crate) async fn test_imap_connection(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     password: &str,
 ) -> TestConnectionResult {
-    match connect_imap(cfg, email, password, false).await {
+    match connect_imap(via, cfg, email, password, false).await {
         Ok(mut session) => {
             let mut caps = Vec::new();
             if let Ok(Ok(cap_data)) = tokio::time::timeout(
@@ -299,8 +302,9 @@ pub(crate) async fn sync_imap_account(
     attachments_dir: &Path,
     progress: impl FnMut(crate::models::SyncProgress),
 ) -> Result<usize, String> {
+    let via = crate::net_proxy::via(account_id);
     let connect = || async {
-        let session = connect_imap(cfg, email, secret_or_token, is_oauth).await?;
+        let session = connect_imap(via, cfg, email, secret_or_token, is_oauth).await?;
         if !is_oauth {
             super::sync::imap_password_accepted(db, account_id)?;
         }
@@ -852,7 +856,9 @@ fn note_account_name(
 }
 
 /// The original bytes of one letter, as the server stores them, for checking its signatures.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn download_message(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     secret: &str,
@@ -861,13 +867,15 @@ pub(crate) async fn download_message(
     epoch: i64,
     uid: u32,
 ) -> Result<Vec<u8>, String> {
-    let mut session = connect_imap(cfg, email, secret, oauth).await?;
+    let mut session = connect_imap(via, cfg, email, secret, oauth).await?;
     let res = read_location_bytes(&mut session, folder, epoch, uid).await;
     close(Some(session)).await;
     res
 }
 
-pub async fn download_attachment(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn download_attachment(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     secret: &str,
@@ -877,7 +885,7 @@ pub async fn download_attachment(
     uid: u32,
     index: usize,
 ) -> Result<Vec<u8>, String> {
-    let mut session = connect_imap(cfg, email, secret, oauth).await?;
+    let mut session = connect_imap(via, cfg, email, secret, oauth).await?;
     let res = read_location_bytes(&mut session, folder, epoch, uid).await;
     close(Some(session)).await;
     let bytes = res?;
@@ -907,7 +915,9 @@ pub(crate) async fn fetch_attachment_parts_from_session(
     Ok(found)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_attachment_parts(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     secret: &str,
@@ -920,7 +930,7 @@ pub(crate) async fn fetch_attachment_parts(
     if indices.is_empty() {
         return Ok(Vec::new());
     }
-    let mut session = connect_imap(cfg, email, secret, oauth).await?;
+    let mut session = connect_imap(via, cfg, email, secret, oauth).await?;
     let res = fetch_attachment_parts_from_session(&mut session, folder, epoch, uid, indices).await;
     close(Some(session)).await;
     res

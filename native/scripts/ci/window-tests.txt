@@ -12,6 +12,7 @@
 # Format: <test target> <test function>
 
 accounts_app_e2e group_suggestions_take_return_and_click
+accounts_app_e2e mail_goes_through_the_proxy_set_in_general
 accounts_app_e2e receive_only_is_stored_and_tagged
 accounts_app_e2e review_retry_sends_a_refused_star
 accounts_app_e2e ways_in_storage_and_review

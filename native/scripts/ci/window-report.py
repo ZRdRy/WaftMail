@@ -131,6 +131,15 @@ DRIVERS = {
         "[accounts-e2e] the mailbox added with 仅收信 clear kept its SMTP server": "outgoing_saved",
         "[accounts-e2e] Settings › 账号 tagged": "settings_tag",
     }),
+    "mail_goes_through_the_proxy_set_in_general": ("[accounts-e2e]", {
+        "[accounts-e2e] the proxy typed is not used before 保存": "proxy_typed",
+        "[accounts-e2e] a mailbox was added and synced through the proxy": "proxy_synced",
+        "[accounts-e2e] 测试连接 reached": "proxy_tested",
+        "[accounts-e2e] a proxy that isn't there is named:": "proxy_missing",
+        "[accounts-e2e] 直接连接 and back": "proxy_switched",
+        "[accounts-e2e] 直接连接 for one mailbox": "mailbox_direct",
+        "[accounts-e2e] 跟随通用设置 synced": "mailbox_general",
+    }),
     "the_first_run_shows_once": ("[first-run-e2e]", {
         "[first-run-e2e] welcome shown": "welcome",
         "[first-run-e2e] button after ": "hurried",
@@ -163,6 +172,10 @@ ACCOUNT_WAITS = {
     "Settings closed for it": "settings_closed",
     "the 仅收信 mailbox synced and its mail is listed": "receive_only_sync",
     "添加邮箱 added the second mailbox": "second_mailbox",
+    "添加邮箱 added the mailbox through the proxy": "proxy_mailbox",
+    "the mailbox behind the proxy synced": "proxy_sync",
+    "测试连接 answered": "proxy_test",
+    "测试连接 with a closed port answered": "proxy_test_closed",
 }
 
 WAITS = {

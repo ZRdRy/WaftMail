@@ -150,19 +150,35 @@ pub(crate) async fn watch_account(db: &Database, account_id: &str, wake: &tokio:
             return;
         };
         let started = Instant::now();
-        let end = match imap::connect_imap(&account.server_config, &account.email, &password, false).await {
-            Ok(session) => watch_inbox(session, RENEW, || wake.notify_one()).await,
-            Err(e) if imap::login_rejected(&e) => return,
-            Err(e) => WatchEnd::Lost(e),
-        };
-        match end {
-            WatchEnd::Unsupported => return,
-            WatchEnd::Lost(reason) => {
-                tracing::debug!("new-mail watcher for {account_id} stopped: {reason}");
-                let (delay, count) = reconnect_delay(started.elapsed(), short_lived);
-                short_lived = count;
-                tokio::time::sleep(delay).await;
+        let mut proxy_changes = crate::net_proxy::changes();
+        let via = crate::net_proxy::via(account_id);
+        let connection = async {
+            let end = match imap::connect_imap(via, &account.server_config, &account.email, &password, false).await {
+                Ok(session) => watch_inbox(session, RENEW, || wake.notify_one()).await,
+                Err(e) if imap::login_rejected(&e) => return false,
+                Err(e) => WatchEnd::Lost(e),
+            };
+            match end {
+                WatchEnd::Unsupported => false,
+                WatchEnd::Lost(reason) => {
+                    tracing::debug!("new-mail watcher for {account_id} stopped: {reason}");
+                    let (delay, count) = reconnect_delay(started.elapsed(), short_lived);
+                    short_lived = count;
+                    tokio::time::sleep(delay).await;
+                    true
+                }
             }
+        };
+        let again = tokio::select! {
+            again = connection => again,
+            // Another proxy, or none: connect again that way now, and look at the mailbox too.
+            _ = proxy_changes.changed() => {
+                wake.notify_one();
+                true
+            }
+        };
+        if !again {
+            return;
         }
     }
 }

@@ -38,13 +38,14 @@ pub(crate) async fn edit_label(db: &Database, folder_id: &str, name: Option<&str
         return Err("此账号不支持管理服务器标签".into());
     }
     let mut secret = load_secret(&account.id)?;
+    let via = crate::net_proxy::via(&account.id);
     match (&account.provider, &account.auth_method) {
         (ProviderKind::Gmail | ProviderKind::Outlook, AuthMethod::Oauth) => {
             let token = oauth::ensure_fresh_access_token(db, &account.id, &account.provider, &mut secret).await?;
             let server_name = if account.provider == ProviderKind::Gmail {
-                gmail::edit_label(&token, &folder.remote_name, name).await?
+                gmail::edit_label(via, &token, &folder.remote_name, name).await?
             } else {
-                graph::edit_folder(&token, &folder.remote_name, name).await?
+                graph::edit_folder(via, &token, &folder.remote_name, name).await?
             };
             db.update_catalog_label(&account.id, &folder.remote_name, server_name.as_deref())
         }
@@ -54,7 +55,7 @@ pub(crate) async fn edit_label(db: &Database, folder_id: &str, name: Option<&str
             } else {
                 (secret.access_token.as_deref().ok_or("钥匙串中未找到密码或授权令牌")?, true)
             };
-            let mut session = imap::connect_imap(&account.server_config, &account.email, credential, use_oauth).await?;
+            let mut session = imap::connect_imap(via, &account.server_config, &account.email, credential, use_oauth).await?;
             let result = imap::edit_folder(
                 &mut session, db, &account.id, &folder.remote_name, name, imap::is_gmail_host(&account.server_config),
             ).await;

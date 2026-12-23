@@ -136,6 +136,10 @@ pub enum Change {
     TodoRules(String),
     /// AI 智能回复's quick replies and tones (`aiReply`); none for the defaults (恢复默认).
     AiReply(Option<waftmail_core::models::AiReplySettings>),
+    /// 网络代理 (`settings/proxy.rs`).
+    NetworkProxy(waftmail_core::models::NetworkProxy),
+    /// 网络连接 of the mailbox with this id (`settings/servers.rs`); empty: as 网络代理 says.
+    AccountNetwork(String, String),
 }
 
 impl Change {
@@ -173,6 +177,8 @@ impl Change {
             Change::ShortcutPreset(v) => s.shortcut_preset = v.clone(),
             Change::SyncWindowDays(v) => s.sync_window_days = *v,
             Change::AiReply(v) => s.ai_reply = v.clone(),
+            Change::NetworkProxy(v) => s.network_proxy = v.clone(),
+            Change::AccountNetwork(id, v) => s.choose_account_network(id, v),
             Change::AutoExtractTodos(v) => s.auto_extract_todos = *v,
             Change::TodoScanHours(v) => s.todo_scan_hours = *v,
             Change::TodoRules(v) => s.todo_rules = v.clone(),

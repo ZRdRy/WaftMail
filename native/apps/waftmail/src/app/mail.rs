@@ -83,7 +83,7 @@ pub(crate) struct AccountDetails {
     /// The incoming server (POP3's when it fetches with POP3) and the SMTP server.
     pub incoming_host: String,
     pub smtp_host: String,
-    /// The incoming server as 收发服务器 shows it: `IMAP · imap.example.com:993 · SSL / TLS`.
+    /// The incoming server as its panel in 账号 shows it: `IMAP · imap.example.com:993 · SSL / TLS`.
     pub incoming_server: String,
     /// The SMTP server it sends through; `None` for a 仅收信 mailbox.
     pub outgoing: Option<OutgoingServer>,
@@ -96,10 +96,15 @@ pub(crate) struct AccountDetails {
 }
 
 impl AccountDetails {
-    /// Whether it sends through an SMTP server of its own, which 收发服务器 can change: a mailbox
+    /// Whether it sends through an SMTP server of its own, which 服务器与网络 can change: a mailbox
     /// signed in with a password. The browser sign-ins send through their provider's service.
     pub(crate) fn sets_servers(&self) -> bool {
-        self.auth_method == "password" && self.provider != "demo"
+        self.auth_method == "password" && self.connects()
+    }
+
+    /// Whether there is a mailbox on a server behind it, which 网络连接 is about.
+    pub(crate) fn connects(&self) -> bool {
+        self.provider != "demo"
     }
 }
 
@@ -561,7 +566,7 @@ impl WaftApp {
         };
         self.mail.reauthorizing = Some(account_id.clone());
         cx.notify();
-        let task = core.start_oauth_account(provider, None, Some(account_id));
+        let task = core.start_oauth_account(provider, None, Some(account_id), "");
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -1014,7 +1019,7 @@ impl WaftApp {
         // These runs start on a new data directory, as a newcomer does just past the welcome
         // (which demos leave out): the window then asks for a mailbox by itself
         // (FirstRunTour's `askForAccount`, app/tour.rs `sync_tour`).
-        let newcomer = ["mail-e2e", "mail-accounts-e2e", "mail-review-retry-e2e", "mail-receive-only-e2e"];
+        let newcomer = ["mail-e2e", "mail-accounts-e2e", "mail-review-retry-e2e", "mail-receive-only-e2e", "mail-proxy-e2e"];
         if newcomer.iter().any(|d| demo.starts_with(d)) && self.mailbox.accounts.is_empty() {
             self.tour.ask_for_account = true;
         }
@@ -1023,7 +1028,7 @@ impl WaftApp {
             return self.oauth_demo(window, cx);
         }
         // The ways in to 添加邮箱账号, 本地存储 and the changes to review (app/mail/accounts_e2e.rs).
-        if demo.starts_with("mail-accounts-e2e") || demo.starts_with("mail-review-retry-e2e") || demo.starts_with("mail-receive-only-e2e") {
+        if ["mail-accounts-e2e", "mail-review-retry-e2e", "mail-receive-only-e2e", "mail-proxy-e2e"].iter().any(|d| demo.starts_with(d)) {
             return self.accounts_e2e_demo(demo, window, cx);
         }
         // 邮箱分组's suggestions, on the sample mailboxes (app/mail/accounts_e2e.rs).

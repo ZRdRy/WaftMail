@@ -695,7 +695,8 @@ pub(crate) async fn connect_for_sync(
     } else {
         return Err("钥匙串中未找到密码或授权令牌".into());
     };
-    let session = imap::connect_imap(&account.server_config, &account.email, credential, is_oauth).await?;
+    let via = crate::net_proxy::via(&account.id);
+    let session = imap::connect_imap(via, &account.server_config, &account.email, credential, is_oauth).await?;
     if !is_oauth {
         imap_password_accepted(db, &account.id)?;
     }
@@ -825,14 +826,15 @@ async fn drain_batch(
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,
             };
+            let via = crate::net_proxy::via(&account.id);
             match (&account.provider, &account.auth_method) {
                 (ProviderKind::Gmail, AuthMethod::Oauth) => {
                     let token = secret.access_token.as_deref().ok_or("missing token")?;
-                    gmail::apply_gmail_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
+                    gmail::apply_gmail_action(via, token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
                 (ProviderKind::Outlook, AuthMethod::Oauth) => {
                     let token = secret.access_token.as_deref().ok_or("missing token")?;
-                    graph::apply_graph_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
+                    graph::apply_graph_action(via, token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
                 _ if payload.remote_uids.is_empty() => Ok(()),
                 _ => {
@@ -968,6 +970,7 @@ pub async fn send_message_now(
         graph::validate_send_attachments(req)?;
     }
     let mut secret = load_secret(&account.id)?;
+    let via = crate::net_proxy::via(&account.id);
     let resp = match (&account.provider, &account.auth_method) {
         (ProviderKind::Gmail, AuthMethod::Oauth) => {
             let tok = oauth::ensure_fresh_access_token(
@@ -983,7 +986,7 @@ pub async fn send_message_now(
             } else {
                 None
             };
-            gmail::send_gmail_message(&tok, &account.display_name, &account.email, req, thread_id).await
+            gmail::send_gmail_message(via, &tok, &account.display_name, &account.email, req, thread_id).await
         }
         (ProviderKind::Outlook, AuthMethod::Oauth) => {
             let tok = oauth::ensure_fresh_access_token(
@@ -994,15 +997,16 @@ pub async fn send_message_now(
             )
             .await?;
             if let Some(original) = db.reply_provider_message(req, "graph")? {
-                graph::send_graph_reply(&tok, &original, &account.display_name, &account.email, req).await
+                graph::send_graph_reply(via, &tok, &original, &account.display_name, &account.email, req).await
             } else {
                 let outgoing = super::files::hydrated(req)?;
-                graph::send_graph_message(&tok, &outgoing).await
+                graph::send_graph_message(via, &tok, &outgoing).await
             }
         }
         _ => {
             let pwd = secret.password.as_deref().unwrap_or("");
             smtp::send_via_smtp(
+                via,
                 &account.server_config,
                 &account.display_name,
                 &account.email,

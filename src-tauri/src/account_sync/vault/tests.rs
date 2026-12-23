@@ -209,7 +209,7 @@ async fn webdav_credential_binding_is_checked_before_any_login_attempt() {
         &WebDavSync::default(),
         &connection.vault_id,
         &mut target(&original, "synthetic-code"),
-        async |_, _| {
+        async |_, _, _| {
             attempts.fetch_add(1, Ordering::Relaxed);
             true
         },
@@ -487,7 +487,7 @@ async fn webdav_native_credentials_batch_restores_only_verified_missing_password
                     sync,
                     connection_id,
                     &mut target,
-                    async |binding, password| {
+                    async |_, binding, password| {
                         assert_eq!(binding.server.smtp_host, "smtp.mail.example.test");
                         assert_ne!(binding.email, "existing@example.test");
                         password == "backup-device-code"

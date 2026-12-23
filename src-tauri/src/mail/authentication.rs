@@ -1,4 +1,5 @@
 use crate::models::{ProviderKind, SenderDomainAuth};
+use crate::net_proxy::Via;
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
     Engine,
@@ -210,7 +211,8 @@ pub(crate) async fn verify_bytes(
     }
 }
 
-pub async fn verify_remote(
+pub(crate) async fn verify_remote(
+    via: Via,
     provider: &ProviderKind,
     id: &str,
     token: &str,
@@ -231,7 +233,7 @@ pub async fn verify_remote(
         ),
         _ => return Ok(SenderDomainAuth::Unknown),
     };
-    let client = crate::http::direct()?;
+    let client = crate::http::mail_original(via)?;
     let raw = fetch_original(client, base, id, token, gmail).await?;
     verify_with_public_keys(&raw, from, sealer, service).await
 }

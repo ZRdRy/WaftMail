@@ -69,7 +69,7 @@ impl Core {
     pub fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
         // On the app's own write connection (see db_writer.rs): a second connection writing
         // here could make the app's next read-then-write transaction fail as "locked".
-        Ok(self.database().with_writer(|conn| {
+        let saved = self.database().with_writer(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let stored: Option<Value> = read_json(&tx, APP_SETTINGS_KEY).map_err(|e| e.to_string())?;
             // As the app reads them: what doesn't parse as settings reads as the defaults.
@@ -91,7 +91,9 @@ impl Core {
                 crate::todos::wake_auto_scan();
             }
             Ok(next)
-        })?)
+        })?;
+        crate::net_proxy::apply(&saved);
+        Ok(saved)
     }
 
     /// `aiConfig.autoAnalyzePhishing` (打开邮件时自动获取 AI 复核意见), as stored; off when the

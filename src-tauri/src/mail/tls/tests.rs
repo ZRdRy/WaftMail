@@ -1,6 +1,7 @@
 use super::connector;
 use crate::mail::{imap, pop3, smtp};
 use crate::models::{ComposeRequest, Pop3Config, Pop3Security, SendOutcome, ServerConfig};
+use crate::net_proxy::Via;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{CertificateError, Error};
 use std::path::{Path, PathBuf};
@@ -243,7 +244,7 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                 receive_only: true,
                 ..Default::default()
             };
-            let result = crate::commands::check_password_connection(&incoming, EMAIL, PASSWORD).await;
+            let result = crate::commands::check_password_connection(Via::General, &incoming, EMAIL, PASSWORD).await;
             if result.ok {
                 assert_eq!(result.capabilities, ["Imap4rev1"]);
                 Ok(())
@@ -267,7 +268,7 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                 receive_only: true,
                 ..Default::default()
             };
-            let result = crate::commands::check_password_connection(&incoming, EMAIL, PASSWORD).await;
+            let result = crate::commands::check_password_connection(Via::General, &incoming, EMAIL, PASSWORD).await;
             if result.ok {
                 assert_eq!(result.capabilities, ["UIDL"]);
                 Ok(())
@@ -276,7 +277,7 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                 Err(result.message)
             }
         }
-        Flow::SmtpCheck => smtp::test_smtp_connection(&config, EMAIL, PASSWORD)
+        Flow::SmtpCheck => smtp::test_smtp_connection(Via::General, &config, EMAIL, PASSWORD)
             .await
             .map(|_| ()),
         Flow::SmtpSend => {
@@ -294,7 +295,7 @@ async fn check(flow: Flow, port: u16, starttls: bool) -> Result<(), String> {
                 draft_id: None,
                 attachments: Vec::new(),
             };
-            let sent = smtp::send_via_smtp(&config, "Fixture", EMAIL, PASSWORD, &request, None).await;
+            let sent = smtp::send_via_smtp(Via::General, &config, "Fixture", EMAIL, PASSWORD, &request, None).await;
             match sent.outcome {
                 SendOutcome::Sent => Ok(()),
                 SendOutcome::Failed => Err(sent.detail),

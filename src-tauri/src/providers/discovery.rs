@@ -14,6 +14,7 @@
 //! `imap.` alias for a hosted service, say), those names are tried in its place.
 //! Detection never logs in.
 
+use crate::net_proxy::Via;
 use crate::models::{AutoconfigResult, Pop3Security, ProviderKind};
 use crate::providers::presets::{all_presets, match_known_domain};
 use futures::future::join_all;
@@ -261,11 +262,12 @@ impl Evidence {
     }
 }
 
-pub async fn discover_autoconfig(email: &str) -> AutoconfigResult {
-    discover(email).await.0
+/// `via`: how the mailbox will be reached, which is how its servers are tried.
+pub(crate) async fn discover_autoconfig(via: Via, email: &str) -> AutoconfigResult {
+    discover(via, email).await.0
 }
 
-pub(crate) async fn discover(email: &str) -> (AutoconfigResult, Evidence) {
+pub(crate) async fn discover(via: Via, email: &str) -> (AutoconfigResult, Evidence) {
     let Some(domain) = mail_domain(email) else {
         return (unresolved(String::new(), String::new(), "invalid-domain"), Evidence::default());
     };
@@ -274,7 +276,7 @@ pub(crate) async fn discover(email: &str) -> (AutoconfigResult, Evidence) {
         return (known, Evidence { domain, ..Default::default() });
     }
 
-    let net = Net::new();
+    let net = Net::new(via);
     let evidence = gather_evidence(&net, &domain).await;
 
     if let Some(name) = evidence.mx_service.as_ref().and_then(|s| s.unsupported) {
@@ -953,12 +955,19 @@ struct DohAnswer {
 pub(crate) struct Net {
     http: reqwest::Client,
     dns: Option<Arc<TokioResolver>>,
+    /// The way to the mail servers themselves.
+    via: Via,
 }
 
 impl Net {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(via: Via) -> Self {
         Self {
-            http: reqwest::Client::builder().timeout(HTTP_TIMEOUT).build().unwrap_or_default(),
+            via,
+            http: reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .proxy(crate::net_proxy::of_client(crate::net_proxy::Traffic::Web))
+                .build()
+                .unwrap_or_default(),
             dns: TokioResolver::builder_tokio().ok().and_then(|builder| builder.build().ok()).map(Arc::new),
         }
     }
@@ -1190,7 +1199,7 @@ async fn resolve(protocol: Protocol, candidates: Vec<Candidate>, net: Net) -> Re
     let mut pending: FuturesUnordered<_> = slots
         .iter()
         .enumerate()
-        .map(|(index, (candidate, _))| probe_slot(protocol, index, candidate.endpoint.clone(), Some(net.clone())))
+        .map(|(index, (candidate, _))| probe_slot(net.via, protocol, index, candidate.endpoint.clone(), Some(net.clone())))
         .collect();
 
     while let Some((index, outcome, aliases)) = pending.next().await {
@@ -1209,7 +1218,7 @@ async fn resolve(protocol: Protocol, candidates: Vec<Candidate>, net: Net) -> Re
                         chased: true,
                     };
                     slots.push((child, None));
-                    pending.push(probe_slot(protocol, slots.len() - 1, endpoint, None));
+                    pending.push(probe_slot(net.via, protocol, slots.len() - 1, endpoint, None));
                 }
             }
         }
@@ -1224,13 +1233,14 @@ async fn resolve(protocol: Protocol, candidates: Vec<Candidate>, net: Net) -> Re
 /// Probes one candidate. When its certificate names other hosts and `net` is given,
 /// also returns the names its DNS alias chain leads to.
 fn probe_slot(
+    via: Via,
     protocol: Protocol,
     index: usize,
     endpoint: Endpoint,
     net: Option<Net>,
 ) -> impl std::future::Future<Output = (usize, Outcome, Vec<String>)> {
     async move {
-        let outcome = probe(protocol, &endpoint).await;
+        let outcome = probe(via, protocol, &endpoint).await;
         let aliases = match (&outcome, net) {
             (Outcome::WrongName(_), Some(net)) => dns_records(&net, &endpoint.host, ("A", 5)).await,
             _ => Vec::new(),
@@ -1340,14 +1350,14 @@ fn certificate_covers(name: &str, host: &str) -> bool {
     }
 }
 
-async fn probe(protocol: Protocol, endpoint: &Endpoint) -> Outcome {
-    tokio::time::timeout(PROBE_TIMEOUT, probe_endpoint(protocol, endpoint))
+async fn probe(via: Via, protocol: Protocol, endpoint: &Endpoint) -> Outcome {
+    tokio::time::timeout(PROBE_TIMEOUT, probe_endpoint(via, protocol, endpoint))
         .await
         .unwrap_or(Outcome::Silent)
 }
 
-async fn probe_endpoint(protocol: Protocol, endpoint: &Endpoint) -> Outcome {
-    let connect = TcpStream::connect((endpoint.host.as_str(), endpoint.port));
+async fn probe_endpoint(via: Via, protocol: Protocol, endpoint: &Endpoint) -> Outcome {
+    let connect = crate::net_proxy::connect(via, &endpoint.host, endpoint.port);
     let Ok(Ok(tcp)) = tokio::time::timeout(CONNECT_TIMEOUT, connect).await else {
         return Outcome::Silent;
     };
@@ -1890,29 +1900,29 @@ mod tests {
     #[tokio::test]
     async fn plain_probes_tell_imap_and_pop3_servers_apart() {
         let pop3 = serve_once(b"+OK POP3 ready\r\n").await;
-        assert_eq!(probe(Protocol::Pop3, &Endpoint::new("localhost", pop3, Security::StartTls)).await, Outcome::Greets);
+        assert_eq!(probe(Via::General, Protocol::Pop3, &Endpoint::new("localhost", pop3, Security::StartTls)).await, Outcome::Greets);
         let pop3 = serve_once(b"+OK POP3 ready\r\n").await;
-        assert_eq!(probe(Protocol::Imap, &Endpoint::new("localhost", pop3, Security::StartTls)).await, Outcome::Silent);
+        assert_eq!(probe(Via::General, Protocol::Imap, &Endpoint::new("localhost", pop3, Security::StartTls)).await, Outcome::Silent);
         // An IMAP server without STARTTLS answers, but cannot be used.
         let imap = serve_once(b"* OK IMAP4 ready\r\n").await;
-        assert_eq!(probe(Protocol::Imap, &Endpoint::new("localhost", imap, Security::StartTls)).await, Outcome::Greets);
+        assert_eq!(probe(Via::General, Protocol::Imap, &Endpoint::new("localhost", imap, Security::StartTls)).await, Outcome::Greets);
     }
 
     #[tokio::test]
     async fn discovery_keeps_pop3_and_smtp_endpoints_separate() {
         let smtp = serve_once(b"220 fixture.example.test ESMTP ready\r\n").await;
         let smtp = Endpoint::new("localhost", smtp, Security::StartTls);
-        assert_eq!(probe(Protocol::Pop3, &smtp).await, Outcome::Silent);
+        assert_eq!(probe(Via::General, Protocol::Pop3, &smtp).await, Outcome::Silent);
 
         let pop3 = serve_once(b"+OK POP3 ready\r\n").await;
         let pop3 = Endpoint::new("localhost", pop3, Security::StartTls);
-        assert_eq!(probe(Protocol::Smtp, &pop3).await, Outcome::Silent);
+        assert_eq!(probe(Via::General, Protocol::Smtp, &pop3).await, Outcome::Silent);
     }
 
     #[tokio::test]
     async fn an_imap_server_that_answers_rules_out_pop3_only() {
         let imap = serve_once(b"* OK IMAP4 ready\r\n").await;
-        let resolution = resolve(Protocol::Imap, vec![candidate("localhost", imap, Security::StartTls, 1)], Net::new()).await;
+        let resolution = resolve(Protocol::Imap, vec![candidate("localhost", imap, Security::StartTls, 1)], Net::new(Via::General)).await;
         assert!(resolution.best.is_none());
         assert!(resolution.answered.is_some(), "an IMAP greeting counts even without encryption");
     }
@@ -1922,7 +1932,7 @@ mod tests {
         let closed = candidate("localhost", 9, Security::StartTls, 1);
         let pop3 = serve_once(b"+OK ready\r\n").await;
         let reachable = candidate("localhost", pop3, Security::StartTls, 2);
-        let resolution = resolve(Protocol::Pop3, vec![closed, reachable.clone()], Net::new()).await;
+        let resolution = resolve(Protocol::Pop3, vec![closed, reachable.clone()], Net::new(Via::General)).await;
         assert_eq!(resolution.answered, Some(reachable));
     }
 
@@ -1957,7 +1967,7 @@ mod tests {
                 }
             }
         }
-        println!("outcome: {:?}", probe(protocol, &endpoint).await);
+        println!("outcome: {:?}", probe(Via::General, protocol, &endpoint).await);
     }
 
     /// Runs detection against a real domain: `WAFT_DISCOVERY_EMAIL=someone@example.com
@@ -1969,7 +1979,7 @@ mod tests {
             return;
         };
         let started = std::time::Instant::now();
-        let (result, evidence) = discover(&email).await;
+        let (result, evidence) = discover(Via::General, &email).await;
         println!("{result:#?}\n{evidence:#?}\ntook {:?}", started.elapsed());
     }
 
@@ -1996,7 +2006,7 @@ mod tests {
         let rows: Vec<String> = futures::stream::iter(entries.into_iter().enumerate())
             .map(|(index, (category, domain))| async move {
                 let started = std::time::Instant::now();
-                let (result, evidence) = discover(&format!("probe@{domain}")).await;
+                let (result, evidence) = discover(Via::General, &format!("probe@{domain}")).await;
                 let seconds = started.elapsed().as_secs_f64();
                 eprintln!("[{}/{total}] {domain} {} {:.1}s", index + 1, result.source, seconds);
                 [

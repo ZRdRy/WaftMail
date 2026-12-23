@@ -31,6 +31,7 @@ use waftmail_core::models::{
 use super::controls::{ease_apple, field_style, icon_button, press_button, spinner, Reveal, Size, Variant};
 use super::probe::probe;
 use super::provider_id;
+use crate::app::settings::servers::NETWORKS;
 use crate::app::toast::ToastKind;
 use crate::app::{MenuAction, WaftApp};
 use crate::compose::input::{InputEvent, TextInput};
@@ -194,6 +195,9 @@ pub(crate) struct AddAccount {
     needs_imap_id: bool,
     /// 仅收信，不配置 SMTP (`receiveOnly`): the mailbox is added without an outgoing server.
     receive_only: bool,
+    /// 网络连接 (`settings::servers::NETWORKS`): how its servers are reached, from the first
+    /// connection on; empty for as 网络代理 says.
+    network: String,
     advanced: Reveal,
     color: String,
     testing: bool,
@@ -627,6 +631,7 @@ impl WaftApp {
             show_password: false,
             gmail_app_password: false,
             receive_only: false,
+            network: String::new(),
             zoho_server: "standard".into(),
             imap_tls: true,
             pop3: false,
@@ -981,13 +986,14 @@ impl WaftApp {
         let Some(state) = self.mail.add_account.as_mut() else { return };
         state.detection_request += 1;
         let request = state.detection_request;
+        let network = state.network.clone();
         state.detecting = true;
         state.test_result = None;
         state.test_reveal.set(false);
         cx.notify();
         // The website icon loads alongside detection and appears in the header when ready.
         crate::domain_icon::load(&address, Some(&core), cx);
-        let task = core.discover_autoconfig(&address);
+        let task = core.discover_autoconfig(&network, &address);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, _, cx| app.autoconfig_found(request, address, result, cx));
@@ -1091,6 +1097,12 @@ impl WaftApp {
                 let days = sync_range_days(&value);
                 self.change_sync_range(days, cx);
             }
+            "network" => {
+                state.network = value;
+                // What was found was found the other way.
+                state.test_result = None;
+                state.test_reveal.set(false);
+            }
             "address-domain" => {
                 if value == "\u{0}other" {
                     self.write_own_domain(window, cx);
@@ -1128,7 +1140,7 @@ impl WaftApp {
         state.test_result = None;
         state.test_reveal.set(false);
         cx.notify();
-        let task = core.test_connection(config, &email, &password, provider);
+        let task = core.test_connection_over(&state.network, config, &email, &password, provider);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, _, cx| {
@@ -1166,17 +1178,19 @@ impl WaftApp {
             color: Some(state.color.clone()),
             server_config: state.server_config(cx),
         };
+        let network = state.network.clone();
         state.submitting = true;
         state.test_result = None;
         state.test_reveal.set(false);
         cx.notify();
-        let task = core.add_password_account(request);
+        let task = core.add_password_account_over(&network, request);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 let lang = app.lang;
                 match result {
                     Ok(_) => {
+                        app.read_account_networks();
                         app.refresh_mailbox(None, window, cx);
                         app.toast(ToastKind::Success, lang.tf("已添加邮箱 {0}，正在后台同步", &[&email]), None, cx);
                         app.close_add_account(window, cx);
@@ -1227,8 +1241,9 @@ impl WaftApp {
         let Some(state) = self.mail.add_account.as_mut() else { return };
         state.submitting = true;
         let color = state.color.clone();
+        let network = state.network.clone();
         cx.notify();
-        let task = core.start_oauth_account(provider, Some(color), None);
+        let task = core.start_oauth_account(provider, Some(color), None, &network);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -1238,6 +1253,7 @@ impl WaftApp {
                 }
                 match result {
                     Ok(account) => {
+                        app.read_account_networks();
                         app.refresh_mailbox(None, window, cx);
                         app.toast(ToastKind::Success, lang.tf("OAuth2 授权成功：{0}", &[&account.email]), None, cx);
                         app.close_add_account(window, cx);
@@ -2002,19 +2018,31 @@ impl WaftApp {
                         )
                     }),
             );
+        // The two beside each other, or one under the other where their words are long: the
+        // buttons under them stay in sight.
+        let labelled = |text: &str, choice: Div| {
+            div()
+                .flex_grow(1.)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_2).child(lang.t(text)))
+                .child(choice)
+        };
         let sync_range = {
             let saved = self.settings.values.sync_window_days;
             let choices: Vec<(String, String)> =
                 sync_range_choices(saved).into_iter().map(|(v, l)| (v, sync_range_label(lang, &l))).collect();
+            let networks = NETWORKS.map(|(v, l)| (v.to_owned(), lang.t(l))).into();
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_x(px(12.))
-                .gap_y(px(4.))
-                .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_2).child(lang.t("同步邮件范围")))
-                .child(self.form_select("sync-range", choices, &sync_range_value(saved), 32., 12.5, false, cx))
+                .gap_x(px(24.))
+                .gap_y(px(8.))
+                .child(labelled("同步邮件范围", self.form_select("sync-range", choices, &sync_range_value(saved), 32., 12.5, false, cx)))
+                .child(labelled("网络连接", self.form_select("network", networks, &state.network, 32., 12.5, false, cx)))
         };
         let mut column = div().min_w_0().flex().flex_col().gap(px(12.));
         if browser {

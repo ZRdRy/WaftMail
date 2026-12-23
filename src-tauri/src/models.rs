@@ -622,6 +622,40 @@ pub struct AppSettings {
     /// The user's own rules for which to-dos to extract and how to word them.
     #[serde(default)]
     pub todo_rules: String,
+    /// How the mail servers are reached (net_proxy.rs).
+    #[serde(default)]
+    pub network_proxy: NetworkProxy,
+    /// The mailboxes reached another way than that, by account id: "direct" | "system". Kept on
+    /// this computer only: another one may be on another network.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_network: std::collections::BTreeMap<String, String>,
+}
+
+impl AppSettings {
+    /// 网络连接 of one mailbox: "direct" | "system", or anything else for none of its own.
+    pub fn choose_account_network(&mut self, account_id: &str, network: &str) {
+        if matches!(network, "direct" | "system") {
+            self.account_network.insert(account_id.to_owned(), network.to_owned());
+        } else {
+            self.account_network.remove(account_id);
+        }
+    }
+}
+
+/// The proxy for mail connections. Kept on this computer only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkProxy {
+    pub mode: String, // "direct" | "system" | "manual"
+    pub kind: String, // "socks5" | "http", with "manual"
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for NetworkProxy {
+    fn default() -> Self {
+        Self { mode: "direct".into(), kind: "socks5".into(), host: String::new(), port: 0 }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -715,6 +749,8 @@ impl Default for AppSettings {
             auto_extract_todos: false,
             todo_scan_hours: default_todo_scan_hours(),
             todo_rules: String::new(),
+            network_proxy: NetworkProxy::default(),
+            account_network: Default::default(),
         }
     }
 }
