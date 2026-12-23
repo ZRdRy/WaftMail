@@ -118,7 +118,7 @@ pub(crate) struct Card {
     flat: bool,
     /// Its inline pictures that came from `load_inline_images` (Content-ID, preview URL), once
     /// they came, and whether they were asked for (`thread_reader/inline_images.rs`).
-    inline_images: Option<Vec<(String, String)>>,
+    pub(super) inline_images: Option<Vec<(String, String)>>,
     inline_asked: bool,
     /// What the body shown, or the one being made, is made from (`kept_bodies.rs`).
     made_with: Option<MadeWith>,
@@ -783,13 +783,14 @@ impl WaftApp {
             waftmail_mail_html::perf::measure_to_here("waft:thread-open-to-body-made", "waft:thread-open");
         }
         let mut made = Some(made);
+        let mut asked = false;
         for pending in [true, false] {
             let view = if pending { self.reader.pending.as_mut().map(|p| std::mem::replace(&mut p.view.cards, Vec::new())) } else { self.reader.thread.as_mut().map(|v| std::mem::take(&mut v.cards)) };
             let Some(mut cards) = view else { continue };
             if let Some(card) = cards.iter_mut().find(|c| made.as_ref().is_some_and(|m| c.msg.id == m.message_id && c.build == m.build)) {
                 if let Some(made) = made.take() {
                     let wanted = self.install_body(card, made);
-                    self.ask_inline_images(card, wanted, cx);
+                    asked = self.queue_inline_images(card, wanted);
                 }
             }
             if pending {
@@ -799,6 +800,10 @@ impl WaftApp {
             } else if let Some(v) = self.reader.thread.as_mut() {
                 v.cards = cards;
             }
+        }
+        // Only once the cards are back: a request whose card isn't on show is dropped (#133).
+        if asked {
+            self.start_inline_requests(cx);
         }
         waftmail_mail_view::add_body_time(started.elapsed());
         cx.notify();
