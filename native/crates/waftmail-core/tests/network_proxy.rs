@@ -285,6 +285,8 @@ fn mail_goes_through_the_proxy_chosen_and_never_around_it() {
     assert_eq!(unsent.outcome, SendOutcome::Failed, "{}", unsent.detail);
     assert!(!unsent.detail.contains("代理"), "{}", unsent.detail);
     assert_eq!((asked(&one), asked(&computers)), (before, 0));
+    // Long enough for the sync in the background to fail too, which makes it wait for minutes.
+    std::thread::sleep(Duration::from_secs(3));
     // The rest still goes as 通用 says, and 测试连接 there leaves this mailbox out.
     assert!(test(&config).ok);
     assert!(asked(&one) > before);
@@ -294,8 +296,7 @@ fn mail_goes_through_the_proxy_chosen_and_never_around_it() {
     own(&account.id, "system");
     let before = asked(&one);
     block_on(core.sync_account(Some(&account.id))).unwrap();
-    wait_for("the wait for new mail through the computer's proxy", || (computers.asked_for("socks5 imap.mail.test:993") >= 2).then_some(()));
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for("the wait for new mail through the computer's proxy", || (imap.idling.load(std::sync::atomic::Ordering::SeqCst) > 0).then_some(()));
     imap.deliver_to_inbox(mail("m4@mail.test", "Through the computer's proxy"));
     wait_for("mail through the computer's proxy", || listed("Through the computer's proxy"));
     let sent = block_on(core.send_message(letter("Sent through the computer's proxy"))).unwrap();
