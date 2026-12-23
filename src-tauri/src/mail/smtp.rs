@@ -1,13 +1,18 @@
 use crate::models::{ComposeRequest, SendOutcome, SendResponse, ServerConfig};
+use crate::net_proxy::Via;
 use futures::future::select_ok;
 use lettre::message::{header, Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
-use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, AsyncTokioStream, TlsParameters};
 use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
 use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 use lettre::transport::smtp::response::Severity;
 use lettre::Message;
+use rustls::pki_types::ServerName;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::time::{timeout, timeout_at, Instant};
 
@@ -94,16 +99,18 @@ pub(crate) fn build_mime(
     email_msg.map_err(|e| format!("构建邮件 MIME 失败: {e}"))
 }
 
-pub async fn test_smtp_connection(
+pub(crate) async fn test_smtp_connection(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     password: &str,
 ) -> Result<String, String> {
-    let connection = connect_and_authenticate_smtp(cfg, email, password, SMTP_CHECK_TIMEOUT).await?;
+    let connection = connect_and_authenticate_smtp(via, cfg, email, password, SMTP_CHECK_TIMEOUT).await?;
     Ok(finish_smtp_check(connection, cfg).await)
 }
 
 async fn connect_and_authenticate_smtp(
+    via: Via,
     cfg: &ServerConfig,
     email: &str,
     password: &str,
@@ -116,15 +123,20 @@ async fn connect_and_authenticate_smtp(
     let hello_name = ClientId::Domain("[127.0.0.1]".into());
     let tls = TlsParameters::new(host.clone()).map_err(|e| format!("创建 SMTP 连接失败: {e}"))?;
     let starttls = cfg.smtp_tls == "starttls" || cfg.smtp_port == 587;
-    let mut connection = AsyncSmtpConnection::connect_tokio1(
-        (host.as_str(), cfg.smtp_port),
-        Some(timeout),
-        &hello_name,
-        (!starttls).then(|| tls.clone()),
-        None,
-    )
-    .await
-    .map_err(smtp_verification_error)?;
+    let mut connection = match crate::net_proxy::for_mail(via, host.trim()).map_err(proxy_error)? {
+        Some(proxy) => tokio::time::timeout(timeout, connect_through(&proxy, cfg, !starttls, &hello_name))
+            .await
+            .map_err(|_| "SMTP 验证超时".to_string())??,
+        None => AsyncSmtpConnection::connect_tokio1(
+            (host.as_str(), cfg.smtp_port),
+            Some(timeout),
+            &hello_name,
+            (!starttls).then(|| tls.clone()),
+            None,
+        )
+        .await
+        .map_err(smtp_verification_error)?,
+    };
     if starttls {
         connection
             .starttls(tls, &hello_name)
@@ -132,6 +144,62 @@ async fn connect_and_authenticate_smtp(
             .map_err(smtp_verification_error)?;
     }
     authenticate_smtp(connection, cfg.login(email), password).await
+}
+
+fn proxy_error(error: String) -> String {
+    format!("无法连接 SMTP 服务器: {error}")
+}
+
+/// The server's greeting and EHLO through a proxy, over TLS from the start if `tls`.
+async fn connect_through(
+    proxy: &crate::net_proxy::Endpoint,
+    cfg: &ServerConfig,
+    tls: bool,
+    hello_name: &ClientId,
+) -> Result<AsyncSmtpConnection, String> {
+    let host = cfg.smtp_host.trim();
+    let tcp = proxy.connect(host, cfg.smtp_port).await.map_err(proxy_error)?;
+    let stream: Box<dyn AsyncTokioStream> = if tls {
+        let name = ServerName::try_from(host.to_owned()).map_err(|_| format!("无效的 SMTP 主机名: {host}"))?;
+        let stream = super::tls::connector()?
+            .connect(name, tcp)
+            .await
+            .map_err(|e| super::tls::connection_error("SMTP", "TLS 握手失败", &e))?;
+        Box::new(TlsThroughProxy(stream))
+    } else {
+        Box::new(tcp)
+    };
+    AsyncSmtpConnection::connect_with_transport(stream, hello_name).await.map_err(smtp_verification_error)
+}
+
+/// The mail code's own TLS as a transport lettre takes.
+#[derive(Debug)]
+struct TlsThroughProxy(tokio_rustls::client::TlsStream<TcpStream>);
+
+impl AsyncTokioStream for TlsThroughProxy {
+    fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.0.get_ref().0.peer_addr()
+    }
+}
+
+impl AsyncRead for TlsThroughProxy {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for TlsThroughProxy {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 async fn authenticate_smtp(
@@ -180,15 +248,8 @@ fn smtp_pre_auth_error(error: lettre::transport::smtp::Error) -> StartTlsCheckEr
     smtp_check_error(error)
 }
 
-async fn check_smtp_starttls(
-    cfg: &ServerConfig,
-    email: &str,
-    password: &str,
-) -> Result<String, StartTlsCheckError> {
-    let host = &cfg.smtp_host;
-    let endpoint = format!("{host}:{}", cfg.smtp_port);
-    let dial_deadline = Instant::now() + SMTP_CHECK_TIMEOUT;
-    let addresses: Vec<_> = timeout_at(dial_deadline, lookup_host((host.as_str(), cfg.smtp_port)))
+async fn dial_smtp(host: &str, port: u16, dial_deadline: Instant) -> Result<TcpStream, StartTlsCheckError> {
+    let addresses: Vec<_> = timeout_at(dial_deadline, lookup_host((host, port)))
         .await
         .map_err(|_| StartTlsCheckError::Other(format!("SMTP {host} DNS 查询超时")))?
         .map_err(|e| StartTlsCheckError::Other(format!("SMTP {host} DNS 查询失败: {e}")))?
@@ -203,6 +264,25 @@ async fn check_smtp_starttls(
         .await
         .map_err(|_| StartTlsCheckError::RetryWithImplicitTls("连接超时".into()))?
         .map_err(|e| StartTlsCheckError::RetryWithImplicitTls(e.to_string()))?;
+    Ok(stream)
+}
+
+async fn check_smtp_starttls(
+    via: Via,
+    cfg: &ServerConfig,
+    email: &str,
+    password: &str,
+) -> Result<String, StartTlsCheckError> {
+    let host = &cfg.smtp_host;
+    let endpoint = format!("{host}:{}", cfg.smtp_port);
+    let dial_deadline = Instant::now() + SMTP_CHECK_TIMEOUT;
+    let stream = match crate::net_proxy::for_mail(via, host.trim()).map_err(proxy_error).map_err(StartTlsCheckError::Other)? {
+        Some(proxy) => proxy
+            .connect(host.trim(), cfg.smtp_port)
+            .await
+            .map_err(|e| StartTlsCheckError::RetryWithImplicitTls(proxy_error(e)))?,
+        None => dial_smtp(host, cfg.smtp_port, dial_deadline).await?,
+    };
     let _ = stream.set_nodelay(true);
 
     let verification = async {
@@ -223,14 +303,15 @@ async fn check_smtp_starttls(
 }
 
 pub(crate) async fn test_gmail_smtp_connection(
+    via: Via,
     cfg: &mut ServerConfig,
     email: &str,
     password: &str,
 ) -> Result<String, String> {
     if cfg.smtp_port != 587 || !cfg.smtp_host.eq_ignore_ascii_case("smtp.gmail.com") {
-        return test_smtp_connection(cfg, email, password).await;
+        return test_smtp_connection(via, cfg, email, password).await;
     }
-    let primary_error = match check_smtp_starttls(cfg, email, password).await {
+    let primary_error = match check_smtp_starttls(via, cfg, email, password).await {
         Ok(message) => return Ok(message),
         Err(StartTlsCheckError::Other(error)) => return Err(error),
         Err(StartTlsCheckError::RetryWithImplicitTls(error)) => error,
@@ -242,7 +323,7 @@ pub(crate) async fn test_gmail_smtp_connection(
     };
     let result = timeout(
         SMTP_CHECK_TIMEOUT,
-        connect_and_authenticate_smtp(&fallback, email, password, SMTP_CHECK_TIMEOUT),
+        connect_and_authenticate_smtp(via, &fallback, email, password, SMTP_CHECK_TIMEOUT),
     )
     .await
     .unwrap_or_else(|_| Err("SMTP 验证超时".into()));
@@ -263,7 +344,8 @@ pub(crate) fn identify_message(message: &mut Message, rfc_id: &str, timestamp_ms
     }
 }
 
-pub async fn send_via_smtp(
+pub(crate) async fn send_via_smtp(
+    via: Via,
     cfg: &ServerConfig,
     from_name: &str,
     from_email: &str,
@@ -287,7 +369,7 @@ pub async fn send_via_smtp(
     }
 
     let session = connect_and_authenticate_smtp(
-        cfg, from_email, password_or_token, Duration::from_secs(25),
+        via, cfg, from_email, password_or_token, Duration::from_secs(25),
     ).await;
     match session {
         Ok(connection) => deliver_smtp(connection, message).await,
@@ -429,7 +511,7 @@ mod tests {
             smtp_port: socket.local_addr().unwrap().port(),
             ..ServerConfig::default()
         };
-        let check = || check_smtp_starttls(&cfg, "fixture@example.test", "fixture");
+        let check = || check_smtp_starttls(Via::General, &cfg, "fixture@example.test", "fixture");
         assert!(matches!(check().await, Err(StartTlsCheckError::RetryWithImplicitTls(_))));
 
         let listener = socket.listen(1).unwrap();
@@ -455,7 +537,7 @@ mod tests {
             stream.shutdown().await.unwrap();
         };
         let (result, ()) = tokio::join!(
-            check_smtp_starttls(&cfg, "fixture@example.test", "fixture"),
+            check_smtp_starttls(Via::General, &cfg, "fixture@example.test", "fixture"),
             interrupt_greeting,
         );
         match result {

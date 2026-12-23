@@ -141,6 +141,8 @@ impl Core {
         crate::mail::files::set_staging_dir(data_dir.join("staged-attachments"));
         // Where website icons are kept (the app's `domain-icons`), also set once per process.
         crate::providers::domain_icon::set_cache_dir(data_dir.join("domain-icons"));
+        // The proxy the settings name, before the first connection.
+        crate::net_proxy::apply(&db.get_settings().unwrap_or_default());
         let app = tauri::AppHandle::new(data_dir.clone());
         tauri::Manager::manage(&app, crate::commands::AppState { db: db.clone() });
         tauri::Manager::manage(&app, crate::main_window::SyncStatuses::default());
@@ -257,6 +259,7 @@ impl Core {
         }) {
             crate::todos::wake_auto_scan();
         }
+        crate::net_proxy::apply(settings);
         Ok(())
     }
 

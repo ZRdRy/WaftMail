@@ -9060,6 +9060,7 @@ dependencies = [
  "sha2 0.10.9",
  "strsim",
  "syn 2.0.119",
+ "system-configuration",
  "tar",
  "tempfile",
  "tokio",
@@ -9074,6 +9075,7 @@ dependencies = [
  "waftmail-host",
  "waftmail-keychain",
  "waftmail-tls-roots",
+ "windows-registry",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -9189,7 +9191,7 @@ dependencies = [
 
 [[package]]
 name = "waftmail-native"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

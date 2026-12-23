@@ -14,6 +14,7 @@ use gpui::{
 use super::field::FieldStyle;
 use super::values::{self, Change, Page};
 use super::{SelectPopup, WaftApp};
+use crate::app::mail::controls::text_link;
 
 thread_local! {
     /// The selects drawn in the frame being made: with the fields, the dialog's Tab stops.
@@ -373,6 +374,7 @@ impl WaftApp {
                         .absolute()
                         .size_full(),
                 )
+                .children(crate::app::mail::probe::probe(id))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     let anchor = app.settings.select_bounds.borrow().get(id).copied().unwrap_or_default();
                     let current = choices.get(index).map(|(v, _)| v.clone()).unwrap_or_default();
@@ -422,9 +424,17 @@ impl WaftApp {
     }
 
     pub(super) fn press_button_as(&self, id: &'static str, label: String, variant: Press, disabled: bool, window: &Window) -> gpui::Stateful<Div> {
+        self.press_button_wide(id, label, variant, disabled, 0., window)
+    }
+
+    /// `press_button_as` with room for a text `widest` wide (`labels_width`), its own in the
+    /// middle: two of them side by side are the same size, whatever they say. 0: its own only.
+    pub(super) fn press_button_wide(&self, id: &'static str, label: String, variant: Press, disabled: bool, widest: f32, window: &Window) -> gpui::Stateful<Div> {
         let t = self.theme();
-        let width = text_width(window, &label, 12., FontWeight::MEDIUM);
+        let own = text_width(window, &label, 12., FontWeight::MEDIUM);
         let border = if variant == Press::Subtle { 1. } else { 0. };
+        // The same outside, with a border or without.
+        let inside = if widest > 0. { widest.max(own) + 22. - 2. * border } else { own + 20. };
         div()
             .id(id)
             .relative()
@@ -437,13 +447,13 @@ impl WaftApp {
             .when(variant == Press::Ghost, |d| d.text_color(t.ink_2).hover(|s| s.bg(t.wash).text_color(t.ink)))
             .when(disabled, |d| d.opacity(0.45))
             // The border goes round this box: `px-2.5` either side of the text inside it.
-            .child(exact_box(width + 20., 28. - 2. * border))
+            .child(exact_box(inside, 28. - 2. * border))
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(10.))
+                    .left(px((inside - own) / 2.))
                     .flex()
                     .items_center()
                     .text_size(px(12.))
@@ -454,7 +464,7 @@ impl WaftApp {
             )
     }
 
-    fn general_page(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+    fn general_page(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme();
         let p = self.settings_palette();
         let v = &self.settings.values;
@@ -551,6 +561,8 @@ impl WaftApp {
                     Some(self.toggle_row("start-minimized", "启动时最小化到后台", Some(minimized_text), v.start_minimized, |a, on, cx| a.change_setting(Change::StartMinimized(on), cx), cx)),
                 ],
             ),
+            // 网络代理 (settings/proxy.rs).
+            self.proxy_card(measuring, window, cx),
         ]
     }
 
@@ -861,7 +873,7 @@ impl WaftApp {
                         let disabled = checking || self.updater.installing;
                         div()
                             .px(px(16.))
-                            .pb(px(12.))
+                            .py(px(12.))
                             .flex()
                             .child(
                                 self.press_button("check-update", lang.t(if checking { "正在检查更新…" } else { "检查更新" }), false, disabled, window)
@@ -871,6 +883,30 @@ impl WaftApp {
                                             app.check_for_update(true, cx);
                                         }
                                     })),
+                            )
+                            .into_any_element()
+                    }),
+                    // The project's page, where its source and its releases are.
+                    waftmail_core::updater::project_page().map(|url| {
+                        let name = url.rsplit('/').next().unwrap_or_default().to_owned();
+                        div()
+                            .px(px(16.))
+                            .py(px(10.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .text_size(px(13.))
+                            .line_height(px(19.5))
+                            .child(div().text_color(t.ink).child(lang.t("开源地址")))
+                            .child(
+                                text_link(t, "project-page", name)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .child(icon("external-link", 12., t.accent_text))
+                                    .children(crate::app::mail::probe::probe("project-page"))
+                                    .on_click(move |_, _, cx| crate::app::reader::export::open_url(&url, cx)),
                             )
                             .into_any_element()
                     }),
@@ -889,10 +925,23 @@ impl WaftApp {
                         .line_height(px(19.5))
                         .text_color(t.ink_2)
                         .child(lang.t("邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。"))
+                        // Not with a proxy between: the person's own choice, said here too.
+                        .children(self.mail_proxy_note().map(|note| div().mt(px(6.)).child(lang.t(note))))
                         .into_any_element(),
                 )],
             ),
         ]
+    }
+
+    /// Whether mail goes through a proxy the person chose: all of it, or some mailboxes'.
+    fn mail_proxy_note(&self) -> Option<&'static str> {
+        let values = &self.settings.values;
+        let own = |choice: &str| self.mail.details.iter().any(|a| self.account_network(&a.id) == choice);
+        match (values.network_proxy.mode != "direct", own("system"), own("direct")) {
+            (true, _, false) => Some("你设置了网络代理，收发邮件会经过它。"),
+            (true, _, true) | (false, true, _) => Some("你为部分邮箱设置了网络代理，它们的邮件会经过它。"),
+            _ => None,
+        }
     }
 
     fn not_ported_page(&self) -> Vec<Div> {
@@ -1142,7 +1191,7 @@ impl WaftApp {
     }
 
     /// The focused select's menu, opened from the keyboard: as a click opens it.
-    fn open_select_by_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn open_select_by_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let Some((choices, current)) = SELECT_CHOICES.with(|c| c.borrow().iter().find(|(i, _, _)| *i == id).map(|(_, c, v)| (c.clone(), v.clone()))) else { return };
         let anchor = self.settings.select_bounds.borrow().get(id).copied().unwrap_or_default();
         let index = choices.iter().position(|(v, _)| *v == current).unwrap_or(0);
@@ -1235,7 +1284,7 @@ impl WaftApp {
     fn settings_cards(&self, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         match self.settings.page {
             page if !page.ported() => self.not_ported_page(),
-            Page::General => self.general_page(window, cx),
+            Page::General => self.general_page(measuring, window, cx),
             Page::Reading => self.reading_page(window, cx),
             Page::Compose => self.compose_page(measuring, window, cx),
             Page::Accounts => self.accounts_page(measuring, window, cx),
@@ -1268,6 +1317,7 @@ impl WaftApp {
                 }
             }
         }
+        self.style_proxy_fields(cx);
         let now = Instant::now();
         let (backdrop, opacity, rise, entering) = entrance(self.settings.opened, now);
         let (scale, scaling) = crate::motion::modal_scale(self.settings.opened, now);

@@ -131,11 +131,12 @@ async fn sender_auth(db: &Database, mail: &SignInMail) -> Result<crate::models::
     }
     let mut secret = crate::credentials::load_secret(&account.id)?;
     let oauth = account.auth_method == AuthMethod::Oauth;
+    let via = crate::net_proxy::via(&account.id);
     if oauth && matches!(account.provider, ProviderKind::Gmail | ProviderKind::Outlook) {
         let id = db.provider_message_id(&mail.message_id)?.ok_or("这封邮件没有可核验的服务商原件")?;
         let token =
             crate::mail::oauth::ensure_fresh_access_token(db, &account.id, &account.provider, &mut secret).await?;
-        return crate::mail::authentication::verify_remote(&account.provider, &id, &token, &mail.sender_email).await;
+        return crate::mail::authentication::verify_remote(via, &account.provider, &id, &token, &mail.sender_email).await;
     }
     let (folder, epoch, uid) = db.imap_location(&mail.message_id)?;
     let credential = if oauth {
@@ -145,7 +146,7 @@ async fn sender_auth(db: &Database, mail: &SignInMail) -> Result<crate::models::
     };
     let raw = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        crate::mail::imap::download_message(&account.server_config, &account.email, &credential, oauth, &folder, epoch, uid),
+        crate::mail::imap::download_message(via, &account.server_config, &account.email, &credential, oauth, &folder, epoch, uid),
     )
     .await
     .map_err(|_| "读取原始邮件超时")??;

@@ -261,7 +261,7 @@ async fn sends_no_credentials_if_stls_is_rejected() {
     };
     let (result, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            test_connection(&cfg, "fixture@example.test", "fixture",),
+            test_connection(Via::General, &cfg, "fixture@example.test", "fixture"),
             server
         )
     })
@@ -351,7 +351,7 @@ async fn authenticates_and_checks_uidl_over_implicit_tls_and_stls() {
             }
         };
         let check = async {
-            let mut session = connect(&cfg, "fixture@example.test", "fixture", &connector)
+            let mut session = connect(Via::General, &cfg, "fixture@example.test", "fixture", &connector)
                 .await
                 .unwrap();
             check_uidl(&mut session).await.unwrap();
@@ -416,7 +416,7 @@ async fn smtp_greeting_is_rejected_before_pop3_can_write_any_command() {
             }
         };
         let check = async {
-            match connect(&cfg, "fixture@example.test", "fixture", &connector).await {
+            match connect(Via::General, &cfg, "fixture@example.test", "fixture", &connector).await {
                 Err(error) => assert_eq!(error, SMTP_ON_POP3_PORT),
                 Ok(_) => panic!("connected to SMTP as POP3"),
             }
@@ -444,7 +444,7 @@ async fn smtp_connection_test_rejects_a_pop3_port_before_any_command() {
         let mut byte = [0; 1];
         assert_eq!(peer.read(&mut byte).await.unwrap(), 0);
     };
-    let check = crate::mail::smtp::test_smtp_connection(&config, "fixture@example.test", "fixture");
+    let check = crate::mail::smtp::test_smtp_connection(crate::net_proxy::Via::General, &config, "fixture@example.test", "fixture");
     let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(check, serve) })
         .await
         .unwrap();
@@ -547,7 +547,7 @@ async fn pop3_and_smtp_can_authenticate_on_separate_ports_of_the_same_host() {
         }
     };
     let check = async {
-        let mut pop3 = connect(&pop3_config, "fixture@example.test", "fixture", &pop3_tls)
+        let mut pop3 = connect(Via::General, &pop3_config, "fixture@example.test", "fixture", &pop3_tls)
             .await
             .unwrap();
         check_uidl(&mut pop3).await.unwrap();
@@ -584,7 +584,7 @@ async fn implicit_tls_does_not_fall_back_when_the_port_speaks_plain_smtp() {
     };
     let (result, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            test_connection(&config, "fixture@example.test", "fixture"),
+            test_connection(Via::General, &config, "fixture@example.test", "fixture"),
             serve
         )
     })

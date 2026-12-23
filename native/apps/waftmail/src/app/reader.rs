@@ -84,7 +84,7 @@ pub(crate) struct ReaderState {
     /// Its 复制 / 已复制 swap, while it moves (`thread_reader::CodeSwap`).
     pub code_swap: Option<(String, super::thread_reader::CodeSwap)>,
     /// The toolbar's glass (0 paper, 1 glass), on `transition-all duration-200`.
-    pub toolbar_glass: std::cell::Cell<(crate::motion::Transition, u32)>,
+    pub toolbar_glass: std::cell::Cell<crate::motion::Transition>,
     /// The mail's translation and the selection's translation panel (`reader/translation.rs`).
     pub translation: translation::TranslationState,
     /// The find bar, while it is open (`reader/find.rs`).
@@ -130,7 +130,7 @@ impl ReaderState {
             code_swap: None,
             translation: Default::default(),
             files: Default::default(),
-            toolbar_glass: std::cell::Cell::new((crate::motion::Transition::at_rest(TOOLBAR_FADE, 0.), 0)),
+            toolbar_glass: std::cell::Cell::new(crate::motion::Transition::at_rest(TOOLBAR_FADE, 0.)),
             find: None,
         }
     }
@@ -244,12 +244,11 @@ impl WaftApp {
     pub(super) fn toolbar_glass(&self, toolbar: gpui::Div, scrolled: bool) -> AnyElement {
         let t = self.theme();
         let now = std::time::Instant::now();
-        let (mut fade, mut generation) = self.reader.toolbar_glass.get();
+        let mut fade = self.reader.toolbar_glass.get();
         let target = if scrolled { 1. } else { 0. };
         if fade.target() != target {
             fade.retarget(target, now);
-            generation += 1;
-            self.reader.toolbar_glass.set((fade, generation));
+            self.reader.toolbar_glass.set(fade);
         }
         let style = move |d: gpui::Div, glass: f32| {
             let can_blur = cfg!(target_os = "macos");
@@ -262,19 +261,12 @@ impl WaftApp {
             }
         };
         let (value, done) = fade.sample(now);
-        if done {
-            return style(toolbar, value).into_any_element();
-        }
-        // Frames until it comes to rest, and one more to draw it there: the whole transition,
-        // not the time left (see `Spring::span`).
-        let left = fade.span() + std::time::Duration::from_millis(8);
-        gpui::AnimationExt::with_animation(
-            toolbar,
-            SharedString::from(format!("toolbar-glass-{generation}")),
-            gpui::Animation::new(left),
-            move |d, _| style(d, fade.sample(std::time::Instant::now()).0),
-        )
-        .into_any_element()
+        // Frames until it comes to rest. Not an animation element around the toolbar: its
+        // buttons would change their IDs as the fade starts and ends, and GPUI forgets a press
+        // on one that does (the click made as the reader comes to a stop).
+        style(toolbar, value)
+            .when(!done, |d| d.child(gpui::canvas(|_, window, _| window.request_animation_frame(), |_, _, _, _| {}).absolute().size_0()))
+            .into_any_element()
     }
 
     /// Routes a new body's secondary clicks here, and gives the link buttons the window's

@@ -23,6 +23,8 @@ mod app {
         pub(crate) mod native_writer;
     }
     pub mod http;
+    // Which connections go through a proxy, and how (`src/network.rs` for the settings page).
+    pub mod net_proxy;
     // The AI assistant and mail translation, whole (src/translation.rs, src/assistant.rs).
     pub mod ai;
     pub mod translate;
@@ -86,7 +88,7 @@ use shim::shell::tray;
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../../../src-tauri/src/decision_tests.rs"]
 mod decision_tests;
-use app::{credentials, db, mail, privacy, providers, security, sign_in};
+use app::{credentials, db, mail, net_proxy, privacy, providers, security, sign_in};
 use app::{ai, translate};
 // `http.rs` as it is, with a test-only route for the translation services (see shim/mod.rs).
 use shim::http;
@@ -107,6 +109,10 @@ mod service;
 // The reader's attachment, export and unsubscribe actions (reader_files.rs).
 mod reader_files;
 pub use reader_files::{attachment_open_warning, message_eml, unsubscribe_way, FileOpener, SavedFile, UnsubscribeOutcome, UnsubscribeWay};
+// 网络代理: the computer's proxy, and trying one before it is used (network.rs).
+mod network;
+pub use app::net_proxy::SystemProxy;
+pub use network::{system_proxy, typed_proxy, ProxyCheck};
 mod settings;
 // Mail translation and the AI assistant (translate.rs, ai.rs).
 pub mod assistant;

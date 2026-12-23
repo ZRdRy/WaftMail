@@ -164,6 +164,11 @@ pub fn releases_page() -> Option<String> {
     .clone()
 }
 
+/// The project's page (its source, README and issues): the releases page without `/releases`.
+pub fn project_page() -> Option<String> {
+    releases_page().and_then(|page| page.strip_suffix("/releases").map(str::to_owned))
+}
+
 fn releases_page_of(endpoint: &Url) -> Option<String> {
     let text = endpoint.as_str();
     let at = text.find("/releases/")?;
@@ -424,6 +429,43 @@ struct Check {
 /// The `User-Agent` of the updater's requests.
 const USER_AGENT: &str = concat!("Waft/", env!("CARGO_PKG_VERSION"), " (updater)");
 
+/// One of the updater's requests, through the computer's proxy as the desktop app's went. When
+/// that proxy can't be reached (its program was closed, the setting stayed on), once more
+/// without it: what comes back is checked by its signature either way.
+async fn get(url: &Url, accept: &'static str, timeout: Duration) -> Result<reqwest::Result<reqwest::Response>> {
+    let around = || crate::net_proxy::may_go_around(url).then(crate::http::following_around_proxy);
+    get_with(crate::http::following()?, around, url, accept, timeout).await
+}
+
+/// `get` with its two clients: `around` gives the one to use when the first can't connect,
+/// `None` when the request must not be tried again.
+async fn get_with(
+    client: &reqwest::Client,
+    around: impl FnOnce() -> Option<std::result::Result<reqwest::Client, String>>,
+    url: &Url,
+    accept: &'static str,
+    timeout: Duration,
+) -> Result<reqwest::Result<reqwest::Response>> {
+    let send = |client: &reqwest::Client| {
+        client
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT, accept)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(timeout)
+            .send()
+    };
+    match send(client).await {
+        Err(e) if e.is_connect() => match around() {
+            Some(without) => {
+                tracing::warn!("the updater could not connect through the proxy, trying without: {e}");
+                Ok(send(&without?).await)
+            }
+            None => Ok(Err(e)),
+        },
+        answer => Ok(answer),
+    }
+}
+
 impl Check {
     async fn run(self) -> Result<Option<Update>> {
         // Never asks anything without a key to check the answer with.
@@ -437,7 +479,6 @@ impl Check {
         let current: semver::Version = self.current_version.parse().map_err(|e| Error::from(format!("current version: {e}")))?;
         let os = self.os.ok_or("this system has no updates")?;
         let arch = self.arch.ok_or("this architecture has no updates")?;
-        let client = crate::http::following()?;
         let encoded_version = current.to_string().replace('+', "%2B");
         let installer = self.installer.unwrap_or("unknown");
 
@@ -459,13 +500,7 @@ impl Check {
                 .replace("{{bundle_type}}", installer)
                 .parse()
                 .map_err(|e: url::ParseError| Error::from(e.to_string()))?;
-            let response = client
-                .get(url)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
-                .timeout(self.timeout)
-                .send()
-                .await;
+            let response = get(&url, "application/json", self.timeout).await?;
             match response {
                 Ok(response) if response.status().is_success() => {
                     if response.status() == reqwest::StatusCode::NO_CONTENT {
@@ -539,15 +574,8 @@ impl Update {
             if update.download_url.scheme() != "https" && !update.config.dangerous_insecure_transport_protocol {
                 tracing::warn!("the update download URL {} does not use https", update.download_url);
             }
-            let client = crate::http::following()?;
-            let response = client
-                .get(update.download_url.clone())
-                .header(reqwest::header::ACCEPT, "application/octet-stream")
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
-                .timeout(timeout)
-                .send()
-                .await
-                .map_err(|e| Error::from(e.to_string()))?;
+            let response =
+                get(&update.download_url, "application/octet-stream", timeout).await?.map_err(|e| Error::from(e.to_string()))?;
             if !response.status().is_success() {
                 return Err(Error::from(format!("Download request failed with status: {}", response.status())));
             }
@@ -1320,6 +1348,50 @@ mod tests {
         assert!(!first.same_package(&moved, "darwin-aarch64"));
         // No entry for the target: never the same.
         assert!(!first.same_package(&update_for(&signer, "0.2.0", "SIG"), "linux-x86_64"));
+    }
+
+    /// Answers every request on loopback with `status`, and counts them.
+    async fn web_server(status: &'static str) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = count.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut request = [0; 2048];
+                let _ = tcp.read(&mut request).await;
+                let _ = tcp.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        (addr, count)
+    }
+
+    #[test]
+    fn a_dead_proxy_is_gone_around_once_and_one_that_answers_is_not() {
+        use std::sync::atomic::Ordering::SeqCst;
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (github, reached) = web_server("204 No Content").await;
+            let url: Url = format!("http://{github}/latest.json").parse().unwrap();
+            let through = |proxy: std::net::SocketAddr| {
+                reqwest::Client::builder().proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap()).build().unwrap()
+            };
+            let without = || Some(reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string()));
+            let wait = Duration::from_secs(10);
+            let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            // The computer's proxy isn't running: the update is still found.
+            let answer = get_with(&through(dead), without, &url, "*/*", wait).await.unwrap().unwrap();
+            assert_eq!((answer.status().as_u16(), reached.load(SeqCst)), (204, 1));
+            // A proxy typed in the settings: the person's choice, never gone around.
+            let refused = get_with(&through(dead), || None, &url, "*/*", wait).await.unwrap();
+            assert!(refused.unwrap_err().is_connect());
+            assert_eq!(reached.load(SeqCst), 1);
+            // A proxy that answers has the last word.
+            let (proxy, asked) = web_server("502 Bad Gateway").await;
+            let answer = get_with(&through(proxy), || panic!("it answered"), &url, "*/*", wait).await.unwrap().unwrap();
+            assert_eq!((answer.status().as_u16(), asked.load(SeqCst), reached.load(SeqCst)), (502, 1, 1));
+        });
     }
 
     #[test]

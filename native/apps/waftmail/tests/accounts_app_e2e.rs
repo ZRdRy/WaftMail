@@ -17,6 +17,8 @@
 //!   back; the mailbox is stored receiving only (no outgoing server) and syncs, one added with
 //!   the box clear keeps its SMTP server, and Settings › 账号 tags only the first. The SMTP
 //!   server sees no login until the second mailbox is added.
+//! - `mail_goes_through_the_proxy_set_in_general`: 通用's 网络代理 typed and saved; a mailbox
+//!   whose servers only that proxy can find is added, syncs and answers 测试连接.
 //! - `group_suggestions_take_return_and_click`: on the sample mailboxes (`--seed`, no servers),
 //!   编辑邮箱's 邮箱分组 suggests the groups saved; Return takes the highlighted one, a click
 //!   another, and 保存资料 saves it.
@@ -27,6 +29,8 @@
 #[path = "../../../crates/waftmail-core/tests/support/mock_servers.rs"]
 #[allow(dead_code)]
 mod mock_servers;
+#[path = "../../../crates/waftmail-core/tests/support/test_proxy.rs"]
+mod test_proxy;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -100,11 +104,17 @@ fn servers(name: &str) -> Servers {
 /// Runs the app with `demo`, doing what it asks on the servers (`answer` gets each
 /// `[accounts-e2e] … now` line and returns the answer's file name), until it quits.
 fn run(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
+    let demo = format!("{demo}:{}:{}", servers.imap.addr.port(), servers._smtp.addr.port());
+    run_demo(servers, &demo, limit, answer)
+}
+
+/// `run` with the ports already in `demo`.
+fn run_demo(servers: &Servers, demo: &str, limit: Duration, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Vec<String> {
     let mut command = Command::new(std::env::var_os("WAFT_E2E_APP").unwrap_or_else(|| env!("CARGO_BIN_EXE_waftmail-native").into()));
     command
         .arg("--data-dir")
         .arg(servers.root.join("data"))
-        .args(["--lang", "zh-CN", "--demo", &format!("{demo}:{}:{}", servers.imap.addr.port(), servers._smtp.addr.port())])
+        .args(["--lang", "zh-CN", "--demo", demo])
         .env("SSL_CERT_FILE", &servers.ca)
         .env("WAFT_E2E_ACK_DIR", &servers.acks);
     run_app(command, &servers.acks, Some(&servers.imap), limit, answer)
@@ -242,6 +252,30 @@ fn receive_only_is_stored_and_tagged() {
         assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
     }
     assert!(servers._smtp.state.lock().unwrap().messages.is_empty());
+    let _ = std::fs::remove_dir_all(&servers.root);
+}
+
+#[test]
+fn mail_goes_through_the_proxy_set_in_general() {
+    let servers = servers("proxy-e2e");
+    let routes = [("imap.mail.test:993", servers.imap.addr.port()), ("smtp.mail.test:465", servers._smtp.addr.port())];
+    let proxy = servers._runtime.block_on(test_proxy::TestProxy::start(routes.map(|(name, port)| (name.to_owned(), port)).into()));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let lines = run_demo(&servers, &format!("mail-proxy-e2e:{}:{closed}", proxy.port), Duration::from_secs(180), |_| None);
+    for step in [
+        "the proxy typed is not used before 保存",
+        "a mailbox was added and synced through the proxy",
+        "测试连接 reached the mailbox's server",
+        "a proxy that isn't there is named",
+        "直接连接 and back kept the proxy's address",
+        "直接连接 for one mailbox left the proxy out",
+        "跟随通用设置 synced through the proxy again",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(step)), "{step}: {lines:#?}");
+    }
+    assert!(proxy.asked_for("socks5 imap.mail.test:993") >= 2 && proxy.asked_for("socks5 smtp.mail.test:465") >= 1, "{:?}", proxy.asked.lock().unwrap());
+    assert!(servers._smtp.state.lock().unwrap().logins >= 1);
+    proxy.task.abort();
     let _ = std::fs::remove_dir_all(&servers.root);
 }
 

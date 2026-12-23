@@ -28,6 +28,13 @@
 //! saved, the right one is signed in to and saved; the server button and the switch turn
 //! sending off again without a login, and the mail stays (`sending_on_and_off`).
 //!
+//! `mail-proxy-e2e:<proxy port>:<a closed port>`: 通用's 网络代理 (`proxy`). 手动设置 typed with
+//! the keys isn't used until 保存; then a mailbox whose servers only the proxy can find is
+//! added through it and syncs, 测试连接 reaches its server, and with a port nothing listens on
+//! names the proxy. 直接连接 keeps the address for the next 手动设置. Then 网络连接 of the
+//! mailbox (`own_network`), chosen from its panel in 账号 with the mouse and the keys: directly
+//! its server can't be found while 通用 still says the proxy, and 跟随通用设置 syncs again.
+//!
 //! `mail-groups-e2e` (on `--seed`'s sample mailboxes, no servers): 邮箱分组's suggestions taken
 //! with Return and with a click (`groups_e2e_demo`).
 //!
@@ -40,8 +47,10 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui::{AsyncWindowContext, Context, EntityInputHandler, Focusable, WeakEntity, Window};
+use waftmail_core::models::NetworkProxy;
 
 use super::{probe, thread_by_subject, toast_titled, wait_for, MailAction, StripView, E2E_PASSWORD, E2E_USER};
+use crate::app::settings::proxy::Tried;
 use crate::app::settings::values::Page;
 use crate::app::WaftApp;
 
@@ -49,6 +58,7 @@ impl WaftApp {
     pub(super) fn accounts_e2e_demo(&mut self, demo: &str, window: &mut Window, cx: &mut Context<Self>) {
         let retry = demo.starts_with("mail-review-retry-e2e");
         let receive_only = demo.starts_with("mail-receive-only-e2e");
+        let proxy = demo.starts_with("mail-proxy-e2e");
         let mut ports = demo.split(':').skip(1).map(|p| p.parse::<u16>().ok());
         let (Some(Some(imap)), Some(Some(smtp))) = (ports.next(), ports.next()) else {
             println!("[accounts-e2e] FAIL: usage --demo mail-accounts-e2e:<imap port>:<smtp port>");
@@ -79,6 +89,8 @@ impl WaftApp {
             let run = Run { this: this.clone(), acks, added: Cell::new(None) };
             let result = if receive_only {
                 run.receive_only(imap, smtp, cx).await
+            } else if proxy {
+                run.proxy(imap, smtp, cx).await
             } else {
                 match run.add_account(imap, smtp, cx).await {
                     Ok(account) if retry => run.review_retry(&account, cx).await,
@@ -419,6 +431,157 @@ impl Run {
         }
         println!("[accounts-e2e] sending switched off again: 仅收信 as before, its mail still listed");
         Ok(())
+    }
+
+    /// 通用 in Settings, opened with ⌘, from the window.
+    async fn open_general_page(&self, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        probe::key(cx, "cmd-,").await?;
+        self.wait(cx, "⌘, opened Settings", 10, |app| app.settings.open).await?;
+        self.update(cx, |app, window, cx| {
+            app.select_settings_page(Page::General, window, cx);
+            // Scrolled to, as a person would: 网络代理 is the page's last card.
+            app.show_proxy_card(cx);
+        })?;
+        cx.background_executor().timer(Duration::from_millis(400)).await;
+        Ok(())
+    }
+
+    /// 测试连接 pressed: each server asked and whether it answered (with what went wrong).
+    async fn try_proxy(&self, what: &str, cx: &mut AsyncWindowContext) -> Result<Vec<(String, Option<String>)>, String> {
+        probe::click(cx, "proxy-test").await?;
+        self.wait(cx, what, 60, |app| matches!(app.settings.proxy.tried, Some(Tried::Answers(_) | Tried::Failed(_)))).await?;
+        self.update(cx, |app, _, _| match &app.settings.proxy.tried {
+            Some(Tried::Answers(answers)) => Ok(answers.iter().map(|a| (a.host.clone(), a.answered.clone().err())).collect()),
+            Some(Tried::Failed(e)) => Err(e.clone()),
+            _ => Err("the answers went".to_owned()),
+        })?
+    }
+
+    /// `mail-proxy-e2e` (see the top of this file).
+    async fn proxy(&self, port: u16, closed: u16, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        let stored = |cx: &mut AsyncWindowContext| {
+            self.update(cx, |app, _, _| app.mailbox.core.as_ref().and_then(|core| core.settings().ok()).map(|s| s.network_proxy))?.ok_or("no settings".to_owned())
+        };
+        let choose = |cx: &mut AsyncWindowContext, mode: &'static str| self.update(cx, move |app, window, cx| app.choose_setting("proxy-mode", mode.to_owned(), window, cx));
+        self.wait(cx, "添加邮箱账号 opened by itself on the empty data folder", 10, |app| app.add_account_open()).await?;
+        self.update(cx, |app, window, cx| app.close_add_account(window, cx))?;
+        self.wait(cx, "添加邮箱账号 closed", 10, |app| !app.add_account_open()).await?;
+        self.open_general_page(cx).await?;
+        let direct = NetworkProxy::default();
+        if stored(cx)? != direct {
+            return Err(format!("a new data folder starts with {:?}", stored(cx)?));
+        }
+        choose(cx, "manual")?;
+        probe::click(cx, "proxy-host").await?;
+        probe::key(cx, "1 2 7 . 0 . 0 . 1").await?;
+        probe::click(cx, "proxy-port").await?;
+        // Leaked: a few bytes, in a test.
+        let digits: &'static str = port.to_string().chars().map(String::from).collect::<Vec<_>>().join(" ").leak();
+        probe::key(cx, digits).await?;
+        if self.try_proxy("测试连接 without a mailbox answered", cx).await? != [] {
+            return Err("测试连接 without a mailbox asked a server".into());
+        }
+        if stored(cx)? != direct {
+            return Err("手动设置 was used before 保存".into());
+        }
+        println!("[accounts-e2e] the proxy typed is not used before 保存");
+        probe::click(cx, "proxy-save").await?;
+        let typed = NetworkProxy { mode: "manual".into(), kind: "socks5".into(), host: "127.0.0.1".into(), port };
+        if stored(cx)? != typed {
+            return Err(format!("保存 stored {:?}", stored(cx)?));
+        }
+        self.update(cx, |app, window, cx| app.close_settings(window, cx))?;
+        probe::click(cx, "add-account").await?;
+        self.wait(cx, "the sidebar's 添加邮箱 opened 添加邮箱账号", 10, |app| app.add_account_open()).await?;
+        self.update(cx, |app, window, cx| {
+            app.choose_preset("customImap", window, cx);
+            app.fill_add_account(E2E_USER, E2E_PASSWORD, Some(("imap.mail.test", 993, "smtp.mail.test", 465)), cx);
+        })?;
+        probe::click(cx, "add-account-submit").await?;
+        self.wait(cx, "添加邮箱 added the mailbox through the proxy", 60, |app| !app.add_account_open() && !app.mailbox.accounts.is_empty()).await?;
+        self.wait(cx, "the mailbox behind the proxy synced", 60, |app| thread_by_subject(app, "Quarterly plan").is_some()).await?;
+        println!("[accounts-e2e] a mailbox was added and synced through the proxy");
+        self.open_general_page(cx).await?;
+        let answers = self.try_proxy("测试连接 answered", cx).await?;
+        if answers != [("imap.mail.test".to_owned(), None)] {
+            return Err(format!("测试连接 through the proxy found {answers:?}"));
+        }
+        println!("[accounts-e2e] 测试连接 reached the mailbox's server");
+        self.update(cx, move |app, _, cx| {
+            if let Some(form) = &app.settings.proxy.form {
+                form.port.clone().update(cx, |f, cx| f.set_text(&closed.to_string(), cx));
+            }
+        })?;
+        let answers = self.try_proxy("测试连接 with a closed port answered", cx).await?;
+        let named = |e: &String| e.starts_with(&format!("无法连接代理 127.0.0.1:{closed}"));
+        if !matches!(answers.as_slice(), [(host, Some(e))] if host == "imap.mail.test" && named(e)) {
+            return Err(format!("测试连接 with a closed port found {answers:?}"));
+        }
+        if stored(cx)? != typed {
+            return Err("测试连接 saved what it tried".into());
+        }
+        println!("[accounts-e2e] a proxy that isn't there is named: {}", answers[0].1.clone().unwrap_or_default());
+        choose(cx, "direct")?;
+        let kept = NetworkProxy { mode: "direct".into(), ..typed.clone() };
+        if stored(cx)? != kept || self.drawn(cx, "proxy-host").await {
+            return Err(format!("直接连接 stored {:?}", stored(cx)?));
+        }
+        choose(cx, "manual")?;
+        if stored(cx)? != typed {
+            return Err(format!("手动设置 again stored {:?}", stored(cx)?));
+        }
+        println!("[accounts-e2e] 直接连接 and back kept the proxy's address");
+        self.own_network(cx).await
+    }
+
+    /// 网络连接 in the only mailbox's panel (see the top of this file).
+    async fn own_network(&self, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        let id = self.update(cx, |app, window, cx| {
+            app.select_settings_page(Page::Accounts, window, cx);
+            app.mail.details.first().map(|a| a.id.clone())
+        })?;
+        let id = id.ok_or("no mailbox")?;
+        let chosen = |cx: &mut AsyncWindowContext| {
+            self.update(cx, |app, _, _| {
+                let stored = app.mailbox.core.as_ref().and_then(|core| core.settings().ok()).map(|s| s.account_network);
+                (stored.unwrap_or_default().into_iter().collect::<Vec<_>>(), app.settings.values.account_network.len())
+            })
+        };
+        let sync = |cx: &mut AsyncWindowContext| {
+            let id = id.clone();
+            self.update(cx, move |app, _, _| app.mailbox.core.as_ref().map(|core| core.sync_account(Some(&id)))).map(|task| task.expect("a mailbox"))
+        };
+        probe::click(cx, &format!("account-servers-{id}")).await?;
+        self.wait(cx, "the server button opened the panel", 10, |app| app.mail.accounts_page.servers.is_some()).await?;
+        probe::click(cx, "account-network").await?;
+        self.wait(cx, "网络连接 opened its list", 10, |app| app.settings.select.is_some()).await?;
+        probe::key(cx, "down").await?;
+        probe::key(cx, "enter").await?;
+        self.wait(cx, "直接连接 was chosen", 10, |app| !app.settings.values.account_network.is_empty()).await?;
+        if chosen(cx)? != (vec![(id.clone(), "direct".to_owned())], 1) {
+            return Err(format!("直接连接 stored {:?}", chosen(cx)?));
+        }
+        // The panel stays, for a look at what it says now.
+        if self.update(cx, |app, _, _| app.mail.accounts_page.servers.is_none())? {
+            return Err("choosing 网络连接 closed the panel".into());
+        }
+        match sync(cx)?.await {
+            Err(e) if !e.message().contains("代理") => {}
+            other => return Err(format!("directly, a server only the proxy can find gave {other:?}")),
+        }
+        println!("[accounts-e2e] 直接连接 for one mailbox left the proxy out");
+        probe::click(cx, "account-network").await?;
+        self.wait(cx, "网络连接 opened its list again", 10, |app| app.settings.select.is_some()).await?;
+        probe::key(cx, "up").await?;
+        probe::key(cx, "enter").await?;
+        self.wait(cx, "跟随通用设置 was chosen", 10, |app| app.settings.values.account_network.is_empty()).await?;
+        if chosen(cx)? != (vec![], 0) {
+            return Err(format!("跟随通用设置 stored {:?}", chosen(cx)?));
+        }
+        sync(cx)?.await.map_err(|e| format!("跟随通用设置 did not sync through the proxy: {}", e.message()))?;
+        println!("[accounts-e2e] 跟随通用设置 synced through the proxy again");
+        probe::click(cx, &format!("account-servers-{id}")).await?;
+        self.wait(cx, "the server button closed the panel", 10, |app| app.mail.accounts_page.servers.is_none()).await
     }
 
     /// Escape closes 添加邮箱账号 (it has the keyboard as it opens). As in the app, the dialog

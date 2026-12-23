@@ -1,7 +1,7 @@
 //! `--demo images-e2e:<imap>:<smtp>`: remote pictures end to end, driven by
 //! tests/remote_images_e2e.rs. On a new data directory the window adds an account on the test's
-//! loopback IMAP/SMTP servers, whose three mails show pictures from the test's loopback HTTPS
-//! server, then checks what `useDefaultRemoteImages` and MessageBodyBlock do in the app. It
+//! loopback IMAP/SMTP servers, whose mails show pictures from the test's loopback HTTPS
+//! server (and one its own, `cid:`), then checks what `useDefaultRemoteImages` and MessageBodyBlock do in the app. It
 //! starts with 阻止远程图片 on, so the mail the list opens by itself asks for nothing.
 //!
 //! 1. "Pictures A", checked safe (or worth caution), is blocked while the setting is on
@@ -12,7 +12,9 @@
 //! 4. "Pictures B", opened while the setting is on, asks for nothing until
 //!    显示这封邮件的图片 is pressed; then it grows, and switching the setting no longer blocks it;
 //! 5. opening B again after another mail blocks its pictures again (the allow is the open
-//!    card's, as in the app).
+//!    card's, as in the app);
+//! 6. "Pictures D" shows the two pictures it carries itself (`cid:`), whatever the setting:
+//!    the first time it is opened, and again after another mail.
 //!
 //! The test then checks on the server what was asked for, and how.
 
@@ -67,6 +69,8 @@ struct Shown {
     requests: usize,
     answers: usize,
     height: f32,
+    /// Its own (`cid:`) pictures that arrived; none while they are still asked for.
+    inline: Option<usize>,
 }
 
 fn shown(app: &WaftApp, subject: &str) -> Option<Shown> {
@@ -81,6 +85,7 @@ fn shown(app: &WaftApp, subject: &str) -> Option<Shown> {
         requests: body.as_ref().map_or(0, |b| b.doc.remote_image_requests()),
         answers: body.as_ref().map_or(0, |b| b.doc.remote_image_answers()),
         height: body.as_ref().map_or(0., |b| b.doc.reader_layout().frame_height),
+        inline: card.inline_images.as_ref().map(Vec::len),
     })
 }
 
@@ -215,8 +220,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     })
     .await
     .map_err(|e| e.message().to_owned())?;
-    wait_for(this, cx, "the three mails are listed", 60, |app| {
-        ["Pictures A", "Pictures B", "Pictures C"].iter().all(|s| thread_by_subject(app, s).is_some()).then_some(())
+    wait_for(this, cx, "the four mails are listed", 60, |app| {
+        ["Pictures A", "Pictures B", "Pictures C", "Pictures D"].iter().all(|s| thread_by_subject(app, s).is_some()).then_some(())
     })
     .await?;
     let verdict = |subject: &'static str| {
@@ -327,6 +332,28 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     println!("[images-e2e] B opened again: {b_reopened:?}");
     if b_reopened.remote || b_reopened.blocked != 2 || b_reopened.requests != 0 {
         return Err(format!("B should be blocked again: {b_reopened:?}"));
+    }
+
+    // 6. D's own pictures, 200×150 and 120×90, show with 阻止远程图片 on (nothing is remote):
+    //    as it is opened, and when it is opened again.
+    let mut heights = Vec::new();
+    for time in ["opened", "opened again"] {
+        select(cx, "Pictures D")?;
+        wait_for(this, cx, &format!("D {time}: its two pictures arrive"), 20, |app| {
+            shown(app, "Pictures D").filter(|s| s.inline == Some(2))
+        })
+        .await?;
+        let d = settled(this, cx, "Pictures D").await?;
+        println!("[images-e2e] D {time}: {d:?}");
+        if d.blocked != 0 || d.requests != 0 || d.height < 150. + 90. {
+            return Err(format!("D should show its two pictures: {d:?}"));
+        }
+        heights.push(d.height);
+        select(cx, "Pictures B")?;
+        settled(this, cx, "Pictures B").await?;
+    }
+    if (heights[0] - heights[1]).abs() > 1. {
+        return Err(format!("D should look the same opened again: {heights:?}"));
     }
     Ok(())
 }

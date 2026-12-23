@@ -36,8 +36,8 @@ pub fn list_provider_presets() -> Vec<ProviderPreset> {
 }
 
 #[tauri::command]
-pub async fn discover_email_autoconfig(email: String) -> AutoconfigResult {
-    discover_autoconfig(&email).await
+pub async fn discover_email_autoconfig(email: String, network: Option<String>) -> AutoconfigResult {
+    discover_autoconfig(crate::net_proxy::Via::named(network.as_deref().unwrap_or_default()), &email).await
 }
 
 /// The website icon of a custom mail domain as a PNG data URL, or `None` when it has none.
@@ -52,23 +52,27 @@ pub async fn test_imap_connection(
     email: String,
     password: String,
     provider: Option<ProviderKind>,
+    // 网络连接 chosen for the mailbox before it is added: "direct" | "system".
+    network: Option<String>,
 ) -> TestConnectionResult {
     let email = email.trim();
     server_config.resolve_mailbox_defaults(email);
     verify_password_connection(
-        &mut server_config, email, password.trim(), provider == Some(ProviderKind::Gmail),
+        crate::net_proxy::Via::named(network.as_deref().unwrap_or_default()), &mut server_config, email, password.trim(), provider == Some(ProviderKind::Gmail),
     ).await
 }
 
 pub(crate) async fn check_password_connection(
+    via: crate::net_proxy::Via,
     server_config: &ServerConfig,
     email: &str,
     password: &str,
 ) -> TestConnectionResult {
-    verify_password_connection(&mut server_config.clone(), email, password, false).await
+    verify_password_connection(via, &mut server_config.clone(), email, password, false).await
 }
 
 async fn verify_password_connection(
+    via: crate::net_proxy::Via,
     server_config: &mut ServerConfig,
     email: &str,
     password: &str,
@@ -91,7 +95,7 @@ async fn verify_password_connection(
         return TestConnectionResult { ok: false, message: message.into(), capabilities: vec![] };
     }
     let (protocol, incoming) = if let Some(config) = &server_config.pop3 {
-        let result = pop3::test_connection(config, server_config.login(email), password).await;
+        let result = pop3::test_connection(via, config, server_config.login(email), password).await;
         (
             "POP3",
             match result {
@@ -104,7 +108,7 @@ async fn verify_password_connection(
             },
         )
     } else {
-        ("IMAP", imap::test_imap_connection(server_config, email, password).await)
+        ("IMAP", imap::test_imap_connection(via, server_config, email, password).await)
     };
     if server_config.receive_only {
         // Keep the stored profile unambiguous even if a preset supplied SMTP defaults.
@@ -117,9 +121,9 @@ async fn verify_password_connection(
         return incoming;
     }
     let smtp = if allow_gmail_fallback {
-        smtp::test_gmail_smtp_connection(server_config, email, password).await
+        smtp::test_gmail_smtp_connection(via, server_config, email, password).await
     } else {
-        smtp::test_smtp_connection(server_config, email, password).await
+        smtp::test_smtp_connection(via, server_config, email, password).await
     };
     match smtp {
         Ok(smtp_msg) => TestConnectionResult {
@@ -140,13 +144,15 @@ pub async fn add_password_account(
     app: AppHandle,
     state: State<'_, AppState>,
     mut req: AddPasswordAccountRequest,
+    network: Option<String>,
 ) -> Result<Account, String> {
     let _activity = crate::desktop_update::begin_activity()?;
     let email = req.email.trim().to_string();
     let password = req.password.trim().to_string();
     req.server_config.resolve_mailbox_defaults(&email);
+    let network = network.unwrap_or_default();
     let check = verify_password_connection(
-        &mut req.server_config, &email, &password, req.provider == ProviderKind::Gmail,
+        crate::net_proxy::Via::named(&network), &mut req.server_config, &email, &password, req.provider == ProviderKind::Gmail,
     ).await;
     if !check.ok {
         return Err(check.message);
@@ -172,6 +178,8 @@ pub async fn add_password_account(
             client_id: None,
         },
     )?;
+    // Before the mailbox is there: nothing connects for it any other way.
+    state.db.choose_new_account_network(&account_id, &network)?;
 
     let account = Account {
         id: account_id.clone(),
@@ -211,9 +219,10 @@ pub async fn start_oauth_account(
     provider: ProviderKind,
     color: Option<String>,
     reauthorize_id: Option<String>,
+    network: Option<String>,
 ) -> Result<Account, String> {
     let _activity = crate::desktop_update::begin_activity()?;
-    let account = oauth::start_pkce_oauth_login(&app, &state.db, provider, color, reauthorize_id).await?;
+    let account = oauth::start_pkce_oauth_login(&app, &state.db, provider, color, reauthorize_id, network.as_deref().unwrap_or_default()).await?;
     retire_demo_after_real_account(&app, &state.db).await;
     let db_clone = state.db.clone();
     let app_clone = app.clone();
@@ -272,7 +281,7 @@ pub async fn update_account_password(
     if let Some(name) = login_name.as_deref() {
         server_config.set_login_name(name, &account.email);
     }
-    let check = check_password_connection(&server_config, &account.email, &password).await;
+    let check = check_password_connection(crate::net_proxy::via(&account_id), &server_config, &account.email, &password).await;
     if !check.ok {
         return Err(check.message);
     }
@@ -332,10 +341,11 @@ pub async fn update_account_outgoing(
         if password.is_empty() {
             return Err("这个邮箱需要先更新密码，才能验证发信服务器".into());
         }
+        let via = crate::net_proxy::via(&account_id);
         if account.provider == ProviderKind::Gmail {
-            smtp::test_gmail_smtp_connection(&mut server_config, &account.email, &password).await?;
+            smtp::test_gmail_smtp_connection(via, &mut server_config, &account.email, &password).await?;
         } else {
-            smtp::test_smtp_connection(&server_config, &account.email, &password).await?;
+            smtp::test_smtp_connection(via, &server_config, &account.email, &password).await?;
         }
     }
     let _auth = sync::auth_lock(&account_id).await;
@@ -1141,6 +1151,7 @@ pub fn save_settings(
     }) {
         crate::todos::wake_auto_scan();
     }
+    crate::net_proxy::apply(&settings);
     crate::apply_window_theme(&app, &settings.theme);
     crate::tray::relabel(&app, &settings.language);
     #[cfg(target_os = "macos")]
@@ -1197,7 +1208,7 @@ pub async fn verify_sender_domain(
         oauth::ensure_fresh_access_token(&state.db, &account.id, &account.provider, &mut secret)
             .await?;
     let result =
-        crate::mail::authentication::verify_remote(&account.provider, &id, &token, &msg.from.email)
+        crate::mail::authentication::verify_remote(crate::net_proxy::via(&account.id), &account.provider, &id, &token, &msg.from.email)
             .await?;
     let current = state
         .db
@@ -1841,6 +1852,7 @@ async fn resolve_attachment_file(
         },
     }
 
+    let via = crate::net_proxy::via(&account_id);
     let downloaded = match (&account.provider, &account.auth_method) {
         (ProviderKind::Gmail, AuthMethod::Oauth) => {
             let pmid = provider_msg_id.ok_or_else(|| "缺少 Gmail 消息 ID".to_string())?;
@@ -1848,7 +1860,7 @@ async fn resolve_attachment_file(
                 oauth::ensure_fresh_access_token(db, &account_id, &account.provider, &mut secret)
                     .await?;
             DownloadedAttachment::Bytes(
-                gmail::download_gmail_attachment(&tok, &pmid, provider_attachment).await?,
+                gmail::download_gmail_attachment(via, &tok, &pmid, provider_attachment).await?,
             )
         }
         (ProviderKind::Outlook, AuthMethod::Oauth) => {
@@ -1857,6 +1869,7 @@ async fn resolve_attachment_file(
                 oauth::ensure_fresh_access_token(db, &account_id, &account.provider, &mut secret)
                     .await?;
             let (file, head) = graph::download_graph_attachment_streaming(
+                via,
                 &tok,
                 &pmid,
                 provider_attachment,
@@ -1884,6 +1897,7 @@ async fn resolve_attachment_file(
                 tokio::time::timeout(
                     std::time::Duration::from_secs(120),
                     imap::download_attachment(
+                        via,
                         &account.server_config,
                         &account.email,
                         &cred,
@@ -2349,7 +2363,7 @@ mod tests {
             assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
             assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
         };
-        let check = test_imap_connection(config, "fixture@example.invalid".into(), "fixture".into(), None);
+        let check = test_imap_connection(config, "fixture@example.invalid".into(), "fixture".into(), None, None);
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(check, fixture) })
             .await.unwrap();
         assert!(!result.ok);
@@ -2364,7 +2378,7 @@ mod tests {
             imap_tls: true,
             ..Default::default()
         };
-        let result = check_password_connection(&cfg, "fixture@example.invalid", "fixture").await;
+        let result = check_password_connection(crate::net_proxy::Via::General, &cfg, "fixture@example.invalid", "fixture").await;
         assert!(!result.ok);
         assert!(result.message.contains("SMTP"));
     }

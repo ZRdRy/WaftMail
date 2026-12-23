@@ -8,46 +8,83 @@
 //! Sending mail and refreshing sign-in tokens keep using a client of their own: a request
 //! that fails on a connection the server had already closed must never look like a send or
 //! a token exchange whose outcome is unknown.
+//!
+//! Each client asks `net_proxy` which proxy a new connection goes through, so a change in the
+//! settings, or of the computer's proxy, needs no restart.
 
+use crate::net_proxy::{self, Traffic, Via};
 use reqwest::{redirect::Policy, Client, ClientBuilder};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 /// Servers close idle connections on their own schedule; let go of ours well before that.
 const IDLE: Duration = Duration::from_secs(30);
 
-fn pooled() -> ClientBuilder {
-    Client::builder().pool_idle_timeout(IDLE)
+fn pooled(traffic: Traffic) -> ClientBuilder {
+    Client::builder().pool_idle_timeout(IDLE).proxy(net_proxy::of_client(traffic))
 }
 
 /// Gmail only compresses for clients whose User-Agent contains "gzip".
-pub(crate) fn mail_api_builder() -> ClientBuilder {
-    pooled().user_agent("Waft (gzip)")
+pub(crate) fn mail_api_builder(via: Via) -> ClientBuilder {
+    pooled(Traffic::Mail(via)).user_agent("Waft (gzip)")
+}
+
+/// A client for one send or one sign-in: never a connection kept from before.
+pub(crate) fn one_mail_request(via: Via, timeout: Option<Duration>) -> Result<Client, String> {
+    let builder = Client::builder().proxy(net_proxy::of_client(Traffic::Mail(via)));
+    match timeout {
+        Some(limit) => builder.timeout(limit),
+        None => builder,
+    }
+    .build()
+    .map_err(|e| e.to_string())
 }
 
 fn shared(client: &'static LazyLock<Result<Client, String>>) -> Result<&'static Client, String> {
     client.as_ref().map_err(Clone::clone)
 }
 
+/// A client for each way a mailbox is reached. The connections one keeps were made that way, so
+/// they are never lent to a mailbox that goes another.
+type PerVia = [OnceLock<Result<Client, String>>; 3];
+
+fn shared_by_way(
+    clients: &'static PerVia,
+    via: Via,
+    builder: impl FnOnce(Via) -> ClientBuilder,
+) -> Result<&'static Client, String> {
+    clients[via as usize].get_or_init(|| builder(via).build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
+}
+
 /// Gmail and Outlook: reading the mailbox, applying actions, downloading attachments.
-pub(crate) fn mail_api() -> Result<&'static Client, String> {
-    static CLIENT: LazyLock<Result<Client, String>> =
-        LazyLock::new(|| mail_api_builder().build().map_err(|e| e.to_string()));
-    shared(&CLIENT)
+pub(crate) fn mail_api(via: Via) -> Result<&'static Client, String> {
+    static CLIENTS: PerVia = [const { OnceLock::new() }; 3];
+    shared_by_way(&CLIENTS, via, mail_api_builder)
+}
+
+/// Gmail's and Outlook's original of a letter, which must come from the address asked.
+pub(crate) fn mail_original(via: Via) -> Result<&'static Client, String> {
+    static CLIENTS: PerVia = [const { OnceLock::new() }; 3];
+    shared_by_way(&CLIENTS, via, |via| pooled(Traffic::Mail(via)).redirect(Policy::none()))
 }
 
 /// Services that may redirect (translation).
 pub(crate) fn following() -> Result<&'static Client, String> {
     static CLIENT: LazyLock<Result<Client, String>> =
-        LazyLock::new(|| pooled().build().map_err(|e| e.to_string()));
+        LazyLock::new(|| pooled(Traffic::Web).build().map_err(|e| e.to_string()));
     shared(&CLIENT)
 }
 
-/// Services whose answer must come from the address asked (AI endpoint, DNS over HTTPS,
-/// original-message download).
+/// `following` without any proxy, for a request that may go around the computer's when that
+/// one can't be reached (`net_proxy::may_go_around`).
+pub(crate) fn following_around_proxy() -> Result<Client, String> {
+    Client::builder().no_proxy().build().map_err(|e| e.to_string())
+}
+
+/// Services whose answer must come from the address asked (AI endpoint, DNS over HTTPS).
 pub(crate) fn direct() -> Result<&'static Client, String> {
     static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-        pooled()
+        pooled(Traffic::Web)
             .redirect(Policy::none())
             .build()
             .map_err(|e| e.to_string())
@@ -61,7 +98,8 @@ pub(crate) fn model(endpoint: &str) -> Result<&'static Client, String> {
         return direct();
     }
     static LOCAL: LazyLock<Result<Client, String>> = LazyLock::new(|| {
-        pooled()
+        Client::builder()
+            .pool_idle_timeout(IDLE)
             .no_proxy()
             .redirect(Policy::none())
             .build()
@@ -137,7 +175,7 @@ mod tests {
     #[tokio::test]
     async fn one_client_reuses_its_connection_where_a_client_per_call_reconnects() {
         let (base, connections, _) = keep_alive_server(false).await;
-        let kept = mail_api_builder().build().unwrap();
+        let kept = mail_api_builder(Via::General).build().unwrap();
         for _ in 0..5 {
             let text = kept
                 .get(format!("{base}/me/messages"))
@@ -167,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn compressed_answers_arrive_as_the_same_json() {
         let (base, _, requests) = keep_alive_server(true).await;
-        let client = mail_api_builder().build().unwrap();
+        let client = mail_api_builder(Via::General).build().unwrap();
         let data: serde_json::Value = client
             .get(format!("{base}/me/messages"))
             .timeout(Duration::from_secs(5))

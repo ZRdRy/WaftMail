@@ -667,6 +667,7 @@ pub(crate) async fn load_inline_images_for_message(
             return Ok(images);
         }
         let mut secret = load_secret(&account_id)?;
+        let via = crate::net_proxy::via(&account_id);
         match (&account.provider, &account.auth_method) {
             (ProviderKind::Outlook, AuthMethod::Oauth)
                 if message_id.starts_with(&format!("{account_id}:graph:")) =>
@@ -680,7 +681,7 @@ pub(crate) async fn load_inline_images_for_message(
                         let token = &token;
                         Some(async move {
                             let (content_id, _mime, bytes) =
-                                graph::inline_image_bytes(token, &remote, &attachment)
+                                graph::inline_image_bytes(via, token, &remote, &attachment)
                                     .await
                                     .ok()?;
                             image.content_id = Some(content_id);
@@ -715,7 +716,7 @@ pub(crate) async fn load_inline_images_for_message(
                         let token = &token;
                         Some(async move {
                             let bytes =
-                                gmail::download_gmail_attachment(token, &remote, &attachment)
+                                gmail::download_gmail_attachment(via, token, &remote, &attachment)
                                     .await
                                     .ok()?;
                             Some((image, bytes))
@@ -759,6 +760,7 @@ pub(crate) async fn load_inline_images_for_message(
                 let fetched = tokio::time::timeout(
                     Duration::from_secs(60),
                     imap::fetch_attachment_parts(
+                        via,
                         &account.server_config,
                         &account.email,
                         &cred,

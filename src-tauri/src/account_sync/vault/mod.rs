@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     commands::{check_password_connection, store_account_password, AppState},
+    net_proxy::Via,
     credentials::{
         account_has_secret, delete_webdav_secret, load_secret, load_webdav_secret, save_secret,
         save_webdav_secret,
@@ -746,7 +747,7 @@ async fn restore_target(
     sync: &WebDavSync,
     connection_id: &str,
     target: &mut Target,
-    authenticate: impl AsyncFn(&Binding, &str) -> bool,
+    authenticate: impl AsyncFn(Via, &Binding, &str) -> bool,
 ) -> Result<(), Outcome> {
     let id = &target.account_id;
     let binding = &target.entry.binding;
@@ -778,7 +779,7 @@ async fn restore_target(
     drop(existing);
     if !tokio::time::timeout(
         RESTORE_TIMEOUT,
-        authenticate(binding, &target.entry.password.0),
+        authenticate(crate::net_proxy::via(id), binding, &target.entry.password.0),
     )
     .await
     .map_err(|_| Outcome::LoginFailed)?
@@ -805,8 +806,8 @@ async fn restore_target(
     .map_err(|_| Outcome::Unavailable)
 }
 
-async fn validate_login(binding: &Binding, password: &str) -> bool {
-    check_password_connection(&binding.server, &binding.email, password)
+async fn validate_login(via: Via, binding: &Binding, password: &str) -> bool {
+    check_password_connection(via, &binding.server, &binding.email, password)
         .await
         .ok
 }

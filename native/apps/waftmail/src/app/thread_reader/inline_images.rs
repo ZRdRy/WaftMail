@@ -151,20 +151,22 @@ fn arrived(images: Vec<AttachmentInfo>) -> Vec<(String, String)> {
 }
 
 impl WaftApp {
-    /// A body made with pictures still to ask for: asked for once per open card.
-    pub(super) fn ask_inline_images(&self, card: &mut Card, wanted: Vec<String>, cx: &mut Context<Self>) {
-        let Some(version) = card.msg.body_version else { return };
+    /// A body made with pictures still to ask for: asked for once per open card. Whether there
+    /// is a request to start, with [`start_inline_requests`](Self::start_inline_requests), which
+    /// looks for the card among those on show: call it with the card back in its view.
+    pub(super) fn queue_inline_images(&self, card: &mut Card, wanted: Vec<String>) -> bool {
+        let Some(version) = card.msg.body_version else { return false };
         if wanted.is_empty() || card.inline_asked || self.mailbox.core.is_none() {
-            return;
+            return false;
         }
         card.inline_asked = true;
         QUEUE.with_borrow_mut(|q| q.waiting.push_back(Request { message_id: card.msg.id.clone(), version, ids: wanted }));
-        self.start_inline_requests(cx);
+        true
     }
 
     /// Starts waiting requests while fewer than two run (`startQueuedImages`). A request whose
     /// card was folded or left meanwhile is dropped (the hook's clean-up).
-    fn start_inline_requests(&self, cx: &mut Context<Self>) {
+    pub(super) fn start_inline_requests(&self, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone() else { return };
         loop {
             let next = QUEUE.with_borrow_mut(|q| (q.running < MAX_REQUESTS).then(|| q.waiting.pop_front()).flatten());

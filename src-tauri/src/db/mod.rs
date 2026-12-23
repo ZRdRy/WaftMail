@@ -1320,6 +1320,12 @@ impl Database {
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM kv_settings WHERE key='outlook_primary:'||?1", [account_id])
             .map_err(|e| e.to_string())?;
+        // Settings that can't be read are left as they are; the mailbox goes all the same.
+        if let Ok(mut settings) = Self::get_settings_in(&tx) {
+            if settings.account_network.remove(account_id).is_some() {
+                Self::save_settings_in(&tx, &settings)?;
+            }
+        }
         tx.execute(
             "DELETE FROM message_references WHERE account_id=?1",
             [account_id],
@@ -3752,6 +3758,24 @@ impl Database {
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         Self::save_settings_in(&conn, settings)
+    }
+
+    /// Another way of reaching one mailbox than the choice for all mail (`AppSettings::
+    /// account_network`); an unnamed one takes its own choice back. Returns the settings saved.
+    pub(crate) fn set_account_network(&self, account_id: &str, network: &str) -> Result<AppSettings, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut settings = Self::get_settings_in(&conn)?;
+        settings.choose_account_network(account_id, network);
+        Self::save_settings_in(&conn, &settings)?;
+        Ok(settings)
+    }
+
+    /// The same for a mailbox about to be added, used from then on. Most have none.
+    pub(crate) fn choose_new_account_network(&self, account_id: &str, network: &str) -> Result<(), String> {
+        if !network.is_empty() {
+            crate::net_proxy::apply(&self.set_account_network(account_id, network)?);
+        }
+        Ok(())
     }
 
     fn save_settings_in(conn: &Connection, settings: &AppSettings) -> Result<(), String> {

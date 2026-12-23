@@ -27,6 +27,7 @@ pub mod translate;
 mod tray;
 mod menu_bar;
 mod local_network;
+mod net_proxy;
 mod todos;
 mod mail_notifications;
 mod sign_in;
@@ -368,6 +369,7 @@ pub fn run() {
             });
 
             let saved_settings = db.get_settings().unwrap_or_default();
+            net_proxy::apply(&saved_settings);
             apply_window_theme(app.handle(), &saved_settings.theme);
             tray::create(app.handle(), &saved_settings.language);
             #[cfg(not(target_os = "macos"))]

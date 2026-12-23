@@ -490,18 +490,23 @@ impl WaftApp {
             .on_click(cx.listener(|app, _, window, cx| app.open_palette(window, cx)))
             .tooltip(super::batch_bar::key_tip(self.lang.t("搜索"), Some(SEARCH_KEY), t))
             .tooltip_show_delay(crate::compose::tooltip::DELAY);
-        match frame.moving(now) {
-            None => draw(pill, frame.at(now)).into_any_element(),
+        // Keep the click target outside the animation's changing element ID. GPUI keeps
+        // the pending mouse-down under that ID, so replacing it during a press loses
+        // the click when the mouse is released after a rendered animation frame.
+        let visual = div().id("search-visual").relative();
+        let visual = match frame.moving(now) {
+            None => draw(visual, frame.at(now)).into_any_element(),
             // Frames until it comes to rest, and one more to draw it there (timed from when
             // the run set off, as the animation is, however often it is drawn again).
-            Some(_) => pill
+            Some(_) => visual
                 .with_animation(
                     SharedString::from(format!("search-pill-{}", frame.generation)),
                     Animation::new(frame.span() + Duration::from_millis(8)),
                     move |d, _| draw(d, frame.at(Instant::now())),
                 )
                 .into_any_element(),
-        }
+        };
+        pill.child(visual).into_any_element()
     }
 
     /// The narrow reader's back button (`isOverlay`): 返回列表, before 写邮件.

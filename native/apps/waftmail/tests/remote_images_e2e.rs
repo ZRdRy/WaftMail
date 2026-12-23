@@ -1,7 +1,7 @@
 //! Remote pictures in the native window end to end (`--demo images-e2e`, src/app/images_e2e.rs):
 //! three mails on a loopback IMAP server show pictures from a loopback HTTPS picture server; the
 //! window checks which load by default, 阻止远程图片 switched while a mail is open, and
-//! 显示这封邮件的图片. This test then checks on the picture server what was asked for, and how:
+//! 显示这封邮件的图片, and that a fourth mail shows the pictures it carries itself. This test then checks on the picture server what was asked for, and how:
 //! https, and http only for a picture whose address is http (never a redirect from https down
 //! to it), no cookies, no Referer, nothing for a blocked mail, never a tracker pixel.
 //!
@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use mock_servers::{ImapFolder, MockImap, MockSmtp, TestTls};
 use server::{encode, ImageServer};
 
@@ -30,6 +31,26 @@ const PASSWORD: &str = "loopback-app-password";
 fn html_mail(id: &str, from: &str, subject: &str, date: &str, html: &str) -> Vec<u8> {
     format!(
         "From: {from}\r\nTo: {USER}\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n"
+    )
+    .into_bytes()
+}
+
+/// A mail with two pictures of its own, as a mail client sends pasted ones: one with
+/// `Content-Disposition: inline`, one (a signature's logo) with only a Content-ID.
+fn mail_with_its_own_pictures(id: &str, date: &str) -> Vec<u8> {
+    let part = |cid: &str, name: &str, disposition: &str, (w, h): (u32, u32)| {
+        let data = base64::engine::general_purpose::STANDARD.encode(server::png(w, h));
+        let data: Vec<&str> = data.as_bytes().chunks(76).map(|line| std::str::from_utf8(line).unwrap()).collect();
+        format!(
+            "--related\r\nContent-Type: image/png; name=\"{name}\"\r\nContent-ID: <{cid}>\r\n{disposition}Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            data.join("\r\n")
+        )
+    };
+    let html = r#"<p>The screenshot you asked for.</p><p><img src="cid:shot@example.test" alt="shot"></p><p>Dee</p><p><img src="cid:logo@example.test" alt="logo"></p>"#;
+    format!(
+        "From: Dee <dee@example.test>\r\nTo: {USER}\r\nSubject: Pictures D\r\nDate: {date}\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"related\"\r\n\r\n--related\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n{}{}--related--\r\n",
+        part("shot@example.test", "shot.png", "Content-Disposition: inline; filename=\"shot.png\"\r\n", (200, 150)),
+        part("logo@example.test", "logo.png", "", (120, 90)),
     )
     .into_bytes()
 }
@@ -87,6 +108,7 @@ fn remote_pictures_load_as_in_the_app() {
         two = https("/png/440x220/c-two"),
     );
     folders[0].add(html_mail("pictures-c@example.test", "Cy <cy@example.test>", "Pictures C", &now, &c), &[]);
+    folders[0].add(mail_with_its_own_pictures("pictures-d@example.test", &now), &[]);
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
 

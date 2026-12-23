@@ -1,6 +1,6 @@
 [package]
 name = "waftmail"
-version = "0.5.8"
+version = "0.5.9"
 description = "Waft — Calm, privacy-first desktop email client"
 authors = ["Waft Team"]
 edition = "2021"
@@ -37,7 +37,7 @@ psl = "2"
 mail-auth = { version = "0.13.3", default-features = false, features = ["aws-lc-rs", "arc"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 rusqlite = { version = "0.41", features = ["bundled", "functions"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "socks"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -68,6 +68,8 @@ tauri-plugin-process = "=2.4.0"
 tauri-plugin-updater = "=2.14.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The computer's proxy settings (net_proxy.rs).
+system-configuration = "0.8"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSWindow", "NSView", "block2"] }

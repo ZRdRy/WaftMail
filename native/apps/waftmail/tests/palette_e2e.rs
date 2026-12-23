@@ -49,6 +49,9 @@ fn the_palette_opens_finds_and_runs_like_the_app() {
     let lines = lines.lock().unwrap().clone();
     assert!(status.success() && lines.iter().any(|l| l == "[palette-check] PASS"), "{status}: {lines:#?}");
     let has = |prefix: &str| lines.iter().any(|l| l.starts_with(prefix));
+    assert!(has("[palette-check] search click: hold 60ms, inside true"), "{lines:#?}");
+    assert!(has("[palette-check] search click: hold 600ms, inside true"), "{lines:#?}");
+    assert!(has("[palette-check] search click: hold 60ms, inside false"), "{lines:#?}");
     assert!(has("[palette-check] Esc: open false, still drawn true"), "{lines:#?}");
     assert!(has("[palette-check] a hit from the flow: opened "), "{lines:#?}");
     assert!(has("[palette-check] a hit in another mailbox: opened "), "{lines:#?}");

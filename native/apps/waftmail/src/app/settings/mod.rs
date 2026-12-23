@@ -31,10 +31,12 @@ pub(crate) mod nav_pill;
 pub(crate) mod notification_row;
 /// 界面语言, 文字大小 and 快捷键方案 end to end (tests/settings_prefs_e2e.rs).
 mod prefs_e2e;
+/// 网络代理 on 通用.
+pub mod proxy;
 pub mod translation;
 pub mod values;
 mod view;
-/// 收发服务器 on 账号: turning a mailbox's sending on and off.
+/// 服务器与网络 on 账号: a mailbox's sending turned on and off, and how it is reached.
 pub mod servers;
 pub(crate) use view::{select_list_top, SELECT_ITEM, SELECT_PAD};
 /// WebDAV 同步 on 账号 (`WebDavSettings`, `WebDavCredentialSettings`).
@@ -175,6 +177,8 @@ pub struct SettingsState {
     pub webdav: webdav::WebDavState,
     /// 决策模型 and 待办提取 (`decision.rs`).
     pub decision: decision::DecisionSettings,
+    /// 网络代理 on 通用 (`proxy.rs`).
+    pub proxy: proxy::ProxyCard,
     /// The sidebar's selection as it slides to another page (`nav_pill.rs`).
     pub nav_pill: nav_pill::NavPill,
 }
@@ -274,6 +278,7 @@ impl SettingsState {
             ai: Default::default(),
             webdav: Default::default(),
             decision: Default::default(),
+            proxy: Default::default(),
             nav_pill: Default::default(),
         }
     }
@@ -312,6 +317,7 @@ impl WaftApp {
         self.unmount_translation_page(cx);
         self.unmount_decision_page(cx);
         self.unmount_ai_page();
+        self.unmount_proxy_card();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -351,6 +357,11 @@ impl WaftApp {
         self.settings.contacts = contacts::ContactsState::default();
         if self.settings.page == Page::Agent {
             self.load_agent_access(cx);
+        }
+        if self.settings.page == Page::General {
+            self.mount_proxy_card(window, cx);
+        } else {
+            self.unmount_proxy_card();
         }
         if self.settings.page == Page::Accounts {
             self.load_accounts_page(cx);
@@ -634,6 +645,18 @@ impl WaftApp {
                 self.choose_storage_account(value, cx);
                 None
             }
+            proxy::MODE_SELECT => {
+                self.choose_proxy_mode(value, window, cx);
+                None
+            }
+            proxy::KIND_SELECT => {
+                self.choose_proxy_kind(value, cx);
+                None
+            }
+            servers::NETWORK_SELECT => {
+                self.choose_account_network(value, cx);
+                None
+            }
             servers::TLS_SELECT => {
                 self.choose_servers_tls(value, cx);
                 None
@@ -729,6 +752,8 @@ impl WaftApp {
             }
             // 账号 with a row's form open: `accounts-edit`, `-remove`, `-password`, `-storage`.
             Some(rest) if rest.starts_with("accounts-") => self.accounts_demo(rest, window, cx),
+            // 通用's 网络代理 card in one of its states.
+            Some(rest) if rest.starts_with("proxy-") => self.proxy_demo(&rest["proxy-".len()..], window, cx),
             // 账号's WebDAV 同步 card in one of its states, or used against a loopback server.
             Some(rest) if rest.starts_with("webdav") => self.webdav_demo(rest, window, cx),
             // AI 与安全, then 测试连接, or 自定义 chosen in 服务商预设.

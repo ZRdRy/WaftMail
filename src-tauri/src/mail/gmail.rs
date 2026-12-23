@@ -2,6 +2,7 @@ use futures::StreamExt;
 use crate::db::{Database, UpsertMessageInput};
 use crate::mail::smtp;
 use crate::models::{AttachmentInfo, ComposeRequest, Participant, SendOutcome, SendResponse};
+use crate::net_proxy::Via;
 use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
 use reqwest::Client;
 use serde::Deserialize;
@@ -103,14 +104,14 @@ const BASELINE_SCOPE: &str = "gmail_baseline";
 const FLOOR_SCOPE: &str = "gmail_range_floor";
 const GMAIL_PARALLEL_DOWNLOADS: usize = 6;
 
-pub(crate) async fn edit_label(token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
-    edit_label_at(token, id, name, GMAIL_BASE).await
+pub(crate) async fn edit_label(via: Via, token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
+    edit_label_at(via, token, id, name, GMAIL_BASE).await
 }
 
 pub(crate) async fn edit_label_at(
-    token: &str, id: &str, name: Option<&str>, base: &str,
+    via: Via, token: &str, id: &str, name: Option<&str>, base: &str,
 ) -> Result<Option<String>, String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(via)?;
     let url = super::folders::resource_url(base, &["labels", id])?;
     let current: serde_json::Value = client.get(url.clone()).bearer_auth(token).send().await
         .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
@@ -140,7 +141,7 @@ pub(crate) async fn sync_gmail_at(
     token: &str,
     base: &str,
 ) -> Result<usize, String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(crate::net_proxy::via(account_id))?;
     let label_data: serde_json::Value = client
         .get(format!("{base}/labels"))
         .bearer_auth(token)
@@ -548,7 +549,8 @@ fn prepare_gmail_message(account_id: &str, msg: GmailMessage) -> Result<UpsertMe
     })
 }
 
-pub async fn apply_gmail_action(
+pub(crate) async fn apply_gmail_action(
+    via: Via,
     access_token: &str,
     action: &str,
     msg_ids: &[String],
@@ -557,7 +559,7 @@ pub async fn apply_gmail_action(
     if msg_ids.is_empty() {
         return Ok(());
     }
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(via)?;
     let (add_labels, remove_labels): (Vec<&str>, Vec<&str>) = match action {
         "move" => (vec![target.ok_or("缺少目标标签")?], vec!["INBOX"]),
         "read" => (vec![], vec!["UNREAD"]),
@@ -593,7 +595,8 @@ pub async fn apply_gmail_action(
     Ok(())
 }
 
-pub async fn send_gmail_message(
+pub(crate) async fn send_gmail_message(
+    via: Via,
     access_token: &str,
     from_name: &str,
     from_email: &str,
@@ -601,6 +604,7 @@ pub async fn send_gmail_message(
     provider_thread_id: Option<&str>,
 ) -> SendResponse {
     send_gmail_at(
+        via,
         "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
         access_token,
         from_name,
@@ -611,7 +615,9 @@ pub async fn send_gmail_message(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_gmail_at(
+    via: Via,
     url: &str,
     access_token: &str,
     from_name: &str,
@@ -631,7 +637,10 @@ pub(crate) async fn send_gmail_at(
     };
     let raw_bytes = msg.formatted();
     let encoded = URL_SAFE_NO_PAD.encode(&raw_bytes);
-    let client = Client::new();
+    let client = match crate::http::one_mail_request(via, None) {
+        Ok(client) => client,
+        Err(detail) => return SendResponse { outcome: SendOutcome::Failed, message_id: None, detail },
+    };
     let mut payload = serde_json::json!({ "raw": encoded });
     if let Some(thread_id) = provider_thread_id {
         payload["threadId"] = thread_id.into();
@@ -673,7 +682,8 @@ struct GmailAttachmentResp {
     data: Option<String>,
 }
 
-pub async fn download_gmail_attachment(
+pub(crate) async fn download_gmail_attachment(
+    via: Via,
     access_token: &str,
     provider_msg_id: &str,
     attachment_id: &str,
@@ -681,7 +691,7 @@ pub async fn download_gmail_attachment(
     let url = format!(
         "https://gmail.googleapis.com/gmail/v1/users/me/messages/{provider_msg_id}/attachments/{attachment_id}"
     );
-    let resp = crate::http::mail_api()?
+    let resp = crate::http::mail_api(via)?
         .get(&url)
         .bearer_auth(access_token)
         .timeout(std::time::Duration::from_secs(90))

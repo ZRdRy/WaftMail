@@ -1,5 +1,6 @@
 use crate::db::{Database, UpsertMessageInput};
 use crate::models::{AttachmentInfo, ComposeRequest, Participant, SendOutcome, SendResponse};
+use crate::net_proxy::Via;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::DateTime;
 use futures::StreamExt;
@@ -81,7 +82,7 @@ pub(crate) async fn sync_graph_folders_at(
     access_token: &str,
     base: &str,
 ) -> Result<usize, String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(crate::net_proxy::via(account_id))?;
     let roles = graph_system_folders_cached(db, account_id, client, base, access_token).await?;
     // The folders are listed first and read afterwards, so the inbox can go first: its mail
     // used to wait behind every folder Outlook happened to list before it. Each folder keeps
@@ -303,14 +304,14 @@ async fn graph_system_folders(
     Ok(roles)
 }
 
-pub(crate) async fn edit_folder(token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
-    edit_folder_at(token, id, name, GRAPH_BASE).await
+pub(crate) async fn edit_folder(via: Via, token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
+    edit_folder_at(via, token, id, name, GRAPH_BASE).await
 }
 
 pub(crate) async fn edit_folder_at(
-    token: &str, id: &str, name: Option<&str>, base: &str,
+    via: Via, token: &str, id: &str, name: Option<&str>, base: &str,
 ) -> Result<Option<String>, String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(via)?;
     if graph_system_folders(client, base, token, true).await?.contains_key(id) {
         return Err("系统标签只能隐藏".into());
     }
@@ -355,7 +356,7 @@ pub(crate) async fn sync_graph_folder(
     role: &str,
     base: &str,
 ) -> Result<usize, String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(crate::net_proxy::via(account_id))?;
     let cursor_key = format!("graph_delta:{graph_folder}");
     let floor_key = format!("graph_range_floor:{graph_folder}");
     let cursor = db.get_sync_cursor(account_id, &cursor_key)?;
@@ -753,13 +754,14 @@ async fn complete_graph_message(
     Ok(Completed::Message(Box::new(m), attachments))
 }
 
-pub async fn apply_graph_action(
+pub(crate) async fn apply_graph_action(
+    via: Via,
     access_token: &str,
     action: &str,
     msg_ids: &[String],
     target: Option<&str>,
 ) -> Result<(), String> {
-    let client = crate::http::mail_api()?;
+    let client = crate::http::mail_api(via)?;
     let dest = match action {
         "archive" | "trash" | "spam" | "notSpam" | "unarchive" | "move" | "restore" => Some(
             match action {
@@ -896,8 +898,9 @@ pub(crate) fn validate_send_attachments(req: &ComposeRequest) -> Result<(), Stri
     Ok(())
 }
 
-pub async fn send_graph_message(access_token: &str, req: &ComposeRequest) -> SendResponse {
+pub(crate) async fn send_graph_message(via: Via, access_token: &str, req: &ComposeRequest) -> SendResponse {
     send_graph_at(
+        via,
         "https://graph.microsoft.com/v1.0/me/sendMail",
         access_token,
         req,
@@ -905,16 +908,19 @@ pub async fn send_graph_message(access_token: &str, req: &ComposeRequest) -> Sen
     .await
 }
 
-pub async fn send_graph_reply(
-    token: &str, original: &str, from_name: &str, from_email: &str, req: &ComposeRequest,
+pub(crate) async fn send_graph_reply(
+    via: Via, token: &str, original: &str, from_name: &str, from_email: &str, req: &ComposeRequest,
 ) -> SendResponse {
-    send_graph_reply_at(GRAPH_BASE, token, original, from_name, from_email, req).await
+    send_graph_reply_at(via, GRAPH_BASE, token, original, from_name, from_email, req).await
 }
 
 pub(crate) async fn send_graph_reply_at(
-    base: &str, token: &str, original: &str, from_name: &str, from_email: &str, req: &ComposeRequest,
+    via: Via, base: &str, token: &str, original: &str, from_name: &str, from_email: &str, req: &ComposeRequest,
 ) -> SendResponse {
-    let client = Client::new();
+    let client = match crate::http::one_mail_request(via, None) {
+        Ok(client) => client,
+        Err(detail) => return SendResponse { outcome: SendOutcome::Failed, message_id: None, detail },
+    };
     let draft = prepare_graph_reply(&client, base, token, original, from_name, from_email, req).await;
     let mut draft = match draft {
         Ok(draft) => draft,
@@ -988,13 +994,17 @@ async fn prepare_graph_reply(
 }
 
 pub(crate) async fn send_graph_at(
+    via: Via,
     url: &str,
     access_token: &str,
     req: &ComposeRequest,
 ) -> SendResponse {
     let payload = graph_send_payload(req);
 
-    let client = Client::new();
+    let client = match crate::http::one_mail_request(via, None) {
+        Ok(client) => client,
+        Err(detail) => return SendResponse { outcome: SendOutcome::Failed, message_id: None, detail },
+    };
     let resp = client
         .post(url)
         .bearer_auth(access_token)
@@ -1036,15 +1046,17 @@ struct GraphAttachmentResp {
     content_bytes: Option<String>,
 }
 
-pub async fn download_graph_attachment(
+pub(crate) async fn download_graph_attachment(
+    via: Via,
     access_token: &str,
     provider_msg_id: &str,
     attachment_id: &str,
 ) -> Result<Vec<u8>, String> {
-    download_graph_attachment_at(GRAPH_BASE, access_token, provider_msg_id, attachment_id).await
+    download_graph_attachment_at(via, GRAPH_BASE, access_token, provider_msg_id, attachment_id).await
 }
 
 async fn download_graph_attachment_at(
+    via: Via,
     base: &str,
     access_token: &str,
     provider_msg_id: &str,
@@ -1054,7 +1066,7 @@ async fn download_graph_attachment_at(
     url.path_segments_mut()
         .map_err(|_| "Outlook 附件地址无效")?
         .extend(["me", "messages", provider_msg_id, "attachments", attachment_id]);
-    let resp = crate::http::mail_api()?
+    let resp = crate::http::mail_api(via)?
         .get(url.as_str())
         .bearer_auth(access_token)
         .timeout(std::time::Duration::from_secs(90))
@@ -1079,12 +1091,14 @@ const STREAM_HEAD_SNIFF_LIMIT: usize = 64 * 1024;
 /// [`crate::mail::files::StreamingNewFile`] without buffering the full file + base64 JSON in RAM.
 /// Falls back to JSON `contentBytes` when `/$value` returns HTTP 400 or 404.
 pub(crate) async fn download_graph_attachment_streaming(
+    via: Via,
     access_token: &str,
     provider_msg_id: &str,
     attachment_id: &str,
     dir: &std::path::Path,
 ) -> Result<(crate::mail::files::StreamingNewFile, Vec<u8>), String> {
     download_graph_attachment_streaming_at(
+        via,
         GRAPH_BASE,
         access_token,
         provider_msg_id,
@@ -1095,6 +1109,7 @@ pub(crate) async fn download_graph_attachment_streaming(
 }
 
 pub(crate) async fn download_graph_attachment_streaming_at(
+    via: Via,
     base: &str,
     access_token: &str,
     provider_msg_id: &str,
@@ -1105,7 +1120,7 @@ pub(crate) async fn download_graph_attachment_streaming_at(
     url.path_segments_mut()
         .map_err(|_| "Outlook 附件地址无效")?
         .extend(["me", "messages", provider_msg_id, "attachments", attachment_id, "$value"]);
-    let mut resp = crate::http::mail_api()?
+    let mut resp = crate::http::mail_api(via)?
         .get(url.as_str())
         .bearer_auth(access_token)
         .timeout(std::time::Duration::from_secs(90))
@@ -1115,7 +1130,7 @@ pub(crate) async fn download_graph_attachment_streaming_at(
 
     if matches!(resp.status().as_u16(), 400 | 404) {
         let bytes =
-            download_graph_attachment_at(base, access_token, provider_msg_id, attachment_id).await?;
+            download_graph_attachment_at(via, base, access_token, provider_msg_id, attachment_id).await?;
         let head = bytes[..bytes.len().min(STREAM_HEAD_SNIFF_LIMIT)].to_vec();
         let dir_buf = dir.to_path_buf();
         let writer = tokio::task::spawn_blocking(move || -> Result<_, String> {
@@ -1157,12 +1172,13 @@ pub(crate) fn inline_image_type(value: &str) -> Option<&'static str> {
 }
 
 pub(crate) async fn inline_image_bytes(
+    via: Via,
     access_token: &str,
     message_id: &str,
     attachment_id: &str,
 ) -> Result<(String, &'static str, Vec<u8>), String> {
     fetch_inline_image_bytes(
-        crate::http::mail_api()?,
+        crate::http::mail_api(via)?,
         GRAPH_BASE,
         access_token,
         message_id,
@@ -1276,7 +1292,7 @@ mod tests {
 
         let base = format!("http://{addr}/v1.0");
         // 1. Multi-chunk binary stream writes exact bytes and sniffs head.
-        let (writer, head) = download_graph_attachment_streaming_at(&base, "tok", "msg", "att-stream", &dir)
+        let (writer, head) = download_graph_attachment_streaming_at(Via::General, &base, "tok", "msg", "att-stream", &dir)
             .await
             .unwrap();
         let saved = writer.finalize("fwd.eml").unwrap();
@@ -1284,7 +1300,7 @@ mod tests {
         assert_eq!(head, b"From: a@b\nSubject: Hello\n");
 
         // 2. Truncated stream removes its partial `.waft-part-*` file automatically.
-        let err = download_graph_attachment_streaming_at(&base, "tok", "msg", "att-drop", &dir)
+        let err = download_graph_attachment_streaming_at(Via::General, &base, "tok", "msg", "att-drop", &dir)
             .await
             .err()
             .expect("truncated stream should fail");
@@ -1323,7 +1339,7 @@ mod tests {
         });
         let base2 = format!("http://{addr2}/v1.0");
         let (writer2, head2) =
-            download_graph_attachment_streaming_at(&base2, "tok", "msg", "att-json", &dir)
+            download_graph_attachment_streaming_at(Via::General, &base2, "tok", "msg", "att-json", &dir)
                 .await
                 .unwrap();
         let saved2 = writer2.finalize("fallback.bin").unwrap();

@@ -11,7 +11,7 @@ import sys
 # The selector has a sparse checkout. Keep an explicit list of ordinary
 # integration tests, excluding window targets and harness=false binaries.
 TESTS = {
-    "waftmail-core": "archive_after_reply drafts link_warning mail_e2e sample_roundtrip search "
+    "waftmail-core": "archive_after_reply drafts link_warning mail_e2e network_proxy sample_roundtrip search "
                      "settings_dialog thread_changes ui_values webdav_e2e windows_package_upgrade",
     "waftmail-mail-html": "broken_images dark_equivalence device_pixels inline_backgrounds inline_images "
                           "reader_actions sanitize_equivalence webkit_boxes webkit_selection webkit_srcset wide_mail",

@@ -215,10 +215,12 @@ const NEW_MAIL_SETTLE: Duration = Duration::from_secs(1);
 /// next sync runs now (after `settle`) instead of at the next interval. A signal that
 /// arrives while a sync is running is kept and starts another one right after it, because
 /// the running sync may already have read the inbox. After a failed sync the wait grows as
-/// before and is not cut short, so a server in trouble is not contacted any sooner.
+/// before and is not cut short, so a server in trouble is not contacted any sooner. Only a
+/// change of `network` ends it: another proxy, or none, may be all that was wrong.
 async fn poll_account<F, Fut>(
     interval: Duration,
     wake: &tokio::sync::Notify,
+    mut network: tokio::sync::watch::Receiver<u64>,
     settle: Duration,
     mut sync: F,
 ) where
@@ -231,6 +233,7 @@ async fn poll_account<F, Fut>(
         // Whatever was announced up to this point is covered by the sync that starts here,
         // so a burst of new mail leads to one sync, not one per message.
         let _ = wake.notified().now_or_never();
+        network.borrow_and_update();
         let Some(ok) = sync().await else { break };
         failures = if ok { 0 } else { (failures + 1).min(3) };
         let delay = (interval * (1 << failures)).min(Duration::from_secs(300));
@@ -240,9 +243,18 @@ async fn poll_account<F, Fut>(
                 _ = wake.notified() => tokio::time::sleep(settle).await,
             }
         } else {
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                Ok(()) = network.changed() => failures = 0,
+            }
         }
     }
+}
+
+/// A network nobody changes.
+#[cfg(test)]
+fn same_network() -> tokio::sync::watch::Receiver<u64> {
+    tokio::sync::watch::channel(0).1
 }
 
 pub async fn background_sync(app: AppHandle, db: Database) {
@@ -259,7 +271,7 @@ pub async fn background_sync(app: AppHandle, db: Database) {
                     let (app, db) = (app.clone(), db.clone());
                     tauri::async_runtime::spawn(async move {
                         let wake = tokio::sync::Notify::new();
-                        let polling = poll_account(Duration::from_secs(60), &wake, NEW_MAIL_SETTLE, || {
+                        let polling = poll_account(Duration::from_secs(60), &wake, crate::net_proxy::changes(), NEW_MAIL_SETTLE, || {
                             let (app, db, id) = (&app, &db, &id);
                             async move {
                                 match db.can_sync_in_background(id) {
@@ -296,7 +308,7 @@ async fn slow_account_does_not_block_repeated_polls_for_another_account() {
         let gate = gate.clone();
         tokio::spawn(async move {
             let wake = tokio::sync::Notify::new();
-            poll_account(Duration::from_millis(5), &wake, Duration::ZERO, move || {
+            poll_account(Duration::from_millis(5), &wake, same_network(), Duration::ZERO, move || {
                 let gate = gate.clone();
                 async move { gate.notified().await; None }
             })
@@ -305,7 +317,7 @@ async fn slow_account_does_not_block_repeated_polls_for_another_account() {
     };
     let mut rounds = 0;
     let wake = tokio::sync::Notify::new();
-    tokio::time::timeout(Duration::from_secs(1), poll_account(Duration::from_millis(5), &wake, Duration::ZERO, || {
+    tokio::time::timeout(Duration::from_secs(1), poll_account(Duration::from_millis(5), &wake, same_network(), Duration::ZERO, || {
         rounds += 1;
         std::future::ready((rounds < 4).then_some(true))
     })).await.unwrap();
@@ -340,7 +352,7 @@ async fn new_mail_starts_the_next_sync_at_once_but_never_shortens_a_backoff() {
     let worker = {
         let (wake, rounds) = (wake.clone(), rounds.clone());
         tokio::spawn(async move {
-            poll_account(Duration::from_secs(30), &wake, Duration::from_millis(20), || {
+            poll_account(Duration::from_secs(30), &wake, same_network(), Duration::from_millis(20), || {
                 rounds.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(Some(true))
             })
@@ -360,10 +372,11 @@ async fn new_mail_starts_the_next_sync_at_once_but_never_shortens_a_backoff() {
 
     // An account whose sync fails keeps its growing wait, signal or not.
     let rounds = Arc::new(AtomicUsize::new(0));
+    let (network, changes) = tokio::sync::watch::channel(0);
     let failing = {
         let (wake, rounds) = (wake.clone(), rounds.clone());
         tokio::spawn(async move {
-            poll_account(Duration::from_secs(30), &wake, Duration::from_millis(20), || {
+            poll_account(Duration::from_secs(30), &wake, changes, Duration::from_millis(20), || {
                 rounds.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(Some(false))
             })
@@ -373,6 +386,11 @@ async fn new_mail_starts_the_next_sync_at_once_but_never_shortens_a_backoff() {
     settles_at(&rounds, 1).await;
     wake.notify_one();
     settles_at(&rounds, 1).await;
+    // Another way to reach the server is tried at once, each time one is chosen.
+    network.send_modify(|n| *n += 1);
+    settles_at(&rounds, 2).await;
+    network.send_modify(|n| *n += 1);
+    settles_at(&rounds, 3).await;
     failing.abort();
 }
 
@@ -384,7 +402,7 @@ async fn mail_announced_during_a_sync_is_fetched_by_one_more_sync_right_after() 
     let worker = {
         let (wake, rounds) = (wake.clone(), rounds.clone());
         tokio::spawn(async move {
-            poll_account(Duration::from_secs(30), &wake, Duration::from_millis(10), || {
+            poll_account(Duration::from_secs(30), &wake, same_network(), Duration::from_millis(10), || {
                 let (wake, rounds) = (wake.clone(), rounds.clone());
                 async move {
                     // The first sync is still running when the announcement comes in.
@@ -695,7 +713,8 @@ pub(crate) async fn connect_for_sync(
     } else {
         return Err("钥匙串中未找到密码或授权令牌".into());
     };
-    let session = imap::connect_imap(&account.server_config, &account.email, credential, is_oauth).await?;
+    let via = crate::net_proxy::via(&account.id);
+    let session = imap::connect_imap(via, &account.server_config, &account.email, credential, is_oauth).await?;
     if !is_oauth {
         imap_password_accepted(db, &account.id)?;
     }
@@ -825,14 +844,15 @@ async fn drain_batch(
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,
             };
+            let via = crate::net_proxy::via(&account.id);
             match (&account.provider, &account.auth_method) {
                 (ProviderKind::Gmail, AuthMethod::Oauth) => {
                     let token = secret.access_token.as_deref().ok_or("missing token")?;
-                    gmail::apply_gmail_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
+                    gmail::apply_gmail_action(via, token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
                 (ProviderKind::Outlook, AuthMethod::Oauth) => {
                     let token = secret.access_token.as_deref().ok_or("missing token")?;
-                    graph::apply_graph_action(token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
+                    graph::apply_graph_action(via, token, &payload.action, &payload.provider_msg_ids, dest.as_deref()).await
                 }
                 _ if payload.remote_uids.is_empty() => Ok(()),
                 _ => {
@@ -968,6 +988,7 @@ pub async fn send_message_now(
         graph::validate_send_attachments(req)?;
     }
     let mut secret = load_secret(&account.id)?;
+    let via = crate::net_proxy::via(&account.id);
     let resp = match (&account.provider, &account.auth_method) {
         (ProviderKind::Gmail, AuthMethod::Oauth) => {
             let tok = oauth::ensure_fresh_access_token(
@@ -983,7 +1004,7 @@ pub async fn send_message_now(
             } else {
                 None
             };
-            gmail::send_gmail_message(&tok, &account.display_name, &account.email, req, thread_id).await
+            gmail::send_gmail_message(via, &tok, &account.display_name, &account.email, req, thread_id).await
         }
         (ProviderKind::Outlook, AuthMethod::Oauth) => {
             let tok = oauth::ensure_fresh_access_token(
@@ -994,15 +1015,16 @@ pub async fn send_message_now(
             )
             .await?;
             if let Some(original) = db.reply_provider_message(req, "graph")? {
-                graph::send_graph_reply(&tok, &original, &account.display_name, &account.email, req).await
+                graph::send_graph_reply(via, &tok, &original, &account.display_name, &account.email, req).await
             } else {
                 let outgoing = super::files::hydrated(req)?;
-                graph::send_graph_message(&tok, &outgoing).await
+                graph::send_graph_message(via, &tok, &outgoing).await
             }
         }
         _ => {
             let pwd = secret.password.as_deref().unwrap_or("");
             smtp::send_via_smtp(
+                via,
                 &account.server_config,
                 &account.display_name,
                 &account.email,

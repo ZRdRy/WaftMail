@@ -1,10 +1,10 @@
 use crate::db::Database;
 use crate::models::{Pop3Config, Pop3Security};
+use crate::net_proxy::Via;
 use mail_parser::MessageParser;
 use rustls::pki_types::ServerName;
 use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 use super::imap::BoxedStream;
 use tokio_rustls::TlsConnector;
@@ -243,6 +243,7 @@ fn valid_uidl(uidl: &str) -> bool {
 }
 
 async fn connect(
+    via: Via,
     config: &Pop3Config,
     email: &str,
     password: &str,
@@ -258,9 +259,9 @@ async fn connect(
         return Err("POP3 登录信息为空或含有无效字符".into());
     }
 
-    let stream = match open_stream(config, host, tls, false).await {
+    let stream = match open_stream(via, config, host, tls, false).await {
         Ok(stream) => stream,
-        Err(Opened::Incompatible(first)) => open_stream(config, host, tls, true)
+        Err(Opened::Incompatible(first)) => open_stream(via, config, host, tls, true)
             .await
             .map_err(|e| format!("{first}（系统 TLS 重试: {}）", e.message()))?,
         Err(Opened::Failed(message)) => return Err(message),
@@ -288,12 +289,13 @@ impl Opened {
 }
 
 async fn open_stream(
+    via: Via,
     config: &Pop3Config,
     host: &str,
     tls: &TlsConnector,
     platform_tls: bool,
 ) -> Result<BoxedStream, Opened> {
-    let mut tcp = timeout(COMMAND_TIMEOUT, TcpStream::connect((host, config.port)))
+    let mut tcp = timeout(COMMAND_TIMEOUT, crate::net_proxy::connect(via, host, config.port))
         .await
         .map_err(|_| Opened::Failed("连接 POP3 服务器超时".into()))?
         .map_err(|e| Opened::Failed(format!("无法连接 POP3 服务器: {e}")))?;
@@ -346,11 +348,12 @@ fn tls_connector() -> Result<&'static TlsConnector, String> {
 }
 
 pub(crate) async fn test_connection(
+    via: Via,
     config: &Pop3Config,
     email: &str,
     password: &str,
 ) -> Result<(), String> {
-    let mut session = connect(config, email, password, tls_connector()?).await?;
+    let mut session = connect(via, config, email, password, tls_connector()?).await?;
     check_uidl(&mut session).await?;
     let _ = session.command("QUIT").await;
     Ok(())
@@ -400,7 +403,7 @@ pub(crate) async fn sync_account(
     password: &str,
     attachments_dir: &Path,
 ) -> Result<usize, String> {
-    let mut session = connect(config, email, password, tls_connector()?).await?;
+    let mut session = connect(crate::net_proxy::via(account_id), config, email, password, tls_connector()?).await?;
     let stored = sync_session(db, account_id, attachments_dir, &mut session).await?;
     db.finish_inbox_notifications(account_id);
     db.mark_account_synced(account_id)?;
