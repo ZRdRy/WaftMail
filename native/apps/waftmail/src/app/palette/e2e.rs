@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use futures::{channel::oneshot, FutureExt};
-use gpui::{AsyncWindowContext, Keystroke, WeakEntity};
+use gpui::{point, px, AsyncWindowContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, WeakEntity};
 use waftmail_core::models::SearchResultItem;
 
 use super::{Choice, Line};
@@ -60,6 +60,49 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-
 async fn open(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
     key(cx, PALETTE_KEY).await?;
     wait_until(this, cx, "⌘K opens the palette", |app, _| app.palette_open()).await
+}
+
+/// Split down and up across rendered frames, as a physical mouse does. A changing
+/// animation ancestor used to discard the search button's pending mouse-down.
+async fn click_search(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, hold_ms: u64, inside: bool) -> Step<()> {
+    // The loading toolbar puts search on the right. Only use bounds painted after
+    // the conversation toolbar has replaced it and moved search to the left.
+    wait_until(this, cx, "the conversation toolbar is ready", |app, _| {
+        app.selected_thread().is_some() && !app.reader_waits()
+    }).await?;
+    this.update(cx, |app, cx| {
+        app.layout.search_pill.bounds.set(None);
+        cx.notify();
+    }).map_err(gone)?;
+    wait_until(this, cx, "the search button is laid out", |app, _| app.layout.search_pill.bounds.get().is_some()).await?;
+    let bounds = this.update(cx, |app, _| app.layout.search_pill.bounds.get()).map_err(gone)?.ok_or("search button disappeared")?;
+    let position = bounds.center();
+    let modifiers = Modifiers::default();
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+    }).map_err(gone)?;
+    // Let the hover finish first, so down starts a new animation generation.
+    pause(cx, 250).await;
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }), cx);
+    }).map_err(gone)?;
+    pause(cx, hold_ms).await;
+    let position = if inside { position } else { point(bounds.right() + px(70.), position.y) };
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }), cx);
+    }).map_err(gone)?;
+    if inside {
+        wait_until(this, cx, "clicking search opens the palette after a rendered press", |app, _| app.palette_open()).await?;
+        key(cx, "escape").await?;
+        wait_until(this, cx, "the clicked palette finishes closing", |app, _| app.palette.is_none()).await?;
+    } else {
+        pause(cx, 100).await;
+        if this.update(cx, |app, _| app.palette_open()).map_err(gone)? {
+            return Err("releasing outside search opened the palette".into());
+        }
+    }
+    println!("[palette-check] search click: hold {hold_ms}ms, inside {inside}");
+    Ok(())
 }
 
 /// What is typed, as the field reports a change.
@@ -269,6 +312,11 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     let accounts: Vec<(String, String)> =
         this.update(cx, |app, _| app.mailbox.accounts.iter().map(|a| (a.id.clone(), a.email.clone())).collect()).map_err(gone)?;
     println!("[palette-check] accounts {accounts:?}");
+
+    // Both during the press animation and after it comes to rest, and a cancelled click.
+    click_search(this, cx, 60, true).await?;
+    click_search(this, cx, 600, true).await?;
+    click_search(this, cx, 60, false).await?;
 
     // ⌘K: every command, in its group, with its key hint. The panel comes in scaled from 0.97
     // and rests at exactly 1 (drawn as without the transform).
