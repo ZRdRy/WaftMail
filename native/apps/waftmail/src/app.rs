@@ -1340,6 +1340,7 @@ impl WaftApp {
                                 .child(tour::anchor(&self.tour.anchors, "flow"))
                                 // `tooltip={uiText("逐封处理")}`, with or without its words.
                                 .tooltip(crate::compose::tooltip::tip(lang.t("逐封处理"), t, t.dark))
+                                .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|app, _, _, cx| app.enter_flow(true, cx))),
                         )
@@ -1356,6 +1357,8 @@ impl WaftApp {
                                 seg(t, "density", icon(if compact { "rows3" } else { "layout-list" }, 14., t.ink_2))
                                     .w(px(32.))
                                     .px(px(0.))
+                                    .tooltip(crate::compose::tooltip::tip(lang.t(if compact { "切换卡片视图" } else { "切换紧凑列表" }), t, t.dark))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, columns::keep_press)
                                     .children(mail::probe::probe("list-density"))
                                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -1714,10 +1717,15 @@ impl WaftApp {
 
     fn render_reader(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
+        let lang = self.lang;
         // The toolbar sits in the window's drag region: its buttons keep the press to themselves.
         let press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
         let in_trash = self.selected_thread().is_some_and(|t| t.folder == "trash");
         let starred = self.selected_thread().is_some_and(|t| t.starred);
+        let translated = self.translation_target().is_some();
+        let targets = self.targets();
+        let remove_label = if in_trash { "恢复" } else if self.discards_drafts(&targets) { "舍弃草稿" } else { "移至废纸篓" };
+        let remove_key = (!in_trash).then_some(batch_bar::DELETE_KEY);
         // `waftmail-glass border-b` once the reader has scrolled more than 16px.
         let scrolled = self.selected.is_some() && f32::from(self.reader_scroll.offset().y) < -16.;
         let toolbar = div()
@@ -1740,18 +1748,28 @@ impl WaftApp {
                     .min_w_0()
                     // 返回列表 in the narrow layout (app/layout.rs).
                     .children(self.back_button(t, _cx))
-                    .child(icon_pill(t, t.paper, "compose", "square-pen").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(_cx.listener(|app, _, window, cx| app.run_compose_action(composing::ComposeAction::New, window, cx))))
+                    .child(
+                        icon_pill(t, t.paper, "compose", "square-pen")
+                            .tooltip(batch_bar::key_tip(lang.t("写邮件"), Some("C"), t))
+                            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(_cx.listener(|app, _, window, cx| app.run_compose_action(composing::ComposeAction::New, window, cx))),
+                    )
                     .child(
                         liquid_pill(t, t.paper)
                             .px(px(2.))
                             .child(
                                 seg(t, "archive", icon("archive", 15., t.ink_2))
+                                    .tooltip(batch_bar::key_tip(lang.t("归档"), Some("E"), t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, press)
                                     .on_click(_cx.listener(|app, _, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx))),
                             )
                             .child(seg_divider(t))
                             .child(
                                 seg(t, "snooze", div().flex().items_center().gap(px(2.)).child(icon("clock", 14.5, t.ink_2)).child(icon("chevron-down", 12., Theme::alpha(t.ink_2, 0.6))))
+                                    .tooltip(batch_bar::key_tip(lang.t("稍后处理"), Some("L"), t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, press)
                                     .on_click(_cx.listener(|app, _, window, cx| app.open_snooze_menu(window, cx))),
                             )
@@ -1759,6 +1777,8 @@ impl WaftApp {
                             // In Trash the button restores (`deleteEntry`), as ⌫ does there.
                             .child(
                                 seg(t, "trash", icon(if in_trash { "rotate-ccw" } else { "trash2" }, 15., t.ink_2))
+                                    .tooltip(batch_bar::key_tip(lang.t(remove_label), remove_key, t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, press)
                                     .on_click(_cx.listener(move |app, _, window, cx| {
                                         let action = if in_trash { ThreadAction::Restore } else { ThreadAction::Trash };
@@ -1779,19 +1799,39 @@ impl WaftApp {
                         liquid_pill(t, t.paper)
                             .px(px(4.))
                             .gap(px(2.))
-                            .child(seg(t, "reply", icon("reply", 15., t.ink_2)).w(px(34.)).px(px(0.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(_cx.listener(|app, _, window, cx| app.reply_to_selected(crate::compose::ReplyMode::Reply, window, cx))))
+                            .child(
+                                seg(t, "reply", icon("reply", 15., t.ink_2))
+                                    .w(px(34.))
+                                    .px(px(0.))
+                                    .tooltip(batch_bar::key_tip(lang.t("回复"), Some("R"), t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(_cx.listener(|app, _, window, cx| app.reply_to_selected(crate::compose::ReplyMode::Reply, window, cx))),
+                            )
                             .child(
                                 seg(t, "star", if starred { icon("star-fill", 15., t.amber) } else { icon("star", 15., t.ink_2) })
                                     .w(px(34.))
                                     .px(px(0.))
+                                    .tooltip(batch_bar::key_tip(lang.t(if starred { "取消星标" } else { "星标" }), Some("S"), t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, press)
                                     .on_click(_cx.listener(|app, _, window, cx| app.toggle_star(window, cx))),
                             )
-                            .child(self.ai_reply_button(&t, _cx))
-                            .child(seg(t, "translate", self.translate_toggle_icon(t)).w(px(34.)).px(px(0.)).on_mouse_down(MouseButton::Left, press).on_click(_cx.listener(|app, _, window, cx| app.toggle_translate(window, cx)))),
+                            .child(self.ai_reply_button(t, _cx))
+                            .child(
+                                seg(t, "translate", self.translate_toggle_icon(t))
+                                    .w(px(34.))
+                                    .px(px(0.))
+                                    .tooltip(batch_bar::key_tip(lang.t(if translated { "显示原文" } else { "翻译邮件" }), Some("T"), t))
+                                    .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                                    .on_mouse_down(MouseButton::Left, press)
+                                    .on_click(_cx.listener(|app, _, window, cx| app.toggle_translate(window, cx))),
+                            ),
                     )
                     .child(
                         icon_pill(t, t.paper, "more", "more-horizontal")
+                            .tooltip(crate::compose::tooltip::tip(lang.t("更多操作"), t, t.dark))
+                            .tooltip_show_delay(crate::compose::tooltip::DELAY)
                             .on_mouse_down(MouseButton::Left, press)
                             .on_click(_cx.listener(|app, _, window, cx| app.open_more_menu(window, cx))),
                     ),

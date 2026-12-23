@@ -477,6 +477,8 @@ impl WaftApp {
                 // 返回列表 in the narrow layout (app/layout.rs).
                 div().flex().items_center().gap(px(8.)).children(self.back_button(t, cx)).child(
                     icon_pill(t, t.paper, "compose", "square-pen")
+                        .tooltip(super::batch_bar::key_tip(self.lang.t("写邮件"), Some("C"), t))
+                        .tooltip_show_delay(crate::compose::tooltip::DELAY)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|app, _, window, cx| app.run_compose_action(super::composing::ComposeAction::New, window, cx))),
                 ),

@@ -173,7 +173,7 @@ impl WaftApp {
 
     /// The toolbar's AI button (`PressButton size="icon"` in `waftmail-liquid-seg`), which
     /// records where it is for the popover.
-    pub(crate) fn ai_reply_button(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn ai_reply_button(&self, t: &'static Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let button = self.reader.ai_reply.button.clone();
         let bounds = canvas(move |b, _, _| button.set(b), |_, _, _, _| {}).absolute().size_full();
         seg(t, "ai", div().relative().flex().child(icon("sparkles", 15., t.ink_2)))
@@ -181,6 +181,8 @@ impl WaftApp {
             .w(px(34.))
             .px(px(0.))
             .child(bounds)
+            .tooltip(super::batch_bar::key_tip(self.lang.t("AI 智能回复"), Some("I"), t))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|app, _, window, cx| app.toggle_ai_reply(window, cx)))
     }
