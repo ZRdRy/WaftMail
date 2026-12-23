@@ -263,6 +263,9 @@ async fn an_http_proxy_is_asked_to_connect() {
 
 #[tokio::test]
 async fn what_went_wrong_names_the_proxy() {
+    // Each request is read whole before the answer. Windows resets a connection that is closed
+    // with something unread, and drops an answer that has already arrived.
+    let whole = "CONNECT imap.gmail.com:993 HTTP/1.1\r\nHost: imap.gmail.com:993\r\n\r\n".len();
     let said = |text: &str, answer: &'static [u8], read: usize| {
         let text = text.to_owned();
         async move {
@@ -271,9 +274,9 @@ async fn what_went_wrong_names_the_proxy() {
             error.replace(&port.to_string(), "PORT")
         }
     };
-    assert_eq!(said("http", b"HTTP/1.1 403 Forbidden\r\n\r\n", 20).await, "代理 127.0.0.1:PORT 没有连上 imap.gmail.com:993（403）");
-    assert_eq!(said("http", b"HTTP/1.1 407 Auth\r\n\r\n", 20).await, "代理 127.0.0.1:PORT 要求用户名和密码，或者拒绝了它们");
-    assert_eq!(said("http", b"\x05\xff\x00\x00\x00", 20).await, "代理 127.0.0.1:PORT 不是 HTTP 代理，请检查代理类型和端口");
+    assert_eq!(said("http", b"HTTP/1.1 403 Forbidden\r\n\r\n", whole).await, "代理 127.0.0.1:PORT 没有连上 imap.gmail.com:993（403）");
+    assert_eq!(said("http", b"HTTP/1.1 407 Auth\r\n\r\n", whole).await, "代理 127.0.0.1:PORT 要求用户名和密码，或者拒绝了它们");
+    assert_eq!(said("http", b"\x05\xff\x00\x00\x00", whole).await, "代理 127.0.0.1:PORT 不是 HTTP 代理，请检查代理类型和端口");
     assert_eq!(said("socks5", b"HTTP/1.1 400 Bad Request\r\n\r\n", 3).await, "代理 127.0.0.1:PORT 不是 SOCKS5 代理，请检查代理类型和端口");
     assert_eq!(said("socks5", b"\x05\xff", 3).await, "代理 127.0.0.1:PORT 要求用户名和密码，或者拒绝了它们");
     assert_eq!(said("socks5", b"", 3).await, "代理 127.0.0.1:PORT 断开了连接，请检查代理类型是否选对");
