@@ -896,6 +896,24 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if (&now.to, &now.cc, &now.subject, &now.html_body, &now.text_body) != (&typed.to, &typed.cc, &typed.subject, &typed.html_body, &typed.text_body) {
         return Err(format!("pasting or dropping changed the text: {:?} {:?} {:?}", now.to, now.subject, now.html_body));
     }
+    // Text that starts with an empty line (#137: the app went down): pasted into an empty body,
+    // in the middle of a line and over a selection, in this window.
+    for (text, keys) in [("\n\nFirst\nSecond", &[][..]), ("\nThird", &["left"][..]), ("\r\n\r\nFourth\r\n", &["shift-left", "shift-left"][..])] {
+        with(cx, w, |view, window, cx| view.focus_body(window, cx))?;
+        for key in keys {
+            press(cx, w, key)?;
+        }
+        with(cx, w, |view, window, cx| {
+            let item = ClipboardItem::new_string(text.to_owned());
+            view.body_editor().update(cx, |editor, cx| editor.paste_item(&item, window, cx));
+        })?;
+        pause(cx, 100).await;
+        let body = with(cx, w, |view, _, cx| view.current_request(cx).text_body)?;
+        if !text.split_whitespace().all(|word| body.contains(word)) {
+            return Err(format!("after pasting {text:?}: {body:?}"));
+        }
+    }
+    println!("[compose-e2e] text starting with an empty line was pasted");
     // An asynchronous draft edit while the missing-subject confirmation is on screen
     // must invalidate it. The server still sees one delivery with the original documents.
     let stopped = with(cx, w, |view, window, cx| {
