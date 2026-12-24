@@ -78,7 +78,9 @@ void waft_notification_permission(int request, void *context, WaftPermissionCall
             }];
         };
         if (request) {
-            [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+            // The badge is the unread count on the Dock icon (#136).
+            [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                                                     | UNAuthorizationOptionBadge)
                                   completionHandler:^(BOOL granted __attribute__((unused)), NSError *error) {
                 if (error) complete(context, WaftUnknown);
                 else readSettings();

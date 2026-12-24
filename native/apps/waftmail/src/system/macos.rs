@@ -16,6 +16,7 @@ unsafe extern "C" {
         opens_link: bool,
     );
     // macos/notch.m
+    fn waft_native_notch_on_copied(told: extern "C" fn());
     fn waft_native_notch_measure(
         screen_w: f64,
         screen_h: f64,
@@ -63,6 +64,7 @@ unsafe extern "C" {
     fn waft_native_window_number(view: *mut c_void) -> std::ffi::c_long;
     fn waft_native_dock_badge(label: *const c_char);
     fn waft_native_dock_badge_label() -> *mut c_char;
+    fn waft_native_badge_state(context: *mut c_void, complete: extern "C" fn(*mut c_void, i32));
     fn waft_native_use_icon(png: *const u8, length: usize);
     fn waft_native_dress_main_menu(name: *const c_char, version: *const c_char);
     fn waft_native_describe_main_menu() -> *mut c_char;
@@ -112,10 +114,23 @@ fn take(pointer: *mut c_char) -> String {
 
 // ---- The sign-in notch ----------------------------------------------------------------
 
+/// The letter whose code the panel shows, until it is copied.
+static SHOWN_CODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+extern "C" fn code_copied() {
+    let message = SHOWN_CODE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(message) = message {
+        super::send(super::SystemEvent::SignInCodeCopied(message));
+    }
+}
+
 pub fn notch_show(n: &waftmail_core::system::SignInNotch) {
     let [sender, caption, value, payload, action, done] =
         [&n.sender, &n.caption, &n.value, &n.payload, &n.action, &n.done].map(|s| c(s));
+    *SHOWN_CODE.lock().unwrap_or_else(|e| e.into_inner()) =
+        (!n.opens_link && !n.message_id.is_empty()).then(|| n.message_id.clone());
     unsafe {
+        waft_native_notch_on_copied(code_copied);
         waft_notch_show(
             sender.as_ptr(),
             caption.as_ptr(),
@@ -326,6 +341,13 @@ extern "C" fn answered(context: *mut c_void, state: i32) {
 pub fn notification_permission(request: bool, done: impl FnOnce(i32) + Send + 'static) {
     let context = Box::into_raw(Box::new(Box::new(done) as Answer));
     unsafe { waft_notification_permission(request as i32, context.cast(), answered) }
+}
+
+/// Whether macOS shows the Dock icon's count (shell.m's `waft_native_badge_state`: 0 can't be
+/// read, 1 not asked, 2 turned off, 3 shown).
+pub fn badge_state(done: impl FnOnce(i32) + Send + 'static) {
+    let context = Box::into_raw(Box::new(Box::new(done) as Answer));
+    unsafe { waft_native_badge_state(context.cast(), answered) }
 }
 
 // ---- For tests (tests/system_e2e.rs, through demo.rs) ----------------------------------

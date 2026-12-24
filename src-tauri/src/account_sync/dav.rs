@@ -27,6 +27,13 @@ const UPDATE: [&str; 2] = ["更新同步文件", "更新测试文件"];
 const UPLOAD: &str = "上传临时文件";
 const RENAME: &str = "把临时文件改名";
 pub(super) const REMOTE_CHANGED: &str = "WebDAV 上的配置已更新，请重新预览";
+/// Apache, and the NAS WebDAV servers built on it, answer a weak ETag until a second has
+/// passed since the file's mtime (#113). Read again after that second for the strong one.
+#[cfg(not(test))]
+const WEAK_ETAG_WAIT: Duration = Duration::from_millis(1_100);
+#[cfg(test)]
+const WEAK_ETAG_WAIT: Duration = Duration::from_millis(20);
+const WEAK_ETAG_REREADS: usize = 2;
 
 pub(super) struct Dav {
     client: Client,
@@ -310,47 +317,63 @@ impl Dav {
         password: &str,
         cached_etag: Option<&str>,
     ) -> Result<ConditionalRead, String> {
-        let mut request = self
-            .client
-            .get(self.file.clone())
-            .header(ACCEPT_ENCODING, "identity")
-            .header(CACHE_CONTROL, "no-cache");
-        if let Some(tag) = cached_etag {
-            request = request.header(IF_NONE_MATCH, tag);
-        }
-        let mut response = self.send(request, user, password).await?;
-        match response.status() {
-            StatusCode::NOT_MODIFIED => return Ok(ConditionalRead::NotModified),
-            StatusCode::NOT_FOUND => return Ok(ConditionalRead::Fresh(None)),
-            StatusCode::OK => {}
-            status => {
-                return Err(format!(
-                    "无法读取 WebDAV 同步文件（服务器返回 {}）",
-                    status.as_u16()
-                ))
+        let mut weak_rereads = 0;
+        loop {
+            let mut request = self
+                .client
+                .get(self.file.clone())
+                .header(ACCEPT_ENCODING, "identity")
+                .header(CACHE_CONTROL, "no-cache");
+            if let Some(tag) = cached_etag {
+                request = request.header(IF_NONE_MATCH, tag);
             }
-        }
-        let etag = response
-            .headers()
-            .get(ETAG)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| strong_etag(value))
-            .map(str::to_owned);
-        let too_large = "WebDAV 同步文件超出大小限制";
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_FILE as u64)
-        {
-            return Err(too_large.into());
-        }
-        let mut blob = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| CONNECTION_ERROR)? {
-            if blob.len() + chunk.len() > MAX_FILE {
+            let mut response = self.send(request, user, password).await?;
+            match response.status() {
+                StatusCode::NOT_MODIFIED => return Ok(ConditionalRead::NotModified),
+                StatusCode::NOT_FOUND => return Ok(ConditionalRead::Fresh(None)),
+                StatusCode::OK => {}
+                status => {
+                    return Err(format!(
+                        "无法读取 WebDAV 同步文件（服务器返回 {}）",
+                        status.as_u16()
+                    ))
+                }
+            }
+            let tag = response
+                .headers()
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let etag = tag
+                .as_deref()
+                .filter(|value| strong_etag(value))
+                .map(str::to_owned);
+            // Apache, and the NAS WebDAV servers built on it, answer a weak ETag for a second
+            // after a file was written (#113). Wait for that second and read the strong one.
+            if etag.is_none()
+                && tag.as_deref().is_some_and(weak_etag)
+                && weak_rereads < WEAK_ETAG_REREADS
+            {
+                weak_rereads += 1;
+                tokio::time::sleep(WEAK_ETAG_WAIT).await;
+                continue;
+            }
+            let too_large = "WebDAV 同步文件超出大小限制";
+            if response
+                .content_length()
+                .is_some_and(|size| size > MAX_FILE as u64)
+            {
                 return Err(too_large.into());
             }
-            blob.extend_from_slice(&chunk);
+            let mut blob = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| CONNECTION_ERROR)? {
+                if blob.len() + chunk.len() > MAX_FILE {
+                    return Err(too_large.into());
+                }
+                blob.extend_from_slice(&chunk);
+            }
+            return Ok(ConditionalRead::Fresh(Some(RemoteFile { etag, blob })));
         }
-        Ok(ConditionalRead::Fresh(Some(RemoteFile { etag, blob })))
     }
 
     // False means another writer won.
@@ -466,6 +489,12 @@ fn strong_etag(value: &str) -> bool {
                 .bytes()
                 .all(|byte| byte == b'!' || (0x23..=0x7e).contains(&byte))
         })
+}
+
+/// A weak tag (RFC 9110) cannot be used in `If-Match`. Only the wait-and-read-again path
+/// treats one differently from no tag at all.
+fn weak_etag(value: &str) -> bool {
+    value.starts_with("W/")
 }
 
 #[cfg(test)]

@@ -668,12 +668,7 @@ fn the_notch_buttons_copy_the_code_and_open_the_link() {
 fn the_menu_bar_item_shows_the_unread_count_and_the_dock_icon_follows_the_window() {
     let _serial = serial();
     let dir = data_dir("menu-bar");
-    let on = PathBuf::from("1");
-    let lines = run(
-        &["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-menu-bar"],
-        &[("WAFT_DOCK_BADGE", &on)],
-        Duration::from_secs(60),
-    );
+    let lines = run(&["--data-dir", dir.to_str().unwrap(), "--seed", "--demo", "system-menu-bar"], &[], Duration::from_secs(60));
     let item = line(&lines, "menu bar item ");
     assert!(item.starts_with("menu bar item true unread "), "{item}");
     let unread: u64 = item["menu bar item true unread ".len()..].split(' ').next().unwrap().parse().unwrap();
@@ -870,6 +865,23 @@ fn mail_keeps_syncing_in_the_background_and_the_app_idles() {
         let later: Vec<String> = rx.try_iter().collect();
         assert!(!later.iter().any(|l| l == "system: background notch shown true"), "the notch opened with the switch off: {later:?}");
         eprintln!("with 刘海验证码 off the code was announced after {:.1}s and the notch stayed shut", started.elapsed().as_secs_f64());
+        // On again, and 复制 clicked in the notch: that letter, and only it, is read here (the
+        // Dock icon's count goes down) and on the server, with no window open (#138).
+        said("system: background notch switch on true", Duration::from_secs(20));
+        imap.deliver_to_inbox(code_mail("code-3@example.test", "615208"));
+        said("system: background notch copied true, unread 5 then 4", Duration::from_secs(60));
+        let seen = |id: &str| {
+            let state = imap.state.lock().unwrap();
+            let letter = state.folders[0].messages.iter().find(|m| String::from_utf8_lossy(&m.raw).contains(id)).unwrap();
+            letter.flags.contains(r"\Seen")
+        };
+        let started = Instant::now();
+        while !seen("code-3@example.test") {
+            assert!(started.elapsed() < Duration::from_secs(60), "the copied code's letter was not marked read on the server");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(!seen("code-1@example.test") && !seen("code-2@example.test"), "only the letter whose code was copied");
+        assert_eq!(announced(), 2, "a code the notch shows is announced by the notch alone");
     }
     let _ = std::fs::remove_dir_all(&root);
 }

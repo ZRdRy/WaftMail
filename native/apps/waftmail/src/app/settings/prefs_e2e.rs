@@ -264,6 +264,39 @@ async fn prefs_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) ->
         app.change_setting(Change::NotificationDetails(false), cx);
         say((before, on, stored(app)) == (Some(false), Some(true), Some(false)), "notification details", format!("{before:?} then {on:?}"))
     })?;
+    // 在程序坞图标上显示未读数: on by default; off clears the Dock icon at once, on counts again,
+    // and mail read in the window comes off the count without waiting for the server.
+    #[cfg(target_os = "macos")]
+    {
+        use crate::system::macos::dock_badge_label;
+        let count = |this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext| {
+            this.update(cx, |app, _| app.mailbox.core.as_ref().and_then(|c| c.unread_inbox_count().ok()).unwrap_or(0))
+        };
+        let unread = count(this, cx)?;
+        let shown = dock_badge_label();
+        this.update(cx, |app, cx| app.change_setting(Change::DockBadge(false), cx))?;
+        let off = dock_badge_label();
+        let stored = this.update(cx, |app, _| app.mailbox.core.as_ref().and_then(|c| c.settings().ok()).map(|s| s.dock_badge))?;
+        this.update(cx, |app, cx| app.change_setting(Change::DockBadge(true), cx))?;
+        wait(cx, 1000).await;
+        let on = dock_badge_label();
+        let ids = this.update(cx, |app, _| {
+            let ids: Vec<String> = app.mailbox.threads.iter().filter(|t| t.unread && t.folder == "inbox").take(1).map(|t| t.id.clone()).collect();
+            let _ = app.mailbox.apply(&ids, crate::app::ThreadAction::Read, "inbox");
+            ids
+        })?;
+        wait(cx, 1000).await;
+        let (left, read) = (count(this, cx)?, dock_badge_label());
+        this.update(cx, |app, _| app.mailbox.apply(&ids, crate::app::ThreadAction::Unread, "inbox"))?.map_err(anyhow::Error::msg)?;
+        wait(cx, 1000).await;
+        let back = dock_badge_label();
+        let label = unread.to_string();
+        ok &= say(
+            unread > 1 && shown == label && off.is_empty() && stored == Some(false) && on == label && left + 1 == unread && read == left.to_string() && back == label,
+            "dock badge",
+            format!("{unread} unread: shown {shown:?}, off {off:?} (stored {stored:?}), on {on:?}, one read {read:?}, unread again {back:?}"),
+        );
+    }
     for tag in ["en", "zh-Hant", "es", "zh-CN", "ja", "fr"] {
         this.update_in(cx, |app, window, cx| app.choose_setting("language", tag.into(), window, cx))?;
         wait(cx, 120).await;

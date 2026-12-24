@@ -73,7 +73,7 @@ struct Shell {
     move_turn: u64,
     counting: bool,
     count_again: bool,
-    /// The unread count on the Dock icon (`WAFT_DOCK_BADGE=1`; the desktop shows none).
+    /// The unread count on the Dock icon (在程序坞图标上显示未读数, on a Mac).
     badge: bool,
 }
 
@@ -171,7 +171,6 @@ fn listen_for_clicks() {
 /// At startup: the menu bar item if 轻量模式 is on (Mac), the tray icon (elsewhere).
 pub fn setup(cx: &mut App, settings: &AppSettings) {
     listen_for_clicks();
-    shell(cx).badge = std::env::var("WAFT_DOCK_BADGE").as_deref() == Ok("1");
     #[cfg(not(target_os = "macos"))]
     create_tray(cx, &settings.language);
     // The indicator's menu runs on GTK, which Tauri's event loop drives on the desktop; here
@@ -192,15 +191,21 @@ pub fn setup(cx: &mut App, settings: &AppSettings) {
         .detach();
     }
     apply(cx, settings);
-    data_changed(cx);
 }
 
-/// Follows the settings: puts the item up or takes it down, in the interface language, and
-/// settles the Dock icon (menu_bar.rs's `apply`, tray.rs's `relabel`).
+/// Follows the settings: puts the item up or takes it down, in the interface language, shows
+/// or clears the Dock icon's count, and settles the Dock icon (menu_bar.rs's `apply`, tray.rs's
+/// `relabel`).
 pub fn apply(cx: &mut App, settings: &AppSettings) {
     let s = shell(cx);
     s.on = cfg!(target_os = "macos") && settings.menu_bar_mode;
     s.language = settings.language.clone();
+    let badge = cfg!(target_os = "macos") && settings.dock_badge;
+    // Turned on, the count below puts it up.
+    if std::mem::replace(&mut s.badge, badge) && !badge {
+        #[cfg(target_os = "macos")]
+        super::macos::dock_badge(None);
+    }
     if s.on {
         if s.item.is_none() {
             match build_item(&settings.language) {

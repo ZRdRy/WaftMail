@@ -760,6 +760,7 @@ impl WaftApp {
             .w(px(32.))
             .px(px(0.))
             .tooltip(crate::compose::tooltip::tip(self.lang.t("同步邮箱"), t, t.dark))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
             .when(!syncing, |d| {
                 d.on_click(cx.listener(move |app, _, window, cx| {
                     app.run_mail_action(MailAction::SyncNow(account.clone()), window, cx)

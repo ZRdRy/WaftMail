@@ -139,6 +139,9 @@ static const CGFloat kIconGap = 6;
 
 static WaftNotch *current;
 
+// Told once a code is on the clipboard, if anyone asked (the native client marks its letter read).
+static void (*code_copied)(void);
+
 // The shape hanging from the top edge: a body of `width` x `height` centred on `centre`,
 // with concave ears where it meets the edge and round bottom corners.
 static CGPathRef notch_path(CGFloat centre, CGFloat top, CGFloat width, CGFloat height, CGFloat ear, CGFloat corner) {
@@ -211,6 +214,7 @@ static BOOL reduce_motion(void) {
     if (![board setString:self.payload forType:NSPasteboardTypeString]) return;
     [board setString:@"" forType:@"org.nspasteboard.ConcealedType"];
     self.copied = YES;
+    if (code_copied) code_copied();
     // The confirmation has its own deadline. Hovering or leaving cannot extend it.
     [self.timer invalidate];
     self.timer = [NSTimer timerWithTimeInterval:kCopiedFor target:self selector:@selector(fold) userInfo:nil repeats:NO];

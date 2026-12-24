@@ -483,6 +483,7 @@ impl WaftApp {
             .into_any_element();
         // `menuBarRoom`: whether macOS found room for the menu bar item (src/system/shell.rs).
         let menu_bar_room = cx.try_global::<crate::system::System>().and_then(|s| s.menu_bar_room);
+        let badge_state = cx.try_global::<crate::system::System>().and_then(|s| s.badge_state);
         let (close_text, minimized_text) = values::background_descriptions(v.menu_bar_mode && menu_bar_room != Some(false));
         vec![
             card(
@@ -521,7 +522,19 @@ impl WaftApp {
                         |a, on, cx| a.change_setting(Change::SignInNotch(on), cx),
                         cx,
                     )),
-                ],
+                ]
+                .into_iter()
+                .chain(cfg!(target_os = "macos").then(|| {
+                    Some(self.toggle_row(
+                        "dock-badge",
+                        "在程序坞图标上显示未读数",
+                        Some(crate::system::notify::BadgeState::note(badge_state.filter(|_| v.dock_badge))),
+                        v.dock_badge,
+                        |a, on, cx| a.change_setting(Change::DockBadge(on), cx),
+                        cx,
+                    ))
+                }))
+                .collect(),
             ),
             // 应用锁 (settings/app_lock.rs).
             self.app_lock_card(window, cx),

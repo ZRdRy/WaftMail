@@ -1142,6 +1142,10 @@ impl WaftApp {
     /// folders and counts of the mailbox shown, and the list when what it shows may have
     /// changed; otherwise the open conversation if it changed.
     pub(super) fn refresh_all(&mut self, changes: Option<&[DataChange]>, cx: &mut Context<Self>) {
+        if changes.is_none() {
+            // Something was done here (全部已读, its 撤销): the counts outside the window too.
+            crate::system::shell::data_changed(cx);
+        }
         let account = self.sidebar.active_account.clone();
         let visible: Option<Vec<&DataChange>> =
             changes.map(|c| c.iter().filter(|c| account.as_ref().is_none_or(|a| a == &c.account_id)).collect());

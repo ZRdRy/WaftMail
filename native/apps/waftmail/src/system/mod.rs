@@ -53,12 +53,16 @@ pub enum SystemEvent {
     NewMail(NewMail),
     /// A sign-in code or link for the notch (`waftmail://sign-in-notch`).
     SignInNotch(waftmail_core::system::SignInNotch),
+    /// 复制 in the notch put the code of this letter on the clipboard: it has been read (#138).
+    SignInCodeCopied(String),
     /// Mail was stored or changed: the unread count may have moved.
     DataChanged,
     /// The menu bar item moved (item.m).
     ItemMoved,
     /// The notification permission was read.
     Permission(notify::Permission),
+    /// Whether macOS shows the count on the Dock icon was read.
+    BadgeState(notify::BadgeState),
     /// An agent's `draft open` came while there was no main window (release.rs).
     AgentDraft,
 }
@@ -95,6 +99,8 @@ pub struct System {
     pub menu_bar_room: Option<bool>,
     /// The notification permission as last read, for Settings.
     pub permission: Option<notify::Permission>,
+    /// Whether macOS shows the count on the Dock icon, as last read, for Settings.
+    pub badge_state: Option<notify::BadgeState>,
     /// A state shown whatever the system says (`--demo system-settings-notify-…`).
     pub permission_pinned: bool,
     /// Whether a Waft window is in front, as a test says it is (notify.rs `waft_in_front`);
@@ -138,6 +144,7 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         main: None,
         menu_bar_room: None,
         permission: None,
+        badge_state: None,
         permission_pinned: false,
         front: None,
         front_window: None,
@@ -231,9 +238,21 @@ fn handle(event: SystemEvent, cx: &mut App) {
             #[cfg(not(target_os = "macos"))]
             let _ = notch;
         }
+        SystemEvent::SignInCodeCopied(message) => {
+            // Written by the core, which tells the window if there is one: it may have been
+            // let go in the background.
+            let Some(core) = cx.try_global::<System>().and_then(|system| system.core.clone()) else { return };
+            cx.background_executor().spawn(async move {
+                if let Err(e) = core.mark_message_read(&message) {
+                    eprintln!("[waftmail-native] could not mark the letter of a copied code read: {e}");
+                }
+            })
+            .detach();
+        }
         SystemEvent::DataChanged => shell::data_changed(cx),
         SystemEvent::ItemMoved => shell::check_item_place(cx),
         SystemEvent::Permission(state) => notify::set_permission(state, cx),
+        SystemEvent::BadgeState(state) => notify::set_badge_state(state, cx),
         SystemEvent::AgentDraft => release::open_agent_drafts(cx),
     }
 }
@@ -309,8 +328,14 @@ pub fn settings_changed(settings: &AppSettings, cx: &mut App) {
         Some(system) => std::mem::replace(&mut system.settings, settings.clone()),
         None => return,
     };
-    if before.menu_bar_mode != settings.menu_bar_mode || before.language != settings.language {
+    if before.menu_bar_mode != settings.menu_bar_mode
+        || before.dock_badge != settings.dock_badge
+        || before.language != settings.language
+    {
         shell::apply(cx, settings);
+    }
+    if settings.dock_badge && !before.dock_badge {
+        notify::badge_turned_on(cx);
     }
 }
 
