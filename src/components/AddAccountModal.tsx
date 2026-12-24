@@ -578,10 +578,11 @@ export function AddAccountModal() {
     <ModalDialog
       open={addAccountOpen}
       onOpenChange={setAddAccountOpen}
+      focusPanelOnOpen
       label={selectedPreset ? uiText("连接 {0}", uiText(selectedPreset.name)) : uiText("添加邮箱账号")}
       backdropClassName="z-[225] bg-black/35"
       panelClassName={cn(
-        "w-full max-h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-modal-bg)] shadow-[var(--waftmail-modal-shadow)]",
+        "w-full max-h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-[var(--waftmail-border)] bg-[var(--waftmail-modal-bg)] shadow-[var(--waftmail-modal-shadow)] outline-none",
         isGmail ? "max-w-[720px]" : "max-w-[540px]",
       )}
     >
