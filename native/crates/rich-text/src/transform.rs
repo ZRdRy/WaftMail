@@ -343,24 +343,29 @@ impl Transform {
             pos -= 1;
         }
         let preferred_target_index = target_depths.iter().position(|&t| t == preferred_target).unwrap();
-        let mut left_nodes: Vec<Node> = Vec::new();
+        let mut left_nodes: Vec<Option<Node>> = Vec::new();
         let mut preferred_depth = slice.open_start;
         {
             let mut content = slice.content.clone();
             let mut i = 0;
             loop {
-                let node = content.first_child().unwrap().clone();
+                // At the slice's deepest open level the current fragment may be empty (an
+                // empty paragraph at the start of pasted text, for example). Keep the hole
+                // in `left_nodes`, as ProseMirror's list of nullable nodes does, and skip
+                // it below instead of forcing a node that isn't there.
+                let node = content.first_child().cloned();
                 left_nodes.push(node.clone());
                 if i == slice.open_start {
                     break;
                 }
+                let Some(node) = node else { break };
                 content = node.content().clone();
                 i += 1;
             }
         }
         let mut dd = preferred_depth as isize - 1;
         while dd >= 0 {
-            let left = &left_nodes[dd as usize];
+            let Some(Some(left)) = left_nodes.get(dd as usize) else { break };
             let def = left.node_type().defining();
             let target_node = rfrom.node((preferred_target.unsigned_abs()) - 1);
             if def && !left.same_markup(target_node) {
@@ -373,7 +378,7 @@ impl Transform {
         let mut j = slice.open_start as isize;
         while j >= 0 {
             let open_depth = (j as usize + preferred_depth + 1) % (slice.open_start + 1);
-            if let Some(insert) = left_nodes.get(open_depth) {
+            if let Some(Some(insert)) = left_nodes.get(open_depth) {
                 for i in 0..target_depths.len() {
                     let mut target_depth = target_depths[(i + preferred_target_index) % target_depths.len()];
                     let mut expand = true;

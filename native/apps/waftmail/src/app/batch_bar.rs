@@ -185,7 +185,7 @@ fn shown_for(count: usize, checked: &[(bool, bool, bool)], discard: bool) -> Sho
 }
 
 /// `DELETE_KEY`.
-const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
+pub(crate) const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
 
 impl WaftApp {
     /// What the bar shows for the ticked conversations listed (`checkedThreads`).
