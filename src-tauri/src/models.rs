@@ -587,6 +587,9 @@ pub struct AppSettings {
     /// drops out of the notch at the top of the screen.
     #[serde(default = "default_sign_in_notch")]
     pub sign_in_notch: bool,
+    /// macOS: the unread count on Waft's Dock icon.
+    #[serde(default = "default_dock_badge")]
+    pub dock_badge: bool,
     pub mark_read_on_open: bool,
     pub archive_after_reply: bool,
     pub confirm_before_trash: bool,
@@ -688,6 +691,10 @@ fn default_sign_in_notch() -> bool {
     true
 }
 
+fn default_dock_badge() -> bool {
+    true
+}
+
 fn default_todo_scan_hours() -> u32 {
     48
 }
@@ -735,6 +742,7 @@ impl Default for AppSettings {
             new_mail_notifications: default_new_mail_notifications(),
             show_notification_details: false,
             sign_in_notch: default_sign_in_notch(),
+            dock_badge: default_dock_badge(),
             mark_read_on_open: true,
             archive_after_reply: false,
             confirm_before_trash: false,

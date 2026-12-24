@@ -20,6 +20,8 @@ pub const SIGN_IN_NOTCH: &str = "waftmail://sign-in-notch";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInNotch {
+    /// The letter it came in: [`Core::mark_message_read`] once its code is copied.
+    pub message_id: String,
     pub sender: String,
     /// "Sign-in code" / "Sign-in link".
     pub caption: String,
@@ -37,6 +39,7 @@ pub struct SignInNotch {
 impl From<crate::shim::sign_in_notch::Notch> for SignInNotch {
     fn from(notch: crate::shim::sign_in_notch::Notch) -> Self {
         SignInNotch {
+            message_id: notch.message_id,
             sender: notch.sender,
             caption: notch.caption.to_owned(),
             value: notch.value,
@@ -147,8 +150,22 @@ pub mod autostart {
 }
 
 impl Core {
+    /// The code of this letter was copied from the notch: its conversation is marked read, as
+    /// 复制 on the list's code card does, and [`crate::MailEvent::DataChanged`] says so to
+    /// whatever shows it. False when the letter is gone, junk or read already. Writes; call it
+    /// off the UI thread.
+    pub fn mark_message_read(&self, message_id: &str) -> Result<bool> {
+        let Some((account_id, thread_id)) = self.database().unread_message(message_id)? else { return Ok(false) };
+        self.set_flag(std::slice::from_ref(&thread_id), crate::ThreadFlag::Read, false, Some(message_id))?;
+        let change = serde_json::json!({
+            "accountId": account_id, "accountChanged": true, "foldersChanged": true, "threadIds": [thread_id],
+        });
+        let _ = tauri::Emitter::emit(self.host(), crate::DATA_CHANGED, change);
+        Ok(true)
+    }
+
     /// Unread conversations in the inboxes of the user's own mailboxes (`unread_inbox_count`):
-    /// the count beside the menu bar glyph.
+    /// the count beside the menu bar glyph and on the Dock icon.
     #[cfg(target_os = "macos")]
     pub fn unread_inbox_count(&self) -> Result<u64> {
         Ok(self.database().unread_inbox_count()?)
@@ -183,6 +200,7 @@ mod tests {
         let link = SignInNotch::for_letter("Northwind", None, Some("https://www.northwind.example/auth?t=1"), "zh-CN").unwrap();
         assert_eq!((link.caption.as_str(), link.value.as_str(), link.action.as_str()), ("登录链接", "northwind.example", "打开链接"));
         assert!(link.opens_link && !code.opens_link);
+        let code = SignInNotch { message_id: "imap:7".into(), ..code };
         let mut words = std::collections::HashSet::new();
         for language in ["zh-CN", "zh-Hant", "en", "ja", "fr", "es"] {
             let notch = SignInNotch::for_letter("N", Some("1234"), None, language).unwrap();

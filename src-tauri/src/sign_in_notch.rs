@@ -55,6 +55,8 @@ fn words(language: &str) -> Words {
 /// What one notch shows: who sent it, what it is, and the button.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Notch {
+    /// The letter it came in.
+    pub message_id: String,
     pub sender: String,
     pub caption: &'static str,
     /// The code in groups, or the site the link opens.
@@ -70,6 +72,7 @@ pub(crate) fn notch(mail: &SignInMail, language: &str) -> Option<Notch> {
     let words = words(language);
     if let Some(code) = &mail.code {
         return Some(Notch {
+            message_id: mail.message_id.clone(),
             sender: mail.sender.clone(),
             caption: words.code,
             value: crate::sign_in::readable_code(code),
@@ -82,6 +85,7 @@ pub(crate) fn notch(mail: &SignInMail, language: &str) -> Option<Notch> {
     let link = mail.link.as_deref()?;
     let host = reqwest::Url::parse(link).ok()?.host_str()?.trim_start_matches("www.").to_owned();
     Some(Notch {
+        message_id: mail.message_id.clone(),
         sender: mail.sender.clone(),
         caption: words.link,
         value: host,
@@ -280,6 +284,7 @@ mod tests {
             (shown.caption, shown.value.as_str(), shown.payload.as_str(), shown.action, shown.opens_link),
             ("验证码", "482 913", "482913", "复制", false)
         );
+        assert_eq!(shown.message_id, "m");
         assert_eq!(notch(&mail(Some("482913"), None), "en").unwrap().done, "Copied");
     }
 

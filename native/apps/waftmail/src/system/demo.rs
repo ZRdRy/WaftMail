@@ -796,9 +796,18 @@ pub fn run(name: &str, cx: &mut App) -> bool {
         }
         // 通用 with NotificationPermissionRow in a given state (`notDetermined`, `denied`, …).
         name if name.starts_with("system-settings-notify-") => {
-            let Some(state) = super::notify::Permission::parse(&name["system-settings-notify-".len()..]) else { return false };
+            // `badgeOff`: notifications allowed, 标记应用程序图标 off.
+            use super::notify::{BadgeState, Permission};
+            let named = &name["system-settings-notify-".len()..];
+            let badge_off = named == "badgeOff";
+            let Some(state) = (if badge_off { Some(Permission::Allowed) } else { Permission::parse(named) }) else { return false };
             if let Some(system) = super::system_mut(cx) {
                 system.permission = Some(state);
+                system.badge_state = Some(match state {
+                    Permission::NotDetermined => BadgeState::NotAsked,
+                    Permission::Allowed if !badge_off => BadgeState::Shown,
+                    _ => BadgeState::Off,
+                });
                 system.permission_pinned = true;
             }
             cx.spawn(async |cx| {
@@ -936,16 +945,32 @@ fn frame(cx: &mut App) -> String {
 
 /// `system-background`'s notch watch: nothing until the idle measurement is over (the first
 /// announcement, a look at the log every 2 s), then the panel looked at every 100 ms. After
-/// it first folds, 刘海验证码 is turned off as Settings saves it.
+/// it first folds, 刘海验证码 is turned off as Settings saves it; once the next code was announced
+/// instead, it is turned on again and 复制 is clicked in the panel that opens.
 #[cfg(target_os = "macos")]
 async fn watch_notch(core: waftmail_core::Core, cx: &mut AsyncApp) {
     let Some(log) = std::env::var_os("WAFT_NOTIFY_LOG").map(std::path::PathBuf::from) else { return };
     while !log.exists() {
         cx.background_executor().timer(Duration::from_secs(2)).await;
     }
-    let (mut was, mut switched) = (false, false);
+    let save_switch = |on: bool, cx: &mut AsyncApp| {
+        let core = core.clone();
+        cx.background_executor().spawn(async move {
+            let mut settings = core.settings()?;
+            settings.sign_in_notch = on;
+            core.save_settings(&settings)
+        })
+    };
+    let announced = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    let (mut was, mut switched, mut copying) = (false, false, false);
     loop {
         cx.background_executor().timer(Duration::from_millis(100)).await;
+        if switched && !copying && announced() >= 2 {
+            copying = true;
+            // The panel must stay shut for the code just announced (the test listens 2 s).
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            println!("system: background notch switch on {}", save_switch(true, cx).await.is_ok());
+        }
         let now = super::macos::notch_showing();
         // This case measures the 15-second unattended notification. A real pointer
         // resting over the panel pauses its timer indefinitely. Send a local exit
@@ -960,18 +985,19 @@ async fn watch_notch(core: waftmail_core::Core, cx: &mut AsyncApp) {
         }
         was = now;
         println!("system: background notch shown {now}");
+        if now && copying {
+            // The count with this letter, then 复制 as a click presses it (the clipboard kept).
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let before = super::macos::dock_badge_label();
+            super::macos::clipboard_save();
+            let clicked = super::macos::notch_click();
+            super::macos::clipboard_restore();
+            wait_until(cx, 10_000, |_| super::macos::dock_badge_label() != before).await;
+            println!("system: background notch copied {clicked}, unread {before} then {}", super::macos::dock_badge_label());
+        }
         if !now && !switched {
             switched = true;
-            let core = core.clone();
-            let saved = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut settings = core.settings()?;
-                    settings.sign_in_notch = false;
-                    core.save_settings(&settings)
-                })
-                .await;
-            println!("system: background notch switch off {}", saved.is_ok());
+            println!("system: background notch switch off {}", save_switch(false, cx).await.is_ok());
         }
     }
 }

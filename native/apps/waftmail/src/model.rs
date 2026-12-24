@@ -726,6 +726,8 @@ impl Mailbox {
                 ThreadAction::Restore => C::Restore,
             };
             core.mutate_threads(ids, change, folder == "spam").map_err(|e| e.message().to_owned())?;
+            // The counts in the menu bar and on the Dock icon, without waiting for the server.
+            crate::system::send(crate::system::SystemEvent::DataChanged);
         }
         let mut counted = std::collections::HashSet::new();
         let mut changes: Vec<(String, bool)> = Vec::new();
@@ -797,6 +799,7 @@ impl Mailbox {
         if let Some(core) = &self.core {
             let change = waftmail_core::ThreadChange::Move { folder_id: folder_id.to_owned() };
             core.mutate_threads(ids, change, folder == "spam").map_err(|e| e.message().to_owned())?;
+            crate::system::send(crate::system::SystemEvent::DataChanged);
         }
         let mut counted = std::collections::HashSet::new();
         let mut left_unread: Vec<String> = Vec::new();

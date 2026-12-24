@@ -12,9 +12,22 @@
 //! mailbox failed this way. Going through this lock instead, they queue behind the app's writes
 //! like the app's own commands do.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 impl super::Database {
+    /// The account and conversation of a message that is still unread and not junk.
+    pub(crate) fn unread_message(&self, message_id: &str) -> Result<Option<(String, String)>, String> {
+        self.with_writer(|conn| {
+            conn.query_row(
+                "SELECT account_id,thread_id FROM messages WHERE id=?1 AND is_unread=1 AND is_spam=0",
+                [message_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        })
+    }
+
     /// Runs `write` on the connection the app writes with, holding its lock for the duration.
     /// Keep it short, and off the UI thread: a sync can hold this lock while it stores mail.
     pub(crate) fn with_writer<T>(&self, write: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {

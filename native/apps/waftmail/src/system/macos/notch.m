@@ -7,6 +7,11 @@
 
 #import <objc/runtime.h>
 
+// `told` runs on the main thread each time 复制 has put a code on the clipboard.
+void waft_native_notch_on_copied(void (*told)(void)) {
+    code_copied = told;
+}
+
 // Builds the open panel as `show_notch` would on a screen `screen_w` x `screen_h` points
 // with a notch `notch_w` x `notch_h` (0 x 0: none) and a menu bar `menu_bar` high, without
 // showing it, and writes where its pieces fall to `geometry`: the panel's frame in screen

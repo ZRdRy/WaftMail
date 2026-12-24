@@ -77,6 +77,37 @@ impl Permission {
     }
 }
 
+/// Whether macOS shows the count on the Dock icon (shell.m's `waft_native_badge_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeState {
+    Unknown,
+    /// macOS hasn't asked the user about Waft's notifications, which the count belongs to.
+    NotAsked,
+    /// Waft's notifications, or 标记应用程序图标 among them, are off in System Settings.
+    Off,
+    Shown,
+}
+
+impl BadgeState {
+    pub fn from_code(code: i32) -> BadgeState {
+        match code {
+            1 => BadgeState::NotAsked,
+            2 => BadgeState::Off,
+            3 => BadgeState::Shown,
+            _ => BadgeState::Unknown,
+        }
+    }
+
+    /// Under 在程序坞图标上显示未读数 while it is on: what still has to be allowed, if anything.
+    pub fn note(state: Option<BadgeState>) -> &'static str {
+        match state {
+            Some(BadgeState::NotAsked) => "先允许 Waft 的系统通知，macOS 才会显示这个数字",
+            Some(BadgeState::Off) => "macOS 还没放行：点上方“打开系统通知设置”，打开“标记应用程序图标”",
+            _ => "只计收件箱里的未读邮件，全部读完后数字会消失",
+        }
+    }
+}
+
 /// One notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -91,6 +122,10 @@ pub trait Notifier: Send + Sync {
     fn deliver(&self, notice: &Notice, done: Box<dyn FnOnce(Result<(), String>) + Send>);
     /// The permission; with `request`, the system asks the user first.
     fn permission(&self, request: bool, done: Box<dyn FnOnce(Permission) + Send>);
+    /// Whether macOS shows the count on the Dock icon. Elsewhere there is none.
+    fn badge_state(&self, done: Box<dyn FnOnce(BadgeState) + Send>) {
+        done(BadgeState::Unknown);
+    }
     /// 打开系统通知设置.
     fn open_settings(&self) -> Result<(), String>;
 }
@@ -181,6 +216,30 @@ pub fn refresh_permission(cx: &mut App) {
     let Some(system) = cx.try_global::<super::System>() else { return };
     let notifier = system.notifier.clone();
     notifier.permission(false, Box::new(|state| send(SystemEvent::Permission(state))));
+    if system.settings.dock_badge {
+        system.notifier.badge_state(Box::new(|state| send(SystemEvent::BadgeState(state))));
+    }
+}
+
+/// 在程序坞图标上显示未读数 was turned on: macOS asks about Waft's notifications if it hasn't yet,
+/// since the count belongs to them.
+pub fn badge_turned_on(cx: &mut App) {
+    let Some(system) = cx.try_global::<super::System>() else { return };
+    if system.permission == Some(Permission::NotDetermined) {
+        request_permission(cx);
+    } else {
+        refresh_permission(cx);
+    }
+}
+
+pub fn set_badge_state(state: BadgeState, cx: &mut App) {
+    match super::system_mut(cx) {
+        Some(system) if !system.permission_pinned => system.badge_state = Some(state),
+        _ => return,
+    }
+    if let Some(main) = super::main_window(cx) {
+        let _ = main.handle.update(cx, |_, _, cx| cx.notify());
+    }
 }
 
 pub fn set_permission(state: Permission, cx: &mut App) {
@@ -199,7 +258,17 @@ pub fn set_permission(state: Permission, cx: &mut App) {
 /// 允许通知: macOS asks the user (its prompt), then the state is read again.
 pub fn request_permission(cx: &mut App) {
     let Some(system) = cx.try_global::<super::System>() else { return };
-    system.notifier.permission(true, Box::new(|state| send(SystemEvent::Permission(state))));
+    let (notifier, badge) = (system.notifier.clone(), system.settings.dock_badge);
+    let asked = notifier.clone();
+    asked.permission(
+        true,
+        Box::new(move |state| {
+            send(SystemEvent::Permission(state));
+            if badge {
+                notifier.badge_state(Box::new(|state| send(SystemEvent::BadgeState(state))));
+            }
+        }),
+    );
 }
 
 pub fn open_settings(cx: &App) -> Result<(), String> {
@@ -292,6 +361,10 @@ impl Notifier for MacNotifier {
 
     fn permission(&self, request: bool, done: Box<dyn FnOnce(Permission) + Send>) {
         super::macos::notification_permission(request, move |code| done(Permission::from_code(code)));
+    }
+
+    fn badge_state(&self, done: Box<dyn FnOnce(BadgeState) + Send>) {
+        super::macos::badge_state(move |code| done(BadgeState::from_code(code)));
     }
 
     /// The desktop's `open_notification_settings`: System Settings at Waft's notifications.
@@ -438,6 +511,22 @@ mod tests {
                 Permission::Unknown
             ]
         );
+    }
+
+    #[test]
+    fn the_dock_count_says_what_macos_still_has_to_allow() {
+        let states: Vec<_> = (0..=4).map(BadgeState::from_code).collect();
+        assert_eq!(states, [BadgeState::Unknown, BadgeState::NotAsked, BadgeState::Off, BadgeState::Shown, BadgeState::Unknown]);
+        let plain = BadgeState::note(None);
+        assert_eq!(BadgeState::note(Some(BadgeState::Unknown)), plain);
+        assert_eq!(BadgeState::note(Some(BadgeState::Shown)), plain);
+        let (ask, off) = (BadgeState::note(Some(BadgeState::NotAsked)), BadgeState::note(Some(BadgeState::Off)));
+        assert!(ask != plain && off != plain && ask != off);
+        for lang in [Lang::ZhHant, Lang::En, Lang::Ja, Lang::Fr, Lang::Es] {
+            for source in [plain, ask, off] {
+                assert_ne!(lang.t(source), source, "{lang:?} has no words for {source}");
+            }
+        }
     }
 
     #[test]

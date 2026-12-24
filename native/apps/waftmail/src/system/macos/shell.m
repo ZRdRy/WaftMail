@@ -104,6 +104,40 @@ void waft_native_dock_badge(const char *label) {
     NSApp.dockTile.badgeLabel = label ? utf8(label) : nil;
 }
 
+// Whether macOS shows that label. It does only for an app allowed to send notifications whose
+// 标记应用程序图标 is on in System Settings: 0 can't be read, 1 the user hasn't been asked,
+// 2 turned off there, 3 shown. Up to 0.5.9 Waft was allowed without the badge, and System
+// Settings then has no switch for it: asking again adds the switch, with no prompt, turned off.
+void waft_native_badge_state(void *context, void (*complete)(void *, int)) {
+    if (NSBundle.mainBundle.bundleIdentifier == nil) {
+        complete(context, 0);
+        return;
+    }
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    int (^state)(UNNotificationSettings *) = ^int(UNNotificationSettings *settings) {
+        switch (settings.authorizationStatus) {
+            case UNAuthorizationStatusNotDetermined: return 1;
+            case UNAuthorizationStatusDenied: return 2;
+            default: return settings.badgeSetting == UNNotificationSettingEnabled ? 3 : 2;
+        }
+    };
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        if (settings.authorizationStatus != UNAuthorizationStatusAuthorized
+            || settings.badgeSetting != UNNotificationSettingNotSupported) {
+            complete(context, state(settings));
+            return;
+        }
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                                                 | UNAuthorizationOptionBadge)
+                              completionHandler:^(BOOL granted __attribute__((unused)),
+                                                  NSError *error __attribute__((unused))) {
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *now) {
+                complete(context, state(now));
+            }];
+        }];
+    }];
+}
+
 // The label on the Dock icon now (the badge test reads it back), or "" for none.
 const char *waft_native_dock_badge_label(void) {
     NSString *label = NSApp.dockTile.badgeLabel;

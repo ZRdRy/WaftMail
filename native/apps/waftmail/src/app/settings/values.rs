@@ -114,6 +114,8 @@ pub enum Change {
     /// 显示新邮件详情.
     NotificationDetails(bool),
     SignInNotch(bool),
+    /// 在程序坞图标上显示未读数.
+    DockBadge(bool),
     ArchiveAfterReply(bool),
     ConfirmBeforeTrash(bool),
     /// Off also leaves lightweight mode, which lives on with the window closed.
@@ -153,6 +155,7 @@ impl Change {
             Change::NewMailNotifications(v) => s.new_mail_notifications = *v,
             Change::NotificationDetails(v) => s.show_notification_details = *v,
             Change::SignInNotch(v) => s.sign_in_notch = *v,
+            Change::DockBadge(v) => s.dock_badge = *v,
             Change::ArchiveAfterReply(v) => s.archive_after_reply = *v,
             Change::ConfirmBeforeTrash(v) => s.confirm_before_trash = *v,
             Change::CloseToTray(v) => {
@@ -404,6 +407,13 @@ mod tests {
         assert!(!s.close_to_tray && !s.menu_bar_mode, "closing quits, so lightweight mode goes too");
         Change::MenuBarMode(false).apply(&mut s);
         assert!(!s.close_to_tray, "leaving lightweight mode keeps the close choice");
+        // 在程序坞图标上显示未读数 is on until turned off, for settings saved before it existed too.
+        assert!(s.dock_badge);
+        let mut saved = serde_json::to_value(&s).unwrap();
+        assert_eq!(saved.as_object_mut().unwrap().remove("dockBadge"), Some(true.into()));
+        assert!(serde_json::from_value::<AppSettings>(saved).unwrap().dock_badge);
+        Change::DockBadge(false).apply(&mut s);
+        assert!(!s.dock_badge);
         Change::Language("de".into()).apply(&mut s);
         assert_eq!(s.language, "zh-CN");
         Change::Language("zh-Hant".into()).apply(&mut s);
