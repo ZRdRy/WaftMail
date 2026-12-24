@@ -155,6 +155,46 @@ fn copy_and_paste_keep_formatting() {
 }
 
 #[test]
+fn pasting_with_a_leading_newline_keeps_the_empty_paragraph_and_signature() {
+    let pasted = "来自sample管理员";
+    for (text, html, cursor_pos) in [
+        ("\n来自sample管理员", "<p></p><p>来自sample管理员</p>", 3 + pasted.len()),
+        ("\r\n来自sample管理员", "<p></p><p>来自sample管理员</p>", 3 + pasted.len()),
+        ("\n", "<p></p><p></p>", 3),
+    ] {
+        let mut e = editor("<p></p>");
+        e.set_selection(Selection::cursor(1));
+        assert!(e.paste_text(text));
+        assert_eq!(e.html(), html, "{text:?}");
+        assert_eq!(cursor(&e), cursor_pos, "{text:?}");
+        e.tick(1000);
+        assert!(e.undo(), "{text:?}");
+        assert_eq!(e.html(), "<p></p>", "{text:?}");
+        assert!(e.redo(), "{text:?}");
+        assert_eq!(e.html(), html, "{text:?}");
+    }
+
+    let mut e = editor("<p></p><p></p><p>签名</p>");
+    e.set_selection(Selection::cursor(1));
+    assert!(e.paste_text("\n来自sample管理员"));
+    assert_eq!(e.html(), "<p></p><p>来自sample管理员</p><p></p><p>签名</p>");
+    assert_eq!(cursor(&e), 3 + pasted.len());
+    e.tick(1000);
+    assert!(e.undo());
+    assert_eq!(e.html(), "<p></p><p></p><p>签名</p>");
+    assert!(e.redo());
+    assert_eq!(e.html(), "<p></p><p>来自sample管理员</p><p></p><p>签名</p>");
+    e.type_text("继续");
+    assert_eq!(e.html(), "<p></p><p>来自sample管理员继续</p><p></p><p>签名</p>");
+
+    let mut e = editor("<p></p>");
+    e.set_selection(Selection::cursor(1));
+    assert!(e.paste_html("<p></p><p>来自sample管理员</p>"));
+    assert_eq!(e.html(), "<p></p><p>来自sample管理员</p>");
+    assert_eq!(cursor(&e), 3 + pasted.len());
+}
+
+#[test]
 fn pasted_html_from_other_apps_is_sanitised() {
     let mut e = editor("<p></p>");
     let word = "<html><head><meta charset=\"utf-8\"><style>p{}</style></head><body>\
