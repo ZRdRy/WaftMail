@@ -625,6 +625,53 @@ async fn webdav_write_errors_name_the_step_and_what_the_server_answered() {
     server.abort();
 }
 
+/// #113 follow-up: Apache-based WebDAV (Synology DSM) answers a weak ETag for a second after
+/// a write. The probe waits that second out and succeeds instead of reporting that the server
+/// offers no strong ETag.
+#[tokio::test]
+async fn webdav_probe_waits_out_the_second_apache_answers_a_weak_etag() {
+    let (url, fixture, server) = server_file("probe-only").await;
+    fixture.lock().unwrap().weak_after_write = true;
+    let dav = Dav::new(url).unwrap();
+    let password = &secret().password;
+
+    dav.check_writes("fixture", password).await.unwrap();
+    assert!(fixture.lock().unwrap().blob.is_none(), "the test file is removed");
+
+    // A server that only ever answers a weak ETag still fails the probe with that reason.
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.weak_after_write = false;
+        fixture.weak_etag = true;
+    }
+    assert_eq!(
+        dav.check_writes("fixture", password).await.unwrap_err(),
+        "WebDAV 服务器不支持安全的条件写入（服务器没有提供强 ETag）"
+    );
+    server.abort();
+}
+
+/// The same one-second window while reading a file another device has just written: the read
+/// waits it out so the sync gets the strong ETag it needs for `If-Match`.
+#[tokio::test]
+async fn webdav_read_waits_out_the_second_apache_answers_a_weak_etag() {
+    let (url, fixture, server) = server_file("waftmail-accounts.v1.enc").await;
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.blob = Some(vec![7, 8, 9]);
+        fixture.weak_reads_left = 1;
+    }
+    let dav = Dav::new(url).unwrap();
+    let file = dav
+        .read("fixture", &secret().password)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(file.blob, vec![7, 8, 9]);
+    assert_eq!(file.etag.as_deref(), Some("\"0\""));
+    server.abort();
+}
+
 #[tokio::test]
 async fn webdav_nutstore_connection_probe_checks_create_and_update_conditions() {
     let (url, fixture, server) = server_file("probe-only").await;
@@ -784,6 +831,10 @@ pub(super) struct Fixture {
     pub(super) drop_next_write: bool,
     pub(super) drop_next_read: bool,
     weak_etag: bool,
+    /// Like Apache's one-second window (#113): the next read after a write answers a weak
+    /// ETag, later reads the strong one.
+    weak_after_write: bool,
+    weak_reads_left: usize,
     pub(super) bare_etag: bool,
     pub(super) nutstore: bool,
     ignore_conditions: bool,
@@ -861,14 +912,15 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
             if std::mem::take(&mut fixture.drop_next_read) {
                 return;
             }
-            match &fixture.blob {
+            match fixture.blob.as_ref().cloned() {
                 Some(bytes) => {
-                    let tag = if fixture.weak_etag {
+                    let weak_once = std::mem::take(&mut fixture.weak_reads_left) > 0;
+                    let tag = if fixture.weak_etag || weak_once {
                         format!("W/{etag}")
                     } else {
                         etag
                     };
-                    ("200 OK", format!("ETag: {tag}\r\n"), bytes.clone())
+                    ("200 OK", format!("ETag: {tag}\r\n"), bytes)
                 }
                 None => ("404 Not Found", String::new(), vec![]),
             }
@@ -904,6 +956,9 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                 } else {
                     body
                 });
+                if fixture.weak_after_write {
+                    fixture.weak_reads_left = 1;
+                }
                 if std::mem::take(&mut fixture.lose_next_ack) {
                     return;
                 }
