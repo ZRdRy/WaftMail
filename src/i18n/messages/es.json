@@ -13,7 +13,7 @@
   "压缩为 ZIP": "Comprimir en ZIP",
   "压缩为 7z": "Comprimir en 7z",
   "在文件右键菜单中显示“用 Waft 发送”": "Mostrar «Enviar con Waft» al hacer clic derecho en archivos",
-  "可直接发送，或压缩为 ZIP、7z 后发送；Windows 11 可能把它收在“显示更多选项”里": "Tal cual o comprimidos en ZIP o 7z. Windows 11 puede dejarlo en «Mostrar más opciones»",
+  "可直接发送，或压缩为 ZIP、7z 后发送；Windows 11 中位于“显示更多选项”": "Tal cual o comprimidos en ZIP o 7z. En Windows 11 está en «Mostrar más opciones»",
   "收信服务器": "Servidor de entrada",
   "用这个邮箱发信": "Enviar desde este buzón",
   "通过下面的 SMTP 服务器发信，使用这个邮箱已保存的密码登录。": "El correo sale por el servidor SMTP indicado abajo, con la contraseña guardada de este buzón.",

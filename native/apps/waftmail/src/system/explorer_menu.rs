@@ -3,8 +3,13 @@
 //! Off until it is turned on in Settings › 通用.
 //!
 //! The menu is three keys under the user's own `Software\Classes`, so it needs no
-//! administrator and no part of Waft runs inside Explorer. Windows 11 shows such entries in its
-//! short menu (seen on build 26100) or, where that has only packaged extensions, in 显示更多选项.
+//! administrator and no part of Waft runs inside Explorer. On Windows 11 it is in 显示更多选项:
+//! the short menu there takes entries from packaged, signed extensions, and the default one.
+//!
+//! It must not become the default. For a selection without a common 打开 (a folder and a file)
+//! Explorer takes the first item, which would be this one: Enter would choose it, and Windows
+//! 11 would show it in the short menu, where its submenu opens empty (seen on build 26100). A
+//! separator before it keeps it from being the first; `NeverDefault` alone does not.
 //!
 //! An entry started as a plain command would start Waft once for every selected file. These
 //! name a class instead (`DelegateExecute`), which Explorer starts once
@@ -75,6 +80,8 @@ fn values(identifier: &str, product: &str, exe: &str, data_dir: Option<&str>, la
     out.push((menu.clone(), "MUIVerb", lang.tf("用 {0} 发送", &[product])));
     out.push((menu.clone(), "Icon", format!("{exe},0")));
     out.push((menu.clone(), "MultiSelectModel", "Player".into()));
+    out.push((menu.clone(), "SeparatorBefore", String::new()));
+    out.push((menu.clone(), "NeverDefault", String::new()));
     // Empty, it makes the entries under `shell` a submenu.
     out.push((menu, "SubCommands", String::new()));
     out
@@ -260,8 +267,10 @@ mod com {
         /// Reads the selection while Explorer waits (a moment), then lets this start go on.
         fn Execute(&self) -> Result<()> {
             let items = self.selection.borrow_mut().take();
+            let paths = items.ok_or(E_UNEXPECTED).map_err(Into::into).and_then(|items| paths_of(&items));
+            // After the calls back to Explorer, which run a message loop of their own.
             unsafe { PostQuitMessage(0) };
-            *self.paths.borrow_mut() = items.ok_or(E_UNEXPECTED).map_err(Into::into).and_then(|items| paths_of(&items))?;
+            *self.paths.borrow_mut() = paths?;
             Ok(())
         }
     }
@@ -329,6 +338,7 @@ mod tests {
         let menu = r"Software\Classes\AllFilesystemObjects\shell\app.waft.native.send";
         assert_eq!(get(menu, "MUIVerb"), "用 Waft Native 发送");
         assert_eq!(get(menu, "SubCommands"), "");
+        assert_eq!((get(menu, "SeparatorBefore"), get(menu, "NeverDefault")), ("", ""));
         assert_eq!(get(menu, "Icon"), format!("{exe},0"));
         assert_eq!(all.last().unwrap().0, menu);
         for (i, (format, label)) in [("attach", "作为附件"), ("zip", "压缩为 ZIP"), ("7z", "压缩为 7z")].into_iter().enumerate() {

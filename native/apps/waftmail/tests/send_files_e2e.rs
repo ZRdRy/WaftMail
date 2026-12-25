@@ -261,10 +261,11 @@ mod explorer {
         BHID_SFUIObject, IContextMenu, IContextMenu3, SHCreateShellItemArrayFromIDLists, SHParseDisplayName, CMF_NORMAL, CMINVOKECOMMANDINFO,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, SW_SHOWNORMAL, WM_INITMENUPOPUP,
+        CreatePopupMenu, DestroyMenu, GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, GMDI_USEDISABLED, HMENU, MF_BYPOSITION, SW_SHOWNORMAL, WM_INITMENUPOPUP,
     };
 
     const FIRST: u32 = 1;
+    const CMIC_MASK_NOASYNC: u32 = 0x100;
 
     fn labels(menu: HMENU) -> Vec<String> {
         let count = unsafe { GetMenuItemCount(Some(menu)) };
@@ -297,6 +298,8 @@ mod explorer {
             context.QueryContextMenu(menu, 0, FIRST, 0x7fff, CMF_NORMAL).ok().unwrap();
             let shown = labels(menu);
             let place = shown.iter().position(|l| l == title).unwrap_or_else(|| panic!("no `{title}` in {shown:?}")) as i32;
+            // A folder and files have no common 打开: Explorer would take the first item.
+            assert_ne!(GetMenuDefaultItem(menu, 1, GMDI_USEDISABLED), place as u32, "`{title}` is the default");
             let submenu = GetSubMenu(menu, place);
             assert!(!submenu.is_invalid(), "`{title}` has no submenu");
             // Its entries are made when it is about to open.
@@ -307,6 +310,9 @@ mod explorer {
             let id = GetMenuItemID(submenu, at);
             let command = CMINVOKECOMMANDINFO {
                 cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+                // Done when this returns: the selection lives on this thread, which has no
+                // message loop to answer for it later as Explorer's has.
+                fMask: CMIC_MASK_NOASYNC,
                 hwnd: HWND::default(),
                 lpVerb: PCSTR((id - FIRST) as usize as *const u8),
                 nShow: SW_SHOWNORMAL.0,
