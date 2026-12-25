@@ -198,7 +198,10 @@ mod com {
 
     type Paths = Rc<RefCell<Vec<PathBuf>>>;
 
-    #[implement(IClassFactory)]
+    // Neither is agile, which `implement` makes them unless told: calls from Explorer then come
+    // through the loop in `serve`, on its thread, and not on one of COM's own, where the
+    // `WM_QUIT` of `Execute` would go to a queue nobody reads.
+    #[implement(IClassFactory, Agile = false)]
     struct Factory(Paths);
 
     impl IClassFactory_Impl for Factory_Impl {
@@ -215,7 +218,7 @@ mod com {
         }
     }
 
-    #[implement(IExecuteCommand, IObjectWithSelection)]
+    #[implement(IExecuteCommand, IObjectWithSelection, Agile = false)]
     struct Command {
         selection: RefCell<Option<IShellItemArray>>,
         paths: Paths,
@@ -318,6 +321,21 @@ mod com {
             }
             let _ = KillTimer(None, timer);
             CoRevokeClassObject(registered)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::System::Com::IAgileObject;
+
+        #[test]
+        fn explorer_reaches_the_objects_on_the_thread_that_waits() {
+            let factory: IClassFactory = Factory(Paths::default()).into();
+            assert!(factory.cast::<IAgileObject>().is_err());
+            let command: IUnknown = unsafe { factory.CreateInstance(None) }.unwrap();
+            assert!(command.cast::<IExecuteCommand>().is_ok() && command.cast::<IObjectWithSelection>().is_ok());
+            assert!(command.cast::<IAgileObject>().is_err());
         }
     }
 }
