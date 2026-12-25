@@ -7,6 +7,9 @@
 //! and listens on a loopback port it writes, with a random token, to `native-instance`. A
 //! launch on another data directory never meets it. The sample mailbox (no data directory)
 //! is not limited. Older Tauri builds do not participate in this lock.
+//!
+//! A launch from Explorer's 用 Waft 发送 (send_files.rs) hands over its files instead: a
+//! letter with them opens in the first instance.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
@@ -14,10 +17,40 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::send_files::SendFiles;
 use super::{send, SystemEvent};
 
 const LOCK_FILE: &str = "native-instance.lock";
 const ADDRESS_FILE: &str = "native-instance";
+/// The longest request read from another launch: a selection of thousands of files fits.
+const MAX_REQUEST: u64 = 16 * 1024 * 1024;
+
+/// What a launch wants of the Waft that is already running.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wish {
+    Show,
+    /// `--minimized`: nothing, it only makes sure Waft runs.
+    Background,
+    Send(SendFiles),
+}
+
+impl Wish {
+    fn encode(&self) -> String {
+        match self {
+            Wish::Show => "show".into(),
+            Wish::Background => "background".into(),
+            Wish::Send(files) => format!("send {}", files.encode()),
+        }
+    }
+
+    fn decode(text: &str) -> Option<Wish> {
+        match text {
+            "show" => Some(Wish::Show),
+            "background" => Some(Wish::Background),
+            _ => SendFiles::decode(text.strip_prefix("send ")?).map(Wish::Send),
+        }
+    }
+}
 
 /// The optional handover channel. Losing this channel must never release the data lock.
 pub struct Instance {
@@ -40,12 +73,12 @@ fn token() -> String {
 }
 
 /// The caller checks and resolves the data directory before opening any file here.
-pub fn claim(dir: &Path, minimized: bool) -> io::Result<Claim> {
+pub fn claim(dir: &Path, wish: &Wish) -> io::Result<Claim> {
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            if hand_over(dir, minimized).is_ok() {
+            if hand_over(dir, wish).is_ok() {
                 return Ok(Claim::Handed);
             }
             // The owner might have exited during handover. Starting is safe only
@@ -73,9 +106,15 @@ fn publish(dir: &Path) -> io::Result<Instance> {
     Ok(Instance { listener, token })
 }
 
-/// Tells the first instance about this launch: `show`, or `background` for `--minimized`.
-fn hand_over(dir: &Path, minimized: bool) -> std::io::Result<()> {
+/// Tells the first instance what this launch wants.
+fn hand_over(dir: &Path, wish: &Wish) -> std::io::Result<()> {
     let started = Instant::now();
+    let wish = wish.encode();
+    // What this launch may do, the instance it hands over to may do for it: come forward.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+    }
     loop {
         // The first instance may still be starting: its address comes a moment after its lock.
         let attempt = (|| {
@@ -84,7 +123,7 @@ fn hand_over(dir: &Path, minimized: bool) -> std::io::Result<()> {
             let port: u16 = port.parse().map_err(|_| std::io::ErrorKind::InvalidData)?;
             let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(2))?;
             stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-            writeln!(stream, "{} {}", token.trim(), if minimized { "background" } else { "show" })?;
+            writeln!(stream, "{} {wish}", token.trim())?;
             let mut answer = String::new();
             stream.read_to_string(&mut answer)?;
             if answer.trim() == "ok" {
@@ -102,21 +141,18 @@ fn hand_over(dir: &Path, minimized: bool) -> std::io::Result<()> {
 }
 
 /// What a second launch asked for, if its token is right.
-pub fn read_request(line: &str, token: &str) -> Option<bool> {
+pub fn read_request(line: &str, token: &str) -> Option<Wish> {
     let (given, wish) = line.trim().split_once(' ')?;
     if given != token {
         return None;
     }
-    match wish {
-        "show" => Some(true),
-        "background" => Some(false),
-        _ => None,
-    }
+    Wish::decode(wish)
 }
 
 impl Instance {
     /// Listens for later launches for the rest of the run: each shows the window (as the
-    /// desktop's plugin callback does) unless it asked for the background.
+    /// desktop's plugin callback does) unless it asked for the background, or opens a letter
+    /// with the files it brings.
     pub fn listen(self) {
         let Instance { listener, token } = self;
         if let Err(error) = std::thread::Builder::new()
@@ -124,16 +160,23 @@ impl Instance {
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut reader = BufReader::new(&stream);
+                    let mut reader = BufReader::new((&stream).take(MAX_REQUEST));
                     let mut line = String::new();
                     if reader.read_line(&mut line).is_err() {
                         continue;
                     }
-                    let Some(show) = read_request(&line, &token) else { continue };
+                    let Some(wish) = read_request(&line, &token) else { continue };
                     let _ = (&stream).write_all(b"ok\n");
-                    eprintln!("[waftmail-native] another launch on this data directory ({})", if show { "show" } else { "background" });
-                    if show {
-                        send(SystemEvent::Show);
+                    let asked = match &wish {
+                        Wish::Show => "show",
+                        Wish::Background => "background",
+                        Wish::Send(_) => "send",
+                    };
+                    eprintln!("[waftmail-native] another launch on this data directory ({asked})");
+                    match wish {
+                        Wish::Show => send(SystemEvent::Show),
+                        Wish::Background => {}
+                        Wish::Send(files) => send(SystemEvent::SendFiles(files)),
                     }
                 }
             })
@@ -149,8 +192,8 @@ mod tests {
 
     #[test]
     fn only_the_right_token_is_heard() {
-        assert_eq!(read_request("abc show\n", "abc"), Some(true));
-        assert_eq!(read_request("abc background", "abc"), Some(false));
+        assert_eq!(read_request("abc show\n", "abc"), Some(Wish::Show));
+        assert_eq!(read_request("abc background", "abc"), Some(Wish::Background));
         assert_eq!(read_request("abd show", "abc"), None);
         assert_eq!(read_request("abc quit", "abc"), None);
         assert_eq!(read_request("", "abc"), None);
@@ -160,7 +203,7 @@ mod tests {
     fn a_second_claim_on_the_same_folder_is_handed_to_the_first() {
         let dir = std::env::temp_dir().join(format!("waft-single-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let Claim::First { lock, instance: Some(first) } = claim(&dir, false).unwrap() else { panic!("the first claim must win") };
+        let Claim::First { lock, instance: Some(first) } = claim(&dir, &Wish::Show).unwrap() else { panic!("the first claim must win") };
         let token = first.token.clone();
         let listener = first.listener.try_clone().unwrap();
         // The first instance answers one launch.
@@ -172,14 +215,35 @@ mod tests {
             (&stream).write_all(b"ok\n").unwrap();
             wish
         });
-        assert!(matches!(claim(&dir, true).unwrap(), Claim::Handed));
-        assert_eq!(answered.join().unwrap(), Some(false));
+        assert!(matches!(claim(&dir, &Wish::Background).unwrap(), Claim::Handed));
+        assert_eq!(answered.join().unwrap(), Some(Wish::Background));
         // Another folder is another instance.
         let other = dir.join("other");
         std::fs::create_dir(&other).unwrap();
-        assert!(matches!(claim(&other, false).unwrap(), Claim::First { .. }));
+        assert!(matches!(claim(&other, &Wish::Show).unwrap(), Claim::First { .. }));
         drop(first);
         drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_to_send_are_handed_over_whole() {
+        let dir = std::env::temp_dir().join(format!("waft-single-send-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let Claim::First { lock, instance: Some(first) } = claim(&dir, &Wish::Show).unwrap() else { panic!("the first claim must win") };
+        let (token, listener) = (first.token.clone(), first.listener.try_clone().unwrap());
+        let answered = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"ok\n").unwrap();
+            read_request(&line, &token)
+        });
+        let paths = (0..4000).map(|i| dir.join(format!("项目 资料\n{i}.txt"))).collect();
+        let wish = Wish::Send(SendFiles { format: crate::compose::SendFormat::SevenZ, paths });
+        assert!(matches!(claim(&dir, &wish).unwrap(), Claim::Handed));
+        assert_eq!(answered.join().unwrap(), Some(wish));
+        drop((first, lock));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -189,12 +253,12 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let partial = dir.join(format!("{ADDRESS_FILE}.partial"));
         std::fs::create_dir(&partial).unwrap();
-        let Claim::First { lock, instance: None } = claim(&dir, false).unwrap() else { panic!("expected lock only") };
+        let Claim::First { lock, instance: None } = claim(&dir, &Wish::Show).unwrap() else { panic!("expected lock only") };
         std::fs::remove_dir(partial).unwrap();
         let contender = std::fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)).unwrap();
         assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(lock);
-        assert!(matches!(claim(&dir, false).unwrap(), Claim::First { instance: Some(_), .. }));
+        assert!(matches!(claim(&dir, &Wish::Show).unwrap(), Claim::First { instance: Some(_), .. }));
         drop(contender);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -203,7 +267,7 @@ mod tests {
     fn a_lock_file_error_stops_the_claim() {
         let dir = std::env::temp_dir().join(format!("waft-lock-error-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join(LOCK_FILE)).unwrap();
-        assert!(claim(&dir, false).is_err());
+        assert!(claim(&dir, &Wish::Show).is_err());
         assert!(!dir.join(ADDRESS_FILE).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

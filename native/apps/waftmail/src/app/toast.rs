@@ -1,5 +1,5 @@
 //! Toasts, as the app shows them: sonner 2.0.8 with App.tsx's options (bottom-right, rich
-//! colours, a close button, 12px corners, 12.5px text). Sonner's own theme is its default,
+//! colours, a close button, 12px corners, 13px text). Sonner's own theme is its default,
 //! light, in both app themes, so toasts stay light in dark mode as they do in the app.
 //!
 //! Geometry and colours are sonner's stylesheet (`node_modules/sonner/dist/styles.css`),
@@ -33,8 +33,8 @@ const VISIBLE: usize = 3;
 const LIFETIME: Duration = Duration::from_millis(4000);
 pub(crate) const TRANSITION: Duration = Duration::from_millis(400);
 const UNMOUNT: Duration = Duration::from_millis(200);
-const TITLE_SIZE: f32 = 12.5;
-const TITLE_LINE: f32 = 18.75;
+const TITLE_SIZE: f32 = 13.;
+const TITLE_LINE: f32 = 19.5;
 const PADDING: f32 = 16.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -462,7 +462,7 @@ impl WaftApp {
             room -= 16. - 3. + 4. + 6.;
         }
         if let Some((label, _)) = &toast.action {
-            room -= text_width(window, label, 12., FontWeight::MEDIUM) + 16. + 6.;
+            room -= text_width(window, label, 13., FontWeight::MEDIUM) + 16. + 6.;
         }
         let mut font = gpui::font(".SystemUIFont");
         font.weight = FontWeight::MEDIUM;
@@ -502,7 +502,7 @@ impl WaftApp {
                 .max(1);
             2. + lines as f32 * TITLE_SIZE * 1.4
         });
-        let content = (lines as f32 * TITLE_LINE + description).max(if toast.action.is_some() { 24. } else { 0. }).max(16.);
+        let content = (lines as f32 * TITLE_LINE + description).max(if toast.action.is_some() { 28. } else { 0. }).max(16.);
         content + 2. * PADDING + 2.
     }
 
@@ -668,14 +668,14 @@ impl WaftApp {
                         .id(gpui::SharedString::from(format!("toast-action-{id}")))
                         .ml_auto()
                         .flex_none()
-                        .h(px(24.))
-                        .px(px(8.))
+                        .h(px(28.))
+                        .px(px(10.))
                         .flex()
                         .items_center()
                         .rounded(px(4.))
                         .bg(normal.2)
                         .text_color(normal.0)
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(label.clone())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

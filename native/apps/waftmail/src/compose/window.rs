@@ -49,10 +49,10 @@ use crate::widgets::{dialog_button, equal_buttons, icon, DialogButton};
 const SEND_SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘↩" } else { "Ctrl+Enter" };
 /// The largest file the window takes (`handleAttachFiles`).
 const MAX_ATTACHMENT: u64 = 20 * 1024 * 1024;
-/// `8ch` of the 12.5px interface font.
+/// `8ch` of the 13px interface font.
 const EIGHT_CH: f32 = 8. * 7.53;
 
-const ADDRESS_TEXT: f32 = 12.5;
+const ADDRESS_TEXT: f32 = 13.;
 const ADDRESS_LINE: f32 = 18.75;
 /// Tailwind's `text-xs` line height, `calc(1 / 0.75)` of 12px, as WebKit lays it out:
 /// 15.984375px (1023/64), so the reply notice is 23.98px tall.
@@ -145,6 +145,8 @@ pub struct ComposeWindow {
     incoming: VecDeque<attachments::Incoming>,
     /// A file is being read and staged.
     reading: bool,
+    /// The archive being packed, when that file is one.
+    packing: Option<attachments::Packing>,
     revision: u64,
     /// The draft's fingerprint when the window opened.
     initial: Option<String>,
@@ -366,6 +368,7 @@ impl ComposeWindow {
             checking: false,
             closing: false,
             reading_files: 0,
+            packing: None,
             attachment_revision: 0,
             incoming: VecDeque::new(),
             reading: false,
@@ -1050,7 +1053,7 @@ fn icon_button(t: &Theme, id: &'static str, name: &'static str, pressed: bool) -
     let (wash, ink, ink2) = (t.wash, t.ink, t.ink_2);
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(32.))
         .flex_none()
         .flex()
         .items_center()
@@ -1059,7 +1062,7 @@ fn icon_button(t: &Theme, id: &'static str, name: &'static str, pressed: bool) -
         .text_color(ink2)
         .when(pressed, |d| d.bg(t.wash_strong))
         .when(!pressed, move |d| d.hover(move |s| s.bg(wash).text_color(ink)))
-        .child(gpui::svg().path(format!("icons/{name}.svg")).size(px(14.)).flex_none().text_color(ink2))
+        .child(gpui::svg().path(format!("icons/{name}.svg")).size(px(16.)).flex_none().text_color(ink2))
 }
 
 impl ComposeWindow {
@@ -1207,18 +1210,18 @@ impl ComposeWindow {
                 .rounded(px(9999.))
                 .px(px(8.))
                 .py(px(2.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .bg(bg)
                 .text_color(fg)
                 .when(ring, |d| d.border_2().border_color(fg).px(px(6.)).py(px(0.)))
-                .child(exact_truncated(window, address.clone(), 11.5, 17.25))
+                .child(exact_truncated(window, address.clone(), 12., 18.))
                 .child(
                     div()
                         .id(gpui::SharedString::from(format!("chip-x-{ix}-{i}")))
                         .flex_none()
                         .px(px(2.))
-                        .child(exact_text(window, "×", 11.5, FontWeight::NORMAL))
+                        .child(exact_text(window, "×", 12., FontWeight::NORMAL))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -1241,15 +1244,15 @@ impl ComposeWindow {
                 .items_center()
                 .gap(px(8.))
                 .flex_none()
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(ink3)
                 .when(!self.show_cc, |d| {
                     d.child(
                         div()
                             .id("show-cc")
                             .hover(move |s| s.text_color(ink))
-                            .child(exact_text(window, self.lang().t("抄送"), 11.5, FontWeight::NORMAL))
+                            .child(exact_text(window, self.lang().t("抄送"), 12., FontWeight::NORMAL))
                             .on_click(cx.listener(|view, _, window, cx| view.show_field(1, window, cx))),
                     )
                 })
@@ -1258,7 +1261,7 @@ impl ComposeWindow {
                         div()
                             .id("show-bcc")
                             .hover(move |s| s.text_color(ink))
-                            .child(exact_text(window, self.lang().t("密送"), 11.5, FontWeight::NORMAL))
+                            .child(exact_text(window, self.lang().t("密送"), 12., FontWeight::NORMAL))
                             .on_click(cx.listener(|view, _, window, cx| view.show_field(2, window, cx))),
                     )
                 })
@@ -1314,7 +1317,7 @@ impl ComposeWindow {
                     div()
                         .ml(px(56.))
                         .mt(px(4.))
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .line_height(px(TEXT_XS_LINE))
                         .text_color(t.red)
                         .child(self.lang().t("请补全收件地址，或从候选联系人中选择。")),
@@ -1365,8 +1368,8 @@ impl ComposeWindow {
                 .rounded(px(6.))
                 .px(px(8.))
                 .py(px(2.))
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(t.ink_3)
                 .hover(move |s| s.bg(wash).text_color(ink))
         };
@@ -1396,12 +1399,12 @@ impl ComposeWindow {
                                 .hover(move |s| s.bg(wash_strong))
                                 .px(px(10.))
                                 .py(px(2.))
-                                .text_size(px(11.5))
-                                .line_height(px(17.25))
+                                .text_size(px(12.))
+                                .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.ink_2)
                                 .child(icon("more-horizontal", 14., t.ink_3))
-                                .child(exact_text(window, lang.t(if self.quote_expanded { "收起引用原文" } else { "展开引用原文" }), 11.5, FontWeight::MEDIUM))
+                                .child(exact_text(window, lang.t(if self.quote_expanded { "收起引用原文" } else { "展开引用原文" }), 12., FontWeight::MEDIUM))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.quote_expanded = !view.quote_expanded;
                                     cx.notify();
@@ -1415,13 +1418,13 @@ impl ComposeWindow {
                                 .gap(px(6.))
                                 .child(
                                     small_button("quote-inline")
-                                        .child(exact_text(window, lang.t("移入正文编辑"), 11., FontWeight::NORMAL))
+                                        .child(exact_text(window, lang.t("移入正文编辑"), 12., FontWeight::NORMAL))
                                         .on_click(cx.listener(|view, _, window, cx| view.inline_quote(window, cx))),
                                 )
                                 .child(
                                     small_button("quote-remove")
                                         .child(icon("trash2", 12., t.ink_3))
-                                        .child(exact_text(window, lang.t("移除引用"), 11., FontWeight::NORMAL))
+                                        .child(exact_text(window, lang.t("移除引用"), 12., FontWeight::NORMAL))
                                         .on_click(cx.listener(|view, _, _, cx| view.remove_quote(cx))),
                                 ),
                         ),
@@ -1436,15 +1439,15 @@ impl ComposeWindow {
                             .bg(t.surface)
                             .px(px(12.))
                             .py(px(10.))
-                            .text_size(px(12.5))
-                            .line_height(px(12.5 * 1.625))
+                            .text_size(px(13.))
+                            .line_height(px(13. * 1.625))
                             .text_color(t.ink_2)
                             .when(!quote.attribution.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .mb(px(6.))
-                                        .text_size(px(11.5))
-                                        .line_height(px(11.5 * 1.625))
+                                        .text_size(px(12.))
+                                        .line_height(px(12. * 1.625))
                                         .text_color(t.ink_3)
                                         .child(quote.attribution.clone()),
                                 )
@@ -1525,14 +1528,14 @@ impl ComposeWindow {
         let pill = |id: &'static str| {
             div()
                 .id(id)
-                .h(px(28.))
-                .px(px(10.))
+                .h(px(32.))
+                .px(px(12.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .rounded(px(9999.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
                 .when(busy, |d| d.opacity(0.45))
@@ -1578,7 +1581,7 @@ impl ComposeWindow {
                             .tooltip(tip(lang.t("舍弃草稿"), t, dark))
                             .tooltip_show_delay(tooltip::DELAY)
                             .child(icon("trash2", 14., t.ink_2))
-                            .child(exact_text(window, lang.t("舍弃"), 12., FontWeight::MEDIUM))
+                            .child(exact_text(window, lang.t("舍弃"), 13., FontWeight::MEDIUM))
                             .on_click(cx.listener(|view, _, window, cx| view.discard(window, cx))),
                     )
                     .child(
@@ -1587,13 +1590,13 @@ impl ComposeWindow {
                             .tooltip(tip(lang.t("保存草稿"), t, dark))
                             .tooltip_show_delay(tooltip::DELAY)
                             .child(icon("save", 14., t.ink_2))
-                            .child(exact_text(window, lang.t(if self.saving { "保存中…" } else { "存草稿" }), 12., FontWeight::MEDIUM))
+                            .child(exact_text(window, lang.t(if self.saving { "保存中…" } else { "存草稿" }), 13., FontWeight::MEDIUM))
                             .on_click(cx.listener(|view, _, window, cx| view.save_and_close(window, cx))),
                     )
                     .child(
                         div()
                             .id("send")
-                            .h(px(32.))
+                            .h(px(34.))
                             .px(px(16.))
                             .flex()
                             .items_center()
@@ -1651,13 +1654,13 @@ impl ComposeWindow {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(13.))
+                                .line_height(px(19.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.ink)
                                 .child(name),
                         )
-                        .child(div().truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(a.email.clone())),
+                        .child(div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(a.email.clone())),
                 )
                 .when(active, |d| d.child(icon("check", 14., t.accent)))
                 .when(!a.receive_only, |d| d.on_click(cx.listener(move |view, _, window, cx| view.pick_from(at, window, cx))))
@@ -1715,8 +1718,8 @@ impl ComposeWindow {
                 .rounded(px(8.))
                 .px(px(10.))
                 .py(px(6.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .when(field.highlighted == Some(i), |d| d.bg(t.wash))
                 .when(!s.name.is_empty(), |d| d.child(div().font_weight(FontWeight::MEDIUM).text_color(t.ink).child(s.name.clone())))
                 .child(div().break_all().text_color(t.ink_2).child(s.email.clone()))
@@ -1818,7 +1821,7 @@ impl ComposeWindow {
                                         .line_height(px(20.))
                                         .children(confirm.rows.iter().map(|(label, value)| {
                                             div()
-                                                .child(div().text_size(px(12.)).line_height(px(TEXT_XS_LINE)).text_color(t.ink_3).child(label.clone()))
+                                                .child(div().text_size(px(13.)).line_height(px(TEXT_XS_LINE)).text_color(t.ink_3).child(label.clone()))
                                                 .children(value.split('\n').map(|line| div().child(line.to_owned())))
                                         })),
                                 )
@@ -1892,7 +1895,7 @@ impl ComposeWindow {
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| view.drop_files(paths, cx)))
             .child(self.render_title_bar(t))
             .children(notice.map(|n| {
-                div().px(px(16.)).pt(px(8.)).text_size(px(12.)).line_height(px(TEXT_XS_LINE)).text_color(t.amber).child(n)
+                div().px(px(16.)).pt(px(8.)).text_size(px(13.)).line_height(px(TEXT_XS_LINE)).text_color(t.amber).child(n)
             }))
             .child(self.render_address(t, window, cx))
             .child(self.render_body(t, window, cx))

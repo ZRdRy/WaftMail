@@ -267,7 +267,6 @@ pub(crate) mod decision {
 
 /// `src-tauri/src/agent/`: the local Agent bridge (the socket server, its requests, the
 /// `Waft agent …` command line and their tests), compiled in place; see shim/agent.rs.
-#[cfg(target_os = "macos")]
 pub(crate) mod agent;
 
 // `src-tauri/src/account_sync/` (WebDAV account sync and the mail credential vault) is

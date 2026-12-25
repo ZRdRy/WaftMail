@@ -5,7 +5,7 @@
 //!
 //! This test is its own `main` (`harness = false`) and runs itself as the command:
 //! `WAFT_AGENT_CLI_ROLE=desktop` makes it the desktop's command (socket under
-//! `$HOME/Library/Application Support/<identifier>`, HOME being a scratch directory here),
+//! the platform data directory, redirected to a scratch directory here),
 //! `native` the native client's.
 
 use std::ffi::OsString;
@@ -13,12 +13,10 @@ use std::ffi::OsString;
 const ROLE: &str = "WAFT_AGENT_CLI_ROLE";
 /// The desktop's bundle identifier would be here; a short made-up one keeps the socket path
 /// under macOS's 104 bytes.
-#[cfg(target_os = "macos")]
 const IDENTIFIER: &str = "wp";
 
 fn main() {
     match std::env::var(ROLE).as_deref() {
-        #[cfg(target_os = "macos")]
         Ok("desktop") => std::process::exit(waftmail_core::desktop_agent_cli_if_requested(IDENTIFIER).unwrap_or(99)),
         Ok("native") => {
             let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -26,13 +24,11 @@ fn main() {
         }
         _ => {}
     }
-    #[cfg(target_os = "macos")]
-    mac::run();
+    scenario::run();
     println!("agent_cli: ok");
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
+mod scenario {
     use super::{IDENTIFIER, ROLE};
     use serde_json::Value;
     use std::io::Write;
@@ -62,6 +58,7 @@ mod mac {
         fn command(&self, role: &str, args: &[&str], stdin: Option<&str>) -> Answer {
             let mut command = Command::new(std::env::current_exe().unwrap());
             command.env(ROLE, role).env("HOME", &self.home);
+            command.env("XDG_DATA_HOME", &self.home).env("APPDATA", &self.home);
             match role {
                 "desktop" => command.arg("agent"),
                 _ => command.arg("--data-dir").arg(&self.data).arg("agent"),
@@ -95,8 +92,9 @@ mod mac {
 
     pub fn run() {
         let base = std::env::var_os("SSD_DEV_TMP_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let home = base.join(format!("w{}", &uuid_like()[..6]));
-        let data = home.join("Library/Application Support").join(IDENTIFIER);
+        let home = base.join(format!("w{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let base = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.clone() };
+        let data = base.join(IDENTIFIER);
         std::fs::create_dir_all(&data).unwrap();
         // Not resolved (`/var` is `/private/var`): the socket path has to fit in 104 bytes.
         let run = Run { home: home.clone(), data: data.clone() };
@@ -105,12 +103,6 @@ mod mac {
         if let Err(panic) = result {
             std::panic::resume_unwind(panic);
         }
-    }
-
-    fn uuid_like() -> String {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        format!("{:x}{:x}", nanos, std::process::id())
     }
 
     fn scenario(run: &Run) {
@@ -129,7 +121,7 @@ mod mac {
         assert!(help.stdout.starts_with("Usage: Waft agent <command>"));
         assert_eq!(run.both(&[]), help);
 
-        let access = AgentAccess { enabled: true, account_id: Some("acct-work".into()), allow_drafts: true };
+        let access = AgentAccess { enabled: true, all_accounts: false, account_ids: vec!["acct-work".into()], allow_drafts: true };
         assert!(core.save_agent_status(&access).unwrap().listening);
 
         let accounts = run.both(&["accounts"]);
@@ -182,6 +174,12 @@ mod mac {
         assert_eq!(stale.json()["error"]["code"], "draft_conflict");
         let second = update("native", first.json()["data"]["revision"].as_str().unwrap(), "第二版");
         assert_eq!(second.code, 0, "{}", second.stdout);
+        // A UTF-8 body larger than the pipe buffer must reach the server intact.
+        let large = "收到
+".repeat(9000);
+        let updated = update("native", second.json()["data"]["revision"].as_str().unwrap(), &large);
+        assert_eq!(updated.code, 0, "{}", updated.stdout);
+        assert_eq!(core.draft_request(&id).unwrap().unwrap().text_body, large);
         // No main window to open it in this test: the desktop's answer to a window that can't open.
         let open = run.both(&["draft", "open", &id]);
         assert_eq!(open.json()["error"]["code"], "window_error");

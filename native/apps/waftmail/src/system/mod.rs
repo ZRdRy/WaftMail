@@ -12,6 +12,7 @@
 
 pub mod autostart;
 pub mod demo;
+pub mod explorer_menu;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
@@ -20,6 +21,7 @@ pub mod memory;
 pub mod menu;
 pub mod notify;
 pub mod release;
+pub mod send_files;
 pub mod shell;
 pub mod single_instance;
 pub mod window;
@@ -47,6 +49,8 @@ pub enum SystemEvent {
     OpenNewestUnread,
     /// 写新邮件 in the menu bar item's menu.
     Compose,
+    /// 用 Waft 发送 in Explorer's menu, from another launch or this one.
+    SendFiles(send_files::SendFiles),
     /// 退出 Waft in the tray's or the menu bar item's menu.
     Quit,
     /// New mail the mail code would notify about (`waftmail://new-mail`).
@@ -113,6 +117,10 @@ pub struct System {
     /// The hidden main window was let go (release.rs); the app runs on without a window
     /// until something asks for it.
     pub released: bool,
+    /// 用 Waft 发送 before the main window was there, or while the app is locked.
+    waiting_files: Vec<send_files::SendFiles>,
+    /// 用 Waft 发送 in Explorer's menu, on or off, for Settings; `None` where there is none.
+    pub explorer_menu: Option<bool>,
     _subscription: Option<waftmail_core::Subscription>,
 }
 
@@ -151,6 +159,8 @@ pub fn start(cx: &mut App, core: Option<Core>) {
         notifier: notify::system_notifier(),
         autostart: autostart::Backend::for_run(data_dir.as_deref()),
         released: false,
+        waiting_files: Vec::new(),
+        explorer_menu: explorer_menu::refresh(data_dir.as_deref(), &settings),
         _subscription: subscription,
     });
     menu::install(cx);
@@ -174,17 +184,14 @@ pub fn start(cx: &mut App, core: Option<Core>) {
     .detach();
     // At quit, whether or not there is a main window (it may have been let go, release.rs,
     // and its own quit handlers with it): what the interface saved is written and the Agent
-    // socket closes (the desktop's `RunEvent::Exit`).
+    // listener stops (the desktop's `RunEvent::Exit`).
     if let Some(core) = core.clone() {
         cx.on_app_quit(move |_| {
             if let Err(e) = core.flush_ui_values() {
                 eprintln!("[waftmail-native] could not save interface state: {e}");
             }
-            #[cfg(target_os = "macos")]
-            {
-                core.set_agent_compose_opener(None);
-                core.stop_agent_bridge();
-            }
+            core.set_agent_compose_opener(None);
+            core.stop_agent_bridge();
             async {}
         })
         .detach();
@@ -228,6 +235,22 @@ fn handle(event: SystemEvent, cx: &mut App) {
                 }
             });
         }
+        // Locked: the letter waits for the password, for which the window comes forward.
+        SystemEvent::SendFiles(files) if crate::app::lock::locked(cx) => {
+            wait_with_files(files, cx);
+            show_main(cx);
+        }
+        SystemEvent::SendFiles(files) => {
+            shell::window_shown(cx);
+            release::open(release::Then::StayHidden, cx);
+            release::when_built(cx, |cx| match main_window(cx) {
+                Some(main) => {
+                    let _ = main.handle.update(cx, |app, window, cx| app.send_files(files, window, cx));
+                }
+                // The app is still starting: once its window is there.
+                None => wait_with_files(files, cx),
+            });
+        }
         SystemEvent::Quit => quit(cx),
         SystemEvent::NewMail(news) => notify::announce(news, cx),
         // A sign-in code is mail: it stays out of sight while the app is locked.
@@ -254,6 +277,26 @@ fn handle(event: SystemEvent, cx: &mut App) {
         SystemEvent::Permission(state) => notify::set_permission(state, cx),
         SystemEvent::BadgeState(state) => notify::set_badge_state(state, cx),
         SystemEvent::AgentDraft => release::open_agent_drafts(cx),
+    }
+}
+
+fn wait_with_files(files: send_files::SendFiles, cx: &mut App) {
+    if let Some(system) = system_mut(cx) {
+        system.waiting_files.push(files);
+    }
+}
+
+/// The main window is there, or unlocked: the letters that waited for it open.
+pub fn open_waiting_files(cx: &mut App) {
+    let waiting = system_mut(cx).map(|system| std::mem::take(&mut system.waiting_files)).unwrap_or_default();
+    for files in waiting {
+        send(SystemEvent::SendFiles(files));
+    }
+}
+
+pub fn forget_waiting_files(cx: &mut App) {
+    if let Some(system) = system_mut(cx) {
+        system.waiting_files.clear();
     }
 }
 
@@ -291,6 +334,7 @@ pub fn attach_main_window(window: &mut Window, view: &Entity<WaftApp>, cx: &mut 
     if let Some(system) = system_mut(cx) {
         system.main = Some(main);
     }
+    open_waiting_files(cx);
     window.on_window_should_close(cx, |window, cx| window::should_close_main(window, cx));
     window::keep_frame(window, view, cx);
     notify::follow_activation(window, view, cx);
@@ -333,6 +377,9 @@ pub fn settings_changed(settings: &AppSettings, cx: &mut App) {
         || before.language != settings.language
     {
         shell::apply(cx, settings);
+    }
+    if before.language != settings.language {
+        explorer_menu::relabel(cx.global::<System>());
     }
     if settings.dock_badge && !before.dock_badge {
         notify::badge_turned_on(cx);

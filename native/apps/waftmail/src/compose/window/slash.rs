@@ -607,7 +607,7 @@ impl ComposeWindow {
         let mut children: Vec<AnyElement> = Vec::with_capacity(menu.shown.len() + 5);
         for (i, entry) in menu.shown.iter().enumerate() {
             if heads(&menu.shown, i) {
-                let heading = div().h(px(HEADING)).flex().items_center().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::MEDIUM);
+                let heading = div().h(px(HEADING)).flex().items_center().text_size(px(11.5)).line_height(px(15.3333)).font_weight(FontWeight::MEDIUM);
                 children.push(match inside {
                     // A family's list is headed by the way back to the menu.
                     Some(sub) => div()
@@ -671,14 +671,14 @@ impl ComposeWindow {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
-                            .line_height(px(18.))
+                            .text_size(px(13.))
+                            .line_height(px(18.72))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(entry.label.clone()),
                     )
                     .when(!entry.hint.is_empty(), |d| {
-                        d.child(div().flex_none().max_w(px(132.)).truncate().text_size(px(11.)).line_height(px(16.)).text_color(t.ink_3).child(entry.hint.clone()))
+                        d.child(div().flex_none().max_w(px(132.)).truncate().text_size(px(12.)).line_height(px(17.4545)).text_color(t.ink_3).child(entry.hint.clone()))
                     })
                     .when(matches!(entry.command, Command::Open(_)), |d| d.child(div().flex_none().ml(px(-4.)).child(icon("chevron-right", 14., t.ink_3))))
                     .when_some(saved, |d, id| {
@@ -713,7 +713,7 @@ impl ComposeWindow {
             );
         }
         let key = |text: &'static str| {
-            div().px(px(4.)).rounded(px(4.)).bg(wash).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM).text_color(t.ink_2).child(text)
+            div().px(px(4.)).rounded(px(4.)).bg(wash).text_size(px(11.)).line_height(px(16.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink_2).child(text)
         };
         let footer = div()
             .h(px(FOOTER))
@@ -723,8 +723,8 @@ impl ComposeWindow {
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(10.5))
-            .line_height(px(15.))
+            .text_size(px(11.5))
+            .line_height(px(16.4286))
             .text_color(t.ink_3)
             .child(key("↑↓"))
             .child(lang.t("选择"))

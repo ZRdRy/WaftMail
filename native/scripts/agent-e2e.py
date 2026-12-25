@@ -16,6 +16,7 @@ WAFT_BIN picks the client (default ./target/release/waftmail-native).
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -27,9 +28,10 @@ from pathlib import Path
 NATIVE = Path(__file__).resolve().parent.parent
 OUT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else sys.exit("usage: agent-e2e.py <out-dir>")
 OUT.mkdir(parents=True, exist_ok=True)
-BIN = os.environ.get("WAFT_BIN", str(NATIVE / "target/release/waftmail-native"))
+WINDOWS = sys.platform == "win32"
+BIN = os.environ.get("WAFT_BIN", str(NATIVE / ("target/release/waftmail-native" + (".exe" if WINDOWS else ""))))
 # A short directory: the socket path has to fit in 104 bytes.
-DATA = Path(tempfile.mkdtemp(prefix="wae", dir=os.environ.get("TMPDIR", "/tmp")))
+DATA = Path(tempfile.mkdtemp(prefix="wae", dir=os.environ.get("TMPDIR") or (None if WINDOWS else "/tmp")))
 assert not any(part.startswith("app.waftmail") for part in DATA.parts)
 
 checks = []
@@ -45,9 +47,9 @@ class App:
         self.lines = []
         self.proc = subprocess.Popen(
             [BIN, "--data-dir", str(DATA), "--seed", "--size", "1280x820", "--theme", "light", "--demo", "agent-e2e"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", bufsize=1,
         )
-        self.log = open(OUT / "app.log", "w")
+        self.log = open(OUT / "app.log", "w", encoding="utf-8")
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -79,6 +81,9 @@ class App:
         return found.stdout.strip().splitlines()[0] if found.returncode == 0 and found.stdout.strip() else None
 
     def capture(self, width, name):
+        """A picture of the window that wide (macOS only)."""
+        if sys.platform != "darwin":
+            return None
         wid = self.window(width)
         if wid:
             subprocess.run(["screencapture", "-x", "-o", "-l", wid, str(OUT / name)], check=True)
@@ -87,8 +92,8 @@ class App:
 
 def agent(*args, stdin=None, data=DATA):
     command = [BIN] + (["--data-dir", str(data)] if data else []) + ["agent", *args]
-    done = subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=30)
-    with open(OUT / "cli.log", "a") as log:
+    done = subprocess.run(command, input=stdin, capture_output=True, encoding="utf-8", timeout=30)
+    with open(OUT / "cli.log", "a", encoding="utf-8") as log:
         log.write(f"$ agent {' '.join(args)}  -> exit {done.returncode}\n{done.stdout}{done.stderr}\n")
     try:
         value = json.loads(done.stdout) if done.stdout.strip().startswith("{") else None
@@ -118,11 +123,12 @@ def main():
                 app.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 app.proc.kill()
-        check("the socket file is gone after quit", not (DATA / "agent" / "sock").exists())
+        if not WINDOWS:  # A named pipe there, which goes with the process.
+            check("the socket file is gone after quit", not (DATA / "agent" / "sock").exists())
         failed = [name for name, ok in checks if not ok]
         print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed; logs in {OUT}")
-        subprocess.run(["rm", "-rf", str(DATA)])
-        sys.exit(1 if failed else 0)
+        shutil.rmtree(DATA, ignore_errors=True)
+    sys.exit(1 if failed else 0)
 
 
 def run(app):
@@ -139,9 +145,10 @@ def run(app):
     app.send("on")
     state = app.wait(r"enabled=true .*listening=true")
     account = re.search(r"account=(\S+)", state).group(1)
-    check("turning access on starts the socket", (DATA / "agent" / "sock").is_socket())
-    mode = oct((DATA / "agent").stat().st_mode & 0o777)
-    check("the socket directory is private (0700)", mode == "0o700", mode)
+    if not WINDOWS:
+        check("turning access on starts the socket", (DATA / "agent" / "sock").is_socket())
+        mode = oct((DATA / "agent").stat().st_mode & 0o777)
+        check("the socket directory is private (0700)", mode == "0o700", mode)
     time.sleep(0.6)
     app.capture(1280, "page-ready.png")
 
@@ -184,7 +191,7 @@ def run(app):
         check(f"refused arguments ({args[0]}): invalid_request, exit 2", code == 2 and code_of(value) == "invalid_request", value)
     code, value, _ = agent("accounts", data=None)
     check("without --data-dir: unavailable", code == 1 and code_of(value) == "unavailable", value)
-    installed = Path.home() / "Library/Application Support/app.waftmail.desktop"
+    installed = (Path(os.environ["APPDATA"]) if WINDOWS else Path.home() / "Library/Application Support") / "app.waftmail.desktop"
     code, value, _ = agent("accounts", data=installed)
     check("the installed app's data directory is refused", code == 1 and code_of(value) == "unavailable", value)
 
@@ -222,7 +229,9 @@ def run(app):
     check("draft open: opened", code == 0 and opened["data"] == {"draftId": draft_id, "opened": True}, opened)
     app.wait(r"compose windows 1 ")
     time.sleep(1.2)
-    check("draft open: a compose window appears", app.capture(720, "compose-agent-draft.png") is not None)
+    shot = app.capture(720, "compose-agent-draft.png")
+    if sys.platform == "darwin":
+        check("draft open: a compose window appears", shot is not None)
     code, value, _ = agent("draft", "open", draft_id)
     time.sleep(0.5)
     check("draft open again: the same window comes forward", code == 0 and "compose windows 1 " in app.state())
@@ -235,20 +244,26 @@ def run(app):
     check("draft update once the window is closed: saved", code == 0, value)
     revision = value["data"]["revision"] if code == 0 else revision
 
-    # The Drafts folder shows the agent's draft.
-    app.send("close-settings")
-    app.send("drafts-folder")
-    app.wait(r"\| drafts \[")
-    time.sleep(1.0)
-    check("the Drafts list shows the agent's draft", "[draft]" in app.state(), app.state())
-    app.capture(1280, "drafts-folder.png")
-
     # Another mailbox chosen on the page: what is reachable moves with it.
     with db() as conn:
         second = conn.execute("SELECT id FROM accounts WHERE id<>? ORDER BY id LIMIT 1", (account,)).fetchone()[0]
-    app.send("reload")
-    app.wait(r"^page enabled=true")
     app.send(f"account {second}")
+    app.wait(r"account=\S+,\S+ .*saving=false")
+    with db() as conn:
+        stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
+    check("manual selection of both mailboxes remains explicit", not stored["allAccounts"] and set(stored["accountIds"]) == {account, second}, stored)
+    app.send("all")
+    app.wait(r"account=all .*saving=false")
+    with db() as conn:
+        stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
+    check("All includes future mailboxes", stored["allAccounts"] and stored["accountIds"] == [], stored)
+    time.sleep(0.6)
+    app.capture(1280, "page-all.png")
+    code, value, _ = agent("accounts")
+    check("all mailboxes are visible", code == 0 and {a["id"] for a in value["data"]["accounts"]} == {account, second}, value)
+    code, value, _ = agent("list", "--limit", "100")
+    check("combined inbox identifies both mailboxes", code == 0 and {m["accountId"] for m in value["data"]["messages"]} == {account, second}, value)
+    app.send(f"account {account}")
     app.wait(rf"account={second} .*saving=false")
     code, value, _ = agent("read", target["messageId"])
     check("after choosing another mailbox, the first one's mail is not_found", code == 1 and code_of(value) == "not_found", value)
@@ -267,7 +282,15 @@ def run(app):
     check("revoked: unavailable", code == 1 and code_of(value) == "unavailable", value)
     with db() as conn:
         stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
-    check("stored access is off", stored == {"enabled": False, "accountId": stored.get("accountId"), "allowDrafts": False}, stored)
+    check("stored access is off", stored == {"enabled": False, "allAccounts": False, "accountIds": [second], "allowDrafts": False}, stored)
+
+    # The Drafts folder shows the agent's draft.
+    app.send("close-settings")
+    app.send("drafts-folder")
+    app.wait(r"\| drafts \[")
+    time.sleep(1.0)
+    check("the Drafts list shows the agent's draft", "[draft]" in app.state(), app.state())
+    app.capture(1280, "drafts-folder.png")
 
 
 if __name__ == "__main__":

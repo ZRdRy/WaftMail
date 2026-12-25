@@ -1171,7 +1171,7 @@ function settingsAnswer(command: string, options: MountOptions, args: Record<str
     case "get_agent_access": {
       const on = options.demo === "settings-agent-on" || options.demo === "settings-agent-ready";
       return {
-        enabled: on, accountId: on ? accounts[0]?.id ?? null : null, allowDrafts: on,
+        enabled: on, allAccounts: false, accountIds: on && accounts.length ? [accounts[0].id] : [], allowDrafts: on,
         listening: options.demo === "settings-agent-ready",
         command: "'/Applications/Waft.app/Contents/MacOS/Waft' agent",
       };

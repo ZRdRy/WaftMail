@@ -676,7 +676,7 @@ impl WaftApp {
         let copy_icon = if copied { icon("check", 14., t.green) } else { icon("copy", 14., t.ink) };
         // Both as wide as the widest label either shows (已复制 too), an icon and its gap, the
         // padding and the border: copying changes no sizes. The title wraps instead of them.
-        let least = px(labels_width(window, &[&lang.t("复制源码"), &lang.t("已复制"), &lang.t("下载 .eml")], 12., FontWeight::MEDIUM) + 42.);
+        let least = px(labels_width(window, &[&lang.t("复制源码"), &lang.t("已复制"), &lang.t("下载 .eml")], 13., FontWeight::MEDIUM) + 42.);
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -757,7 +757,7 @@ impl WaftApp {
                     .pl(px(16.))
                     .pr(px(16.))
                     .font_family(MONO)
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     // `leading-[1.6]`: 18.4px as WebKit keeps it, in 1/64 px units rounded down
                     // (LayoutUnit), 18.390625. With 18.4 every line sat 0.009px lower than
                     // WebKit's, and from the ninth line on some rounded to the next pixel row.

@@ -43,8 +43,8 @@ impl Render for Tip {
             .bg(t.surface_elevated)
             .px(px(8.))
             .py(px(4.))
-            .text_size(px(11.))
-            .line_height(px(16.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
             // GPUI sizes a tooltip to its min-content width, where Chinese breaks after every

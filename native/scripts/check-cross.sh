@@ -5,7 +5,10 @@
 # and resource compiler, which a `cargo check` never links. Writes target/cross-status.txt
 # ("compiles" or the failing files per target).
 #   scripts/check-cross.sh
+#   scripts/check-cross.sh -p waftmail-native --no-default-features --features production-identity
+#     (what goes into an installer: without the test drivers)
 set -eu
+what="${*:--p waftmail-native -p waftmail-core --tests}"
 cd "$(dirname "$0")/.."
 cross="$(pwd)/scripts/cross"
 dir="$HOME/.cargo/targets/WaftMail-native-crosscheck"
@@ -20,7 +23,7 @@ mkdir -p "$ssl/include/openssl" "$ssl/lib" target
 # of gpui_renderer_d3d11 compiles its shaders with fxc.exe, which only runs on Windows.
 check() {
   CARGO_TARGET_DIR="$dir" lockf -k target/.cross.lock nice -n 19 "$stock_cargo" check --locked $2 \
-    --target "$1" -p waftmail-native -p waftmail-core --tests --message-format short 2>&1
+    --target "$1" $what --message-format short 2>&1
 }
 
 linux_status=0

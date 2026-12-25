@@ -517,7 +517,7 @@ impl WaftApp {
         let issue = state.error.clone().or_else(|| state.step.is_none().then(|| state.status.as_ref().and_then(|s| s.issue.clone())).flatten());
         if let Some(issue) = issue {
             section = section.child(
-                div().break_words().px(px(16.)).pb(px(8.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(lang.diagnostic(&issue)),
+                div().break_words().px(px(16.)).pb(px(8.)).text_size(px(12.)).line_height(px(18.)).text_color(t.amber).child(lang.diagnostic(&issue)),
             );
         }
 
@@ -547,8 +547,8 @@ impl WaftApp {
                             .items_center()
                             .gap(px(10.))
                             .py(px(8.))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .text_size(px(13.))
+                            .line_height(px(19.5))
                             .text_color(t.ink)
                             .child(check_box(t, checked).when(busy, |d| d.opacity(0.5)))
                             .child(
@@ -602,7 +602,7 @@ impl WaftApp {
                             let (eye, eye_tip) = if state.revealed { ("eye-off", "隐藏密钥") } else { ("eye", "显示密钥") };
                             let (copy, copy_tip) = if state.copied { ("check", "已复制") } else { ("copy", "复制") };
                             body = body
-                                .child(div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("保存恢复密钥")))
+                                .child(div().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("保存恢复密钥")))
                                 .child(note_text(t, lang.t("请将密钥保存在密码管理器或离线备份中，新电脑恢复邮箱时需要它。")))
                                 .child(
                                     div()
@@ -622,8 +622,8 @@ impl WaftApp {
                                                 .flex()
                                                 .items_center()
                                                 .overflow_hidden()
-                                                .text_size(px(12.))
-                                                .line_height(px(18.))
+                                                .text_size(px(13.))
+                                                .line_height(px(19.5))
                                                 .text_color(t.ink)
                                                 .whitespace_nowrap()
                                                 .child(shown),
@@ -646,8 +646,8 @@ impl WaftApp {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(11.5))
-                                        .line_height(px(17.25))
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
                                         .text_color(t.ink)
                                         .child(check_box(t, state.saved_key).when(busy, |d| d.opacity(0.5)))
                                         .child(lang.t("我已保存恢复密钥"))
@@ -727,7 +727,7 @@ impl WaftApp {
                         .gap(px(8.))
                         .px(px(16.))
                         .pb(px(12.))
-                        .child(div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("邮箱恢复结果")))
+                        .child(div().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("邮箱恢复结果")))
                         .child(self.credential_outcomes(&state.result))
                         .child(buttons().child(
                             press_button(t, "cred-done", lang.t("完成"), None, Variant::Ghost, Size::Sm, false, None, false)
@@ -781,8 +781,8 @@ impl WaftApp {
                     .gap_x(px(12.))
                     .gap_y(px(2.))
                     .py(px(8.))
-                    .text_size(px(11.5))
-                    .line_height(px(17.25))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .child(div().min_w_0().break_all().text_color(t.ink).child(row.email.clone()))
                     .child(
                         div()

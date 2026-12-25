@@ -64,9 +64,15 @@ impl ComposeWindow {
         if let Some(ai) = demo.split('+').find(|p| p.starts_with("ai-")) {
             self.run_ai_demo(ai, window, cx);
         }
+        // A folder from another start being packed, after any other part: `attachments+packing`.
+        if demo.split('+').any(|p| p == "packing") {
+            self.show_packing("项目资料.zip");
+        }
         match part_of(demo) {
             #[cfg(all(target_os = "windows", feature = "e2e-drivers"))]
             "explorer-files" => self.watch_explorer_files(window, cx),
+            #[cfg(all(target_os = "windows", feature = "e2e-drivers"))]
+            "ime-keys" => self.check_ime_keys(window, cx),
             "quote" => self.quote_expanded = true,
             "cc" => {
                 self.show_field(1, window, cx);
@@ -156,6 +162,59 @@ impl ComposeWindow {
             "send-as-is" => self.send_accepting(window, cx),
             _ => {}
         }
+    }
+
+    /// The messages an input method's composition comes with, posted to the window's queue as
+    /// Windows posts them, and the keys that choose a word in it (#142): Enter and Backspace
+    /// change the body before and after, and not while a word is being composed.
+    #[cfg(all(target_os = "windows", feature = "e2e-drivers"))]
+    fn check_ime_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::time::Duration;
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CHAR, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP};
+
+        const BACKSPACE: (usize, isize) = (0x08, 0x0e);
+        const ENTER: (usize, isize) = (0x0d, 0x1c);
+        const DOWN: (usize, isize) = (0x28, 0x150);
+        /// `VK_PROCESSKEY`: a key an input method has taken.
+        const TAKEN: (usize, isize) = (0xe5, 0x1c);
+
+        self.focus_body(window, cx);
+        let hwnd = crate::system::window::native_hwnd(window);
+        let post = move |message: u32, wparam: usize, lparam: isize| unsafe {
+            PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(wparam), LPARAM(lparam)).expect("post a message");
+        };
+        let press = move |(key, scan): (usize, isize)| {
+            post(WM_KEYDOWN, key, 1 | (scan << 16));
+            post(WM_KEYUP, key, 1 | (scan << 16) | (0b11 << 30));
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let mut body = async |cx: &mut gpui::AsyncWindowContext| {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                this.read_with(cx, |view, cx| view.editor.read(cx).html()).expect("compose window closed")
+            };
+            body(cx).await;
+            post(WM_CHAR, 'a' as usize, 1);
+            post(WM_CHAR, 'b' as usize, 1);
+            let typed = body(cx).await;
+            press(ENTER);
+            let entered = body(cx).await;
+            press(BACKSPACE);
+            let back = body(cx).await;
+            println!("[ime-e2e] keys reach the body {}", typed.contains("ab") && entered != typed && back == typed);
+            post(WM_IME_STARTCOMPOSITION, 0, 0);
+            for key in [ENTER, BACKSPACE, DOWN, TAKEN] {
+                press(key);
+            }
+            println!("[ime-e2e] composing keeps them from it {}", body(cx).await == typed);
+            post(WM_IME_ENDCOMPOSITION, 0, 0);
+            press(BACKSPACE);
+            let after = body(cx).await;
+            println!("[ime-e2e] then they reach it again {}", !after.contains("ab") && after.contains('a'));
+            println!("[ime-e2e] done");
+            std::process::exit(0);
+        })
+        .detach();
     }
 
     /// Observe the actual editor and in-memory draft while scripts/ci/explorer-files.ps1

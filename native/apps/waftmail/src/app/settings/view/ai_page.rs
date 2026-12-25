@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, AnimationExt, AnyElement, Context, Div, Entity, FontWeight, Rgba, Window};
 
-use super::{card, LABEL_LINE};
+use super::card;
 use crate::app::settings::ai::{key_page, AiDetail, AiPane, AI_PRESETS};
 use crate::app::settings::field::Field;
 use crate::app::WaftApp;
-use crate::compose::exact::{exact_box, text_width};
+use crate::compose::exact::text_width;
 use crate::motion::{Spring, SpringConfig, EASE_APPLE};
 use crate::theme::shadows;
 use crate::widgets::{icon, tabular_nums};
@@ -70,7 +70,7 @@ impl WaftApp {
         let current = self.settings.ai.page.as_ref().map_or(AiPane::Assistant, |p| p.pane);
         let tabs = [(AiPane::Assistant, lang.t("AI 模型"), assistant_on), (AiPane::Decision, lang.t("决策模型"), decision_on)];
         // `px-3`, the label, `gap-1.5` and the 6px dot.
-        let widths: Vec<f32> = tabs.iter().map(|(_, label, _)| 12. + text_width(window, label, 12., FontWeight::MEDIUM) + 6. + 6. + 12.).collect();
+        let widths: Vec<f32> = tabs.iter().map(|(_, label, _)| 12. + text_width(window, label, 13., FontWeight::MEDIUM) + 6. + 6. + 12.).collect();
         let index = tabs.iter().position(|(p, _, _)| *p == current).unwrap_or(0);
         let left: f32 = widths[..index].iter().map(|w| w + 2.).sum();
         let width = widths[index];
@@ -95,13 +95,13 @@ impl WaftApp {
             div()
                 .id(if pane == AiPane::Assistant { "ai-pane-assistant" } else { "ai-pane-decision" })
                 .w(px(width))
-                .h(px(26.))
+                .h(px(30.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .px(px(12.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .text_color(if active { t.ink } else { t.ink_2 })
@@ -134,7 +134,7 @@ impl WaftApp {
                         .top(px(2.))
                         .left(px(2. + x))
                         .w(px(w))
-                        .h(px(26.))
+                        .h(px(30.))
                         .rounded_full()
                         .border_1()
                         .border_color(t.border)
@@ -182,14 +182,14 @@ impl WaftApp {
         ))]
     }
 
-    /// A feature page: the way back, its title and line, and its settings.
+    /// A feature page: the way back, its title, and its settings.
     fn ai_detail_page(&self, detail: AiDetail, measuring: bool, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let (title, line) = match detail {
-            AiDetail::Reply => ("AI 回复", "起草回复时可选的快捷回复、语气，以及每次都要遵守的要求"),
-            AiDetail::Todos => ("待办提取", "什么时候提取待办，以及按什么规则提取"),
+        let title = match detail {
+            AiDetail::Reply => "AI 回复",
+            AiDetail::Todos => "待办提取",
         };
         let Some(page) = self.settings.ai.page.as_ref() else { return Vec::new() };
         let button = page.button(None);
@@ -201,15 +201,15 @@ impl WaftApp {
             .relative()
             .child(gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .ml(px(-6.))
-            .h(px(28.))
+            .h(px(32.))
             .flex()
             .items_center()
             .gap(px(2.))
             .pl(px(4.))
             .pr(px(8.))
             .rounded(px(7.))
-            .text_size(px(12.5))
-            .line_height(px(18.75))
+            .text_size(px(13.))
+            .line_height(px(19.5))
             .text_color(BACK_BLUE)
             .hover(|s| s.bg(p.control))
             .child(icon("chevron-left", 16., BACK_BLUE))
@@ -225,15 +225,11 @@ impl WaftApp {
             .child(div().flex().child(back))
             .child(
                 div()
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .line_height(px(25.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                            .child(lang.t(title)),
-                    )
-                    .child(div().mt(px(2.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(lang.t(line))),
+                    .text_size(px(17.))
+                    .line_height(px(25.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(lang.t(title)),
             );
         match detail {
             AiDetail::Reply => std::iter::once(head).chain(self.ai_reply_blocks(measuring, window, cx)).collect(),
@@ -256,7 +252,7 @@ impl WaftApp {
                 Some(self.toggle_row(
                     "ai-enabled",
                     "启用 AI 智能助手",
-                    Some("支持钓鱼语义深检、一键智能回复与协同润色"),
+                    None,
                     page.enabled,
                     |app, on, cx| app.set_ai_enabled(on, cx),
                     cx,
@@ -275,19 +271,9 @@ impl WaftApp {
         let presets: Vec<(String, String)> = AI_PRESETS.iter().map(|(id, label, _, _)| ((*id).to_owned(), (*label).to_owned())).collect();
         let preset_row = self.select_row("ai-preset", "服务商预设", None, presets, &page.preset, window, cx);
 
-        // A `<label>` on its own line (see translation_page.rs: a 20px line in WebKit).
+        // On the same line as the key's label beside it.
         let plain_label = |text: String| {
-            div().relative().child(exact_box(0., 20.)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .line_height(px(LABEL_LINE - 2.))
-                    .text_color(t.ink_3)
-                    .child(text),
-            )
+            div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).whitespace_nowrap().child(text)
         };
         let input = |field: &Entity<Field>, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
@@ -305,8 +291,8 @@ impl WaftApp {
         let preset = page.preset.as_str();
         let local_hint = matches!(preset, "custom" | "ollama").then(|| {
             div()
-                .text_size(px(11.))
-                .line_height(px(15.125))
+                .text_size(px(12.))
+                .line_height(px(16.5))
                 .text_color(t.ink_3)
                 .child(lang.tf("本机模型可用 HTTP（例如 {0}），局域网和远程模型需用 HTTPS。", &["http://localhost:11434/v1"]))
         });
@@ -325,13 +311,13 @@ impl WaftApp {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(lang.t("API 密钥")))
+            .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("API 密钥")))
             .when(saved.has_api_key, |d| {
                 d.child(
                     div()
                         .id("ai-clear-key")
-                        .text_size(px(11.))
-                        .line_height(px(16.5))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(t.red)
                         .hover(|s| s.underline())
                         .child(lang.t("清除密钥"))
@@ -349,8 +335,8 @@ impl WaftApp {
                     .items_center()
                     .gap(px(2.))
                     .text_center()
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(px(12.))
+                    .line_height(px(17.4545))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.accent_text)
                     .hover(|s| s.underline())
@@ -373,8 +359,8 @@ impl WaftApp {
                 .py(px(8.))
                 .bg(bg)
                 .text_color(color)
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -394,16 +380,14 @@ impl WaftApp {
                     )
                 })
         });
-        // `PressButton variant="subtle" size="sm"`, which here may shrink as a flex item does:
-        // English's line and label are too long for one row, so both give way and the label
-        // breaks onto two lines (the box stays 28px tall), as in WebKit.
+        // `PressButton variant="subtle" size="sm"`. The hint beside it gives way, so the label
+        // stays on one line in every language.
         let test_label = lang.t(if page.testing { "测试中…" } else { "测试连接" });
         let test_button = div()
             .id("ai-test")
-            .min_w_0()
-            .flex_basis(px(text_width(window, &test_label, 12., FontWeight::MEDIUM) + 22.))
-            .h(px(28.))
-            .px(px(10.))
+            .flex_none()
+            .h(px(32.))
+            .px(px(12.))
             .flex()
             .items_center()
             .justify_center()
@@ -414,7 +398,7 @@ impl WaftApp {
             .text_color(t.ink)
             .hover(|s| s.bg(t.wash_strong))
             .when(page.testing, |d| d.opacity(0.45))
-            .child(div().min_w_0().text_center().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child(test_label))
+            .child(div().whitespace_nowrap().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).child(test_label))
             .when(!page.testing, |b| b.on_click(cx.listener(|app, _, _, cx| app.test_ai(None, cx))));
         let footer = div()
             .pt(px(2.))
@@ -424,9 +408,10 @@ impl WaftApp {
             .gap(px(8.))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.ink_3)
                     .child(lang.t(if page.saving > 0 { "保存中…" } else { "粘贴密钥后会自动测试并保存，修改即生效" })),
             )
@@ -467,7 +452,7 @@ impl WaftApp {
                         .flex_1()
                         .min_w_0()
                         .child(div().text_size(px(13.)).line_height(px(17.875)).text_color(t.ink).child(title))
-                        .child(div().mt(px(2.)).truncate().text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_3).child(summary)),
+                        .child(div().mt(px(2.)).truncate().text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_3).child(summary)),
                 )
                 .child(
                     div()
@@ -492,7 +477,6 @@ impl WaftApp {
                     .text_color(t.ink)
                     .child(lang.t("AI 功能")),
             )
-            .child(div().mt(px(2.)).text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t("点进去设置每项功能怎么做")))
             .into_any_element();
         let (reply_summary, todo_summary) = (self.ai_reply_summary(), self.ai_todo_summary());
         let features = card(

@@ -44,7 +44,8 @@ pub(crate) enum Variant {
     Danger,
 }
 
-/// `PressButton`'s text sizes: sm (`h-7 px-2.5 text-[12px]`) and md (`h-8 px-3 text-[13px]`).
+/// The buttons' sizes: 32px tall with 13px text, and 34px with 14px, as a dialog's
+/// (`widgets::dialog_button`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Size {
     Sm,
@@ -71,8 +72,8 @@ pub(crate) fn press_button(
     disabled: bool,
 ) -> Stateful<Div> {
     let (height, side, text, line) = match size {
-        Size::Sm => (28., 10., 12., 18.),
-        Size::Md => (32., 12., 13., 19.5),
+        Size::Sm => (32., 12., 13., 19.5),
+        Size::Md => (34., 14., 14., 21.),
     };
     let side = pad.unwrap_or(side);
     div()
@@ -102,7 +103,7 @@ pub(crate) fn press_button(
         .child(label)
 }
 
-/// `PressButton size="icon"`: a 28px square, ghost unless `color` says otherwise, with the
+/// A button that is only an icon: a 32px square, ghost unless `color` says otherwise, with the
 /// tooltip that also names it.
 pub(crate) fn icon_button(
     t: &'static Theme,
@@ -118,7 +119,7 @@ pub(crate) fn icon_button(
     div()
         .id(id)
         .flex_none()
-        .size(px(28.))
+        .size(px(32.))
         .flex()
         .items_center()
         .justify_center()

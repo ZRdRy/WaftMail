@@ -7,8 +7,7 @@ use waftmail_core::models::AppSettings;
 use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 
-/// A page of the dialog (`NavId`), in the order of its navigation list. `Agent` is listed on
-/// the Mac only in the desktop app (`USES_DOCK && isTauri()`), which this client always is.
+/// A page of the dialog (`NavId`), in the order of its navigation list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     General,
@@ -347,13 +346,13 @@ pub fn shortcut_pairs(preset: &str) -> Vec<(&'static str, &'static str)> {
     pairs
 }
 
-/// The 关闭窗口后继续在后台收信 and 启动时最小化到后台 descriptions on the Mac: the menu bar
-/// icon in lightweight mode, the Dock icon otherwise.
-pub fn background_descriptions(in_menu_bar: bool) -> (&'static str, &'static str) {
+/// The 关闭窗口后继续在后台收信 description on the Mac: the menu bar icon in lightweight mode,
+/// the Dock icon otherwise.
+pub fn background_description(in_menu_bar: bool) -> &'static str {
     if in_menu_bar {
-        ("点击关闭按钮只隐藏窗口，点菜单栏中的 Waft 图标即可重新打开", "启动时不弹出主窗口，需要时点击菜单栏图标打开")
+        "点击关闭按钮只隐藏窗口，点菜单栏中的 Waft 图标即可重新打开"
     } else {
-        ("点击关闭按钮只隐藏窗口，点程序坞中的 Waft 图标即可重新打开", "启动时不弹出主窗口，需要时点击程序坞图标打开")
+        "点击关闭按钮只隐藏窗口，点程序坞中的 Waft 图标即可重新打开"
     }
 }
 

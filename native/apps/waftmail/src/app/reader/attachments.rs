@@ -453,7 +453,7 @@ impl WaftApp {
         let close = press_button(t, "preview-close", lang.t("关闭"), None, Variant::Ghost, Size::Sm, false, None, false)
             .on_click(cx.listener(|app, _, window, cx| app.run_file_action(FileAction::ClosePreview, window, cx)));
         // Around a label: the icon and its gap, the padding and the border.
-        let least = px(labels_width(window, &[&lang.t("保存至下载"), &lang.t("打开文件")], 12., FontWeight::MEDIUM) + 42.);
+        let least = px(labels_width(window, &[&lang.t("保存至下载"), &lang.t("打开文件")], 13., FontWeight::MEDIUM) + 42.);
         let save = {
             let attachment = attachment.clone();
             press_button(t, "preview-save", lang.t("保存至下载"), Some(icon("download", 14., t.ink).into_any_element()), Variant::Subtle, Size::Sm, false, None, busy)
@@ -511,8 +511,8 @@ impl WaftApp {
             )
             .child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_3)
                     .child(format!("{} · {}", attachment.mime_type, format_bytes(attachment.size))),
             )

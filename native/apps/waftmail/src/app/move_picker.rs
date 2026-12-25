@@ -310,8 +310,8 @@ impl WaftApp {
                 .px(px(10.))
                 .pt(px(6.))
                 .pb(px(4.))
-                .text_size(px(10.5))
-                .line_height(px(15.75))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
                 .font_weight(FontWeight::SEMIBOLD)
                 .letter_spacing(px(0.525))
                 .text_color(t.ink_3)
@@ -342,10 +342,10 @@ impl WaftApp {
                         .flex_col()
                         .child(div().truncate().child(option.name.clone()))
                         .children(option.mailbox.clone().map(|m| {
-                            div().truncate().text_size(px(10.5)).line_height(px(15.75)).text_color(t.ink_3).child(m)
+                            div().truncate().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(m)
                         })),
                 )
-                .when(lit, |d| d.child(div().text_size(px(11.)).line_height(px(16.5)).font_family(MONO).text_color(t.ink_3).child("↵")))
+                .when(lit, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).font_family(MONO).text_color(t.ink_3).child("↵")))
                 .on_mouse_move(cx.listener(move |app, _, _, cx| {
                     if let Some(p) = app.moves.picker.as_mut() {
                         if p.active != shown {
@@ -364,8 +364,8 @@ impl WaftApp {
                     .py(px(24.))
                     .flex()
                     .justify_center()
-                    .text_size(px(12.5))
-                    .line_height(px(18.75))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_3)
                     .child(lang.t("没有匹配的文件夹"))
                     .into_any_element(),
@@ -404,8 +404,8 @@ impl WaftApp {
                         .bg(t.accent_soft)
                         .px(px(8.))
                         .py(px(2.))
-                        .text_size(px(11.))
-                        .line_height(px(16.5))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .font_features(tabular_nums())
                         .text_color(t.accent_text)
@@ -421,14 +421,14 @@ impl WaftApp {
             .flex()
             .items_center()
             .justify_end()
-            .text_size(px(11.))
-            .line_height(px(16.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
             .text_color(t.ink_3)
             .child({
                 // At its exact width, so the right-aligned line starts where WebKit's does
                 // (GPUI rounds a text element's width up to a whole pixel).
                 let keys = lang.t("↑↓ 选择 · ↵ 移动 · ESC 关闭");
-                let width = text_width(window, &keys, 11., FontWeight::NORMAL);
+                let width = text_width(window, &keys, 12., FontWeight::NORMAL);
                 div()
                     .flex_none()
                     .flex()

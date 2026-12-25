@@ -375,7 +375,7 @@ impl WaftApp {
             _subscriptions: subscriptions,
         });
         // 待办提取's rules field.
-        let rules_style = super::field::FieldStyle { line_height: 12.5 * 1.625, ..style };
+        let rules_style = super::field::FieldStyle { line_height: 13. * 1.625, ..style };
         let placeholder = self.lang.t("例如：只提取需要我本人去做的事；忽略营销和系统通知；有截止时间的写明日期");
         let saved = self.settings.values.todo_rules.clone();
         let rules = cx.new(|cx| {

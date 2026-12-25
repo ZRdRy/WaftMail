@@ -1,7 +1,9 @@
 use super::{cli, mail, Access, Failure, Request, RequestFrame};
 use crate::{commands::persist_draft, db::Database};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
 const DEMO: &str = "demo-waftmail";
@@ -17,7 +19,8 @@ fn fixture() -> Database {
 fn grant(db: &Database, account_id: &str, allow_drafts: bool) {
     db.save_agent_access(&Access {
         enabled: true,
-        account_id: Some(account_id.into()),
+        all_accounts: false,
+        account_ids: vec![account_id.into()],
         allow_drafts,
     })
     .unwrap();
@@ -50,6 +53,49 @@ fn failure(result: Result<mail::Action, Failure>) -> &'static str {
         Err(error) => error.code,
         Ok(_) => panic!("expected a rejected request"),
     }
+}
+
+#[test]
+fn all_mailboxes_tracks_new_accounts_but_a_selection_does_not() {
+    let db = fixture();
+    let all = Access {
+        enabled: true,
+        all_accounts: true,
+        ..Access::default()
+    };
+    db.save_agent_access(&all).unwrap();
+    let accounts = || {
+        data(mail::handle(&db, Request::Accounts, |_| false))["accounts"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(accounts(), 1);
+    let mut other = db.get_account(DEMO).unwrap().unwrap();
+    other.id = "second".into();
+    other.email = "second@example.invalid".into();
+    db.insert_account(&other).unwrap();
+    assert_eq!(accounts(), 2);
+    let selected = Access {
+        enabled: true,
+        account_ids: vec![DEMO.into(), other.id.clone()],
+        ..Access::default()
+    };
+    db.save_agent_access(&selected).unwrap();
+    other.id = "third".into();
+    other.email = "third@example.invalid".into();
+    db.insert_account(&other).unwrap();
+    assert_eq!(accounts(), 2);
+    db.save_agent_access(&all).unwrap();
+    assert_eq!(accounts(), 3);
+
+    db.save_agent_access(&selected).unwrap();
+    db.delete_account("second").unwrap();
+    other.id = "second".into();
+    other.email = "second@example.invalid".into();
+    db.insert_account(&other).unwrap();
+    assert_eq!(accounts(), 1);
+    assert_eq!(db.agent_access().unwrap().account_ids, vec![DEMO]);
 }
 
 #[test]
@@ -218,6 +264,7 @@ fn rejects_sending_account_overrides_and_invalid_input() {
     .is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_is_private_and_only_reclaims_a_stale_listener() {
     let base = std::env::var_os("SSD_DEV_TMP_DIR")

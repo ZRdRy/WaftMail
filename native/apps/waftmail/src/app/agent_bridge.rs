@@ -1,8 +1,8 @@
 //! The local Agent bridge in the window (`src-tauri/src/agent`, run by waftmail-core): what the
 //! desktop's `run()` does for it, and the window's part of `draft open`.
 //!
-//! - At launch the socket starts if access was left on (`Bridge::restore`), and at quit it
-//!   closes and its file goes (`Bridge::stop` on `RunEvent::Exit`).
+//! - At launch the listener starts if access was left on (`Bridge::restore`), and at quit it
+//!   stops (`Bridge::stop` on `RunEvent::Exit`).
 //! - `draft open` opens the agent's draft in a compose window, as the desktop's
 //!   `open_compose_window` does with the same payload (the stored draft, `mode` "reply"); a
 //!   window already editing it comes forward. Compose windows tell the bridge which drafts
@@ -20,7 +20,6 @@ use super::WaftApp;
 
 impl WaftApp {
     /// `agent::Bridge::restore` (the desktop's setup) and `stop` at quit, for the mail database.
-    #[cfg(target_os = "macos")]
     pub(super) fn start_agent_bridge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use futures::StreamExt;
         let Some(core) = self.mailbox.core.clone() else { return };
@@ -39,7 +38,7 @@ impl WaftApp {
         })
         .detach();
         // The seeded sample mailbox runs no mail code, so nothing else listens for the event a
-        // saved draft sends. Only while the socket is open: with access off the sample mailbox
+        // saved draft sends. Only while the listener is running: with access off the sample mailbox
         // behaves as it did before (its own commands' events stay unheard).
         if !core.mail_started() {
             let mut events = core.events();
@@ -59,7 +58,7 @@ impl WaftApp {
             .detach();
         }
         // Once per run, as the desktop's setup restores it: a main window built again after
-        // it was let go in the background (src/system/release.rs) keeps the socket as it is.
+        // it was let go in the background (src/system/release.rs) keeps the listener as it is.
         static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !RESTORED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             let restoring = core.clone();
@@ -78,12 +77,8 @@ impl WaftApp {
         .detach();
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn start_agent_bridge(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
-
     /// `open_compose_window` with the agent's draft: `openCompose` of the stored request, as a
     /// reply (`mode` from the payload), without adding the signature again.
-    #[cfg(target_os = "macos")]
     pub(super) fn open_agent_draft(&mut self, request: waftmail_core::AgentDraftOpen, window: &mut Window, cx: &mut Context<Self>) {
         use crate::compose::{ComposeMode, ComposePartial};
         let draft = match request.request() {
@@ -147,7 +142,7 @@ impl WaftApp {
             Some(s) => format!(
                 "enabled={} account={} drafts={} listening={} saving={}",
                 s.access.enabled,
-                s.access.account_id.as_deref().unwrap_or("-"),
+                if s.access.all_accounts { "all".to_owned() } else if s.access.account_ids.is_empty() { "-".to_owned() } else { s.access.account_ids.join(",") },
                 s.access.allow_drafts,
                 s.listening,
                 self.settings.agent.saving
@@ -169,17 +164,17 @@ impl WaftApp {
     fn agent_demo_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         use waftmail_core::AgentAccess;
         // What the page's switches send (settings/agent.rs): the chosen mailbox, or the first.
-        let current = self.settings.agent.status.as_ref().map(|s| s.access.clone()).unwrap_or_default();
-        let account = current.account_id.clone().or_else(|| self.mailbox.accounts.first().map(|a| a.id.clone()));
-        let drafts = current.allow_drafts;
+        let mut current = self.settings.agent.status.as_ref().map(|s| s.access.clone()).unwrap_or_default();
+        if !current.all_accounts && current.account_ids.is_empty() {
+            current.account_ids.extend(self.mailbox.accounts.first().map(|a| a.id.clone()));
+        }
         match command {
-            // The switches: 允许本机 Agent 访问 and 允许保存回复草稿.
-            "on" => self.save_agent_access(AgentAccess { enabled: true, account_id: account, allow_drafts: drafts }, cx),
-            "off" => self.save_agent_access(AgentAccess { enabled: false, account_id: account, allow_drafts: drafts }, cx),
-            "drafts-on" => self.save_agent_access(AgentAccess { enabled: true, account_id: account, allow_drafts: true }, cx),
-            "drafts-off" => self.save_agent_access(AgentAccess { enabled: true, account_id: account, allow_drafts: false }, cx),
-            // 授权邮箱, by id.
-            command if command.starts_with("account ") => self.choose_agent_account(command["account ".len()..].to_owned(), cx),
+            "on" | "off" => self.save_agent_access(AgentAccess { enabled: command == "on", ..current }, cx),
+            "drafts-on" | "drafts-off" => self.save_agent_access(AgentAccess {
+                enabled: true, allow_drafts: command == "drafts-on", ..current
+            }, cx),
+            "all" => self.toggle_agent_account(None, cx),
+            command if command.starts_with("account ") => self.toggle_agent_account(Some(&command["account ".len()..]), cx),
             // The page as it opens again.
             "reload" => self.load_agent_access(cx),
             "close-settings" => self.close_settings(window, cx),

@@ -10,13 +10,13 @@
 
 | 项目 | 数量 / 结论 |
 | --- | --- |
-| `#[tauri::command]` | **123** 个，定义与 `lib.rs` 的 `generate_handler!` 注册一一对应。`agent::get_agent_access` 和 `save_agent_access` 只在 macOS 注册 |
+| `#[tauri::command]` | **123** 个，定义与 `lib.rs` 的 `generate_handler!` 注册一一对应。`agent::get_agent_access` 和 `save_agent_access` 在 macOS、Windows 和 Linux 注册 |
 | 命令线程模型 | 16 个同步 `fn`，Tauri 在**主线程**执行（下表标「主」）。58 个 `#[tauri::command(async)]` 同步 `fn`，在阻塞线程池执行（标「池」）。49 个 `async fn`，在 Tauri 的 tokio 运行时执行（标「异」） |
 | 前端调用方式 | 114 个经 `src/lib/tauri.ts` 的 `api.*` 调用。4 个更新命令在 `src/hooks/useDesktopUpdater.ts` 里直接 `invoke`。`ai_cancel` 经 `src/lib/aiStream.ts` 调用 |
 | 前端没有调用的命令 | 4 个：`update_account_profile`（没有 `api` 包装）、`send_message`、`allow_image_sender`、`get_cached_security_analysis`（有包装，但没有调用方） |
 | Rust → 前端事件 | 12 个事件名，47 处 `emit` / `emit_to`。另有 2 个前端窗口之间的事件，以及 1 条 `tauri::ipc::Channel` 流（AI 输出） |
 | Rust 侧事件监听 | 2 处 `listen_any("waftmail://data-changed")`：`tray::track_unread`（Windows / Linux）和 `menu_bar::setup`（macOS） |
-| `app.manage(...)` 的全局状态 | `ComposeWindows`、`MainWindow`、`StartupIssue`（仅在启动失败时）、`WebDavSync`、`AppState { db }`、`agent::Bridge`（macOS）、`menu_bar::MenuBar`（macOS）、`tray::TrayMenu`（Windows / Linux） |
+| `app.manage(...)` 的全局状态 | `ComposeWindows`、`MainWindow`、`StartupIssue`（仅在启动失败时）、`WebDavSync`、`AppState { db }`、`agent::Bridge`、`menu_bar::MenuBar`（macOS）、`tray::TrayMenu`（Windows / Linux） |
 | Tauri 插件 | `opener`、`notification`（全平台）；`single-instance`（Windows / Linux）；`updater` + `process`（macOS / Windows） |
 | 窗口 | `main`（配置文件中定义）、`compose-<n>`（动态创建）。另有两个 ObjC 绘制的 `NSPanel`：刘海验证码面板 `sign_in_notch/notch.m` 和菜单栏气泡 `menu_bar/item.m`。它们不是 Tauri 窗口 |
 | 后端源码 | `src-tauri/src` 下 `.rs` 共 53,327 行（含 5,372 行 `reliability_tests.rs` 等测试），另有 4 个 ObjC 文件共 868 行。Rust 测试 386 个，都不依赖 `tauri::test` / `MockRuntime` |
@@ -29,7 +29,7 @@
 
 原生版的 `main` 需要按同样的顺序重现这些步骤，否则会丢失已有的保证。
 
-1. `tauri::generate_context!()`。在 macOS 上先执行 `agent::cli::run_if_requested(identifier)`：如果以 `Waft agent …` 启动，CLI 走 Unix socket 后直接 `exit`，不启动 UI。
+1. `tauri::generate_context!()`。先执行 `agent::cli::run_if_requested(identifier)`：如果以 `Waft agent …` 启动，CLI 走 Unix socket 或 Windows 命名管道后直接 `exit`，不启动 UI。
 2. 安装 rustls 的 `ring` 默认 provider。用 `tracing_subscriber` 初始化日志，默认过滤器 `waftmail=info`。
 3. Windows：`mail_notifications::windows_sender::identify_process(identifier)`，设置进程的 AppUserModelID，通知归属于 Waft。
 4. 注册插件：Windows / Linux 注册 `single-instance`（第二次启动时调用 `tray::show_main`，除非参数里有 `--minimized` / `--hidden`）；全平台注册 `opener`、`notification`；macOS / Windows 注册 `updater`、`process`。
@@ -47,11 +47,11 @@
    9. 处理最小化启动：有回到窗口的途径（macOS 或托盘已就绪）时隐藏窗口并开始释放计时，否则最小化到任务栏。
    10. `main_window::prepare`：安装 macOS / Linux 右键菜单钩子，macOS 设置 `NSVisualEffectMaterial::Sidebar` 毛玻璃效果。
    11. 后台任务：`mail::sync::background_sync`、`todos::background_scan`、`account_sync::background`（之前先 `app.manage(WebDavSync)`）、8 秒后 `decision::schedule`。debug 版 macOS 另有 `sign_in_notch::deliver_test_letters`。
-   12. `app.manage(AppState { db })`。macOS 上 `app.manage(agent::Bridge)` 并调用 `restore`，恢复 Agent socket。
+   12. `app.manage(AppState { db })`。`app.manage(agent::Bridge)` 并调用 `restore`，恢复 Agent 监听。
 8. `run` 事件循环：
    - `ExitRequested { code: None }`：如果主窗口是 Waft 自己释放的（`is_released`），调用 `prevent_exit`。
    - macOS `Reopen { has_visible_windows: false }`（点击 Dock 图标）：`tray::show_main`。
-   - macOS `Exit`：`context_menu::remove()`，`agent::Bridge::stop()`。
+   - `Exit` 时调用 `agent::Bridge::stop()`，macOS 还会调用 `context_menu::remove()`。
 
 ---
 
@@ -271,12 +271,12 @@
 | `cancel_webdav_credential_preview` | 池 | `token` → `()` | 丢弃预览 | 同上 |
 | `disable_webdav_credentials` | 异 | `recovery_key?` → `bool` | 门。关闭保险库并删除远端文件。事件：`mail-credential-sync-changed` | 同上 |
 
-### 2.18 Agent 访问（2，仅 macOS，`agent/mod.rs`）
+### 2.18 Agent 访问（2，macOS、Windows 和 Linux，`agent/mod.rs`）
 
 | 命令 | 线程 | 参数 → 返回 | 作用 | 前端调用方 |
 | --- | --- | --- | --- | --- |
-| `get_agent_access` | 池 | — → `AccessStatus{enabled, accountId, allowDrafts, listening, command}` | 读 `kv_settings['agent_access']`、socket 是否在监听，以及 CLI 命令前缀 | `AgentAccessSettings.tsx` |
-| `save_agent_access` | 池 | `access: Access` → `AccessStatus` | 启停 `<app_data>/agent/sock` 的监听 | 同上 |
+| `get_agent_access` | 池 | — → `AccessStatus{enabled, allAccounts, accountIds, allowDrafts, listening, command}` | 读 `kv_settings['agent_access']`、本机服务是否在监听，以及 CLI 命令前缀 | `AgentAccessSettings.tsx` |
+| `save_agent_access` | 池 | `access: Access` → `AccessStatus` | 保存动态全部邮箱或指定邮箱列表，启停 Unix socket 或 Windows 命名管道监听 | 同上 |
 
 #### 原生版的 Agent 桥（2026-12-13 实现）
 
@@ -284,9 +284,9 @@
 - `WebviewWindow`：原生版没有 IPC，设置页在主窗口里，是这两个命令唯一的调用方，所以“必须从 main 窗口调用”的检查固定看到 `main`。
 - `compose_window`：`ComposeWindows::is_editing` 改由原生写信窗口登记（`Core::editing_draft` 返回一个守卫，从请求打开窗口一直持有到窗口实体释放）；锁中毒时同桌面端一样当作“正在编辑”。`open_compose_window` 把草稿（存储的 `ComposeRequest` 加 `mode: "reply"`）交给主窗口打开，10 秒内没有回应或没有主窗口时返回错误，即桌面端的 `window_error`。
 
-**socket 与命令行。** socket 是 `<数据目录>/agent/sock`，数据目录就是原生版的 `--data-dir`（main.rs 拒绝任何以 `app.waftmail` 开头的路径成分），所以不会碰到正式版的 socket。命令是 `waftmail-native --data-dir DIR agent …`，`agent` 之后的参数、帮助文本、JSON 和退出码都与 `Waft agent …` 相同：原生入口跑的就是桌面端 `cli.rs` 的 `parse`、`validate`、`call` 和 `HELP`，只是把数据目录（绝对路径）当作 `identifier` 传给 `call`（`Path::join` 遇到绝对路径会替换前缀）。不带 `--data-dir`，或数据目录经符号链接指向 `app.waftmail*`，都回答 `unavailable`。设置页“复制接入说明”里的命令前缀带上了当前数据目录。
+**本机连接与命令行。** macOS 和 Linux 使用 `<数据目录>/agent/sock`，Windows 使用按当前用户和数据目录区分的命名管道。原生测试版的接入说明会带上 `--data-dir DIR`。正式版使用默认数据目录时，命令为 `Waft agent …`。两者共用 `cli.rs` 的参数校验、JSON 响应和退出码。
 
-**权限与安全。** 全部沿用桌面端，没有放宽：同一 uid 的对端才处理（`peer_cred`）；socket 目录必须是 0700 且不是符号链接；`lock` 文件 `flock` 防止两个进程同时监听；请求最大 256 KiB、响应最大 2 MiB、读写超时 4 秒；只读授权邮箱的收件箱和本地索引；读信不改已读状态；草稿必须另外打开“允许保存回复草稿”；`draft update` 要求 revision 一致，且没有写信窗口正在编辑；不能发送、不能指定其他账号。桌面端没有 Agent 请求的审计日志，原生版也不记录请求内容。
+**授权范围。** 仅处理同一系统用户的本地请求。`allAccounts` 为真时，每次请求都包含当前所有邮箱。手动多选按 `accountIds` 限定范围，旧版的 `accountId` 作为单个授权读取。取消最后一个勾选项会关闭访问。`list` 和 `search` 在授权范围内合并结果，`read` 和草稿操作按邮件所属邮箱检查授权。用户单独开启草稿权限后，Agent 可以保存回复草稿，发送由用户在 Waft 中完成。
 
 **窗口一侧（native/apps/waftmail/src/app/agent_bridge.rs）。** 启动时在后台按存储的授权 `Bridge::restore`，退出时 `stop`（删除 socket 文件；被 SIGKILL 时文件留下，下次启动由 `bind_socket` 回收，与桌面端相同）。Agent 存草稿后发出的 `waftmail://data-changed` 走原生的 `MailEvent::DataChanged`；种子示例邮箱不跑邮件代码，没有别的监听者，所以这里只在 socket 监听期间转给 `on_mail_event`，访问关闭时示例邮箱的行为不变。
 
@@ -294,9 +294,10 @@
 
 **已知限制。** macOS 的 Unix socket 路径不能超过 104 字节（含结尾 NUL）。数据目录太深时开启会失败，设置页提示“暂时无法保存 Agent 设置。”（桌面端同样如此，它的路径在 `~/Library/Application Support/app.waftmail.desktop` 下，不会超长）。原生命令行用传入的绝对路径连接，不解析符号链接，避免 `/var` → `/private/var` 把路径变长。
 
-**平台。** 桌面端的 Agent 只在 macOS 编译（`#[cfg(target_os = "macos")]`：模块、两个命令、CLI 入口；设置页只在 `USES_DOCK && isTauri()` 时出现），原生版保持一致。
-- Linux：协议和服务端可以原样工作（Unix socket、`peer_cred`、`flock` 都有）。缺的是 `cli.rs` 的 `call` 写死了 `~/Library/Application Support`，需要换成 `$XDG_DATA_HOME/<identifier>`（与 Tauri 的 `app_data_dir` 一致），并且设置页要在 Linux 上显示。
-- Windows：没有可用的 Unix socket 权限模型，需要改成命名管道 `\\.\pipe\<identifier>-agent-<用户 SID>`。要点：用只授予当前用户 SID 的 DACL 创建管道，并带 `FILE_FLAG_FIRST_PIPE_INSTANCE`，防止别的进程抢先创建同名管道；收到连接后用 `GetNamedPipeClientProcessId` 加 `OpenProcessToken` 核对对端用户 SID（对应 `peer_cred` 的 uid 检查）；客户端连接时用 `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`，防止服务端冒充；单实例锁可以用管道本身代替 `flock`。另外 `Waft.exe` 是 GUI 子系统程序，命令行模式下 stdout 默认不连到控制台，需要 `AttachConsole(ATTACH_PARENT_PROCESS)`，或者单独提供 `waft-agent.exe` 控制台程序。
+**平台。** Tauri 和原生客户端在 macOS、Linux 和 Windows 上共用授权、请求校验和草稿处理逻辑。具体命令见 [Agent CLI 使用说明](../agent-cli.md)。
+
+- macOS 和 Linux 使用数据目录下的 Unix socket，通过对端 UID 校验系统用户。Linux 按绝对路径 $XDG_DATA_HOME 或默认的 ~/.local/share 查找数据目录。
+- Windows 使用按用户 SID 和数据目录区分的本机命名管道。管道只授予当前用户访问权限，首次创建时要求独占，服务端核对客户端进程的用户 SID，命令行在发送数据前核对管道所有者。命令行保留重定向的标准输入输出，交互运行时可连接父进程控制台。
 
 ### 2.19 原生版的处理建议
 
@@ -346,7 +347,7 @@
 | `compose-*` 的 `on_window_event` | `Destroyed` | 清除 `ComposeWindows.drafts` 里的条目，调用 `menu_bar::window_hidden` |
 | `RunEvent` | `ExitRequested{code: None}` | 主窗口被 Waft 释放时 `prevent_exit` |
 | `RunEvent`（macOS） | `Reopen{has_visible_windows: false}` | `tray::show_main` |
-| `RunEvent`（macOS） | `Exit` | `context_menu::remove()`、`agent::Bridge::stop()` |
+| `RunEvent` | `Exit` | `agent::Bridge::stop()`、`context_menu::remove()`（仅 macOS） |
 | 托盘 `waft`（Windows / Linux） | 菜单 `tray-open` / `tray-quit`；左键单击（抬起）或双击 | `show_main` / `app.exit(0)` / `show_main` |
 | 菜单栏项 `waft-menu-bar`（macOS） | `menubar-unread`（禁用，只显示未读数）、`menubar-open`、`menubar-compose`、`menubar-quit`（`CmdOrCtrl+Q`） | `show_main` / `main_window::request_compose` / `app.exit(0)`。ObjC 回调 `waft_menu_bar_item_moved` 发现图标被刘海挡住时恢复 Dock 图标 |
 | `single-instance`（Windows / Linux） | 第二次启动 | 参数里没有 `--minimized` / `--hidden` 时 `show_main` |
@@ -488,7 +489,7 @@
 | `MainWindow{epoch, released, building, then, frame, view, missed, release_after}` | `main_window.rs` | 壳层的 app `Model`。`release_after` 读环境变量 `WAFT_RELEASE_HIDDEN_WINDOW_AFTER_SECS` |
 | `ComposeWindows{drafts, next}` | `compose_window.rs` | 壳层的 `Model` |
 | `StartupIssue` | `lib.rs` | `Core::start` 返回 `Result<Core, StartupIssue>`，壳层显示错误窗口 |
-| `agent::Bridge`（macOS） | `agent/mod.rs` | `CoreContext.agent` |
+| `agent::Bridge` | `agent/mod.rs` | `CoreContext.agent` |
 | `menu_bar::MenuBar{db, entries, unread, wake}`（macOS） | `menu_bar.rs` | 壳层 |
 | `tray::TrayMenu{open, quit}` | `tray.rs` | 壳层 |
 | `DELIVERY_SLOTS`（容量 3 的信号量）、`DELIVERY_CHANGED`（Notify） | `lib.rs` | core（进程级静态变量，可以保留） |
@@ -600,7 +601,7 @@ waftmail-core
 | `attachments/<cache_key(account)>/blobs/<hash[0..2]>/<sha256>/<文件名>` | 附件和内联图片的磁盘缓存，按内容去重，原子写入（`.waft-part-*`）。v0.4.2 起内联图片也存这里 |
 | `staged-attachments/<uuid>` | 写信时暂存的附件（`stage_attachment`、转发） |
 | `domain-icons/<CACHE_VERSION>/<domain>.png` / `.miss` | 自定义域名图标缓存 |
-| `agent/sock`、`agent/lock`（macOS） | Agent CLI 用的 Unix socket，目录权限必须是私有的 |
+| `agent/sock`、`agent/lock`（macOS、Linux） | Agent CLI 用的 Unix socket，目录权限必须是私有的 |
 
 另外，「下载」目录（`download_dir()`，找不到时用 `~/Downloads`）用于保存附件、导出 `.eml` 和联系人 CSV。
 
@@ -633,7 +634,7 @@ waftmail-core
 | 菜单栏未读数 / Dock | `menu_bar::setup`（macOS） | 订阅 `data-changed`，合并 400 ms 后刷新；Dock 隐藏延迟 1200 ms；图标移动后 500 ms 再检查一次 | 同上 + `ActivationPolicy` | 壳层 |
 | 新邮件通知 | `mail_notifications::announce` | 在单轮同步里触发：有新的收件箱邮件（`take_new_inbox_count`）、设置 `new_mail_notifications` 打开、且没有 Waft 窗口「在用」（聚焦、可见、未最小化）时发一条。通知内容不含邮件和账号信息（锁屏隐私）：「你有新邮件。」，6 种语言；带系统默认提示音。macOS 用 UNUserNotificationCenter（10.14 以下用 `NSUserNotification` 并设置 delegate 强制显示）；Windows 用 `notify-rust`，`app_id = identifier`，声音 `Default`；Linux 用 notification 插件 | `AppHandle`、插件、`run_on_main_thread` | 「该不该发」放 core；「怎么发」放壳层或平台模块 |
 | 刘海验证码 | `sign_in_notch::present` | 同上，在通知之前：开启 `sign_in_notch` 且 Waft 不在用时，从新的验证码邮件里挑最新的一封显示在刘海；登录链接要先核验发件人（`sender_auth`）。没显示的验证码按普通新邮件通知 | 同上 | core + 平台 |
-| Agent socket | `agent::Bridge::restore`（macOS） | 启动时按 `agent_access` 恢复监听，每个连接一个任务，IO 超时 4 秒，请求最大 256 KiB | `async_runtime`、`app.path()` | core |
+| Agent 监听 | `agent::Bridge::restore` | 启动时按 `agent_access` 恢复监听，每个连接一个任务，IO 超时 4 秒，请求最大 256 KiB | `async_runtime`、`app.path()` | core |
 | 本地网络授权等待 | `local_network::request`（macOS 15+） | 用户手动发起连接时，首次最多等 40 秒，之后 3 秒，轮询间隔 150 ms；后台同步从不弹授权，只报错 | 静态 `AppHandle` 发事件 | core（事件出口）+ 平台（`probe.m`） |
 | OAuth 回调 | `mail/oauth.rs` | 等浏览器回调，最多 120 秒 | opener | core |
 | 写信窗口显示兜底 | `compose_window.rs` | 1.5 秒后还没显示就强制显示 | 窗口 API | 壳层 |

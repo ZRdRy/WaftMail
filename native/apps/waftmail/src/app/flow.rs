@@ -281,7 +281,7 @@ enum Variant {
     Subtle,
 }
 
-/// `PressButton size="md"` with `rounded-full`: 32px tall, 13px medium, 6px between its parts.
+/// `PressButton size="md"` with `rounded-full`: 34px tall, 14px medium, 6px between its parts.
 /// `ink` is a ghost button's text (`--waftmail-ink-2`, the ink itself in the dark bar).
 fn press_button(t: &'static Theme, id: impl Into<ElementId>, group: &SharedString, variant: Variant, ink: Rgba, disabled: bool) -> Stateful<Div> {
     let base = div()
@@ -293,10 +293,10 @@ fn press_button(t: &'static Theme, id: impl Into<ElementId>, group: &SharedStrin
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .h(px(32.))
+        .h(px(34.))
         .rounded(px(9999.))
-        .text_size(px(13.))
-        .line_height(px(19.5))
+        .text_size(px(14.))
+        .line_height(px(21.))
         .font_weight(FontWeight::MEDIUM)
         .when(disabled, |d| d.opacity(0.45));
     match variant {
@@ -335,8 +335,8 @@ fn key_cap(t: &Theme, key: &str, on_accent: bool) -> Div {
         .px(px(4.))
         .bg(bg)
         .text_color(ink)
-        .text_size(px(10.5))
-        .line_height(px(10.5))
+        .text_size(px(11.5))
+        .line_height(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .child(key.to_owned())
 }
@@ -799,8 +799,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_3)
                     .on_mouse_down(MouseButton::Left, drag)
                     .child(
@@ -915,14 +915,14 @@ impl WaftApp {
                             div()
                                 .min_w_0()
                                 .child(div().text_size(px(13.5)).line_height(px(20.25)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(name.clone()))
-                                .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(email.clone())),
+                                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(email.clone())),
                         ),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(px(13.))
+                        .line_height(px(19.5))
                         .text_color(t.ink_3)
                         .font_features(tabular_nums())
                         .child(flow_date(thread.date_ms, self.mailbox.now_ms, lang)),
@@ -975,8 +975,8 @@ impl WaftApp {
                     .child(
                         div()
                             .id("flow-earlier-risk")
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(px(13.))
+                            .line_height(px(18.))
                             .text_color(t.amber)
                             .underline()
                             .child(lang.t("查看会话中其他有风险提示的邮件"))
@@ -1000,7 +1000,7 @@ impl WaftApp {
                     .bg(t.wash)
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     // WebKit lays these 16px lines out 1/64px short (the span and the button
                     // measure 15.984375), so below the 1.5px progress bar the notice spans
                     // y + .5 to y + 32.484, which WebKit snaps edge by edge to 31 rows (243 to

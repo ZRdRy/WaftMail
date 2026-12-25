@@ -38,7 +38,7 @@ fn seeded(dir: &Path) -> (Core, crate::sample::Seeded) {
 }
 
 fn grant(core: &Core, account: &str, allow_drafts: bool) -> crate::AgentStatus {
-    core.save_agent_status(&AgentAccess { enabled: true, account_id: Some(account.into()), allow_drafts }).unwrap()
+    core.save_agent_status(&AgentAccess { enabled: true, all_accounts: false, account_ids: vec![account.into()], allow_drafts }).unwrap()
 }
 
 fn ok(result: Result<Value, Failure>) -> Value {
@@ -71,16 +71,38 @@ fn message(seeded: &crate::sample::Seeded, fixture_id: &str) -> String {
 fn the_socket_and_the_command_belong_to_the_native_data_directory() {
     let scratch = Scratch::new();
     let core = Core::open(&scratch.0).unwrap();
+    #[cfg(unix)]
     assert_eq!(core.agent_socket_path(), scratch.0.join("agent").join("sock"));
     let status = core.agent_status().unwrap();
     assert!(!status.listening);
     assert_eq!(status.access, AgentAccess::default());
     let exe = std::env::current_exe().unwrap();
-    assert_eq!(status.command, format!("'{}' --data-dir '{}' agent", exe.display(), scratch.0.display()));
-    assert_eq!(
-        super::cli::native_command_prefix(Path::new("/Users/o'neil/Waft Data")).unwrap(),
-        format!("'{}' --data-dir '/Users/o'\\''neil/Waft Data' agent", exe.display())
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(status.command, format!("'{}' --data-dir '{}' agent", exe.display(), scratch.0.display()));
+        assert_eq!(
+            super::cli::native_command_prefix(Path::new("/Users/o'neil/Waft Data")).unwrap(),
+            format!("'{}' --data-dir '/Users/o'\\''neil/Waft Data' agent", exe.display())
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let dir = dunce::simplified(&scratch.0);
+        assert_eq!(status.command, format!("& '{}' --data-dir '{}' agent", exe.display(), dir.display()));
+        assert_eq!(
+            super::cli::native_command_prefix(Path::new(r"\\?\C:\Users\Alex\AppData\Roaming\app.waft.native")).unwrap(),
+            format!(r"& '{}' --data-dir 'C:\Users\Alex\AppData\Roaming\app.waft.native' agent", exe.display())
+        );
+        assert_eq!(
+            super::cli::native_command_prefix(Path::new(r"\\?\UNC\server\share\Waft Data")).unwrap(),
+            format!(r"& '{}' --data-dir '\\?\UNC\server\share\Waft Data' agent", exe.display())
+        );
+        assert_eq!(
+            super::cli::native_command_prefix(Path::new(r"C:\Users\o'neil\Waft Data")).unwrap(),
+            format!(r"& '{}' --data-dir 'C:\Users\o''neil\Waft Data' agent", exe.display())
+        );
+    }
 
     // Only `agent` first, or `--data-dir DIR agent`, is the command; anything else opens the window.
     assert_eq!(run_native_if_requested(&args(&["--lang", "en"])), None);
@@ -95,9 +117,12 @@ fn the_socket_and_the_command_belong_to_the_native_data_directory() {
     assert!(installed_app_directory(Path::new("/tmp/app.waftmail.dev/x")));
     assert!(!installed_app_directory(&scratch.0));
     assert_eq!(request_at(&installed, Request::Accounts).unwrap_err().code, "unavailable");
-    let link = scratch.0.join("link");
-    std::os::unix::fs::symlink(home.join("Library/Application Support/app.waftmail.desktop"), &link).unwrap();
-    assert_eq!(request_at(&link, Request::Accounts).unwrap_err().code, "unavailable");
+    #[cfg(unix)]
+    {
+        let link = scratch.0.join("link");
+        std::os::unix::fs::symlink(home.join("Library/Application Support/app.waftmail.desktop"), &link).unwrap();
+        assert_eq!(request_at(&link, Request::Accounts).unwrap_err().code, "unavailable");
+    }
     // No data directory, or one without Waft running: unavailable, as on the desktop.
     assert_eq!(request_at(&scratch.0.join("missing"), Request::Accounts).unwrap_err().code, "unavailable");
     assert_eq!(request_at(&scratch.0, Request::Accounts).unwrap_err().code, "unavailable");
@@ -112,18 +137,21 @@ fn reads_follow_the_authorisation_and_never_change_the_mailbox() {
     // Off by default: nothing listens.
     assert_eq!(refused(request_at(dir, Request::Accounts)), "unavailable");
     // On without a mailbox, or with one that doesn't exist: refused, nothing starts.
-    assert!(core.save_agent_status(&AgentAccess { enabled: true, account_id: None, allow_drafts: false }).is_err());
-    let missing = AgentAccess { enabled: true, account_id: Some("acct-missing".into()), allow_drafts: false };
+    assert!(core.save_agent_status(&AgentAccess { enabled: true, all_accounts: false, account_ids: vec![], allow_drafts: false }).is_err());
+    let missing = AgentAccess { enabled: true, all_accounts: false, account_ids: vec!["acct-missing".into()], allow_drafts: false };
     assert!(core.save_agent_status(&missing).is_err());
     assert!(!core.agent_listening());
 
     let status = grant(&core, "acct-work", false);
     assert!(status.listening && core.agent_listening());
-    let socket = core.agent_socket_path();
-    let meta = std::fs::symlink_metadata(&socket).unwrap();
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    assert!(meta.file_type().is_socket());
-    assert_eq!(std::fs::metadata(socket.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        let socket = core.agent_socket_path();
+        let meta = std::fs::symlink_metadata(&socket).unwrap();
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        assert!(meta.file_type().is_socket());
+        assert_eq!(std::fs::metadata(socket.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     let accounts = ok(request_at(dir, Request::Accounts));
     assert_eq!(accounts["accounts"].as_array().unwrap().len(), 1);
@@ -171,10 +199,44 @@ fn reads_follow_the_authorisation_and_never_change_the_mailbox() {
     assert_eq!(refused(request_at(dir, Request::Read { message_id: unread, offset: 0 })), "not_found");
 
     // Revoked: the socket closes and its file goes.
-    let off = core.save_agent_status(&AgentAccess { enabled: false, account_id: Some("acct-personal".into()), allow_drafts: false }).unwrap();
+    let off = core.save_agent_status(&AgentAccess { enabled: false, all_accounts: false, account_ids: vec!["acct-personal".into()], allow_drafts: false }).unwrap();
     assert!(!off.listening && !core.agent_listening());
-    assert!(!socket.exists());
+    #[cfg(unix)]
+    assert!(!core.agent_socket_path().exists());
     assert_eq!(refused(request_at(dir, Request::Accounts)), "unavailable");
+}
+
+#[test]
+fn selected_mailboxes_share_one_inbox_cursor_and_keep_their_own_drafts() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    let (core, seeded) = seeded(dir);
+    let selection = AgentAccess {
+        enabled: true,
+        all_accounts: false,
+        account_ids: vec!["acct-work".into(), "acct-personal".into()],
+        allow_drafts: true,
+    };
+    core.save_agent_status(&selection).unwrap();
+    let page = |limit, before| ok(request_at(dir, Request::List { limit, unread: false, before }));
+    let inbox = page(100, None);
+    let messages = inbox["messages"].as_array().unwrap();
+    for id in &selection.account_ids {
+        assert!(messages.iter().any(|m| m["accountId"] == *id));
+    }
+    let first = page(3, None);
+    let second = page(100, Some(first["nextCursor"].as_str().unwrap().to_owned()));
+    assert_eq!(first["messages"].as_array().unwrap(), &messages[..3]);
+    assert_eq!(second["messages"].as_array().unwrap(), &messages[3..]);
+    let search = || ok(request_at(dir, Request::Search { query: "Migration".into(), limit: 10, unread: false }));
+    assert!(search()["messages"].as_array().unwrap().iter().any(|m| m["accountId"] == "acct-work"));
+    let reply = Request::DraftReply { message_id: message(&seeded, "t03"), body: "Thanks".into() };
+    let draft = ok(request_at(dir, reply));
+    assert_eq!(draft["accountId"], "acct-work");
+    grant(&core, "acct-personal", true);
+    assert_eq!(search()["messages"], json!([]));
+    let show = Request::DraftShow { draft_id: draft["draftId"].as_str().unwrap().into() };
+    assert_eq!(refused(request_at(dir, show)), "draft_unavailable");
 }
 
 #[test]
@@ -266,6 +328,7 @@ fn restore_and_stop_follow_the_stored_authorisation() {
     grant(&core, "acct-work", false);
     core.stop_agent_bridge();
     assert!(!core.agent_listening());
+    #[cfg(unix)]
     assert!(!core.agent_socket_path().exists());
     assert_eq!(refused(request_at(&scratch.0, Request::Accounts)), "unavailable");
     // The authorisation stays for the next launch, where restore starts the socket again.
@@ -273,7 +336,11 @@ fn restore_and_stop_follow_the_stored_authorisation() {
     core.restore_agent_bridge().unwrap();
     assert!(core.agent_listening());
     assert_eq!(ok(request_at(&scratch.0, Request::Accounts))["accounts"][0]["id"], "acct-work");
-    // A second listener on the same directory (another process) can't take the socket.
+    // Re-enabling immediately after stopping must not conflict with our own old listener.
+    core.stop_agent_bridge();
+    core.restore_agent_bridge().unwrap();
+    core.restore_agent_bridge().unwrap();
+    // A second listener on the same directory (another process) can't replace it.
     let second = Core::open(&scratch.0).unwrap();
     assert!(second.restore_agent_bridge().is_err());
     assert!(!second.agent_listening());

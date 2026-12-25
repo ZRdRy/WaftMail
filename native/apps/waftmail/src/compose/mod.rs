@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use gpui::{actions, point, px, size, App, AppContext, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
+use gpui::{actions, point, px, size, App, AppContext, Bounds, Context, Global, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions};
 use waftmail_core::models::{ComposeAttachment, ComposeRequest};
 
 use crate::app::ThemeChoice;
@@ -21,6 +21,7 @@ use crate::i18n::Lang;
 mod checks;
 pub(crate) mod exact;
 pub(crate) mod input;
+mod pack;
 mod purify;
 mod quote_view;
 pub(crate) mod reply;
@@ -32,6 +33,7 @@ mod window;
 #[cfg(test)]
 mod tests;
 
+pub use pack::Format as SendFormat;
 pub use reply::{QuotedReply, ReplyMode};
 pub use window::ComposeWindow;
 pub(crate) use window::{demo_partial, domain_icon, mailbox_icon};
@@ -306,7 +308,14 @@ impl Global for ComposeWindows {}
 /// `open_compose_window`: a window for `draft`, or the one already editing it brought forward.
 /// `main` is the main window's frame and screen; the new window is centred over it, on that
 /// screen.
-pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<crate::system::window::Placement>, cx: &mut App) {
+/// `then` runs in the new window once it is open.
+pub fn open_window(
+    draft: ComposeDraft,
+    env: Rc<ComposeEnv>,
+    main: Option<crate::system::window::Placement>,
+    then: impl FnOnce(&mut ComposeWindow, &mut Window, &mut Context<ComposeWindow>) + 'static,
+    cx: &mut App,
+) {
     if !cx.has_global::<ComposeWindows>() {
         cx.set_global(ComposeWindows::default());
     }
@@ -377,7 +386,10 @@ pub fn open_window(draft: ComposeDraft, env: Rc<ComposeEnv>, main: Option<crate:
                     if let (Some(editing), Ok(view)) = (editing, handle.entity(&*cx)) {
                         cx.observe_release(&view, move |_, _| drop(editing)).detach();
                     }
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    let _ = handle.update(cx, |view, window, cx| {
+                        window.activate_window();
+                        then(view, window, cx);
+                    });
                 }
                 Err(e) => eprintln!("[waftmail-native] 无法打开写信窗口: {e:#}"),
             }

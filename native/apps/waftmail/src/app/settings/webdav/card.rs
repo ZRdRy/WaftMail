@@ -23,12 +23,12 @@ const SWITCH_ON: Rgba = Rgba { r: 0., g: 122. / 255., b: 1., a: 1. };
 
 /// A field's label (`text-[11.5px] font-medium`).
 pub fn label_text(t: &Theme, text: String) -> Div {
-    div().text_size(px(11.5)).line_height(px(17.25)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(text)
+    div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(text)
 }
 
 /// A step's explanation (`text-[11.5px] text-[var(--waftmail-ink-2)]`).
 pub fn note_text(t: &Theme, text: String) -> Div {
-    div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_2).child(text)
+    div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(text)
 }
 
 /// The form's `<input>` (`h-8 rounded-lg border bg-[var(--waftmail-settings-bg)] px-2.5
@@ -129,12 +129,12 @@ pub fn switch_row(
         .into_any_element()
 }
 
-/// `-ml-2 h-6 px-2 text-[11px]` ghost buttons with a trailing glyph (配置指南, 打开隐私与安全性).
+/// 28px ghost buttons in 12px text with a trailing glyph (配置指南, 打开隐私与安全性).
 fn small_button(t: &'static Theme, id: impl Into<gpui::ElementId>, label: String, variant: Variant, trailing: Option<&str>, disabled: bool) -> gpui::Stateful<Div> {
     press_button(t, id, label, None, variant, Size::Sm, false, Some(8.), disabled)
-        .h(px(24.))
-        .text_size(px(11.))
-        .line_height(px(16.5))
+        .h(px(28.))
+        .text_size(px(12.))
+        .line_height(px(18.))
         .when_some(trailing, |d, glyph| d.child(icon(glyph, 12., if variant == Variant::Ghost { t.ink_2 } else { t.ink })))
 }
 
@@ -237,7 +237,7 @@ impl WaftApp {
             .min_w_0()
             .flex_1()
             .child(div().text_size(px(13.)).line_height(px(17.875)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("WebDAV 同步")))
-            .child(div().mt(px(2.)).text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(note))
+            .child(div().mt(px(2.)).text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_3).child(note))
             // `title={status?.url}`: the system's tool tip.
             .when_some(url, |d, url| crate::app::title_tip::title(d, SharedString::from(url), t));
         let actions = if connected {
@@ -326,11 +326,11 @@ impl WaftApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_size(px(11.5)).line_height(px(15.8125)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("等待 macOS 允许访问本地网络")))
+                    .child(div().text_size(px(12.)).line_height(px(16.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t("等待 macOS 允许访问本地网络")))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .line_height(px(15.125))
+                            .text_size(px(12.))
+                            .line_height(px(16.5))
                             .text_color(t.ink_2)
                             .child(lang.t("在系统提示中点「允许」，Waft 会接着连接。没看到提示时，到“隐私与安全性 › 本地网络”中打开 Waft。")),
                     )
@@ -354,7 +354,7 @@ impl WaftApp {
     /// The problem in amber (`role="alert"`), with 打开隐私与安全性 when macOS refused.
     fn webdav_issue(&self, source: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
-        let text = div().break_words().text_size(px(11.5)).line_height(px(17.25)).text_color(t.amber).child(self.lang.diagnostic(source));
+        let text = div().break_words().text_size(px(12.)).line_height(px(18.)).text_color(t.amber).child(self.lang.diagnostic(source));
         if source == LOCAL_NETWORK_DENIED {
             div()
                 .flex()
@@ -396,8 +396,8 @@ impl WaftApp {
                 .rounded(px(8.))
                 .px(px(10.))
                 .py(px(6.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
                 .hover(|s| s.bg(t.wash))
@@ -433,10 +433,10 @@ impl WaftApp {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
-                                .child(div().min_w_0().text_size(px(11.5)).line_height(px(17.25)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(shown))
+                                .child(div().min_w_0().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(shown))
                                 .child(buttons),
                         )
-                        .child(div().break_words().text_size(px(10.5)).line_height(px(14.4375)).font_family(crate::app::MONO).text_color(t.ink_2).child(url.to_string())),
+                        .child(div().break_words().text_size(px(11.5)).line_height(px(15.8125)).font_family(crate::app::MONO).text_color(t.ink_2).child(url.to_string())),
                 );
             }
             services = services.child(
@@ -446,7 +446,7 @@ impl WaftApp {
                     .px(px(10.))
                     .pt(px(8.))
                     .pb(px(2.))
-                    .child(div().text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(lang.t("先在网盘创建私有文件夹，例如 WaftMail。")))
+                    .child(div().text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_2).child(lang.t("先在网盘创建私有文件夹，例如 WaftMail。")))
                     .child(list),
             );
         }
@@ -491,7 +491,7 @@ impl WaftApp {
             .child(
                 labelled(lang.t("同步密码"), &form.passphrase, cx)
                     // The input's `space-y-1` margin, then the hint.
-                    .child(div().mt(px(4.)).text_size(px(11.5)).line_height(px(15.8125)).text_color(t.ink_3).child(lang.t("至少 12 个字符。其他设备用同一个同步密码解密。"))),
+                    .child(div().mt(px(4.)).text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t("至少 12 个字符。其他设备用同一个同步密码解密。"))),
             )
             .child(
                 // `ref={setupActions}`: where it is drawn is kept for scrolling it into view.
@@ -541,14 +541,14 @@ impl WaftApp {
             div()
                 .min_w_0()
                 .font_family(crate::app::MONO)
-                .text_size(px(10.5))
-                .line_height(px(17.0625))
+                .text_size(px(11.5))
+                .line_height(px(18.6875))
                 .text_color(t.ink_2)
                 .child(fingerprint_pairs(&found.fingerprint))
                 .into_any_element(),
         ));
-        let column = terms.iter().map(|(term, _)| text_width(window, term, 11., FontWeight::NORMAL)).fold(0., f32::max).ceil();
-        let mut list = div().flex().flex_col().gap(px(4.)).pl(px(24.)).text_size(px(11.)).line_height(px(15.125));
+        let column = terms.iter().map(|(term, _)| text_width(window, term, 12., FontWeight::NORMAL)).fold(0., f32::max).ceil();
+        let mut list = div().flex().flex_col().gap(px(4.)).pl(px(24.)).text_size(px(12.)).line_height(px(16.5));
         for (term, value) in terms {
             list = list.child(
                 div().flex().gap(px(12.)).child(div().flex_none().w(px(column)).text_color(t.ink_3).child(term)).child(div().flex_1().min_w_0().child(value)),
@@ -575,8 +575,8 @@ impl WaftApp {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().text_size(px(12.)).line_height(px(16.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("确认这台设备的证书")))
-                            .child(div().break_words().text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_2).child(lang.tf(
+                            .child(div().text_size(px(13.)).line_height(px(17.875)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("确认这台设备的证书")))
+                            .child(div().break_words().text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_2).child(lang.tf(
                                 "{0} 使用自己签发的证书，Waft 无法自动核实。如果这是你自己的 NAS，信任后 Waft 只接受这一张证书；证书一变就停止同步。",
                                 &[&found.host],
                             ))),
@@ -618,7 +618,7 @@ impl WaftApp {
         let Some(preview) = &state.preview else { return div().into_any_element() };
         let busy = state.busy;
         let body = if preview.items.is_empty() {
-            div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(lang.t("邮箱配置已一致"))
+            div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("邮箱配置已一致"))
         } else {
             let count = preview.items.len();
             let mut list = div().id("webdav-preview-items").flex().flex_col().max_h(px(240.)).overflow_y_scroll();
@@ -635,7 +635,7 @@ impl WaftApp {
             .gap(px(10.))
             .px(px(16.))
             .py(px(12.))
-            .child(div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("同步预览")))
+            .child(div().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("同步预览")))
             .child(body)
             .child(
                 div()
@@ -689,11 +689,11 @@ impl WaftApp {
                     .items_baseline()
                     .justify_between()
                     .gap_x(px(8.))
-                    .child(div().min_w_0().break_all().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(item.email.clone()))
-                    .child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t(label))),
+                    .child(div().min_w_0().break_all().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(item.email.clone()))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t(label))),
             );
         if item.keep_local_server {
-            li = li.child(div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t("保留本机收发服务器")));
+            li = li.child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("保留本机收发服务器")));
         }
         if item.action == WebDavAction::Conflict {
             let chosen = self.settings.webdav.choices.get(&item.id).copied();
@@ -736,8 +736,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink)
                     .child(radio(t, selected).when(busy, |d| d.opacity(0.5)))
@@ -750,8 +750,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.ink_2)
                     .when_some(dot, |d, color| d.child(div().flex_none().size(px(8.)).rounded_full().bg(color)))
                     .child(div().min_w_0().child(summary)),
@@ -765,8 +765,8 @@ impl WaftApp {
                     .break_all()
                     .flex()
                     .flex_col()
-                    .text_size(px(10.5))
-                    .line_height(px(15.75))
+                    .text_size(px(11.5))
+                    .line_height(px(17.25))
                     .text_color(t.ink_2)
                     .children(lines.into_iter().map(|l| div().child(l)))
                     .when(!v.signature.is_empty(), |d| d.child(div().mt(px(2.)).truncate().child(v.signature.clone()))),

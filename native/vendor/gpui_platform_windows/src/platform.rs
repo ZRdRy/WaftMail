@@ -1213,8 +1213,13 @@ impl WindowsPlatformInner {
             return false;
         }
 
-        self.window_from_hwnd(msg.hwnd)
-            .is_some_and(|window| window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0))
+        // WaftMail: while an input method composes, every key is its own: choosing a word,
+        // turning the page, taking a letter back. Some send those keys on as they are, not as
+        // `VK_PROCESSKEY`. A shortcut or a field that took one would keep it from them.
+        self.window_from_hwnd(msg.hwnd).is_some_and(|window| {
+            !window.state.ime_composing.get()
+                && window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0)
+        })
     }
 
     /// Calls `project` to project to the corresponding callback field, removes it from callbacks, calls `f` with the callback and then puts the callback back.

@@ -635,27 +635,27 @@ impl WaftApp {
                         d.child(
                             div()
                                 .mt(px(count_drop))
-                                .text_size(px(11.))
-                                .line_height(px(16.5))
+                                .text_size(px(12.))
+                                .line_height(px(18.))
                                 .font_features(crate::widgets::tabular_nums())
                                 .text_color(t.ink_3)
                                 .child(count),
                         )
                     }),
             )
-            .child(div().min_w_0().truncate().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(scope));
+            .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(scope));
 
         let tab = |value: bool, cx: &mut Context<Self>| {
             let on = show_completed == value;
             div()
                 .id(if value { "todos-done" } else { "todos-open" })
-                .h(px(28.))
+                .h(px(32.))
                 .flex()
                 .items_center()
                 .px(px(12.))
                 .rounded(px(9999.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .when(on, |d| d.bg(t.wash_strong).font_weight(FontWeight::MEDIUM).text_color(t.ink))
                 .when(!on, |d| d.text_color(t.ink_3).hover(|s| s.bg(t.wash).text_color(t.ink)))
                 .child(lang.t(if value { "已完成" } else { "待处理" }))
@@ -677,7 +677,7 @@ impl WaftApp {
 
         let mut body = div().flex().flex_col();
         if !self.todos.error.is_empty() {
-            body = body.child(div().m(px(8.)).text_size(px(12.)).line_height(px(18.)).text_color(t.red).child(self.todos.error.clone()));
+            body = body.child(div().m(px(8.)).text_size(px(13.)).line_height(px(19.5)).text_color(t.red).child(self.todos.error.clone()));
         }
         if !show_completed && self.todos.items.is_some() {
             body = body.child(self.render_add_todo(window, cx));
@@ -712,8 +712,8 @@ impl WaftApp {
                                     .mt(px(8.))
                                     .rounded(px(6.))
                                     .p(px(4.))
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
+                                    .text_size(px(13.))
+                                    .line_height(px(19.5))
                                     .text_color(t.accent)
                                     .hover(|s| s.underline())
                                     .child(lang.t("配置自动提取"))
@@ -804,8 +804,8 @@ impl WaftApp {
                     div()
                         .flex_none()
                         .pr(px(6.))
-                        .text_size(px(11.))
-                        .line_height(px(16.5))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(t.ink_3)
                         .child("↵")
                         .with_animation(
@@ -1004,7 +1004,7 @@ impl WaftApp {
         let mut details = Vec::new();
         if from_mail {
             let subject = if item.source_subject.is_empty() { lang.t("(无主题)") } else { item.source_subject.clone() };
-            details.push(div().mt(px(4.)).truncate().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(subject).into_any_element());
+            details.push(div().mt(px(4.)).truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(subject).into_any_element());
         }
         if let Some(due) = &item.due_on {
             details.push(
@@ -1013,8 +1013,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.ink_2)
                     .child(icon("calendar-days", 12., t.ink_2))
                     .child(due_date(due, lang))

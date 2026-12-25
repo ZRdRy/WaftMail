@@ -22,7 +22,7 @@
 - **Pick up where you left off** with saved drafts. Check who will receive a reply and carry original attachments when forwarding.
 - **Check unfamiliar mail** with notices about senders, suspicious links, and tracking pixels.
 - **Translate a message or polish a draft** with the translation service or AI model you configure.
-- **Use a local agent on macOS** to search one authorized mailbox and optionally save reply drafts. [Agent CLI guide](docs/agent-cli.md#english)
+- **Use a local agent on macOS, Windows, and Linux** to search selected mailboxes or all current and future mailboxes and optionally save reply drafts. [Agent CLI guide](docs/agent-cli.md#english)
 
 ## Download and connect
 
