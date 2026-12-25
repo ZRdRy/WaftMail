@@ -174,17 +174,14 @@ pub fn start(cx: &mut App, core: Option<Core>) {
     .detach();
     // At quit, whether or not there is a main window (it may have been let go, release.rs,
     // and its own quit handlers with it): what the interface saved is written and the Agent
-    // socket closes (the desktop's `RunEvent::Exit`).
+    // listener stops (the desktop's `RunEvent::Exit`).
     if let Some(core) = core.clone() {
         cx.on_app_quit(move |_| {
             if let Err(e) = core.flush_ui_values() {
                 eprintln!("[waftmail-native] could not save interface state: {e}");
             }
-            #[cfg(target_os = "macos")]
-            {
-                core.set_agent_compose_opener(None);
-                core.stop_agent_bridge();
-            }
+            core.set_agent_compose_opener(None);
+            core.stop_agent_bridge();
             async {}
         })
         .detach();

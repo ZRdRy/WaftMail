@@ -1,6 +1,5 @@
 mod account_sync;
 pub mod ai;
-#[cfg(target_os = "macos")]
 mod agent;
 mod autostart;
 pub mod commands;
@@ -148,7 +147,6 @@ fn windows_installer_language(bundle_id: &str) -> Option<&'static str> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    #[cfg(target_os = "macos")]
     if let Some(code) = agent::cli::run_if_requested(&context.config().identifier) {
         std::process::exit(code);
     }
@@ -429,12 +427,9 @@ pub fn run() {
             });
 
             app.manage(AppState { db });
-            #[cfg(target_os = "macos")]
-            {
-                app.manage(agent::Bridge::default());
-                if let Err(error) = app.state::<agent::Bridge>().restore(app.handle(), &app.state::<AppState>().db) {
-                    tracing::warn!(%error, "Could not restore Agent access");
-                }
+            app.manage(agent::Bridge::default());
+            if let Err(error) = app.state::<agent::Bridge>().restore(app.handle(), &app.state::<AppState>().db) {
+                tracing::warn!(%error, "Could not restore Agent access");
             }
             Ok(())
         })
@@ -463,9 +458,7 @@ pub fn run() {
             account_sync::vault::confirm_webdav_credential_restore,
             account_sync::vault::cancel_webdav_credential_preview,
             account_sync::vault::disable_webdav_credentials,
-            #[cfg(target_os = "macos")]
             agent::get_agent_access,
-            #[cfg(target_os = "macos")]
             agent::save_agent_access,
             compose_window::open_compose_window,
             compose_window::compose_window_draft,
@@ -577,10 +570,11 @@ pub fn run() {
                 }
             }
             // macOS: clicking the Dock icon while the window is hidden brings it back.
-            #[cfg(target_os = "macos")]
             match event {
+                #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(app),
                 tauri::RunEvent::Exit => {
+                    #[cfg(target_os = "macos")]
                     context_menu::remove();
                     if let Some(bridge) = app.try_state::<agent::Bridge>() {
                         bridge.stop();

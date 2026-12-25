@@ -625,10 +625,6 @@ impl WaftApp {
                 }
                 None
             }
-            "agent-account" => {
-                self.choose_agent_account(value, cx);
-                None
-            }
             // `changeSyncRange`: saved, then every mailbox syncs with it.
             "sync-range" => {
                 self.change_setting(Change::SyncWindowDays(super::mail::add_account::sync_range_days(&value)), cx);
@@ -720,8 +716,8 @@ impl WaftApp {
                 self.open_settings(None, window, cx);
                 self.select_settings_page(Page::Agent, window, cx);
                 if agent != "agent" {
-                    let first = self.mailbox.accounts.first().map(|a| a.id.clone());
-                    self.save_agent_access(waftmail_core::AgentAccess { enabled: true, account_id: first, allow_drafts: true }, cx);
+                    let account_ids = self.mailbox.accounts.iter().take(1).map(|a| a.id.clone()).collect();
+                    self.save_agent_access(waftmail_core::AgentAccess { enabled: true, all_accounts: false, account_ids, allow_drafts: true }, cx);
                 }
             }
             // 联系人 after choosing this file: its preview.

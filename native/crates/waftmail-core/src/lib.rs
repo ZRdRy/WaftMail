@@ -55,7 +55,6 @@ extern crate tauri as tauri_plugin_opener;
 mod shim;
 
 // The paths the shared files use (`crate::db`, `crate::models`, `crate::mail::imap`, …).
-#[cfg(target_os = "macos")]
 use shim::agent;
 #[cfg(test)]
 use shim::outbox::open_startup_database;
@@ -137,7 +136,7 @@ pub use settings::{AccountProfile, MailboxProfile};
 pub use api::{AgentAccess, ContactImport};
 // The local Agent bridge and `waftmail-native --data-dir DIR agent …` (src-tauri/src/agent).
 mod agent_bridge;
-#[cfg(target_os = "macos")]
+pub use agent::agent_command_prefix;
 pub use agent_bridge::{desktop_agent_cli_if_requested, AgentDraftOpen};
 pub use agent_bridge::{run_agent_cli_if_requested, AgentStatus, EditingDraft};
 

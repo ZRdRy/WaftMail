@@ -276,7 +276,6 @@ impl WaftApp {
     }
 
     /// `draft open` that came while there was no main window (src/system/release.rs).
-    #[cfg(target_os = "macos")]
     pub(crate) fn open_agent_draft_later(&mut self, request: waftmail_core::AgentDraftOpen, window: &mut Window, cx: &mut Context<Self>) {
         self.open_agent_draft(request, window, cx);
     }

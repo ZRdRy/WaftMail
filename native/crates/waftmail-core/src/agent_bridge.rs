@@ -1,6 +1,6 @@
 //! The local Agent bridge for the native client (`src-tauri/src/agent`, compiled in place in
-//! shim/agent.rs): a program run by the same macOS user asks Waft for the authorised
-//! mailbox's mail, and may save reply drafts, through `<data dir>/agent/sock`, with the
+//! shim/agent.rs): a program run by the same system user asks Waft for the authorised
+//! mailbox's mail, and may save reply drafts, through a Unix socket or Windows named pipe, with the
 //! `waftmail-native --data-dir DIR agent …` command.
 //!
 //! What runs is the desktop's: the protocol (`apiVersion` 1), the peer check (same user id),
@@ -21,12 +21,11 @@
 //! as on the desktop.
 
 use std::ffi::OsString;
-#[cfg(target_os = "macos")]
 use std::sync::Arc;
 
 use crate::api::{AgentAccess, Core, Result};
 
-/// `AgentAccessStatus`: the access, whether the socket is listening, and the command an agent
+/// `AgentAccessStatus`: the access, whether the bridge is listening, and the command an agent
 /// runs (this program with its data directory, quoted for a shell, then `agent`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentStatus {
@@ -39,13 +38,11 @@ pub struct AgentStatus {
 /// one is held, an agent's `draft update` of that draft is refused (`draft_conflict`).
 #[must_use = "the draft counts as edited only while this is held"]
 pub struct EditingDraft {
-    #[cfg(target_os = "macos")]
     registered: Option<(tauri::AppHandle, u64)>,
 }
 
 impl Drop for EditingDraft {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
         if let Some((app, token)) = self.registered.take() {
             if let Some(windows) = tauri::Manager::try_state::<crate::agent::compose_window::ComposeWindows>(&app) {
                 windows.end(token);
@@ -56,25 +53,17 @@ impl Drop for EditingDraft {
 
 /// `waftmail-native [--data-dir DIR] agent …`: runs the agent command and gives its exit code,
 /// or `None` when `args` (without the program name) don't ask for it. The rest of the line,
-/// the help, the JSON and the exit codes are the desktop's `Waft agent …`. Without
-/// `--data-dir` there is no native Waft to reach and the answer is `unavailable`. On other
-/// systems than macOS, as on the desktop, there is no agent command.
+/// the help, the JSON and the exit codes are the desktop's `Waft agent …`.
+/// The installed production build uses its own data directory by default.
 pub fn run_agent_cli_if_requested(args: &[OsString]) -> Option<i32> {
-    #[cfg(target_os = "macos")]
-    return crate::agent::cli::run_native_if_requested(args);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = args;
-        None
-    }
+    crate::agent::cli::run_native_if_requested(args)
 }
 
 /// The desktop's own `agent::cli::run_if_requested(identifier)`, unchanged (it reads the
-/// process's arguments and finds the socket under `~/Library/Application Support/<identifier>`),
+/// process's arguments and finds the listener for the platform’s app data directory),
 /// for tests/agent_cli.rs, which runs it against the native client. The installed app's
 /// identifiers are refused.
 #[doc(hidden)]
-#[cfg(target_os = "macos")]
 pub fn desktop_agent_cli_if_requested(identifier: &str) -> Option<i32> {
     crate::agent::cli::desktop_run_if_requested(identifier)
 }
@@ -82,7 +71,6 @@ pub fn desktop_agent_cli_if_requested(identifier: &str) -> Option<i32> {
 /// A draft `draft open` asks the main window to open: the stored `ComposeRequest` with `mode`
 /// "reply", the payload the desktop hands its compose window. Answer with
 /// [`AgentDraftOpen::opened`]; dropping it unanswered fails the request (`window_error`).
-#[cfg(target_os = "macos")]
 pub struct AgentDraftOpen {
     pub draft: serde_json::Value,
     /// The window title the desktop gives it (the subject).
@@ -90,7 +78,6 @@ pub struct AgentDraftOpen {
     reply: futures::channel::oneshot::Sender<std::result::Result<(), String>>,
 }
 
-#[cfg(target_os = "macos")]
 impl AgentDraftOpen {
     /// The draft as the compose window takes it.
     pub fn request(&self) -> Result<crate::models::ComposeRequest> {
@@ -108,7 +95,6 @@ impl AgentDraftOpen {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Core {
     /// The bridge's state on this database's host, as the desktop's setup manages it.
     fn agent_host(&self) -> &tauri::AppHandle {
@@ -121,13 +107,13 @@ impl Core {
     fn agent_status_from(&self, status: crate::agent::AccessStatus) -> Result<AgentStatus> {
         let (access, listening, _) = status.into_parts();
         Ok(AgentStatus {
-            access: AgentAccess { enabled: access.enabled, account_id: access.account_id, allow_drafts: access.allow_drafts },
+            access,
             listening,
             command: crate::agent::cli::native_command_prefix(self.data_dir())?,
         })
     }
 
-    /// `get_agent_access` from the main window: what is authorised, whether the socket
+    /// `get_agent_access` from the main window: what is authorised, whether the bridge
     /// listens, and the command line for this data directory. Blocking (SQLite).
     pub fn agent_status(&self) -> Result<AgentStatus> {
         let app = self.agent_host();
@@ -136,31 +122,26 @@ impl Core {
         self.agent_status_from(status)
     }
 
-    /// `save_agent_access` from the main window: stores the access and starts the socket with
-    /// it, or stops the socket when access is turned off. Turning access on needs a mailbox
-    /// that exists; if the socket can't start or the access can't be stored, the earlier
-    /// authorisation stays. Blocking (SQLite, binding the socket): not on the UI thread.
+    /// `save_agent_access` from the main window: stores the access and starts the listener with
+    /// it, or stops the listener when access is turned off. Turning access on needs a mailbox
+    /// that exists; if the listener can't start or the access can't be stored, the earlier
+    /// authorisation stays. Blocking (SQLite, starting the listener): not on the UI thread.
     pub fn save_agent_status(&self, access: &AgentAccess) -> Result<AgentStatus> {
         let app = self.agent_host();
         let window = crate::agent::WebviewWindow::main(app);
-        let access = crate::agent::Access {
-            enabled: access.enabled,
-            account_id: access.account_id.clone(),
-            allow_drafts: access.allow_drafts,
-        };
         let status =
-            crate::agent::save_agent_access(window, tauri::Manager::state(app), tauri::Manager::state(app), access)?;
+            crate::agent::save_agent_access(window, tauri::Manager::state(app), tauri::Manager::state(app), access.clone())?;
         self.agent_status_from(status)
     }
 
-    /// `Bridge::restore`, as the desktop runs it at launch: the socket starts if access is on
+    /// `Bridge::restore`, as the desktop runs it at launch: the listener starts if access is on
     /// for a mailbox that still exists.
     pub fn restore_agent_bridge(&self) -> Result<()> {
         let app = self.agent_host();
         Ok(tauri::Manager::state::<crate::agent::Bridge>(app).restore(app, self.database())?)
     }
 
-    /// `Bridge::stop`, as the desktop runs it at exit: no more requests, the socket file gone.
+    /// `Bridge::stop`, as the desktop runs it at exit: stop accepting requests.
     /// The authorisation stays as it is for the next launch.
     pub fn stop_agent_bridge(&self) {
         if let Some(bridge) = tauri::Manager::try_state::<crate::agent::Bridge>(self.host()) {
@@ -168,11 +149,12 @@ impl Core {
         }
     }
 
-    /// Whether the socket is listening.
+    /// Whether the bridge is listening.
     pub fn agent_listening(&self) -> bool {
         tauri::Manager::try_state::<crate::agent::Bridge>(self.host()).is_some_and(|bridge| bridge.is_listening())
     }
 
+    #[cfg(unix)]
     /// Where the socket is: `<data dir>/agent/sock`.
     pub fn agent_socket_path(&self) -> std::path::PathBuf {
         crate::agent::data_dir_socket(self.data_dir())
@@ -197,16 +179,8 @@ impl Core {
     /// A compose window is being opened for `draft_id`: keep the guard until the window is
     /// gone. Agents can't rewrite a draft while a window edits it.
     pub fn editing_draft(&self, draft_id: &str) -> EditingDraft {
-        #[cfg(target_os = "macos")]
-        {
-            let app = self.agent_host();
-            let token = tauri::Manager::state::<crate::agent::compose_window::ComposeWindows>(app).begin(draft_id);
-            EditingDraft { registered: Some((app.clone(), token)) }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = draft_id;
-            EditingDraft {}
-        }
+        let app = self.agent_host();
+        let token = tauri::Manager::state::<crate::agent::compose_window::ComposeWindows>(app).begin(draft_id);
+        EditingDraft { registered: Some((app.clone(), token)) }
     }
 }

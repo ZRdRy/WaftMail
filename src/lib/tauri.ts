@@ -71,7 +71,8 @@ export interface StartupIssue {
 
 export interface AgentAccess {
   enabled: boolean;
-  accountId: string | null;
+  allAccounts: boolean;
+  accountIds: string[];
   allowDrafts: boolean;
 }
 

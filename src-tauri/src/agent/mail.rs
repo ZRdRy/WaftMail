@@ -13,6 +13,7 @@ const BODY_PAGE_CHARS: usize = 12_000;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InboxItem {
+    pub account_id: String,
     pub message_id: String,
     pub thread_id: String,
     pub from: Participant,
@@ -74,22 +75,12 @@ pub(super) fn handle(
 ) -> Result<Action, Failure> {
     request.validate()?;
     let access = db.agent_access().map_err(unavailable)?;
-    let account_id = access
-        .account_id
-        .as_deref()
-        .filter(|_| access.enabled)
-        .ok_or(Failure::new(
+    if !access.enabled {
+        return Err(Failure::new(
             "disabled",
             "Enable Agent Access in Waft settings.",
-        ))?;
-    let account = db
-        .get_account(account_id)
-        .map_err(unavailable)?
-        .ok_or(Failure::new(
-            "account_unavailable",
-            "Choose a mailbox in Waft's Agent Access settings.",
-        ))?;
-
+        ));
+    }
     if request.is_draft_action() && !access.allow_drafts {
         return Err(Failure::new(
             "draft_access_denied",
@@ -97,75 +88,41 @@ pub(super) fn handle(
         ));
     }
 
+    // The message or draft determines the mailbox. The caller cannot override it.
+    let owner = |item_id: &str, missing: Failure| {
+        let id = db
+            .agent_message_account(item_id)
+            .map_err(unavailable)?
+            .filter(|id| access.includes(id))
+            .ok_or(missing)?;
+        db.get_account(&id)
+            .map_err(unavailable)?
+            .ok_or_else(account_unavailable)
+    };
+    let message_owner = |id: &str| {
+        owner(
+            id,
+            Failure::new(
+                "not_found",
+                "The message was not found in the authorized mailboxes.",
+            ),
+        )
+    };
+    let draft_owner = |id: &str| {
+        owner(
+            id,
+            Failure::new(
+                "draft_unavailable",
+                "The Agent draft is no longer editable in this mailbox.",
+            ),
+        )
+    };
     match request {
-        Request::Accounts => Ok(Action::Data(json!({
-            "accounts": [account_info(db, &account, access.allow_drafts)?],
-        }))),
-        Request::List {
-            limit,
-            unread,
-            before,
-        } => {
-            let cursor = before.as_deref().map(parse_cursor).transpose()?;
-            let mut items = db
-                .agent_inbox(account_id, unread, i64::from(limit) + 1, cursor)
-                .map_err(unavailable)?;
-            let next = if items.len() > limit as usize {
-                items.pop();
-                items.last().map(|m| format!("{}:{}", m.date, m.message_id))
-            } else {
-                None
-            };
-            items.iter_mut().for_each(InboxItem::compact);
-            Ok(Action::Data(json!({
-                "account": account_info(db, &account, access.allow_drafts)?,
-                "messages": items,
-                "nextCursor": next,
-            })))
-        }
-        Request::Search {
-            query,
-            limit,
-            unread,
-        } => {
-            let mut items = db
-                .search_messages(&SearchRequest {
-                    query,
-                    account_id: Some(account.id.clone()),
-                    only_unread: unread,
-                    has_attachment: false,
-                    limit: Some(i64::from(limit) + 1),
-                })
-                .map_err(unavailable)?;
-            let has_more = items.len() > limit as usize;
-            items.truncate(limit as usize);
-            let messages: Vec<_> = items
-                .into_iter()
-                .map(|row| {
-                    let mut item = InboxItem {
-                        message_id: row.message_id,
-                        thread_id: row.thread_id,
-                        from: Participant {
-                            name: row.from_name,
-                            email: row.from_email,
-                        },
-                        subject: row.subject,
-                        snippet: row.highlighted_snippet,
-                        date: row.date,
-                        is_unread: row.is_unread,
-                        has_attachments: row.has_attachments,
-                    };
-                    item.compact();
-                    item
-                })
-                .collect();
-            Ok(Action::Data(json!({
-                "account": account_info(db, &account, access.allow_drafts)?,
-                "messages": messages,
-                "hasMore": has_more,
-            })))
+        Request::Accounts | Request::List { .. } | Request::Search { .. } => {
+            collection(db, request, &access)
         }
         Request::Read { message_id, offset } => {
+            let account = message_owner(&message_id)?;
             let msg = message_in_scope(db, &account, &message_id)?;
             let body = if msg.text_body.trim().is_empty() {
                 mail_parser::decoders::html::html_to_text(&msg.html_body)
@@ -196,6 +153,7 @@ pub(super) fn handle(
             })))
         }
         Request::DraftReply { message_id, body } => {
+            let account = message_owner(&message_id)?;
             let msg = message_in_scope(db, &account, &message_id)?;
             let id = format!(
                 "{DRAFT_PREFIX}{}",
@@ -204,7 +162,7 @@ pub(super) fn handle(
                         .map_err(|_| Failure::invalid())?
                 )
             );
-            if let Some(saved) = db.agent_draft(account_id, &id).map_err(unavailable)? {
+            if let Some(saved) = db.agent_draft(&account.id, &id).map_err(unavailable)? {
                 return Ok(Action::Data(receipt(&id, &saved, &account)?));
             }
             let draft = reply_request(&account, msg, id.clone(), body)?;
@@ -213,12 +171,13 @@ pub(super) fn handle(
                 .map_err(|_| Failure::draft_conflict())?;
             Ok(Action::Saved(receipt(
                 &id,
-                &draft_snapshot(db, account_id, &id)?,
+                &draft_snapshot(db, &account.id, &id)?,
                 &account,
             )?))
         }
         Request::DraftShow { draft_id } => {
-            let saved = draft_snapshot(db, account_id, &draft_id)?;
+            let account = draft_owner(&draft_id)?;
+            let saved = draft_snapshot(db, &account.id, &draft_id)?;
             Ok(Action::Data(receipt(&draft_id, &saved, &account)?))
         }
         Request::DraftUpdate {
@@ -226,7 +185,8 @@ pub(super) fn handle(
             revision,
             body,
         } => {
-            let saved = draft_snapshot(db, account_id, &draft_id)?;
+            let account = draft_owner(&draft_id)?;
+            let saved = draft_snapshot(db, &account.id, &draft_id)?;
             let mut draft = deserialize_draft(&saved)?;
             if digest(saved.as_bytes()) != revision || draft_is_open(&draft_id) {
                 return Err(Failure::draft_conflict());
@@ -238,15 +198,109 @@ pub(super) fn handle(
                 .map_err(|_| Failure::draft_conflict())?;
             Ok(Action::Saved(receipt(
                 &draft_id,
-                &draft_snapshot(db, account_id, &draft_id)?,
+                &draft_snapshot(db, &account.id, &draft_id)?,
                 &account,
             )?))
         }
         Request::DraftOpen { draft_id } => {
-            let saved = draft_snapshot(db, account_id, &draft_id)?;
+            let account = draft_owner(&draft_id)?;
+            let saved = draft_snapshot(db, &account.id, &draft_id)?;
             Ok(Action::Open(deserialize_draft(&saved)?))
         }
     }
+}
+
+fn account_unavailable() -> Failure {
+    Failure::new(
+        "account_unavailable",
+        "Choose a mailbox in Waft's Agent Access settings.",
+    )
+}
+
+fn collection(db: &Database, request: Request, access: &super::Access) -> Result<Action, Failure> {
+    // Resolve All on each request so additions and removals take effect without a restart.
+    let mut accounts = Vec::new();
+    let mut ids = Vec::new();
+    for account in db.list_accounts().map_err(unavailable)? {
+        if access.includes(&account.id) {
+            accounts.push(account_info(db, &account, access.allow_drafts)?);
+            ids.push(account.id);
+        }
+    }
+    if matches!(request, Request::Accounts) {
+        return Ok(Action::Data(json!({ "accounts": accounts })));
+    }
+    // Preserve the single-mailbox response for existing clients.
+    let mut result = match accounts.as_slice() {
+        [account] => json!({ "account": account }),
+        _ => json!({ "accounts": accounts }),
+    };
+    match request {
+        Request::List {
+            limit,
+            unread,
+            before,
+        } => {
+            let cursor = before.as_deref().map(parse_cursor).transpose()?;
+            let mut items = db
+                .agent_inbox(&ids, unread, i64::from(limit) + 1, cursor)
+                .map_err(unavailable)?;
+            let next = if items.len() > limit as usize {
+                items.pop();
+                items.last().map(|m| format!("{}:{}", m.date, m.message_id))
+            } else {
+                None
+            };
+            items.iter_mut().for_each(InboxItem::compact);
+            result["messages"] = json!(items);
+            result["nextCursor"] = json!(next);
+        }
+        Request::Search {
+            query,
+            limit,
+            unread,
+        } => {
+            let mut items = db
+                .search_messages_scoped(
+                    &SearchRequest {
+                        query,
+                        account_id: None,
+                        only_unread: unread,
+                        has_attachment: false,
+                        limit: Some(i64::from(limit) + 1),
+                    },
+                    Some(&ids),
+                )
+                .map_err(unavailable)?;
+            let has_more = items.len() > limit as usize;
+            items.truncate(limit as usize);
+            let messages: Vec<_> = items
+                .into_iter()
+                .map(|row| {
+                    let mut item = InboxItem {
+                        account_id: row.account_id,
+                        message_id: row.message_id,
+                        thread_id: row.thread_id,
+                        from: Participant {
+                            name: row.from_name,
+                            email: row.from_email,
+                        },
+                        subject: row.subject,
+                        snippet: row.highlighted_snippet,
+                        date: row.date,
+                        is_unread: row.is_unread,
+                        has_attachments: row.has_attachments,
+                    };
+                    item.compact();
+                    item
+                })
+                .collect();
+            result["messages"] = json!(messages);
+            result["hasMore"] = json!(has_more);
+        }
+        _ => return Err(Failure::invalid()),
+    }
+    Ok(Action::Data(result))
 }
 
 fn parse_cursor(cursor: &str) -> Result<(i64, &str), Failure> {

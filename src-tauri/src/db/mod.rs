@@ -8,7 +8,6 @@ pub mod seed;
 pub mod triage;
 pub(crate) mod storage;
 mod search_snippet;
-#[cfg(target_os = "macos")]
 mod agent;
 
 use crate::credentials::{load_ai_api_key, load_translation_api_key, local_ai};
@@ -236,7 +235,6 @@ pub(crate) struct NewInboxLetter {
 /// Enough for any burst of sign-in mail. Codes beyond it are announced as ordinary mail.
 const MAX_NEW_SIGN_IN_MAIL: usize = 8;
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum DraftWrite<'a> {
     Upsert,
     SentCopy,
@@ -683,6 +681,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM message_references WHERE account_id=?1", [id])
                 .map_err(|e| e.to_string())?;
+            Self::forget_agent_account(&tx, id)?;
             tx.execute("DELETE FROM accounts WHERE id=?1", [id])
                 .map_err(|e| e.to_string())?;
         }
@@ -1316,6 +1315,7 @@ impl Database {
              HAVING EXISTS(SELECT 1 FROM accounts WHERE id=?1)",
             [account_id],
         ).map_err(|e| e.to_string())?;
+        Self::forget_agent_account(&tx, account_id)?;
         tx.execute("DELETE FROM accounts WHERE id=?1", [account_id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM kv_settings WHERE key='outlook_primary:'||?1", [account_id])
@@ -3599,6 +3599,14 @@ impl Database {
     }
 
     pub fn search_messages(&self, req: &SearchRequest) -> Result<Vec<SearchResultItem>, String> {
+        self.search_messages_scoped(req, None)
+    }
+
+    pub(crate) fn search_messages_scoped(
+        &self,
+        req: &SearchRequest,
+        accounts: Option<&[String]>,
+    ) -> Result<Vec<SearchResultItem>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let fts_query = build_fts_query(&req.query);
         let limit = req.limit.unwrap_or(40);
@@ -3610,6 +3618,10 @@ impl Database {
         let mut filters = vec!["message_search MATCH ?".to_string(), DISPLAY_GMAIL_COPY.to_owned()];
         let mut binds: Vec<rusqlite::types::Value> = vec![fts_query.clone().into()];
 
+        if let Some(ids) = accounts {
+            filters.push("m.account_id IN (SELECT value FROM json_each(?))".to_string());
+            binds.push(serde_json::to_string(ids).map_err(|e| e.to_string())?.into());
+        }
         if let Some(ref acc) = req.account_id {
             filters.push("m.account_id = ?".to_string());
             binds.push(acc.clone().into());

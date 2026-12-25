@@ -1119,7 +1119,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     { id: "ai", label: uiText("AI 与安全"), icon: Sparkles },
     { id: "translation", label: uiText("翻译"), icon: Languages },
     { id: "shortcuts", label: uiText("快捷键"), icon: Keyboard },
-    ...(USES_DOCK && isTauri()
+    ...(isTauri()
       ? [{ id: "agent" as const, label: uiText("Agent 访问"), icon: Terminal }]
       : []),
     { id: "about", label: uiText("关于"), icon: Info },
