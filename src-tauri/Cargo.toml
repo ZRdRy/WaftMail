@@ -1,6 +1,6 @@
 [package]
 name = "waftmail"
-version = "0.5.10"
+version = "0.5.11"
 description = "Waft — Calm, privacy-first desktop email client"
 authors = ["Waft Team"]
 edition = "2021"
