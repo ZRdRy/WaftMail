@@ -164,9 +164,7 @@ DRIVERS = {
 # Several waits share a single last_marker between opening the palette's
 # account dialog and leaving Settings. Never include the toast or sync dump.
 ACCOUNT_WAITS = {
-    "关闭添加邮箱's tooltip shows": "close_tooltip_shown",
-    "the first Escape closed the tooltip": "close_tooltip_dismissed",
-    "the second Escape closed it": "account_dialog_closed",
+    "the first Escape closed the account dialog": "account_dialog_closed",
     "⌘, opened Settings": "settings_opened",
     "Settings › 账号 shows": "accounts_page_shown",
     "Settings closed for it": "settings_closed",

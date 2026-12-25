@@ -97,6 +97,12 @@ for (const engine of availableEngines()) {
       await until("document.body.innerText.includes('此账号仅收信')");
       assert.deepEqual(await read("fixture.deliveries()"), []);
 
+      await run("open", "account");
+      await until("!!document.querySelector('[role=dialog]:focus-within')");
+      assert.equal(await read("document.querySelector('[aria-label=关闭添加邮箱]').dataset.state"), "closed");
+      await run("key", "[role=dialog]", "Escape");
+      await until("!document.querySelector('[role=dialog]')");
+
       for (const protocol of ["imap", "pop3"]) {
         await run("open", "account");
         await run("click", "自定义邮箱");

@@ -5,13 +5,14 @@ import { cn } from "@/lib/cn";
 import { SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 
 export function ModalDialog({
-  open, onOpenChange, label, backdropClassName, panelClassName, children,
+  open, onOpenChange, label, backdropClassName, panelClassName, focusPanelOnOpen, children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   label: string;
   backdropClassName: string;
   panelClassName: string;
+  focusPanelOnOpen?: boolean;
   children: ReactNode;
 }) {
   const opener = useRef<HTMLElement | null>(null);
@@ -31,9 +32,13 @@ export function ModalDialog({
               asChild
               aria-modal="true"
               aria-describedby={undefined}
-              onOpenAutoFocus={() => {
+              onOpenAutoFocus={(event) => {
                 const active = document.activeElement;
                 opener.current = active instanceof HTMLElement ? active : null;
+                if (focusPanelOnOpen && event.currentTarget instanceof HTMLElement) {
+                  event.preventDefault();
+                  event.currentTarget.focus({ preventScroll: true });
+                }
               }}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
