@@ -3,8 +3,8 @@
 //! Off until it is turned on in Settings › 通用.
 //!
 //! The menu is three keys under the user's own `Software\Classes`, so it needs no
-//! administrator and no part of Waft runs inside Explorer. On Windows 11 it is in 显示更多选项:
-//! the short menu there only takes entries from packaged, signed extensions.
+//! administrator and no part of Waft runs inside Explorer. Windows 11 shows such entries in its
+//! short menu (seen on build 26100) or, where that has only packaged extensions, in 显示更多选项.
 //!
 //! An entry started as a plain command would start Waft once for every selected file. These
 //! name a class instead (`DelegateExecute`), which Explorer starts once
@@ -73,7 +73,7 @@ fn values(identifier: &str, product: &str, exe: &str, data_dir: Option<&str>, la
         out.push((format!(r"{entry}\command"), "DelegateExecute", class.to_owned()));
     }
     out.push((menu.clone(), "MUIVerb", lang.tf("用 {0} 发送", &[product])));
-    out.push((menu.clone(), "Icon", format!("\"{exe}\",0")));
+    out.push((menu.clone(), "Icon", format!("{exe},0")));
     out.push((menu.clone(), "MultiSelectModel", "Player".into()));
     // Empty, it makes the entries under `shell` a submenu.
     out.push((menu, "SubCommands", String::new()));
@@ -329,6 +329,7 @@ mod tests {
         let menu = r"Software\Classes\AllFilesystemObjects\shell\app.waft.native.send";
         assert_eq!(get(menu, "MUIVerb"), "用 Waft Native 发送");
         assert_eq!(get(menu, "SubCommands"), "");
+        assert_eq!(get(menu, "Icon"), format!("{exe},0"));
         assert_eq!(all.last().unwrap().0, menu);
         for (i, (format, label)) in [("attach", "作为附件"), ("zip", "压缩为 ZIP"), ("7z", "压缩为 7z")].into_iter().enumerate() {
             let entry = format!(r"{menu}\shell\{}{format}", i + 1);

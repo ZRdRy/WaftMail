@@ -578,7 +578,7 @@ impl WaftApp {
                         self.toggle_row(
                             "explorer-menu",
                             "在文件右键菜单中显示“用 Waft 发送”",
-                            Some("可直接发送，或压缩为 ZIP、7z 后发送；Windows 11 中位于“显示更多选项”"),
+                            Some("可直接发送，或压缩为 ZIP、7z 后发送；Windows 11 可能把它收在“显示更多选项”里"),
                             on,
                             |a, on, cx| a.set_explorer_menu(on, cx),
                             cx,

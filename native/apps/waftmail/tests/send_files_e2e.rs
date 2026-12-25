@@ -72,7 +72,8 @@ impl Folder {
     }
 
     fn file(&self, name: &str, data: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
+        // Explorer takes no `/` in a path.
+        let path = self.0.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, data).unwrap();
         path
