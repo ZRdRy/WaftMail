@@ -274,7 +274,7 @@ impl WaftApp {
         let state = &self.settings.proxy;
         let mode = if state.form.is_some() { "manual" } else { self.settings.values.network_proxy.mode.as_str() };
         let row = || div().px(px(16.)).py(px(10.));
-        let small = |text: String, color| div().text_size(px(11.)).line_height(px(16.5)).text_color(color).child(text);
+        let small = |text: String, color| div().text_size(px(12.)).line_height(px(18.)).text_color(color).child(text);
         let mut rows = vec![Some(self.select_row(
             MODE_SELECT,
             "网络代理",
@@ -291,7 +291,7 @@ impl WaftApp {
         let shown = self.shown_proxy(cx);
         let asking = matches!(state.tried, Some(Tried::Asking));
         // As wide as 保存 beside it, whatever it says.
-        let widest = labels_width(window, &[&lang.t("测试连接"), &lang.t("测试中…"), &lang.t("保存")], 12., FontWeight::MEDIUM);
+        let widest = labels_width(window, &[&lang.t("测试连接"), &lang.t("测试中…"), &lang.t("保存")], 13., FontWeight::MEDIUM);
         let test = |cx: &mut Context<Self>| {
             let ready = shown.is_some() && !asking;
             self.press_button_wide("proxy-test", lang.t(if asking { "测试中…" } else { "测试连接" }), Press::Subtle, !ready, widest, window)
@@ -366,14 +366,14 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let label = |text: String| div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(text);
-        let small = |text: String, color| div().text_size(px(11.)).line_height(px(16.5)).text_color(color).child(text);
+        let label = |text: String| div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text);
+        let small = |text: String, color| div().text_size(px(12.)).line_height(px(18.)).text_color(color).child(text);
         let boxed = |field: &Entity<Field>, name: &'static str, invalid: bool, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
             div()
                 .relative()
                 .w_full()
-                .h(px(28.))
+                .h(px(32.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if invalid { t.red } else if focused { t.accent } else { t.border })

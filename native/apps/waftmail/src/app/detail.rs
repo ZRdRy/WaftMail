@@ -527,7 +527,7 @@ impl WaftApp {
                 d.child(
                     div()
                         .mt(px(4.))
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
                         .line_height(px(11.5 * 1.5))
                         .text_color(t.ink_3)
                         .child(lang.tf("↑ / ↓ 切换 · E 归档 · L 稍后 · {0} 搜索", &[&format!("{modifier}K")])),

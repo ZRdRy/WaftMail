@@ -579,8 +579,8 @@ impl ComposeWindow {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(px(17.25))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
                     .child(icon("sparkles", 14., t.accent))
@@ -594,8 +594,8 @@ impl ComposeWindow {
                     .child(
                         div()
                             .id("compose-ai-model")
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink_3)
                             .hover(|s| s.text_color(t.ink))
@@ -677,8 +677,8 @@ impl ComposeWindow {
                 .bg(t.surface)
                 .px(px(10.))
                 .py(px(2.))
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
                 .when(busy, |d| d.opacity(0.5))
@@ -701,7 +701,7 @@ impl ComposeWindow {
         let field = if self.ai.busy {
             let input = prompt.read(cx);
             let text = if typed { input.text() } else { input.placeholder() };
-            div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text.to_owned()).into_any_element()
+            div().truncate().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_3).child(text.to_owned()).into_any_element()
         } else {
             prompt.into_any_element()
         };
@@ -716,9 +716,9 @@ impl ComposeWindow {
             None,
             !enabled,
         )
-        .h(px(24.))
-        .text_size(px(11.))
-        .line_height(px(16.5))
+        .h(px(28.))
+        .text_size(px(12.))
+        .line_height(px(18.))
         .when(enabled, |d| {
             d.on_click(cx.listener(|view, _, window, cx| {
                 let Some(prompt) = view.ai.prompt.clone() else { return };
@@ -747,8 +747,8 @@ impl ComposeWindow {
         let text = partial_html_text(&self.ai.written);
         let body: AnyElement = if text.is_empty() {
             div()
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(t.accent_text)
                 .child(lang.t("AI 正在改写…"))
                 // `animate-pulse`, at rest under Reduce Motion (index.css's rule).
@@ -787,8 +787,8 @@ impl ComposeWindow {
                     .bg(t.paper)
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(12.5))
-                    .line_height(px(12.5 * 1.625))
+                    .text_size(px(13.))
+                    .line_height(px(13. * 1.625))
                     .text_color(t.ink)
                     .child(body),
             )
@@ -808,8 +808,8 @@ impl ComposeWindow {
         let colors = QuoteColors { ink: t.ink, nested_ink: t.ink_2, ..QuoteColors::from_theme(t) };
         let subject = preview.res.revised_subject.as_ref().map(|s| {
             div()
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .bg(t.wash)
@@ -831,7 +831,7 @@ impl ComposeWindow {
         )
         .when(!busy, |d| d.on_click(cx.listener(|view, _, window, cx| view.retry_ai_polish(true, window, cx))));
         // Around a label: the icon and its gap, the padding and the border.
-        let least = px(labels_width(window, &[&lang.t("追加到正文"), &lang.t("采用替换")], 12., FontWeight::MEDIUM) + 40.);
+        let least = px(labels_width(window, &[&lang.t("追加到正文"), &lang.t("采用替换")], 13., FontWeight::MEDIUM) + 40.);
         let append = press_button(t, "compose-ai-append", lang.t("追加到正文"), None, Variant::Subtle, Size::Sm, false, None, false)
             .min_w(least)
             .on_click(cx.listener(|view, _, window, cx| view.apply_ai_preview(false, window, cx)));
@@ -868,8 +868,8 @@ impl ComposeWindow {
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .text_size(px(11.))
-                        .line_height(px(16.5))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.accent_text).child(preview.res.change_summary.clone()))
                         .child(
                             div()
@@ -1295,14 +1295,14 @@ impl ComposeWindow {
             div()
                 .id(id)
                 .flex_none()
-                .h(px(24.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .rounded_full()
                 .px(px(8.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
         };
@@ -1354,7 +1354,7 @@ impl ComposeWindow {
                 // `title={failure.detail || undefined}`: the system's tool tip.
                 .when(!failure.detail.is_empty(), |d| crate::app::title_tip::title(d, failure.detail.clone().into(), t))
                 .child(div().flex_none().child(icon("alert-circle", 14., red)))
-                .child(div().min_w_0().max_w(px(300.)).overflow_hidden().text_ellipsis().text_size(px(11.5)).child(lang.diagnostic(&failure.message)))
+                .child(div().min_w_0().max_w(px(300.)).overflow_hidden().text_ellipsis().text_size(px(12.)).child(lang.diagnostic(&failure.message)))
                 .when(setup, |d| {
                     let label = lang.t(if failure.kind == AiFailureKind::Key { "更新密钥" } else { "修改 AI 设置" });
                     d.child(red_button("compose-ai-draft-setup", label).on_click(cx.listener(|view, _, _, cx| {
@@ -1419,8 +1419,8 @@ impl ComposeWindow {
                     div()
                         .ml(px(4.))
                         .mr(px(6.))
-                        .text_size(px(11.5))
-                        .line_height(px(17.25))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink_3)
                         .child(lang.t("AI 草稿")),
@@ -1446,8 +1446,8 @@ impl ComposeWindow {
                                     .min_w(px(36.))
                                     .flex()
                                     .justify_center()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.5))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .text_color(t.ink_3)
                                     .child(format!("{}/{}", at + 1, count)),
                             )
@@ -1535,7 +1535,7 @@ fn pulse(delta: f32, low: f32) -> f32 {
 /// every 1.8s (the gradient is 250% wide; its middle runs from -25% to 125% of the text).
 fn shimmer(id: &'static str, text: String, t: &Theme) -> impl IntoElement {
     let (base, lit) = (t.ink_3, t.accent_text);
-    div().text_size(px(11.5)).line_height(px(17.25)).font_weight(FontWeight::MEDIUM).with_animation(
+    div().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).with_animation(
         id,
         Animation::new(Duration::from_millis(1800)).repeat(),
         move |d, delta| {

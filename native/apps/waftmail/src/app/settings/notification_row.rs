@@ -69,7 +69,7 @@ impl WaftApp {
                 .gap(px(8.))
                 .px(px(16.))
                 .py(px(8.))
-                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(status))
+                .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_2).child(status))
                 .child(buttons)
                 .into_any_element(),
         )

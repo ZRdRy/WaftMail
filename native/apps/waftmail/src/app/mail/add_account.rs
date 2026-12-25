@@ -1363,9 +1363,10 @@ impl WaftApp {
         let t = self.theme();
         let viewport = window.viewport_size();
         let gmail = state.is("gmail") && !state.browser_form();
-        // `w-full max-w-[540px]` (Gmail's form `max-w-[720px]`) inside `p-4`, `max-h-[86vh]`.
+        // `w-full max-w-[540px]` (Gmail's form `max-w-[720px]`) inside `p-4`. As high as the
+        // window allows, so the longest form shows its buttons in the default window.
         let width = (f32::from(viewport.width) - 32.).min(if gmail { 720. } else { 540. });
-        let max_height = f32::from(viewport.height) * 0.86;
+        let max_height = f32::from(viewport.height) - 32.;
         let header = self.add_account_header(cx);
         let step: AnyElement = match &state.preset {
             None => self.add_account_gallery(window, cx).into_any_element(),
@@ -1578,8 +1579,8 @@ impl WaftApp {
                                     div()
                                         .mt(px(2.))
                                         .truncate()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.5))
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
                                         .text_color(t.ink_3)
                                         .child(sub.map_or_else(|| "OAuth 2.0".to_owned(), |s| lang.t(s))),
                                 ),
@@ -1596,18 +1597,21 @@ impl WaftApp {
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_center()
                 .gap(px(8.))
-                .px(px(8.))
+                .px(px(6.))
                 .py(px(12.))
                 .child(provider_icon(&id, 24., t))
                 .child(
+                    // A long name (English's "Tencent Business Mail") takes a second line. The
+                    // icons of the row stay level.
                     div()
-                        .text_size(px(11.5))
-                        .line_height(px(14.375))
+                        .w_full()
+                        .text_center()
+                        .line_clamp(2)
+                        .text_size(px(12.))
+                        .line_height(px(15.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink)
-                        .whitespace_nowrap()
                         .child(lang.t(&title)),
                 )
                 .on_click(cx.listener(move |app, _, window, cx| app.choose_preset(&choose, window, cx)))
@@ -1641,8 +1645,8 @@ impl WaftApp {
                                 .child(div().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t(&p.name)))
                                 .child(
                                     div()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.5))
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
                                         .text_color(t.ink_3)
                                         .child(lang.t("自动查找服务器，并实际连接确认收发地址")),
                                 ),
@@ -1672,8 +1676,8 @@ impl WaftApp {
             .gap(px(20.))
             .child(
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_3)
                     .child(lang.t("选择邮箱服务商，密码与令牌由本机系统加密保存")),
             )
@@ -1685,8 +1689,8 @@ impl WaftApp {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink_3)
                             .child(lang.t("常用邮箱与企业邮")),
@@ -1784,8 +1788,8 @@ impl WaftApp {
             .flex()
             .items_center()
             .gap(px(8.))
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(px(13.))
+            .line_height(px(19.5))
             .text_color(t.ink_2)
             .child(crate::app::ai_ui::check_box(t, state.receive_only).when(disabled, |d| d.opacity(0.5)))
             .child(self.lang.t("仅收信，不配置 SMTP"))
@@ -1884,10 +1888,10 @@ impl WaftApp {
         let custom = id == "customImap";
         let pop3 = state.is_pop3();
         let label = |text: String| {
-            div().mb(px(4.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_2).child(text)
+            div().mb(px(4.)).text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(text)
         };
         let small_label = |text: String| {
-            div().mb(px(4.)).text_size(px(10.5)).line_height(px(15.75)).text_color(t.ink_3).child(text)
+            div().mb(px(4.)).text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(text)
         };
         // The provider's hint, with its help page.
         let help = provider_help_url(&id);
@@ -1899,8 +1903,8 @@ impl WaftApp {
             .flex()
             .items_start()
             .gap(px(10.))
-            .text_size(px(12.))
-            .line_height(px(19.5))
+            .text_size(px(13.))
+            .line_height(px(21.125))
             .text_color(t.ink_2)
             .child(div().mt(px(2.)).child(icon("shield", 16., t.accent)))
             .child(
@@ -1923,8 +1927,8 @@ impl WaftApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .text_size(px(11.5))
-                                    .line_height(px(18.6875))
+                                    .text_size(px(12.))
+                                    .line_height(px(19.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.accent_text)
                                     .hover(|s| s.underline())
@@ -1944,7 +1948,7 @@ impl WaftApp {
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
-                .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_2).child(lang.t(text)))
+                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(lang.t(text)))
                 .child(choice)
         };
         let sync_range = {
@@ -1968,7 +1972,7 @@ impl WaftApp {
             let leading = busy.then(|| spinner("oauth-spin", 14., gpui::white().into()));
             column = column
                 .when(!preset.oauth_configured, |d| {
-                    d.child(div().text_size(px(12.)).line_height(px(19.5)).text_color(t.ink_2).child(lang.t("当前版本未启用 Microsoft 登录。")))
+                    d.child(div().text_size(px(13.)).line_height(px(21.125)).text_color(t.ink_2).child(lang.t("当前版本未启用 Microsoft 登录。")))
                 })
                 .child(sync_range)
                 .child(
@@ -2079,8 +2083,8 @@ impl WaftApp {
                     .flex()
                     .items_start()
                     .gap(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(px(16.675))
+                    .text_size(px(12.))
+                    .line_height(px(17.4))
                     .text_color(color)
                     .child(div().mt(px(1.)).child(icon(if tone == Tone::Success { "check-circle2" } else { "alert-circle" }, 14., color)))
                     .child(div().min_w_0().break_words().child(text))
@@ -2093,8 +2097,8 @@ impl WaftApp {
                     div().mt(px(6.)).flex().child(
                         div()
                             .id("use-pop3")
-                            .text_size(px(11.5))
-                            .line_height(px(17.25))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.accent)
                             .hover(|s| s.underline())
@@ -2134,8 +2138,8 @@ impl WaftApp {
                         .items_center()
                         .gap_x(px(8.))
                         .gap_y(px(4.))
-                        .text_size(px(11.5))
-                        .line_height(px(16.675))
+                        .text_size(px(12.))
+                        .line_height(px(17.4))
                         .text_color(t.ink_2)
                         .child(text)
                         .child(
@@ -2157,7 +2161,7 @@ impl WaftApp {
                     .child(label(lang.t("邮箱地址")))
                     .child(div().flex().gap(px(6.)).child(email_box).children(detect))
                     .when(email_error, |d| {
-                        d.child(div().mt(px(4.)).text_size(px(12.)).line_height(px(16.)).text_color(t.red).child(lang.t("请输入完整的邮箱地址。")))
+                        d.child(div().mt(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.red).child(lang.t("请输入完整的邮箱地址。")))
                     })
                     .children(notice)
                     .children(use_pop3)
@@ -2196,7 +2200,7 @@ impl WaftApp {
                     .child(label(lang.t(if gmail { "应用专用密码" } else { "密码 / 授权码 / App 专用密码" })))
                     .child(password_box)
                     .child(
-                        div().mt(px(6.)).text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t(if pop3 {
+                        div().mt(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t(if pop3 {
                             "POP3 收件保留服务器副本，已读、归档和删除只在本机生效。"
                         } else {
                             "连接并同步后会自动从邮箱读取您的发件人显示名称，也可随时在设置中修改"
@@ -2235,7 +2239,7 @@ impl WaftApp {
                         .child(self.form_box(field, 32., 10., 10., invalid).child(self.port_stepper(field, cx)))
                         .when(invalid, |d| {
                             d.child(
-                                div().mt(px(4.)).text_size(px(12.)).line_height(px(16.)).text_color(t.red).child(lang.t("请输入 1 到 65535 之间的整数。")),
+                                div().mt(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.red).child(lang.t("请输入 1 到 65535 之间的整数。")),
                             )
                         })
                 };
@@ -2288,8 +2292,8 @@ impl WaftApp {
                                 .child(
                                     div()
                                         .mt(px(4.))
-                                        .text_size(px(10.5))
-                                        .line_height(px(15.75))
+                                        .text_size(px(11.5))
+                                        .line_height(px(17.25))
                                         .text_color(t.ink_3)
                                         .child(lang.t("服务器的登录名与邮箱地址不同时填写，例如 域\\用户名。发件人仍是邮箱地址。")),
                                 ),
@@ -2302,8 +2306,8 @@ impl WaftApp {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_size(px(10.5))
-                        .line_height(px(15.75))
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
                         .text_color(t.ink_3)
                         .child(lang.t("收信协议"))
                         .child(self.form_select("incoming-protocol", choices, if pop3 { "pop3" } else { "imap" }, 28., 12., false, cx))
@@ -2322,8 +2326,8 @@ impl WaftApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.25))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.ink_3)
                                     .hover(|s| s.text_color(t.ink))
@@ -2339,7 +2343,7 @@ impl WaftApp {
                             ),
                         )
                         .when(!open && !ports_valid, |d| {
-                            d.child(div().mt(px(4.)).text_size(px(12.)).line_height(px(16.)).text_color(t.red).child(lang.t("请展开服务器设置并检查端口。")))
+                            d.child(div().mt(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.red).child(lang.t("请展开服务器设置并检查端口。")))
                         })
                         .children(advanced),
                 );
@@ -2354,8 +2358,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .bg(bg)
                     .text_color(color)
                     .child(icon(if ok { "check-circle2" } else { "alert-circle" }, 16., color))
@@ -2432,7 +2436,7 @@ impl WaftApp {
             }
             form = form.child(methods);
         } else if gmail && waftmail_core::GMAIL_OAUTH_APPROVED {
-            form = form.child(div().text_size(px(12.)).text_color(t.ink_2).child(lang.t("当前版本未启用 Google 登录。")));
+            form = form.child(div().text_size(px(13.)).text_color(t.ink_2).child(lang.t("当前版本未启用 Google 登录。")));
         }
         let form = form.child(info);
         if gmail && !browser {
@@ -2457,8 +2461,8 @@ impl WaftApp {
             .rounded(px(12.))
             .bg(t.wash)
             .p(px(16.))
-            .text_size(px(12.))
-            .line_height(px(19.5))
+            .text_size(px(13.))
+            .line_height(px(21.125))
             .text_color(t.ink_2)
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child(lang.t("如何获取应用专用密码？")))
             .child(div().mt(px(8.)).flex().flex_col().gap(px(8.)).children(steps.into_iter().enumerate().map(|(ix, (title, url))| {

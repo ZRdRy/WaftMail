@@ -295,7 +295,7 @@ impl WaftApp {
         let t = self.theme();
         let lang = self.lang;
         let small = |text: String, color| {
-            div().break_words().text_size(px(11.)).line_height(px(17.875)).text_color(color).child(text)
+            div().break_words().text_size(px(12.)).line_height(px(19.5)).text_color(color).child(text)
         };
         // The provider's own words on which password it wants; the custom server's hint is
         // about finding servers, which is not the question here.
@@ -311,7 +311,7 @@ impl WaftApp {
             .relative()
             .min_w_0()
             .flex_1()
-            .h(px(28.))
+            .h(px(32.))
             .rounded(px(8.))
             .border_1()
             .border_color(if focused { t.accent } else { t.border })
@@ -374,8 +374,8 @@ impl WaftApp {
                 .flex()
                 .flex_wrap()
                 .items_baseline()
-                .text_size(px(11.))
-                .line_height(px(17.875))
+                .text_size(px(12.))
+                .line_height(px(19.5))
                 .text_color(t.ink_3)
                 .child(lang.t(&hint))
                 .when_some(help, |d, url| {
@@ -399,7 +399,7 @@ impl WaftApp {
             let field = div()
                 .min_w_0()
                 .flex_1()
-                .h(px(28.))
+                .h(px(32.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if form.login_focused { t.accent } else { t.border })
@@ -413,7 +413,7 @@ impl WaftApp {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(17.875)).text_color(t.ink_3).child(lang.t("登录用户名（可选）")))
+                .child(div().flex_shrink_0().text_size(px(12.)).line_height(px(19.5)).text_color(t.ink_3).child(lang.t("登录用户名（可选）")))
                 .child(field)
         });
         let error = form.error.clone().map(|e| small(e, t.red));

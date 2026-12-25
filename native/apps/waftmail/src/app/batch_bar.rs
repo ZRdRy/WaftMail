@@ -141,8 +141,8 @@ impl Render for KeyTip {
             .bg(t.surface_elevated)
             .px(px(8.))
             .py(px(4.))
-            .text_size(px(11.))
-            .line_height(px(16.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
             // GPUI sizes a tooltip to its min-content width, where Chinese breaks after every
@@ -157,8 +157,8 @@ impl Render for KeyTip {
                     .px(px(4.))
                     .py(px(2.))
                     .font_family(MONO)
-                    .text_size(px(10.))
-                    .line_height(px(15.))
+                    .text_size(px(11.))
+                    .line_height(px(16.5))
                     .text_color(t.ink_2)
                     .child(key)
             }))
@@ -333,8 +333,8 @@ impl WaftApp {
             .pl(px(10.))
             .pr(px(4.))
             .py(px(4.))
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(px(13.))
+            .line_height(px(19.5))
             .child(count)
             .child(buttons);
 

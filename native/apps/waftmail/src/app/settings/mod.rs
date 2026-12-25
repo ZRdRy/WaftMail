@@ -158,6 +158,8 @@ pub struct SettingsState {
     /// Profiles saved in this run without the mail database.
     pub sample_profiles: HashMap<String, AccountProfile>,
     pub select: Option<SelectPopup>,
+    /// Explorer's menu row as on Windows, for a screenshot from a Mac.
+    pub explorer_demo: Option<bool>,
     pub scroll: ScrollHandle,
     pub focus: Option<FocusHandle>,
     /// Where each select was drawn, for its list.
@@ -268,6 +270,7 @@ impl SettingsState {
             signature: None,
             sample_profiles: HashMap::new(),
             select: None,
+            explorer_demo: None,
             scroll: ScrollHandle::new(),
             focus: None,
             select_bounds: Default::default(),
@@ -534,6 +537,16 @@ impl WaftApp {
         cx.notify();
     }
 
+    /// 用 Waft 发送 in Explorer's menu, kept by Windows itself (src/system/explorer_menu.rs).
+    fn set_explorer_menu(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Err(e) = crate::system::explorer_menu::set(on, cx) {
+            eprintln!("[waftmail-native] could not change Explorer's menu: {e}");
+            let text = self.lang.t("无法保存设置，请稍后重试");
+            self.toast(ToastKind::Error, text, None, cx);
+        }
+        cx.notify();
+    }
+
     /// What a saved change does in this client.
     fn apply_setting(&mut self, change: &Change, cx: &mut Context<Self>) {
         match change {
@@ -752,6 +765,19 @@ impl WaftApp {
             Some(rest) if rest.starts_with("proxy-") => self.proxy_demo(&rest["proxy-".len()..], window, cx),
             // 账号's WebDAV 同步 card in one of its states, or used against a loopback server.
             Some(rest) if rest.starts_with("webdav") => self.webdav_demo(rest, window, cx),
+            // 通用 as on Windows, scrolled to the row of Explorer's menu.
+            Some("explorer-menu") => {
+                self.settings.explorer_demo = Some(true);
+                self.open_settings(Some("general"), window, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                    let _ = this.update(cx, |app, cx| {
+                        app.settings.scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             // AI 与安全, then 测试连接, or 自定义 chosen in 服务商预设.
             Some("ai-test") => {
                 self.open_settings(Some("ai"), window, cx);

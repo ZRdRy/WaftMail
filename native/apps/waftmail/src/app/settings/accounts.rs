@@ -779,8 +779,8 @@ impl WaftApp {
                 .bg(bg)
                 .px(px(6.))
                 .py(px(2.))
-                .text_size(px(10.))
-                .line_height(px(15.))
+                .text_size(px(11.))
+                .line_height(px(16.5))
                 .font_weight(weight)
                 .text_color(color)
                 .child(text)
@@ -793,8 +793,8 @@ impl WaftApp {
             div()
                 .relative()
                 .flex_none()
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(t.ink_3)
                 .child(lang.t("仅收信"))
                 .children(probe(format!("account-receive-only-{}", account.id)))
@@ -913,8 +913,8 @@ impl WaftApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.25))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .text_color(t.ink_3)
                                     .child(format!("{address}{synced}{network}")),
                             ),
@@ -999,7 +999,7 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let label = |text: String| div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(text);
+        let label = |text: String| div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text);
         let line_label = |text: String| div().h(px(24.)).pt(px(6.)).child(label(text));
         let boxed = |field: &Entity<Field>, height: f32, multiline: bool, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
@@ -1089,7 +1089,7 @@ impl WaftApp {
                 .gap(px(12.))
                 .px(px(16.))
                 .py(px(10.))
-                .child(div().text_size(px(12.5)).line_height(px(18.75)).text_color(t.ink).child(lang.t("本地存储")))
+                .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink).child(lang.t("本地存储")))
                 .child(
                     press_button(t, "storage-toggle", lang.t(if storage.open { "收起" } else { "管理" }), None, Variant::Ghost, Size::Sm, false, None, busy)
                         .children(probe("storage-toggle"))
@@ -1177,8 +1177,8 @@ impl WaftApp {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(px(13.))
+                        .line_height(px(19.5))
                         .text_color(t.ink_2)
                         .child(line(
                             format!("{} {attachments}", lang.t("附件缓存")),

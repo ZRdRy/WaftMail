@@ -1671,8 +1671,8 @@ blitz-paint draws it (`render/broken_image.rs`).
     `zh-CN`, `zh-Hant`, `en` and `ja` at 13–40px in `WKWebView` on the machine and compares.
 
 ## gpui_platform_windows and gpui_renderer_wgpu
-Vendored only so the Windows backend and the Linux renderer and text system build against the
-patched gpui above; nothing they draw is changed.
+Vendored so the Windows backend and the Linux renderer and text system build against the
+patched gpui above, and for the input method's keys below; nothing they draw is changed.
 - **`FontRun::letter_spacing`** (`gpui_platform_windows/src/direct_write.rs`,
   `gpui_renderer_wgpu/src/cosmic_text_system.rs` `clip_font_runs`). The crates.io sources
   build `FontRun` without the field gpui's `letter-spacing` patch added, which fails to
@@ -1680,6 +1680,17 @@ patched gpui above; nothing they draw is changed.
   on every platform. Checked by building both on GitHub's Windows and Linux runners
   (`.github/workflows/native.yml`); the `FontRun`s built in gpui_renderer_wgpu's own tests are
   not patched, as those tests are not built here.
+
+- **Keys belong to the input method while it composes** (`gpui_platform_windows/src/events.rs`,
+  `platform.rs`, `window.rs`, marked `WaftMail:`; #142). The message loop shows a key press to
+  the application before `TranslateMessage`, and one the application takes never gets there.
+  Between `WM_IME_STARTCOMPOSITION` and `WM_IME_ENDCOMPOSITION` (or the window losing the
+  keyboard) keys now go straight to `TranslateMessage`, whether the input method marks them
+  `VK_PROCESSKEY` or sends them on as they are; a `VK_PROCESSKEY` is never a key of the
+  application's. And a word committed with no composition string left to read no longer hands
+  its message to `DefWindowProc` too, which would type the word a second time. Reported with
+  WeType 3.0.4 on Windows 10, which is not on the CI runner: tests/ime_e2e.rs posts the
+  messages of a composition instead.
 
 ## gpui_platform_linux
 - **X11 windows where the application puts them** (`src/linux/x11/window.rs`, marked

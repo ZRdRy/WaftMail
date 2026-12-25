@@ -48,14 +48,14 @@ fn pill(t: &Theme) -> Div {
         .bg(t.wash)
         .px(px(10.))
         .py(px(4.))
-        .text_size(px(11.))
-        .line_height(px(16.5))
+        .text_size(px(12.))
+        .line_height(px(18.))
 }
 
 /// A `text-xs` span on the line of the 16px/24px block it sits in (1.51px below where its own
 /// box would put it, as the reader's measurement found).
 fn line_text(content: Stateful<Div>) -> Div {
-    div().h(px(24.)).pt(px(1.512)).flex().child(content.text_size(px(12.)).line_height(px(24.)))
+    div().h(px(24.)).pt(px(1.512)).flex().child(content.text_size(px(13.)).line_height(px(24.)))
 }
 
 /// `animate-pulse` on 安全核验中…'s shield (at rest under Reduce Motion, index.css's rule).
@@ -183,8 +183,8 @@ impl WaftApp {
                 .flex()
                 .items_center()
                 .child(card)
-                .children(status.map(|s| s.text_size(px(12.)).line_height(px(16.))))
-                .children(unspam.map(|s| s.text_size(px(12.)).line_height(px(16.))))
+                .children(status.map(|s| s.text_size(px(13.)).line_height(px(18.))))
+                .children(unspam.map(|s| s.text_size(px(13.)).line_height(px(18.))))
                 .into_any_element();
         }
         // On a line of their own below the bar.
@@ -193,8 +193,8 @@ impl WaftApp {
                 .h(px(24.))
                 .pt(px(1.512))
                 .flex()
-                .children(status.map(|s| s.text_size(px(12.)).line_height(px(24.))))
-                .children(unspam.map(|s| s.text_size(px(12.)).line_height(px(24.))))
+                .children(status.map(|s| s.text_size(px(13.)).line_height(px(24.))))
+                .children(unspam.map(|s| s.text_size(px(13.)).line_height(px(24.))))
         });
         div().flex().flex_col().child(card).children(after).into_any_element()
     }
@@ -265,8 +265,8 @@ impl WaftApp {
                 .rounded(px(6.))
                 .px(px(8.))
                 .py(px(4.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
                 .hover(move |s| s.bg(hover))
@@ -296,13 +296,13 @@ impl WaftApp {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.5))
-                            .line_height(px(18.75))
+                            .text_size(px(13.))
+                            .line_height(px(19.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tone)
                             .child(lang.t(if danger { "高危钓鱼风险" } else { "需谨慎核实" })),
                     )
-                    .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(reasons)),
+                    .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_2).child(reasons)),
             )
             .child(
                 div()
@@ -406,8 +406,8 @@ impl WaftApp {
                 .rounded(px(9999.))
                 .px(px(8.))
                 .py(px(2.))
-                .text_size(px(10.5))
-                .line_height(px(15.75))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(tabular_nums())
                 .bg(bg)
@@ -448,7 +448,7 @@ impl WaftApp {
                             .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(title))
                             .children(badge),
                     )
-                    .child(div().text_size(px(12.)).line_height(px(19.5)).text_color(t.ink_2).child(summary)),
+                    .child(div().text_size(px(13.)).line_height(px(21.125)).text_color(t.ink_2).child(summary)),
             )
             .child(
                 // Shrinks as the app's does (flex-shrink 1 beside a long summary: 16.84px wide in
@@ -476,8 +476,8 @@ impl WaftApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
                     .child(
                         div()
                             .flex()
@@ -498,7 +498,7 @@ impl WaftApp {
                     // 11px note is 14.67px tall in the app, not 16.
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .line_height(px(11. * 4. / 3.))
                             .text_color(t.ink_2)
                             .child(lang.t("仅供参考，风险等级仍由本地规则判断。")),
@@ -523,16 +523,16 @@ impl WaftApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(t.ink_3)
                             .child(format!("{} {domain}", lang.t("发件域名探测 ·")))
                             .when_some(health.punycode.clone(), |d, code| {
                                 d.child(
                                     div()
                                         .font_family(crate::app::MONO)
-                                        .text_size(px(10.5))
-                                        .line_height(px(15.75))
+                                        .text_size(px(11.5))
+                                        .line_height(px(17.25))
                                         .text_color(if homoglyph { t.red } else { t.ink_3 })
                                         .child(code),
                                 )
@@ -545,8 +545,8 @@ impl WaftApp {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(px(13.))
+                            .line_height(px(18.))
                             .text_color(t.ink_2)
                             .child(
                                 div()
@@ -587,12 +587,12 @@ impl WaftApp {
                                     .flex_col()
                                     .items_center()
                                     .when(ix < 2, |d| d.border_r_1().border_color(t.border_subtle))
-                                    .child(div().text_size(px(10.5)).line_height(px(15.75)).text_color(t.ink_3).child(label))
+                                    .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(label))
                                     .child(
                                         div()
                                             .mt(px(2.))
-                                            .text_size(px(11.5))
-                                            .line_height(px(17.25))
+                                            .text_size(px(12.))
+                                            .line_height(px(18.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(match tone {
                                                 Tone::Ok => t.green,
@@ -621,8 +621,8 @@ impl WaftApp {
                     .bg(t.list_bg)
                     .px(px(14.))
                     .py(px(8.))
-                    .text_size(px(11.5))
-                    .line_height(px(17.25))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .child(
                         div()
                             .flex_none()
@@ -667,8 +667,8 @@ impl WaftApp {
                                     .flex_1()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
-                                            .line_height(px(18.))
+                                            .text_size(px(13.))
+                                            .line_height(px(19.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ink)
                                             .child(lang.diagnostic(&f.title)),
@@ -676,8 +676,8 @@ impl WaftApp {
                                     .child(
                                         div()
                                             .mt(px(2.))
-                                            .text_size(px(11.5))
-                                            .line_height(px(18.6875))
+                                            .text_size(px(12.))
+                                            .line_height(px(19.5))
                                             .text_color(t.ink_2)
                                             .child(text::finding_detail(lang, f)),
                                     ),
@@ -693,8 +693,8 @@ impl WaftApp {
                     .bg(t.wash)
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(11.5))
-                    .line_height(px(17.25))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.ink_2)
                     .child(lang.tf("建议：{0}", &[&lang.diagnostic(advice)]))
                     .into_any_element(),
@@ -708,8 +708,8 @@ impl WaftApp {
                     .border_color(t.border_subtle)
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
                     .child(div().mb(px(4.)).font_weight(FontWeight::MEDIUM).text_color(ink).child(lang.t("AI 辅助意见")))
                     .child(div().text_color(t.ink_2).child(note))
                     .into_any_element(),

@@ -665,6 +665,24 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
+  ; Removes the app's entry in Explorer's menu (turned on in its settings, src/system/explorer_menu.rs)
+  ; and the classes its commands name. Kept on updates, as the Autostart entry is.
+  ${If} $UpdateMode <> 1
+    StrCpy $R0 0
+    ${Do}
+      EnumRegKey $R1 HKCU "Software\Classes\AllFilesystemObjects\shell\${BUNDLEID}.send\shell" $R0
+      ${If} $R1 == ""
+        ${ExitDo}
+      ${EndIf}
+      ReadRegStr $R2 HKCU "Software\Classes\AllFilesystemObjects\shell\${BUNDLEID}.send\shell\$R1\command" "DelegateExecute"
+      ${If} $R2 != ""
+        DeleteRegKey HKCU "Software\Classes\CLSID\$R2"
+      ${EndIf}
+      IntOp $R0 $R0 + 1
+    ${Loop}
+    DeleteRegKey HKCU "Software\Classes\AllFilesystemObjects\shell\${BUNDLEID}.send"
+  ${EndIf}
+
   ; Delete app data if the checkbox is selected
   ; and if not updating
   ${If} $DeleteAppDataCheckboxState = 1

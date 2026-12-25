@@ -383,8 +383,8 @@ impl WaftApp {
         Some(
             text_link(self.theme(), SharedString::from(format!("enable-sending-{id}")), self.lang.t("开启发信"))
                 .relative()
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .children(probe(format!("enable-sending-{id}")))
                 .on_click(cx.listener(move |app, _, window, cx| app.open_servers_form(&id, true, None, window, cx)))
                 .into_any_element(),
@@ -399,12 +399,12 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let label = |text: String| div().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(text);
+        let label = |text: String| div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text);
         let boxed = |field: &Entity<Field>, invalid: bool, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
             div()
                 .w_full()
-                .h(px(28.))
+                .h(px(32.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if invalid { t.red } else if focused { t.accent } else { t.border })
@@ -415,7 +415,7 @@ impl WaftApp {
                 .when(form.saving, |d| d.opacity(0.6))
                 .when(!measuring, |d| d.child(div().w_full().child(field.clone())))
         };
-        let small = |text: String, color| div().text_size(px(11.)).line_height(px(16.5)).text_color(color).child(text);
+        let small = |text: String, color| div().text_size(px(12.)).line_height(px(18.)).text_color(color).child(text);
         let description = if form.sending {
             "通过下面的 SMTP 服务器发信，使用这个邮箱已保存的密码登录。"
         } else {
@@ -488,7 +488,7 @@ impl WaftApp {
                         .justify_between()
                         .gap(px(16.))
                         .child(super::view::row_text(t, lang.t("收信服务器"), None).flex_none())
-                        .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(account.incoming_server.clone())),
+                        .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_3).child(account.incoming_server.clone())),
                 )
             })
             .when(own_servers, |d| d.child(switch))

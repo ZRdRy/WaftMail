@@ -121,6 +121,16 @@ pub(crate) fn lock_now(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Locked and unlocked for a demo with no password set (src/system/demo.rs).
+#[cfg(feature = "e2e-drivers")]
+pub(crate) fn pretend_locked(on: bool, cx: &mut App) {
+    cx.global_mut::<AppLock>().locked = on;
+    if !on {
+        crate::system::open_waiting_files(cx);
+    }
+    cx.refresh_windows();
+}
+
 /// The main window was closed to the background (`system/window.rs`).
 pub(crate) fn window_hidden(cx: &mut App) {
     if options(cx).is_some_and(|o| o.lock_on_hide) {
@@ -320,6 +330,7 @@ impl WaftApp {
             if let Some(id) = self.lock.pending_conversation.take() {
                 self.show_conversation(&id, window, cx);
             }
+            crate::system::open_waiting_files(cx);
             cx.refresh_windows();
             return;
         }
@@ -380,6 +391,7 @@ impl WaftApp {
                         lock.retry_at = None;
                         app.lock.screen = None;
                         app.lock.pending_conversation = None;
+                        crate::system::forget_waiting_files(cx);
                         window.focus(&app.focus, cx);
                         app.refresh_mailbox(None, window, cx);
                         app.toast(ToastKind::Success, lang.t("已移除本机的邮箱，应用锁已关闭"), None, cx);
@@ -432,7 +444,7 @@ impl WaftApp {
             .h(px(36.))
             .when(ready, |d| d.on_click(cx.listener(|app, _, window, cx| app.submit_unlock(window, cx))));
 
-        let note = |text: String, color| div().text_size(px(12.)).line_height(px(18.)).text_color(color).text_center().child(text);
+        let note = |text: String, color| div().text_size(px(13.)).line_height(px(19.5)).text_color(color).text_center().child(text);
         let message = if let Some(wait) = wait {
             let seconds = wait.as_secs() + 1;
             let words = if seconds >= 60 {
@@ -448,8 +460,8 @@ impl WaftApp {
         let link = |id: &'static str, words: String| {
             div()
                 .id(id)
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .text_color(t.ink_3)
                 .hover(|s| s.text_color(t.ink))
                 .child(words)
@@ -515,8 +527,8 @@ impl WaftApp {
                             .rounded(px(10.))
                             .bg(t.wash)
                             .p(px(12.))
-                            .text_size(px(12.))
-                            .line_height(px(19.))
+                            .text_size(px(13.))
+                            .line_height(px(20.5833))
                             .text_color(t.ink_2)
                             .child(lang.t(if unreadable {
                                 "应用锁的数据无法读取，密码无法验证。只能移除这台电脑上的所有邮箱来关闭应用锁。"
@@ -834,9 +846,9 @@ impl WaftApp {
                             .text_color(t.ink)
                             .shadow(crate::theme::shadows(&t.modal_shadow))
                             .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(lang.t(title)))
-                            .children(hint.map(|hint| div().mt(px(6.)).text_size(px(12.)).line_height(px(19.)).text_color(t.ink_3).child(lang.t(hint))))
+                            .children(hint.map(|hint| div().mt(px(6.)).text_size(px(13.)).line_height(px(20.5833)).text_color(t.ink_3).child(lang.t(hint))))
                             .child(div().mt(px(14.)).flex().flex_col().gap(px(8.)).children(fields))
-                            .children(dialog.error.clone().map(|error| div().mt(px(8.)).text_size(px(12.)).line_height(px(18.)).text_color(t.red).child(error)))
+                            .children(dialog.error.clone().map(|error| div().mt(px(8.)).text_size(px(13.)).line_height(px(19.5)).text_color(t.red).child(error)))
                             .child(div().mt(px(16.)).flex().justify_end().gap(px(8.)).child(cancel).child(save)),
                     ),
             )
@@ -862,7 +874,7 @@ pub(crate) fn compose_notice(t: &'static Theme, lang: crate::i18n::Lang) -> AnyE
         .occlude()
         .child(div().size(px(48.)).rounded_full().bg(t.accent_soft).flex().items_center().justify_center().child(icon("lock", 20., t.accent)))
         .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(lang.t("Waft 已锁定")))
-        .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("解锁后继续写这封邮件")))
+        .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_3).child(lang.t("解锁后继续写这封邮件")))
         .child(
             press_button(t, "app-lock-compose-unlock", lang.t("解锁"), None, Variant::Primary, Size::Md, false, Some(16.), false)
                 .on_click(|_, _, cx| crate::system::show_main(cx)),

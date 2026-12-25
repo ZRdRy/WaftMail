@@ -92,7 +92,8 @@ use gpui::{
 use gpui_platform::application;
 
 use app::{Archive, Copy, MoveTo, NextMail, Options, PreviousMail, Quit, Snooze, ThemeChoice, ToggleRead, ToggleSidebar, ToggleStar, Trash, WaftApp};
-use system::single_instance::{self, Claim, Instance};
+use system::send_files::SendFiles;
+use system::single_instance::{self, Claim, Instance, Wish};
 
 struct Assets;
 
@@ -128,7 +129,7 @@ fn open_data_dir(
     seed_large: Option<usize>,
     web_storage: Option<&std::path::Path>,
     own: bool,
-    minimized: bool,
+    wish: &Wish,
 ) -> anyhow::Result<Option<OpenedMailbox>> {
     // `own`: this build's own location with no `--data-dir` (identity.rs), which for the
     // production identity is the desktop's data directory on purpose.
@@ -146,7 +147,7 @@ fn open_data_dir(
     refuse(&dir)?;
     // The core recovers the outbox on open. A second process must not recover
     // deliveries that are still in progress in the first process.
-    let (lock, instance) = match single_instance::claim(&dir, minimized).map_err(startup::locate_failure)? {
+    let (lock, instance) = match single_instance::claim(&dir, wish).map_err(startup::locate_failure)? {
         Claim::First { lock, instance } => (lock, instance),
         Claim::Handed => return Ok(None),
         Claim::Busy => anyhow::bail!("another Waft process still owns the data directory and did not acknowledge the launch"),
@@ -270,7 +271,22 @@ fn main() {
     let mut sized = false;
     #[cfg(feature = "ui-snapshot")]
     let (mut snapshot, mut scale): (Option<PathBuf>, f32) = (None, 1.0);
-    let mut args = std::env::args().skip(1);
+    // 用 Waft 发送: the files on the command line, or those Explorer hands to this start.
+    let mut args = args;
+    #[cfg(target_os = "windows")]
+    let from_explorer = system::explorer_menu::take_selection(&mut args);
+    #[cfg(not(target_os = "windows"))]
+    let from_explorer: Option<Option<SendFiles>> = None;
+    let files = match from_explorer {
+        Some(Some(files)) => Some(files),
+        // Started for Explorer, which then asked nothing of it.
+        Some(None) => return,
+        None => SendFiles::split_off(&mut args).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }),
+    };
+    let mut args = args.into_iter().map(|a| a.to_string_lossy().into_owned());
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--lang" => lang = i18n::Lang::parse(&args.next().unwrap_or_default()),
@@ -336,12 +352,17 @@ fn main() {
         startup::run_failure(issue, lang, theme, window_size, false);
         return;
     }
+    let wish = match &files {
+        Some(files) => Wish::Send(files.clone()),
+        None if minimized => Wish::Background,
+        None => Wish::Show,
+    };
     let loaded = match &data_dir {
         None => {
             app::list_perf_phase("arguments read, single instance claimed");
             sample_mailbox().map(|mailbox| Some(OpenedMailbox { mailbox, lock: None, instance: None }))
         }
-        Some(dir) => open_data_dir(dir, seed, seed_large, web_storage.as_deref(), location.is_some(), minimized),
+        Some(dir) => open_data_dir(dir, seed, seed_large, web_storage.as_deref(), location.is_some(), &wish),
     };
     // Keep the lock on this stack across application.run, outside its startup closure.
     let OpenedMailbox { mailbox, lock: _instance_lock, instance } = match loaded {
@@ -528,6 +549,10 @@ fn main() {
             system::release::hidden(cx);
         } else {
             cx.activate(true);
+        }
+        // The letter opens over the main window, once that is there.
+        if let Some(files) = files {
+            system::send(system::SystemEvent::SendFiles(files));
         }
         #[cfg(feature = "e2e-drivers")]
         if let Some(demo) = demo.as_deref() {

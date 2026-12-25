@@ -127,11 +127,11 @@ const FOLD: Duration = Duration::from_millis(160);
 
 /// The open item's fields at their full height: `pt-2.5`, the 32px name, `gap-2`, the
 /// three-row text area and what is under it.
-const FIELDS_HEIGHT: f32 = 10. + 32. + 8. + 3. * 12.5 * 1.625 + 16. + 2. + TEXTAREA_LINE_DESCENT;
+const FIELDS_HEIGHT: f32 = 10. + 32. + 8. + 3. * 13. * 1.625 + 16. + 2. + TEXTAREA_LINE_DESCENT;
 
-/// `leading-relaxed` for the 12.5px text areas.
+/// `leading-relaxed` for the 13px text areas.
 fn area_style(t: &Theme) -> FieldStyle {
-    FieldStyle { line_height: 12.5 * 1.625, ..field_style(t) }
+    FieldStyle { line_height: 13. * 1.625, ..field_style(t) }
 }
 
 impl WaftApp {
@@ -573,16 +573,16 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let heading = |title: &str, hint: &str| {
+        let heading = |title: &str, hint: Option<&str>| {
             div()
                 .px(px(16.))
                 .pt(px(12.))
                 .pb(px(4.))
                 .child(div().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).text_color(t.ink).child(lang.t(title)))
-                .child(div().mt(px(2.)).text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(lang.t(hint)))
+                .children(hint.map(|hint| div().mt(px(2.)).text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t(hint))))
                 .into_any_element()
         };
-        // FIELD: `rounded-[8px] border bg-settings-bg px-2.5 text-[12.5px]`, the accent border
+        // FIELD: `rounded-[8px] border bg-settings-bg px-2.5 text-[13px]`, the accent border
         // while focused; a `<textarea rows={3}>` with `py-2 leading-relaxed`.
         let frame = |field: &Entity<Field>, area: bool, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
@@ -593,7 +593,7 @@ impl WaftApp {
                 .border_color(if focused { t.accent } else { t.border })
                 .bg(p.bg)
                 .px(px(10.))
-                .when(area, |d| d.h(px(3. * 12.5 * 1.625 + 16. + 2.)).py(px(8.)))
+                .when(area, |d| d.h(px(3. * 13. * 1.625 + 16. + 2.)).py(px(8.)))
                 .when(!area, |d| d.h(px(32.)).flex().items_center())
                 .when(!measuring, |d| d.child(field.clone()))
         };
@@ -644,12 +644,12 @@ impl WaftApp {
                                 .text_color(t.ink)
                                 .child(div().min_w_0().truncate().child(name))
                                 .when(is_default, |d| {
-                                    d.child(div().flex_none().ml(px(6.)).text_size(px(11.)).text_color(t.ink_3).child(lang.t("默认")))
+                                    d.child(div().flex_none().ml(px(6.)).text_size(px(12.)).text_color(t.ink_3).child(lang.t("默认")))
                                 }),
                         )
                         .when(open.is_none(), |d| {
                             let hint = if item.prompt.is_empty() { lang.t("点这里写下要 AI 怎么写") } else { item.prompt.clone() };
-                            d.child(div().mt(px(2.)).truncate().text_size(px(11.)).line_height(px(16.5)).text_color(t.ink_3).child(hint))
+                            d.child(div().mt(px(2.)).truncate().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(hint))
                         })
                         .on_click(cx.listener(move |app, _, window, cx| app.edit_ai_reply_preset(target.clone(), window, cx)))
                 };
@@ -731,8 +731,8 @@ impl WaftApp {
                 .gap(px(8.))
                 .px(px(16.))
                 .py(px(10.))
-                .text_size(px(12.5))
-                .line_height(px(18.75))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .text_color(SYSTEM_BLUE)
                 .hover(|s| s.bg(t.wash))
                 .child(icon("plus", 14., SYSTEM_BLUE))
@@ -742,12 +742,12 @@ impl WaftApp {
             rows
         };
 
-        let mut replies = vec![Some(heading("快捷回复", "在「AI 回复」里点一下，就按这段要求起草"))];
+        let mut replies = vec![Some(heading("快捷回复", Some("在「AI 回复」里点一下，就按这段要求起草")))];
         replies.extend(list_rows(PresetList::QuickReplies, cx));
-        let mut tones = vec![Some(heading("语气", "起草时用的语气。圆点选中的是默认，上次用过的会自动成为默认"))];
+        let mut tones = vec![Some(heading("语气", Some("起草时用的语气。圆点选中的是默认，上次用过的会自动成为默认")))];
         tones.extend(list_rows(PresetList::Tones, cx));
         let guidance = div()
-            .child(heading("每次回复都遵守", "写给 AI 的长期偏好，所有 AI 回复都会照做"))
+            .child(heading("每次回复都遵守", None))
             .child(div().px(px(16.)).pb(px(14. + TEXTAREA_LINE_DESCENT)).pt(px(6.)).child(frame(&page.guidance, true, cx)))
             .into_any_element();
         let mut blocks = vec![card(t, p, replies), card(t, p, tones), card(t, p, vec![Some(guidance)])];
@@ -757,8 +757,8 @@ impl WaftApp {
                 div().flex().justify_end().child(
                     div()
                         .id("ai-reply-restore")
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(px(13.))
+                        .line_height(px(19.5))
                         .text_color(ink3)
                         .hover(|s| s.text_color(ink))
                         .child(lang.t("恢复默认"))

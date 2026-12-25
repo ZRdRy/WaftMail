@@ -6,6 +6,8 @@ use gpui::{Context, Window};
 
 use super::composing::ComposeAction;
 use super::WaftApp;
+use crate::compose::ComposePartial;
+use crate::system::send_files::SendFiles;
 
 impl WaftApp {
     /// The unified Inbox, with conversation `id` open once the list has read it.
@@ -31,6 +33,22 @@ impl WaftApp {
             return;
         }
         self.run_compose_action(ComposeAction::New, window, cx);
+    }
+
+    /// 用 Waft 发送 in Explorer's menu: a new letter with the files in it.
+    pub(crate) fn send_files(&mut self, files: SendFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_compose_then(
+            ComposePartial::default(),
+            None,
+            move |compose, _, cx| compose.attach_as(files.format, files.paths, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// 继续编辑草稿 (the demo of the files another start brings).
+    pub(crate) fn edit_stored_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_compose_action(ComposeAction::EditDraft(id.to_owned()), window, cx);
     }
 
     /// The open conversation (the notification demo checks it).

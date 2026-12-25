@@ -19,7 +19,7 @@ use super::released::ViewMode;
 use super::toast::ToastKind;
 use super::{MenuAction, WaftApp};
 use crate::compose::{
-    self, reply, ComposeAccount, ComposeEnv, ComposePartial, DraftStore, Finished, ForwardMail, MemoryDrafts, NewMail, ReplyAllMail,
+    self, reply, ComposeAccount, ComposeEnv, ComposePartial, ComposeWindow, DraftStore, Finished, ForwardMail, MemoryDrafts, NewMail, ReplyAllMail,
     ReplyMail, ReplyMode,
 };
 use crate::model::{BodySource, Thread};
@@ -185,10 +185,22 @@ impl WaftApp {
 
     /// `openCompose(partial)`: a compose window over this one.
     pub(super) fn open_compose(&mut self, partial: ComposePartial, demo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_compose_then(partial, demo, |_, _, _| {}, window, cx);
+    }
+
+    /// The same, and `then` in the window once it is open.
+    pub(super) fn open_compose_then(
+        &mut self,
+        partial: ComposePartial,
+        demo: Option<String>,
+        then: impl FnOnce(&mut ComposeWindow, &mut Window, &mut Context<ComposeWindow>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // From a conversation's own window the main window opens it: the compose window
         // reports to the app that opened it, which must outlive it (app/reader_window.rs).
         if self.own_window {
-            return self.in_main_window(cx, move |app, window, cx| app.open_compose(partial, demo, window, cx));
+            return self.in_main_window(cx, move |app, window, cx| app.open_compose_then(partial, demo, then, window, cx));
         }
         self.begin_compose_intent(cx);
         // The compose window's AI goes through this window's settings.
@@ -199,7 +211,7 @@ impl WaftApp {
         }
         // `openCompose`: from the mailbox shown, if one is (`activeAccountId`).
         let draft = compose::open_compose_draft(partial, &env.accounts, self.sidebar.active_account.as_deref());
-        compose::open_window(draft, env, Some(crate::system::window::placement_of(window, cx)), cx);
+        compose::open_window(draft, env, Some(crate::system::window::placement_of(window, cx)), then, cx);
     }
 
     /// The message a reply answers and the address it was received at (`openReply`).
@@ -758,8 +770,8 @@ impl WaftApp {
                 .rounded(px(9999.))
                 .px(px(8.))
                 .py(px(2.))
-                .text_size(px(10.5))
-                .line_height(px(15.75))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
                 .font_weight(FontWeight::MEDIUM)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };

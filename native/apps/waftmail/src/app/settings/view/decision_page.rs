@@ -27,9 +27,9 @@ const SYSTEM_BLUE: Rgba = rgba(0, 122, 255, 1.);
 const RED_SOFT: Rgba = rgba(220, 38, 38, 0.1);
 const GREEN_SOFT: Rgba = rgba(22, 163, 74, 0.1);
 /// `LABEL`: `block text-[11.5px] leading-4`.
-const LABEL_H: f32 = 16.;
+const LABEL_H: f32 = 17.;
 /// `HINT`: `text-[11px] leading-snug`.
-const HINT_LINE: f32 = 15.125;
+const HINT_LINE: f32 = 16.5;
 /// `waftmail-ai-breathe`: 1.6 s, ease-in-out, for ever.
 const BREATHE: Duration = Duration::from_millis(1600);
 const SPRING_TIME: Duration = Duration::from_millis(500);
@@ -164,8 +164,8 @@ impl WaftApp {
                     .child(
                         div()
                             .mt(px(2.))
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(t.ink_3)
                             .child(lang.t("处理最近 300 个收件箱会话中的未分拣邮件。")),
                     ),
@@ -199,13 +199,13 @@ impl WaftApp {
                 .child(
                     div()
                         .pr(px(16.))
-                        .text_size(px(12.5))
-                        .line_height(px(17.1875))
+                        .text_size(px(13.))
+                        .line_height(px(17.875))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink)
                         .child(name),
                 )
-                .child(div().mt(px(2.)).text_size(px(11.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(lang.t(note)))
+                .child(div().mt(px(2.)).text_size(px(12.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(lang.t(note)))
                 .when(chosen, |d| d.child(div().absolute().right(px(8.)).top(px(8.)).child(icon("check-w2_4", 14., t.accent))))
                 .on_click(cx.listener(move |app, _, _, cx| app.choose_decision_service(id, cx)))
         });
@@ -219,7 +219,7 @@ impl WaftApp {
                 d.child(
                     div()
                         .mt(px(10.))
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .line_height(px(HINT_LINE))
                         .text_color(t.ink_3)
                         .child(lang.t("腾讯云目前没有专门的决策模型，这里由混元的快速对话模型回答同样的判断题。")),
@@ -241,8 +241,8 @@ impl WaftApp {
         });
 
         // The fields.
-        let label = |text: String| div().h(px(LABEL_H)).text_size(px(11.5)).line_height(px(LABEL_H)).text_color(t.ink_3).child(text);
-        let hint = |text: String| div().text_size(px(11.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(text);
+        let label = |text: String| div().h(px(LABEL_H)).text_size(px(12.)).line_height(px(LABEL_H)).text_color(t.ink_3).child(text);
+        let hint = |text: String| div().text_size(px(12.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(text);
         let input = |field: &Entity<Field>, cx: &mut Context<Self>| {
             let focused = field.read(cx).is_focused(window);
             div()
@@ -304,8 +304,8 @@ impl WaftApp {
                 d.child(
                     div()
                         .id("decision-clear-key")
-                        .text_size(px(11.))
-                        .line_height(px(16.5))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(t.red)
                         .hover(|s| s.underline())
                         .child(lang.t("清除密钥"))
@@ -322,8 +322,8 @@ impl WaftApp {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(px(12.))
+                    .line_height(px(17.4545))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.accent_text)
                     .hover(|s| s.underline())
@@ -346,8 +346,8 @@ impl WaftApp {
                 .py(px(8.))
                 .bg(bg)
                 .text_color(color)
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -419,7 +419,7 @@ impl WaftApp {
                 ),
             ],
         );
-        let footnote = div().px(px(4.)).text_size(px(11.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(lang.t(
+        let footnote = div().px(px(4.)).text_size(px(12.)).line_height(px(HINT_LINE)).text_color(t.ink_3).child(lang.t(
             "收到的邮件只发送发件人名称和域名、脱敏后的主题与正文摘录、链接域名，范围是收件箱最新的 300 个会话；本地规则能判断的邮件不会发送。服务出错或超时时这些功能会跳过，不影响收发邮件。",
         ));
         vec![switch_card, service_card, features_card, footnote]
@@ -458,8 +458,8 @@ impl WaftApp {
             .bg(RED_SOFT)
             .px(px(12.))
             .py(px(8.))
-            .text_size(px(11.5))
-            .line_height(px(15.8125))
+            .text_size(px(12.))
+            .line_height(px(16.5))
             .text_color(t.red)
             .child(div().mt(px(1.)).child(icon("alert-circle", 14., t.red)))
             .child({
@@ -586,8 +586,8 @@ impl WaftApp {
             .min_w_0()
             .items_center()
             .gap(px(6.))
-            .text_size(px(11.))
-            .line_height(px(16.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
             .text_color(color)
             .children(dot)
             .child(words);
@@ -597,9 +597,9 @@ impl WaftApp {
         let test_button = div()
             .id("decision-test")
             .min_w_0()
-            .flex_basis(px(text_width(window, &test_label, 12., FontWeight::MEDIUM) + 22.))
-            .h(px(28.))
-            .px(px(10.))
+            .flex_basis(px(text_width(window, &test_label, 13., FontWeight::MEDIUM) + 26.))
+            .h(px(32.))
+            .px(px(12.))
             .flex()
             .items_center()
             .justify_center()
@@ -610,7 +610,7 @@ impl WaftApp {
             .text_color(t.ink)
             .hover(|s| s.bg(t.wash_strong))
             .when(testing, |d| d.opacity(0.45))
-            .child(div().min_w_0().text_center().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child(test_label))
+            .child(div().min_w_0().text_center().text_size(px(13.)).line_height(px(19.5)).font_weight(FontWeight::MEDIUM).child(test_label))
             .when(!testing, |b| b.on_click(cx.listener(|app, _, window, cx| app.test_decision(None, window, cx))));
         div().pt(px(2.)).flex().items_center().justify_between().gap(px(8.)).child(status).child(test_button)
     }
@@ -652,8 +652,8 @@ impl WaftApp {
                         .bg(p.control)
                         .px(px(14.))
                         .py(px(10.))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(px(13.))
+                        .line_height(px(19.5))
                         .text_color(t.ink_2)
                         .child(div().min_w_0().child(lang.t("提取待办要用到 AI 模型，先在上一页开启并设置好。")))
                         .child(
@@ -692,7 +692,7 @@ impl WaftApp {
         let chosen = rule_lines(&rules);
         let focused = page.rules.read(cx).is_focused(window);
         // `rows={4}` of 12.5px at `leading-relaxed`, `py-2` and the border.
-        let field_h = 4. * 12.5 * 1.625 + 16. + 2.;
+        let field_h = 4. * 13. * 1.625 + 16. + 2.;
         let field = div()
             .id("todo-rules")
             .h(px(field_h))
@@ -750,15 +750,15 @@ impl WaftApp {
             let example = *example;
             div()
                 .id(SharedString::from(format!("todo-example-{i}")))
-                .h(px(26.))
+                .h(px(30.))
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .rounded_full()
                 .border_1()
                 .px(px(10.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .when(on, |d| d.border_color(t.accent).text_color(color))
                 .when(!on, |d| d.border_color(t.border).text_color(t.ink_2).hover(|s| s.border_color(t.border_strong).text_color(t.ink)))
                 .child(cell)
@@ -786,7 +786,7 @@ impl WaftApp {
                             .child(
                                 div()
                                     .mt(px(2.))
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .line_height(px(HINT_LINE))
                                     .text_color(t.ink_3)
                                     .child(lang.t("AI 判断哪些算待办、怎么写标题时会照这里做，自动和手动提取都一样。")),
@@ -808,7 +808,7 @@ impl WaftApp {
         );
         blocks.push(rules_card);
 
-        // 改完后… and 恢复默认 (fading in and out in 0.15 s).
+        // 恢复默认 (fading in and out in 0.15 s).
         let restorable = !rules.trim().is_empty();
         let (on, _, change) = Seen::update(&page.restore_seen, restorable, "", || self.settings.decision.next_change());
         let length = Duration::from_millis(150);
@@ -821,8 +821,8 @@ impl WaftApp {
             div()
                 .id("todo-rules-restore")
                 .flex_none()
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .opacity(shown)
                 .hover(|s| s.text_color(t.ink))
                 .child(lang.t("恢复默认"))
@@ -833,13 +833,11 @@ impl WaftApp {
                 .min_h(px(18.))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(12.))
+                .justify_end()
                 .px(px(4.))
-                .text_size(px(11.))
-                .line_height(px(16.5))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(t.ink_3)
-                .child(div().min_w_0().child(lang.t("改完后，之后提取的待办都会按这里来。")))
                 .children(restore),
         );
         blocks

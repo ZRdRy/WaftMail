@@ -32,6 +32,10 @@
 //!   its result shown once in the window built again.
 //! - `system-release-probe`: the process's memory with the window shown, hidden, let go and
 //!   built again.
+//! - `system-send-files:<n>`: `n` letters other starts bring files for (send_files.rs): what is
+//!   in each, what is stored once it is closed, and what is in it opened again. The files go
+//!   to `WAFT_SEND_FILES_OUT`. With `:locked`, the last one comes while the app is locked.
+//! - `system-explorer-menu:<n>`: Explorer's menu turned on, `n` letters from it, and off.
 //! - `system-settings-notify-<state>`: 通用 with the permission row in that state (screenshots).
 
 use std::time::{Duration, Instant};
@@ -173,6 +177,25 @@ pub fn run(name: &str, cx: &mut App) -> bool {
                     println!("system: compose windows {compose}");
                     cx.quit();
                 });
+            })
+            .detach();
+        }
+        name if name.starts_with("system-send-files:") || name.starts_with("system-explorer-menu:") => {
+            let mut parts = name.split(':');
+            let menu = parts.next() == Some("system-explorer-menu");
+            let letters = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            let locked = parts.next() == Some("locked");
+            cx.spawn(async move |cx| {
+                if menu {
+                    println!("system: menu on {:?}", cx.update(|cx| super::explorer_menu::set(true, cx)));
+                }
+                if let Err(e) = letters_with_files(cx, letters, locked).await {
+                    println!("system: FAIL: {e}");
+                }
+                if menu {
+                    println!("system: menu off {:?}", cx.update(|cx| super::explorer_menu::set(false, cx)));
+                }
+                cx.update(|cx| cx.quit());
             })
             .detach();
         }
@@ -1201,4 +1224,94 @@ fn differs(a: &(Vec<u8>, u32, u32, usize), b: &(Vec<u8>, u32, u32, usize)) -> Op
     println!("system: release dock {width}x{height} changed pixels in 4x4 grid {bins:?}");
     let changed: usize = bins.iter().flatten().sum();
     Some(changed as f64 * 100.0 / (a.1 as f64 * a.2 as f64))
+}
+
+type Letter = gpui::WindowHandle<crate::compose::ComposeWindow>;
+
+/// Whether `check` came true within `limit`.
+async fn comes_true(cx: &mut AsyncApp, limit: Duration, mut check: impl FnMut(&mut App) -> bool) -> bool {
+    let started = Instant::now();
+    while !cx.update(&mut check) {
+        if started.elapsed() > limit {
+            return false;
+        }
+        wait(cx, 50).await;
+    }
+    true
+}
+
+/// The one letter open once nothing in it is being read any more: its files, and its messages.
+async fn letter_read(cx: &mut AsyncApp) -> Result<(Letter, Vec<String>, Vec<String>), String> {
+    let look = |cx: &mut App| {
+        let letter = *crate::compose::open_windows(cx).first()?;
+        letter
+            .read_with(cx, |view, _| {
+                let files: Vec<String> = view.attachment_list().iter().map(|a| a.filename.clone()).collect();
+                let says = view.toast_list();
+                (view.files_being_read() == 0 && !(files.is_empty() && says.is_empty())).then_some((letter, files, says))
+            })
+            .ok()
+            .flatten()
+    };
+    if !comes_true(cx, Duration::from_secs(60), |cx| look(cx).is_some()).await {
+        return Err("no letter with files".into());
+    }
+    cx.update(|cx| look(cx)).ok_or_else(|| "the letter went".into())
+}
+
+async fn close_letter(cx: &mut AsyncApp, letter: Letter) -> Result<(), String> {
+    let _ = cx.update(|cx| letter.update(cx, |view, window, cx| view.close(window, cx)));
+    if comes_true(cx, Duration::from_secs(20), |cx| crate::compose::open_windows(cx).is_empty()).await {
+        Ok(())
+    } else {
+        Err("the letter did not close".into())
+    }
+}
+
+async fn letters_with_files(cx: &mut AsyncApp, letters: usize, last_locked: bool) -> Result<(), String> {
+    use base64::Engine as _;
+    if !comes_true(cx, Duration::from_secs(20), |cx| super::main_window(cx).is_some()).await {
+        return Err("no main window".into());
+    }
+    let core = cx.update(|cx| super::system_mut(cx).and_then(|s| s.core.clone())).ok_or("no database")?;
+    let out = std::env::var_os("WAFT_SEND_FILES_OUT").map(std::path::PathBuf::from);
+    println!("system: ready");
+    for n in 1..=letters {
+        #[cfg(feature = "e2e-drivers")]
+        if last_locked && n == letters {
+            cx.update(|cx| crate::app::lock::pretend_locked(true, cx));
+            println!("system: locked");
+            let waiting = comes_true(cx, Duration::from_secs(20), |cx| super::system_mut(cx).is_some_and(|s| !s.waiting_files.is_empty())).await;
+            wait(cx, 700).await;
+            println!("system: waits {waiting} letters {}", cx.update(|cx| crate::compose::open_windows(cx).len()));
+            cx.update(|cx| crate::app::lock::pretend_locked(false, cx));
+        }
+        let (letter, files, says) = letter_read(cx).await?;
+        println!("system: letter {n} files {files:?} says {says:?}");
+        let id = cx.update(|cx| letter.read_with(cx, |view, _| view.draft_id().to_owned())).map_err(|e| e.to_string())?;
+        close_letter(cx, letter).await?;
+        let stored = core.draft_request(&id).map_err(|e| e.message().to_owned())?;
+        let stored = stored.map(|request| request.attachments).unwrap_or_default();
+        println!("system: stored {n} {:?}", stored.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>());
+        for file in &stored {
+            let bytes = match &file.staged_id {
+                Some(staged) => std::fs::read(core.data_dir().join("staged-attachments").join(staged)).map_err(|e| e.to_string())?,
+                None => base64::engine::general_purpose::STANDARD.decode(&file.data_base64).map_err(|e| e.to_string())?,
+            };
+            if let Some(out) = &out {
+                std::fs::write(out.join(format!("{n}-{}", file.filename)), bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        if !stored.is_empty() {
+            cx.update(|cx| {
+                let main = super::main_window(cx)?;
+                main.handle.update(cx, |app, window, cx| app.edit_stored_draft(&id, window, cx)).ok()
+            });
+            let (letter, files, _) = letter_read(cx).await?;
+            println!("system: again {n} {files:?}");
+            close_letter(cx, letter).await?;
+        }
+        println!("system: done {n}");
+    }
+    Ok(())
 }

@@ -394,8 +394,8 @@ fn key_cap(t: &Theme, label: String) -> Div {
         .border_color(t.border_strong)
         .bg(t.wash)
         .px(px(4.))
-        .text_size(px(11.))
-        .line_height(px(17.))
+        .text_size(px(12.))
+        .line_height(px(18.5455))
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.ink)
         .child(label)
@@ -959,7 +959,7 @@ impl WaftApp {
         Some(
             div()
                 .mt(px(12.))
-                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(label))
+                .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_2).child(label))
                 .child(
                     div()
                         .flex()
@@ -984,18 +984,18 @@ impl WaftApp {
     }
 }
 
-/// `PressButton size="sm"`: 28px tall, 10px each side, 12px medium; subtle or ghost.
+/// A button 32px tall, 12px either side of its 13px medium text; subtle or ghost.
 fn small_press(t: &'static Theme, id: &'static str, label: String, subtle: bool) -> gpui::Stateful<Div> {
     let (wash, strong, ink) = (t.wash, t.wash_strong, t.ink);
     div()
         .id(id)
         .flex()
         .items_center()
-        .h(px(28.))
-        .px(px(10.))
+        .h(px(32.))
+        .px(px(12.))
         .rounded(px(8.))
-        .text_size(px(12.))
-        .line_height(px(18.))
+        .text_size(px(13.))
+        .line_height(px(19.5))
         .font_weight(FontWeight::MEDIUM)
         .child(label)
         .map(|d| {

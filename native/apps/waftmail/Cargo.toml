@@ -65,6 +65,10 @@ html5ever = "0.40"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
+# 用 Waft 发送 packs folders and files itself (src/compose/pack.rs), so nothing else has to be
+# installed: ZIP with Deflate only, and 7z with LZMA2 only (Apache-2.0, no C code).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }
 # src/system: the menu bar item (macOS) and the notification-area icon (Windows, Linux), the
 # crates the desktop's Tauri tray is built on, at its versions; the glyph is a PNG.
 tray-icon = { version = "0.25.1" }
@@ -123,8 +127,11 @@ windows-registry = "0.6"
 # place, with its `windows` features and its logging).
 tauri-winrt-notification = "0.8"
 # `Win32_System_Com` and `Win32_UI_Shell_Common`: 在资源管理器中显示 selects every saved file
-# (`SHOpenFolderAndSelectItems`, app/reader/reveal.rs).
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }
+# (`SHOpenFolderAndSelectItems`, app/reader/reveal.rs), and with `Win32_UI_WindowsAndMessaging`
+# the class behind 用 Waft 发送 in Explorer's menu (src/system/explorer_menu.rs), whose
+# `#[implement]` needs windows-core by name.
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 tracing = "0.1"
 
 # The notification-area icon on Linux runs a GTK loop of its own (src/system/shell/tray.rs).
@@ -148,6 +155,10 @@ gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland"] }
 gpui_platform_apple = { version = "0.3.0", features = ["font-kit", "test-support"], optional = true }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
+
+# tests/send_files_e2e.rs opens Explorer's own menu on files and chooses in it.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Ole"] }
 
 # The interface's text system on its own, for tests/system_font_cjk_symbols.rs (the same
 # package and features gpui_platform already builds).

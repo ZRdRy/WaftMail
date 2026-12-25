@@ -131,8 +131,8 @@ impl WaftApp {
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(px(13.))
+            .line_height(px(19.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.ink)
             .child(icon("arrow-down-to-line", 14., t.accent).flex_none())
@@ -150,8 +150,8 @@ impl WaftApp {
                 .gap(px(2.))
                 .rounded(px(6.))
                 .px(px(6.))
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .text_color(t.ink_2)
                 .hover(move |s| s.bg(wash).text_color(ink))
                 .child(lang.t("更新内容"))
@@ -162,7 +162,7 @@ impl WaftApp {
         let main = div()
             .id("update-action")
             .relative()
-            .min_h(px(28.))
+            .min_h(px(32.))
             .flex()
             .items_center()
             .justify_center()
@@ -171,8 +171,8 @@ impl WaftApp {
             .bg(t.wash)
             .px(px(8.))
             .py(px(4.))
-            .text_size(px(11.5))
-            .line_height(px(11.5 * 1.25))
+            .text_size(px(12.))
+            .line_height(px(12. * 1.25))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.accent)
             .when(!(busy || checking), move |d| d.hover(move |s| s.bg(border)))
@@ -193,13 +193,13 @@ impl WaftApp {
         let secondary = div()
             .id("update-secondary")
             .relative()
-            .h(px(28.))
+            .h(px(32.))
             .flex()
             .items_center()
             .rounded(px(6.))
             .px(px(6.))
-            .text_size(px(11.))
-            .line_height(px(16.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
             .text_color(t.ink_2)
             .when(!installing, move |d| d.hover(move |s| s.bg(wash)))
             .when(installing, |d| d.opacity(0.6))
@@ -235,8 +235,8 @@ impl WaftApp {
                     d.child(
                         div()
                             .mt(px(4.))
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(t.ink_2)
                             .child(lang.t("下载或验证失败，可以重新下载")),
                     )
@@ -305,8 +305,8 @@ impl WaftApp {
                         d.child(
                             div()
                                 .mt(px(1.67))
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(13.))
+                                .line_height(px(19.5))
                                 .text_color(t.ink_2)
                                 .child(lang.tf("自 {0} 以来的更新内容", &[&notice.from])),
                         )
@@ -486,8 +486,8 @@ impl WaftApp {
             out.push(
                 div()
                     .mb(px(12.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_2)
                     .child(lang.tf(
                         "{0} 个版本 · {1} – {2}",
@@ -519,8 +519,8 @@ impl WaftApp {
                             .child(
                                 div()
                                     .mt(px(0.95))
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
+                                    .text_size(px(13.))
+                                    .line_height(px(19.5))
                                     .text_color(t.ink_3)
                                     .child(group.notes.len().to_string()),
                             ),
@@ -539,7 +539,7 @@ impl WaftApp {
     fn note_point(&self, text: &str, version: Option<&str>, width: f32, window: &Window) -> AnyElement {
         let t = self.theme();
         let tag = version.map(|version| {
-            let tag_width = tabular_text_width(window, version, 11.5);
+            let tag_width = tabular_text_width(window, version, 12.);
             let (end_x, end_y, lines) = last_line_end(window, text, width);
             let (x, y, lines) = if end_x + 8. + tag_width <= width + 0.5 {
                 (end_x + 8., end_y, lines)
@@ -566,7 +566,7 @@ impl WaftApp {
                     .left(px(16. + x))
                     .top(px(y + 0.53))
                     .whitespace_nowrap()
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .line_height(px(POINT_LINE))
                     .font_features(tabular_nums())
                     .text_color(t.ink_3)

@@ -45,7 +45,7 @@ impl WaftApp {
             rows.push(Some(self.select_row(
                 "lock-idle",
                 "无操作后自动锁定",
-                Some("这段时间内没有使用键盘或鼠标，Waft 会自动锁定"),
+                None,
                 lock::idle_choices(),
                 &options.idle_minutes.to_string(),
                 window,
@@ -54,7 +54,7 @@ impl WaftApp {
             rows.push(Some(self.toggle_row(
                 "lock-on-hide",
                 "关闭窗口时锁定",
-                Some("关闭窗口后再次打开，需要重新输入密码"),
+                None,
                 options.lock_on_hide,
                 |app, on, cx| app.change_lock_options(|o| o.lock_on_hide = on, cx),
                 cx,
@@ -64,8 +64,8 @@ impl WaftApp {
                 div()
                     .px(px(16.))
                     .py(px(10.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .text_color(t.ink_3)
                     .child(lang.t("应用锁保护的是 Waft 的窗口，不会加密这台电脑上的邮件文件。密码无法找回，忘记后只能移除本机的所有邮箱来重置。"))
                     .into_any_element(),

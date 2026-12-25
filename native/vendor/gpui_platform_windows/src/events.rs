@@ -151,8 +151,15 @@ impl WindowsWindowInner {
             WM_SYSKEYUP => self.handle_syskeyup_msg(wparam, lparam),
             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
             WM_CHAR => self.handle_char_msg(wparam),
-            WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
+            WM_IME_STARTCOMPOSITION => {
+                self.state.ime_composing.set(true);
+                self.handle_ime_position(handle)
+            }
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+            WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
+                self.state.ime_composing.set(false);
+                None
+            }
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -703,6 +710,7 @@ impl WindowsWindowInner {
             return;
         }
         self.state.ime_enabled.set(ime_enabled);
+        self.state.ime_composing.set(false);
         unsafe {
             if ime_enabled {
                 ImmAssociateContextEx(handle, HIMC::default(), IACE_DEFAULT)
@@ -748,7 +756,14 @@ impl WindowsWindowInner {
                 })?;
             }
             if lparam & GCS_COMPSTR.0 > 0 {
-                let comp_string = parse_ime_composition_string(ctx, GCS_COMPSTR)?;
+                // WaftMail: an input method may commit its text with nothing left to compose
+                // and no composition string to read. The committed text is in the field by
+                // then: leaving the message to `DefWindowProc` would type it again.
+                let comp_string = match parse_ime_composition_string(ctx, GCS_COMPSTR) {
+                    Some(comp_string) => comp_string,
+                    None if lparam & GCS_RESULTSTR.0 > 0 => return Some(0),
+                    None => return None,
+                };
                 let caret_pos =
                     (!comp_string.is_empty() && lparam & GCS_CURSORPOS.0 > 0).then(|| {
                         let cursor_pos = retrieve_composition_cursor_position(ctx);
@@ -1567,7 +1582,8 @@ where
                 capslock: current_capslock(),
             }))
         }
-        VK_PACKET => None,
+        // WaftMail: a key the input method took. `TranslateMessage` hands it on.
+        VK_PACKET | VK_PROCESSKEY => None,
         VK_CAPITAL => {
             let capslock = current_capslock();
             if state

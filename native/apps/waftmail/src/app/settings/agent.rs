@@ -191,7 +191,7 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let note = |text: String| div().px(px(4.)).text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text);
+        let note = |text: String| div().px(px(4.)).text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_3).child(text);
         let state = &self.settings.agent;
         let Some(status) = state.status.clone() else {
             let text = lang.t(if state.load_failed { "暂时无法读取 Agent 设置。" } else { "正在读取 Agent 设置…" });
@@ -221,13 +221,13 @@ impl WaftApp {
                 .items_center()
                 .gap(px(10.))
                 .py(px(6.))
-                .text_size(px(12.5))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(18.72))
                 .text_color(t.ink)
                 .when(disabled, |d| d.opacity(0.5))
                 .child(super::webdav::card::check_box(t, checked))
                 .child(div().min_w_0().break_all().child(label))
-                .when(id.is_none(), |d| d.child(div().text_size(px(11.)).text_color(t.ink_3).child(lang.t("自动包含以后添加的邮箱"))))
+                .when(id.is_none(), |d| d.child(div().text_size(px(12.)).text_color(t.ink_3).child(lang.t("自动包含以后添加的邮箱"))))
                 .when(!disabled, |d| d.cursor_pointer().on_click(cx.listener(move |app, _, _, cx| {
                     app.toggle_agent_account(id.as_deref(), cx);
                 })))
@@ -291,8 +291,8 @@ impl WaftApp {
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(13.))
+                                .line_height(px(19.5))
                                 .text_color(t.ink_2)
                                 .child(lang.t("在本机 Agent 中粘贴说明，即可开始查信。")),
                         )
@@ -307,7 +307,7 @@ impl WaftApp {
                                 .when(saving, |d| d.opacity(0.5))
                                 // `px-3`, the icon, `gap-1.5` and the text at its own width.
                                 .child(crate::compose::exact::exact_box(
-                                    12. + 14. + 6. + crate::compose::exact::text_width(window, &label, 12.5, gpui::FontWeight::NORMAL) + 12.,
+                                    12. + 14. + 6. + crate::compose::exact::text_width(window, &label, 13., gpui::FontWeight::NORMAL) + 12.,
                                     32.,
                                 ))
                                 .child(
@@ -320,8 +320,8 @@ impl WaftApp {
                                         .items_center()
                                         .gap(px(6.))
                                         .whitespace_nowrap()
-                                        .text_size(px(12.5))
-                                        .line_height(px(18.75))
+                                        .text_size(px(13.))
+                                        .line_height(px(19.5))
                                         .text_color(t.ink)
                                         .child(crate::widgets::icon("copy", 14., t.ink))
                                         .child(label),

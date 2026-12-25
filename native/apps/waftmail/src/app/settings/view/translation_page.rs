@@ -3,12 +3,11 @@
 
 use gpui::{div, prelude::*, px, AnimationExt, AnyElement, Context, Div, Entity, FontWeight, Rgba, Window};
 
-use super::{card, row_text, Press, LABEL_LINE};
+use super::{card, row_text, Press};
 use crate::app::reader::translation::{interface_target, language_label, LANGUAGES};
 use crate::app::settings::field::Field;
 use crate::app::settings::translation::{NoteState, TrField};
 use crate::app::WaftApp;
-use crate::compose::exact::exact_box;
 use crate::widgets::{icon, tabular_nums};
 
 const ENGINES: [(&str, &str); 6] = [
@@ -30,7 +29,7 @@ impl WaftApp {
         &self,
         id: &'static str,
         title: &str,
-        description: &str,
+        description: Option<&str>,
         choices: Vec<(String, String)>,
         current: &str,
         window: &Window,
@@ -46,7 +45,7 @@ impl WaftApp {
             .px(px(16.))
             .py(px(10.))
             .min_h(px(46.))
-            .child(div().flex_1().min_w_0().child(row_text(t, lang.t(title), Some(lang.t(description)))))
+            .child(div().flex_1().min_w_0().child(row_text(t, lang.t(title), description.map(|d| lang.t(d)))))
             .child(self.select_box(id, choices, current, window, cx))
             .into_any_element()
     }
@@ -66,21 +65,9 @@ impl WaftApp {
         let autos = vec![("manual".to_owned(), lang.t("仅手动点击翻译")), ("always".to_owned(), lang.t("自动翻译外语邮件"))];
         let engines: Vec<(String, String)> = ENGINES.iter().map(|(v, l)| ((*v).to_owned(), lang.t(l))).collect();
 
-        // `space-y-1`: a label, the field and its status line. A `<label>` on its own sits in a
-        // 20px line here (measured in WebKit), its text a pixel higher than in the signature
-        // editor's 24px line.
+        // `space-y-1`: a label, the field and its status line.
         let plain_label = |text: String| {
-            div().relative().child(exact_box(0., 20.)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .line_height(px(LABEL_LINE - 2.))
-                    .text_color(t.ink_3)
-                    .child(text),
-            )
+            div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).whitespace_nowrap().child(text)
         };
         let has_saved_key = saved.provider == page.provider && saved.has_api_key;
         let key_label = |text: String, cx: &mut Context<Self>| {
@@ -88,13 +75,13 @@ impl WaftApp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_size(px(11.5)).line_height(px(17.25)).text_color(t.ink_3).child(text))
+                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(text))
                 .when(has_saved_key, |d| {
                     d.child(
                         div()
                             .id("tr-clear-key")
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(t.red)
                             .hover(|s| s.underline())
                             .child(waftmail_mail_view::skip_ink_text(lang.t("清除密钥")))
@@ -142,8 +129,8 @@ impl WaftApp {
                     .items_start()
                     .gap(px(6.))
                     .pt(px(2.))
-                    .text_size(px(11.))
-                    .line_height(px(15.125))
+                    .text_size(px(12.))
+                    .line_height(px(16.5))
                     .text_color(color)
                     .child(div().mt(px(1.)).flex_none().child(glyph))
                     .child(div().min_w_0().break_words().child(note.message.clone()))
@@ -182,19 +169,19 @@ impl WaftApp {
                 .bg(p.bg)
                 .px(px(12.))
                 .py(px(10.))
-                .text_size(px(12.))
-                .line_height(px(19.5))
+                .text_size(px(13.))
+                .line_height(px(21.125))
                 .text_color(t.ink_2)
-                .child(lang.t("客户端自动按段落与内联标签占位符切分邮件正文，直连 Google 翻译，翻译后原位还原链接、加粗与图片，无需填写任何密钥。")),
+                .child(lang.t("翻译时会把邮件正文直接发送给 Google 翻译，不需要填写密钥。")),
             "bing" => div()
                 .rounded(px(10.))
                 .bg(p.bg)
                 .px(px(12.))
                 .py(px(10.))
-                .text_size(px(12.))
-                .line_height(px(19.5))
+                .text_size(px(13.))
+                .line_height(px(21.125))
                 .text_color(t.ink_2)
-                .child(lang.t("客户端自动按段落切分邮件正文，直连微软翻译（必应），翻译后原位还原链接、加粗与图片，无需填写任何密钥。")),
+                .child(lang.t("翻译时会把邮件正文直接发送给微软翻译（必应），不需要填写密钥。")),
             "ai" => div()
                 .rounded(px(10.))
                 .bg(p.bg)
@@ -204,8 +191,8 @@ impl WaftApp {
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .text_size(px(13.))
+                .line_height(px(19.5))
                 .child(if page.ai.enabled {
                     div()
                         .min_w_0()
@@ -259,8 +246,8 @@ impl WaftApp {
                 .py(px(8.))
                 .bg(bg)
                 .text_color(color)
-                .text_size(px(11.5))
-                .line_height(px(17.25))
+                .text_size(px(12.))
+                .line_height(px(18.))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -308,10 +295,10 @@ impl WaftApp {
                     .child(
                         div()
                             .mt(px(2.))
-                            .text_size(px(11.))
-                            .line_height(px(16.5))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(t.ink_3)
-                            .child(lang.t("译文保存在本地 SQLite（30 天自动过期，上限 1 万条），切换回原文零延迟")),
+                            .child(lang.t("译文只保存在本机，30 天后自动清除")),
                     ),
             )
             .child(
@@ -334,7 +321,7 @@ impl WaftApp {
                     Some(self.translation_select_row(
                         "tr-target",
                         "默认翻译为",
-                        "点击工具栏「翻译」按钮或按 T 时使用的默认目标语言",
+                        None,
                         targets,
                         target,
                         window,
@@ -343,7 +330,7 @@ impl WaftApp {
                     Some(self.translation_select_row(
                         "tr-auto",
                         "自动翻译策略",
-                        "仅对非垃圾邮件且正文与目标语言不同的邮件生效",
+                        Some("仅对非垃圾邮件且正文与目标语言不同的邮件生效"),
                         autos,
                         &page.auto,
                         window,
@@ -358,7 +345,7 @@ impl WaftApp {
                     Some(self.translation_select_row(
                         "tr-provider",
                         "翻译引擎",
-                        "保留邮件原有排版、链接与图片位置；密钥由本机系统加密保存",
+                        None,
                         engines,
                         &page.provider,
                         window,

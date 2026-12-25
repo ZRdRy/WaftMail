@@ -203,7 +203,7 @@ impl WaftApp {
                 .border_color(t.border)
                 .pt(px(12.))
                 .child(
-                    div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_2).child(lang.tf(
+                    div().text_size(px(13.)).line_height(px(19.5)).text_color(t.ink_2).child(lang.tf(
                         "将导入 {0} 位，重复 {1} 位，无效 {2} 项",
                         &[&summary.added.to_string(), &summary.duplicates.to_string(), &summary.invalid.to_string()],
                     )),
@@ -243,8 +243,8 @@ impl WaftApp {
                     .gap(px(12.))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(16.5))
+                            .text_size(px(13.))
+                            .line_height(px(17.875))
                             .text_color(t.ink_2)
                             .child(lang.t("CSV 文件须包含邮箱列，可以包含姓名列。导出包含已导入及往来联系人。")),
                     )

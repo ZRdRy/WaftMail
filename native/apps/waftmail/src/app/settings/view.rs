@@ -131,7 +131,7 @@ pub(super) fn preview_step(last: Option<Transition>, size: f32, now: Instant) ->
     (tween, shown, !done)
 }
 
-/// The signature editor's text: 12.5px ink, the placeholder at half its colour (Tailwind's
+/// The signature editor's text: 13px ink, the placeholder at half its colour (Tailwind's
 /// `::placeholder`), and the system's selection colours.
 pub fn field_style(t: &Theme) -> FieldStyle {
     let (selection, selection_inactive) = if t.dark {
@@ -139,7 +139,7 @@ pub fn field_style(t: &Theme) -> FieldStyle {
     } else {
         (gpui::rgb(0xb3d7ff).into(), gpui::rgb(0xdcdcdc).into())
     };
-    FieldStyle { size: 12.5, line_height: 18.75, color: t.ink, placeholder: Theme::alpha(t.ink, 0.5), selection, selection_inactive }
+    FieldStyle { size: 13., line_height: 19.5, color: t.ink, placeholder: Theme::alpha(t.ink, 0.5), selection, selection_inactive }
 }
 
 /// The text of a page the native client hasn't got yet.
@@ -212,7 +212,7 @@ pub(crate) fn select_list_top(anchor_top: f32, anchor_height: f32, chosen: usize
 /// A select's width: its widest choice plus `pl-3 pr-7` (WebKit sizes a `<select>` to fit
 /// every option).
 fn select_width(window: &Window, labels: &[String]) -> f32 {
-    labels.iter().map(|l| text_width(window, l, 12.5, FontWeight::NORMAL)).fold(0., f32::max).ceil() + 40.
+    labels.iter().map(|l| text_width(window, l, 13., FontWeight::NORMAL)).fold(0., f32::max).ceil() + 40.
 }
 
 /// The 0.5px line between a card's rows (`mx-4 h-[0.5px] bg-border`).
@@ -243,7 +243,7 @@ pub(super) fn row_text(t: &Theme, title: String, description: Option<String>) ->
         .flex_col()
         .child(div().text_size(px(13.)).line_height(px(17.875)).text_color(t.ink).child(title))
         .when_some(description, |d, text| {
-            d.child(div().mt(px(2.)).text_size(px(11.)).line_height(px(15.125)).text_color(t.ink_3).child(text))
+            d.child(div().mt(px(2.)).text_size(px(12.)).line_height(px(16.5)).text_color(t.ink_3).child(text))
         })
 }
 
@@ -255,8 +255,8 @@ pub fn compact_row_line(t: &Theme, subject: &str, snippet: &str) -> AnyElement {
     div()
         .mt(px(2.))
         .truncate()
-        .text_size(px(11.5))
-        .line_height(px(17.25))
+        .text_size(px(12.))
+        .line_height(px(18.))
         .text_color(t.ink_3)
         .child(gpui::StyledText::new(text).with_highlights([(0..subject.len(), subject_style)]))
         .into_any_element()
@@ -358,17 +358,17 @@ impl WaftApp {
                     d.child(div().absolute().top(px(-4.)).left(px(-4.)).right(px(-4.)).bottom(px(-4.)).rounded(px(11.)).border_2().border_color(t.accent))
                 })
                 .w(px(width))
-                .h(px(28.))
+                .h(px(32.))
                 .rounded(px(7.))
                 .bg(p.control)
                 .hover(|s| s.bg(p.control_hover))
                 .flex()
                 .items_center()
                 .pl(px(12.))
-                .text_size(px(12.5))
+                .text_size(px(13.))
                 .text_color(t.ink)
                 .child(div().line_height(px(18.75)).whitespace_nowrap().child(shown))
-                .child(div().absolute().right(px(8.)).top(px(7.)).child(icon("chevrons-up-down", 14., t.ink_3)))
+                .child(div().absolute().right(px(8.)).top(px(9.)).child(icon("chevrons-up-down", 14., t.ink_3)))
                 .child(
                     canvas(move |b, _, _| { bounds.borrow_mut().insert(id, b); }, |_, _, _, _| {})
                         .absolute()
@@ -416,7 +416,7 @@ impl WaftApp {
             .into_any_element()
     }
 
-    /// `PressButton` size sm: 28px tall, `px-2.5`, 12px medium, as wide as its text; primary
+    /// The page's button: 32px tall, 12px either side of its 13px medium text; primary
     /// or `subtle`.
     pub(super) fn press_button(&self, id: &'static str, label: String, primary: bool, disabled: bool, window: &Window) -> gpui::Stateful<Div> {
         let variant = if primary { Press::Primary } else { Press::Subtle };
@@ -431,10 +431,10 @@ impl WaftApp {
     /// middle: two of them side by side are the same size, whatever they say. 0: its own only.
     pub(super) fn press_button_wide(&self, id: &'static str, label: String, variant: Press, disabled: bool, widest: f32, window: &Window) -> gpui::Stateful<Div> {
         let t = self.theme();
-        let own = text_width(window, &label, 12., FontWeight::MEDIUM);
+        let own = text_width(window, &label, 13., FontWeight::MEDIUM);
         let border = if variant == Press::Subtle { 1. } else { 0. };
         // The same outside, with a border or without.
-        let inside = if widest > 0. { widest.max(own) + 22. - 2. * border } else { own + 20. };
+        let inside = if widest > 0. { widest.max(own) + 26. - 2. * border } else { own + 24. };
         div()
             .id(id)
             .relative()
@@ -446,8 +446,8 @@ impl WaftApp {
             })
             .when(variant == Press::Ghost, |d| d.text_color(t.ink_2).hover(|s| s.bg(t.wash).text_color(t.ink)))
             .when(disabled, |d| d.opacity(0.45))
-            // The border goes round this box: `px-2.5` either side of the text inside it.
-            .child(exact_box(inside, 28. - 2. * border))
+            // The border goes round this box: 12px either side of the text inside it.
+            .child(exact_box(inside, 32. - 2. * border))
             .child(
                 div()
                     .absolute()
@@ -456,8 +456,8 @@ impl WaftApp {
                     .left(px((inside - own) / 2.))
                     .flex()
                     .items_center()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
                     .child(label),
@@ -484,7 +484,8 @@ impl WaftApp {
         // `menuBarRoom`: whether macOS found room for the menu bar item (src/system/shell.rs).
         let menu_bar_room = cx.try_global::<crate::system::System>().and_then(|s| s.menu_bar_room);
         let badge_state = cx.try_global::<crate::system::System>().and_then(|s| s.badge_state);
-        let (close_text, minimized_text) = values::background_descriptions(v.menu_bar_mode && menu_bar_room != Some(false));
+        let explorer_menu = self.settings.explorer_demo.or_else(|| cx.try_global::<crate::system::System>().and_then(|s| s.explorer_menu));
+        let close_text = values::background_description(v.menu_bar_mode && menu_bar_room != Some(false));
         vec![
             card(
                 t,
@@ -497,7 +498,7 @@ impl WaftApp {
                     Some(self.toggle_row(
                         "notifications",
                         "新邮件通知",
-                        Some("Waft 在后台时通过系统提醒新邮件"),
+                        None,
                         v.new_mail_notifications,
                         |a, on, cx| a.change_setting(Change::NewMailNotifications(on), cx),
                         cx,
@@ -517,7 +518,7 @@ impl WaftApp {
                     Some(self.toggle_row(
                         "sign-in-notch",
                         "在屏幕顶部显示登录验证码",
-                        Some("新的验证码从刘海处弹出，可一键复制；邮件服务商认可的发件人发来的登录链接可直接打开"),
+                        None,
                         v.sign_in_notch,
                         |a, on, cx| a.change_setting(Change::SignInNotch(on), cx),
                         cx,
@@ -545,7 +546,7 @@ impl WaftApp {
                     Some(self.toggle_row(
                         "archive-after-reply",
                         "回复后自动归档会话",
-                        Some("发送回复后将当前会话移出收件箱，保持收件箱清空"),
+                        None,
                         v.archive_after_reply,
                         |a, on, cx| a.change_setting(Change::ArchiveAfterReply(on), cx),
                         cx,
@@ -570,8 +571,19 @@ impl WaftApp {
                         |a, on, cx| a.change_setting(Change::MenuBarMode(on), cx),
                         cx,
                     )),
-                    Some(self.toggle_row("launch-at-login", "开机自动启动", Some("登录系统时自动启动 Waft"), v.launch_at_login, |a, on, cx| a.change_setting(Change::LaunchAtLogin(on), cx), cx)),
-                    Some(self.toggle_row("start-minimized", "启动时最小化到后台", Some(minimized_text), v.start_minimized, |a, on, cx| a.change_setting(Change::StartMinimized(on), cx), cx)),
+                    Some(self.toggle_row("launch-at-login", "开机自动启动", None, v.launch_at_login, |a, on, cx| a.change_setting(Change::LaunchAtLogin(on), cx), cx)),
+                    Some(self.toggle_row("start-minimized", "启动时最小化到后台", None, v.start_minimized, |a, on, cx| a.change_setting(Change::StartMinimized(on), cx), cx)),
+                    // Windows only (src/system/explorer_menu.rs).
+                    explorer_menu.map(|on| {
+                        self.toggle_row(
+                            "explorer-menu",
+                            "在文件右键菜单中显示“用 Waft 发送”",
+                            Some("可直接发送，或压缩为 ZIP、7z 后发送；Windows 11 中位于“显示更多选项”"),
+                            on,
+                            |a, on, cx| a.set_explorer_menu(on, cx),
+                            cx,
+                        )
+                    }),
                 ],
             ),
             // 网络代理 (settings/proxy.rs).
@@ -632,8 +644,8 @@ impl WaftApp {
                 div()
                     .px(px(16.))
                     .py(px(10.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink_2)
                     .child(lang.tf("旧版图片许可记录 ({0})", &[&self.settings.allowed_senders.len().to_string()]))
@@ -648,14 +660,14 @@ impl WaftApp {
                         .justify_between()
                         .px(px(16.))
                         .py(px(10.))
-                        .text_size(px(12.5))
-                        .line_height(px(18.75))
+                        .text_size(px(13.))
+                        .line_height(px(19.5))
                         .child(div().min_w_0().truncate().text_color(t.ink).child(sender.clone()))
                         .child(
                             div()
                                 .id(("revoke-sender", ix))
                                 .flex_none()
-                                .text_size(px(12.))
+                                .text_size(px(13.))
                                 .text_color(t.red)
                                 .hover(|s| s.underline())
                                 .child(waftmail_mail_view::skip_ink_text(lang.t("移除")))
@@ -701,7 +713,7 @@ impl WaftApp {
                         .top_0()
                         .left_0()
                         .whitespace_nowrap()
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
                         .line_height(px(LABEL_LINE))
                         .text_color(t.ink_3)
                         .child(text),
@@ -787,7 +799,7 @@ impl WaftApp {
         let rows = values::shortcut_pairs(&preset)
             .into_iter()
             .map(|(label, key)| {
-                let width = mono_width(window, key, 11.) + 16.;
+                let width = mono_width(window, key, 12.) + 16.;
                 Some(
                     div()
                         .flex()
@@ -795,7 +807,7 @@ impl WaftApp {
                         .justify_between()
                         .px(px(16.))
                         .py(px(10.))
-                        .text_size(px(12.5))
+                        .text_size(px(13.))
                         .child(div().line_height(px(18.75)).text_color(t.ink).child(lang.t(label)))
                         .child(
                             div()
@@ -811,8 +823,8 @@ impl WaftApp {
                                         .left(px(8.))
                                         .whitespace_nowrap()
                                         .font_family(crate::app::MONO)
-                                        .text_size(px(11.))
-                                        .line_height(px(16.5))
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
                                         .text_color(t.ink_2)
                                         .child(key),
                                 ),
@@ -871,8 +883,8 @@ impl WaftApp {
                                     .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).text_color(t.ink).child("Waft"))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
-                                            .line_height(px(18.))
+                                            .text_size(px(13.))
+                                            .line_height(px(19.5))
                                             .text_color(t.ink_3)
                                             .child(lang.tf("版本 {0} · 安静的桌面邮箱客户端", &[env!("CARGO_PKG_VERSION")])),
                                     ),
@@ -934,8 +946,8 @@ impl WaftApp {
                     div()
                         .px(px(16.))
                         .py(px(12.))
-                        .text_size(px(12.))
-                        .line_height(px(19.5))
+                        .text_size(px(13.))
+                        .line_height(px(21.125))
                         .text_color(t.ink_2)
                         .child(lang.t("邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。"))
                         // Not with a proxy between: the person's own choice, said here too.
@@ -968,8 +980,8 @@ impl WaftApp {
                     .id("not-ported")
                     .px(px(16.))
                     .py(px(12.))
-                    .text_size(px(12.))
-                    .line_height(px(19.5))
+                    .text_size(px(13.))
+                    .line_height(px(21.125))
                     .text_color(t.ink_2)
                     .child(not_ported(self.lang))
                     .into_any_element(),
@@ -1082,8 +1094,8 @@ impl WaftApp {
             .child(
                 div()
                     .px(px(10.))
-                    .text_size(px(11.))
-                    .line_height(px(16.5))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.ink_3)
                     .font_features(tabular_nums())
                     .child(lang.tf("Waft · {0} 个账号", &[&self.mailbox.accounts.len().to_string()])),
