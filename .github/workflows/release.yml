@@ -340,7 +340,7 @@ jobs:
     needs: [preflight, main-ci, build]
     if: always() && needs.preflight.result == 'success' && needs.main-ci.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.resume_run != ''))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     concurrency:
       group: desktop-release-publication
       cancel-in-progress: false
@@ -410,8 +410,9 @@ jobs:
           gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file "$notes"
           # releases/latest can go on serving the previous release's manifest for a moment
           # after the edit above. Run 50465949457 read it one second later, got 0.5.0's and
-          # failed with 0.5.1 already public. Read it again for up to two minutes.
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          # failed with 0.5.1 already public. Two minutes were not enough for 0.5.10 (run
+          # 51614749439), so read it again for up to ten.
+          for attempt in {1..60}; do
             if curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 2 \
                 --max-time 20 --output "$RUNNER_TEMP/waft-latest-public.json" \
                 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" &&
@@ -419,6 +420,6 @@ jobs:
               break
             fi
             echo "releases/latest does not serve $RELEASE_TAG's manifest yet (attempt $attempt)."
-            if [[ "$attempt" != 12 ]]; then sleep 10; fi
+            if [[ "$attempt" != 60 ]]; then sleep 10; fi
           done
           cmp "$assets/latest.json" "$RUNNER_TEMP/waft-latest-public.json"
