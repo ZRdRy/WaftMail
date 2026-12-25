@@ -480,6 +480,10 @@ impl Core {
         Ok(done)
     }
 
+    pub fn trash_items(&self, threads: &[String], message: Option<&str>) -> Result<Vec<crate::TrashItem>> {
+        Ok(self.db.trash_items(threads, message)?)
+    }
+
     /// `restore_messages`: brings messages back out of the Trash (a discarded server draft's
     /// undo). The moves it queues are sent as with [`Core::set_flag`].
     pub fn restore_messages(&self, ids: &[String]) -> Result<Vec<PendingOp>> {

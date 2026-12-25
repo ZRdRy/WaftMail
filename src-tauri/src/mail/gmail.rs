@@ -98,7 +98,7 @@ pub async fn sync_gmail_account(
     .await
 }
 
-const GMAIL_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+pub(super) const GMAIL_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const BASELINE_SCOPE: &str = "gmail_baseline";
 /// The download range the last complete listing covered (see `super::RangeFloor`).
 const FLOOR_SCOPE: &str = "gmail_range_floor";

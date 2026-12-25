@@ -327,6 +327,24 @@ fn mail_end_to_end_against_loopback_servers() {
     }
     wait_for("the inbox to be empty locally", || core.list_threads(&inbox).unwrap().is_empty().then_some(()));
 
+    // Only a message synced under its current Trash UID can be expunged.
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let trash = ThreadQuery::role("trash").account(account.id.clone());
+    let trash_plan = core.list_threads(&trash).unwrap().into_iter().find(|t| t.subject == "Quarterly plan").unwrap();
+    let items = core.trash_items(&[trash_plan.id], None).unwrap();
+    block_on(core.purge_trash(items)).unwrap();
+    assert!(flags_of("Quarterly plan").is_none());
+    assert!(flags_of("Lunch on Friday").is_some());
+    assert!(imap.state.lock().unwrap().log.iter().any(|c| c.starts_with("UID EXPUNGE ")));
+    assert!(!core.list_threads(&trash).unwrap().iter().any(|t| t.subject == "Quarterly plan"));
+
+    block_on(core.create_folder(&account.id, "  项目 & 工作  ")).unwrap();
+    assert!(block_on(core.create_folder(&account.id, "项目 & 工作")).is_err());
+    assert!(block_on(core.create_folder(&account.id, "  ")).is_err());
+    assert!(block_on(core.create_folder(&account.id, "Bad/Name")).is_err());
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert_eq!(core.list_folders(Some(&account.id)).unwrap().iter().filter(|f| f.name == "项目 & 工作").count(), 1);
+
     // Rename and delete a folder on the server.
     block_on(core.rename_folder(&projects.id, "Clients")).unwrap();
     {

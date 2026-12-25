@@ -27,6 +27,26 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+/// Exact identity captured before confirmation. A later sync can move or replace a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashItem {
+    pub(crate) account: String,
+    thread: String,
+    id: String,
+    pub(crate) local: bool,
+    pub(crate) folder: Option<String>,
+    pub(crate) uid: Option<i64>,
+    pub(crate) validity: Option<i64>,
+    pub(crate) provider_id: Option<String>,
+    date: i64,
+}
+
+impl TrashItem {
+    pub fn is_local(&self) -> bool {
+        self.local
+    }
+}
+
 pub const SPAM_UNDO_MS: i64 = 8000;
 const LOCAL_ONLY_ACCOUNT: &str = "(a.provider = 'demo' OR CASE WHEN json_valid(a.server_config_json)
     THEN json_type(a.server_config_json, '$.pop3') IS 'object' ELSE 0 END)";
@@ -3198,6 +3218,33 @@ impl Database {
         Ok(done)
     }
 
+    pub fn trash_items(&self, threads: &[String], message: Option<&str>) -> Result<Vec<TrashItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut items = Vec::new();
+        for thread in threads {
+            items.extend(trash_selection(&conn, thread, message)?);
+        }
+        Ok(items)
+    }
+
+    pub(crate) fn check_trash_item(&self, item: &TrashItem) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        check_trash_item(&conn, item)
+    }
+
+    pub(crate) fn purge_trash_item(&self, item: &TrashItem) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        check_trash_item(&tx, item)?;
+        tx.execute("DELETE FROM trash_origins WHERE account_id=?1 AND thread_id=?2
+            AND rfc_message_id=(SELECT rfc_message_id FROM messages WHERE id=?3)",
+            params![item.account, item.thread, item.id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM messages WHERE id=?1 AND is_trash=1", [&item.id]).map_err(|e| e.to_string())?;
+        recompute_thread_aggregates(&tx, &item.thread, &[])?;
+        triage::refresh_thread_triage(&tx, &item.thread)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     /// Takes single messages back out of the Trash, each to where it was.
     pub fn restore_messages(&self, ids: &[String]) -> Result<Vec<PendingOp>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -4471,6 +4518,43 @@ fn store_analysis(conn: &Connection, analysis: &SecurityAnalysis) -> Result<(), 
         ],
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn trash_selection(conn: &Connection, thread: &str, message: Option<&str>) -> Result<Vec<TrashItem>, String> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.account_id, m.id, {LOCAL_ONLY_ACCOUNT} OR (m.remote_uid IS NULL AND m.id LIKE 'draft:%'),
+                f.remote_name, m.remote_uid, m.uid_validity, m.provider_msg_id, m.date, m.is_trash, d.state
+         FROM messages m JOIN threads t ON t.id=m.thread_id JOIN accounts a ON a.id=m.account_id
+         LEFT JOIN folders f ON f.id=m.folder_id AND f.account_id=a.id AND f.role='trash' AND f.is_present=1
+         LEFT JOIN draft_payloads d ON d.message_id=m.id
+         WHERE t.id=?1 AND t.is_trash=1 AND (?2 IS NULL OR m.id=?2) ORDER BY m.id"
+    )).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![thread, message], |row| {
+        let item = TrashItem {
+            account: row.get(0)?, thread: thread.to_owned(), id: row.get(1)?, local: row.get(2)?,
+            folder: row.get(3)?, uid: row.get(4)?, validity: row.get(5)?, provider_id: row.get(6)?, date: row.get(7)?,
+        };
+        Ok((item, row.get::<_, bool>(8)?, row.get::<_, Option<String>>(9)?))
+    }).map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (item, trashed, state) = row.map_err(|e| e.to_string())?;
+        if !trashed || matches!(state.as_deref(), Some("queued" | "sending" | "uncertain")) {
+            return Err("邮件内容已更新，请刷新后重试".into());
+        }
+        items.push(item);
+    }
+    if items.is_empty() {
+        return Err("邮件内容已更新，请刷新后重试".into());
+    }
+    Ok(items)
+}
+
+fn check_trash_item(conn: &Connection, item: &TrashItem) -> Result<(), String> {
+    if trash_selection(conn, &item.thread, Some(&item.id))?.first() != Some(item) {
+        return Err("邮件内容已更新，请刷新后重试".into());
+    }
     Ok(())
 }
 

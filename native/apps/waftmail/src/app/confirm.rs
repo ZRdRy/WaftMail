@@ -49,7 +49,7 @@ impl WaftApp {
         cx.notify();
     }
 
-    fn finish_confirm(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_confirm(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.confirm.take() else { return };
         window.focus(&self.focus, cx);
         if accepted {

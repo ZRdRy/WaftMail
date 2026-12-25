@@ -106,10 +106,11 @@ impl MultiState {
 
 /// `useTooNarrow`: the buttons, the 6px gap and "已选 N" wider than the bar inside its
 /// padding (`pl-2.5 pr-1`) leave only the number.
-pub(crate) fn count_only(list_width: f32, full_count: f32) -> bool {
+pub(crate) fn count_only(list_width: f32, full_count: f32, restore: bool) -> bool {
     // The filter strip's `px-3` inside the list's 1px right border.
     let inner = list_width - 1. - 24. - 10. - 4.;
-    BUTTONS + 6. + full_count > inner
+    let buttons = if restore { BUTTONS + 29. } else { BUTTONS };
+    buttons + 6. + full_count > inner
 }
 
 /// PressButton's tooltip with its key (`kbd`): `rounded-md border-strong surface-elevated
@@ -221,7 +222,7 @@ impl WaftApp {
         }
         let t = self.theme();
         let lang = self.lang;
-        let only_count = count_only(self.list_pane_width(), self.layout.batch_full_width.get());
+        let only_count = count_only(self.list_pane_width(), self.layout.batch_full_width.get(), shown.restore);
 
         let placed = bar.buttons.clone();
         // Only the buttons drawn this time: 恢复 and 移至废纸篓 take turns in one place.
@@ -255,9 +256,8 @@ impl WaftApp {
             .flex_none()
             .items_center()
             .gap(px(1.))
-            .child(button("batch-archive", icon("archive", 14., ink2), false, lang.t("归档"), Some("E")).on_click(cx.listener(|app, _, window, cx| {
-                let ids = app.multi.selection.ids().to_vec();
-                app.mutate(ids, ThreadAction::Archive, window, cx);
+            .child(button("batch-archive", icon("archive", 14., ink2), false, lang.t(self.archive_action(self.multi.selection.ids()).archive_label()), Some("E")).on_click(cx.listener(|app, _, window, cx| {
+                app.archive_targets(window, cx);
             })))
             .child(
                 button("batch-snooze", icon("clock", 14., ink2), false, lang.t("稍后提醒"), Some("L"))
@@ -303,6 +303,11 @@ impl WaftApp {
                     let ids = app.multi.selection.ids().to_vec();
                     app.mutate(ids, ThreadAction::Trash, window, cx);
                 }))
+            })
+            .when(shown.restore, |d| {
+                d.child(button("batch-purge", icon("trash2", 14., t.red), true, lang.t("彻底舍弃"), None).on_click(cx.listener(|app, _, window, cx| {
+                    app.confirm_purge(&app.targets(), None, window, cx);
+                })))
             })
             .child(button("batch-clear", icon("x", 14., ink2), false, lang.t("取消"), None).on_click(cx.listener(|app, _, _, cx| {
                 app.clear_selection();
@@ -423,9 +428,10 @@ mod tests {
     #[test]
     fn the_count_drops_its_word_when_the_buttons_need_the_room() {
         // 368px list: 368 - 1 - 24 - 14 = 329 inside; 202 + 6 + 30 fits.
-        assert!(!count_only(368., 30.));
+        assert!(!count_only(368., 30., false));
         // 304px: 265 inside; "Selected 12" at about 62px does not fit beside the buttons.
-        assert!(count_only(304., 62.));
-        assert!(!count_only(304., 57.));
+        assert!(count_only(304., 62., false));
+        assert!(!count_only(304., 57., false));
+        assert!(count_only(304., 57., true));
     }
 }

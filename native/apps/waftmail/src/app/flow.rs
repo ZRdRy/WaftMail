@@ -33,6 +33,7 @@ use gpui::{
 };
 use waftmail_mail_view::MailBody;
 
+use super::batch_bar::DELETE_KEY;
 use super::list::Status;
 use super::thread_reader::{Card, CodeSwap, ThreadView};
 use super::{toast::ToastKind, MenuAction, WaftApp, COLLAPSED_SIDEBAR_WIDTH, MONO, SIDEBAR_WIDTH};
@@ -66,8 +67,6 @@ const EXIT: Duration = Duration::from_millis(160);
 const NARROW: f32 = 560.;
 /// `@max-3xl` (48rem): AI 回复, 翻译 and 回复 too.
 const NARROW_3XL: f32 = 768.;
-/// `DELETE_KEY` on a Mac keyboard.
-const DELETE_KEY: &str = "⌫";
 const WHITE: Rgba = Rgba { r: 1., g: 1., b: 1., a: 1. };
 
 /// Where the card goes as it leaves (`exitDir`).
@@ -278,6 +277,7 @@ pub(crate) fn number(n: usize, lang: Lang) -> String {
 enum Variant {
     Primary,
     Ghost,
+    Danger,
     Subtle,
 }
 
@@ -305,8 +305,12 @@ fn press_button(t: &'static Theme, id: impl Into<ElementId>, group: &SharedStrin
             base.bg(t.accent).text_color(WHITE).shadow(shadows(&t.shadow_sm)).when(!disabled, |d| d.hover(move |s| s.bg(lit)))
         }
         Variant::Ghost => {
-            let (wash, hover_ink) = (t.wash, t.ink);
+            let (wash, hover_ink) = (t.wash, if ink == t.accent { t.accent } else { t.ink });
             base.text_color(ink).when(!disabled, |d| d.hover(move |s| s.bg(wash).text_color(hover_ink)))
+        }
+        Variant::Danger => {
+            let wash = Rgba { r: 229. / 255., g: 72. / 255., b: 77. / 255., a: 0.1 };
+            base.text_color(ink).hover(move |s| s.text_color(t.red).bg(wash))
         }
         Variant::Subtle => {
             let strong = t.wash_strong;
@@ -1230,7 +1234,6 @@ impl WaftApp {
         let translate = press_button(t, "flow-translate", &translate_group, Variant::Ghost, if translated { t.accent } else { ink }, !has_message)
             .pl(px(12.))
             .pr(px(8.))
-            .when(translated, |d| d.hover(move |s| s.text_color(t.accent)))
             .child(self.translate_toggle_icon_at(t, 16., ink, false))
             .when(!narrow_3xl, |d| d.child(lang.t(if translated { "原文" } else { "翻译" })))
             .child(key_cap(t, "T", false))
@@ -1276,10 +1279,9 @@ impl WaftApp {
 
         let trash_group = group("trash");
         let red = t.red;
-        let trash = press_button(t, "flow-trash", &trash_group, Variant::Ghost, ink, false)
+        let trash = press_button(t, "flow-trash", &trash_group, Variant::Danger, ink, false)
             .pl(px(10.))
             .pr(px(8.))
-            .hover(move |s| s.text_color(red).bg(Rgba { r: 229. / 255., g: 72. / 255., b: 77. / 255., a: 0.1 }))
             .child(icon("trash2", 16., ink).group_hover(trash_group.clone(), move |s| s.text_color(red)))
             .child(key_cap(t, DELETE_KEY, false))
             .tooltip(tip(lang.t("移至废纸篓")))

@@ -1372,6 +1372,36 @@ async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail(
 }
 
 #[tokio::test]
+async fn api_folders_and_permanent_discard_are_scoped_to_the_mailbox_and_trash() {
+    use crate::mail::folders::{create_api_folder, purge_api_message};
+    let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
+        ("POST", "/labels") => {
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"name":"Projects"}));
+            (200, json!({"id":"Label_77", "name":"Projects"}))
+        }
+        ("POST", "/me/mailFolders") => {
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"displayName":"Budget"}));
+            (200, json!({"id":"folder-2", "displayName":"Budget"}))
+        }
+        ("GET", "/messages/restored?format=minimal") => (200, json!({"labelIds":["INBOX"]})),
+        ("GET", "/messages/gone?format=minimal") => (200, json!({"labelIds":["TRASH"]})),
+        ("DELETE", "/messages/gone") => (200, json!({})),
+        ("GET", path) if path.starts_with("/me/mailFolders/deleteditems/messages/gone?") => (200, json!({"id":"gone"})),
+        ("POST", "/me/messages/gone/permanentDelete") => (200, json!({})),
+        _ => panic!("unexpected request {method} {path}"),
+    }).await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    for (gmail, name) in [(true, "Projects"), (false, "Budget")] {
+        create_api_folder(&db, &a, "fixture-token", name, gmail, &base).await.unwrap();
+        assert!(db.list_folders(Some(&a)).unwrap().iter().any(|f| f.name == name && f.role == "label"));
+        purge_api_message(&a, "fixture-token", "gone", gmail, &base).await.unwrap();
+    }
+    assert!(purge_api_message(&a, "fixture-token", "restored", true, &base).await.is_err());
+    task.abort();
+}
+
+#[tokio::test]
 async fn graph_folder_edits_check_the_server_ids_of_system_folders() {
     let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
         ("GET", "/me/mailFolders/outbox?$select=id") => (200, json!({"id":"protected"})),

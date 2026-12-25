@@ -689,6 +689,49 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     println!("[compose-e2e] 撤销 brought the discarded draft back");
     checkpoint(cx, "saved-and-discarded").await?;
 
+    // The restored draft has the same discard shortcut in the menu and toolbar.
+    update(cx, &mut |app, _, cx| app.select_folder("drafts", None, cx))?;
+    wait_until(cx, "the restored draft in the list", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    let shortcut = this.update(cx, |app, _| {
+        use super::super::menu::{Entry, Hint};
+        let thread = app.mailbox.threads.iter().find(|t| t.subject == "Thrown away")?;
+        app.thread_menu_entries(vec![thread.id.clone()]).into_iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.label == "舍弃草稿" => match item.hint {
+                Some(Hint::Key(key)) => Some(key),
+                _ => None,
+            },
+            _ => None,
+        })
+    }).map_err(gone)?;
+    if shortcut.as_deref() != Some(super::super::batch_bar::DELETE_KEY) {
+        return Err(format!("unexpected discard shortcut {shortcut:?}"));
+    }
+    // A restored draft can be discarded again, then permanently removed from the Trash.
+    let thrown = core.discard_drafts(&[], Some(&discarded_id)).map_err(|e| e.message().to_owned())?;
+    update(cx, &mut |app, _, cx| app.select_folder("trash", None, cx))?;
+    wait_until(cx, "the discarded draft in the Trash", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    update(cx, &mut |app, window, cx| app.confirm_purge(&thrown.trashed_threads, Some(&discarded_id), window, cx))?;
+    let asked = this.update(cx, |app, _| app.confirm.as_ref().is_some_and(|state| state.accept == "彻底舍弃")).map_err(gone)?;
+    if !asked || stored(&core, cx, &discarded_id).await?.is_none() {
+        return Err("the draft should still exist until permanent discard is confirmed".into());
+    }
+    update(cx, &mut |app, window, cx| app.finish_confirm(true, window, cx))?;
+    wait_until(cx, "permanent discard", 10, |cx| {
+        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已彻底舍弃")).map_err(gone)
+    }).await?;
+    if stored(&core, cx, &discarded_id).await?.is_some() || subjects_in(&core, cx, "trash").await?.iter().any(|s| s == "Thrown away") {
+        return Err("permanent discard left the draft in the mailbox".into());
+    }
+
+    wait_until(cx, "the discarded draft leaves the list", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && !app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    update(cx, &mut |app, _, cx| app.select_folder("inbox", None, cx))?;
+
     // 9. 仅收信: the same mailbox added again, receiving only. A window sending from it can't send.
     let receive_only = core
         .add_password_account(AddPasswordAccountRequest {

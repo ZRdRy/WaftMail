@@ -80,7 +80,9 @@ fn drafts_save_reopen_and_discard_as_the_app_does() {
     assert_eq!(discarded.trashed_threads, [thread.clone()]);
     assert!(discarded.requests.is_empty());
     assert_eq!(drafts(&core), before);
+    let stale = core.trash_items(&discarded.trashed_threads, Some(&id)).unwrap();
     core.mutate_threads(&discarded.trashed_threads, ThreadChange::Restore, false).unwrap();
+    assert!(futures::executor::block_on(core.purge_trash(stale)).is_err());
     assert_eq!(drafts(&core).len(), before.len() + 1);
 
     // A reply draft in a conversation with other mail: discarding deletes the draft alone and
@@ -115,6 +117,16 @@ fn drafts_save_reopen_and_discard_as_the_app_does() {
     assert_eq!(core.get_thread_detail(&answered, false).unwrap().unwrap().messages.len(), count + 1);
 
     assert_eq!(core.count_pending_ops(None).unwrap(), ops_before);
+
+    // The reader's permanent discard removes one local draft and its persisted request.
+    let discarded = core.discard_drafts(&[], Some(&id)).unwrap();
+    let items = core.trash_items(&discarded.trashed_threads, Some(&id)).unwrap();
+    assert_eq!(items.len(), 1);
+    futures::executor::block_on(core.purge_trash(items)).unwrap();
+    assert!(core.draft_request(&id).unwrap().is_none());
+    assert!(core.get_thread_detail(&thread, false).unwrap().is_none());
+    assert!(core.trash_items(&[answered.clone()], None).is_err());
+    assert_eq!(core.get_thread_detail(&answered, false).unwrap().unwrap().messages.len(), count + 1);
 
     // Address suggestions come from the seeded correspondents.
     let some = core.suggest_contacts("example").unwrap();

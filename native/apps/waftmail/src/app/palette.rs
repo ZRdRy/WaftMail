@@ -600,10 +600,10 @@ impl WaftApp {
                 Command::new(
                     "archive",
                     Group::Actions,
-                    lang.t("归档当前会话"),
+                    lang.t(if self.archive_action(targets) == ThreadAction::Unarchive { "取消归档" } else { "归档当前会话" }),
                     &["归档当前会话", "归档", "完成", "archive", "done", "gd", "gddqhh"],
                     "archive",
-                    Run::Menu(MenuAction::Thread(ids.clone(), ThreadAction::Archive)),
+                    Run::Menu(MenuAction::Thread(ids.clone(), self.archive_action(targets))),
                 )
                 .shortcut("E"),
             );

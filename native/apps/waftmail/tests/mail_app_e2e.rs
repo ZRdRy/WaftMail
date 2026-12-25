@@ -187,6 +187,7 @@ fn native_window_syncs_and_sends_against_loopback_servers() {
     assert!(state.log.iter().any(|c| c.starts_with("LOGIN") && c.contains("not-the-password")), "{:?}", state.log);
     assert!(state.log.iter().any(|c| c.starts_with("LOGIN") && c.contains("still-the-old-one")), "{:?}", state.log);
     assert!(state.log.iter().any(|c| c.starts_with("LOGIN") && c.contains(NEW_PASSWORD)), "{:?}", state.log);
+    assert!(state.folder("Receipts").is_some());
     // The folder was renamed, then deleted, on the server.
     assert!(state.log.iter().any(|c| c.starts_with("RENAME")), "{:?}", state.log);
     assert!(state.folder("Projects").is_none() && state.folder("Projects 2026").is_none());

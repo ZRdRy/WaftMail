@@ -467,6 +467,23 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("listed again", listed, true)?;
     say!("undone: back in the Inbox");
 
+    // Archive with E, then reverse it from the row menu in the Archive.
+    let at = row_point(this, cx, &ids[0]).await?;
+    click(this, cx, at, modifiers(false, true)).await?;
+    keys(this, cx, &["e"]).await?;
+    stored_when(&core, cx, &ids[..1], |f| f.2).await?;
+    this.update(cx, |app, cx| app.select_folder("archive", None, cx)).map_err(gone)?;
+    settle(this, cx, "the Archive").await?;
+    let at = row_point(this, cx, &ids[0]).await?;
+    right_click(cx, at).await?;
+    let menu = this.update(cx, |app, _| menu_item(app, ThreadAction::Unarchive)).map_err(gone)?.ok_or("no archive menu")?;
+    let (ix, targets) = menu.1.ok_or("no 取消归档 in the menu")?;
+    expect("only the archived row", targets, ids[..1].to_vec())?;
+    choose(this, cx, ix).await?;
+    wait_for_stored(&core, cx, &ids, &before_all).await?;
+    this.update(cx, |app, cx| app.select_folder("inbox", None, cx)).map_err(gone)?;
+    settle(this, cx, "the Inbox after 取消归档").await?;
+
     // ---------------------------------------------------------------- 移至废纸篓, undone
     for i in [8usize, 10] {
         let at = row_point(this, cx, &ids[i]).await?;
@@ -503,13 +520,23 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     let at = row_point(this, cx, &ids[7]).await?;
     right_click(cx, at).await?;
     let menu = this.update(cx, |app, _| menu_item(app, ThreadAction::Archive)).map_err(gone)?.ok_or("no menu on the ticked row")?;
+    let trash_key = this.update(cx, |app, _| {
+        app.menu.as_ref()?.entries.iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.label == "移至废纸篓" => match &item.hint {
+                Some(super::menu::Hint::Key(key)) => Some(key.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }).map_err(gone)?;
+    expect("the row menu uses the toolbar delete key", trash_key.as_deref(), Some(super::batch_bar::DELETE_KEY))?;
     expect("the menu on a ticked row: its heading", menu.0.as_str(), "已选 2 个会话")?;
-    let (ix, targets) = menu.1.ok_or("no 归档完成 in the menu")?;
-    expect("its 归档完成 acts on both", targets, pair.clone())?;
+    let (ix, targets) = menu.1.ok_or("no 归档 in the menu")?;
+    expect("its 归档 acts on both", targets, pair.clone())?;
     choose(this, cx, ix).await?;
     let after = stored_when(&core, cx, &pair, |f| !f.1 && f.2).await?;
     if after.iter().any(|f| f.1 || !f.2) {
-        return Err(format!("the menu's 归档完成: stored {after:?}"));
+        return Err(format!("the menu's 归档: stored {after:?}"));
     }
     expect("the menu's action clears the ticks", ticked(this, cx)?, vec![])?;
     let others: Vec<(bool, bool, bool, bool)> = stored(&core, cx, &ids).await?.into_iter().enumerate().filter(|(i, _)| *i != 6 && *i != 7).map(|(_, f)| f).collect();
@@ -568,6 +595,22 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     expect("two ticked in the Trash", ticked(this, cx)?, trashed.clone())?;
     let shown = this.update(cx, |app, _| app.bar_shown()).map_err(gone)?;
     expect("the bar offers 恢复 for mail all in the Trash", shown.restore, true)?;
+    let at = row_point(this, cx, &trashed[0]).await?;
+    right_click(cx, at).await?;
+    let purge = this.update(cx, |app, _| {
+        app.menu.as_ref()?.entries.iter().position(|entry| matches!(entry,
+            Entry::Item(item) if item.label == "彻底舍弃" && matches!(&item.action, MenuAction::ConfirmPurge(ids) if ids == &trashed)
+        ))
+    }).map_err(gone)?.ok_or("missing permanent discard on the selected rows")?;
+    choose(this, cx, purge).await?;
+    expect("the menu asks with Cancel focused", this.update(cx, |app, _| app.confirm.as_ref().map(|s| s.focused)).map_err(gone)?, Some(0))?;
+    keys(this, cx, &["escape"]).await?;
+    let at = bar_button(this, cx, "batch-purge").await?;
+    click(this, cx, at, Modifiers::default()).await?;
+    let prompt = this.update(cx, |app, _| app.confirm.as_ref().map(|dialog| dialog.title.clone())).map_err(gone)?;
+    expect("permanent deletion always asks", prompt.as_deref(), Some("彻底舍弃？"))?;
+    keys(this, cx, &["escape"]).await?;
+    expect("cancelling retains both", stored(&core, cx, &trashed).await?, after)?;
     let at = bar_button(this, cx, "batch-restore").await?;
     let trash_drawn = this.update(cx, |app, _| app.multi.bar.buttons.borrow().contains_key("batch-trash")).map_err(gone)?;
     expect("恢复 in place of 移至废纸篓", trash_drawn, false)?;

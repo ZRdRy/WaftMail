@@ -201,7 +201,7 @@ async fn list_graph_folders(
     Ok(())
 }
 
-const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+pub(super) const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 const GRAPH_SYSTEM_FOLDERS_SCOPE: &str = "graph_system_folders";
 const GRAPH_SYSTEM_FOLDERS_TTL_MS: i64 = 3600 * 1000;
 

@@ -756,6 +756,8 @@ impl WaftApp {
         }
         let t = self.theme();
         let lang = self.lang;
+        let in_trash = self.mailbox.thread(&draft.thread_id).is_some_and(|thread| thread.folder == "trash");
+        let thread_id = draft.thread_id.clone();
         let (edit_id, discard_id) = (draft.id.clone(), draft.id.clone());
         let (wash, red) = (t.wash, t.red);
         let offers_discard = draft.is_draft && !matches!(draft.local_state.as_deref(), Some("queued" | "uncertain"));
@@ -801,9 +803,13 @@ impl WaftApp {
                             .text_color(t.ink_2)
                             .hover(move |s| s.bg(wash).text_color(red))
                             .child(icon("trash2", 12., t.ink_2))
-                            .child(lang.t("舍弃"))
+                            .child(lang.t(if in_trash { "彻底舍弃" } else { "舍弃" }))
                             .on_click(cx.listener(move |app, _, window, cx| {
-                                app.run_compose_action(ComposeAction::DiscardDraft(discard_id.clone()), window, cx)
+                                if in_trash {
+                                    app.confirm_purge(std::slice::from_ref(&thread_id), Some(&discard_id), window, cx);
+                                } else {
+                                    app.run_compose_action(ComposeAction::DiscardDraft(discard_id.clone()), window, cx);
+                                }
                             })),
                     )
                 }),

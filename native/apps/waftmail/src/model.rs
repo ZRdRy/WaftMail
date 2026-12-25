@@ -152,6 +152,14 @@ pub enum ThreadAction {
 }
 
 impl ThreadAction {
+    pub fn archive_for(folder: &str, archived: bool) -> Self {
+        if folder == "archive" && archived { Self::Unarchive } else { Self::Archive }
+    }
+
+    pub fn archive_label(self) -> &'static str {
+        if self == Self::Unarchive { "取消归档" } else { "归档" }
+    }
+
     /// What the toast says afterwards (`ACTION_LABELS`).
     pub fn toast_label(self) -> &'static str {
         match self {
@@ -1064,6 +1072,16 @@ mod body_tests {
             .flat_map(|d| d.messages)
             .find(|m| m.id == id)
             .expect("the draft in Drafts")
+    }
+
+    #[test]
+    fn archive_only_reverses_in_the_archive() {
+        use super::ThreadAction;
+        assert_eq!(ThreadAction::archive_for("archive", true), ThreadAction::Unarchive);
+        assert_eq!(ThreadAction::archive_for("archive", true).archive_label(), "取消归档");
+        assert_eq!(ThreadAction::archive_for("archive", false), ThreadAction::Archive);
+        assert_eq!(ThreadAction::archive_for("starred", true), ThreadAction::Archive);
+        assert_eq!(ThreadAction::archive_for("inbox", false).archive_label(), "归档");
     }
 
     /// A draft written on this computer (an agent's reply draft in the seeded mailbox) has no

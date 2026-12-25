@@ -415,6 +415,35 @@ impl Core {
         )
     }
 
+    pub fn create_folder(&self, account: &str, name: &str) -> impl Future<Output = Result<()>> + Send + 'static {
+        let app = self.host().clone();
+        let db = self.database().clone();
+        let (account, name) = (account.to_owned(), name.to_owned());
+        when_ready(self.mail_ready(), move || async move {
+            commands::edit_folder(&app, &db, account, crate::mail::folders::FolderEdit::Create(&name)).await
+        })
+    }
+
+    pub fn purge_trash(&self, items: Vec<crate::TrashItem>) -> impl Future<Output = Result<()>> + Send + 'static {
+        let app = self.host().clone();
+        let db = self.database().clone();
+        let ready = if items.iter().all(|item| item.local) { Ok(()) } else { self.mail_ready() };
+        when_ready(ready, move || async move {
+            let _activity = crate::desktop_update::begin_activity()?;
+            for item in items {
+                let _lock = crate::mail::sync::account_lock(&item.account).await;
+                if !item.local {
+                    db.check_trash_item(&item)?;
+                    tokio::time::timeout(std::time::Duration::from_secs(90), crate::mail::folders::purge_remote(&db, &item))
+                        .await.map_err(|_| "邮件内容已更新，请刷新后重试")??;
+                }
+                db.purge_trash_item(&item)?;
+                let _ = tauri::Emitter::emit(&app, crate::events::DATA_CHANGED, ());
+            }
+            Ok(())
+        })
+    }
+
     /// `rename_folder`: renames a folder (or Gmail label) on the server, then locally, then
     /// syncs the account. Fails, changing nothing locally, if the server refuses.
     pub fn rename_folder(&self, folder_id: &str, name: &str) -> impl Future<Output = Result<()>> + Send + 'static {

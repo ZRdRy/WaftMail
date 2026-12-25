@@ -592,26 +592,27 @@ pub fn update_folder_meta(
 pub async fn rename_folder(
     app: AppHandle, state: State<'_, AppState>, folder_id: String, name: String,
 ) -> Result<(), String> {
-    edit_folder(&app, &state.db, &folder_id, Some(&name)).await
+    let account = state.db.label_target(&folder_id)?.account_id;
+    edit_folder(&app, &state.db, account, crate::mail::folders::FolderEdit::Existing { id: &folder_id, name: Some(&name) }).await
 }
 
 #[tauri::command]
 pub async fn delete_folder(
     app: AppHandle, state: State<'_, AppState>, folder_id: String,
 ) -> Result<(), String> {
-    edit_folder(&app, &state.db, &folder_id, None).await
+    let account = state.db.label_target(&folder_id)?.account_id;
+    edit_folder(&app, &state.db, account, crate::mail::folders::FolderEdit::Existing { id: &folder_id, name: None }).await
 }
 
-async fn edit_folder(
-    app: &AppHandle, db: &Database, folder_id: &str, name: Option<&str>,
+pub(crate) async fn edit_folder(
+    app: &AppHandle, db: &Database, account: String, edit: crate::mail::folders::FolderEdit<'_>,
 ) -> Result<(), String> {
     let _activity = crate::desktop_update::begin_activity()?;
-    let account = db.label_target(folder_id)?.account_id;
     let _lock = sync::account_lock(&account).await;
     let tracked = db.track_sync_changes(&account);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(90),
-        crate::mail::folders::edit_label(&tracked, folder_id, name),
+        crate::mail::folders::edit_label(&tracked, &account, edit),
     ).await.unwrap_or_else(|_| Err("邮箱服务器响应超时，请刷新后确认标签状态".into()));
     sync::emit_data_changes(app, &tracked);
     if result.is_ok() {

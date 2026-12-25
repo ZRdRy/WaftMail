@@ -134,9 +134,14 @@ enum LabelItem {
     Delete,
 }
 
-/// The 重命名 dialog.
+#[derive(Clone)]
+pub(super) enum FolderTarget {
+    Create { account: String },
+    Rename { folder: String },
+}
+
 struct Rename {
-    folder: String,
+    target: FolderTarget,
     input: Entity<TextInput>,
     error: Option<String>,
     _events: Subscription,
@@ -558,12 +563,12 @@ impl WaftApp {
     /// with labels by its account id.
     pub(super) fn label_summaries(&self) -> Vec<String> {
         let has_labels = |account: &str| self.mailbox.folders.iter().any(|f| f.role == "label" && f.account_id == account);
-        if self.sidebar_collapsed || !self.unified_labels() || !self.mailbox.folders.iter().any(|f| f.role == "label") {
+        if self.sidebar_collapsed || !self.unified_labels() || !self.mailbox.accounts.iter().any(|a| has_labels(&a.id) || self.can_create_folder(a)) {
             return Vec::new();
         }
         let mut keys = vec![String::new()];
         if self.sidebar.folders_open {
-            keys.extend(self.mailbox.accounts.iter().filter(|a| has_labels(&a.id)).map(|a| a.id.clone()));
+            keys.extend(self.mailbox.accounts.iter().filter(|a| has_labels(&a.id) || self.can_create_folder(a)).map(|a| a.id.clone()));
         }
         keys
     }
@@ -786,6 +791,10 @@ impl WaftApp {
         } else {
             folder.name.clone()
         };
+        self.open_folder_dialog(FolderTarget::Rename { folder: folder_id.to_owned() }, &name, window, cx);
+    }
+
+    pub(super) fn open_folder_dialog(&mut self, target: FolderTarget, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.theme();
         let (selection, selection_inactive) = if t.dark {
             (gpui::rgb(0x3f638b).into(), gpui::rgb(0x464646).into())
@@ -804,14 +813,14 @@ impl WaftApp {
         };
         let input = cx.new(|cx| {
             let mut input = TextInput::new("", style, window, cx);
-            input.set_text(&name, cx);
+            input.set_text(name, cx);
             input
         });
         let events = cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| app.rename_event(event, window, cx));
         window.focus(&input.read(cx).focus_handle(cx), cx);
         // `onFocus={(event) => event.currentTarget.select()}`.
         input.update(cx, |input, cx| input.select_all(cx));
-        self.sidebar.rename = Some(Rename { folder: folder_id.to_owned(), input, error: None, _events: events });
+        self.sidebar.rename = Some(Rename { target, input, error: None, _events: events });
         cx.notify();
     }
 
@@ -834,35 +843,36 @@ impl WaftApp {
     }
 
     /// `renameLabel`: the new name, trimmed, for the server.
-    fn submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.sidebar.rename.as_mut() else { return };
         let name = rename.input.read(cx).text().trim().to_owned();
         if self.sidebar.busy || name.is_empty() {
             return;
         }
         rename.error = None;
-        let folder = rename.folder.clone();
-        self.rename_label(folder, name, window, cx);
+        let target = rename.target.clone();
+        self.save_folder(target, name, window, cx);
     }
 
-    /// `renameLabel` from the trimmed name on: `rename_folder(folderId, name)` (src-tauri
-    /// commands.rs `edit_folder` → mail::folders::edit_label on the server), then `refreshAll`;
-    /// the dialog closes, or shows why under the field (`labelError`), 保存中… meanwhile
-    /// (`labelBusy`). Without the mail code running (sample mode) nothing is renamed and the
-    /// toast says so.
-    pub(super) fn rename_label(&mut self, folder: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_folder(&mut self, target: FolderTarget, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone().filter(|core| core.mail_started()) else {
             return self.run_menu_action(MenuAction::Pending("rename-label"), window, cx);
         };
         self.sidebar.busy = true;
         cx.notify();
-        let task = core.rename_folder(&folder, &name);
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result = match &target {
+                FolderTarget::Create { account } => core.create_folder(account, &name).await,
+                FolderTarget::Rename { folder } => core.rename_folder(folder, &name).await,
+            };
             let _ = this.update_in(cx, |app, window, cx| {
                 app.sidebar.busy = false;
                 match result {
                     Ok(()) => {
+                        if let FolderTarget::Create { account } = target {
+                            app.sidebar.folders_open = true;
+                            app.sidebar.accounts_open.insert(account);
+                        }
                         if app.sidebar.rename.take().is_some() {
                             window.focus(&app.focus, cx);
                         }
@@ -1326,7 +1336,8 @@ impl WaftApp {
             let count = if matches!(role, "inbox" | "drafts") { count_for(role) } else { 0 };
             items.push(self.nav_row(t, role, label, icon_name, count, cx).into_any_element());
         }
-        let labels = !collapsed && self.mailbox.folders.iter().any(|f| f.role == "label" && scope.as_ref().is_none_or(|a| &f.account_id == a));
+        let labels = !collapsed && (self.mailbox.folders.iter().any(|f| f.role == "label" && scope.as_ref().is_none_or(|a| &f.account_id == a))
+            || self.mailbox.accounts.iter().any(|a| scope.as_ref().is_none_or(|id| id == &a.id) && self.can_create_folder(a)));
         if labels {
             items.push(self.render_labels(t, cx).into_any_element());
         }
@@ -1566,8 +1577,30 @@ impl WaftApp {
             }))
     }
 
-    /// 文件夹 / 标签 (`pt-3.5`): one tree under its heading, or in the unified view a closed
-    /// 文件夹 / 标签 with a closed tree per mailbox (`ml-3 border-l pl-1`).
+    fn can_create_folder(&self, account: &Account) -> bool {
+        !account.pop3 && account.provider != "demo" && self.mailbox.core.as_ref().is_some_and(|core| core.mail_started())
+    }
+
+    fn create_folder_button(&self, account: &Account, t: &'static Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_create_folder(account) {
+            return None;
+        }
+        let id = account.id.clone();
+        Some(div()
+            .id(SharedString::from(format!("create-folder-{id}")))
+            .flex_none().size(px(21.)).flex().items_center().justify_center().rounded(px(5.))
+            .hover(|s| s.bg(t.wash))
+            .child(icon("plus", 14., t.ink_2))
+            .tooltip(crate::compose::tooltip::tip(self.lang.t("新建文件夹"), t, t.dark))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.open_folder_dialog(FolderTarget::Create { account: id.clone() }, "", window, cx);
+            }))
+            .into_any_element())
+    }
+
+    /// 文件夹 / 标签 has a separate tree for each mailbox in the unified view.
     fn render_labels(&self, t: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
         let lang = self.lang;
         let heading = lang.t("文件夹 / 标签").to_uppercase();
@@ -1587,7 +1620,9 @@ impl WaftApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(0.525))
                         .text_color(t.sidebar_detail(false))
-                        .child(heading),
+                        .flex().items_center()
+                        .child(div().flex_1().min_w_0().truncate().child(heading))
+                        .children(self.current_account().and_then(|a| self.create_folder_button(a, t, cx))),
                 )
                 .child(self.label_list(t, "", &owned(scope), cx));
         }
@@ -1617,7 +1652,7 @@ impl WaftApp {
         if open {
             for account in &self.mailbox.accounts {
                 let folders = owned(Some(&account.id));
-                if folders.is_empty() {
+                if folders.is_empty() && !self.can_create_folder(account) {
                     continue;
                 }
                 let open = self.sidebar.accounts_open.contains(&account.id);
@@ -1637,6 +1672,7 @@ impl WaftApp {
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_2))
                     .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 14., t))
                     .child(div().flex_1().min_w_0().truncate().child(self.mail.visible_name(&account.id, &account.email, account.mailbox_name()).to_owned()))
+                    .children(self.create_folder_button(account, t, cx))
                     .when(self.multi.summary_ring(&account.id), |d| d.shadow(super::multiselect::summary_ring()))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.sidebar.accounts_open.remove(&id) {
@@ -2228,6 +2264,10 @@ impl WaftApp {
     /// 重命名 (`ModalDialog`): 新名称 and the field, the error under it, 取消 and 保存.
     fn render_rename(&self, t: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rename = self.sidebar.rename.as_ref()?;
+        let creating = match &rename.target {
+            FolderTarget::Create { account } => self.mailbox.account(account),
+            FolderTarget::Rename { .. } => None,
+        };
         let lang = self.lang;
         let vw = f32::from(window.viewport_size().width);
         let width = RENAME_W.min(vw - 32.);
@@ -2263,8 +2303,10 @@ impl WaftApp {
             .shadow(shadows(&t.modal_shadow))
             .text_color(t.ink)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(lang.t("重命名")))
-            .child(div().mt(px(12.)).mb(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.ink_2).child(lang.t("新名称")))
+            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(lang.t(if creating.is_some() { "新建文件夹" } else { "重命名" })))
+            .children(creating.map(|account| div().mt(px(4.)).truncate().text_size(px(12.)).text_color(t.ink_2).child(account.email.clone())))
+            .child(div().mt(px(12.)).mb(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.ink_2)
+                .child(lang.t(if creating.is_some() { "文件夹名称" } else { "新名称" })))
             .child(
                 div()
                     .h(px(36.))

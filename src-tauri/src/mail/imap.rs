@@ -1491,6 +1491,57 @@ fn encode_mutf7(name: &str) -> String {
     encoded
 }
 
+pub(crate) async fn purge_uid(session: &mut ImapSession, remote: &str, validity: i64, uid: u32) -> Result<(), String> {
+    let caps = session.capabilities().await.map_err(|e| e.to_string())?;
+    if !(caps.has_str("UIDPLUS") || caps.has_str("IMAP4rev2")) {
+        return Err("此邮箱不支持安全地彻底舍弃，请在网页版邮箱操作。".into());
+    }
+    let folders = list_remote_folders(session).await?;
+    if !folders.iter().any(|f| f.role == "trash" && f.remote_name == remote) {
+        return Err(CHANGED_FOLDER.into());
+    }
+    let selected = session.select(remote).await.map_err(|e| e.to_string())?;
+    if uid == 0 || validity <= 0 || selected.uid_validity.map(i64::from) != Some(validity) {
+        return Err(CHANGED_FOLDER.into());
+    }
+    // A plain EXPUNGE would also remove messages flagged by another client.
+    session.run_command_and_check_ok(&format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"))
+        .await.map_err(|e| e.to_string())?;
+    session.run_command_and_check_ok(&format!("UID EXPUNGE {uid}")).await.map_err(|e| e.to_string())
+}
+
+async fn encoded_leaf(session: &mut ImapSession, name: &str, gmail: bool) -> Result<String, String> {
+    let caps = session.capabilities().await.map_err(|e| e.to_string())?;
+    if gmail && !caps.has_str("X-GM-EXT-1") {
+        return Err("无法确认 Gmail 标签服务，请刷新后重试".into());
+    }
+    if caps.has_str("UTF8=ONLY") || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1")) {
+        Ok(name.to_owned())
+    } else {
+        Ok(encode_mutf7(name))
+    }
+}
+
+pub(crate) async fn create_folder(
+    session: &mut ImapSession, db: &Database, account: &str, name: &str, gmail: bool,
+) -> Result<(), String> {
+    let folders = account_folders(session, db, account).await?;
+    let delimiter = folders.iter().find(|f| f.role == "inbox").or(folders.first()).and_then(|f| f.delimiter.as_deref());
+    super::folders::check_leaf_name(name, delimiter)?;
+    let remote = encoded_leaf(session, name, gmail).await?;
+    if folders.iter().any(|f| same_mailbox(&remote, &f.remote_name)) || infer_folder_role(name, &[]) != "label" {
+        return Err("文件夹名称已被使用".into());
+    }
+    session.create(&remote).await.map_err(|e| e.to_string())?;
+    // Some servers prepend their namespace to CREATE. Use the name returned by LIST.
+    let after = account_folders(session, db, account).await?;
+    for folder in after.iter().filter(|f| !f.is_system() && !folders.iter().any(|old| old.remote_name == f.remote_name)) {
+        let path = mailbox_display_path(&folder.decoded_name, folder.delimiter.as_deref());
+        db.upsert_catalog_folder(account, &folder.display_name(), &folder.remote_name, "label", None, 10, Some(false), Some(&path))?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn edit_folder(
     session: &mut ImapSession, db: &Database, account_id: &str, remote: &str,
     name: Option<&str>, gmail: bool,
@@ -1502,10 +1553,7 @@ pub(crate) async fn edit_folder(
         return Err("系统标签只能隐藏".into());
     }
 
-    let caps = session.capabilities().await.map_err(|e| e.to_string())?;
-    if gmail && !caps.has_str("X-GM-EXT-1") {
-        return Err("无法确认 Gmail 标签服务，请刷新后重试".into());
-    }
+    let leaf = encoded_leaf(session, name.unwrap_or_default(), gmail).await?;
     let Some(name) = name else {
         session.delete(remote).await.map_err(|e| e.to_string())?;
         return db.update_catalog_label(account_id, remote, None);
@@ -1513,11 +1561,6 @@ pub(crate) async fn edit_folder(
 
     let delimiter = folder.delimiter.as_deref();
     super::folders::check_leaf_name(name, delimiter)?;
-    let leaf = if caps.has_str("UTF8=ONLY") || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1")) {
-        name.to_owned()
-    } else {
-        encode_mutf7(name)
-    };
     let new_path = super::folders::replace_leaf(remote, &leaf, delimiter);
     if new_path == remote {
         return Ok(());
@@ -1803,6 +1846,20 @@ mod tests {
         let session = async_imap::Client::new(Box::new(client) as BoxedStream)
             .login("fixture", "fixture").await.map_err(|(error, _)| error).unwrap();
         (session, task)
+    }
+
+    #[tokio::test]
+    async fn purge_rejects_a_reused_trash_uid_before_setting_deleted() {
+        let (mut session, server) = folder_session(|command| match command {
+            "CAPABILITY" => ("* CAPABILITY IMAP4rev1 UIDPLUS\r\n".into(), "OK"),
+            "LIST \"\" *" => ("* LIST (\\Trash) \"/\" \"Trash\"\r\n".into(), "OK"),
+            cmd if cmd.starts_with("SELECT ") => ("* 1 EXISTS\r\n* OK [UIDVALIDITY 8] epoch\r\n".into(), "OK"),
+            _ => panic!("unexpected command {command}"),
+        }).await;
+        assert_eq!(purge_uid(&mut session, "Trash", 7, 1).await.unwrap_err(), CHANGED_FOLDER);
+        drop(session);
+        let commands = server.await.unwrap();
+        assert!(commands.iter().any(|cmd| cmd.starts_with("SELECT ")));
     }
 
     #[tokio::test]
