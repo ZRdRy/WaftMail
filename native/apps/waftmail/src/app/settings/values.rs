@@ -7,8 +7,7 @@ use waftmail_core::models::AppSettings;
 use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 
-/// A page of the dialog (`NavId`), in the order of its navigation list. `Agent` is listed on
-/// the Mac only in the desktop app (`USES_DOCK && isTauri()`), which this client always is.
+/// A page of the dialog (`NavId`), in the order of its navigation list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     General,

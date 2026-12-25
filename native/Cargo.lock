@@ -9025,6 +9025,7 @@ dependencies = [
  "csv",
  "dirs 7.0.0",
  "dom_query",
+ "dunce",
  "flate2",
  "futures",
  "getrandom 0.4.4",

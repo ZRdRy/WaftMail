@@ -215,7 +215,6 @@ fn release(main: &super::MainWindow, cx: &mut App) {
     };
     // What the window saved in the background is written now, off this thread.
     if let Some(core) = core(cx) {
-        #[cfg(target_os = "macos")]
         agent::forward(&core);
         cx.background_executor()
             .spawn(async move {
@@ -434,7 +433,6 @@ pub fn kept_send_results(cx: &App) -> usize {
 
 // ---- An agent's `draft open` with no window -------------------------------------------------
 
-#[cfg(target_os = "macos")]
 mod agent {
     use std::sync::{Arc, Mutex};
 
@@ -458,24 +456,19 @@ mod agent {
 /// `draft open` that came with no window: the window is built (out of sight; the new one
 /// listens to the bridge itself from now on) and the drafts open there.
 pub fn open_agent_drafts(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        open(Then::StayHidden, cx);
-        when_built(cx, |cx| {
-            let waiting = agent::take();
-            match super::main_window(cx) {
-                Some(main) => {
-                    for request in waiting {
-                        let _ = main.handle.update(cx, |app, window, cx| app.open_agent_draft_later(request, window, cx));
-                    }
+    open(Then::StayHidden, cx);
+    when_built(cx, |cx| {
+        let waiting = agent::take();
+        match super::main_window(cx) {
+            Some(main) => {
+                for request in waiting {
+                    let _ = main.handle.update(cx, |app, window, cx| app.open_agent_draft_later(request, window, cx));
                 }
-                // Dropped: the agent hears that it could not be opened.
-                None => drop(waiting),
             }
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
+            // Dropped: the agent hears that it could not be opened.
+            None => drop(waiting),
+        }
+    });
 }
 
 // ---- For the tests and the memory probe -----------------------------------------------------

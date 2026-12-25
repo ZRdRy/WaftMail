@@ -180,7 +180,6 @@ fn contacts_import_what_the_preview_counted_and_export_them() {
     assert_eq!(core.preview_contact_import("Name\nNobody\n").unwrap_err().message(), "联系人 CSV 缺少邮箱列");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn agent_access_needs_a_mailbox_that_exists() {
     use waftmail_core::AgentAccess;
@@ -191,17 +190,20 @@ fn agent_access_needs_a_mailbox_that_exists() {
     waftmail_core::sample::seed_ui_fixture(&core, &fixture, &mail).unwrap();
 
     assert_eq!(core.agent_access().unwrap(), AgentAccess::default());
-    let none = AgentAccess { enabled: true, account_id: None, allow_drafts: false };
+    let none = AgentAccess { enabled: true, all_accounts: false, account_ids: vec![], allow_drafts: false };
     assert_eq!(core.save_agent_access(&none).unwrap_err().message(), "Choose a mailbox first");
-    let gone = AgentAccess { enabled: true, account_id: Some("acct-gone".into()), allow_drafts: false };
+    let gone = AgentAccess { enabled: true, all_accounts: false, account_ids: vec!["acct-gone".into()], allow_drafts: false };
     assert_eq!(core.save_agent_access(&gone).unwrap_err().message(), "The selected mailbox is unavailable");
     assert_eq!(core.agent_access().unwrap(), AgentAccess::default(), "nothing saved after a refusal");
 
-    let on = AgentAccess { enabled: true, account_id: Some("acct-personal".into()), allow_drafts: true };
+    let on = AgentAccess { enabled: true, all_accounts: false, account_ids: vec!["acct-personal".into()], allow_drafts: true };
+    store(&core, "agent_access", &serde_json::json!({"enabled": true, "accountId": "acct-personal", "allowDrafts": true}));
+    assert_eq!(core.agent_access().unwrap(), on);
     core.save_agent_access(&on).unwrap();
     assert_eq!(core.agent_access().unwrap(), on);
     // Off keeps the mailbox chosen, as the app's switch does.
     let off = AgentAccess { enabled: false, ..on.clone() };
     core.save_agent_access(&off).unwrap();
-    assert_eq!(stored(&core, "agent_access").unwrap(), serde_json::json!({"enabled": false, "accountId": "acct-personal", "allowDrafts": true}));
+    assert_eq!(core.agent_access().unwrap(), off);
+    assert_eq!(stored(&core, "agent_access").unwrap(), serde_json::json!({"enabled": false, "allAccounts": false, "accountIds": ["acct-personal"], "allowDrafts": true}));
 }

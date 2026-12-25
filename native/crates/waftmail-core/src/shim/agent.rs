@@ -1,6 +1,6 @@
 //! `src-tauri/src/agent/`: the local Agent bridge, compiled in place.
 //!
-//! - Every item of `agent/mod.rs` (the request protocol, the socket server, `serve`,
+//! - Every item of `agent/mod.rs` (the request protocol, the local server, `serve`,
 //!   `dispatch`, `Bridge`, `get_agent_access` / `save_agent_access`) is taken by build.rs into
 //!   `$OUT_DIR/shared/agent.rs` and included below, so the size limits, timeouts, peer check,
 //!   private-directory check, lock file and response envelope are the desktop's own.
@@ -16,33 +16,42 @@
 //! - `compose_window`: which drafts compose windows are editing (an agent never rewrites
 //!   one), and opening a compose window for `draft open`; see that module.
 //!
-//! The socket is `<data dir>/agent/sock`, as on the desktop, with the native client's own data
-//! directory (never the installed app's, see main.rs), so the two can't meet.
+//! The Unix socket or Windows named pipe is specific to the active data directory.
 
 use crate::{commands::AppState, db::Database};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::{
     fs, io,
+    path::{Path, PathBuf},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         net::UnixListener as StdListener,
     },
-    path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
+use std::{
     sync::Mutex,
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(unix)]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
     time::timeout,
 };
+
+#[cfg(windows)]
+fn pipe_runtime() -> tokio::runtime::Handle {
+    tauri::async_runtime::handle()
+}
 
 shared!("agent.rs");
 
 /// `agent/cli.rs`, and after it the native client's entry to it (agent_cli.rs), which runs the
-/// same parsing, help, request and output with the native data directory's socket.
+/// same parsing, help, request and output with the native data directory's listener.
 pub(crate) mod cli {
     include!("../../../../../src-tauri/src/agent/cli.rs");
     include!("agent_cli.rs");
@@ -90,12 +99,13 @@ impl WebviewWindow {
 }
 
 impl AccessStatus {
-    /// The access, whether the socket listens, and the command an agent runs.
+    /// The access, whether the bridge listens, and the command an agent runs.
     pub(crate) fn into_parts(self) -> (Access, bool, String) {
         (self.access, self.listening, self.command)
     }
 }
 
+#[cfg(unix)]
 /// `socket_path`: `<data dir>/agent/sock`.
 pub(crate) fn data_dir_socket(app_data: &Path) -> PathBuf {
     socket_path(app_data)
@@ -104,7 +114,7 @@ pub(crate) fn data_dir_socket(app_data: &Path) -> PathBuf {
 /// `Bridge` holds the running server, if any.
 impl Bridge {
     pub(crate) fn is_listening(&self) -> bool {
-        self.0.lock().map(|server| server.is_some()).unwrap_or(false)
+        self.lock().is_ok_and(|server| server.is_some())
     }
 }
 

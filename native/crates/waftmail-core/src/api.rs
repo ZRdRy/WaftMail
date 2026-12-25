@@ -749,13 +749,8 @@ impl From<crate::db::ContactImportSummary> for ContactImport {
     }
 }
 
-/// Which mailbox the local agent may read (`agent::Access`, stored as `agent_access`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentAccess {
-    pub enabled: bool,
-    pub account_id: Option<String>,
-    pub allow_drafts: bool,
-}
+/// Mailboxes the local agent may read, shared with the desktop settings and bridge.
+pub use crate::agent::Access as AgentAccess;
 
 impl Core {
     /// `preview_contact_import`: what importing this CSV text would add, without adding it.
@@ -775,27 +770,12 @@ impl Core {
     }
 
     /// `get_agent_access` without the listener's state.
-    #[cfg(target_os = "macos")]
     pub fn agent_access(&self) -> Result<AgentAccess> {
-        let a = self.db.agent_access()?;
-        Ok(AgentAccess { enabled: a.enabled, account_id: a.account_id, allow_drafts: a.allow_drafts })
+        Ok(self.db.agent_access()?)
     }
 
-    /// `save_agent_access` without starting or stopping the listener: turning access on needs a
-    /// mailbox that exists, as in the app.
-    #[cfg(target_os = "macos")]
+    /// Store the selection without starting or stopping the listener.
     pub fn save_agent_access(&self, access: &AgentAccess) -> Result<()> {
-        if access.enabled {
-            let id = access.account_id.as_deref().ok_or("Choose a mailbox first")?;
-            if self.db.get_account(id)?.is_none() {
-                return Err("The selected mailbox is unavailable".into());
-            }
-        }
-        let saved = crate::agent::Access {
-            enabled: access.enabled,
-            account_id: access.account_id.clone(),
-            allow_drafts: access.allow_drafts,
-        };
-        Ok(self.db.save_agent_access(&saved)?)
+        Ok(self.db.save_agent_access(access)?)
     }
 }

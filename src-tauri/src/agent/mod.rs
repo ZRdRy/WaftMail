@@ -1,5 +1,8 @@
 pub(crate) mod cli;
 mod mail;
+#[cfg(windows)]
+#[path = "pipe.rs"]
+mod pipe;
 
 #[cfg(test)]
 mod tests;
@@ -9,6 +12,7 @@ pub(crate) use mail::InboxItem;
 use crate::{commands::AppState, compose_window, db::Database};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::{
     fs, io,
     os::unix::{
@@ -16,13 +20,14 @@ use std::{
         net::UnixListener as StdListener,
     },
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
 };
+use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
     time::timeout,
 };
 
@@ -33,12 +38,36 @@ const MAX_DRAFT_BYTES: usize = 64 * 1024;
 const MAX_RESULTS: u32 = 100;
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Access {
+pub struct Access {
     pub enabled: bool,
-    pub account_id: Option<String>,
+    pub all_accounts: bool,
+    #[serde(alias = "accountId", deserialize_with = "mailbox_selection")]
+    pub account_ids: Vec<String>,
     pub allow_drafts: bool,
+}
+
+impl Access {
+    pub fn includes(&self, account_id: &str) -> bool {
+        self.all_accounts || self.account_ids.iter().any(|id| id == account_id)
+    }
+}
+
+// Older profiles stored a single nullable accountId. Never expand it to other accounts.
+fn mailbox_selection<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Selection {
+        One(Option<String>),
+        Many(Vec<String>),
+    }
+    Ok(match Selection::deserialize(deserializer)? {
+        Selection::One(id) => id.into_iter().collect(),
+        Selection::Many(ids) => ids,
+    })
 }
 
 #[derive(Serialize)]
@@ -134,10 +163,12 @@ fn response(result: Result<Value, Failure>) -> Value {
     }
 }
 
+#[cfg(unix)]
 fn socket_path(app_data: &Path) -> PathBuf {
     app_data.join("agent").join("sock")
 }
 
+#[cfg(unix)]
 fn private_directory(path: &Path) -> io::Result<fs::Metadata> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 {
@@ -150,18 +181,22 @@ fn private_directory(path: &Path) -> io::Result<fs::Metadata> {
 }
 
 struct Server {
+    #[cfg(unix)]
     path: PathBuf,
     worker: tauri::async_runtime::JoinHandle<()>,
+    #[cfg(unix)]
     _lock: fs::File,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.worker.abort();
+        #[cfg(unix)]
         let _ = fs::remove_file(&self.path);
     }
 }
 
+#[cfg(unix)]
 fn bind_socket(path: &Path) -> Result<(StdListener, fs::File, u32), String> {
     let directory = path
         .parent()
@@ -199,6 +234,12 @@ fn bind_socket(path: &Path) -> Result<(StdListener, fs::File, u32), String> {
     Ok((listener, lock, owner))
 }
 
+#[cfg(windows)]
+fn pipe_runtime() -> tokio::runtime::Handle {
+    tauri::async_runtime::handle().inner().clone()
+}
+
+#[cfg(unix)]
 impl Server {
     fn start(app: &AppHandle) -> Result<Self, String> {
         let path = socket_path(&app.path().app_data_dir().map_err(|e| e.to_string())?);
@@ -228,17 +269,24 @@ pub(crate) struct Bridge(Mutex<Option<Server>>);
 
 impl Bridge {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Option<Server>>, String> {
-        self.0
-            .lock()
-            .map_err(|_| "Agent access is unavailable".into())
+        let mut server = self.0.lock().map_err(|_| "Agent access is unavailable")?;
+        if server
+            .as_ref()
+            .is_some_and(|s| s.worker.inner().is_finished())
+        {
+            *server = None;
+        }
+        Ok(server)
     }
 
     pub(crate) fn restore(&self, app: &AppHandle, db: &Database) -> Result<(), String> {
+        let mut server = self.lock()?;
+        if server.is_some() {
+            return Ok(());
+        }
         let access = db.agent_access()?;
-        if let Some(id) = access.account_id.filter(|_| access.enabled) {
-            if db.get_account(&id)?.is_some() {
-                *self.lock()? = Some(Server::start(app)?);
-            }
+        if access.enabled {
+            *server = Some(Server::start(app)?);
         }
         Ok(())
     }
@@ -250,12 +298,26 @@ impl Bridge {
     }
 }
 
+fn quote_argument(value: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 fn command_prefix() -> Result<String, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = executable
         .to_str()
         .ok_or("Agent command path is not UTF-8")?;
-    Ok(format!("'{}' agent", path.replace('\'', "'\\''")))
+    Ok(agent_command_prefix(path))
+}
+
+/// Quote the executable for PowerShell on Windows and a POSIX shell on Unix.
+pub fn agent_command_prefix(path: &str) -> String {
+    let invoke = if cfg!(windows) { "& " } else { "" };
+    format!("{invoke}{} agent", quote_argument(path))
 }
 
 #[tauri::command(async)]
@@ -288,13 +350,6 @@ pub(crate) fn save_agent_access(
     let command = command_prefix()?;
     let mut server = bridge.lock()?;
     if access.enabled {
-        let id = access
-            .account_id
-            .as_deref()
-            .ok_or("Choose a mailbox first")?;
-        if state.db.get_account(id)?.is_none() {
-            return Err("The selected mailbox is unavailable".into());
-        }
         // Keep the old authorization if binding or persistence fails.
         let new_server = if server.is_none() {
             Some(Server::start(window.app_handle())?)
@@ -316,6 +371,7 @@ pub(crate) fn save_agent_access(
     })
 }
 
+#[cfg(unix)]
 async fn serve(mut stream: UnixStream, app: &AppHandle) {
     let mut bytes = Vec::new();
     let read = timeout(
@@ -325,8 +381,16 @@ async fn serve(mut stream: UnixStream, app: &AppHandle) {
             .read_to_end(&mut bytes),
     )
     .await;
-    let result = if matches!(read, Ok(Ok(_))) && bytes.len() <= MAX_REQUEST_BYTES {
-        match serde_json::from_slice::<RequestFrame>(&bytes) {
+    if !matches!(read, Ok(Ok(_))) {
+        bytes.clear();
+    }
+    let bytes = reply(&bytes, app).await;
+    let _ = timeout(IO_TIMEOUT, stream.write_all(&bytes)).await;
+}
+
+async fn reply(bytes: &[u8], app: &AppHandle) -> Vec<u8> {
+    let result = if bytes.len() <= MAX_REQUEST_BYTES {
+        match serde_json::from_slice::<RequestFrame>(bytes) {
             Ok(frame) if frame.version == VERSION => dispatch(app, frame.request).await,
             Ok(_) => Err(Failure::new(
                 "version_mismatch",
@@ -337,9 +401,7 @@ async fn serve(mut stream: UnixStream, app: &AppHandle) {
     } else {
         Err(Failure::invalid())
     };
-    if let Ok(bytes) = serde_json::to_vec(&response(result)) {
-        let _ = timeout(IO_TIMEOUT, stream.write_all(&bytes)).await;
-    }
+    serde_json::to_vec(&response(result)).unwrap_or_default()
 }
 
 async fn dispatch(app: &AppHandle, request: Request) -> Result<Value, Failure> {

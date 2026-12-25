@@ -122,7 +122,7 @@ def main():
         failed = [name for name, ok in checks if not ok]
         print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed; logs in {OUT}")
         subprocess.run(["rm", "-rf", str(DATA)])
-        sys.exit(1 if failed else 0)
+    sys.exit(1 if failed else 0)
 
 
 def run(app):
@@ -235,20 +235,26 @@ def run(app):
     check("draft update once the window is closed: saved", code == 0, value)
     revision = value["data"]["revision"] if code == 0 else revision
 
-    # The Drafts folder shows the agent's draft.
-    app.send("close-settings")
-    app.send("drafts-folder")
-    app.wait(r"\| drafts \[")
-    time.sleep(1.0)
-    check("the Drafts list shows the agent's draft", "[draft]" in app.state(), app.state())
-    app.capture(1280, "drafts-folder.png")
-
     # Another mailbox chosen on the page: what is reachable moves with it.
     with db() as conn:
         second = conn.execute("SELECT id FROM accounts WHERE id<>? ORDER BY id LIMIT 1", (account,)).fetchone()[0]
-    app.send("reload")
-    app.wait(r"^page enabled=true")
     app.send(f"account {second}")
+    app.wait(r"account=\S+,\S+ .*saving=false")
+    with db() as conn:
+        stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
+    check("manual selection of both mailboxes remains explicit", not stored["allAccounts"] and set(stored["accountIds"]) == {account, second}, stored)
+    app.send("all")
+    app.wait(r"account=all .*saving=false")
+    with db() as conn:
+        stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
+    check("All includes future mailboxes", stored["allAccounts"] and stored["accountIds"] == [], stored)
+    time.sleep(0.6)
+    app.capture(1280, "page-all.png")
+    code, value, _ = agent("accounts")
+    check("all mailboxes are visible", code == 0 and {a["id"] for a in value["data"]["accounts"]} == {account, second}, value)
+    code, value, _ = agent("list", "--limit", "100")
+    check("combined inbox identifies both mailboxes", code == 0 and {m["accountId"] for m in value["data"]["messages"]} == {account, second}, value)
+    app.send(f"account {account}")
     app.wait(rf"account={second} .*saving=false")
     code, value, _ = agent("read", target["messageId"])
     check("after choosing another mailbox, the first one's mail is not_found", code == 1 and code_of(value) == "not_found", value)
@@ -267,7 +273,15 @@ def run(app):
     check("revoked: unavailable", code == 1 and code_of(value) == "unavailable", value)
     with db() as conn:
         stored = json.loads(conn.execute("SELECT value_json FROM kv_settings WHERE key='agent_access'").fetchone()[0])
-    check("stored access is off", stored == {"enabled": False, "accountId": stored.get("accountId"), "allowDrafts": False}, stored)
+    check("stored access is off", stored == {"enabled": False, "allAccounts": False, "accountIds": [second], "allowDrafts": False}, stored)
+
+    # The Drafts folder shows the agent's draft.
+    app.send("close-settings")
+    app.send("drafts-folder")
+    app.wait(r"\| drafts \[")
+    time.sleep(1.0)
+    check("the Drafts list shows the agent's draft", "[draft]" in app.state(), app.state())
+    app.capture(1280, "drafts-folder.png")
 
 
 if __name__ == "__main__":

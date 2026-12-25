@@ -195,7 +195,7 @@ const EXTRACTS: &[Extract] = &[
         out: "agent.rs",
         source: "agent/mod.rs",
         items: &["*"],
-        except: &["use *", "mod cli", "mod mail", "mod tests"],
+        except: &["use *", "mod cli", "mod mail", "mod tests", "fn pipe_runtime"],
     },
     // WebDAV account sync (`account_sync/mod.rs` and `vault/mod.rs`): every item, the commands
     // with them (run by src/webdav.rs, as the window invokes them), and their `use` lines. The
