@@ -3466,6 +3466,49 @@ fn outlook_verified_label_survives_reload_without_rebinding_the_saved_account() 
 }
 
 #[test]
+fn purge_local_sent_copy_only_until_imap_takes_it_over() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+    let request = req(&a.id);
+    let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+    let uuid = uuid::Uuid::new_v4();
+    remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+    remote.is_sent = true;
+    remote.in_inbox = false;
+    let mut local = remote.clone();
+    let id = format!("{}:local-sent:{uuid}", a.id);
+    local.id = id.clone();
+    local.provider_msg_id = Some(id.clone());
+    local.remote_uid = None;
+    local.uid_validity = None;
+    let save = || {
+        let write = crate::mail::sync::sent_copy_write(&a);
+        db.save_local_draft_checked(local.clone(), &request, None, write).unwrap();
+    };
+    save();
+    let sent = listed(&db, &a.id, "sent", None);
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: sent.clone(), action: "trash".into(), target_folder_id: None, snooze_until: None,
+    }, false).unwrap();
+    let items = db.trash_items(&sent, None).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].is_local(), "an SMTP-only copy has no server Trash UID");
+    db.purge_trash_item(&items[0]).unwrap();
+    assert!(db.draft_request(&id).unwrap().is_none());
+    assert!(listed(&db, &a.id, "trash", None).is_empty());
+    assert!(db.undo_moves(&[token]).unwrap().is_none());
+
+    // IMAP can reuse the local row ID when it finds the matching server copy.
+    save();
+    let thread = db.upsert_message(remote).unwrap();
+    act(&db, &thread, "trash");
+    let synced = db.trash_items(&[thread], Some(&id)).unwrap();
+    assert!(!synced[0].is_local());
+    assert!(db.purge_trash_item(&items[0]).is_err());
+    assert_eq!(db.get_message_for_security(&id).unwrap().unwrap().remote_uid, Some(7));
+}
+
+#[test]
 fn eyou_smtp_uses_the_server_filed_copy_in_either_sync_order() {
     use crate::db::DraftWrite;
     use crate::mail::sync::sent_copy_write;

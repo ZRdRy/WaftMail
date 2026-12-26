@@ -405,9 +405,15 @@ impl Database {
                 accounts.entry(op.account_id.clone()).or_insert(false);
             }
             for (before, after) in undo.before.iter().zip(&undo.after) {
+                // Permanent discard can remove the conversation before the undo toast expires.
+                let Some(current) = Position::read(&tx, &after.thread)
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Ok(None);
+                };
                 // A concurrent pull can already have re-applied the server's
                 // original location. The held operation still needs cancelling.
-                let current = Position::read(&tx, &after.thread).map_err(|e| e.to_string())?;
                 if current != *after && (current != *before || !undo.replay.is_empty()) {
                     return Ok(None);
                 }

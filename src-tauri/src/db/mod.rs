@@ -4599,8 +4599,12 @@ fn store_analysis(conn: &Connection, analysis: &SecurityAnalysis) -> Result<(), 
 }
 
 fn trash_selection(conn: &Connection, thread: &str, message: Option<&str>) -> Result<Vec<TrashItem>, String> {
+    // IMAP can take over a local Sent row without changing its ID. Only the
+    // original SMTP copy still has its own ID as provider ID and no server UID.
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT m.account_id, m.id, {LOCAL_ONLY_ACCOUNT} OR (m.remote_uid IS NULL AND m.id LIKE 'draft:%'),
+        "SELECT m.account_id, m.id, {LOCAL_ONLY_ACCOUNT} OR (m.remote_uid IS NULL AND (
+                m.id LIKE 'draft:%' OR (m.is_sent=1 AND d.state IS 'sent' AND m.provider_msg_id IS m.id
+                    AND instr(m.id, m.account_id || ':local-sent:')=1))),
                 f.remote_name, m.remote_uid, m.uid_validity, m.provider_msg_id, m.date, m.is_trash, d.state
          FROM messages m JOIN threads t ON t.id=m.thread_id JOIN accounts a ON a.id=m.account_id
          LEFT JOIN folders f ON f.id=m.folder_id AND f.account_id=a.id AND f.role='trash' AND f.is_present=1
