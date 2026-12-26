@@ -5333,11 +5333,12 @@ fn thread_scope_filter(
         "snoozed" => {
             conditions.push("t.snooze_until IS NOT NULL AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
+        // Sent and draft flags describe the messages even while the conversation is archived.
         "sent" => {
-            conditions.push("t.is_sent = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+            conditions.push("t.is_sent = 1 AND t.is_archived = 0 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
         "drafts" => {
-            conditions.push("t.is_draft = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+            conditions.push("t.is_draft = 1 AND t.is_archived = 0 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
         "archive" => {
             conditions.push("t.is_archived = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
@@ -5650,8 +5651,8 @@ pub(crate) const COUNTS_BY_ROLE: &str = "SELECT account_id,
           count(*) FILTER (WHERE in_inbox = 1 AND is_trash = 0 AND is_spam = 0 AND snooze_until IS NULL AND is_unread=1), count(*) FILTER (WHERE in_inbox = 1 AND is_trash = 0 AND is_spam = 0 AND snooze_until IS NULL),
           count(*) FILTER (WHERE is_starred = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_starred = 1 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE snooze_until IS NOT NULL AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE snooze_until IS NOT NULL AND is_trash = 0 AND is_spam = 0),
-          count(*) FILTER (WHERE is_sent = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_sent = 1 AND is_trash = 0 AND is_spam = 0),
-          count(*) FILTER (WHERE is_draft = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_draft = 1 AND is_trash = 0 AND is_spam = 0),
+          count(*) FILTER (WHERE is_sent = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_sent = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0),
+          count(*) FILTER (WHERE is_draft = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_draft = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE is_archived = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_archived = 1 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE is_spam = 1 AND is_trash = 0 AND is_unread=1), count(*) FILTER (WHERE is_spam = 1 AND is_trash = 0),
           count(*) FILTER (WHERE is_trash = 1 AND is_unread=1), count(*) FILTER (WHERE is_trash = 1)

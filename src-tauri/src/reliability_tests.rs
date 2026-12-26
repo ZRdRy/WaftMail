@@ -2483,8 +2483,8 @@ fn folder_counts_match_independent_per_folder_queries() {
             "inbox" => "in_inbox AND NOT is_trash AND NOT is_spam AND snooze_until IS NULL",
             "starred" => "is_starred AND NOT is_trash AND NOT is_spam",
             "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash AND NOT is_spam",
-            "sent" => "is_sent AND NOT is_trash AND NOT is_spam",
-            "drafts" => "is_draft AND NOT is_trash AND NOT is_spam",
+            "sent" => "is_sent AND NOT is_archived AND NOT is_trash AND NOT is_spam",
+            "drafts" => "is_draft AND NOT is_archived AND NOT is_trash AND NOT is_spam",
             "archive" => "is_archived AND NOT is_trash AND NOT is_spam",
             "spam" => "is_spam AND NOT is_trash",
             "trash" => "is_trash",
@@ -3483,7 +3483,11 @@ fn archive_round_trip_uses_the_current_imap_row_and_keeps_it_visible() {
         mail.is_spam = role == "spam";
         mail.is_trash = role == "trash";
         let before = db.upsert_message(mail.clone()).unwrap();
-        for op in act(&db, &before, "archive") {
+        let pending = act(&db, &before, "archive");
+        if matches!(role, "sent" | "drafts") {
+            assert!(listed(&db, &a, role, None).is_empty(), "still listed in {role} before sync");
+        }
+        for op in pending {
             db.complete_pending_op(&op.op_id).unwrap();
         }
         db.finish_imap_folder(&original, 10, 8, &[7], &[], &[]).unwrap();
@@ -3529,6 +3533,9 @@ fn archive_round_trip_of_local_sent_mail_never_adds_it_to_inbox() {
     for op in act(&db, &thread, "archive") {
         db.complete_pending_op(&op.op_id).unwrap();
     }
+    assert_eq!(listed(&db, &a.id, "archive", None), [thread.clone()]);
+    assert!(listed(&db, &a.id, "sent", None).is_empty());
+    assert_eq!(db.list_folders(Some(&a.id)).unwrap().iter().find(|f| f.role == "sent").unwrap().total_count, 0);
     act(&db, &thread, "unarchive");
     assert_eq!(listed(&db, &a.id, "sent", None), [thread]);
     assert!(listed(&db, &a.id, "inbox", None).is_empty());
@@ -3561,6 +3568,7 @@ fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origi
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(listed(&db, a, "archive", None), [thread.clone()]);
+        assert!(listed(&db, a, "sent", None).is_empty());
         let ops = act(&db, &thread, "unarchive");
         assert_eq!(ops.len(), 1);
         assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
@@ -3573,6 +3581,24 @@ fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origi
         assert_eq!(listed(&db, a, "inbox", None), [thread]);
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn archived_draft_leaves_drafts_until_unarchived() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = listed(&db, &a, "drafts", None).remove(0);
+    let count = || db.list_folders(Some(&a)).unwrap().into_iter()
+        .find(|folder| folder.role == "drafts").unwrap().total_count;
+    act(&db, &thread, "archive");
+    assert_eq!(listed(&db, &a, "archive", None), [thread.clone()]);
+    assert!(listed(&db, &a, "drafts", None).is_empty());
+    assert_eq!(count(), 0);
+    act(&db, &thread, "unarchive");
+    assert_eq!(listed(&db, &a, "drafts", None), [thread]);
+    assert_eq!(count(), 1);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
 }
 
 #[test]
