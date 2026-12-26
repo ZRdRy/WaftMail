@@ -3631,6 +3631,85 @@ fn qq_sent_copy_has_one_identity_in_both_sync_orders() {
 }
 
 #[test]
+fn sent_copy_keeps_its_submission_id_when_the_server_rewrites_headers() {
+    use crate::mail::imap::submission_id;
+
+    let mut request = req("sender");
+    for with_attachment in [true, false] {
+        if !with_attachment {
+            request.attachments.clear();
+        }
+        let uuid = uuid::Uuid::new_v4();
+        let id = format!("<{uuid}@waftmail.local>");
+        let message = smtp::build_mime_with_identity(
+            "Sender", "sender@example.invalid", &request, false, Some((&id, 1_760_000_000_000)),
+        ).unwrap();
+        let raw = String::from_utf8(message.formatted()).unwrap().replace(&id, "<filed@example.invalid>");
+        let parser = mail_parser::MessageParser::default();
+        let parsed = parser.parse(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.header_raw(smtp::SUBMISSION_HEADER).unwrap().trim(), uuid.to_string());
+        assert_eq!(submission_id(&parsed), Some(uuid));
+        let stripped = raw.split("\r\n")
+            .filter(|line| !line.starts_with(smtp::SUBMISSION_HEADER))
+            .collect::<Vec<_>>().join("\r\n");
+        let parsed = parser.parse(stripped.as_bytes()).unwrap();
+        assert!(parsed.header_raw(smtp::SUBMISSION_HEADER).is_none());
+        assert_eq!(submission_id(&parsed), Some(uuid));
+        assert_eq!(parsed.attachments().count(), request.attachments.len());
+        assert!(parsed.bcc().is_none());
+    }
+}
+
+#[test]
+fn rewritten_sent_copy_matches_each_send_once_in_both_sync_orders() {
+    for server_first in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+        let request = req(&a.id);
+        // Two separate submissions with the same sender, content and timestamp.
+        for uid in [7, 8] {
+            let uuid = uuid::Uuid::new_v4();
+            let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+            remote.id = format!("sender:sent:imap:10:{uid}");
+            remote.provider_msg_id = Some(remote.id.clone());
+            remote.remote_uid = Some(uid);
+            remote.rfc_message_id = format!("<filed-{uid}@example.invalid>");
+            remote.from.email = a.email.clone();
+            remote.is_sent = true;
+            remote.in_inbox = false;
+            let mut local = remote.clone();
+            local.id = format!("{}:local-sent:{uuid}", a.id);
+            local.provider_msg_id = Some(local.id.clone());
+            local.rfc_message_id = format!("<{uuid}@waftmail.local>");
+            local.remote_uid = None;
+            local.uid_validity = None;
+            local.bcc.push(Participant { name: String::new(), email: request.bcc[0].clone() });
+            let local_id = local.id.clone();
+            let sync = || {
+                let batch = std::iter::once((remote.clone(), None, Some(uuid)));
+                db.upsert_received_with_submissions(batch).unwrap();
+            };
+            if server_first {
+                sync();
+            }
+            db.save_local_draft_checked(local, &request, None, crate::mail::sync::sent_copy_write(&a)).unwrap();
+            sync();
+            sync();
+            let stored = db.get_message_for_security(&local_id).unwrap().unwrap();
+            assert_eq!(stored.remote_uid, Some(uid));
+            assert_eq!(stored.rfc_message_id, remote.rfc_message_id);
+            assert_eq!(stored.bcc[0].email, request.bcc[0]);
+        }
+        let threads = listed(&db, &a.id, "sent", None);
+        assert_eq!(threads.len(), 2);
+        for thread in threads {
+            assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 1);
+        }
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[test]
 fn purge_local_sent_copy_only_until_imap_takes_it_over() {
     let db = Database::open_in_memory().unwrap();
     let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
@@ -3674,21 +3753,24 @@ fn purge_local_sent_copy_only_until_imap_takes_it_over() {
 }
 
 #[test]
-fn eyou_smtp_uses_the_server_filed_copy_in_either_sync_order() {
+fn eyou_and_qq_smtp_use_the_server_filed_copy_in_either_sync_order() {
     use crate::db::DraftWrite;
     use crate::mail::sync::sent_copy_write;
 
     let db = Database::open_in_memory().unwrap();
     let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
     a.server_config.imap_host = "imap.eyoumail.net".into();
-    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid"] {
+    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid", "smtp.qq.com.example.invalid"] {
         a.server_config.smtp_host = host.into();
         assert!(matches!(sent_copy_write(&a), DraftWrite::SentCopy));
     }
 
     let request = req(&a.id);
     let sent = format!("{}:sent", a.id);
-    for (uid, host, server_first) in [(41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true)] {
+    for (uid, host, server_first) in [
+        (41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true),
+        (43, "SMTP.QQ.COM.", false), (44, "smtp.exmail.qq.com", true),
+    ] {
         a.server_config.smtp_host = host.into();
         assert!(matches!(sent_copy_write(&a), DraftWrite::ServerFiledSent));
         let uuid = uuid::Uuid::new_v4();

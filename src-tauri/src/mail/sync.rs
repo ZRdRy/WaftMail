@@ -922,10 +922,12 @@ pub(crate) fn sent_copy_write(account: &Account) -> DraftWrite<'static> {
     if account.provider != ProviderKind::CustomImap || imap::is_gmail_host(&account.server_config) {
         return DraftWrite::ServerFiledSent;
     }
-    // Eyou can file the message after SMTP acceptance, too late for an immediate
+    // QQ and Eyou can file the message after SMTP acceptance, too late for an immediate
     // IMAP SEARCH to find it. Match the submission host, even for custom addresses.
     let host = account.server_config.smtp_host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host == "eyoumail.net" || host.ends_with(".eyoumail.net") {
+    if matches!(host.as_str(), "smtp.qq.com" | "smtp.exmail.qq.com" | "eyoumail.net")
+        || host.ends_with(".eyoumail.net")
+    {
         DraftWrite::ServerFiledSent
     } else {
         DraftWrite::SentCopy

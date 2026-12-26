@@ -6,7 +6,7 @@ use async_imap::types::{Flag, NameAttribute};
 use base64::Engine;
 use futures::StreamExt;
 use imap_proto::{AttributeValue, MailboxDatum, Response, Status};
-use mail_parser::MessageParser;
+use mail_parser::{MessageParser, MimeHeaders};
 use rustls::pki_types::ServerName;
 use std::path::Path;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -704,6 +704,16 @@ async fn sync_folder(
     Ok((stored, unreadable))
 }
 
+pub(crate) fn submission_id(message: &mail_parser::Message<'_>) -> Option<uuid::Uuid> {
+    use super::smtp::{BOUNDARY_PREFIX, SUBMISSION_HEADER};
+    message.header_raw(SUBMISSION_HEADER)
+        .and_then(|id| uuid::Uuid::parse_str(id.trim()).ok())
+        .or_else(|| {
+            let boundary = message.content_type()?.attribute("boundary")?;
+            uuid::Uuid::parse_str(boundary.strip_prefix(BOUNDARY_PREFIX)?).ok()
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_and_store_sequence(
     session: &mut ImapSession,
@@ -759,6 +769,7 @@ async fn fetch_and_store_sequence(
     // Each fetch owns its bytes. Only carry the Gmail key for this UID to the worker.
     let parse = |batch: Vec<(u32, async_imap::types::Fetch, Option<String>)>| {
         let account = account_id.to_owned();
+        let sender = account_email.to_owned();
         let folder = folder_id.to_owned();
         let role = role.to_owned();
         let dir = attachments_dir.to_path_buf();
@@ -780,7 +791,12 @@ async fn fetch_and_store_sequence(
                     !flags.contains(&Flag::Seen), flags.contains(&Flag::Flagged),
                     flags.contains(&Flag::Draft), flags.contains(&Flag::Answered),
                 ));
-                inputs.push((input, received_at));
+                let submission = if input.is_sent && input.from.email.eq_ignore_ascii_case(&sender) {
+                    submission_id(&parsed)
+                } else {
+                    None
+                };
+                inputs.push((input, received_at, submission));
             }
             Ok(inputs)
         })
@@ -827,12 +843,12 @@ async fn fetch_and_store_sequence(
     let mut stored = std::collections::HashSet::with_capacity(writes.len());
     let mut sent = sent_name.clone();
     let mut fallback = fallback_name.clone();
-    for (input, _) in &writes {
+    for (input, _, _) in &writes {
         if let Some(uid) = input.remote_uid { stored.insert(uid as u32); }
         note_account_name(input, role, account_email, &mut sent, &mut fallback);
     }
     let db = db.clone();
-    tokio::task::spawn_blocking(move || db.upsert_received_messages_batch(writes))
+    tokio::task::spawn_blocking(move || db.upsert_received_with_submissions(writes.into_iter()))
         .await.map_err(|e| e.to_string())??;
     *sent_name = sent;
     *fallback_name = fallback;
@@ -1076,8 +1092,10 @@ pub(crate) async fn save_sent_copy(
     let matches = checked_uid_search(session, &query).await?
         .ok_or("无法核对服务器上的发件副本")?;
     if matches.is_empty() {
-        let mut message = super::smtp::build_mime(&copy.sender.name, &copy.sender.email, &copy.request, true)?;
-        super::smtp::identify_message(&mut message, &copy.rfc_message_id, copy.date);
+        let message = super::smtp::build_mime_with_identity(
+            &copy.sender.name, &copy.sender.email, &copy.request, true,
+            Some((&copy.rfc_message_id, copy.date)),
+        )?;
         session.append(&folder.remote_name, Some(r"(\Seen)"), None, message.formatted())
             .await.map_err(|err| err.to_string())?;
     }

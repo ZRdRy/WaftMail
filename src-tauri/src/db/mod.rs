@@ -283,6 +283,7 @@ pub(crate) fn sent_copy_uuid(message_id: &str) -> Option<Uuid> {
 
 pub(crate) struct PreparedMessageWrite {
     input: UpsertMessageInput,
+    submission: Option<Uuid>,
     otp_code: Option<String>,
     /// Set for a received inbox letter with a sign-in code or link.
     sign_in: Option<crate::sign_in::SignInMail>,
@@ -347,6 +348,7 @@ impl PreparedMessageWrite {
             .flatten();
         Ok(Self {
             input,
+            submission: None,
             otp_code,
             sign_in,
             to_json,
@@ -1514,12 +1516,21 @@ impl Database {
         &self,
         batch: Vec<(UpsertMessageInput, Option<i64>)>,
     ) -> Result<usize, String> {
-        if batch.is_empty() {
+        self.upsert_received_with_submissions(batch.into_iter().map(|(input, date)| (input, date, None)))
+    }
+
+    pub(crate) fn upsert_received_with_submissions(
+        &self,
+        batch: impl ExactSizeIterator<Item = (UpsertMessageInput, Option<i64>, Option<Uuid>)>,
+    ) -> Result<usize, String> {
+        if batch.len() == 0 {
             return Ok(0);
         }
         let mut prepared = Vec::with_capacity(batch.len());
-        for (input, received_at) in batch {
-            prepared.push((PreparedMessageWrite::new(input)?, received_at));
+        for (input, received_at, submission) in batch {
+            let mut item = PreparedMessageWrite::new(input)?;
+            item.submission = submission;
+            prepared.push((item, received_at));
         }
         let count = prepared.len();
         let mut arrivals = Vec::new();
@@ -1626,6 +1637,7 @@ impl Database {
     ) -> Result<(String, Option<String>, Option<(i64, String)>), String> {
         let PreparedMessageWrite {
             mut input,
+            submission,
             otp_code,
             sign_in: _,
             to_json,
@@ -1674,15 +1686,28 @@ impl Database {
         };
         // A copy fetched from the server takes over the locally visible Sent row.
         let previous = if previous.is_none() && input.remote_uid.is_some()
-            && input.is_sent && !input.is_trash
+            && input.is_sent && !input.is_trash && !input.is_spam && !input.is_draft
         {
-            if let Some(uuid) = sent_copy_uuid(&input.rfc_message_id) {
-                conn.query_row(
-                    "SELECT id,thread_id FROM messages WHERE id=?1 AND account_id=?2
-                     AND rfc_message_id=?3 AND remote_uid IS NULL AND is_sent=1 AND is_trash=0",
-                    params![format!("{}:local-sent:{uuid}", input.account_id), input.account_id, input.rfc_message_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                ).optional().map_err(|e| e.to_string())?
+            let original = sent_copy_uuid(&input.rfc_message_id);
+            if let Some(uuid) = original.or(submission) {
+                let local_id = format!("{}:local-sent:{uuid}", input.account_id);
+                let existing = conn.query_row(
+                    "SELECT thread_id, account_id=?2 AND rfc_message_id=?3 AND remote_uid IS NULL
+                         AND is_sent=1 AND is_trash=0 AND is_spam=0 AND is_draft=0
+                     FROM messages WHERE id=?1",
+                    params![local_id, input.account_id, format!("<{uuid}@waftmail.local>")],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                ).optional().map_err(|e| e.to_string())?;
+                match existing {
+                    Some((thread, true)) => Some((local_id, thread)),
+                    None if original.is_none() => {
+                        // IMAP won the race with the SMTP acknowledgement. The later
+                        // local save can recognize this row even with a rewritten ID.
+                        input.id = local_id;
+                        None
+                    }
+                    _ => None,
+                }
             } else {
                 None
             }
@@ -1855,7 +1880,10 @@ impl Database {
                 in_reply_to = excluded.in_reply_to,
                 references_header = excluded.references_header,
                 from_name = excluded.from_name, from_email = excluded.from_email,
-                to_json = excluded.to_json, cc_json = excluded.cc_json, bcc_json = excluded.bcc_json,
+                to_json = excluded.to_json, cc_json = excluded.cc_json,
+                bcc_json = CASE WHEN excluded.bcc_json='[]' AND excluded.is_sent=1
+                    AND instr(messages.id, messages.account_id||':local-sent:')=1
+                    THEN messages.bcc_json ELSE excluded.bcc_json END,
                 date = excluded.date, list_unsubscribe = excluded.list_unsubscribe,
                 list_unsubscribe_post = excluded.list_unsubscribe_post, otp_code = excluded.otp_code,
                 subject = excluded.subject,
@@ -2314,12 +2342,20 @@ impl Database {
                 SELECT 1 FROM message_references r JOIN messages m ON m.thread_id=r.thread_id
                 WHERE r.account_id=?1 AND r.reference_id=?2 AND m.account_id=?1 AND m.rfc_message_id=?3
                   AND m.remote_uid IS NOT NULL AND m.is_sent=1 AND m.is_trash=0
+                UNION ALL SELECT 1 FROM messages WHERE id=?4 AND account_id=?1 AND remote_uid IS NOT NULL
              )",
-            params![input.account_id, input.rfc_message_id.trim_matches(['<', '>']), input.rfc_message_id],
+            params![input.account_id, input.rfc_message_id.trim_matches(['<', '>']), input.rfc_message_id, id],
             |row| row.get::<_, bool>(0),
         ).map_err(|err| err.to_string())? {
-            // Some SMTP servers file a copy that sync can already have read.
-            return Ok(());
+            // A server-filed SMTP copy can arrive first, without envelope-only Bcc.
+            if !input.bcc.is_empty() {
+                tx.execute(
+                    "UPDATE messages SET bcc_json=?1 WHERE id=?2 AND account_id=?3
+                     AND remote_uid IS NOT NULL AND is_sent=1 AND bcc_json='[]'",
+                    params![serde_json::to_string(&input.bcc).map_err(|e| e.to_string())?, id, input.account_id],
+                ).map_err(|e| e.to_string())?;
+            }
+            return tx.commit().map_err(|e| e.to_string());
         }
         let (thread, _, _) = Self::write_message(&tx, input)?;
         tx.execute("INSERT INTO draft_payloads(message_id,request,state,send_at) VALUES (?1,?2,?3,?4)

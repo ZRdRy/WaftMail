@@ -33,6 +33,16 @@ pub(crate) fn build_mime(
     req: &ComposeRequest,
     keep_bcc: bool,
 ) -> Result<Message, String> {
+    build_mime_with_identity(from_name, from_email, req, keep_bcc, None)
+}
+
+pub(crate) fn build_mime_with_identity(
+    from_name: &str,
+    from_email: &str,
+    req: &ComposeRequest,
+    keep_bcc: bool,
+    identity: Option<(&str, i64)>,
+) -> Result<Message, String> {
     let from_mbox: Mailbox = match format!("{from_name} <{from_email}>").parse() {
         Ok(m) => m,
         Err(_) => from_email
@@ -77,14 +87,26 @@ pub(crate) fn build_mime(
         }
     }
 
-    let alt_part = MultiPart::alternative()
+    // Reuse the random submission UUID in the outer MIME boundary. Some servers
+    // regenerate Message-ID and strip custom headers when saving a Sent copy.
+    let mut alternative = MultiPart::alternative();
+    let mut mixed = MultiPart::mixed();
+    if let Some(id) = identity.and_then(|(rfc_id, _)| crate::db::sent_copy_uuid(rfc_id)) {
+        let boundary = format!("{BOUNDARY_PREFIX}{id}");
+        if req.attachments.is_empty() {
+            alternative = alternative.boundary(boundary);
+        } else {
+            mixed = mixed.boundary(boundary);
+        }
+    }
+    let alt_part = alternative
         .singlepart(SinglePart::plain(req.text_body.clone()))
         .singlepart(SinglePart::html(req.html_body.clone()));
 
     let email_msg = if req.attachments.is_empty() {
         builder.multipart(alt_part)
     } else {
-        let mut mixed = MultiPart::mixed().multipart(alt_part);
+        let mut mixed = mixed.multipart(alt_part);
         for att in &req.attachments {
             let bytes = super::files::attachment_bytes(att)?;
             let ct = att
@@ -96,7 +118,11 @@ pub(crate) fn build_mime(
         builder.multipart(mixed)
     };
 
-    email_msg.map_err(|e| format!("构建邮件 MIME 失败: {e}"))
+    let mut message = email_msg.map_err(|e| format!("构建邮件 MIME 失败: {e}"))?;
+    if let Some((rfc_id, date)) = identity {
+        identify_message(&mut message, rfc_id, date);
+    }
+    Ok(message)
 }
 
 pub(crate) async fn test_smtp_connection(
@@ -336,9 +362,19 @@ pub(crate) async fn test_gmail_smtp_connection(
     Ok(message)
 }
 
+pub(crate) const SUBMISSION_HEADER: &str = "X-WaftMail-Submission-ID";
+pub(crate) const BOUNDARY_PREFIX: &str = "waftmail-";
+
 pub(crate) fn identify_message(message: &mut Message, rfc_id: &str, timestamp_ms: i64) {
     let headers = message.headers_mut();
     headers.set(header::MessageId::from(rfc_id.to_owned()));
+    // Some SMTP servers replace Message-ID when filing the accepted message.
+    if let Some(id) = crate::db::sent_copy_uuid(rfc_id) {
+        headers.insert_raw(header::HeaderValue::new(
+            header::HeaderName::new_from_ascii_str(SUBMISSION_HEADER),
+            id.to_string(),
+        ));
+    }
     if let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp_ms) {
         headers.set(header::Date::from(std::time::SystemTime::from(date)));
     }
@@ -353,7 +389,7 @@ pub(crate) async fn send_via_smtp(
     req: &ComposeRequest,
     identity: Option<(&str, i64)>,
 ) -> SendResponse {
-    let mut message = match build_rfc5322_message(from_name, from_email, req) {
+    let message = match build_mime_with_identity(from_name, from_email, req, false, identity) {
         Ok(m) => m,
         Err(detail) => {
             return SendResponse {
@@ -363,10 +399,6 @@ pub(crate) async fn send_via_smtp(
             }
         }
     };
-
-    if let Some((rfc_id, date)) = identity {
-        identify_message(&mut message, rfc_id, date);
-    }
 
     let session = connect_and_authenticate_smtp(
         via, cfg, from_email, password_or_token, Duration::from_secs(25),
