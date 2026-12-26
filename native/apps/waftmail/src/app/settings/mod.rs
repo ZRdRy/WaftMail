@@ -562,6 +562,7 @@ impl WaftApp {
             }
             Change::Theme(value) => {
                 self.theme_choice = values::theme_choice(value);
+                cx.set_global(self.theme_choice);
                 self.reload_body();
             }
             Change::DarkenMessages(on) => {

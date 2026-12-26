@@ -663,7 +663,7 @@ impl WaftApp {
                     } else {
                         t.ink
                     };
-                    let lit_bg = if item.danger { t.red } else { t.accent };
+                    let lit_bg = if item.danger { crate::theme::LIGHT.red } else { t.accent };
                     let (icon_size, icon_alpha, gap, radius) = if in_sub { (14., 0.7, 8., 8.) } else { (15., 0.8, 10., 9.) };
                     let item_icon = item.icon.map(|(name, tint)| {
                         // Icons take the text colour; the delete item's is not dimmed. A folder's

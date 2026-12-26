@@ -154,12 +154,38 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS draft_delivery_due ON draft_payloads(send_at) WHERE state='queued';
 
+        -- A successful IMAP MOVE stops being retryable before the destination UID is known.
+        CREATE TABLE IF NOT EXISTS imap_folder_moves (
+            message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            target_folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+            source_gone INTEGER NOT NULL DEFAULT 0,
+            missed_pulls INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_imap_folder_moves_target ON imap_folder_moves(target_folder_id);
+
         CREATE TABLE IF NOT EXISTS message_spam_undo (
             message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
             op_id TEXT,
             was_inbox INTEGER NOT NULL,
             until INTEGER NOT NULL
         );
+
+        -- IMAP MOVE can replace both the message row and its conversation.
+        CREATE TABLE IF NOT EXISTS spam_origins (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL,
+            thread_id TEXT,
+            rfc_message_id TEXT NOT NULL,
+            folder_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            was_draft INTEGER NOT NULL,
+            was_sent INTEGER NOT NULL,
+            snooze_until INTEGER,
+            moved_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, message_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_spam_origins_rfc ON spam_origins(account_id,rfc_message_id);
+        CREATE INDEX IF NOT EXISTS idx_spam_origins_expiry ON spam_origins(moved_at);
 
         CREATE TABLE IF NOT EXISTS message_bodies (
             message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -305,6 +331,13 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
                        is_starred, is_sent, is_draft, is_archived, snooze_until);
         "#,
     )?;
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('spam_origins') WHERE name='thread_id')",
+        [], |r| r.get::<_, bool>(0),
+    )? {
+        conn.execute_batch("ALTER TABLE spam_origins ADD COLUMN thread_id TEXT;")?;
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_spam_origins_thread ON spam_origins(thread_id);")?;
     if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(
@@ -405,8 +438,35 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     upgrade_to_v12(conn)?;
     upgrade_to_v13(conn)?;
     upgrade_to_v14(conn)?;
+    repair_folder_flags(conn)?;
     ensure_perf_aux_schema(conn)?;
     revalidate_cached_otp(conn)
+}
+
+// Older versions put drafts in the Inbox when clearing spam. A received
+// message in the same conversation can legitimately keep it in both lists.
+fn repair_folder_flags(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Older versions could leave trashed messages hidden from both views.
+    if tx.execute(
+        "INSERT OR IGNORE INTO kv_settings(key,value_json) VALUES('trash_spam_repaired_v1','1')", []
+    )? != 0 {
+        tx.execute_batch(
+            "UPDATE messages SET is_spam=0 WHERE is_trash=1 AND is_spam=1;
+             UPDATE threads SET is_spam=0 WHERE is_trash=1 AND is_spam=1;",
+        )?;
+    }
+    if tx.execute(
+        "INSERT OR IGNORE INTO kv_settings(key,value_json) VALUES('draft_inbox_repaired_v1','1')", []
+    )? != 0 {
+        tx.execute_batch(
+            "UPDATE messages SET in_inbox=0 WHERE is_draft=1 AND in_inbox=1;
+             UPDATE threads SET in_inbox=0 WHERE is_draft=1 AND in_inbox=1
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=threads.id
+                   AND m.in_inbox=1 AND m.is_spam=0 AND m.is_trash=0);",
+        )?;
+    }
+    tx.commit()
 }
 
 fn ensure_perf_aux_schema(conn: &Connection) -> rusqlite::Result<()> {

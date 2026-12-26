@@ -168,7 +168,7 @@ impl WaftApp {
                 .ml(px(8.))
                 .underline()
                 .text_color(t.accent_text)
-                .child(lang.t("这封移回收件箱"))
+                .child(lang.t("不是垃圾邮件"))
                 .on_mouse_down(MouseButton::Left, keep_press)
                 .on_click(cx.listener(move |app, _, window, cx| {
                     if !moving {

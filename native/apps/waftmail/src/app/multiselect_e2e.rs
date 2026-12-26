@@ -157,7 +157,7 @@ fn menu_item(app: &WaftApp, action: ThreadAction) -> Option<(String, Option<(usi
 }
 
 /// The menu's item `ix` chosen from the keyboard: ↓ until it is highlighted, then Return.
-async fn choose(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, ix: usize) -> Step<()> {
+pub(super) async fn choose(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, ix: usize) -> Step<()> {
     for _ in 0..24 {
         if this.update(cx, |app, _| app.menu.as_ref().and_then(|m| m.highlighted)).map_err(gone)? == Some(ix) {
             return keys(this, cx, &["enter"]).await;
@@ -184,22 +184,32 @@ pub(super) async fn shown_row(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowCo
     // A completed move can replace the Inbox rows before the virtual list
     // measures them. Wait for a frame and look up the same thread again,
     // since a refresh may also have changed its index in the meantime.
-    let painted = std::rc::Rc::new(std::cell::Cell::new(false));
-    this
-        .update_in(cx, |app, window, cx| {
-            let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)));
-            if let Some(ix) = ix {
-                app.list_state.scroll_to_reveal_item(ix);
-                let painted = painted.clone();
-                window.on_next_frame(move |_, _| painted.set(true));
-                cx.notify();
+    let mut previous = None;
+    for _ in 0..12 {
+        let painted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let bounds = this.update_in(cx, |app, window, cx| {
+            let viewport = app.list_state.viewport_bounds();
+            let visible = row_bounds(app, id).filter(|b| viewport.contains(&b.center()));
+            if visible.is_none() {
+                let ix = app.rows.iter().position(|r| matches!(r, Row::Thread(i) if app.mailbox.threads.get(*i).is_some_and(|t| t.id == id)));
+                if let Some(ix) = ix {
+                    app.list_state.scroll_to_reveal_item(ix);
+                }
             }
-            ix
-        })
-        .map_err(gone)?
-        .ok_or_else(|| format!("row {id} isn't listed"))?;
-    wait_until(this, cx, &format!("row {id} to be drawn"), |app| painted.get() && row_bounds(app, id).is_some()).await?;
-    this.update(cx, |app, _| row_bounds(app, id)).map_err(gone)?.ok_or_else(|| format!("row {id} isn't drawn"))
+            let painted = painted.clone();
+            window.on_next_frame(move |_, _| painted.set(true));
+            cx.notify();
+            visible
+        }).map_err(gone)?;
+        // The virtual list can measure a row before updating its mouse hitbox.
+        // Wait for its centre to remain inside the viewport across painted frames.
+        if let Some(stable) = bounds.filter(|_| bounds == previous) {
+            return Ok(stable);
+        }
+        previous = bounds;
+        wait_until(this, cx, &format!("row {id} to be drawn"), |_| painted.get()).await?;
+    }
+    Err(format!("row {id} didn't settle in the viewport"))
 }
 
 /// A point in the row's text, clear of its avatar and its hover actions.

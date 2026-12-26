@@ -902,7 +902,7 @@ impl WaftApp {
                 Some((local, domain)) => {
                     state.fixed_domain = Some(domain.clone());
                     state.local_part = local.clone();
-                    self.set_field(Field::Email, &local, cx);
+                    state.input(Field::Email).update(cx, |input, cx| input.normalize_edit(&local, cx));
                     self.email_changed(join_address(&local, &domain), cx);
                 }
                 None => {

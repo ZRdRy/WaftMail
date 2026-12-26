@@ -9,6 +9,7 @@
 //! (`backdrop-blur-xs`).
 
 use gpui::{div, prelude::*, px, Context, Entity, Focusable, FontWeight, MouseButton, ScrollHandle, Subscription, Window};
+use waftmail_core::ThreadChange;
 
 use super::menu::{Entry, Hint, Item};
 use super::{toast, MenuAction, WaftApp, MONO};
@@ -140,6 +141,34 @@ impl WaftApp {
         true
     }
 
+    pub(super) fn can_queue_move(&self) -> bool {
+        self.mailbox.core.as_ref().is_some_and(|core| core.mail_started())
+    }
+
+    pub(super) fn queue_move(&mut self, ids: &[String], change: ThreadChange, removing: bool, cx: &mut Context<Self>) -> Option<String> {
+        let core = self.mailbox.core.clone()?;
+        let mut token = None;
+        self.change_quietly(ids, removing, |_, folder| {
+            token = Some(core.move_with_undo(ids, change, folder == "spam").map_err(|e| e.to_string())?);
+            Ok(())
+        }, cx);
+        token
+    }
+
+    pub(super) fn cancel_moves(&mut self, tokens: Vec<String>, cx: &mut Context<Self>) {
+        let Some(core) = &self.mailbox.core else { return };
+        let error = match core.undo_moves(tokens) {
+            Ok(true) => None,
+            Ok(false) => Some(self.lang.t("邮件位置已变化或撤销时间已过，请刷新邮箱。")),
+            Err(e) => Some(self.lang.tf("操作未完成：{0}", &[e.message()])),
+        };
+        if let Some(title) = error {
+            self.toast(toast::ToastKind::Error, title, None, cx);
+        }
+        self.refresh_all(None, cx);
+        cx.notify();
+    }
+
     /// `moveThreads`: one call per target folder (or one unarchive / archive) for what isn't
     /// there yet; 已在「X」中 when nothing would move, else 已移到「X」 with 撤销. Returns the
     /// ways back of what moved.
@@ -152,11 +181,25 @@ impl WaftApp {
             self.toast(toast::ToastKind::Normal, title, None, cx);
             return None;
         }
-        let moving: Vec<&String> = calls.iter().flat_map(|c| c.ids()).collect();
-        let trips: Vec<Trip> = targets.iter().filter(|t| moving.contains(&&t.id)).map(|t| (t.id.clone(), mt::return_trip(t))).collect();
-        let mut moved = false;
+        let mut moved = Vec::new();
+        let mut tokens = Vec::new();
         for call in calls {
-            moved |= match call {
+            let ids = call.ids().to_vec();
+            if self.can_queue_move() {
+                let change = match &call {
+                    MoveCall::Folder(_, folder_id) => Some((ThreadChange::Move { folder_id: folder_id.clone() }, true)),
+                    MoveCall::Archive(_) => Some((ThreadChange::Archive, self.removes_from_list(ThreadAction::Archive))),
+                    MoveCall::Inbox(_) => None,
+                };
+                if let Some((change, removing)) = change {
+                    if let Some(token) = self.queue_move(&ids, change, removing, cx) {
+                        tokens.push(token);
+                        moved.extend(ids);
+                    }
+                    continue;
+                }
+            }
+            let changed = match call {
                 MoveCall::Folder(ids, folder) => self.change_quietly(&ids, true, |m, f| m.move_threads(&ids, &folder, f), cx),
                 MoveCall::Inbox(ids) => {
                     let removing = self.removes_from_list(ThreadAction::Unarchive);
@@ -167,13 +210,18 @@ impl WaftApp {
                     self.change_quietly(&ids, removing, |m, f| m.apply(&ids, ThreadAction::Archive, f), cx)
                 }
             };
+            if changed {
+                moved.extend(ids);
+            }
         }
-        if !moved {
+        if moved.is_empty() {
             return None;
         }
+        let trips: Vec<Trip> = targets.iter().filter(|t| moved.contains(&t.id)).map(|t| (t.id.clone(), mt::return_trip(t))).collect();
         self.remember_move(&destination, cx);
         let title = self.lang.tf("已移到「{0}」", &[&name]);
-        let undo = Some((self.lang.t("撤销"), MenuAction::UndoMove(trips.clone())));
+        let action = if tokens.is_empty() { MenuAction::UndoMove(trips.clone()) } else { MenuAction::CancelMoves(tokens) };
+        let undo = Some((self.lang.t("撤销"), action));
         self.toast(toast::ToastKind::Success, title, undo, cx);
         Some(trips)
     }

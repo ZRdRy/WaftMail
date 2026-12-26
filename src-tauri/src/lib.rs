@@ -506,6 +506,8 @@ pub fn run() {
             commands::set_message_spam,
             commands::undo_message_spam,
             commands::mutate_threads,
+            commands::move_with_undo,
+            commands::undo_moves,
             commands::discard_drafts,
             commands::restore_messages,
             commands::mark_folder_read,

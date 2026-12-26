@@ -48,7 +48,7 @@ impl ComposeAction {
     }
 }
 
-/// The compose windows' shared state: accounts, where drafts go, the language and theme.
+/// The compose windows' shared state: accounts, where drafts go and the language.
 struct ComposeHost {
     env: Rc<ComposeEnv>,
 }
@@ -150,7 +150,6 @@ impl WaftApp {
         let me = self.me.clone();
         let env = Rc::new(ComposeEnv {
             lang: self.lang,
-            theme: self.theme_choice,
             accounts,
             store,
             on_finished: Rc::new(move |finished, cx: &mut App| {

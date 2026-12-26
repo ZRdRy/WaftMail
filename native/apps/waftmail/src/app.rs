@@ -134,6 +134,7 @@ pub(crate) enum MenuAction {
     OpenMovePicker(Vec<String>),
     /// The 移到 toast's 撤销: each conversation back where it was (`undoMove`).
     UndoMove(Vec<move_picker::Trip>),
+    CancelMoves(Vec<String>),
     /// Not built yet in the native client (folder picker, export, AI).
     Pending(&'static str),
     /// New mail, reply, forward, drafts (the compose window, `app/composing.rs`).
@@ -187,6 +188,18 @@ pub enum ThemeChoice {
     System,
     Light,
     Dark,
+}
+
+impl gpui::Global for ThemeChoice {}
+
+impl ThemeChoice {
+    pub(crate) fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -299,6 +312,7 @@ const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
 
 impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(options.theme);
         Self::build(mailbox, options, false, window, cx)
     }
 
@@ -774,12 +788,7 @@ impl WaftApp {
     }
 
     fn theme(&self) -> &'static Theme {
-        let dark = match self.theme_choice {
-            ThemeChoice::System => self.system_dark,
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-        };
-        if dark { &DARK } else { &LIGHT }
+        if self.theme_choice.is_dark(self.system_dark) { &DARK } else { &LIGHT }
     }
 
     /// The conversations the list shows: what it has read of its scope (app/list.rs).
@@ -923,9 +932,22 @@ impl WaftApp {
 
     /// The action, then the toast that says what happened, with 撤销 where it can be undone.
     fn apply(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) {
-        if !self.apply_quietly(ids.clone(), action, cx) {
-            return;
-        }
+        use waftmail_core::ThreadChange;
+        let queued = match action {
+            ThreadAction::Trash => Some(ThreadChange::Trash),
+            ThreadAction::Archive => Some(ThreadChange::Archive),
+            ThreadAction::Spam => Some(ThreadChange::Spam),
+            _ => None,
+        };
+        let undo = if let Some(change) = queued.filter(|_| self.can_queue_move()) {
+            let Some(token) = self.queue_move(&ids, change, self.removes_from_list(action), cx) else { return };
+            (action != ThreadAction::Spam).then_some(MenuAction::CancelMoves(vec![token]))
+        } else {
+            if !self.apply_quietly(ids.clone(), action, cx) {
+                return;
+            }
+            action.undo().map(|undo| MenuAction::Undo(ids, undo))
+        };
         let lang = self.lang;
         let title = match action {
             ThreadAction::Snooze(until) => {
@@ -937,7 +959,7 @@ impl WaftApp {
             }
             _ => lang.t(action.toast_label()),
         };
-        let undo = action.undo().map(|undo| (lang.t("撤销"), MenuAction::Undo(ids, undo)));
+        let undo = undo.map(|action| (lang.t("撤销"), action));
         self.toast(toast::ToastKind::Success, title, undo, cx);
     }
 
@@ -1106,7 +1128,11 @@ impl WaftApp {
         entries.extend(self.triage_submenu(&ids));
         entries.push(Entry::item("folder-input", t.ink_2, lang.t("移到文件夹…"), Some(Hint::Key("V".into())), MenuAction::OpenMovePicker(ids.clone())));
         entries.push(Entry::Separator);
-        entries.push(Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone())));
+        entries.push(if self.folder == "spam" {
+            Entry::item("ban", t.ink_2, lang.t("不是垃圾邮件"), None, MenuAction::Thread(ids.clone(), ThreadAction::NotSpam))
+        } else {
+            Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone()))
+        });
         if all_trash {
             entries.push(Entry::item("rotate-ccw", t.ink_2, lang.t("恢复"), None, MenuAction::Thread(ids.clone(), ThreadAction::Restore)));
             entries.push(self.purge_entry(ids));
@@ -1138,6 +1164,7 @@ impl WaftApp {
             }
             MenuAction::OpenMovePicker(ids) => self.open_move_picker(ids, window, cx),
             MenuAction::UndoMove(trips) => self.undo_move(trips, cx),
+            MenuAction::CancelMoves(tokens) => self.cancel_moves(tokens, cx),
             MenuAction::Apply(ids, a) => self.apply(ids, a, cx),
             MenuAction::Undo(ids, a) => {
                 self.apply_quietly(ids, a, cx);

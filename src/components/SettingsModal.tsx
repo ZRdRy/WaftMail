@@ -2025,7 +2025,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                             unarchive: uiText("移回收件箱"),
                                             trash: uiText("移至废纸篓"),
                                             spam: uiText("标为垃圾邮件"),
-                                            notSpam: uiText("移回收件箱"),
+                                            notSpam: uiText("不是垃圾邮件"),
                                             move: uiText("移动"),
                                           } as Record<string, string>)[op.action] ?? uiText("邮件操作"),
                                         )}

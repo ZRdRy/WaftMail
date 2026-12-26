@@ -343,7 +343,22 @@ fn mail_end_to_end_against_loopback_servers() {
     assert!(block_on(core.create_folder(&account.id, "  ")).is_err());
     assert!(block_on(core.create_folder(&account.id, "Bad/Name")).is_err());
     block_on(core.sync_account(Some(&account.id))).unwrap();
-    assert_eq!(core.list_folders(Some(&account.id)).unwrap().iter().filter(|f| f.name == "项目 & 工作").count(), 1);
+    let folders = core.list_folders(Some(&account.id)).unwrap();
+    let roots: Vec<_> = folders.iter().filter(|f| f.name == "项目 & 工作").collect();
+    assert_eq!(roots.len(), 1);
+    let create_child = |parent: &str, name: &str| block_on(core.create_folder_under(&account.id, Some(parent), name));
+    let wrong_account = block_on(core.create_folder_under("other-account", Some(&roots[0].id), "Lost")).unwrap_err();
+    assert_eq!(wrong_account.message(), "该标签已不存在，请刷新");
+    create_child(&roots[0].id, " 报表 ").unwrap();
+    assert!(create_child(&roots[0].id, "报表").is_err());
+    assert!(create_child(&roots[0].id, "Bad/Name").is_err());
+    let child = core.list_folders(Some(&account.id)).unwrap().into_iter().find(|f| f.name == "报表").unwrap();
+    assert_eq!(child.path_segments.unwrap(), ["项目 & 工作", "报表"]);
+    create_child(&child.id, "报表").unwrap();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(core.list_folders(Some(&account.id)).unwrap().iter().any(|f| {
+        f.path_segments.as_ref().is_some_and(|p| p == &["项目 & 工作", "报表", "报表"])
+    }));
 
     // Rename and delete a folder on the server.
     block_on(core.rename_folder(&projects.id, "Clients")).unwrap();
@@ -357,6 +372,8 @@ fn mail_end_to_end_against_loopback_servers() {
     assert_eq!(clients.name, "Clients");
     block_on(core.delete_folder(&clients.id)).unwrap();
     assert!(imap.state.lock().unwrap().folder("Clients").is_none());
+    assert!(create_child(&clients.id, "Lost").is_err());
+    assert!(imap.state.lock().unwrap().folder("Lost").is_none());
     wait_for("the folder to go", || {
         (!core.list_folders(Some(&account.id)).unwrap().iter().any(|f| f.remote_name == "Clients")).then_some(())
     });

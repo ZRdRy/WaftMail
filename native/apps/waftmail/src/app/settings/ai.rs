@@ -237,6 +237,7 @@ impl WaftApp {
                 let mut f = Field::new(placeholder.to_owned(), false, style, window, cx);
                 f.tab_stop = true;
                 f.secure = secure;
+                f.allow_secret_copy = secure;
                 // The address and model are MACHINE_TEXT, the key a password.
                 f.spellcheck = false;
                 f.set_text(text, cx);

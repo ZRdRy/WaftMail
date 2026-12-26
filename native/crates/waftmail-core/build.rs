@@ -76,6 +76,8 @@ const EXTRACTS: &[Extract] = &[
             // The reader's 核验这封邮件的发件域 (src/mail_security.rs).
             "fn verify_sender_domain",
             "fn mutate_threads",
+            "fn move_with_undo",
+            "fn undo_moves",
             "fn discard_drafts",
             "fn restore_messages",
             "fn follow_up_moves",

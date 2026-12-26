@@ -307,6 +307,7 @@ impl WaftApp {
                 let mut f = Field::new("", false, style, window, cx);
                 f.tab_stop = true;
                 f.secure = secure;
+                f.allow_secret_copy = secure;
                 // DecisionSettings' address and model have `spellCheck={false}`.
                 f.spellcheck = false;
                 f
@@ -333,7 +334,7 @@ impl WaftApp {
                     FieldEvent::Pasted => {
                         let pasted = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_owned()).unwrap_or_default();
                         if !pasted.is_empty() {
-                            f.update(cx, |f, cx| f.set_text(&pasted, cx));
+                            f.update(cx, |f, cx| f.normalize_edit(&pasted, cx));
                             app.test_decision(Some(pasted), window, cx);
                         }
                     }
@@ -921,7 +922,13 @@ impl WaftApp {
         page.pending = Some(text.clone());
         let field = page.rules.clone();
         if field.read(cx).text() != text {
-            field.update(cx, |f, cx| f.set_text(&text, cx));
+            field.update(cx, |f, cx| {
+                if now {
+                    f.set_text(&text, cx);
+                } else {
+                    f.normalize_edit(&text, cx);
+                }
+            });
         }
         page.timer = None;
         if now {

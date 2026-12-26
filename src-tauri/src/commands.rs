@@ -910,6 +910,33 @@ pub fn undo_message_spam(app: AppHandle, state: State<'_, AppState>, message_id:
     Ok(restored)
 }
 
+#[tauri::command(async)]
+pub fn move_with_undo(
+    app: AppHandle, state: State<'_, AppState>, req: ThreadMutationRequest, spam_scope: bool,
+) -> Result<String, String> {
+    let token = state.db.move_with_undo(&req, spam_scope)?;
+    let _ = app.emit("waftmail://data-changed", ());
+    let db = state.db.clone();
+    let pending = token.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(crate::db::MOVE_UNDO_MS as u64)).await;
+        follow_up_moves(&app, &db, db.finish_move(&pending));
+    });
+    Ok(token)
+}
+
+#[tauri::command(async)]
+pub fn undo_moves(app: AppHandle, state: State<'_, AppState>, tokens: Vec<String>) -> Result<bool, String> {
+    let Some(accounts) = state.db.undo_moves(&tokens)? else { return Ok(false) };
+    let _ = app.emit("waftmail://data-changed", ());
+    // Flags behind a cancelled move can now run. Only a requeued move
+    // needs the folders read again to discover the new UIDs.
+    for (account, moved) in accounts {
+        sync::schedule_follow_up(&app, &state.db, &account, moved);
+    }
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn mutate_threads(
     app: AppHandle,

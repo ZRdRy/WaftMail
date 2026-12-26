@@ -152,7 +152,8 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     }
     println!("[reader-find-e2e] cmd-f: ok");
 
-    type_text(cx, "lumen").await?;
+    type_text(cx, "lumenx").await?;
+    key(cx, if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" }).await?;
     // The folded card's text is read off the UI thread.
     until(this, cx, STEP_MS, |app, _| app.find_counts().first().is_some_and(|c| c.1 > 0)).await?;
     let (typed, counts, position) = this

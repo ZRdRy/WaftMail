@@ -284,6 +284,10 @@ impl ComposeWindow {
 
     // ------------------------------------------------------------------ end-to-end hooks
 
+    pub(crate) fn dark_theme(&self) -> bool {
+        self.theme().dark
+    }
+
     /// The draft's id (the window's `compose.draftId`).
     pub(crate) fn draft_id(&self) -> &str {
         &self.compose.draft_id

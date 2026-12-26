@@ -48,7 +48,7 @@ use gpui::{
 use waftmail_core::models::{ComposeRequest, MessageDetail};
 use waftmail_core::{Core, ThreadQuery};
 
-use super::super::settings::values::Change;
+use super::super::settings::values::{theme_value, Change};
 use super::super::mail::probe;
 use super::super::WaftApp;
 use super::ComposeAction;
@@ -609,14 +609,25 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let a = new_window(cx, &before, "window A opened").await?;
+    with(cx, a, |view, window, cx| view.type_message(&["heidi@example.test"], "Kept on close", "<p>Unsent.</p>", window, cx))?;
+    let original = this.update(cx, |app, _| theme_value(app.theme_choice)).map_err(gone)?;
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme("dark".into()), cx))?;
+    wait_until(cx, "the open draft switched to dark", 5, |cx| with(cx, a, |view, _, _| view.dark_theme())).await?;
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let b = new_window(cx, &before, "window B opened").await?;
+    if !with(cx, b, |view, _, _| view.dark_theme())? {
+        return Err("the new compose window opened with the old theme".into());
+    }
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme("light".into()), cx))?;
+    for window in [a, b] {
+        wait_until(cx, "both compose windows switched to light", 5, |cx| with(cx, window, |view, _, _| !view.dark_theme())).await?;
+    }
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme(original.into()), cx))?;
     let (id_a, id_b) = (with(cx, a, |v, _, _| v.draft_id().to_owned())?, with(cx, b, |v, _, _| v.draft_id().to_owned())?);
     if id_a == id_b {
         return Err("two windows share a draft".into());
     }
-    with(cx, a, |view, window, cx| view.type_message(&["heidi@example.test"], "Kept on close", "<p>Unsent.</p>", window, cx))?;
     let closing = cx.update(|_, cx| compose::close_all_windows(cx)).map_err(gone)?;
     if !closing.await {
         return Err("the compose windows did not all close".into());
@@ -818,9 +829,22 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if state != (receive_only.clone(), true, true) {
         return Err(format!("the 仅收信 account's window: (sender, 仅收信, 发送 disabled) {state:?}"));
     }
-    // A shortcut while an input method is composing must not even attempt delivery.
     with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
     pause(cx, 150).await;
+    let (select, cut, undo) = if cfg!(target_os = "macos") { ("cmd-a", "cmd-x", "cmd-z") } else { ("ctrl-a", "ctrl-x", "ctrl-z") };
+    let clipboard = cx.update(|_, cx| cx.read_from_clipboard()).map_err(gone)?;
+    press(cx, w, select)?;
+    press(cx, w, cut)?;
+    let empty = with(cx, w, |view, _, cx| view.current_request(cx).subject.is_empty())?;
+    press(cx, w, undo)?;
+    let restored = with(cx, w, |view, _, cx| view.current_request(cx).subject == "Dropped documents")?;
+    cx.update(|_, cx| cx.write_to_clipboard(clipboard.unwrap_or_else(|| gpui::ClipboardItem::new_string(String::new())))).map_err(gone)?;
+    if !empty || !restored {
+        return Err("cut and undo did not restore the draft subject".into());
+    }
+    // Undo restores the selection. Collapse it before starting a fresh IME candidate.
+    press(cx, w, "right")?;
+    // A shortcut while an input method is composing must not even attempt delivery.
     with(cx, w, |view, window, cx| view.mark_subject_candidate(true, window, cx))?;
     press(cx, w, shortcut)?;
     let attempted = with(cx, w, |view, window, cx| {

@@ -232,6 +232,11 @@ fn receive_only_is_stored_and_tagged() {
         }
     });
     let logins = logins.lock().unwrap().clone();
+    {
+        let state = servers.imap.state.lock().unwrap();
+        assert!(state.folder("bills/tax").is_some());
+        assert!(state.folder("tax").is_none());
+    }
     // 测试收信连接 and adding the 仅收信 mailbox never reached the SMTP server; adding the other
     // one checked its SMTP sign-in.
     assert_eq!(logins.first(), Some(&("the 仅收信 mailbox is added".to_owned(), 0)), "{logins:?}");

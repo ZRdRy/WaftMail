@@ -128,7 +128,8 @@ fn review_action(action: &str) -> &'static str {
         "answered" => "已回复",
         "saveSentCopy" => "保存服务器发件副本",
         "archive" => "归档",
-        "unarchive" | "notSpam" => "移回收件箱",
+        "unarchive" => "移回收件箱",
+        "notSpam" => "不是垃圾邮件",
         "trash" => "移至废纸篓",
         "spam" => "标为垃圾邮件",
         "move" => "移动",
@@ -329,7 +330,7 @@ impl WaftApp {
                 let text = field.read(cx).text().to_owned();
                 if text.chars().count() > max {
                     let cut: String = text.chars().take(max).collect();
-                    field.update(cx, |f, cx| f.set_text(&cut, cx));
+                    field.update(cx, |f, cx| f.normalize_edit(&cut, cx));
                 }
                 cx.notify();
             })

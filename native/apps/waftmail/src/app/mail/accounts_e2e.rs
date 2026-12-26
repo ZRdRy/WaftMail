@@ -243,6 +243,11 @@ impl Run {
         if sent || text != E2E_PASSWORD || composing.is_some() {
             return Err(format!("committing the word: sent {sent}, {} characters, composing {composing:?}", text.chars().count()));
         }
+        probe::key(cx, if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" }).await?;
+        if self.update(cx, state)?.0 != TYPED.replace(' ', "") {
+            return Err("undo did not remove the whole committed IME word".into());
+        }
+        self.update(cx, |_, window, cx| input.update(cx, |input, cx| input.replace_text_in_range(None, COMPOSED, window, cx)))?;
         println!("[accounts-e2e] Return while composing left the password as it was and added nothing");
         Ok(())
     }
@@ -335,6 +340,7 @@ impl Run {
         }
         self.ask(cx, "the mailbox that sends is added", "sending").await?;
         println!("[accounts-e2e] the mailbox added with 仅收信 clear kept its SMTP server");
+        self.create_folders(&second, cx).await?;
         // Settings › 账号: the tag on the first only.
         self.open_accounts_page(cx).await?;
         probe::bounds(cx, &format!("account-edit-{second}"), 10).await?;
@@ -350,6 +356,44 @@ impl Run {
         }
         println!("[accounts-e2e] Settings › 账号 tagged the 仅收信 mailbox and not the other");
         self.sending_on_and_off(&first, smtp, cx).await
+    }
+
+    /// Both test mailboxes share a server, so check the selected account in the dialog too.
+    async fn create_folders(&self, account: &str, cx: &mut AsyncWindowContext) -> Result<(), String> {
+        use crate::app::multiselect_e2e::right_click;
+        self.update(cx, |app, window, cx| app.select_account(None, window, cx))?;
+        probe::click(cx, "folders-summary").await?;
+        let row = probe::bounds(cx, &format!("folders-of-{account}"), 10).await?;
+        right_click(cx, row.center()).await?;
+        probe::key(cx, "down enter").await?;
+        probe::bounds(cx, &format!("creating-in-{account}"), 10).await?;
+        probe::key(cx, "b i l l s x").await?;
+        probe::key(cx, if cfg!(target_os = "macos") { "cmd-z enter" } else { "ctrl-z enter" }).await?;
+        let folder_id = |app: &WaftApp, path: &[&str]| {
+            app.mailbox.folders.iter()
+                .find(|f| f.account_id == account && f.path_segments.as_deref().is_some_and(|p| p == path))
+                .map(|f| f.id.clone())
+        };
+        self.wait(cx, "the root folder appeared", 30, |app| folder_id(app, &["bills"]).is_some()).await?;
+        let id = self.update(cx, |app, _, _| folder_id(app, &["bills"]))?.ok_or("missing bills folder")?;
+        let row = probe::bounds(cx, &format!("label-{id}"), 10).await?;
+        right_click(cx, row.center()).await?;
+        probe::click(cx, "new-subfolder").await?;
+        probe::bounds(cx, &format!("creating-in-{account}"), 10).await?;
+        probe::key(cx, "t a x enter").await?;
+        self.wait(cx, "the subfolder appeared under bills", 30, |app| folder_id(app, &["bills", "tax"]).is_some()).await?;
+
+        // With the parent folded, pick the same action from the keyboard. Saving reveals the child.
+        probe::click(cx, &format!("fold-{id}")).await?;
+        let row = probe::bounds(cx, &format!("label-{id}"), 10).await?;
+        right_click(cx, row.center()).await?;
+        probe::key(cx, "down enter").await?;
+        probe::bounds(cx, &format!("creating-in-{account}"), 10).await?;
+        probe::key(cx, "v a t enter").await?;
+        self.wait(cx, "the second child was created", 30, |app| folder_id(app, &["bills", "vat"]).is_some()).await?;
+        let vat = self.update(cx, |app, _, _| folder_id(app, &["bills", "vat"]))?.ok_or("missing vat folder")?;
+        probe::bounds(cx, &format!("label-{vat}"), 10).await?;
+        Ok(())
     }
 
     /// 收发服务器 on the 仅收信 mailbox `id`: 开启发信 with a server that isn't there (refused,

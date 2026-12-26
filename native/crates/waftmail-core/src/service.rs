@@ -416,11 +416,19 @@ impl Core {
     }
 
     pub fn create_folder(&self, account: &str, name: &str) -> impl Future<Output = Result<()>> + Send + 'static {
+        self.create_folder_under(account, None, name)
+    }
+
+    pub fn create_folder_under(
+        &self, account: &str, parent_id: Option<&str>, name: &str,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
         let app = self.host().clone();
         let db = self.database().clone();
         let (account, name) = (account.to_owned(), name.to_owned());
+        let parent_id = parent_id.map(str::to_owned);
         when_ready(self.mail_ready(), move || async move {
-            commands::edit_folder(&app, &db, account, crate::mail::folders::FolderEdit::Create(&name)).await
+            let edit = crate::mail::folders::FolderEdit::Create { name: &name, parent_id: parent_id.as_deref() };
+            commands::edit_folder(&app, &db, account, edit).await
         })
     }
 

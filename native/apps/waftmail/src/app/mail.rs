@@ -1317,7 +1317,7 @@ async fn run_e2e(
 
     // Create in the chosen mailbox through the same dialog as the sidebar's plus button.
     update(cx, &mut |app, window, cx| {
-        let target = super::sidebar::FolderTarget::Create { account: account_id.clone() };
+        let target = super::sidebar::FolderTarget::Create { account: account_id.clone(), parent: None };
         app.open_folder_dialog(target, "  Receipts  ", window, cx);
     })?;
     update(cx, &mut |app, window, cx| app.submit_rename(window, cx))?;

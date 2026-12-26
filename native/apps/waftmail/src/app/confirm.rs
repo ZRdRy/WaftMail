@@ -80,9 +80,10 @@ impl WaftApp {
         let state = self.confirm.as_ref()?;
         let t = self.theme();
         let width = (f32::from(window.viewport_size().width) * 0.92).min(420.);
+        let accept_kind = if matches!(state.on_accept, MenuAction::Purge(_)) { DialogButton::Danger } else { DialogButton::Main };
         let button = |ix: usize, label: &str| {
             let accept = ix == 1;
-            let (id, kind) = if accept { ("confirm-accept", DialogButton::Accept) } else { ("confirm-cancel", DialogButton::Cancel) };
+            let (id, kind) = if accept { ("confirm-accept", accept_kind) } else { ("confirm-cancel", DialogButton::Cancel) };
             dialog_button(t, id, label.to_owned(), kind, state.keyboard && state.focused == ix, window)
                 .on_click(cx.listener(move |app, _, window, cx| app.finish_confirm(accept, window, cx)))
         };

@@ -169,8 +169,9 @@ pub struct ComposeWindow {
     _subscriptions: Vec<Subscription>,
 }
 
-fn is_dark(appearance: WindowAppearance) -> bool {
-    matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
+fn is_dark(window: &Window, cx: &App) -> bool {
+    let system_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+    cx.global::<ThemeChoice>().is_dark(system_dark)
 }
 
 fn input_style(t: &Theme, size: f32, line: f32, weight: FontWeight) -> InputStyle {
@@ -265,11 +266,7 @@ impl ComposeWindow {
 
     pub fn new(mut draft: ComposeDraft, env: Rc<ComposeEnv>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lang = env.lang;
-        let dark = match env.theme {
-            ThemeChoice::System => is_dark(window.appearance()),
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-        };
+        let dark = is_dark(window, cx);
         let t: &Theme = if dark { &DARK } else { &LIGHT };
         let (editor_html, quote) = extract_compose_quoted_reply(&draft.html_body, draft.quoted_reply.as_ref());
         let body_scroll = ScrollHandle::new();
@@ -329,11 +326,8 @@ impl ComposeWindow {
             view.on_editor_event(event, window, cx)
         }));
         subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.observe_window_appearance(window, |view, window, cx| {
-            if view.env.theme == ThemeChoice::System {
-                view.set_dark(is_dark(window.appearance()), cx);
-            }
-        }));
+        subscriptions.push(cx.observe_global_in::<ThemeChoice>(window, Self::refresh_theme));
+        subscriptions.push(cx.observe_window_appearance(window, Self::refresh_theme));
         // Toasts stop counting down while the window isn't shown (sonner's visibilitychange).
         subscriptions.push(cx.observe_window_visibility(window, |view, visibility, _, cx| view.set_toasts_hidden(!visibility.is_visible(), cx)));
         // Quitting keeps what was written, as closing does.
@@ -415,12 +409,14 @@ impl ComposeWindow {
         self.env.lang
     }
 
-    fn set_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
+    fn refresh_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = is_dark(window, cx);
         if self.dark == dark {
             return;
         }
         self.dark = dark;
         let t = self.theme();
+        self.refresh_ai_prompt_theme(t, cx);
         self.editor.update(cx, |e, cx| e.set_theme(Some(if dark { EditorTheme::dark() } else { EditorTheme::light() }), cx));
         let recipient = input_style(t, ADDRESS_TEXT, ADDRESS_LINE, FontWeight::NORMAL);
         for field in &self.fields {
@@ -1762,11 +1758,9 @@ impl ComposeWindow {
     fn render_confirm(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let confirm = self.confirm.as_ref()?;
         let width = (f32::from(window.viewport_size().width) * 0.92).min(420.);
-        // 去开启发信 is the way on, not a warning passed over: drawn as the main button.
-        let accept_kind = if matches!(confirm.on_accept, ConfirmAction::EnableSending) { DialogButton::Main } else { DialogButton::Accept };
         let button = |ix: usize, label: &str| {
             let accept = ix == 1;
-            let (id, kind) = if accept { ("confirm-accept", accept_kind) } else { ("confirm-cancel", DialogButton::Cancel) };
+            let (id, kind) = if accept { ("confirm-accept", DialogButton::Main) } else { ("confirm-cancel", DialogButton::Cancel) };
             dialog_button(t, id, label.to_owned(), kind, confirm.keyboard && confirm.focused == ix, window)
                 .on_click(cx.listener(move |view, _, window, cx| view.finish_confirm(accept, window, cx)))
         };

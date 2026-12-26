@@ -177,6 +177,7 @@ pub struct ImapState {
     pub lose_next_move_reply: bool,
     /// Pause the first UID FETCH in Archive after a MOVE has populated it.
     pub archive_fetch: Option<(usize, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    pub projects_fetch: Option<(usize, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     /// UID STORE is refused (`NO`) while set, changing nothing.
     pub refuse_store: bool,
     /// The password LOGIN takes from now on, in place of the one the server started with (a
@@ -213,7 +214,7 @@ impl MockImap {
         let (user, password) = (user.to_owned(), password.to_owned());
         let shared = (state.clone(), inbox_changed.clone(), idling.clone());
         let addr = listen(tls, move |stream| {
-            let (state, changed, idling) = (shared.0.clone(), shared.1.subscribe(), shared.2.clone());
+            let (state, changed, idling) = (shared.0.clone(), shared.1.clone(), shared.2.clone());
             let (user, password) = (user.clone(), password.clone());
             async move {
                 let _ = imap_session(stream, state, changed, idling, &user, &password).await;
@@ -350,7 +351,7 @@ const INTERNAL_DATE_FORMAT: &str = "%d-%b-%Y %H:%M:%S +0000";
 async fn imap_session(
     stream: Box<dyn Stream>,
     state: Arc<Mutex<ImapState>>,
-    mut inbox_changed: tokio::sync::watch::Receiver<u64>,
+    inbox_events: tokio::sync::watch::Sender<u64>,
     idling: Arc<std::sync::atomic::AtomicUsize>,
     user: &str,
     password: &str,
@@ -359,6 +360,7 @@ async fn imap_session(
     let mut reader = BufReader::new(reader);
     writer.write_all(b"* OK [CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS] mock IMAP ready\r\n").await?;
     writer.flush().await?;
+    let mut inbox_changed = inbox_events.subscribe();
     let mut selected: Option<String> = None;
     let date = chrono::Utc::now().format(INTERNAL_DATE_FORMAT).to_string();
     loop {
@@ -426,11 +428,12 @@ async fn imap_session(
             }
             "CLOSE" | "UNSELECT" => selected = None,
             "UID FETCH" => {
-                if selected.as_deref() == Some("Archive") {
+                if let Some(name @ ("Archive" | "Projects")) = selected.as_deref() {
                     let pause = {
                         let mut st = state.lock().unwrap();
-                        let count = st.folder("Archive").unwrap().messages.len();
-                        st.archive_fetch.take_if(|(min, _, _)| count >= *min)
+                        let count = st.folder(name).unwrap().messages.len();
+                        let gate = if name == "Archive" { &mut st.archive_fetch } else { &mut st.projects_fetch };
+                        gate.take_if(|(min, _, _)| count >= *min)
                     };
                     if let Some((_, reached, resume)) = pause {
                         let _ = reached.send(());
@@ -509,6 +512,11 @@ async fn imap_session(
                     }
                     if verb == "UID MOVE" {
                         st.folder_mut(&source).unwrap().messages = staying;
+                        // IDLE must see the lower count before the next delivery, even when
+                        // no folder edit is still syncing the inbox in the background.
+                        if source.eq_ignore_ascii_case("INBOX") && !moving.is_empty() {
+                            inbox_events.send_modify(|n| *n += 1);
+                        }
                         if std::mem::take(&mut st.lose_next_move_reply) {
                             return Ok(());
                         }

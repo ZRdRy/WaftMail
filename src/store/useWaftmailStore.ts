@@ -147,7 +147,7 @@ interface WaftmailState {
   mutateThreads: (
     threadIds: string[],
     action: ThreadAction,
-    opts?: { targetFolderId?: string; snoozeUntil?: number; silent?: boolean }
+    opts?: { targetFolderId?: string; snoozeUntil?: number; silent?: boolean; moveTokens?: string[] }
   ) => Promise<boolean>;
   /** Removes one draft and leaves the rest of its conversation alone. Offers an undo. */
   discardDraft: (messageId: string) => Promise<boolean>;
@@ -677,6 +677,7 @@ const REMOVING_ACTIONS: ThreadAction[] = [
   "trash",
   "restore",
   "spam",
+  "notSpam",
   "snooze",
   "move",
 ];
@@ -756,6 +757,18 @@ function returnTrip(t: ThreadSummary): ReturnStep[] {
   if (t.inInbox) return [{ action: "unarchive" }];
   if (t.isArchived || !t.folderId) return [{ action: "archive" }];
   return [{ action: "move", targetFolderId: t.folderId }];
+}
+
+async function cancelMoves(tokens: string[]) {
+  try {
+    if (!(await api.undoMoves(tokens))) {
+      toast.error(uiText("邮件位置已变化或撤销时间已过，请刷新邮箱。"));
+    }
+    detailCache.clear();
+    await useWaftmailStore.getState().refreshAll();
+  } catch (error) {
+    toast.error(uiText("操作未完成：{0}", String(error)));
+  }
 }
 
 async function undoMove(trips: Array<{ id: string; steps: ReturnStep[] }>) {
@@ -1344,6 +1357,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const discarding = action === "trash" && !opts?.silent
       && discardsDrafts(origin.activeFolderRole, threadIds.map(holdsDraft));
     let discarded: DiscardedDrafts | null = null;
+    const moveTokens = opts?.moveTokens ?? [];
     if (action === "trash" && !opts?.silent && origin.settings.confirmBeforeTrash) {
       const confirmed = await confirmMailAction(discarding
         ? {
@@ -1371,6 +1385,11 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       try {
         if (discarding) {
           discarded = await api.discardDrafts(threadIds);
+          return true;
+        }
+        if ((!opts?.silent || opts.moveTokens) && ["trash", "archive", "move", "spam"].includes(action)) {
+          const token = await api.moveWithUndo({ threadIds, action, targetFolderId: opts?.targetFolderId ?? null }, origin.activeFolderRole === "spam");
+          moveTokens.push(token);
           return true;
         }
         await api.mutateThreads({
@@ -1496,7 +1515,8 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
           ? {
               label: uiText("撤销"),
               onClick: () => {
-                void get().mutateThreads(threadIds, undo, { silent: true });
+                if (moveTokens.length) void cancelMoves(moveTokens);
+                else void get().mutateThreads(threadIds, undo, { silent: true });
               },
             }
           : undefined,
@@ -1555,25 +1575,24 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       return false;
     }
 
-    const moving = new Set(calls.flatMap((call) => call.ids));
-    const trips = targets
-      .filter((t) => moving.has(t.id))
-      .map((t) => ({ id: t.id, steps: returnTrip(t) }));
-    let moved = false;
+    const moving = new Set<string>();
+    const moveTokens: string[] = [];
     for (const call of calls) {
       if (
         await get().mutateThreads(call.ids, call.action, {
           targetFolderId: call.targetFolderId,
           silent: true,
+          moveTokens,
         })
       ) {
-        moved = true;
+        for (const id of call.ids) moving.add(id);
       }
     }
-    if (!moved) return false;
+    if (!moving.size) return false;
+    const trips = targets.filter((t) => moving.has(t.id)).map((t) => ({ id: t.id, steps: returnTrip(t) }));
     rememberMoveTarget(destination);
     toast.success(uiText("已移到「{0}」", name), {
-      action: { label: uiText("撤销"), onClick: () => void undoMove(trips) },
+      action: { label: uiText("撤销"), onClick: () => void (moveTokens.length ? cancelMoves(moveTokens) : undoMove(trips)) },
     });
     return true;
   },

@@ -1376,8 +1376,17 @@ async fn api_folders_and_permanent_discard_are_scoped_to_the_mailbox_and_trash()
     use crate::mail::folders::{create_api_folder, purge_api_message};
     let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
         ("POST", "/labels") => {
-            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"name":"Projects"}));
-            (200, json!({"id":"Label_77", "name":"Projects"}))
+            let data = serde_json::from_slice::<Value>(body).unwrap();
+            if data == json!({"name":"Projects"}) {
+                return (200, json!({"id":"Label_77", "name":"Projects"}));
+            }
+            assert_eq!(data, json!({"name":"Current/Projects/2026"}));
+            (200, json!({"id":"Label_78", "name":"Current/Projects/2026"}))
+        }
+        ("GET", "/labels/Label_77") => (200, json!({"type":"user", "name":"Current/Projects"})),
+        ("POST", "/me/mailFolders/folder-2/childFolders") => {
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"displayName":"2026"}));
+            (200, json!({"id":"folder-3", "displayName":"2026"}))
         }
         ("POST", "/me/mailFolders") => {
             assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"displayName":"Budget"}));
@@ -1393,8 +1402,17 @@ async fn api_folders_and_permanent_discard_are_scoped_to_the_mailbox_and_trash()
     let db = Database::open_in_memory().unwrap();
     let a = account(&db);
     for (gmail, name) in [(true, "Projects"), (false, "Budget")] {
-        create_api_folder(&db, &a, "fixture-token", name, gmail, &base).await.unwrap();
-        assert!(db.list_folders(Some(&a)).unwrap().iter().any(|f| f.name == name && f.role == "label"));
+        create_api_folder(&db, &a, "fixture-token", None, name, gmail, &base).await.unwrap();
+        let root = db.list_folders(Some(&a)).unwrap().into_iter().find(|f| f.name == name && f.role == "label").unwrap();
+        let parent = db.label_target(&root.id).unwrap();
+        create_api_folder(&db, &a, "fixture-token", Some(&parent), "2026", gmail, &base).await.unwrap();
+        let folders = db.list_folders(Some(&a)).unwrap();
+        if gmail {
+            assert!(folders.iter().any(|f| f.remote_name == "Label_78" && f.name == "Current/Projects/2026"));
+        } else {
+            let child = folders.iter().find(|f| f.remote_name == "folder-3").unwrap();
+            assert_eq!(child.path_segments.as_ref().unwrap(), &["Budget", "2026"]);
+        }
         purge_api_message(&a, "fixture-token", "gone", gmail, &base).await.unwrap();
     }
     assert!(purge_api_message(&a, "fixture-token", "restored", true, &base).await.is_err());
@@ -2464,13 +2482,13 @@ fn folder_counts_match_independent_per_folder_queries() {
         let predicate = match f.role.as_str() {
             "inbox" => "in_inbox AND NOT is_trash AND NOT is_spam AND snooze_until IS NULL",
             "starred" => "is_starred AND NOT is_trash AND NOT is_spam",
-            "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash",
-            "sent" => "is_sent AND NOT is_trash",
-            "drafts" => "is_draft AND NOT is_trash",
+            "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash AND NOT is_spam",
+            "sent" => "is_sent AND NOT is_trash AND NOT is_spam",
+            "drafts" => "is_draft AND NOT is_trash AND NOT is_spam",
             "archive" => "is_archived AND NOT is_trash AND NOT is_spam",
             "spam" => "is_spam AND NOT is_trash",
             "trash" => "is_trash",
-            _ => "folder_id=:folder AND NOT is_trash",
+            _ => "folder_id=:folder AND NOT is_trash AND NOT is_spam",
         };
         let sql=format!("SELECT COALESCE(SUM(is_unread),0),COUNT(*) FROM threads WHERE account_id=:account AND {predicate}");
         let mut q = conn.prepare(&sql).unwrap();
@@ -5528,6 +5546,241 @@ fn discarding_a_reply_draft_leaves_the_mail_it_answers() {
 }
 
 #[test]
+fn a_draft_moved_out_of_spam_returns_only_to_drafts() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = db.get_message_for_security(&draft).unwrap().unwrap().thread_id;
+    let count = || db.list_folders(Some(&a)).unwrap().into_iter()
+        .find(|folder| folder.role == "drafts").unwrap().total_count;
+    let change = |action: &str, spam| db.mutate_thread_scope(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+    }, Some(spam)).unwrap();
+
+    assert_eq!(count(), 1);
+    assert!(change("spam", false).is_empty());
+    assert!(listed(&db, &a, "drafts", None).is_empty());
+    assert_eq!(count(), 0);
+    assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+    assert!(db.discard_drafts(std::slice::from_ref(&thread), None).unwrap().trashed_threads.is_empty());
+    assert!(change("notSpam", true).is_empty());
+    assert!(listed(&db, &a, "spam", None).is_empty());
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(count(), 1);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
+#[test]
+fn spam_round_trip_preserves_folder_counts_and_secondary_views() {
+    for role in ["inbox", "sent", "archive", "trash", "label", "snoozed", "starred"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = match role {
+            "label" => db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap(),
+            "snoozed" | "starred" => format!("{a}:inbox"),
+            _ => format!("{a}:{role}"),
+        };
+        let mut mail = source(&a, &folder, 10, role);
+        mail.in_inbox = matches!(role, "inbox" | "starred" | "snoozed");
+        mail.is_sent = role == "sent";
+        mail.is_trash = role == "trash";
+        mail.is_starred = role == "starred";
+        let thread = db.upsert_message(mail).unwrap();
+        if role == "snoozed" { act(&db, &thread, "snooze"); }
+        let original = || listed(&db, &a, role, (role == "label").then_some(&folder));
+        let count = |id: &str| db.list_folders(Some(&a)).unwrap().into_iter()
+            .find(|f| f.id == id).unwrap().total_count;
+        let spam = format!("{a}:spam");
+        assert_eq!(original(), [thread.clone()], "before {role}");
+        assert_eq!(act(&db, &thread, "spam").len(), 1);
+        assert!(original().is_empty(), "during {role}");
+        assert_eq!(count(&folder), 0, "during {role}");
+        assert_eq!(count(&spam), 1);
+        assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+        let ops = act(&db, &thread, "notSpam");
+        assert_eq!(ops.len(), 1);
+        let destination = (!matches!(role, "inbox" | "starred" | "snoozed")).then_some(folder.clone());
+        assert_eq!(payload_of(&ops[0]).target_folder_id, destination, "target for {role}");
+        assert_eq!(original(), [thread.clone()], "after {role}");
+        assert_eq!(count(&spam), 0);
+        assert!(act(&db, &thread, "notSpam").is_empty());
+        if !matches!(role, "inbox" | "starred") {
+            assert!(listed(&db, &a, "inbox", None).is_empty(), "unexpected inbox for {role}");
+        }
+    }
+}
+
+#[test]
+fn not_spam_keeps_sent_replies_separate_and_cancels_a_pending_single_move() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let first = source(&a, &format!("{a}:inbox"), 10, "question");
+    let sent = format!("{a}:sent");
+    let mut reply = source(&a, &sent, 10, "answer");
+    reply.in_reply_to = first.rfc_message_id.clone();
+    reply.is_sent = true;
+    reply.in_inbox = false;
+    reply.date += 1;
+    let thread = db.upsert_message(first.clone()).unwrap();
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+
+    db.set_message_spam(&first.id, true).unwrap();
+    assert_eq!(listed(&db, &a, "sent", None), [thread.clone()]);
+    assert!(act(&db, &thread, "notSpam").is_empty());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.folder_id, sent);
+
+    act(&db, &thread, "spam");
+    assert!(listed(&db, &a, "sent", None).is_empty());
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(ops.len(), 2);
+    assert_eq!(payload_of(&ops[0]).target_folder_id, None);
+    assert_eq!(payload_of(&ops[1]).target_folder_id, Some(sent));
+    assert_eq!(listed(&db, &a, "sent", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn spam_round_trip_through_trash_preserves_the_original_restore_destination() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let projects = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mut mail = source(&a, &projects, 10, "project");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "trash");
+    act(&db, &thread, "spam");
+    act(&db, &thread, "notSpam");
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    act(&db, &thread, "restore");
+    assert_eq!(listed(&db, &a, "label", Some(&projects)), [thread]);
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+}
+
+#[test]
+fn sent_mail_returns_to_sent_even_after_an_imap_uid_change() {
+    check_sent_spam_return(false);
+}
+
+#[test]
+fn quick_reverse_resolves_the_row_selected_before_an_imap_uid_change() {
+    check_sent_spam_return(true);
+}
+
+fn check_sent_spam_return(stale_selection: bool) {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let sent = format!("{a}:sent");
+    let mut mail = source(&a, &sent, 10, "reply");
+    mail.in_inbox = false;
+    mail.is_sent = true;
+    let before = db.upsert_message(mail).unwrap();
+    for op in act(&db, &before, "spam") {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    db.finish_imap_folder(&sent, 10, 8, &[7], &[], &[]).unwrap();
+    let spam = format!("{a}:spam");
+    let mut moved = source(&a, &spam, 10, "reply");
+    moved.id = format!("{spam}:10:31");
+    moved.provider_msg_id = Some(moved.id.clone());
+    moved.remote_uid = Some(31);
+    moved.is_spam = true;
+    moved.in_inbox = false;
+    let after = db.upsert_message(moved).unwrap();
+    assert_ne!(before, after);
+    let ops = act(&db, if stale_selection { &before } else { &after }, "notSpam");
+    assert_eq!(ops.len(), 1);
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
+    assert_eq!(payload_of(&ops[0]).remote_uids, [(db.remote_folder(&a, &spam).unwrap().unwrap(), 31)]);
+    assert_eq!(listed(&db, &a, "sent", None), [after]);
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+}
+
+#[test]
+fn clearing_spam_separates_server_drafts_from_received_mail() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "question");
+    let drafts = format!("{a}:drafts");
+    let mut reply = source(&a, &drafts, 10, "answer");
+    reply.in_reply_to = "<question-7@example.invalid>".into();
+    reply.is_draft = true;
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+    act(&db, &thread, "spam");
+    assert!(listed(&db, &a, "drafts", None).is_empty());
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(ops.len(), 2);
+    let received = payload_of(&ops[0]);
+    let draft = payload_of(&ops[1]);
+    assert_eq!(received.target_folder_id, None);
+    assert_eq!(received.remote_uids, [("INBOX".into(), 7)]);
+    assert_eq!(draft.target_folder_id.as_deref(), Some(drafts.as_str()));
+    assert_eq!(draft.remote_uids, [(db.remote_folder(&a, &drafts).unwrap().unwrap(), 7)]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "drafts", None), [thread]);
+}
+
+#[test]
+fn trashing_inbox_mail_keeps_its_reply_editable_and_undo_reunites_it() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "question");
+    let draft = reply_draft(&db, &a, &thread, "<question-7@example.invalid>");
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "trash".into(), target_folder_id: None, snooze_until: None,
+    }, false).unwrap();
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    assert_eq!(db.trash_items(std::slice::from_ref(&thread), None).unwrap().len(), 1);
+    let mut edited = db.edit_draft(&draft, false).unwrap().unwrap();
+    edited.subject = "new reply".into();
+    assert_eq!(persist_draft(&db, edited, None).unwrap(), draft);
+    let drafts = listed(&db, &a, "drafts", None);
+    assert_eq!(drafts.len(), 1);
+    assert_ne!(drafts[0], thread);
+    assert_eq!(db.get_thread_detail(&drafts[0]).unwrap().unwrap().messages[0].id, draft);
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    assert!(db.undo_moves(&[token]).unwrap().is_some());
+    assert!(listed(&db, &a, "trash", None).is_empty());
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "new reply");
+    let ops = act(&db, &thread, "trash");
+    assert_eq!(payload_of(&ops[0]).remote_uids, [("INBOX".into(), 7)]);
+    act(&db, &thread, "restore");
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+}
+
+#[test]
+fn reopening_repairs_legacy_inbox_drafts_and_preserves_received_mail() {
+    let dir = scratch();
+    let path = dir.join("drafts.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let mut standalone = req(&a);
+    standalone.draft_id = Some("draft:standalone".into());
+    let draft = persist_draft(&db, standalone, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "question");
+    reply_draft(&db, &a, &thread, "<question-7@example.invalid>");
+    drop(db);
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "DELETE FROM kv_settings WHERE key='draft_inbox_repaired_v1';
+         UPDATE messages SET in_inbox=1 WHERE is_draft=1;
+         UPDATE threads SET in_inbox=1 WHERE is_draft=1;",
+    ).unwrap();
+    let db = Database::open(&path).unwrap();
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+    assert_eq!(listed(&db, &a, "drafts", None).len(), 2);
+    assert!(db.edit_draft(&draft, false).unwrap().is_some());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_conversation_of_only_drafts_goes_to_the_trash_and_comes_back() {
     let db = Database::open_in_memory().unwrap();
     let a = account(&db);
@@ -5590,6 +5843,398 @@ fn a_draft_kept_on_the_server_moves_to_its_trash_alone() {
     let detail = db.get_thread_detail(&thread).unwrap().unwrap();
     assert_eq!(detail.messages.len(), 2);
     assert!(detail.summary.is_draft && detail.summary.in_inbox);
+}
+
+#[test]
+fn quick_reverse_cancels_held_moves_even_after_an_automatic_read() {
+    for (forward, back) in [("archive", "unarchive"), ("trash", "restore"), ("move", "unarchive")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let thread = inbox_message(&db, &a, 7, "quick");
+        let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: forward.into(), snooze_until: None,
+            target_folder_id: (forward == "move").then_some(folder),
+        }, false).unwrap();
+        mutate_inbox_thread(&db, &thread, "read");
+        let ops = mutate_inbox_thread(&db, &thread, back);
+        assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+        assert!(!db.get_thread_detail(&thread).unwrap().unwrap().summary.is_unread);
+        assert!(ops.is_empty(), "{forward} and {back} should cancel");
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 1);
+        assert_eq!(payload_of(&db.list_due_pending_ops(&a).unwrap()[0]).action, "read");
+    }
+}
+
+#[test]
+fn quick_reverse_spam_keeps_the_original_uid_in_each_mailbox() {
+    for role in ["inbox", "sent", "drafts", "trash", "archive", "label"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = if role == "label" {
+            db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap()
+        } else { format!("{a}:{role}") };
+        let mut mail = source(&a, &folder, 10, role);
+        mail.in_inbox = role == "inbox";
+        mail.is_draft = role == "drafts";
+        mail.is_sent = role == "sent";
+        mail.is_trash = role == "trash";
+        let thread = db.upsert_message(mail).unwrap();
+        let request = |action: &str| ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+        };
+        db.move_with_undo(&request("spam"), false).unwrap();
+        assert_eq!(db.sync_pending_count(&a).unwrap(), 0);
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+        assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+        assert!(db.mutate_thread_scope(&request("notSpam"), Some(true)).unwrap().is_empty());
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{role}");
+        assert_eq!(listed(&db, &a, role, (role == "label").then_some(&folder)), [thread]);
+        assert!(listed(&db, &a, "spam", None).is_empty());
+    }
+}
+
+#[test]
+fn quick_reverse_single_message_cancels_its_held_spam_move() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mail = source(&a, &format!("{a}:inbox"), 10, "single");
+    let id = mail.id.clone();
+    let thread = db.upsert_message(mail).unwrap();
+    db.set_message_spam(&id, true).unwrap();
+    assert!(db.set_message_spam(&id, false).unwrap().is_none());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn consecutive_folder_moves_stay_visible_between_source_and_destination_pulls() {
+    for batch in [false, true] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let first = inbox_message(&db, &a, 7, "first");
+        let second = inbox_message(&db, &a, 8, "second");
+        inbox_message(&db, &a, 9, "deleted elsewhere");
+        let file = |ids: Vec<String>| db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: ids, action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+        }, false).unwrap();
+        let tokens = if batch {
+            vec![file(vec![first.clone(), second.clone()])]
+        } else {
+            vec![file(vec![first.clone()]), file(vec![second.clone()])]
+        };
+        let check = |stage: &str| {
+            let visible = listed(&db, &a, "label", Some(&target));
+            assert_eq!(visible.len(), 2, "{stage}, batch={batch}: {visible:?}");
+            assert!(visible.contains(&first) && visible.contains(&second), "{stage}: selection changed");
+        };
+        check("local move");
+        let mut old_uid = 7;
+        for token in tokens {
+            let mut vanished = vec![9];
+            let mut arriving = Vec::new();
+            for op in db.finish_move(&token) {
+                db.complete_pending_op(&op.op_id).unwrap();
+                vanished.push(old_uid);
+                let name = if old_uid == 7 { "first" } else { "second" };
+                let uid = i64::from(old_uid) + 30;
+                let mut moved = source(&a, &target, 20, name);
+                moved.rfc_message_id = format!("<{name}-{old_uid}@example.invalid>");
+                moved.id = format!("{target}:imap:20:{uid}");
+                moved.remote_uid = Some(uid);
+                moved.provider_msg_id = Some(moved.id.clone());
+                moved.in_inbox = false;
+                arriving.push(moved);
+                old_uid += 1;
+            }
+            db.finish_imap_folder(&inbox, 10, 10, &vanished, &[], &[]).unwrap();
+            check("after INBOX, before Projects");
+            assert!(listed(&db, &a, "inbox", None).is_empty());
+            for mail in arriving {
+                let id = db.upsert_message(mail).unwrap();
+                check("downloading Projects");
+                assert_eq!(db.get_thread_detail(&id).unwrap().unwrap().messages.len(), 1);
+            }
+            db.finish_imap_folder(&target, 20, 39, &[], &[], &[]).unwrap();
+            check("after Projects");
+        }
+        assert_eq!(db.imap_message_count(&inbox, 10).unwrap(), 0);
+        assert_eq!(db.imap_message_count(&target, 20).unwrap(), 2);
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn consecutive_folder_moves_keep_the_target_when_flags_arrive_after_move_confirmation() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "flag");
+    let op = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap().pop().unwrap();
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[(7, (true, true, false, false))], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [thread.clone()]);
+    db.complete_pending_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[(7, (false, true, false, false))], &[]).unwrap();
+    inbox_message(&db, &a, 7, "flag");
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [thread]);
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
+#[test]
+fn consecutive_folder_moves_survive_a_stale_listing_but_reconcile_a_real_deletion() {
+    let dir = scratch();
+    let path = dir.join("folder-moves.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let first = inbox_message(&db, &a, 7, "late");
+    let second = inbox_message(&db, &a, 8, "gone");
+    let other = own_account(&db, "other", ProviderKind::CustomImap, AuthMethod::Password);
+    let untouched = inbox_message(&db, &other.id, 7, "late");
+    drop(db);
+    // Reopen a populated database from before the handoff table existed.
+    rusqlite::Connection::open(&path).unwrap().execute("DROP TABLE imap_folder_moves", []).unwrap();
+    let db = Database::open(&path).unwrap();
+    let ops = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![first.clone(), second.clone()], action: "move".into(),
+        target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap();
+    for op in ops {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    assert!(db.pending_imap_folders(&a).unwrap().contains("Projects"));
+    db.finish_imap_folder(&inbox, 10, 9, &[7, 8], &[], &[]).unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    assert!(db.pending_imap_folders(&other.id).unwrap().is_empty());
+    db.finish_folder_moves(&target).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)).len(), 2);
+    let mut late = source(&a, &target, 20, "late");
+    late.in_inbox = false;
+    late.rfc_message_id = "<late-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(late).unwrap(), first);
+    db.finish_folder_moves(&target).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [first]);
+    assert!(db.get_thread_detail(&second).unwrap().is_none());
+    assert!(db.pending_imap_folders(&a).unwrap().is_empty());
+    assert_eq!(listed(&db, &other.id, "inbox", None), [untouched]);
+}
+
+#[test]
+fn consecutive_folder_moves_match_uid_based_fallback_ids_when_projects_arrives_first() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mail = |folder: &str, epoch| {
+        let mut mail = source(&a, folder, epoch, "no-id");
+        mail.in_inbox = folder == inbox;
+        mail.rfc_message_id = format!("<{}@waftmail.local>", mail.id);
+        mail
+    };
+    let original = db.upsert_message(mail(&inbox, 10)).unwrap();
+    let op = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![original.clone()], action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap().pop().unwrap();
+    db.complete_pending_op(&op.op_id).unwrap();
+    assert_eq!(db.upsert_message(mail(&target, 20)).unwrap(), original);
+    db.finish_imap_folder(&inbox, 10, 8, &[7], &[], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [original]);
+    assert!(db.pending_imap_folders(&a).unwrap().is_empty());
+}
+
+#[test]
+fn quick_reverse_between_custom_folders_can_itself_be_undone() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = |name: &str| db.upsert_catalog_folder(&a, name, name, "label", None, 20, None, None).unwrap();
+    let (first, second) = (folder("Work"), folder("Projects"));
+    let mut mail = source(&a, &first, 10, "filed");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    let file = |target: &str| db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(target.into()), snooze_until: None,
+    }, false).unwrap();
+    file(&second);
+    let back = file(&first);
+    assert_eq!(listed(&db, &a, "label", Some(&first)), [thread.clone()]);
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    let accounts = db.undo_moves(&[back]).unwrap().unwrap();
+    assert_eq!(accounts.get(&a), Some(&true));
+    assert_eq!(listed(&db, &a, "label", Some(&second)), [thread]);
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).target_folder_id, Some(second));
+}
+
+#[test]
+fn quick_reverse_keeps_the_folder_during_intervening_flags() {
+    for origin in ["inbox", "spam", "trash", "archive"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let mut mail = source(&a, &format!("{a}:{origin}"), 10, origin);
+        mail.is_spam = origin == "spam";
+        mail.is_trash = origin == "trash";
+        mail.in_inbox = origin == "inbox";
+        let thread = db.upsert_message(mail).unwrap();
+        let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let token = db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(folder.clone()), snooze_until: None,
+        }, origin == "spam").unwrap();
+        mutate_inbox_thread(&db, &thread, "star");
+        assert_eq!(listed(&db, &a, "label", Some(&folder)), [thread.clone()], "from {origin}");
+        assert!(listed(&db, &a, origin, None).is_empty());
+        assert!(db.undo_moves(&[token]).unwrap().is_some());
+        assert_eq!(listed(&db, &a, origin, None), [thread]);
+    }
+}
+
+#[test]
+fn quick_reverse_upgrades_existing_spam_notes_without_losing_sent_mail() {
+    let dir = scratch();
+    let path = dir.join("spam-upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let mut mail = source(&a, &format!("{a}:sent"), 10, "saved");
+    mail.in_inbox = false;
+    mail.is_sent = true;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "spam");
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("DROP INDEX idx_spam_origins_thread; ALTER TABLE spam_origins DROP COLUMN thread_id;").unwrap();
+    drop(raw);
+    let db = Database::open(&path).unwrap();
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(format!("{a}:sent")));
+    assert_eq!(listed(&db, &a, "sent", None), [thread]);
+}
+
+#[test]
+fn quick_reverse_survives_refresh_and_repeated_spam_actions() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mail = source(&a, &format!("{a}:inbox"), 10, "refresh");
+    let thread = db.upsert_message(mail.clone()).unwrap();
+    let other = inbox_message(&db, &a, 8, "other");
+    for _ in 0..3 {
+        db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone(), other.clone()], action: "spam".into(),
+            target_folder_id: None, snooze_until: None,
+        }, false).unwrap();
+        db.upsert_message(mail.clone()).unwrap();
+        assert_eq!(listed(&db, &a, "spam", None).len(), 2);
+        assert!(act(&db, &thread, "notSpam").is_empty());
+        assert_eq!(listed(&db, &a, "spam", None), [other.clone()]);
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 1);
+        assert!(act(&db, &other, "notSpam").is_empty());
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn quick_reverse_preserves_a_returning_message_during_an_older_imap_pull() {
+    for (forward, back) in [("spam", "notSpam"), ("archive", "unarchive"), ("trash", "restore")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let thread = inbox_message(&db, &a, 7, "roundtrip");
+        inbox_message(&db, &a, 8, "removed");
+        for op in act(&db, &thread, forward) { db.complete_pending_op(&op.op_id).unwrap(); }
+        let inverse = act(&db, &thread, back);
+        // EXAMINE was taken between the two writes. UID 8 really was deleted elsewhere.
+        db.finish_imap_folder(&inbox, 10, 9, &[7, 8], &[], &[]).unwrap();
+        assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()], "during {back}");
+        for op in inverse { db.complete_pending_op(&op.op_id).unwrap(); }
+        let mut returned = source(&a, &inbox, 10, "roundtrip");
+        returned.rfc_message_id = "<roundtrip-7@example.invalid>".into();
+        returned.id = format!("{a}:inbox:10:31");
+        returned.provider_msg_id = Some(returned.id.clone());
+        returned.remote_uid = Some(31);
+        db.upsert_message(returned).unwrap();
+        db.finish_imap_folder(&inbox, 10, 32, &[7], &[], &[]).unwrap();
+        assert_eq!(listed(&db, &a, "inbox", None).len(), 1);
+        assert_eq!(db.imap_message_count(&inbox, 10).unwrap(), 1);
+    }
+}
+
+#[tokio::test]
+async fn quick_reverse_queued_during_a_move_is_written_before_the_pull() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "inverse", ProviderKind::CustomImap, AuthMethod::Password);
+    let thread = inbox_message(&db, &account.id, 7, "question");
+    act(&db, &thread, "spam");
+    let (stream, server) = restore_server();
+    let mut session = Some(archive_session(stream).await);
+    let mut returned = false;
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {
+        if !returned {
+            returned = true;
+            act(&db, &thread, "notSpam");
+        }
+    }).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 0, "{commands:?}");
+    position(&commands, "UID MOVE 31 \"INBOX\"");
+}
+
+#[test]
+fn undo_cancels_the_exact_queued_moves_and_preserves_intervening_flags() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let first = inbox_message(&db, &a, 40, "first");
+    let second = inbox_message(&db, &a, 41, "second");
+    let queue = |id: &str, action: &str| db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![id.into()], action: action.into(), snooze_until: None,
+        target_folder_id: (action == "move").then(|| folder.clone()),
+    }, false).unwrap();
+    let trash = queue(&first, "trash");
+    let filed = queue(&second, "move");
+    assert_eq!(listed(&db, &a, "trash", None), [first.clone()]);
+    assert_eq!(listed(&db, &a, "label", Some(&folder)), [second.clone()]);
+    act(&db, &first, "star");
+    assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    assert_eq!(db.sync_pending_count(&a).unwrap(), 0);
+    // An expired token must roll back the whole batch, including earlier deletes.
+    assert!(db.undo_moves(&[trash.clone(), "expired".into()]).unwrap().is_none());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 3);
+    let unblocked = db.undo_moves(&[trash.clone(), filed.clone()]).unwrap().unwrap();
+    assert_eq!(unblocked.into_iter().collect::<Vec<_>>(), [(a.clone(), false)]);
+    assert!(db.undo_moves(std::slice::from_ref(&trash)).unwrap().is_none());
+    assert!(db.finish_move(&trash).is_empty() && db.finish_move(&filed).is_empty());
+    assert_eq!(listed(&db, &a, "inbox", None).len(), 2);
+    assert!(db.get_thread_detail(&first).unwrap().unwrap().summary.is_starred);
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).action, "star");
+    assert_eq!(db.sync_pending_count(&a).unwrap(), 1);
+    let earlier = queue(&second, "archive");
+    let later = queue(&second, "trash");
+    assert!(db.undo_moves(std::slice::from_ref(&earlier)).unwrap().is_none());
+    assert!(db.undo_moves(&[later]).unwrap().is_some());
+    assert!(db.undo_moves(&[earlier]).unwrap().is_some());
+
+    let mut junk = source(&a, &format!("{a}:spam"), 10, "junk");
+    junk.is_spam = true;
+    junk.in_inbox = false;
+    let id = db.upsert_message(junk).unwrap();
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![id.clone()], action: "trash".into(), snooze_until: None, target_folder_id: None,
+    }, true).unwrap();
+    assert!(listed(&db, &a, "spam", None).is_empty());
+    assert!(db.undo_moves(&[token]).unwrap().is_some());
+    assert_eq!(listed(&db, &a, "spam", None), [id]);
 }
 
 #[test]
@@ -5671,13 +6316,15 @@ fn restore_server_finding(found: &'static [&'static str]) -> (crate::mail::imap:
             commands.push(cmd.to_owned());
             let mut reply = String::new();
             if cmd.starts_with("LIST ") {
-                for name in ["INBOX", "Drafts", "Deleted Messages", "Projects"] {
+                for name in ["INBOX", "Drafts", "Deleted Messages", "Projects", "Junk"] {
                     reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
                 }
             } else if cmd == "CAPABILITY" {
                 reply.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n");
             } else if cmd.starts_with("SELECT ") || cmd.starts_with("EXAMINE ") {
                 reply.push_str("* 1 EXISTS\r\n* OK [UIDVALIDITY 10] epoch\r\n* OK [UIDNEXT 40] next\r\n");
+            } else if cmd.starts_with("UID SEARCH UID ") {
+                reply.push_str("* SEARCH\r\n");
             } else if cmd.starts_with("UID SEARCH HEADER Message-ID ") {
                 reply += &format!("* SEARCH {}\r\n", found[searches.min(found.len() - 1)]);
                 searches += 1;
@@ -5703,6 +6350,29 @@ fn password_secret() -> crate::credentials::AccountSecret {
 
 fn position(commands: &[String], wanted: &str) -> usize {
     commands.iter().position(|command| command == wanted).unwrap_or_else(|| panic!("{wanted} not in {commands:?}"))
+}
+
+#[tokio::test]
+async fn imap_quick_not_spam_returns_the_new_uid_to_its_original_folder() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "spam-imap", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    let projects = db.upsert_catalog_folder(a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mut mail = source(a, &projects, 10, "filed");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "spam");
+    act(&db, &thread, "notSpam");
+    let (stream, server) = restore_server();
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    let moved = position(&commands, "UID MOVE 7 \"Junk\"");
+    let searched = position(&commands, "UID SEARCH HEADER Message-ID \"<filed@example.invalid>\"");
+    let restored = position(&commands, "UID MOVE 31 \"Projects\"");
+    assert!(moved < searched && searched < restored, "{commands:?}");
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
 }
 
 #[tokio::test]

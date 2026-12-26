@@ -289,7 +289,7 @@ export function SecurityCard({
           },
         });
       } else {
-        toast.success(uiText("已移回收件箱"));
+        toast.success(uiText("已移出垃圾邮件"));
       }
       await refreshAll();
     } catch (e) {
@@ -471,7 +471,7 @@ export function SecurityCard({
       {message.isSpam && (
         <button type="button" disabled={moving} onClick={() => void handleSpam(false)}
           className="ml-2 text-xs underline text-[var(--waftmail-accent-text)]">
-          {uiText("这封移回收件箱")}
+          {uiText("不是垃圾邮件")}
         </button>
       )}
 

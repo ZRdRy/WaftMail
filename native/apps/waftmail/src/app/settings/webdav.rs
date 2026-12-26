@@ -366,7 +366,7 @@ impl WaftApp {
         }
         let text = if text.chars().count() > max {
             let cut: String = text.chars().take(max).collect();
-            field.update(cx, |f, cx| f.set_text(&cut, cx));
+            field.update(cx, |f, cx| f.normalize_edit(&cut, cx));
             cut
         } else {
             text

@@ -145,7 +145,7 @@ pub enum ThreadAction {
     /// Undoing Snooze: back to the Inbox now (`unsnooze`).
     Unsnooze,
     Spam,
-    /// Out of spam, back to the Inbox (the reader's "不是垃圾邮件").
+    /// Out of spam, back to each message's original folder.
     NotSpam,
     Trash,
     Restore,
@@ -766,7 +766,7 @@ impl Mailbox {
                     t.snooze_until = Some(until);
                 }
                 ThreadAction::Spam | ThreadAction::Trash => {
-                    if !matches!(t.folder.as_str(), "trash" | "spam") {
+                    if action == ThreadAction::Spam || !matches!(t.folder.as_str(), "trash" | "spam") {
                         t.previous_folder = Some(t.folder.clone());
                     }
                     t.archived = false;
@@ -777,8 +777,10 @@ impl Mailbox {
                     t.archived = t.folder == "archive";
                 }
                 ThreadAction::NotSpam => {
-                    t.folder = "inbox".into();
-                    t.previous_folder = None;
+                    t.folder = t.previous_folder.take().unwrap_or_else(|| {
+                        if t.is_draft { "drafts" } else { "inbox" }.into()
+                    });
+                    t.archived = t.folder == "archive";
                 }
             }
             let is_unread_inbox = t.unread && t.folder == "inbox";

@@ -376,12 +376,22 @@ where
                 format!("{}，重新连接失败：{error}", first_error.as_deref().unwrap_or("同步中断"))
             })?);
         }
-        let result = sync_folder(
-            session.as_mut().expect("IMAP session connected"), db, account_id, email, attachments_dir,
-            folder, &folder_id, &display, !pending_folders.contains(&folder.remote_name), gmail_ids,
-            window, &mut sent_name, &mut fallback_name,
-            &mut progress,
-        ).await;
+        // A MOVE can become visible between EXAMINE and FETCH. No rows have been
+        // written at that point. Reopen just this folder with a fresh full listing.
+        let mut retries = 0;
+        let result = loop {
+            let settled = retries == 0 && !pending_folders.contains(&folder.remote_name);
+            let result = sync_folder(
+                session.as_mut().expect("IMAP session connected"), db, account_id, email, attachments_dir,
+                folder, &folder_id, &display, settled, gmail_ids, window, &mut sent_name, &mut fallback_name,
+                &mut progress,
+            ).await;
+            if retries == 2 || !matches!(&result, Err(error) if error == FOLDER_CHANGED_DURING_SYNC) {
+                break result;
+            }
+            retries += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(150 * retries)).await;
+        };
         match result {
             Ok((stored, missing)) => {
                 total += stored;
@@ -407,6 +417,9 @@ where
     close(session).await;
     if let Some(error) = first_error {
         return Err(format!("未完整同步 {failed_folders} 个文件夹：{error}"));
+    }
+    if !pending_folders.is_empty() && remote_folders.iter().any(|f| f.role == "spam") {
+        db.reconcile_spam_returns(account_id, &names)?;
     }
     if gmail_ids {
         if let Err(error) = db.share_cached_gmail_bodies(account_id) {
@@ -506,6 +519,8 @@ fn previous_modseq(saved: &str, current: &str, epoch: i64, next: i64, known: usi
         && count.map_or(Some(old_total), |value| value.parse().ok()) == Some(known))
         .then_some(old_modseq)
 }
+
+const FOLDER_CHANGED_DURING_SYNC: &str = "IMAP 目录在核对期间发生变化，请重试";
 
 #[allow(clippy::too_many_arguments)]
 async fn sync_folder(
@@ -618,7 +633,7 @@ async fn sync_folder(
                     .ok_or("IMAP 服务器拒绝读取邮件标记")?;
                 present.extend(rows.iter().map(|row| row.uid));
                 if present.len() != mailbox.exists as usize {
-                    return Err("IMAP 目录在核对期间发生变化，请重试".into());
+                    return Err(FOLDER_CHANGED_DURING_SYNC.into());
                 }
                 rows
             }
@@ -675,6 +690,9 @@ async fn sync_folder(
         db.finish_imap_folder(folder_id, epoch, next, &vanished, &changes, &identities)?;
     }
     if unreadable == 0 {
+        if !settled && folder.role == "label" {
+            db.finish_folder_moves(folder_id)?;
+        }
         if let Some(current) = fingerprint {
             let snapshot = match window {
                 None => current,
@@ -1018,6 +1036,7 @@ const ARCHIVE_FOLDER_NAME: &str = "Archive";
 /// Remembers that folder per account: servers may file it under a parent of their choosing.
 const CREATED_ARCHIVE_SCOPE: &str = "imap_created_archive";
 pub(crate) const ARCHIVED_NOT_FOUND: &str = "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。";
+pub(crate) const SPAM_NOT_FOUND: &str = "无法在垃圾邮件中查找要恢复的邮件";
 pub(crate) const MOVE_OUTCOME_UNKNOWN: &str = "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。";
 
 #[derive(Default)]
@@ -1092,8 +1111,7 @@ pub(crate) async fn apply_imap_action(
     };
     let destination = match action {
         "move" => Some(target.ok_or(MOVE_TARGET_UNCLEAR)?),
-        "notSpam" => Some("INBOX"),
-        "restore" | "unarchive" => Some(target.unwrap_or("INBOX")),
+        "notSpam" | "restore" | "unarchive" => Some(target.unwrap_or("INBOX")),
         "trash" | "spam" | "archive" => {
             if moves.folders.is_none() {
                 moves.folders = Some(account_folders(session, db, account_id).await?);
@@ -1164,8 +1182,9 @@ pub(crate) async fn apply_imap_action(
                 not_yet_read_there |= action == "restore";
                 // Without Message-IDs there is nothing to look for (operations queued before
                 // they were noted). Mail that never left the folder is where it should be.
-                if action == "unarchive" && !payload.rfc_message_ids.is_empty() {
-                    let here = checked_uid_search(session, &format!("UID {uid_set}")).await?.ok_or(ARCHIVED_NOT_FOUND)?;
+                if matches!(action, "unarchive" | "notSpam") && !payload.rfc_message_ids.is_empty() {
+                    let missing = if action == "notSpam" { "无法确认邮件是否已移入垃圾邮件" } else { ARCHIVED_NOT_FOUND };
+                    let here = checked_uid_search(session, &format!("UID {uid_set}")).await?.ok_or(missing)?;
                     not_yet_read_there |= !uids.iter().all(|uid| u32::try_from(*uid).is_ok_and(|uid| here.contains(&uid)));
                 }
                 continue;
@@ -1208,10 +1227,10 @@ async fn restore_by_message_id(
     if moves.folders.is_none() {
         moves.folders = Some(account_folders(session, db, account_id).await?);
     }
-    let (role, missing) = if payload.action == "unarchive" {
-        ("archive", ARCHIVED_NOT_FOUND)
-    } else {
-        ("trash", "无法在废纸篓中查找要恢复的邮件")
+    let (role, missing) = match payload.action.as_str() {
+        "unarchive" => ("archive", ARCHIVED_NOT_FOUND),
+        "notSpam" => ("spam", SPAM_NOT_FOUND),
+        _ => ("trash", "无法在废纸篓中查找要恢复的邮件"),
     };
     let mut places = moves.folders.iter().flatten().filter(|folder| folder.role == role);
     let folder = places.next().ok_or(MOVE_TARGET_UNCLEAR)?.remote_name.clone();
@@ -1243,7 +1262,7 @@ async fn restore_by_message_id(
     }
     if found.is_empty() {
         // 撤销 said nothing yet; the user has to know that the mail stayed in the archive.
-        return if role == "archive" { Err(missing.into()) } else { Ok(()) };
+        return if role == "trash" { Ok(()) } else { Err(missing.into()) };
     }
     if !*move_started && !db.mark_op_for_review(op_id, MOVE_OUTCOME_UNKNOWN)? {
         return Ok(());
@@ -1523,13 +1542,24 @@ async fn encoded_leaf(session: &mut ImapSession, name: &str, gmail: bool) -> Res
 }
 
 pub(crate) async fn create_folder(
-    session: &mut ImapSession, db: &Database, account: &str, name: &str, gmail: bool,
+    session: &mut ImapSession, db: &Database, account: &str, parent: Option<&str>, name: &str, gmail: bool,
 ) -> Result<(), String> {
     let folders = account_folders(session, db, account).await?;
-    let delimiter = folders.iter().find(|f| f.role == "inbox").or(folders.first()).and_then(|f| f.delimiter.as_deref());
+    let (prefix, delimiter) = if let Some(parent) = parent {
+        let folder = folders.iter().find(|f| f.remote_name == parent).ok_or("该标签已不存在，请刷新")?;
+        if folder.is_system() {
+            return Err("系统标签只能隐藏".into());
+        }
+        let sep = folder.delimiter.as_deref().filter(|s| !s.is_empty()).ok_or("此文件夹不支持子文件夹")?;
+        (format!("{parent}{sep}"), Some(sep))
+    } else {
+        let inbox = folders.iter().find(|f| f.role == "inbox").or(folders.first());
+        (String::new(), inbox.and_then(|f| f.delimiter.as_deref()))
+    };
     super::folders::check_leaf_name(name, delimiter)?;
-    let remote = encoded_leaf(session, name, gmail).await?;
-    if folders.iter().any(|f| same_mailbox(&remote, &f.remote_name)) || infer_folder_role(name, &[]) != "label" {
+    let leaf = encoded_leaf(session, name, gmail).await?;
+    let remote = format!("{prefix}{leaf}");
+    if folders.iter().any(|f| same_mailbox(&remote, &f.remote_name)) || (parent.is_none() && infer_folder_role(name, &[]) != "label") {
         return Err("文件夹名称已被使用".into());
     }
     session.create(&remote).await.map_err(|e| e.to_string())?;
@@ -1849,6 +1879,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subfolders_use_the_listed_parent_delimiter_and_require_a_live_parent() {
+        let db = Database::open_in_memory().unwrap();
+        db.seed_demo_if_empty().unwrap();
+        let account = db.list_accounts().unwrap().remove(0).id;
+        let mut created = false;
+        let (mut session, server) = folder_session(move |command| match command {
+            "LIST \"\" *" => {
+                let mut list = String::from("* LIST () \"/\" \"INBOX\"\r\n* LIST () \".\" \"A.B\"\r\n* LIST () NIL \"Flat\"\r\n");
+                if created {
+                    list.push_str("* LIST () \".\" \"A.B.C\"\r\n");
+                }
+                (list, "OK")
+            }
+            "CAPABILITY" => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK"),
+            "CREATE \"A.B.C\"" if !created => {
+                created = true;
+                (String::new(), "OK")
+            }
+            _ => panic!("unexpected command {command}"),
+        }).await;
+        for (parent, name) in [("Missing", "C"), ("Flat", "C"), ("INBOX", "C"), ("A.B", "C.D")] {
+            assert!(create_folder(&mut session, &db, &account, Some(parent), name, false).await.is_err());
+        }
+        create_folder(&mut session, &db, &account, Some("A.B"), "C", false).await.unwrap();
+        let child = db.list_folders(Some(&account)).unwrap().into_iter().find(|f| f.remote_name == "A.B.C").unwrap();
+        assert_eq!(child.path_segments.unwrap(), ["A", "B", "C"]);
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn purge_rejects_a_reused_trash_uid_before_setting_deleted() {
         let (mut session, server) = folder_session(|command| match command {
             "CAPABILITY" => ("* CAPABILITY IMAP4rev1 UIDPLUS\r\n".into(), "OK"),
@@ -1860,6 +1921,37 @@ mod tests {
         drop(session);
         let commands = server.await.unwrap();
         assert!(commands.iter().any(|cmd| cmd.starts_with("SELECT ")));
+    }
+
+    #[tokio::test]
+    async fn folder_count_changes_retry_only_until_the_listing_settles() {
+        for persistent in [false, true] {
+            let db = Database::open_in_memory().unwrap();
+            let account = crate::perf_tests::add_account(&db, "imap-changing-folder");
+            let mut rounds = 0;
+            let (session, server) = folder_session(move |command| match command {
+                "LIST \"\" *" => ("* LIST () \"/\" \"INBOX\"\r\n".into(), "OK"),
+                cmd if cmd.starts_with("EXAMINE ") => {
+                    rounds += 1;
+                    let count = usize::from(persistent || rounds == 1);
+                    (format!("* {count} EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 2] next\r\n"), "OK")
+                }
+                cmd if cmd.starts_with("UID FETCH ") => (String::new(), "OK"),
+                "LOGOUT" => ("* BYE finished\r\n".into(), "OK"),
+                _ => panic!("unexpected command {command}"),
+            }).await;
+            let result = sync_session(session, &db, &account, "user@example.test", Path::new(""), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {}).await;
+            let commands = server.await.unwrap();
+            let attempts = commands.iter().filter(|cmd| cmd.starts_with("EXAMINE ")).count();
+            if persistent {
+                assert_eq!(attempts, 3);
+                assert!(result.unwrap_err().contains(FOLDER_CHANGED_DURING_SYNC));
+            } else {
+                assert_eq!(attempts, 2);
+                assert_eq!(result.unwrap(), 0);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2380,6 +2472,49 @@ mod tests {
             || async { Err("unexpected reconnect".into()) }, |_| {}).await.unwrap();
         task.await.unwrap();
         stored
+    }
+
+    #[tokio::test]
+    async fn a_full_pull_settles_only_confirmed_not_spam_returns_during_backoff() {
+        for case in ["missing", "wrong message", "still in junk", "partial", "returned"] {
+            let db = Database::open_in_memory().unwrap();
+            let account = crate::perf_tests::add_account(&db, "retry-spam");
+            sync_two_messages(&db, &account, ["", ""], || {}).await;
+            let thread = db.list_threads(Some(&account), "inbox", None, false, false, 50, None)
+                .unwrap().into_iter().find(|t| t.subject == "s1").unwrap().id;
+            let act = |action: &str| db.mutate_threads(&crate::models::ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+            }).unwrap().remove(0);
+            db.complete_pending_op(&act("spam").op_id).unwrap();
+            let op = act("notSpam");
+            db.fail_pending_op(&op.op_id, "无法在垃圾邮件中查找要恢复的邮件").unwrap();
+            assert!(db.list_due_pending_ops(&account).unwrap().is_empty());
+
+            // The original UID 1 is gone. A matching new UID must be in the
+            // Inbox, with no copy left in Junk, before we retire the retry.
+            let (session, server) = folder_session(move |command| match command {
+                "LIST \"\" *" => ("* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Junk) \"/\" \"Junk\"\r\n".into(), "OK"),
+                cmd if cmd.starts_with("EXAMINE ") => {
+                    let junk = cmd.contains("Junk");
+                    if junk && case == "partial" { return (String::new(), "NO"); }
+                    let exists = if junk { case == "still in junk" } else { case != "missing" };
+                    (format!("* {} EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 4] next\r\n", usize::from(exists)), "OK")
+                }
+                cmd if cmd.starts_with("UID FETCH") && cmd.contains("BODY.PEEK") => {
+                    let id = if case == "wrong message" { "different" } else { "queued-1" };
+                    let body = format!("From: a <a@example.invalid>\r\nSubject: s1\r\nMessage-ID: <{id}@example.invalid>\r\n\r\nBody 1\r\n");
+                    (format!("* 1 FETCH (UID 3 FLAGS () BODY[] {{{}}}\r\n{body})\r\n", body.len()), "OK")
+                }
+                cmd if cmd.starts_with("UID FETCH") => ("* 1 FETCH (UID 3 FLAGS ())\r\n".into(), "OK"),
+                "LOGOUT" => ("* BYE done\r\n".into(), "OK"),
+                _ => panic!("unexpected command {command}"),
+            }).await;
+            let pulled = sync_session(session, &db, &account, "self@example.invalid", Path::new("."), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {}).await;
+            server.await.unwrap();
+            assert_eq!(pulled.is_ok(), case != "partial", "{case}: {pulled:?}");
+            assert_eq!(db.sync_pending_count(&account).unwrap(), i64::from(case != "returned"), "{case}");
+        }
     }
 
     #[tokio::test]

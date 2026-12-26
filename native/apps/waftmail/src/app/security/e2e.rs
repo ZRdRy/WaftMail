@@ -489,7 +489,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
     this.update_in(cx, |app, window, cx| app.handle_spam(&mount, false, window, cx)).map_err(gone)?;
     let asked = this.update(cx, |app, _| app.confirm.is_some()).map_err(gone)?;
     expect("这封移回收件箱 asks nothing", asked, false)?;
-    wait_for(this, cx, "已移回收件箱", 20, |app| app.toast_titles().iter().any(|t| t == "已移回收件箱").then_some(())).await?;
+    wait_for(this, cx, "已移出垃圾邮件", 20, |app| app.toast_titles().iter().any(|t| t == "已移出垃圾邮件").then_some(())).await?;
     // Out of Junk: the same message, or (when a sync has already caught the server's move, as
     // on a fast machine, CI run 49243933301) gone from Junk and read again in the Inbox, which
     // is checked below.

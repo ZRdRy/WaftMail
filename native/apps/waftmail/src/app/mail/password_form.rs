@@ -125,6 +125,7 @@ impl WaftApp {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(label, style, window, cx);
             input.secret = true;
+            input.allow_secret_copy = true;
             input.spellcheck = false;
             input
         });

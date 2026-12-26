@@ -470,7 +470,7 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
     let Some(account) = db.get_account(account_id)? else {
         return Err("账号不存在".into());
     };
-    let initial = db.count_pending_ops(Some(account_id))?;
+    let initial = db.sync_pending_count(account_id)?;
     if account.provider == ProviderKind::Demo || initial == 0 {
         return Ok(());
     }
@@ -490,7 +490,7 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         written
     }
     .await;
-    let pending = db.count_pending_ops(Some(account_id)).unwrap_or(0);
+    let pending = db.sync_pending_count(account_id).unwrap_or(0);
     match &res {
         Ok(()) if pending == 0 => {
             emit_status(app, account_id, "idle", "已同步至最新".into(), pending)
@@ -519,7 +519,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         return Ok(0);
     }
 
-    let pending_count = db.count_pending_ops(Some(account_id)).unwrap_or(0);
+    let pending_count = db.sync_pending_count(account_id).unwrap_or(0);
     emit_status(
         app,
         account_id,
@@ -552,7 +552,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         }
         let written = drain_pending_ops(db, &account, &secret, &mut session, progress).await;
         emit_status(app, account_id, "syncing", format!("正在同步 {}…", account.email),
-            db.count_pending_ops(Some(account_id))?);
+            db.sync_pending_count(account_id)?);
         let attachments_dir = app
             .path()
             .app_data_dir()
@@ -620,7 +620,12 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         imap::close(session).await;
 
         let n = pulled?;
-        written?;
+        // The pull can confirm a return that the earlier Junk search missed.
+        if let Err(error) = written {
+            if error != imap::SPAM_NOT_FOUND || db.count_pending_ops(Some(account_id))? != 0 {
+                return Err(error);
+            }
+        }
         Ok::<_, String>(n)
     });
     tokio::pin!(work);
@@ -657,7 +662,7 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         "sync round finished"
     );
 
-    let after_pending = db.count_pending_ops(Some(account_id)).unwrap_or(0);
+    let after_pending = db.sync_pending_count(account_id).unwrap_or(0);
     let result = match res {
         Ok(cnt) if after_pending == 0 => {
             emit_status(
@@ -734,11 +739,12 @@ pub(crate) async fn drain_pending_ops(
     let mut moves = imap::ImapMoveContext::default();
     for _ in 0..5 {
         let ops = db.list_due_pending_ops(&account.id)?;
-        let full_batch = ops.len() == 100;
-        drain_batch(db, account, secret, session, &mut moves, ops, &mut progress).await?;
-        if !full_batch {
+        if ops.is_empty() {
             break;
         }
+        // A reverse move may have arrived while awaiting the server. Apply it
+        // on this session before pulling the intermediate folder contents.
+        drain_batch(db, account, secret, session, &mut moves, ops, &mut progress).await?;
     }
     Ok(())
 }
@@ -775,6 +781,7 @@ pub(crate) fn restore_destination(db: &Database, account: &Account, folder_id: &
         (ProviderKind::Outlook, AuthMethod::Oauth) => match role.as_str() {
             "inbox" => None,
             "sent" => Some("sentitems".to_owned()),
+            "trash" => Some("deleteditems".to_owned()),
             "drafts" => Some("drafts".to_owned()),
             "archive" => Some("archive".to_owned()),
             _ => Some(remote_name),
@@ -840,6 +847,14 @@ async fn drain_batch(
                 return imap::save_sent_copy(live, db, &account.id, id, moves).await;
             }
             let dest = match payload.target_folder_id.as_deref() {
+                Some(id) if payload.action == "notSpam" && account.provider == ProviderKind::Gmail
+                    && account.auth_method == AuthMethod::Oauth => {
+                    let (_, role) = db.restore_target(&account.id, id)?.ok_or(MISSING_TARGET)?;
+                    Some(role)
+                }
+                Some(id) if payload.action == "notSpam" => {
+                    Some(restore_destination(db, account, id)?.ok_or(MISSING_TARGET)?)
+                }
                 Some(id) if payload.action == "restore" => restore_destination(db, account, id)?,
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,

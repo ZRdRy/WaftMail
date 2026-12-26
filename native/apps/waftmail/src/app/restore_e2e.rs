@@ -20,6 +20,8 @@ use gpui::{AppContext, AsyncWindowContext, Context, EntityInputHandler, Modifier
 use super::menu::{Entry, Item, MenuStyle};
 use super::multiselect_e2e::{bar_button, click, keys, right_click, row_point};
 use super::{MenuAction, WaftApp};
+use crate::model::ThreadAction;
+use crate::move_targets::Destination;
 use crate::snooze::SnoozeId;
 
 const PASSWORD: &str = "loopback-app-password";
@@ -173,6 +175,55 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     .await?;
     wait_until(this, cx, "the folder Projects", |app| app.mailbox.folders.iter().any(|f| f.name == "Projects")).await?;
     wait_pushed(&core, cx, "the start").await?;
+    // Wait past the normal 350 ms push debounce, then use the real toast. No MOVE
+    // should reach the server, even when the old UID would be invalid after a move.
+    for action in ["trash", "folder", "archive"] {
+        this.update(cx, |app, cx| {
+            let ids = vec![id_of(app, "inbox 2").unwrap()];
+            if action == "folder" {
+                let folder = app.mailbox.folders.iter().find(|f| f.name == "Projects").unwrap();
+                let folder_ids = vec![(folder.account_id.clone(), folder.id.clone())];
+                app.move_threads(ids, Destination::Folder { name: "Projects".into(), folder_ids }, cx);
+            } else {
+                app.apply(ids, if action == "trash" { ThreadAction::Trash } else { ThreadAction::Archive }, cx);
+            }
+        }).map_err(gone)?;
+        pause(cx, 650).await;
+        expect("moved out of Inbox", this.update(cx, |app, _| id_of(app, "inbox 2")).map_err(gone)?, None)?;
+        let label = this.update_in(cx, |app, window, cx| app.press_newest_toast_action(window, cx)).map_err(gone)?;
+        expect("undo button", label.as_deref(), Some("撤销"))?;
+        wait_until(this, cx, "undo restores the original row", |app| {
+            app.list_settled() && app.mailbox.threads.len() == 3 && id_of(app, "inbox 2").is_some()
+        }).await?;
+        wait_pushed(&core, cx, action).await?;
+    }
+    // Returning via the destination's own menu has the same race as the undo toast.
+    for (action, folder, inverse) in [
+        (ThreadAction::Spam, "spam", ThreadAction::NotSpam),
+        (ThreadAction::Archive, "archive", ThreadAction::Unarchive),
+        (ThreadAction::Trash, "trash", ThreadAction::Restore),
+    ] {
+        let original = this.update(cx, |app, cx| {
+            let id = id_of(app, "inbox 2").unwrap();
+            app.apply(vec![id.clone()], action, cx);
+            app.select_folder(folder, None, cx);
+            id
+        }).map_err(gone)?;
+        wait_until(this, cx, "the destination listed", |app| {
+            app.list_settled() && id_of(app, "inbox 2").is_some()
+        }).await?;
+        pause(cx, 650).await;
+        this.update(cx, |app, cx| {
+            let id = id_of(app, "inbox 2").unwrap();
+            app.apply(vec![id], inverse, cx);
+            app.select_folder("inbox", None, cx);
+        }).map_err(gone)?;
+        wait_until(this, cx, "original row back without manual sync", |app| {
+            app.list_settled() && id_of(app, "inbox 2").as_ref() == Some(&original)
+        }).await?;
+        wait_pushed(&core, cx, folder).await?;
+        say!("{folder}: immediate return kept the original Inbox row");
+    }
     checkpoint(cx, "start").await?;
 
     // ------------------------------------------------------------ 1. the IME guard
@@ -321,5 +372,58 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     .await?;
     say!("the Inbox lists {:?}", this.update(cx, |app, _| subjects(app)).map_err(gone)?);
     checkpoint(cx, "restore").await?;
+    this.update(cx, |app, cx| app.select_folder("spam", None, cx)).map_err(gone)?;
+    wait_until(this, cx, "Junk listed", |app| app.list_settled() && id_of(app, "junk 1").is_some()).await?;
+    let id = this.update(cx, |app, _| id_of(app, "junk 1").unwrap()).map_err(gone)?;
+    let at = row_point(this, cx, &id).await?;
+    right_click(cx, at).await?;
+    let ix = this.update(cx, |app, _| {
+        app.menu.as_ref()?.entries.iter().position(|entry| matches!(entry, Entry::Item(item) if item.label == "不是垃圾邮件"))
+    }).map_err(gone)?.ok_or("missing 不是垃圾邮件")?;
+    super::multiselect_e2e::choose(this, cx, ix).await?;
+    wait_until(this, cx, "Junk empty", |app| app.list_settled() && app.mailbox.threads.is_empty()).await?;
+    wait_pushed(&core, cx, "not spam").await?;
+    checkpoint(cx, "not-spam").await?;
+
+    this.update(cx, |app, cx| app.select_folder("inbox", None, cx)).map_err(gone)?;
+    wait_until(this, cx, "both rows ready to file", |app| {
+        app.list_settled() && id_of(app, "trash 1").is_some() && id_of(app, "trash 2").is_some()
+    }).await?;
+    let (target, ids) = this.update(cx, |app, cx| {
+        let folder = app.mailbox.folders.iter().find(|f| f.name == "Projects").unwrap();
+        let target = folder.id.clone();
+        let folder_ids = vec![(folder.account_id.clone(), target.clone())];
+        let ids = [id_of(app, "trash 1").unwrap(), id_of(app, "trash 2").unwrap()];
+        for id in &ids {
+            app.move_threads(vec![id.clone()], Destination::Folder {
+                name: "Projects".into(), folder_ids: folder_ids.clone(),
+            }, cx);
+        }
+        app.select_folder("label", Some(target.clone()), cx);
+        (target, ids)
+    }).map_err(gone)?;
+    wait_until(this, cx, "both moves shown locally", |app| {
+        app.list_settled() && app.mailbox.threads.len() == 3
+    }).await?;
+    // The mock server stops before delivering either replacement UID. Force a
+    // normal list refresh while the old Inbox UIDs have already disappeared.
+    checkpoint(cx, "between-folders").await?;
+    this.update(cx, |app, cx| app.refresh_all(None, cx)).map_err(gone)?;
+    wait_until(this, cx, "refresh during the pull", |app| app.list_settled()).await?;
+    for id in &ids {
+        if !this.update(cx, |app, _| app.mailbox.thread(id).is_some()).map_err(gone)? {
+            return Err("a filed row vanished between Inbox and Projects".into());
+        }
+    }
+    checkpoint(cx, "resume-folder").await?;
+    wait_pushed(&core, cx, "both moves").await?;
+    wait_until(this, cx, "both new Projects UIDs", |app| {
+        app.list_settled() && app.mailbox.threads.len() == 3 && ids.iter().all(|id| {
+            core.get_thread_detail(id, false).ok().flatten().is_some_and(|detail| {
+                detail.messages.len() == 1 && detail.messages[0].id.starts_with(&format!("{target}:imap:"))
+            })
+        })
+    }).await?;
+    say!("both filed rows stayed visible across the folder refresh");
     Ok(())
 }

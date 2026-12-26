@@ -15,7 +15,6 @@ use std::rc::Rc;
 use gpui::{actions, point, px, size, App, AppContext, Bounds, Context, Global, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions};
 use waftmail_core::models::{ComposeAttachment, ComposeRequest};
 
-use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 
 mod checks;
@@ -265,7 +264,6 @@ pub struct Queued {
 #[derive(Clone)]
 pub struct ComposeEnv {
     pub lang: Lang,
-    pub theme: ThemeChoice,
     pub accounts: Vec<ComposeAccount>,
     pub store: DraftStore,
     pub on_finished: Rc<dyn Fn(Finished, &mut App)>,

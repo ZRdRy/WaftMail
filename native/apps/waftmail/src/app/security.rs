@@ -885,7 +885,7 @@ impl WaftApp {
                             app.security.calls.spam_toasts.push(Instant::now());
                             app.toast_for(ToastKind::Success, lang.t("已将这封邮件移入垃圾邮件"), Some(undo), text::SPAM_TOAST, cx);
                         } else {
-                            app.toast(ToastKind::Success, lang.t("已移回收件箱"), None, cx);
+                            app.toast(ToastKind::Success, lang.t("已移出垃圾邮件"), None, cx);
                         }
                         app.refresh_all(None, cx);
                     }

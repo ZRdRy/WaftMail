@@ -73,6 +73,7 @@ mod startup;
 // The menus, notifications, menu bar and tray, closing to the background, one instance per
 // data directory, the sign-in notch and launching at login (src/system).
 mod system;
+mod text_history;
 /// The menu a secondary click opens on a text field (WebKit's editing menu).
 mod text_menu;
 mod theme;
@@ -232,7 +233,7 @@ fn sample_mailbox() -> anyhow::Result<model::Mailbox> {
 // Not while the mail body has the focus: in the app the frame keeps the keys. Nor while the
 // 移到文件夹 picker, the ⌘K palette, settings or the 自定义提醒时间 dialog is open: what is
 // typed there is a search or a value. Nor in the update's notes (`data-ignore-keyboard`).
-const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput && !UpdateNotes";
+const LIST: &str = "MailWindow && !Menu && !Confirm && !MailBody && !MovePicker && !Palette && !Settings && !CustomSnooze && !AddAccount && !PasswordForm && !ComposeInput && !SettingsField && !UpdateNotes";
 
 fn main() {
     identity::keep_mark();

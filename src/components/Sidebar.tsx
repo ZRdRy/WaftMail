@@ -169,17 +169,18 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
     }
   }, [customDomainEmails]);
 
-  const countForRole = (role: string) =>
-    folders
-      .filter(
-        (f) =>
-          f.role === role &&
-          (!activeAccountId || f.accountId === activeAccountId)
-      )
-      .reduce(
-        (acc, f) => acc + (role === "drafts" ? f.totalCount : f.unreadCount),
-        0
-      );
+  const countForRole = (role: string) => {
+    // Default and server folders can share one account-wide count for a role.
+    const counted = new Set<string>();
+    let count = 0;
+    for (const folder of folders) {
+      if (folder.role !== role || (activeAccountId && folder.accountId !== activeAccountId)) continue;
+      if (counted.has(folder.accountId)) continue;
+      counted.add(folder.accountId);
+      count += role === "drafts" ? folder.totalCount : folder.unreadCount;
+    }
+    return count;
+  };
 
   const totalUnread = accounts.reduce((sum, a) => sum + a.unreadCount, 0);
   // With a single mailbox, "all mailboxes" is just that mailbox: show it by name.

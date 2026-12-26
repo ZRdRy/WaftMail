@@ -398,7 +398,9 @@ const DEBOUNCE_MS: u64 = 120;
 fn marked_parts(snippet: &str) -> Vec<(String, bool)> {
     // `split(/(\u0001[^\u0002]*\u0002)/g)`: the marked runs, and the text between them.
     let mut parts = Vec::new();
-    let mut rest = snippet;
+    // The result row measures each highlighted run as a single line.
+    let line = snippet.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = line.as_str();
     while let Some(start) = rest.find('\u{1}') {
         let Some(len) = rest[start..].find('\u{2}') else { break };
         if start > 0 {
@@ -1820,6 +1822,10 @@ mod tests {
             vec![("Thank you ".into(), false), ("Lumen".into(), true), (" Cloud ".into(), false), ("x".into(), true)]
         );
         assert_eq!(marked_parts("plain"), vec![("plain".into(), false)]);
+        assert_eq!(
+            marked_parts("物流\r\n您的\u{1}包裹\u{2}已\n发货"),
+            vec![("物流 您的".into(), false), ("包裹".into(), true), ("已 发货".into(), false)]
+        );
         // An unclosed mark is left as text.
         assert_eq!(marked_parts("a\u{1}b"), vec![("a\u{1}b".into(), false)]);
     }
