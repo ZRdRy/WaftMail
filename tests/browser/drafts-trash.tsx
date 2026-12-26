@@ -6,6 +6,7 @@ import { App } from "@/App";
 import { applyUiLanguage } from "@/i18n";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { Account, AppSettings, ComposeRequest, Folder, MessageDetail, ThreadDetail } from "@/types/mail";
+import { trashMutations } from "./trash-mutations";
 
 // A mailbox small enough to follow by eye: a question with a reply being written, mail filed
 // in a folder of the user's, and one message already in the Trash.
@@ -74,7 +75,18 @@ function refresh(entry: ThreadDetail) {
 }
 letters.forEach(refresh);
 
-const mutations: { threadIds: string[]; action: string }[] = [];
+const { mutations, mutate, moveWithUndo, undoMoves } = trashMutations(({ threadIds, action }) => {
+  for (const entry of letters.filter((item) => threadIds.includes(item.summary.id))) {
+    if (action === "trash") {
+      origins.set(entry.summary.id, { inInbox: entry.summary.inInbox });
+      entry.summary = { ...entry.summary, isTrash: true, inInbox: false };
+    } else if (action === "restore") {
+      entry.summary = {
+        ...entry.summary, isTrash: false, inInbox: origins.get(entry.summary.id)?.inInbox ?? true,
+      };
+    }
+  }
+});
 const discards: { threadIds: string[]; messageId: string | null }[] = [];
 const saves: string[] = [];
 let settings: AppSettings = {
@@ -95,7 +107,7 @@ export function mount() {
     const args = (raw ?? {}) as {
       folderRole?: string; folderId?: string | null; threadId?: string; settings?: AppSettings;
       req?: { threadIds: string[]; action: string } & ComposeRequest;
-      threadIds?: string[]; messageId?: string | null; ids?: string[];
+      threadIds?: string[]; messageId?: string | null; ids?: string[]; tokens?: string[];
     };
     switch (command) {
       case "get_settings": return settings;
@@ -117,19 +129,9 @@ export function mount() {
         const entry = letters.find((item) => item.summary.id === args.threadId);
         return entry ? structuredClone(entry) : null;
       }
-      case "mutate_threads":
-        mutations.push({ threadIds: args.req!.threadIds, action: args.req!.action });
-        for (const entry of letters.filter((item) => args.req!.threadIds.includes(item.summary.id))) {
-          if (args.req!.action === "trash") {
-            origins.set(entry.summary.id, { inInbox: entry.summary.inInbox });
-            entry.summary = { ...entry.summary, isTrash: true, inInbox: false };
-          } else if (args.req!.action === "restore") {
-            entry.summary = {
-              ...entry.summary, isTrash: false, inInbox: origins.get(entry.summary.id)?.inInbox ?? true,
-            };
-          }
-        }
-        return null;
+      case "mutate_threads": return mutate(args.req!);
+      case "move_with_undo": return moveWithUndo(args.req!);
+      case "undo_moves": return undoMoves(args.tokens!);
       case "discard_drafts": {
         discards.push({ threadIds: args.threadIds ?? [], messageId: args.messageId ?? null });
         const requests: ComposeRequest[] = [];
