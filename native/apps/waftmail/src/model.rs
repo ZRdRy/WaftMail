@@ -135,8 +135,9 @@ pub enum BodyRead {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThreadAction {
     Archive,
-    /// Undoing Archive: back to the Inbox (`unarchive`).
+    /// Restore each archived message to its original folder.
     Unarchive,
+    MoveToInbox,
     Read,
     Unread,
     Star,
@@ -164,7 +165,8 @@ impl ThreadAction {
     pub fn toast_label(self) -> &'static str {
         match self {
             ThreadAction::Archive => "已归档",
-            ThreadAction::Unarchive => "已移回收件箱",
+            ThreadAction::Unarchive => "已恢复原位置",
+            ThreadAction::MoveToInbox => "已移回收件箱",
             ThreadAction::Trash => "已移至废纸篓",
             ThreadAction::Restore => "已恢复到原来的位置",
             ThreadAction::Spam => "已标记为垃圾邮件",
@@ -201,7 +203,7 @@ impl ThreadAction {
             ThreadAction::Spam => folder != "spam",
             ThreadAction::Trash => folder != "trash",
             ThreadAction::Restore => matches!(folder, "trash" | "spam"),
-            ThreadAction::Unarchive => folder != "inbox",
+            ThreadAction::Unarchive | ThreadAction::MoveToInbox => folder != "inbox",
             ThreadAction::Unsnooze => folder == "snoozed",
             ThreadAction::NotSpam => folder == "spam",
             _ => false,
@@ -722,6 +724,7 @@ impl Mailbox {
             let change = match action {
                 ThreadAction::Archive => C::Archive,
                 ThreadAction::Unarchive => C::Unarchive,
+                ThreadAction::MoveToInbox => C::MoveToInbox,
                 ThreadAction::Read => C::Read,
                 ThreadAction::Unread => C::Unread,
                 ThreadAction::Star => C::Star,
@@ -736,6 +739,11 @@ impl Mailbox {
             core.mutate_threads(ids, change, folder == "spam").map_err(|e| e.message().to_owned())?;
             // The counts in the menu bar and on the Dock icon, without waiting for the server.
             crate::system::send(crate::system::SystemEvent::DataChanged);
+            // One conversation can return to several folders. list_changed refreshes
+            // them from the committed local state, including after a restart.
+            if action == ThreadAction::Unarchive {
+                return Ok(());
+            }
         }
         let mut counted = std::collections::HashSet::new();
         let mut changes: Vec<(String, bool)> = Vec::new();
@@ -743,12 +751,20 @@ impl Mailbox {
             let was_unread_inbox = t.unread && t.folder == "inbox";
             match action {
                 ThreadAction::Archive => {
+                    if !t.archived {
+                        t.previous_folder = Some(t.folder.clone());
+                    }
                     t.folder = "archive".into();
                     t.snooze_until = None;
                     t.archived = true;
                 }
-                // `unarchive` also takes it out of trash and spam.
                 ThreadAction::Unarchive => {
+                    t.folder = t.previous_folder.take().unwrap_or_else(|| {
+                        if t.is_draft { "drafts" } else { "inbox" }.into()
+                    });
+                    t.archived = false;
+                }
+                ThreadAction::MoveToInbox => {
                     t.folder = "inbox".into();
                     t.previous_folder = None;
                     t.archived = false;

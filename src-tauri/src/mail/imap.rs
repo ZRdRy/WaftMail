@@ -690,7 +690,7 @@ async fn sync_folder(
         db.finish_imap_folder(folder_id, epoch, next, &vanished, &changes, &identities)?;
     }
     if unreadable == 0 {
-        if !settled && folder.role == "label" {
+        if !settled {
             db.finish_folder_moves(folder_id)?;
         }
         if let Some(current) = fingerprint {

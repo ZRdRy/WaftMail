@@ -758,7 +758,7 @@ impl WaftApp {
                 lang.t("收件箱"),
                 &["收件箱", "inbox", "sjx"],
                 "inbox",
-                Run::Menu(MenuAction::Thread(targets.to_vec(), ThreadAction::Unarchive)),
+                Run::Menu(MenuAction::Thread(targets.to_vec(), ThreadAction::MoveToInbox)),
             ));
         }
         if !(known && threads.iter().all(|t| t.archived)) {

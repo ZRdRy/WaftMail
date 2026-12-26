@@ -316,7 +316,8 @@ let composeIntent = 0;
 
 const ACTION_LABELS: Record<ThreadAction, string> = {
   archive: "已归档",
-  unarchive: "已移回收件箱",
+  unarchive: "已恢复原位置",
+  moveToInbox: "已移回收件箱",
   trash: "已移至废纸篓",
   restore: "已恢复到原来的位置",
   spam: "已标记为垃圾邮件",
@@ -1568,7 +1569,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const ids = targets
         .filter((t) => t.isTrash || t.isSpam || !(inbox ? t.inInbox : t.isArchived))
         .map((t) => t.id);
-      if (ids.length) calls.push({ ids, action: inbox ? "unarchive" : "archive" });
+      if (ids.length) calls.push({ ids, action: inbox ? "moveToInbox" : "archive" });
     }
     if (!calls.length) {
       toast(uiText("已在「{0}」中", name));

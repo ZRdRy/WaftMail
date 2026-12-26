@@ -202,8 +202,8 @@ impl WaftApp {
             let changed = match call {
                 MoveCall::Folder(ids, folder) => self.change_quietly(&ids, true, |m, f| m.move_threads(&ids, &folder, f), cx),
                 MoveCall::Inbox(ids) => {
-                    let removing = self.removes_from_list(ThreadAction::Unarchive);
-                    self.change_quietly(&ids, removing, |m, f| m.apply(&ids, ThreadAction::Unarchive, f), cx)
+                    let removing = self.removes_from_list(ThreadAction::MoveToInbox);
+                    self.change_quietly(&ids, removing, |m, f| m.apply(&ids, ThreadAction::MoveToInbox, f), cx)
                 }
                 MoveCall::Archive(ids) => {
                     let removing = self.removes_from_list(ThreadAction::Archive);

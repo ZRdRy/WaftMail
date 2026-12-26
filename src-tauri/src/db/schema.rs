@@ -513,7 +513,15 @@ fn ensure_perf_aux_schema(conn: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY (thread_id, folder_id, remote_uid)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_archive_origins_expiry ON archive_origins(archived_at);
-         CREATE INDEX IF NOT EXISTS idx_archive_origins_account ON archive_origins(account_id);",
+         CREATE INDEX IF NOT EXISTS idx_archive_origins_account ON archive_origins(account_id);
+         CREATE INDEX IF NOT EXISTS idx_archive_origins_rfc ON archive_origins(account_id,rfc_message_id);
+         -- Local and API messages keep their primary key through a move.
+         CREATE TABLE IF NOT EXISTS archive_positions (
+             message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+             folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+             was_sent INTEGER NOT NULL,
+             was_draft INTEGER NOT NULL
+         ) WITHOUT ROWID;",
     )?;
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;

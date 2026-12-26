@@ -565,6 +565,7 @@ impl Core {
 pub enum ThreadChange {
     Archive,
     Unarchive,
+    MoveToInbox,
     Trash,
     /// Out of the Trash (or spam), back to where each message was.
     Restore,
@@ -596,6 +597,7 @@ impl ThreadChange {
         match self {
             Self::Archive => "archive",
             Self::Unarchive => "unarchive",
+            Self::MoveToInbox => "moveToInbox",
             Self::Trash => "trash",
             Self::Restore => "restore",
             Self::Spam => "spam",

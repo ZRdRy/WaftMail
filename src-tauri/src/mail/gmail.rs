@@ -573,6 +573,9 @@ pub(crate) async fn apply_gmail_action(
         "unstar" => (vec![], vec!["STARRED"]),
         "archive" => (vec![], vec!["INBOX", "TRASH", "SPAM"]),
         // Gmail keeps Sent, Draft and user labels. Trash and Spam are exclusive.
+        "unarchive" if target == Some("spam") => (vec!["SPAM"], vec!["TRASH", "INBOX"]),
+        "unarchive" if target == Some("trash") => (vec!["TRASH"], vec!["SPAM", "INBOX"]),
+        "unarchive" if matches!(target, Some("sent" | "drafts" | "label")) => return Ok(()),
         "notSpam" if target == Some("trash") => (vec!["TRASH"], vec!["SPAM"]),
         "notSpam" if target.is_some() => (vec![], vec!["SPAM"]),
         "unarchive" | "notSpam" => (vec!["INBOX"], vec!["TRASH", "SPAM"]),

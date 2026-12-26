@@ -781,6 +781,7 @@ pub(crate) fn restore_destination(db: &Database, account: &Account, folder_id: &
         (ProviderKind::Outlook, AuthMethod::Oauth) => match role.as_str() {
             "inbox" => None,
             "sent" => Some("sentitems".to_owned()),
+            "spam" => Some("junkemail".to_owned()),
             "trash" => Some("deleteditems".to_owned()),
             "drafts" => Some("drafts".to_owned()),
             "archive" => Some("archive".to_owned()),
@@ -847,7 +848,7 @@ async fn drain_batch(
                 return imap::save_sent_copy(live, db, &account.id, id, moves).await;
             }
             let dest = match payload.target_folder_id.as_deref() {
-                Some(id) if payload.action == "notSpam" && account.provider == ProviderKind::Gmail
+                Some(id) if matches!(payload.action.as_str(), "notSpam" | "unarchive") && account.provider == ProviderKind::Gmail
                     && account.auth_method == AuthMethod::Oauth => {
                     let (_, role) = db.restore_target(&account.id, id)?.ok_or(MISSING_TARGET)?;
                     Some(role)
@@ -855,6 +856,8 @@ async fn drain_batch(
                 Some(id) if payload.action == "notSpam" => {
                     Some(restore_destination(db, account, id)?.ok_or(MISSING_TARGET)?)
                 }
+                Some(id) if payload.action == "unarchive" && account.provider == ProviderKind::Outlook
+                    && account.auth_method == AuthMethod::Oauth => restore_destination(db, account, id)?,
                 Some(id) if payload.action == "restore" => restore_destination(db, account, id)?,
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
                 None => None,
@@ -911,11 +914,13 @@ async fn drain_batch(
 }
 
 pub(crate) fn sent_copy_write(account: &Account) -> DraftWrite<'static> {
-    if account.provider != ProviderKind::CustomImap
-        || account.auth_method != AuthMethod::Password || !uses_imap(account)
-        || imap::is_gmail_host(&account.server_config)
-    {
+    if account.auth_method != AuthMethod::Password || !uses_imap(account) {
         return DraftWrite::Upsert;
+    }
+    // Use the same Message-ID on the wire and in the local Sent row even when
+    // the provider files the SMTP submission itself. Never APPEND a second copy.
+    if account.provider != ProviderKind::CustomImap || imap::is_gmail_host(&account.server_config) {
+        return DraftWrite::ServerFiledSent;
     }
     // Eyou can file the message after SMTP acceptance, too late for an immediate
     // IMAP SEARCH to find it. Match the submission host, even for custom addresses.

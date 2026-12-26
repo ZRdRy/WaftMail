@@ -3466,6 +3466,145 @@ fn outlook_verified_label_survives_reload_without_rebinding_the_saved_account() 
 }
 
 #[test]
+fn archive_round_trip_uses_the_current_imap_row_and_keeps_it_visible() {
+    for role in ["sent", "drafts", "label", "inbox", "spam", "trash"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let original = if role == "label" {
+            db.upsert_folder(&a, "Projects", "Projects", role, None, 20).unwrap()
+        } else {
+            format!("{a}:{role}")
+        };
+        let archive = format!("{a}:archive");
+        let mut mail = source(&a, &original, 10, "roundtrip");
+        mail.in_inbox = role == "inbox";
+        mail.is_sent = role == "sent";
+        mail.is_draft = role == "drafts";
+        mail.is_spam = role == "spam";
+        mail.is_trash = role == "trash";
+        let before = db.upsert_message(mail.clone()).unwrap();
+        for op in act(&db, &before, "archive") {
+            db.complete_pending_op(&op.op_id).unwrap();
+        }
+        db.finish_imap_folder(&original, 10, 8, &[7], &[], &[]).unwrap();
+        let mut archived = source(&a, &archive, 20, "roundtrip");
+        archived.in_inbox = false;
+        let current = db.upsert_message(archived).unwrap();
+        assert_eq!(listed(&db, &a, "archive", None), [current.clone()]);
+        let ops = act(&db, &current, "unarchive");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(payload_of(&ops[0]).target_folder_id.as_ref(), Some(&original), "{role}");
+        assert_eq!(payload_of(&ops[0]).remote_uids, [(db.remote_folder(&a, &archive).unwrap().unwrap(), 7)]);
+        let check = || {
+            assert!(listed(&db, &a, "archive", None).is_empty(), "{role}");
+            assert_eq!(listed(&db, &a, role, Some(&original)), [current.clone()], "{role}");
+            assert_eq!(listed(&db, &a, "inbox", None).len(), usize::from(role == "inbox"));
+        };
+        check();
+        db.complete_pending_op(&ops[0].op_id).unwrap();
+        db.finish_imap_folder(&archive, 20, 8, &[7], &[], &[]).unwrap();
+        check();
+        mail.remote_uid = Some(42);
+        mail.id.push_str("-returned");
+        db.upsert_message(mail).unwrap();
+        check();
+        assert_eq!(db.get_thread_detail(&current).unwrap().unwrap().messages.len(), 1);
+    }
+}
+
+#[test]
+fn archive_round_trip_of_local_sent_mail_never_adds_it_to_inbox() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+    let request = req(&a.id);
+    let mut mail = source(&a.id, "sender:sent", 10, &request.subject);
+    mail.is_sent = true;
+    mail.in_inbox = false;
+    mail.id = format!("{}:local-sent:{}", a.id, uuid::Uuid::new_v4());
+    mail.provider_msg_id = Some(mail.id.clone());
+    mail.remote_uid = None;
+    mail.uid_validity = None;
+    db.save_local_draft(mail, &request, None).unwrap();
+    let thread = listed(&db, &a.id, "sent", None).remove(0);
+    for op in act(&db, &thread, "archive") {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    act(&db, &thread, "unarchive");
+    assert_eq!(listed(&db, &a.id, "sent", None), [thread]);
+    assert!(listed(&db, &a.id, "inbox", None).is_empty());
+    assert!(listed(&db, &a.id, "archive", None).is_empty());
+}
+
+#[test]
+fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origin() {
+    let dir = scratch();
+    let path = dir.join("archive.sqlite");
+    for (index, provider) in [ProviderKind::Gmail, ProviderKind::Outlook].into_iter().enumerate() {
+        let db = Database::open(&path).unwrap();
+        let account = own_account(&db, &format!("sender{index}"), provider, AuthMethod::Oauth);
+        let a = &account.id;
+        let sent = format!("{a}:sent");
+        let mut mail = source(a, &sent, 10, "api");
+        mail.is_sent = true;
+        mail.in_inbox = false;
+        mail.remote_uid = None;
+        mail.uid_validity = None;
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        for op in act(&db, &thread, "archive") {
+            db.complete_pending_op(&op.op_id).unwrap();
+        }
+        if account.provider == ProviderKind::Outlook {
+            mail.folder_id = format!("{a}:archive");
+            mail.is_sent = false;
+            db.upsert_message(mail).unwrap();
+        }
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(listed(&db, a, "archive", None), [thread.clone()]);
+        let ops = act(&db, &thread, "unarchive");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
+        assert_eq!(listed(&db, a, "sent", None), [thread.clone()]);
+        assert!(listed(&db, a, "inbox", None).is_empty());
+        db.complete_pending_op(&ops[0].op_id).unwrap();
+        act(&db, &thread, "archive");
+        let explicit = act(&db, &thread, "moveToInbox");
+        assert_eq!(payload_of(&explicit[0]).target_folder_id, None);
+        assert_eq!(listed(&db, a, "inbox", None), [thread]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn qq_sent_copy_has_one_identity_in_both_sync_orders() {
+    for server_first in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+        let request = req(&a.id);
+        let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+        let uuid = uuid::Uuid::new_v4();
+        remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        remote.is_sent = true;
+        remote.in_inbox = false;
+        let mut local = remote.clone();
+        local.id = format!("{}:local-sent:{uuid}", a.id);
+        local.provider_msg_id = Some(local.id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        let write = crate::mail::sync::sent_copy_write(&a);
+        assert!(matches!(write, crate::db::DraftWrite::ServerFiledSent));
+        if server_first {
+            db.upsert_message(remote.clone()).unwrap();
+        }
+        db.save_local_draft_checked(local, &request, None, write).unwrap();
+        let thread = db.upsert_message(remote).unwrap();
+        assert_eq!(listed(&db, &a.id, "sent", None), [thread.clone()]);
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 1);
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[test]
 fn purge_local_sent_copy_only_until_imap_takes_it_over() {
     let db = Database::open_in_memory().unwrap();
     let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
@@ -4263,6 +4402,10 @@ async fn an_archive_the_server_has_done_is_undone_wherever_the_sync_has_got_to()
         ], "{reached}: {commands:?}");
         assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{reached}");
 
+        if reached == "nothing" {
+            db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();
+            assert_eq!(listed(&db, &a, "sent", None), [thread.clone()], "visible until the new Sent UID arrives");
+        }
         // Undone once. Pressed again with nothing left to undo, it says so.
         if reached == "inbox" {
             db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();

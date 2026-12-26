@@ -766,7 +766,7 @@ pub(crate) async fn apply_graph_action(
         "archive" | "trash" | "spam" | "notSpam" | "unarchive" | "move" | "restore" => Some(
             match action {
                 "move" => target.ok_or("缺少目标文件夹")?,
-                "restore" | "notSpam" => target.unwrap_or("inbox"),
+                "restore" | "notSpam" | "unarchive" => target.unwrap_or("inbox"),
                 "archive" => "archive",
                 "trash" => "deleteditems",
                 "spam" => "junkemail",

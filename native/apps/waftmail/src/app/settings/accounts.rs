@@ -128,7 +128,7 @@ fn review_action(action: &str) -> &'static str {
         "answered" => "已回复",
         "saveSentCopy" => "保存服务器发件副本",
         "archive" => "归档",
-        "unarchive" => "移回收件箱",
+        "unarchive" => "取消归档",
         "notSpam" => "不是垃圾邮件",
         "trash" => "移至废纸篓",
         "spam" => "标为垃圾邮件",

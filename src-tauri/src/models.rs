@@ -820,7 +820,7 @@ pub struct AutoconfigResult {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMutationRequest {
     pub thread_ids: Vec<String>,
-    pub action: String, // "archive" | "unarchive" | "trash" | "restore" | "spam" | "notSpam" | "read" | "unread" | "star" | "unstar" | "snooze" | "unsnooze" | "move"
+    pub action: String, // "archive" | "unarchive" | "moveToInbox" | "trash" | "restore" | "spam" | "notSpam" | "read" | "unread" | "star" | "unstar" | "snooze" | "unsnooze" | "move"
     pub target_folder_id: Option<String>,
     pub snooze_until: Option<i64>,
 }

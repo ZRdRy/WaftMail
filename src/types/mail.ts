@@ -534,6 +534,7 @@ export type FocusArea =
 export type ThreadAction =
   | "archive"
   | "unarchive"
+  | "moveToInbox"
   | "trash"
   | "restore"
   | "spam"

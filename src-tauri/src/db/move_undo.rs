@@ -153,8 +153,13 @@ pub(super) fn remember_confirmed_move(conn: &Connection, op_id: &str) -> Result<
          JOIN folders s ON s.account_id=p.account_id AND s.remote_name=json_extract(r.value,'$[0]')
          JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=s.remote_name
          JOIN messages m ON m.folder_id=s.id AND m.uid_validity=v.value AND m.remote_uid=json_extract(r.value,'$[1]')
-         WHERE p.op_id=?1 AND p.queue='mutation' AND json_extract(p.payload_json,'$.action')='move'
-           AND d.role='label' AND d.id!=s.id AND m.account_id=p.account_id",
+         WHERE p.op_id=?1 AND p.queue='mutation' AND m.account_id=p.account_id
+           AND ((json_extract(p.payload_json,'$.action')='move' AND d.role='label' AND d.id!=s.id)
+             OR (json_extract(p.payload_json,'$.action')='unarchive' AND (
+                 (s.role='archive' AND d.id!=s.id)
+                 -- Before the first pull the queued UID still names the original folder.
+                 -- Only a claimed MOVE by Message-ID actually replaced that UID.
+                 OR (d.id=s.id AND p.state='review' AND json_array_length(p.payload_json,'$.rfc_message_ids')>0))))",
     )
     .and_then(|mut stmt| stmt.execute([op_id]))
     .map_err(|e| e.to_string())?;
@@ -237,7 +242,7 @@ impl Database {
         let mut replay = Vec::new();
         if !matches!(
             req.action.as_str(),
-            "restore" | "unarchive" | "notSpam" | "move"
+            "restore" | "unarchive" | "moveToInbox" | "notSpam" | "move"
         ) {
             return Ok((mutate_threads_in(conn, req, spam)?, replay));
         }
@@ -266,7 +271,7 @@ impl Database {
                         spam != Some(true) && !before.messages.iter().any(|m| m.trash || m.spam)
                     }
                     ("archive", "unarchive") => spam != Some(true) && !before.archived,
-                    ("move", "unarchive") => spam != Some(true) && before.inbox,
+                    ("move", "unarchive") | ("move" | "archive", "moveToInbox") => spam != Some(true) && before.inbox,
                     ("move", "move") => {
                         spam != Some(true)
                             && before.folder.is_some()
