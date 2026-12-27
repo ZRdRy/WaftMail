@@ -3,13 +3,14 @@
 //! this test's IMAP and SMTP servers and works the compose windows as a person would. After
 //! each step it asks this test, which checks what the servers hold:
 //!
-//! - `draft-saved`: ten edits produce one IMAP upload of the final body without sending it;
+//! - `draft-saved`: ten edits produce one IMAP upload with the latest recipients, subject, bodies and file;
 //! - `draft-sent`: the draft reopened and sent: delivered exactly once, with its last text;
 //! - `attachments`: a picked file and a pasted picture arrive byte for byte; the file over
 //!   20 MB and the one removed don't arrive at all;
 //! - `lose-reply`, then `uncertain`: this test drops the reply to the next message; the app
 //!   edits that unconfirmed send only once the user confirms, and sends it once more: two
 //!   copies, the first unconfirmed, and no third;
+//! - `forward-saved`, `forward-discarded`: only the forward is removed, the original stays;
 //! - `archived`: the reply went out with In-Reply-To and its conversation moved to Archive;
 //! - `reject-next`, then `retried`: this test refuses the next message; sent again from the
 //!   draft (发送 pressed twice), it is delivered exactly once;
@@ -24,6 +25,8 @@
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`); the password stays
 //! in memory. The window opens on the screen for the length of the run.
 
+#[path = "../../../crates/waftmail-core/tests/support/draft_revision.rs"]
+mod draft_revision;
 #[path = "../../../crates/waftmail-core/tests/support/mock_servers.rs"]
 #[allow(dead_code)]
 mod mock_servers;
@@ -78,7 +81,7 @@ fn document(seed: u32) -> Vec<u8> {
 fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]) -> Vec<String> {
     let mut wrong = Vec::new();
     let sent = smtp.state.lock().unwrap().messages.clone();
-    if matches!(step, "draft-saved" | "draft-sent") {
+    if matches!(step, "draft-saved" | "draft-sent" | "forward-saved" | "forward-discarded") {
         // Autosave waits for 15 seconds of idle time before scheduling the IMAP upload.
         let timeout = Duration::from_secs(if step == "draft-saved" { 30 } else { 10 });
         let started = std::time::Instant::now();
@@ -87,18 +90,27 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
             let drafts = &state.folder("Drafts").unwrap().messages;
             if step == "draft-saved" && !drafts.is_empty() {
                 let uploads = state.draft_appends.len();
-                let message = MessageParser::default().parse(&drafts[0].raw);
-                let text = message.as_ref().and_then(|msg| msg.body_text(0)).unwrap_or_default();
-                let html = message.as_ref().and_then(|msg| msg.body_html(0)).unwrap_or_default();
-                if uploads != 1 || drafts.len() != 1
-                    || text.trim_end_matches(['\r', '\n']) != "Revision 10."
-                    || html.trim_end_matches(['\r', '\n']) != "<p>Revision 10.</p>"
-                {
-                    wrong.push(format!("after ten edits: {uploads} uploads, {} drafts, text {text:?}, HTML {html:?}", drafts.len()));
+                if uploads != 1 || drafts.len() != 1 || !drafts[0].flags.contains(r"\Draft") {
+                    wrong.push(format!("after ten edits: {uploads} uploads, {} drafts, flags {:?}", drafts.len(), drafts[0].flags));
+                }
+                if let Err(error) = draft_revision::check(&drafts[0].raw, USER, 10, false) {
+                    wrong.push(error);
                 }
                 break;
             }
-            if step == "draft-sent" && drafts.is_empty() {
+            if step == "forward-saved" && !drafts.is_empty() {
+                let forward = MessageParser::default().parse(&drafts[0].raw);
+                if drafts.len() != 1 || !forward.is_some_and(|m| {
+                    m.subject() == Some("Fwd: Budget question") && m.to().is_none() && m.cc().is_none() && m.bcc().is_none()
+                        && m.header_raw("In-Reply-To").is_none() && m.header_raw("References").is_none()
+                        && m.body_text(0).is_some_and(|s| s.contains("For review.") && s.contains("Can we go ahead?"))
+                        && m.body_html(0).is_some_and(|s| s.contains("<blockquote>") && s.contains("Can we go ahead?"))
+                }) {
+                    wrong.push("incorrect forwarded message on IMAP".into());
+                }
+                break;
+            }
+            if matches!(step, "draft-sent" | "forward-discarded") && drafts.is_empty() {
                 break;
             }
             if started.elapsed() > timeout {
@@ -124,11 +136,13 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
             }
         }
         "draft-sent" => {
-            if let Some(m) = once("Draft lifecycle", &mut wrong) {
-                let parsed = MessageParser::default().parse(&m.data).unwrap();
-                let text = parsed.body_text(0).unwrap_or_default().into_owned();
-                if m.rcpt_to != ["dana@example.test"] || text.trim_end_matches(['\r', '\n']) != "Final version." {
-                    wrong.push(format!("the draft went to {:?} saying {text:?}", m.rcpt_to));
+            if let Some(mut m) = once("Draft lifecycle 10", &mut wrong) {
+                m.rcpt_to.sort();
+                if m.mail_from != USER || m.rcpt_to != ["bcc-10@example.test", "cc-10@example.test", "to-10@example.test"] {
+                    wrong.push(format!("the draft went from {} to {:?}", m.mail_from, m.rcpt_to));
+                }
+                if let Err(error) = draft_revision::check(&m.data, USER, 10, true) {
+                    wrong.push(error);
                 }
             }
         }
@@ -161,11 +175,18 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
                 wrong.push(format!("the unconfirmed send reached the server as {confirmed:?}, not once unconfirmed and once sent again"));
             }
         }
+        "forward-saved" | "forward-discarded" => {
+            let state = imap.state.lock().unwrap();
+            if !state.folder("INBOX").unwrap().messages.iter().any(|m| subject_of_raw(&m.raw) == "Budget question") {
+                wrong.push("the forward removed the original from the inbox".into());
+            }
+        }
         "archived" => {
             if let Some(m) = once("Re: Budget question", &mut wrong) {
                 let parsed = MessageParser::default().parse(&m.data).unwrap();
                 let in_reply_to = parsed.header_raw("In-Reply-To").map(|v| v.trim().to_owned());
-                if m.rcpt_to != ["owner@example.test"] || in_reply_to.as_deref() != Some("<budget@example.test>") {
+                if m.rcpt_to != ["owner@example.test"] || in_reply_to.as_deref() != Some("<budget@example.test>")
+                    || parsed.header_raw("References").map(str::trim) != Some("<budget@example.test>") {
                     wrong.push(format!("the reply went to {:?}, In-Reply-To {in_reply_to:?}", m.rcpt_to));
                 }
             }
@@ -258,6 +279,9 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     let tls = TestTls::new();
     let ca = root.join("loopback-ca.pem");
     std::fs::write(&ca, &tls.ca_pem).unwrap();
+    for revision in 1..=10 {
+        std::fs::write(files.join(format!("revision-{revision}.bin")), draft_revision::bytes(revision)).unwrap();
+    }
 
     // The files the run picks and pastes: one to arrive exactly, one over the 20 MB limit, one
     // removed again, and a picture as the clipboard has it.
@@ -351,6 +375,8 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
             "attachments",
             "lose-reply",
             "uncertain",
+            "forward-saved",
+            "forward-discarded",
             "archived",
             "reject-next",
             "retried",
@@ -366,7 +392,7 @@ fn compose_windows_draft_attach_and_send_against_loopback_servers() {
     subjects.sort();
     assert_eq!(
         subjects,
-        ["Attachment bytes", "Draft lifecycle", "Dropped documents", "Re: Budget question", "Retry after failure", "Unconfirmed send", "Unconfirmed send"],
+        ["Attachment bytes", "Draft lifecycle 10", "Dropped documents", "Re: Budget question", "Retry after failure", "Unconfirmed send", "Unconfirmed send"],
         "{log:#?}"
     );
 }
