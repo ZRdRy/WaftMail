@@ -79,6 +79,8 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
     let mut wrong = Vec::new();
     let sent = smtp.state.lock().unwrap().messages.clone();
     if matches!(step, "draft-saved" | "draft-sent") {
+        // Autosave waits for 15 seconds of idle time before scheduling the IMAP upload.
+        let timeout = Duration::from_secs(if step == "draft-saved" { 30 } else { 10 });
         let started = std::time::Instant::now();
         loop {
             let state = imap.state.lock().unwrap();
@@ -88,7 +90,7 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
             if (step == "draft-saved" && saved) || (step == "draft-sent" && drafts.is_empty()) {
                 break;
             }
-            if started.elapsed() > Duration::from_secs(10) {
+            if started.elapsed() > timeout {
                 wrong.push(format!("{step}: unexpected IMAP drafts ({})", drafts.len()));
                 break;
             }
