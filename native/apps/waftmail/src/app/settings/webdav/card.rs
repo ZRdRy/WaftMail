@@ -105,32 +105,34 @@ pub fn switch_row(
                 .child(super::super::view::row_text(t, title, Some(description)))
                 .on_click(move |e, w, cx| label_click(e, w, cx)),
         )
-        .child(
-            div()
-                .id(id)
-                .relative()
-                .flex_none()
-                .w(px(38.))
-                .h(px(22.))
-                .rounded_full()
-                .bg(if on { SWITCH_ON } else { p.control_hover })
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(2.))
-                        .left(px(if on { 18. } else { 2. }))
-                        .size(px(18.))
-                        .rounded_full()
-                        .bg(WHITE)
-                        .shadow(shadows(&[Shadow(0., 1., 3., 0., Rgba { r: 0., g: 0., b: 0., a: 0.28 }, false)])),
-                )
-                .on_click(move |e, w, cx| click(e, w, cx)),
-        )
+        .child(switch(p, id, on).on_click(move |e, w, cx| click(e, w, cx)))
         .into_any_element()
 }
 
+/// The switch of such a row.
+pub fn switch(p: &Palette, id: &'static str, on: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(px(38.))
+        .h(px(22.))
+        .rounded_full()
+        .bg(if on { SWITCH_ON } else { p.control_hover })
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(if on { 18. } else { 2. }))
+                .size(px(18.))
+                .rounded_full()
+                .bg(WHITE)
+                .shadow(shadows(&[Shadow(0., 1., 3., 0., Rgba { r: 0., g: 0., b: 0., a: 0.28 }, false)])),
+        )
+}
+
 /// 28px ghost buttons in 12px text with a trailing glyph (配置指南, 打开隐私与安全性).
-fn small_button(t: &'static Theme, id: impl Into<gpui::ElementId>, label: String, variant: Variant, trailing: Option<&str>, disabled: bool) -> gpui::Stateful<Div> {
+pub fn small_button(t: &'static Theme, id: impl Into<gpui::ElementId>, label: String, variant: Variant, trailing: Option<&str>, disabled: bool) -> gpui::Stateful<Div> {
     press_button(t, id, label, None, variant, Size::Sm, false, Some(8.), disabled)
         .h(px(28.))
         .text_size(px(12.))
@@ -167,7 +169,7 @@ fn hairline(t: &Theme) -> Div {
 
 /// `SettingsCard` (settings/view.rs's `card`, with the snapped line): a row that draws
 /// nothing still gets its line (`<div hidden>`).
-fn card(t: &Theme, p: &Palette, rows: Vec<Option<AnyElement>>) -> Div {
+pub fn card(t: &Theme, p: &Palette, rows: Vec<Option<AnyElement>>) -> Div {
     let mut d = div().flex().flex_col().rounded(px(14.)).bg(p.card).shadow(shadows(&p.card_shadow)).overflow_hidden();
     for (ix, row) in rows.into_iter().enumerate() {
         if ix > 0 {

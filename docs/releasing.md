@@ -32,6 +32,9 @@ macOS 打包使用 Xcode 26 或更新版本编译 `Waft.icon`。DMG 和更新归
 | `APPLE_ID` | 公证使用的 Apple 账户 |
 | `APPLE_PASSWORD` | 该账户的 App 专用密码 |
 | `APPLE_TEAM_ID` | Apple Developer Team ID |
+| `APPLE_PROVISIONING_PROFILE` | `app.waftmail.desktop` 的 Developer ID 描述文件，以 Base64 编码。iCloud 同步要用 |
+
+iCloud 同步是受限的能力，macOS 只允许带着描述文件的 App 使用。在 Apple 开发者网站登记 App 标识 `app.waftmail.desktop`，打开 iCloud（键值存储），再生成一份 Developer ID 描述文件。[打开 App 的能力](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/)需要账户持有人或管理员。没有配置 `APPLE_PROVISIONING_PROFILE` 时照常打包，但 App 里不显示 iCloud 同步的开关，构建记录里会有一条警告。描述文件和 App 或签名证书对不上时停止打包，因为 macOS 不会打开这样的 App。所以换签名证书时，描述文件也要勾选新证书重新生成，两个密钥一起更新。旧版中级证书签发的 Developer ID 证书在 2027 年 2 月 1 日后不能再用来签名，要[换成 G2 证书](https://developer.apple.com/help/account/certificates/replace-developer-id-certificates)。Mac 版和手机版共用 `app.waftmail.sync` 这个位置，要用同一个团队签名。
 
 在仓库的 Actions **Variables** 中配置 `WAFT_UPDATER_PUBLIC_KEY`，使用 Tauri 生成的公钥内容。在 `macos-release` 和 `windows-release` 的 **Secrets** 配置同一把 `TAURI_SIGNING_PRIVATE_KEY`，以及使用私钥密码时的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。正式构建从这组配置启用两平台的签名更新包，发布任务使用公钥验证签名绑定的版本与文件字节。生产私钥由维护者保管和备份。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/#signing-updates)
 

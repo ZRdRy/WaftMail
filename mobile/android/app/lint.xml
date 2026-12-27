@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Spanish and French say "many" from a million on, and "one" for nothing as well: neither is ever counted here. -->
+    <issue id="MissingQuantity" severity="ignore" />
+    <issue id="ImpliedQuantity" severity="ignore" />
+    <!-- Two numbers in one sentence, which the texts shared with the iPhone app keep as it is. -->
+    <issue id="PluralsCandidate" severity="ignore" />
+    <!-- The first letters of a recovery key. -->
+    <issue id="Typos">
+        <ignore regexp="wv1" />
+    </issue>
+    <!-- Tells the mail code which language the texts are in. -->
+    <issue id="Untranslatable">
+        <ignore path="**/language.xml" />
+    </issue>
+    <!-- Drawn once, by the system, while the app starts. -->
+    <issue id="VectorRaster">
+        <ignore path="**/envelope.xml" />
+    </issue>
+    <!-- What a part says comes before how it looks, and some have a better look to begin with than none. -->
+    <issue id="ModifierParameter" severity="ignore" />
+    <!-- How rows glide belongs to a list, not to any modifier. -->
+    <issue id="ModifierFactoryExtensionFunction" severity="ignore" />
+    <!-- The mail code is built for 64-bit ARM only. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+    <!-- It is only made here, never from a layout file. -->
+    <issue id="ViewConstructor">
+        <ignore path="**/PhotoGrid.kt" />
+    </issue>
+    <!-- The model lives as long as the app, and so does the context it has. -->
+    <issue id="StaticFieldLeak">
+        <ignore path="**/AppModel.kt" />
+    </issue>
+</lint>

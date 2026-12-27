@@ -57,6 +57,20 @@ pub(crate) mod native {
         SetupRequest { url, username, password, passphrase, certificate }
     }
 
+    /// A mailbox as account sync describes it: its address, how it signs in and its servers.
+    /// `None` for the sample mailbox and for one that account sync would not take.
+    pub(crate) fn mailbox_profile(account: &crate::models::Account) -> Option<serde_json::Value> {
+        let profile = super::Profile::from_account(account, Default::default()).filter(super::Profile::validate)?;
+        serde_json::to_value(profile).ok()
+    }
+
+    /// The other way round: a new account for this device, waiting for its sign-in. `None` if
+    /// it is no mailbox that account sync would take.
+    pub(crate) fn mailbox_account(profile: serde_json::Value) -> Option<crate::models::Account> {
+        let profile: super::Profile = serde_json::from_value(profile).ok()?;
+        profile.validate().then(|| profile.disconnected_account())
+    }
+
     /// A choice of 保留本机 (`local`) or 保留网盘 (`cloud`).
     pub(crate) fn choice(local: bool) -> Choice {
         if local { Choice::Local } else { Choice::Cloud }

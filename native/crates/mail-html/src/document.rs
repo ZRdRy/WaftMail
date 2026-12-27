@@ -20,6 +20,7 @@ use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
 
+use crate::dark::DarkMail;
 use crate::frame::{FrameTheme, PRESENTATIONAL_SUPPLEMENT};
 use crate::net::{MailNetProvider, RemoteFetcher, ResourcePolicy};
 use crate::selection::{Granularity, Model, Pos, Rect, SelectionState, TextFlavor};
@@ -129,6 +130,8 @@ pub struct MailDocument {
     layout_dirty: bool,
     /// Dark layer 2 still to apply at the first layout: whether the mail declares a dark scheme.
     dark_layer2: Option<bool>,
+    /// What the dark reader knows of the body, see [`Self::darken`].
+    dark: Option<DarkMail>,
     /// The selection axis of the current layout, built when first needed.
     model: RefCell<Option<Arc<Model>>>,
     selection: Option<SelectionState>,
@@ -208,6 +211,7 @@ impl MailDocument {
             scene: None,
             layout_dirty: true,
             dark_layer2: None,
+            dark: None,
             model: RefCell::new(None),
             selection: None,
             selection_color: selection_color(options.appearance),
@@ -222,13 +226,23 @@ impl MailDocument {
         }
     }
 
-    /// Applies layer 2 of the dark-dimmed reader (`applyDarkLuminanceInversion`, see
-    /// [`crate::dark`]) to this document: for a document built from
-    /// [`crate::mail_frame_document`] with [`FrameTheme::DarkDimmed`], with
-    /// `declares_dark_scheme` from the sanitizer. Call it once, before the first
-    /// [`layout`](Self::layout): it runs there, when styles are resolved for the reading
-    /// column at zoom 1, as the WebView reader runs it once the frame has loaded and before it
-    /// fits the body to the column. Like the reader, it does nothing for an empty body.
+    /// Makes this the dark-dimmed reader: the mail turns dark, and its words light (see
+    /// [`crate::dark`]). For a document built from [`crate::mail_frame_document`] with
+    /// [`FrameTheme::DarkDimmed`]. Call it once, before the first [`layout`](Self::layout): the
+    /// colours are read and changed there, and again at every later one, as pictures come in.
+    pub fn darken(&mut self) {
+        self.dark = Some(DarkMail::default());
+        self.layout_dirty = true;
+        self.scene = None;
+    }
+
+    /// Applies layer 2 of the WebView reader's dark mode (`applyDarkLuminanceInversion`, see
+    /// [`crate::dark`]) to this document: for one built with
+    /// [`crate::dark::transform_html_for_dark_mode`], with `declares_dark_scheme` from the
+    /// sanitizer. Call it once, before the first [`layout`](Self::layout): it runs there, when
+    /// styles are resolved for the reading column at zoom 1, as the WebView reader runs it once
+    /// the frame has loaded and before it fits the body to the column. Like that reader, it does
+    /// nothing for an empty body.
     pub fn apply_dark_luminance_inversion(&mut self, declares_dark_scheme: bool) {
         self.dark_layer2 = Some(declares_dark_scheme);
         self.layout_dirty = true;
@@ -300,21 +314,19 @@ impl MailDocument {
         let has_content = self.doc.find_body_node().is_some_and(|body| !body.children.is_empty());
         match self.dark_layer2.take().filter(|_| has_content) {
             Some(declares_dark_scheme) => {
-                // Dark layer 2 reads and edits computed colours only. When no style sheet can
-                // style the body differently at another viewport height, styles alone are
-                // resolved before it (at the viewport the layout starts from) and the body is
-                // laid out once, after it, instead of before and again after.
-                if self.styles_may_depend_on_height() {
-                    self.resolve_autosized(column, 1.0);
-                } else {
-                    self.resolve_styles_only(column);
-                }
+                self.resolve_styles_first(column);
                 crate::perf::time("waft:dark-layer2", || {
                     crate::dark::apply_dark_luminance_inversion(&mut self.doc, declares_dark_scheme, false)
                 });
                 self.resolve_autosized(column, 1.0);
             }
-            None => self.resolve_autosized(column, 1.0),
+            None => match self.dark.take() {
+                Some(mut dark) => {
+                    self.resolve_dark(&mut dark, column);
+                    self.dark = Some(dark);
+                }
+                None => self.resolve_autosized(column, 1.0),
+            },
         }
         // `keepWideTablesReachable`: a wide table is not cut off by an ancestor, nor pushed
         // past the start of the scroll area by a centring flex parent.
@@ -388,6 +400,36 @@ impl MailDocument {
             self.viewport.1
         } else {
             1.0
+        }
+    }
+
+    /// Resolves the styles of a body whose colours are read and changed before it is laid out.
+    /// When no style sheet can style it differently at another viewport height, that is done at
+    /// the viewport the layout starts from, and the body is laid out once, afterwards, instead of
+    /// before and again after.
+    fn resolve_styles_first(&mut self, column: f32) {
+        if self.styles_may_depend_on_height() {
+            self.resolve_autosized(column, 1.0);
+        } else {
+            self.resolve_styles_only(column);
+        }
+    }
+
+    /// Lays out the body of the dark-dimmed reader. What only shows in a place on the page, such
+    /// as a picture behind words, is seen to once that is known.
+    fn resolve_dark(&mut self, dark: &mut DarkMail, column: f32) {
+        if dark.is_new() {
+            self.resolve_styles_first(column);
+            crate::perf::time("waft:dark", || dark.paint(&mut self.doc, false));
+            self.resolve_autosized(column, 1.0);
+            if !dark.needs_places() {
+                return;
+            }
+        } else {
+            self.resolve_autosized(column, 1.0);
+        }
+        if crate::perf::time("waft:dark", || dark.paint(&mut self.doc, true)) {
+            self.resolve_autosized(column, 1.0);
         }
     }
 

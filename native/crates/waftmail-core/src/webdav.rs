@@ -24,7 +24,7 @@
 //!
 //! The commands tell the interface what changed with events ([`crate::MailEvent::Other`]):
 //! [`ACCOUNT_SYNC_CHANGED`] (`true` when accounts or their settings changed: read them again),
-//! [`MAIL_CREDENTIAL_SYNC_CHANGED`] and, on macOS, [`LOCAL_NETWORK_WAITING`].
+//! [`MAIL_CREDENTIAL_SYNC_CHANGED`] and, on macOS and iOS, [`LOCAL_NETWORK_WAITING`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -265,14 +265,14 @@ where
 }
 
 /// What the desktop's `run()` sets up for account sync: the state its commands share, the
-/// window's link for macOS's local network prompt and, with `background`, the automatic sync.
+/// window's link for the local network prompt and, with `background`, the automatic sync.
 /// Called once per data directory, by [`Core::start_mail`] or [`Core::start_account_sync`].
 pub(crate) fn start(app: &tauri::AppHandle, db: &crate::db::Database, background: bool) {
     if !app.manage(AccountSyncRunning) {
         return;
     }
     app.manage(sync::WebDavSync::default());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     crate::local_network::setup(app);
     if background {
         tauri::async_runtime::spawn(sync::background(app.clone(), db.clone()));

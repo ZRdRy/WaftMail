@@ -1,0 +1,54 @@
+[package]
+name = "waft-core"
+version = "0.1.0"
+description = "Waft's mail code (native/crates/waftmail-core) as a static library for the iPhone app: JSON calls and events over a small C interface"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# A workspace of its own: Xcode builds it with the app (scripts/build-core.sh). Cargo.lock keeps
+# the versions native/Cargo.lock pins.
+[workspace]
+
+[lib]
+name = "waft_core"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# The fictional mailbox `waft_start` opens with `demo: true` (src/demo.rs, ../Fixtures), and a
+# folder instead of iCloud (WAFT_TEST_ICLOUD_DIR). Debug builds of the app only: without it
+# neither the code nor its texts are in the library.
+demo = ["waftmail-core/sample-mail", "waftmail-core/test-icloud", "dep:chrono"]
+
+[dependencies]
+waftmail-core = { path = "../../../native/crates/waftmail-core" }
+# The mail code's runtime, whose threads every call runs on.
+waftmail-host = { path = "../../../native/crates/waftmail-host" }
+base64 = "0.22"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Plain text from an HTML body, as the mail code makes it.
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+# The mail sanitizer, compiled from native/crates/mail-html/src/sanitize.
+html5ever = "0.40"
+regex = "1"
+unicode-segmentation = "1"
+url = "2"
+tokio = { version = "1", features = ["time"] }
+chrono = { version = "0.4", optional = true }
+
+[dev-dependencies]
+# The tests read the fictional mailbox, so plain `cargo test` compiles it in.
+waft-core = { path = ".", features = ["demo"] }
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

@@ -1,0 +1,43 @@
+[versions]
+# The app runs on Android 10 and later.
+minSdk = "29"
+compileSdk = "37"
+targetSdk = "37"
+ndk = "28.2.13676358"
+
+agp = "9.5.3"
+kotlin = "2.5.0"
+composeBom = "2026.12.00"
+activity = "1.13.1"
+window = "1.5.1"
+core = "1.20.0"
+profileinstaller = "1.4.1"
+serialization = "1.13.0"
+coroutines = "1.11.0"
+benchmark = "1.5.0"
+uiautomator = "2.4.1"
+junit = "4.13.2"
+androidxTest = "1.7.0"
+
+[libraries]
+kotlin-gradle = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-animation = { module = "androidx.compose.animation:animation" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+core = { module = "androidx.core:core-ktx", version.ref = "core" }
+window = { module = "androidx.window:window", version.ref = "window" }
+profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+junit = { module = "junit:junit", version.ref = "junit" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTest" }
+benchmark-macro = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+uiautomator = { module = "androidx.test.uiautomator:uiautomator", version.ref = "uiautomator" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-test = { id = "com.android.test", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

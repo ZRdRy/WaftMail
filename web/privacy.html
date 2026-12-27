@@ -1,0 +1,915 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>隐私政策 · Waft Privacy Policy</title>
+    <meta
+      name="description"
+      content="Waft 没有自己的服务器：邮件在你的设备和邮箱服务商之间直接收发。这一页写明 Waft 会用到哪些数据、什么时候联网、发给谁，以及怎么删除。What Waft handles, when it goes online, who receives what, and how to delete it."
+    />
+    <meta name="theme-color" content="#0a2fd6" />
+    <link rel="canonical" href="https://waftmail.app/privacy.html" />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="apple-touch-icon" href="./icon-128.png" />
+    <script>
+      // Both languages are in the page. Before the first paint, pick the one to show: the one the
+      // address asks for (#zh, #en, or a section of either), then the visitor's own choice.
+      (function () {
+        var asked = /^#(zh|en)\b/.exec(location.hash);
+        var lang = asked && asked[1];
+        try { lang = lang || localStorage.getItem("waft-lang"); } catch (e) {}
+        lang = lang || ((navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en");
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.documentElement.classList.add("js");
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="sky">
+      <svg class="wind" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <!-- The wind only rises to the right of the words. -->
+          <linearGradient id="w" gradientUnits="userSpaceOnUse" x1="560" x2="1480">
+            <stop offset="0" stop-color="#fff" stop-opacity="0" />
+            <stop offset="0.55" stop-color="#fff" stop-opacity="0.55" />
+            <stop offset="1" stop-color="#fff" stop-opacity="0.05" />
+          </linearGradient>
+          <linearGradient id="p" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="#fff" />
+            <stop offset="1" stop-color="#dfeaff" />
+          </linearGradient>
+          <symbol id="l" viewBox="0 0 64 44">
+            <rect width="64" height="44" rx="5" fill="url(#p)" />
+            <path d="M2 4 L29 25 Q32 27.4 35 25 L62 4" fill="none" stroke="#1a78f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          </symbol>
+        </defs>
+        <g class="gusts" fill="none" stroke="url(#w)" stroke-linecap="round">
+          <path stroke-width="2.4" d="M-40 250 C 240 150, 460 330, 760 250 S 1230 120, 1500 230" />
+          <path stroke-width="1.2" d="M-40 300 C 260 220, 520 380, 820 280 S 1260 200, 1500 300" />
+          <path stroke-width="1.6" d="M-40 130 C 300 210, 620 30, 930 130 S 1300 230, 1500 110" />
+        </g>
+      </svg>
+      <svg class="mail" aria-hidden="true"><use href="#l" /></svg>
+      <svg class="mail" aria-hidden="true"><use href="#l" /></svg>
+      <svg class="mail" aria-hidden="true"><use href="#l" /></svg>
+      <svg class="mail" aria-hidden="true"><use href="#l" /></svg>
+      <svg class="mail" aria-hidden="true"><use href="#l" /></svg>
+
+      <nav class="bar" aria-label="Waft">
+        <a class="brand" href="/">
+          <img src="./icon-128.png" width="30" height="30" alt="" />
+          <span lang="en">Waft</span>
+        </a>
+        <button class="lang" type="button" data-lang-toggle hidden></button>
+        <span class="both"><a href="#zh" lang="zh-CN">中文</a> <a href="#en" lang="en">English</a></span>
+      </nav>
+
+      <div class="title" lang="zh-CN">
+        <h1>隐私政策</h1>
+        <p class="lead">Waft 没有自己的服务器。邮件在你的设备和邮箱服务商之间直接收发，我们收不到，也看不到。</p>
+        <p class="when">更新于 2026 年 12 月 26 日</p>
+      </div>
+      <div class="title" lang="en">
+        <h1>Privacy Policy</h1>
+        <p class="lead">
+          Waft has no servers of its own. Mail travels directly between your device and your mail provider. We never
+          receive it and cannot read it.
+        </p>
+        <p class="when">Updated 26 December 2026</p>
+      </div>
+    </header>
+
+    <main>
+      <article id="zh" lang="zh-CN">
+        <nav class="toc" aria-label="目录">
+          <a href="#zh-short">先看这几条</a>
+          <a href="#zh-scope">适用范围</a>
+          <a href="#zh-collect">我们收集什么</a>
+          <a href="#zh-device">设备上的数据</a>
+          <a href="#zh-online">什么时候联网，发给谁</a>
+          <a href="#zh-services">第三方服务</a>
+          <a href="#zh-permissions">iPhone 上的权限</a>
+          <a href="#zh-android">安卓上的权限</a>
+          <a href="#zh-delete">保存与删除</a>
+          <a href="#zh-google">Google 用户数据</a>
+          <a href="#zh-agent">让其他程序读邮件</a>
+          <a href="#zh-children">儿童</a>
+          <a href="#zh-site">这个网站</a>
+          <a href="#zh-changes">政策变更</a>
+          <a href="#zh-contact">联系我们</a>
+        </nav>
+
+        <div class="text">
+          <section id="zh-short" class="short">
+            <h2>先看这几条</h2>
+            <ul>
+              <li><strong>我们不收集你的数据。</strong>用 Waft 不需要注册账号。App 里没有统计、广告、跟踪和崩溃上报。</li>
+              <li><strong>邮件存在你自己的设备上。</strong>搜索和可疑邮件的风险判断都在设备上完成，密码由系统的钥匙串或加密功能保管。</li>
+              <li><strong>AI 默认关闭。</strong>打开时用你自己的密钥，或电脑上的本地模型。文字从你的设备直接发给你选的服务。</li>
+              <li><strong>翻译点了才发。</strong>默认交给 Google 翻译，可以换成别的服务。</li>
+              <li><strong>有几件事会自动联网。</strong>加载邮件里的图片、核对发件人的域名、电脑版检查更新，下面逐项写明。</li>
+            </ul>
+          </section>
+
+          <section id="zh-scope">
+            <h2>适用范围</h2>
+            <p>
+              Waft 是一款开源邮件客户端，<a href="https://github.com/peng2132/WaftMail">代码公开在 GitHub</a>。下文的“我们”指 Waft
+              的开发者。这份政策适用于 iPhone、iPad、安卓、macOS、Windows 和 Linux 上的 Waft，以及 waftmail.app 网站。你的邮箱服务商，以及你自己选用的翻译、AI
+              和网盘服务，按各自的隐私政策处理数据。
+            </p>
+          </section>
+
+          <section id="zh-collect">
+            <h2>我们收集什么</h2>
+            <p>
+              App 不会把任何数据发给我们。我们没有接收邮件、账号或使用记录的服务器，所以也没有可以出售、拿去做广告或训练模型的数据。
+            </p>
+            <p>
+              只有你主动联系我们时，我们才会收到你的信息。你写信到 support@waftmail.app，我们会看到你的邮箱地址和来信内容，只用来回复你和解决问题。GitHub
+              上的问题反馈是公开的，请不要贴邮件正文和账号信息。
+            </p>
+          </section>
+
+          <section id="zh-device">
+            <h2>Waft 在设备上处理哪些数据</h2>
+            <dl>
+              <div>
+                <dt>账号</dt>
+                <dd>邮箱地址、显示名称、服务器设置，以及登录用的密码、应用专用密码或授权令牌。用来连接你的邮箱。</dd>
+              </div>
+              <div>
+                <dt>邮件</dt>
+                <dd>邮件、附件、文件夹、标签和草稿。用来显示、搜索、整理和发送。</dd>
+              </div>
+              <div>
+                <dt>由邮件得来的内容</dt>
+                <dd>联系人、待办、稍后提醒和译文。联系人来自往来邮件，或你导入的 CSV 文件。Waft 不读取手机通讯录。</dd>
+              </div>
+              <div>
+                <dt>设置</dt>
+                <dd>外观、通知、签名、模板，以及你填写的 AI 和翻译密钥。</dd>
+              </div>
+            </dl>
+            <p>
+              这些都保存在你的设备上。密码、令牌和密钥存放在 Apple 钥匙串、Windows 的凭据存储与系统加密，或 Linux 的 Secret Service
+              里。安卓版用系统密钥库（Keystore）里的密钥把它们加密后保存。邮件数据库没有另外加密，由设备的锁屏密码和系统的磁盘加密保护。“应用锁”只锁住界面，不加密数据。
+            </p>
+          </section>
+
+          <section id="zh-online">
+            <h2>什么时候联网，发给谁</h2>
+            <p>下面每一项都从你的设备直接发给对方，不经过我们。和任何网络连接一样，对方会看到你的 IP 地址。</p>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">做什么</th>
+                  <th scope="col">什么时候</th>
+                  <th scope="col">发出什么，发给谁</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">收发邮件离不开的</th>
+                </tr>
+                <tr>
+                  <th scope="row">收信和发信</th>
+                  <td data-label="什么时候">添加邮箱之后，自动进行</td>
+                  <td data-label="发出什么，发给谁">
+                    登录凭据，以及你发送或改动的邮件，发给你的邮箱服务商，全程加密传输。用网页登录 Google 或 Microsoft
+                    邮箱时，Waft 只拿到授权令牌，看不到密码。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">查找服务器设置</th>
+                  <td data-label="什么时候">添加 Waft 不认识的邮箱域名时</td>
+                  <td data-label="发出什么，发给谁">
+                    只有 @ 后面的域名。查询这个域名自己的网站、Thunderbird 的公开配置库，以及系统、Cloudflare 和阿里的 DNS。
+                  </td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">默认会发生的</th>
+                </tr>
+                <tr>
+                  <th scope="row">邮件里的图片</th>
+                  <td data-label="什么时候">打开带图片的邮件时。垃圾邮件和判为危险的邮件除外</td>
+                  <td data-label="发出什么，发给谁">
+                    向图片所在的网站取图，对方能知道图片被打开过。Waft 不带 Cookie，并先拦下已知的跟踪图片。可以在设置里打开“阻止远程图片”。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">核对发件人</th>
+                  <td data-label="什么时候">打开邮件、查看安全详情，或收到带登录链接的邮件时，按需查询</td>
+                  <td data-label="发出什么，发给谁">
+                    只有发件人和签名用的域名，发给 Cloudflare 的 DNS 服务，备用 Google DNS。不含邮件内容和你的地址。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">邮箱图标</th>
+                  <td data-label="什么时候">你的邮箱用的是自己的域名时</td>
+                  <td data-label="发出什么，发给谁">向这个域名的网站取一次图标。</td>
+                </tr>
+                <tr>
+                  <th scope="row">检查更新</th>
+                  <td data-label="什么时候">macOS 和 Windows 版，启动后和每小时一次</td>
+                  <td data-label="发出什么，发给谁">
+                    当前版本号，发给 GitHub，有新版本时从那里下载。iPhone 和 iPad 版由 App Store 更新。安卓版不会自己检查，新版本在 waftmail.app 下载。
+                  </td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">你打开或点下才会发生的</th>
+                </tr>
+                <tr>
+                  <th scope="row">翻译</th>
+                  <td data-label="什么时候">你点翻译，或打开了自动翻译</td>
+                  <td data-label="发出什么，发给谁">
+                    邮件的主题和正文，或你选中的文字，加上目标语言。默认发给 Google 翻译，可以换成 Microsoft 翻译、DeepL、Azure、你的 AI
+                    服务或你自己的地址。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">AI 助手</th>
+                  <td data-label="什么时候">默认关闭。配置好服务，并使用对应功能时</td>
+                  <td data-label="发出什么，发给谁">
+                    发给你选的服务：DeepSeek、OpenAI、Anthropic、Google Gemini、OpenRouter、硅基流动，或你填的地址。电脑版也可以用本机的
+                    Ollama，文字不离开电脑。
+                    <ul>
+                      <li>回信：最近最多 4 封往来邮件的姓名、地址、主题和正文。</li>
+                      <li>写信和润色：主题和整篇草稿。</li>
+                      <li>提问：你选中的文字和问题，可能包括整封邮件。</li>
+                      <li>提取待办：邮件的主题和正文。打开自动提取后，新的未读来信会自动发送。</li>
+                      <li>复核可疑邮件：发件域名、隐去敏感内容的主题和摘录、链接域名。第一次会先征求你的同意。</li>
+                    </ul>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">来信整理（决策模型）</th>
+                  <td data-label="什么时候">默认关闭。打开后，收到新邮件时自动进行</td>
+                  <td data-label="发出什么，发给谁">
+                    隐去敏感内容的发件人名称、主题和摘录，以及相关域名，发给 TypeSafe、阿里云、腾讯云或你填的地址。发信前的附件检查会发送草稿的主题和正文开头。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">iCloud 同步</th>
+                  <td data-label="什么时候">默认关闭。用于 iPhone、iPad 和支持它的 Mac 版</td>
+                  <td data-label="发出什么，发给谁">
+                    邮箱（含签名和登录凭据）、模板、待办、稍后提醒、设备名称和部分设置（含 AI
+                    与翻译密钥），存进你自己的 iCloud。内容先在设备上加密，密钥只通过 iCloud
+                    钥匙串在你的设备间传递。邮件、附件、草稿和联系人不同步。没打开时，欢迎页和备份页会查看 iCloud 里有没有可以带回的数据。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">WebDAV 同步</th>
+                  <td data-label="什么时候">默认关闭</td>
+                  <td data-label="发出什么，发给谁">
+                    邮箱地址、服务器设置、名称和签名，用你定的同步密码加密后，存进你自己的网盘或 NAS。不含邮件和密码。密码备份要另外打开，由你挑选邮箱。
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">退订</th>
+                  <td data-label="什么时候">你点退订时</td>
+                  <td data-label="发出什么，发给谁">
+                    向发件方给出的退订地址发一次请求，或打开对方的网页、准备一封退订邮件。
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="note">“隐去敏感内容”指发送前把网址、邮箱地址、四位以上的数字和长串字符换成“[已隐去]”。</p>
+          </section>
+
+          <section id="zh-services">
+            <h2>第三方服务</h2>
+            <p>
+              Waft 只联系上面列出的服务，不接入广告网络、统计工具或数据中介。各项服务按自己的隐私政策处理收到的数据。如果你不认可某项服务的政策，不开启对应功能就好，其余功能照常使用。
+            </p>
+            <p class="links">
+              <a href="https://policies.google.com/privacy">Google</a>
+              <a href="https://www.microsoft.com/privacy/privacystatement">Microsoft</a>
+              <a href="https://www.apple.com/legal/privacy/">Apple</a>
+              <a href="https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/">Cloudflare DNS</a>
+              <a href="https://developers.google.com/speed/public-dns/privacy">Google DNS</a>
+              <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a>
+              <a href="https://www.deepl.com/privacy">DeepL</a>
+              <a href="https://cdn.deepseek.com/policies/zh-CN/deepseek-privacy-policy.html">DeepSeek</a>
+              <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>
+              <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>
+              <a href="https://openrouter.ai/privacy">OpenRouter</a>
+              <a href="https://docs.siliconflow.cn/cn/legals/privacy-policy">硅基流动</a>
+              <a href="https://typesafe.ai/privacy">TypeSafe</a>
+              <a href="https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-privacy-policy">阿里云</a>
+              <a href="https://cloud.tencent.com/document/product/301/11470">腾讯云</a>
+            </p>
+          </section>
+
+          <section id="zh-permissions">
+            <h2>iPhone 和 iPad 上的权限</h2>
+            <dl>
+              <div>
+                <dt>通知</dt>
+                <dd>
+                  有新邮件时提醒你。通知在手机上生成，不经过推送服务器。默认显示发件人、主题、开头几句和验证码，可以在设置里关掉“显示邮件内容”。
+                </dd>
+              </div>
+              <div>
+                <dt>相机</dt>
+                <dd>拍照或扫描文件，加到邮件附件里。</dd>
+              </div>
+              <div>
+                <dt>照片（仅添加）</dt>
+                <dd>把邮件里的图片存进相册。选照片当附件时用系统的选择器，Waft 只拿到你选的那几张。</dd>
+              </div>
+              <div>
+                <dt>面容 ID</dt>
+                <dd>打开 App 时确认是你本人。验证由系统完成，Waft 拿不到面容数据。</dd>
+              </div>
+              <div>
+                <dt>本地网络</dt>
+                <dd>连接你家里或公司内网的邮件服务器和网盘。</dd>
+              </div>
+              <div>
+                <dt>后台刷新</dt>
+                <dd>离开 App 后，在系统允许时直接从邮箱服务商收信。</dd>
+              </div>
+            </dl>
+            <p>
+              这些都可以拒绝，也可以随时在系统设置里关掉，其余功能照常使用。Waft 不请求通讯录、麦克风、日历、定位和跟踪权限，剪贴板只在你粘贴时读取。
+            </p>
+          </section>
+
+          <section id="zh-android">
+            <h2>安卓上的权限</h2>
+            <dl>
+              <div>
+                <dt>通知</dt>
+                <dd>
+                  有新邮件时提醒你。通知在手机上生成，不经过推送服务器。默认显示发件人、主题、开头几句和验证码，可以在设置里关掉“显示邮件内容”。
+                </dd>
+              </div>
+              <div>
+                <dt>闹钟和提醒</dt>
+                <dd>让“稍后处理”的邮件在你选的时间准时回来。不允许时可能会晚一些。</dd>
+              </div>
+              <div>
+                <dt>指纹和面容</dt>
+                <dd>打开 App 时确认是你本人。验证由系统完成，Waft 拿不到指纹和面容数据。</dd>
+              </div>
+              <div>
+                <dt>本地网络</dt>
+                <dd>连接你家里或公司内网的邮件服务器和网盘。</dd>
+              </div>
+              <div>
+                <dt>后台运行</dt>
+                <dd>离开 App 后，在系统允许时直接从邮箱服务商收信，并把正在发的信发完。</dd>
+              </div>
+            </dl>
+            <p>
+              通知、闹钟和本地网络可以拒绝，也可以随时在系统设置里关掉，其余功能照常使用。安卓版不请求相机、照片、存储、通讯录、麦克风、日历和定位权限：拍照交给系统相机，照片和文件用系统的选择器来选，Waft
+              只拿到你选的那几个。剪贴板只在你粘贴时读取。
+            </p>
+          </section>
+
+          <section id="zh-delete">
+            <h2>保存多久，怎么删除</h2>
+            <p>邮件和其他数据会一直留在你的设备上，直到你删除。译文保留 30 天。</p>
+            <ul class="plain">
+              <li>
+                <strong>移除邮箱：</strong>在 Waft 的设置里移除后，这个邮箱在设备上的邮件、草稿、附件、待办、译文和登录凭据会一起删除。服务器上的邮件不受影响。
+              </li>
+              <li><strong>需要你另外处理的：</strong>你另存的文件、导入的联系人、填写的 AI 和翻译密钥，以及 WebDAV 网盘上的加密备份。</li>
+              <li>
+                <strong>iCloud 里的数据：</strong>在同步打开时，点“删除 iCloud 里的数据”，内容会从 iCloud
+                删除，所有设备停止同步。只关闭同步，不会删除已经存进去的内容。
+              </li>
+              <li>
+                <strong>撤销授权：</strong>可以在
+                <a href="https://myaccount.google.com/connections">Google 账号的第三方连接</a>或
+                <a href="https://account.live.com/consent/Manage">Microsoft 的授权管理</a>里撤销 Waft
+                的访问权限。工作或学校账号的权限可能由组织管理。
+              </li>
+              <li>
+                <strong>删除 App：</strong>请先在 Waft 里移除邮箱，这样登录凭据也会清掉。iPhone 和 iPad 上，邮件和设置会随 App 一起删除。安卓上，所有数据连同登录凭据都会随 App 一起删除。电脑版卸载后，如果应用数据文件夹
+                <code>app.waftmail.desktop</code> 还在，可以手动删除。
+              </li>
+              <li><strong>我们这里：</strong>我们没有你的 App 数据，所以没有需要替你删除的记录。如果你给我们写过信，可以随时要求删掉。</li>
+            </ul>
+          </section>
+
+          <section id="zh-google">
+            <h2>Google 用户数据</h2>
+            <p>
+              连接 Gmail 时，Waft 用 Gmail 的数据来显示、搜索、整理和发送邮件，也就是你在 App
+              里看到的这些功能。数据留在你的设备上，只有在你使用翻译、AI 或上面列出的其他功能时，才会按所列范围发给对应的服务。我们收不到这些数据，不会把它用于广告、出售，或用来开发、改进和训练
+              AI 模型。
+            </p>
+            <p>
+              Waft 对从 Google API 获得的信息的使用，以及向其他应用的转移，遵循
+              <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API 服务用户数据政策</a>，包括其中的有限使用要求。
+            </p>
+          </section>
+
+          <section id="zh-agent">
+            <h2>让其他程序读邮件</h2>
+            <p>
+              电脑版可以让本机上的 AI 助手或其他程序读取你选定的邮箱，默认关闭。打开后，以当前系统用户运行的程序可以在 Waft
+              运行时搜索和阅读这些邮箱，看到附件名称，但读不到附件内容，也不能代你发信。让它们存回信草稿，需要再打开一个开关。它们怎样使用读到的内容，由它们自己决定，请只在信任它们时打开。
+            </p>
+          </section>
+
+          <section id="zh-children">
+            <h2>儿童</h2>
+            <p>Waft 不是为儿童设计的。我们不收集任何人的个人信息，也包括儿童。</p>
+          </section>
+
+          <section id="zh-site">
+            <h2>这个网站</h2>
+            <p>
+              waftmail.app 没有统计代码、广告和 Cookie。你选的语言只记在浏览器里。首页会向 GitHub 查询最新版本号。和访问任何网站一样，托管服务商和 GitHub
+              会看到你的 IP 地址和浏览器类型。网站上的演示全是虚构邮件，你在里面输入的内容不会离开这个页面。
+            </p>
+          </section>
+
+          <section id="zh-changes">
+            <h2>政策变更</h2>
+            <p>
+              有改动时，我们会更新这一页和页首的日期。每次修改都能在
+              <a href="https://github.com/peng2132/WaftMail/commits/main/web/privacy.html">GitHub 的修改记录</a>里查到。
+            </p>
+          </section>
+
+          <section id="zh-contact">
+            <h2>联系我们</h2>
+            <p>
+              隐私问题请写信到 <a href="mailto:support@waftmail.app">support@waftmail.app</a>。安全漏洞请走
+              <a href="https://github.com/peng2132/WaftMail/security">GitHub 的私密报告渠道</a>，不要在公开问题里贴账号信息或邮件内容。
+            </p>
+          </section>
+        </div>
+      </article>
+
+      <article id="en" lang="en">
+        <nav class="toc" aria-label="Contents">
+          <a href="#en-short">In short</a>
+          <a href="#en-scope">What this covers</a>
+          <a href="#en-collect">What we collect</a>
+          <a href="#en-device">Data on your device</a>
+          <a href="#en-online">When Waft goes online</a>
+          <a href="#en-services">Third-party services</a>
+          <a href="#en-permissions">iPhone permissions</a>
+          <a href="#en-android">Android permissions</a>
+          <a href="#en-delete">Keeping and deleting</a>
+          <a href="#en-google">Google user data</a>
+          <a href="#en-agent">Other programs</a>
+          <a href="#en-children">Children</a>
+          <a href="#en-site">This website</a>
+          <a href="#en-changes">Changes</a>
+          <a href="#en-contact">Contact</a>
+        </nav>
+
+        <div class="text">
+          <section id="en-short" class="short">
+            <h2>In short</h2>
+            <ul>
+              <li>
+                <strong>We don’t collect your data.</strong> There is no Waft account to create. The app contains no analytics,
+                ads, tracking or crash reporting.
+              </li>
+              <li>
+                <strong>Your mail stays on your own device.</strong> Search and the risk rating of suspicious mail run on the
+                device. Passwords are kept by the system’s keychain or encryption.
+              </li>
+              <li>
+                <strong>AI is off until you turn it on.</strong> You use your own key, or a model running on your computer. Text
+                goes straight from your device to the service you chose.
+              </li>
+              <li>
+                <strong>Translation runs when you ask for it.</strong> It uses Google Translate unless you pick another service.
+              </li>
+              <li>
+                <strong>A few connections happen by themselves.</strong> Loading pictures in mail, checking a sender’s domain and
+                looking for desktop updates. Each one is listed below.
+              </li>
+            </ul>
+          </section>
+
+          <section id="en-scope">
+            <h2>What this covers</h2>
+            <p>
+              Waft is an open-source mail app, and
+              <a href="https://github.com/peng2132/WaftMail">its code is public on GitHub</a>. “We” means the developer of Waft.
+              This policy covers Waft for iPhone, iPad, Android, macOS, Windows and Linux, and the website waftmail.app. Your mail
+              provider, and any translation, AI or storage service you choose, handle data under their own policies.
+            </p>
+          </section>
+
+          <section id="en-collect">
+            <h2>What we collect</h2>
+            <p>
+              The app sends us nothing. We run no server that receives your mail, your accounts or records of how you use Waft, so
+              we hold nothing that could be sold, used for advertising or used to train a model.
+            </p>
+            <p>
+              We only receive information when you contact us. If you write to support@waftmail.app, we see your address and your
+              message, and use them only to answer you and fix the problem. Issues on GitHub are public, so please leave out mail
+              contents and account details.
+            </p>
+          </section>
+
+          <section id="en-device">
+            <h2>What Waft handles on your device</h2>
+            <dl>
+              <div>
+                <dt>Accounts</dt>
+                <dd>
+                  Mail address, display name, server settings, and the password, app password or sign-in token. Used to connect to
+                  your mailbox.
+                </dd>
+              </div>
+              <div>
+                <dt>Mail</dt>
+                <dd>Messages, attachments, folders, labels and drafts. Used to show, search, organise and send mail.</dd>
+              </div>
+              <div>
+                <dt>Made from your mail</dt>
+                <dd>
+                  Contacts, to-dos, reminders and translations. Contacts come from your correspondence or from a CSV file you
+                  import. Waft does not read the phone’s address book.
+                </dd>
+              </div>
+              <div>
+                <dt>Settings</dt>
+                <dd>Appearance, notifications, signatures, templates, and the keys you enter for AI and translation.</dd>
+              </div>
+            </dl>
+            <p>
+              All of this is stored on your device. Passwords, tokens and keys are kept in the Apple Keychain, in Windows
+              credential storage and encryption, or in the Linux Secret Service. On Android they are encrypted with a key that stays
+              in the system’s Keystore. Waft does not encrypt the mail database
+              separately; your device passcode and the system’s disk encryption protect it. “App lock” covers the screen and does not
+              encrypt data.
+            </p>
+          </section>
+
+          <section id="en-online">
+            <h2>When Waft goes online, and who receives what</h2>
+            <p>
+              Everything below goes straight from your device to the other side and never through us. As with any connection, the
+              other side sees your IP address.
+            </p>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Purpose</th>
+                  <th scope="col">When</th>
+                  <th scope="col">What is sent, and to whom</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">Needed for mail to work</th>
+                </tr>
+                <tr>
+                  <th scope="row">Receiving and sending</th>
+                  <td data-label="When">Automatically, once you add a mailbox</td>
+                  <td data-label="What is sent, and to whom">
+                    Your sign-in, and the mail you send or change, to your mail provider over an encrypted connection. When you
+                    sign in to Google or Microsoft on their web page, Waft receives a token and never sees the password.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Finding server settings</th>
+                  <td data-label="When">When you add a mail domain Waft does not know</td>
+                  <td data-label="What is sent, and to whom">
+                    Only the domain after the @. Waft asks that domain’s own website, Thunderbird’s public configuration database,
+                    and the DNS of your system, Cloudflare and Alibaba.
+                  </td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">Happens by default</th>
+                </tr>
+                <tr>
+                  <th scope="row">Pictures in mail</th>
+                  <td data-label="When">When you open a message with pictures, except spam and mail rated dangerous</td>
+                  <td data-label="What is sent, and to whom">
+                    A request to the website that hosts the picture, which can tell that it was opened. Waft sends no cookies and
+                    blocks known tracking pictures first. You can turn on “Block remote images” in settings.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Checking the sender</th>
+                  <td data-label="When">
+                    As needed, when you open a message or its security details, or when a sign-in link arrives
+                  </td>
+                  <td data-label="What is sent, and to whom">
+                    Only the domains of the sender and of the signature, to Cloudflare’s DNS service, with Google DNS as a
+                    fallback. No mail content, and not your address.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Mailbox icon</th>
+                  <td data-label="When">When your mailbox uses its own domain</td>
+                  <td data-label="What is sent, and to whom">One request for the icon to that domain’s website.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Update check</th>
+                  <td data-label="When">On macOS and Windows, after start and then every hour</td>
+                  <td data-label="What is sent, and to whom">
+                    The current version number, to GitHub, where new versions are downloaded from. On iPhone and iPad the App Store
+                    does this. The Android app does not check by itself; new versions are on waftmail.app.
+                  </td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr class="group">
+                  <th scope="rowgroup" colspan="3">Only when you turn it on or tap it</th>
+                </tr>
+                <tr>
+                  <th scope="row">Translation</th>
+                  <td data-label="When">When you tap Translate, or have turned on automatic translation</td>
+                  <td data-label="What is sent, and to whom">
+                    The subject and text of the message, or the text you selected, and the target language. By default to Google
+                    Translate. You can switch to Microsoft Translator, DeepL, Azure, your AI service or an address of your own.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">AI assistant</th>
+                  <td data-label="When">Off by default. When you have set up a service and use one of these features</td>
+                  <td data-label="What is sent, and to whom">
+                    To the service you chose: DeepSeek, OpenAI, Anthropic, Google Gemini, OpenRouter, SiliconFlow, or an address
+                    you enter. On desktop you can use Ollama on your own computer, and the text never leaves it.
+                    <ul>
+                      <li>Reply: names, addresses, subject and text of up to four recent messages in the conversation.</li>
+                      <li>Write and polish: the subject and the whole draft.</li>
+                      <li>Ask: the text you selected and your question, and possibly the whole message.</li>
+                      <li>
+                        Find to-dos: the subject and text of the message. If you turn on automatic to-dos, new unread mail is sent
+                        automatically.
+                      </li>
+                      <li>
+                        Review suspicious mail: the sender’s domain, the subject and an excerpt with sensitive parts removed, and
+                        the domains of links. Waft asks for your consent the first time.
+                      </li>
+                    </ul>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Sorting (decision model)</th>
+                  <td data-label="When">Off by default. Once on, automatically for new mail</td>
+                  <td data-label="What is sent, and to whom">
+                    The sender’s name, subject and an excerpt with sensitive parts removed, and the domains involved, to TypeSafe,
+                    Alibaba Cloud, Tencent Cloud or an address you enter. The check for a missing attachment sends the subject and
+                    the beginning of your draft.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">iCloud sync</th>
+                  <td data-label="When">Off by default. For iPhone, iPad and Mac versions that support it</td>
+                  <td data-label="What is sent, and to whom">
+                    Mailboxes (with signatures and sign-ins), templates, to-dos, reminders, device names and some settings (with
+                    the keys for AI and translation), to your own iCloud. Contents are encrypted on the device first, and the key
+                    travels between your devices only through iCloud Keychain. Mail, attachments, drafts and contacts are not
+                    synced. While sync is off, the welcome and backup pages look in iCloud for data you could bring back.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">WebDAV sync</th>
+                  <td data-label="When">Off by default</td>
+                  <td data-label="What is sent, and to whom">
+                    Mail addresses, server settings, names and signatures, encrypted with a sync password you set, to your own
+                    drive or NAS. No mail and no passwords. A backup of passwords is a separate choice, for the mailboxes you pick.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Unsubscribing</th>
+                  <td data-label="When">When you tap Unsubscribe</td>
+                  <td data-label="What is sent, and to whom">
+                    One request to the address the sender provides, or Waft opens the sender’s page or prepares an unsubscribe
+                    message.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="note">
+              “Sensitive parts removed” means that web addresses, mail addresses, numbers of four or more digits and long strings
+              of characters are replaced before sending.
+            </p>
+          </section>
+
+          <section id="en-services">
+            <h2>Third-party services</h2>
+            <p>
+              Waft contacts only the services listed above. It uses no advertising networks, analytics tools or data brokers. Each
+              service handles what it receives under its own policy. If you don’t agree with one, leave that feature off, and
+              everything else keeps working.
+            </p>
+            <p class="links">
+              <a href="https://policies.google.com/privacy">Google</a>
+              <a href="https://www.microsoft.com/privacy/privacystatement">Microsoft</a>
+              <a href="https://www.apple.com/legal/privacy/">Apple</a>
+              <a href="https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/">Cloudflare DNS</a>
+              <a href="https://developers.google.com/speed/public-dns/privacy">Google DNS</a>
+              <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a>
+              <a href="https://www.deepl.com/privacy">DeepL</a>
+              <a href="https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html">DeepSeek</a>
+              <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>
+              <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>
+              <a href="https://openrouter.ai/privacy">OpenRouter</a>
+              <a href="https://docs.siliconflow.com/en/legals/privacy-policy">SiliconFlow</a>
+              <a href="https://typesafe.ai/privacy">TypeSafe</a>
+              <a href="https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-privacy-policy">Alibaba Cloud</a>
+              <a href="https://www.tencentcloud.com/document/product/301/17345">Tencent Cloud</a>
+            </p>
+          </section>
+
+          <section id="en-permissions">
+            <h2>Permissions on iPhone and iPad</h2>
+            <dl>
+              <div>
+                <dt>Notifications</dt>
+                <dd>
+                  Tell you about new mail. They are created on the phone, with no push server involved. By default they show the
+                  sender, subject, first lines and verification code. You can turn off “Show message content” in settings.
+                </dd>
+              </div>
+              <div>
+                <dt>Camera</dt>
+                <dd>Take photos or scan documents to attach to your mail.</dd>
+              </div>
+              <div>
+                <dt>Photos (add only)</dt>
+                <dd>
+                  Save pictures from your mail to your library. To attach photos, Waft uses the system picker and receives only the
+                  ones you choose.
+                </dd>
+              </div>
+              <div>
+                <dt>Face ID</dt>
+                <dd>Make sure it’s you when Waft opens. The system does the check, and Waft never receives face data.</dd>
+              </div>
+              <div>
+                <dt>Local network</dt>
+                <dd>Connect to mail servers and drives on your own network, at home or at work.</dd>
+              </div>
+              <div>
+                <dt>Background refresh</dt>
+                <dd>Collect mail directly from your provider after you leave the app, when the system allows it.</dd>
+              </div>
+            </dl>
+            <p>
+              You can refuse any of these, or turn them off later in system settings, and the rest of Waft keeps working. Waft does
+              not ask for contacts, microphone, calendar, location or tracking, and reads the clipboard only when you paste.
+            </p>
+          </section>
+
+          <section id="en-android">
+            <h2>Permissions on Android</h2>
+            <dl>
+              <div>
+                <dt>Notifications</dt>
+                <dd>
+                  Tell you about new mail. They are created on the phone, with no push server involved. By default they show the
+                  sender, subject, first lines and verification code. You can turn off “Show message content” in settings.
+                </dd>
+              </div>
+              <div>
+                <dt>Alarms and reminders</dt>
+                <dd>Bring snoozed mail back at the time you chose. Without this permission it may come a little later.</dd>
+              </div>
+              <div>
+                <dt>Fingerprint and face</dt>
+                <dd>Make sure it’s you when Waft opens. The system does the check, and Waft never receives biometric data.</dd>
+              </div>
+              <div>
+                <dt>Local network</dt>
+                <dd>Connect to mail servers and drives on your own network, at home or at work.</dd>
+              </div>
+              <div>
+                <dt>Running in the background</dt>
+                <dd>
+                  Collect mail directly from your provider after you leave the app, when the system allows it, and finish sending
+                  what is on its way.
+                </dd>
+              </div>
+            </dl>
+            <p>
+              You can refuse notifications, alarms and the local network, or turn them off later in system settings, and the rest
+              of Waft keeps working. The Android app does not ask for camera, photos, storage, contacts, microphone, calendar or
+              location: the system’s camera takes photos, and the system’s pickers hand over only the photos and files you choose.
+              Waft reads the clipboard only when you paste.
+            </p>
+          </section>
+
+          <section id="en-delete">
+            <h2>How long data is kept, and how to delete it</h2>
+            <p>Mail and other data stay on your device until you delete them. Translations are kept for 30 days.</p>
+            <ul class="plain">
+              <li>
+                <strong>Removing a mailbox:</strong> when you remove it in Waft’s settings, its mail, drafts, attachments, to-dos,
+                translations and sign-in are deleted from the device. Mail on the server is not affected.
+              </li>
+              <li>
+                <strong>What you delete yourself:</strong> files you saved elsewhere, contacts you imported, keys you entered for AI
+                and translation, and the encrypted backup on your WebDAV drive.
+              </li>
+              <li>
+                <strong>Data in iCloud:</strong> while sync is on, choose “Delete data from iCloud”. The contents are deleted from
+                iCloud and every device stops syncing. Turning sync off alone does not delete what is already there.
+              </li>
+              <li>
+                <strong>Revoking access:</strong> you can withdraw Waft’s access in your
+                <a href="https://myaccount.google.com/connections">Google Account connections</a> or
+                <a href="https://account.live.com/consent/Manage">Microsoft permissions</a>. For a work or school account, your
+                organisation may manage this.
+              </li>
+              <li>
+                <strong>Deleting the app:</strong> remove your mailboxes in Waft first, so that their sign-ins are cleared too. On
+                iPhone and iPad, mail and settings are deleted with the app. On Android, all data is deleted with it, sign-ins
+                included. On a computer, if the application data folder
+                <code>app.waftmail.desktop</code> is still there after uninstalling, you can delete it by hand.
+              </li>
+              <li>
+                <strong>On our side:</strong> we have none of your app data, so there are no records for us to delete. If you have
+                written to us, you can ask us to delete your messages at any time.
+              </li>
+            </ul>
+          </section>
+
+          <section id="en-google">
+            <h2>Google user data</h2>
+            <p>
+              When you connect Gmail, Waft uses Gmail data to show, search, organise and send your mail, which are the features you
+              see in the app. The data stays on your device. It is passed to another service only when you use translation, AI or
+              another feature listed above, and only to the extent listed there. We never receive this data. It is not used for
+              advertising, sold, or used to develop, improve or train AI models.
+            </p>
+            <p>
+              Waft’s use and transfer to any other app of information received from Google APIs will adhere to the
+              <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+              including the Limited Use requirements.
+            </p>
+          </section>
+
+          <section id="en-agent">
+            <h2>Letting other programs read mail</h2>
+            <p>
+              On desktop, Waft can let an AI assistant or another program on the same computer read the mailboxes you pick. This is
+              off by default. Once on, programs running as your system user can search and read those mailboxes while Waft is
+              running. They see the names of attachments but not their contents, and cannot send mail for you. Letting them save
+              reply drafts takes a second switch. What they do with what they read is up to them, so turn this on only for programs you trust.
+            </p>
+          </section>
+
+          <section id="en-children">
+            <h2>Children</h2>
+            <p>Waft is not designed for children. We collect no personal information from anyone, children included.</p>
+          </section>
+
+          <section id="en-site">
+            <h2>This website</h2>
+            <p>
+              waftmail.app has no analytics, ads or cookies. Your choice of language is kept only in your browser. The home page asks
+              GitHub for the latest version number. As with any website, the hosting provider and GitHub see your IP address and
+              browser type. The demos on this site show made-up mail, and what you type into them does not leave the page.
+            </p>
+          </section>
+
+          <section id="en-changes">
+            <h2>Changes to this policy</h2>
+            <p>
+              When something changes, we update this page and the date at the top. Every edit is recorded in the
+              <a href="https://github.com/peng2132/WaftMail/commits/main/web/privacy.html">history on GitHub</a>.
+            </p>
+          </section>
+
+          <section id="en-contact">
+            <h2>Contact</h2>
+            <p>
+              For privacy questions, write to <a href="mailto:support@waftmail.app">support@waftmail.app</a>. Please report security
+              problems through <a href="https://github.com/peng2132/WaftMail/security">private reporting on GitHub</a>, and keep
+              account details and mail contents out of public issues.
+            </p>
+          </section>
+        </div>
+      </article>
+    </main>
+
+    <footer>
+      <a class="brand" href="/">
+        <img src="./icon-128.png" width="26" height="26" alt="" />
+        <span lang="en">Waft</span>
+      </a>
+      <p>
+        <a href="/#download"><span lang="zh-CN">下载</span><span lang="en">Download</span></a>
+        <a href="https://github.com/peng2132/WaftMail">GitHub</a>
+        <a href="mailto:support@waftmail.app">support@waftmail.app</a>
+      </p>
+    </footer>
+    <script type="module" src="./src/policy.ts"></script>
+  </body>
+</html>

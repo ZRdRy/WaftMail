@@ -1,0 +1,19 @@
+<!-- The envelope of ui/Art.kt, 0.78 of the size it has on the welcome page, for the system to show while the app
+     starts. Of 288 dp, only a circle of 192 dp in the middle can be seen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288">
+    <group android:translateX="53.5" android:translateY="71.6" android:scaleX="1.508" android:scaleY="1.508">
+        <group android:pivotX="60" android:pivotY="48" android:rotation="-2">
+            <group android:translateY="8">
+                <path android:fillColor="#2B1E50BE" android:pathData="@string/envelope" />
+                <path android:strokeColor="#091E50BE" android:strokeLineJoin="round" android:strokeWidth="2.8" android:pathData="@string/envelope" />
+                <path android:strokeColor="#091E50BE" android:strokeLineJoin="round" android:strokeWidth="5.6" android:pathData="@string/envelope" />
+                <path android:strokeColor="#091E50BE" android:strokeLineJoin="round" android:strokeWidth="8.4" android:pathData="@string/envelope" />
+                <path android:strokeColor="#091E50BE" android:strokeLineJoin="round" android:strokeWidth="11.2" android:pathData="@string/envelope" />
+                <path android:strokeColor="#091E50BE" android:strokeLineJoin="round" android:strokeWidth="14" android:pathData="@string/envelope" />
+            </group>
+            <path android:fillColor="@color/envelope" android:pathData="@string/envelope" />
+            <path android:strokeColor="#2F8DFB" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeWidth="5" android:pathData="M19,28L53,51C58,55 63,54 67,50L101,19" />
+            <path android:strokeColor="#EBFFFFFF" android:strokeLineCap="round" android:strokeWidth="3" android:pathData="M16,88C29,93 41,91 54,84M4,44L13,44M0,58L13,58" />
+        </group>
+    </group>
+</vector>

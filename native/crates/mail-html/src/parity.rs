@@ -52,8 +52,7 @@ fn unload_inert_style_sheets(doc: &mut BaseDocument, elements: &[NodeId]) {
 /// solid border and to the border and background colours, and leaves `color` alone; Blitz maps
 /// it to `color` (as the HTML rendering section says), which the border and background then
 /// follow through `currentcolor`. The two only look alike until something sets the rule's
-/// `color`: the dark reader does, on every `<hr color>` (layer 1 copies the attribute into an
-/// inline `color`, layer 2 lifts it).
+/// `color`, as the dark reader does.
 ///
 /// Each such `<hr>` trades the attribute for [`HR_COLOR_ATTR`] (so Blitz's hint goes) and gets
 /// a rule in a generated user-agent sheet, below every author rule as WebKit's presentational

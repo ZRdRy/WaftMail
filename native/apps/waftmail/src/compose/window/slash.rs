@@ -10,7 +10,8 @@
 //!
 //! The rows are fixed, so a keystroke only compares a few short strings; the menu's elements
 //! exist only while it shows; saved templates are read from the database once for the whole
-//! app (`ui.composeTemplates.v1`, a JSON list) and kept by every compose window together.
+//! app (`ui.composeTemplates.v1`, a JSON list) and kept by every compose window together, until
+//! iCloud sync brings others.
 
 use std::cell::RefCell;
 
@@ -37,7 +38,7 @@ const FOOTER: f32 = 29.;
 /// AI and 插入, the first two groups, show whole, and enough of the next to say there is more.
 const LIST_MAX: f32 = 356.;
 const TEMPLATES_KEY: &str = "composeTemplates.v1";
-/// Saved templates are kept to a number a list can show.
+/// A template saved beyond this many takes the place of the oldest.
 const TEMPLATES_MAX: usize = 30;
 const TEMPLATE_BYTES_MAX: usize = 200_000;
 const TEMPLATE_NAME_MAX: usize = 24;
@@ -58,8 +59,29 @@ thread_local! {
 fn read_templates(json: Option<String>) -> Vec<Template> {
     let mut list: Vec<Template> = json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     list.retain(|t| !t.id.is_empty() && !t.name.trim().is_empty() && !t.html.is_empty());
-    list.truncate(TEMPLATES_MAX);
     list
+}
+
+/// `list` with `new` first, in the place of an earlier one of its name. A list that is longer than
+/// one device fills it holds what several of them saved, and loses nothing.
+fn with_template(mut list: Vec<Template>, new: Template) -> Vec<Template> {
+    let shared = list.len() > TEMPLATES_MAX;
+    list.retain(|t| t.name != new.name);
+    list.insert(0, new);
+    if !shared {
+        list.truncate(TEMPLATES_MAX);
+    }
+    list
+}
+
+/// The names of the saved templates, for the end-to-end runs.
+pub(crate) fn template_names(store: &DraftStore) -> Vec<String> {
+    templates(store).into_iter().map(|template| template.name).collect()
+}
+
+/// Another device changed the saved templates: they are read again when next needed.
+pub(crate) fn forget_templates() {
+    TEMPLATES.with(|cell| *cell.borrow_mut() = None);
 }
 
 fn templates(store: &DraftStore) -> Vec<Template> {
@@ -562,12 +584,8 @@ impl ComposeWindow {
             return self.toast(ToastKind::Error, lang.t("正文太长，无法存为模板"), cx);
         }
         let name = template_name(self.subject.read(cx).text(), &text);
-        let mut list = templates(&self.env.store);
-        // Saved again under the same name, it takes the earlier one's place.
-        list.retain(|t| t.name != name);
-        list.insert(0, Template { id: uuid::Uuid::new_v4().to_string(), name: name.clone(), html });
-        list.truncate(TEMPLATES_MAX);
-        keep_templates(&self.env.store, list);
+        let template = Template { id: uuid::Uuid::new_v4().to_string(), name: name.clone(), html };
+        keep_templates(&self.env.store, with_template(templates(&self.env.store), template));
         self.toast(ToastKind::Success, lang.tf("已存为模板「{0}」，输入 / 可随时插入", &[&name]), cx);
     }
 
@@ -1031,6 +1049,42 @@ mod tests {
             "<p>你好，</p><p>想约个时间沟通一下［主题］，下面的时间你看是否方便：</p><ul><li><p>［时间一］</p></li><li><p>［时间二］</p></li></ul>\
              <p>如果都不合适，也请告诉我你方便的时间。</p><p>谢谢！</p>"
         );
+    }
+
+    #[test]
+    fn saving_a_template_makes_room_among_ones_own_only() {
+        let template = |name: &str| Template { id: format!("id of {name}"), name: name.into(), html: "<p>x</p>".into() };
+        let list = |count: usize| (0..count).map(|n| template(&n.to_string())).collect::<Vec<_>>();
+        let names = |list: Vec<Template>| list.into_iter().map(|t| t.name).collect::<Vec<_>>();
+
+        assert_eq!(names(with_template(list(3), template("new"))), ["new", "0", "1", "2"]);
+        // Saved again under the same name, it takes the earlier one's place.
+        assert_eq!(names(with_template(list(3), template("1"))), ["1", "0", "2"]);
+        let full = names(with_template(list(TEMPLATES_MAX), template("new")));
+        assert_eq!((full.len(), full.first().unwrap().as_str(), full.last().unwrap().as_str()), (TEMPLATES_MAX, "new", "28"));
+
+        // Several devices filled this one: all of it is read, and saving one more drops nothing.
+        let shared = list(TEMPLATES_MAX + 5);
+        assert_eq!(read_templates(Some(serde_json::to_string(&shared).unwrap())), shared);
+        assert_eq!(with_template(shared.clone(), template("new")).len(), TEMPLATES_MAX + 6);
+        assert_eq!(with_template(shared, template("3")).len(), TEMPLATES_MAX + 5);
+    }
+
+    #[test]
+    fn templates_from_another_device_are_read_again() {
+        let dir = std::env::temp_dir().join(format!("waft-templates-{}", uuid::Uuid::new_v4()));
+        let core = waftmail_core::Core::open(&dir).unwrap();
+        let store = DraftStore::Core(core.clone());
+        forget_templates();
+        assert!(template_names(&store).is_empty());
+        // As sync stores them, under the compose window.
+        core.set_ui_value(TEMPLATES_KEY, r#"[{"id":"t1","name":"Thanks","html":"<p>Thank you!</p>"}]"#).unwrap();
+        assert!(template_names(&store).is_empty(), "kept while nobody says they changed");
+        forget_templates();
+        assert_eq!(template_names(&store), ["Thanks"]);
+        forget_templates();
+        drop((store, core));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -733,7 +733,7 @@ impl Database {
 
     /// Unread conversations in the inboxes of the user's own mailboxes (not the sample one),
     /// the same mail `has_unread_inbox` looks for.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", test))]
     pub(crate) fn unread_inbox_count(&self) -> Result<u64, String> {
         let conn = self.quick.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -2815,8 +2815,8 @@ impl Database {
         let mut hold_move = tx.prepare_cached(
             "UPDATE imap_folder_moves SET source_gone=1 WHERE message_id=(
                 SELECT id FROM messages WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3)
-             AND (target_uid>0 OR EXISTS(SELECT 1 FROM folders WHERE id=target_folder_id AND role NOT IN ('archive','spam','trash'))
-               OR EXISTS(SELECT 1 FROM folders WHERE id=?1 AND role='archive')
+             AND (target_uid>0 OR EXISTS(SELECT 1 FROM folders WHERE id=target_folder_id AND role NOT IN ('archive','trash'))
+               OR EXISTS(SELECT 1 FROM folders WHERE id=?1 AND role IN ('archive','label'))
                OR EXISTS(SELECT 1 FROM mail_todo_scans s WHERE s.message_id=imap_folder_moves.message_id)
                OR EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=imap_folder_moves.message_id)
                OR EXISTS(SELECT 1 FROM messages m JOIN pending_ops p ON p.account_id=m.account_id
@@ -5192,18 +5192,18 @@ fn mutate_threads_in(
     let now = Utc::now().timestamp_millis();
     let mut created_ops = Vec::new();
     let lookup = format!(
-        "SELECT t.account_id, {LOCAL_ONLY_ACCOUNT} FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
+        "SELECT t.account_id, {LOCAL_ONLY_ACCOUNT}, t.is_trash FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1
          AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))"
     );
 
     let mut lookup = conn.prepare_cached(&lookup).map_err(|e| e.to_string())?;
     let mut thread_account = |thread: &str| {
-        lookup.query_row(params![thread, spam], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))
+        lookup.query_row(params![thread, spam], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)))
             .optional().map_err(|e| e.to_string())
     };
     if req.action == "restore" {
         for (thread, messages) in trash_restore_targets(conn, &req.thread_ids)? {
-            if let Some((account, local_only)) = thread_account(&thread)? {
+            if let Some((account, local_only, _)) = thread_account(&thread)? {
                 created_ops.extend(restore_from_trash(conn, &thread, &account, local_only, &messages, report)?);
             }
         }
@@ -5213,7 +5213,7 @@ fn mutate_threads_in(
     // A pull can replace a selected conversation between rendering and clicking.
     let mut lost = 0;
     for tid in thread_ids {
-        let Some((account_id, local_only)) = thread_account(tid)? else {
+        let Some((account_id, local_only, in_trash)) = thread_account(tid)? else {
             // An IMAP server that has moved the archived mail gives it a new number, and the
             // conversation a new identifier with it; the note taken then leads to the mail.
             if req.action == "unarchive" {
@@ -5228,24 +5228,29 @@ fn mutate_threads_in(
             continue;
         };
 
-        if req.action == "trash" && spam != Some(true) {
+        // Mobile clients use unarchive for an explicit move from Trash to Inbox.
+        let action = match req.action.as_str() {
+            "unarchive" if in_trash => "moveToInbox",
+            action => action,
+        };
+        if action == "trash" && spam != Some(true) {
             // Separate before collecting server targets or recording trash origins.
             separate_reply_drafts(conn, tid)?;
         }
 
-        if req.action == "notSpam" {
+        if action == "notSpam" {
             created_ops.extend(spam::restore(conn, &account_id, tid, local_only, None, report)?);
             continue;
         }
-        if req.action == "spam" {
+        if action == "spam" {
             if spam == Some(true) { continue; }
             spam::remember(conn, tid, None)?;
         }
 
-        if req.action == "archive" {
+        if action == "archive" {
             remember_archive_origins(conn, tid, spam, now)?;
         }
-        if req.action == "unarchive" {
+        if action == "unarchive" {
             if let Some(ops) = mailbox_returns::unarchive(conn, tid, &account_id, local_only, report)? {
                 created_ops.extend(ops);
                 continue;
@@ -5261,12 +5266,12 @@ fn mutate_threads_in(
             }
         }
 
-        if !local_only && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
+        if !local_only && !matches!(action, "snooze" | "unsnooze") {
             let mut payload = mutation_targets(
                 conn,
                 MutationOpPayload {
                     thread_id: tid.clone(),
-                    action: if req.action == "moveToInbox" { "unarchive".into() } else { req.action.clone() },
+                    action: if action == "moveToInbox" { "unarchive".into() } else { action.into() },
                     target_folder_id: req.target_folder_id.clone(),
                     snooze_until: req.snooze_until,
                     ..Default::default()
@@ -5274,16 +5279,16 @@ fn mutate_threads_in(
                 spam,
             )?;
             if !payload.remote_uids.is_empty() {
-                if matches!(req.action.as_str(), "archive" | "spam" | "trash" | "move") {
+                if matches!(action, "archive" | "spam" | "trash" | "move") {
                     payload.prior_snooze = conn.query_row("SELECT snooze_until FROM threads WHERE id=?1", [tid],
                         |row| row.get(0)).map_err(|e| e.to_string())?;
                 }
-                if matches!(req.action.as_str(), "move" | "moveToInbox") {
+                if matches!(action, "move" | "moveToInbox") {
                     payload.filing_history = mailbox_returns::capture_filing(conn, &payload)?;
                 }
             }
-            let canceled = req.action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
-            if req.action == "unarchive" && !canceled {
+            let canceled = action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
+            if action == "unarchive" && !canceled {
                 let ops = undo_sent_archive(conn, tid, report)?;
                 if !ops.is_empty() {
                     created_ops.extend(ops);
@@ -5293,7 +5298,9 @@ fn mutate_threads_in(
                 // FETCH arrives. A second click must not move it to the Inbox.
                 if conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM messages m JOIN imap_folder_moves h ON h.message_id=m.id
-                     JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=?1 AND t.is_archived=0 AND h.source_gone=1)",
+                     JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=?1 AND t.is_archived=0 AND h.source_gone=1
+                       AND NOT EXISTS(SELECT 1 FROM folders dest JOIN folders src ON src.account_id=dest.account_id
+                         WHERE dest.id=h.target_folder_id AND dest.role='label' AND src.id=m.folder_id AND src.role='inbox'))",
                     [tid], |row| row.get::<_, bool>(0),
                 ).map_err(|e| e.to_string())? {
                     lost += 1;
@@ -5303,36 +5310,36 @@ fn mutate_threads_in(
             if canceled {
                 forget_archive_origins(conn, tid)?;
                 report.record("inbox", None, false);
-            } else if req.action == "unarchive" {
+            } else if action == "unarchive" {
                 created_ops.extend(mailbox_returns::unarchive_without_origin(conn, tid, &account_id, false, report, &[])?);
                 continue;
             }
-            let local_move = matches!(req.action.as_str(), "spam" | "trash" | "archive" | "move" | "moveToInbox")
+            let local_move = matches!(action, "spam" | "trash" | "archive" | "move" | "moveToInbox")
                 && payload.remote_uids.is_empty() && payload.provider_msg_ids.is_empty();
             if !canceled && !local_move {
                 created_ops.push(queue_mutation(conn, &account_id, payload)?);
             }
         }
 
-        if matches!(req.action.as_str(), "move" | "moveToInbox") {
+        if matches!(action, "move" | "moveToInbox") {
             forget_archive_origins(conn, tid)?;
             mailbox_returns::clear(conn, tid, None, spam)?;
         }
         let update_messages = |assignment: &str| -> Result<(), String> {
-            let scope = flag_copy_scope(&req.action);
+            let scope = flag_copy_scope(action);
             conn.prepare_cached(
                 &format!("UPDATE messages AS m SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2) {scope}"),
             ).and_then(|mut stmt| stmt.execute(params![tid, spam])).map(|_| ()).map_err(|e| e.to_string())
         };
         // A later local reminder choice supersedes every outstanding rollback.
-        if matches!(req.action.as_str(), "snooze" | "unsnooze") {
+        if matches!(action, "snooze" | "unsnooze") {
             conn.execute(
                 "UPDATE pending_ops SET payload_json=json_remove(payload_json,'$.prior_snooze')
                  WHERE account_id=?1 AND slot_key='thread:'||?2 AND json_extract(payload_json,'$.prior_snooze') IS NOT NULL",
                 params![account_id, tid],
             ).map_err(|e| e.to_string())?;
         }
-        match req.action.as_str() {
+        match action {
             "archive" => {
                 conn.execute(
                     "UPDATE threads SET in_inbox = 0, is_archived = 1, snooze_until = NULL WHERE id = ?1",
@@ -5347,7 +5354,7 @@ fn mutate_threads_in(
                     params![tid],
                 )
                 .map_err(|e| e.to_string())?;
-                if req.action == "moveToInbox" {
+                if action == "moveToInbox" {
                     update_messages("in_inbox = NOT is_draft, is_trash = 0, is_spam = 0")?;
                 } else {
                     update_messages("in_inbox = NOT (is_draft OR is_sent), is_trash = 0, is_spam = 0")?;
@@ -5453,9 +5460,9 @@ fn mutate_threads_in(
 
         // The regular view contains every message contributing to the unread
         // total. Changing that flag alone cannot alter the other aggregates.
-        let regular_read = spam == Some(false) && matches!(req.action.as_str(), "read" | "unread");
-        if matches!(req.action.as_str(), "spam" | "archive" | "unarchive" | "moveToInbox" | "trash")
-            || (spam.is_some() && !regular_read && !matches!(req.action.as_str(), "snooze" | "unsnooze" | "move")) {
+        let regular_read = spam == Some(false) && matches!(action, "read" | "unread");
+        if matches!(action, "spam" | "archive" | "unarchive" | "moveToInbox" | "trash")
+            || (spam.is_some() && !regular_read && !matches!(action, "snooze" | "unsnooze" | "move")) {
             recompute_thread_aggregates(conn, tid, &[])?;
         }
     }
@@ -6814,7 +6821,21 @@ fn recompute_thread_aggregates(
 
     // IMAP UIDs stay paired with the physical source until the server moves them.
     // Recomputing a star or read flag must not put the row back in that folder.
-    let pending_folder: Option<String> = if any_inbox || all_spam || all_trash {
+    // The Inbox flag can return before FETCH replaces the UID in a custom folder.
+    let pending_folder: Option<String> = if last.in_inbox && !all_spam && !all_trash {
+        conn.prepare_cached(
+            "SELECT f.id FROM folders old JOIN folders f ON f.account_id=old.account_id
+             WHERE old.id=?1 AND old.role='label' AND f.role='inbox' AND f.is_present=1
+               AND EXISTS(SELECT 1 FROM messages m JOIN folders src ON src.id=m.folder_id
+                    JOIN pending_ops p ON p.account_id=m.account_id AND p.slot_key='thread:'||m.thread_id
+                    JOIN json_each(p.payload_json,'$.remote_uids') r ON json_extract(r.value,'$[0]')=src.remote_name
+                    AND json_extract(r.value,'$[1]')=m.remote_uid
+                    WHERE m.id=?2 AND p.state IN ('pending','failed')
+                      AND json_extract(p.payload_json,'$.action') IN ('unarchive','restore','notSpam')
+                      AND json_extract(p.payload_json,'$.target_folder_id') IS NULL)"
+        ).and_then(|mut stmt| stmt.query_row(params![last.folder_id, last.id], |r| r.get(0)).optional())
+            .map_err(|e| e.to_string())?
+    } else if any_inbox || all_spam || all_trash {
         None
     } else {
         conn.prepare_cached(

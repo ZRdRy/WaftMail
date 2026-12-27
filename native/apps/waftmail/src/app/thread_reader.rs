@@ -409,7 +409,7 @@ impl BodyJob {
             },
         );
         if self.theme == FrameTheme::DarkDimmed {
-            doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
+            doc.darken();
         }
         doc.fill_inline_images(self.inline.arrived());
         MadeBody {
@@ -882,8 +882,7 @@ impl WaftApp {
         self.reader.thread = Some(view);
     }
 
-    /// Dark mode dims the mail as the app does by default ("dim mail" on): dark layer 1
-    /// rewrites the body's colours, layer 2 lifts what is still too dark once styled.
+    /// In dark mode the mail turns dark as well, as long as "dim mail" is on (the default).
     fn frame_theme(&self) -> FrameTheme {
         match (self.theme().dark, self.darken_messages) {
             (false, _) => FrameTheme::Light,
@@ -898,7 +897,6 @@ impl WaftApp {
         self.detail.trim(None);
         self.mailbox.bodies.borrow_mut().trim(&Default::default());
         self.reader.kept_bodies.borrow_mut().clear();
-        waftmail_mail_html::clear_dark_html_cache();
     }
 
     /// No new conversation for a while, even with the reader still visible.
@@ -917,7 +915,6 @@ impl WaftApp {
         let keep = view.into_iter().flat_map(|v| v.cards.iter().map(|c| c.msg.id.as_str())).collect();
         self.mailbox.bodies.borrow_mut().trim(&keep);
         self.reader.kept_bodies.borrow_mut().clear();
-        waftmail_mail_html::clear_dark_html_cache();
     }
 
     /// What a card's body would be made from now, remote pictures `allow`ed or not.

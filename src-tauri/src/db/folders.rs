@@ -45,6 +45,18 @@ impl Database {
         Ok(())
     }
 
+    /// Stores a folder that was just made on the server, below the account's others.
+    pub(crate) fn add_label(
+        &self, account: &str, name: &str, remote: &str, path: Option<&[String]>,
+    ) -> Result<String, String> {
+        let order = self.read.lock().map_err(|e| e.to_string())?.query_row(
+            "SELECT COALESCE(MAX(sort_order),0)+1 FROM folders WHERE account_id=?1",
+            [account],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        self.upsert_catalog_folder(account, name, remote, "label", None, order, Some(false), path)
+    }
+
     pub(crate) fn update_catalog_label(
         &self, account: &str, remote: &str, name: Option<&str>,
     ) -> Result<(), String> {

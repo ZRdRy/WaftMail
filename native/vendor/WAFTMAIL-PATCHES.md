@@ -514,7 +514,7 @@ blitz-paint draws it (`render/broken_image.rs`).
 ### Styles before the first layout (`resolve.rs`)
 - `BaseDocument::resolve_style_at(now)` does the style part of `resolve_frame`: messages,
   pending device changes (a new viewport), then the style traversal. It builds no boxes and
-  lays nothing out. The mail reader's dark layer 2 reads and edits computed colours only, so
+  lays nothing out. The mail reader's dark mode reads and edits computed colours first, so
   when no style sheet can tell the viewport's height apart, it runs on these styles and the
   body is laid out once, after it, instead of once before and once after
   (`MailDocument::layout`). On the complex sample in dark mode this took the headless open

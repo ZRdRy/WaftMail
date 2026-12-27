@@ -14,8 +14,11 @@
 //! `--raw-mail`: `frames-dir` holds raw mail bodies (`*.html`, as `fixtures/mail`) instead of
 //! exported frames, and the native pipeline makes the frames: the sanitizer (remote images
 //! blocked, trackers blocked, every `cid:` given export-frames.mjs's inline picture), then the
-//! reader document for the theme (`dark` is the dark-dimmed reader, with dark layers 1 and 2).
+//! reader document for the theme (`dark` is the dark-dimmed reader).
 //! Snapshots are named `fixture-<slug>` as export-frames.mjs names the same mails.
+//!
+//! `--pictures DIR` (with `--raw-mail`): the mails once their remote pictures are loaded, each of
+//! them the file of its name in DIR, or missing without one.
 //!
 //! `--time-open N`: no snapshots; each mail is opened N times off screen as the reader opens it
 //! and the time of each step is printed (see `headless::time_open`).
@@ -25,11 +28,13 @@ mod headless;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 static FRAME_ONLY: AtomicBool = AtomicBool::new(false);
+/// `--pictures DIR`.
+static PICTURES: OnceLock<PathBuf> = OnceLock::new();
 
 /// export-frames.mjs gives every `cid:` of a fixture mail this picture as an inline attachment.
 const INLINE_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAYAAADgzO9IAAAAHElEQVR42mNk+M9Qz0AEYBxVSF+FjKMKBqVCAAOgDQkhFzWQAAAAAElFTkSuQmCC";
@@ -38,7 +43,7 @@ use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, Window, WindowB
 use gpui_platform::application;
 use waftmail_mail_html::{
     mail_frame_document, sanitize_email_html, Appearance, FrameTheme, InlineAttachment, MailDocument, MailDocumentOptions,
-    ResourcePolicy, SanitizeOptions,
+    RemoteFetcher, RemoteRequest, ResourcePolicy, SanitizeOptions,
 };
 use waftmail_mail_view::{FontMap, ImageMap, MailBody, MailBodyState, PaintCaches};
 
@@ -136,6 +141,9 @@ fn main() {
     let max_height: f32 = flag("--max-height").and_then(|h| h.parse().ok()).unwrap_or(8000.0);
     let scale: Option<f32> = flag("--scale").and_then(|s| s.parse().ok());
     FRAME_ONLY.store(args.iter().any(|a| a == "--frame-only"), Ordering::Relaxed);
+    if let Some(pictures) = flag("--pictures") {
+        let _ = PICTURES.set(pictures.into());
+    }
     gpui::set_default_font_features(interface_font_features());
     let raw = args.iter().any(|a| a == "--raw-mail").then_some(match theme.as_str() {
         "dark" => FrameTheme::DarkDimmed,
@@ -256,22 +264,30 @@ struct Prepared {
 fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance, scale: f32) -> Prepared {
     let input = std::fs::read_to_string(&job.input).unwrap_or_default();
     let started = Instant::now();
-    let (html, dark_layer2) = match job.raw {
-        Some(theme) => raw_mail_frame(&input, theme),
-        None => (input, None),
-    };
+    let html = job.raw.map_or_else(|| input.clone(), |theme| raw_mail_frame(&input, theme));
     let mut doc = MailDocument::new(
         &html,
-        MailDocumentOptions { appearance, policy: ResourcePolicy::default(), fetcher: None, on_resource: Arc::new(|| {}) },
+        MailDocumentOptions {
+            appearance,
+            policy: ResourcePolicy { allow_remote: PICTURES.get().is_some(), ..Default::default() },
+            fetcher: PICTURES.get().map(from_folder),
+            on_resource: Arc::new(|| {}),
+        },
     );
-    if let Some(declares_dark_scheme) = dark_layer2 {
-        doc.apply_dark_luminance_inversion(declares_dark_scheme);
+    if job.raw == Some(FrameTheme::DarkDimmed) {
+        doc.darken();
     }
     doc.set_device_scale(scale);
     let parsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
-    let layout = doc.layout(width);
+    let mut layout = doc.layout(width);
     let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
+    while doc.remote_image_answers() < doc.remote_image_requests() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    if doc.poll_resources() {
+        layout = doc.layout(width);
+    }
     let boxes: Vec<serde_json::Value> = doc
         .element_boxes()
         .into_iter()
@@ -298,6 +314,16 @@ fn prepare(job: &Job, width: f32, max_height: f32, appearance: Appearance, scale
         "captured": height,
     });
     Prepared { body, height, record }
+}
+
+/// Answers for a mail's remote pictures with the files of their names in a folder.
+fn from_folder(folder: &PathBuf) -> RemoteFetcher {
+    let folder = folder.clone();
+    Arc::new(move |request: RemoteRequest| {
+        let name = request.url.path().rsplit('/').next().unwrap_or_default().to_owned();
+        let picture = std::fs::read(folder.join(name)).map(Into::into).map_err(|e| e.to_string());
+        std::thread::spawn(move || request.finish(picture));
+    })
 }
 
 /// `native.json` and the lists of font faces that couldn't be drawn, once every job is done.
@@ -328,9 +354,8 @@ fn write_summary(results: &[serde_json::Value], caches: &PaintCaches, out: &Path
     .unwrap();
 }
 
-/// A raw mail body made into the reader frame of `theme` by the native pipeline, and for the
-/// dark-dimmed theme whether the mail declares a dark scheme (dark layer 2's argument).
-fn raw_mail_frame(raw: &str, theme: FrameTheme) -> (String, Option<bool>) {
+/// A raw mail body made into the reader frame of `theme` by the native pipeline.
+fn raw_mail_frame(raw: &str, theme: FrameTheme) -> String {
     // export-frames.mjs: `/cid:([^"'\s)>]+)/gi`, each content ID once, in order of appearance.
     let lower = raw.to_ascii_lowercase();
     let mut cids: Vec<&str> = Vec::new();
@@ -349,10 +374,10 @@ fn raw_mail_frame(raw: &str, theme: FrameTheme) -> (String, Option<bool>) {
         .iter()
         .map(|id| InlineAttachment { content_id: Some(format!("<{id}>")), preview_data_url: Some(INLINE_PNG.to_owned()) })
         .collect();
+    let loads = PICTURES.get().is_some();
     let sanitized =
-        sanitize_email_html(raw, &SanitizeOptions { allow_remote_images: false, block_trackers: true, attachments: &attachments });
-    let frame = mail_frame_document(&sanitized, theme, 1.0, false);
-    (frame, (theme == FrameTheme::DarkDimmed).then_some(sanitized.declares_dark_scheme))
+        sanitize_email_html(raw, &SanitizeOptions { allow_remote_images: loads, block_trackers: true, attachments: &attachments });
+    mail_frame_document(&sanitized, theme, 1.0, loads)
 }
 
 /// export-frames.mjs's `slug`: lower case, runs of anything but `[a-z0-9]` made one `-`.

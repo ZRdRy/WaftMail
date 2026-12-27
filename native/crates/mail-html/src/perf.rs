@@ -13,7 +13,8 @@
 //!
 //! The names are the desktop's, so both clients' timings line up:
 //! - `waft:sanitize`: the sanitizer (`sanitize_email_html`);
-//! - `waft:dark-layer1` and `waft:dark-layer2`: the two dark-mode passes;
+//! - `waft:dark-layer2`: the second of its two dark-mode passes, where a document is made as there
+//!   (`MailDocument::apply_dark_luminance_inversion`);
 //! - `waft:mail-measure`: fitting the body to its column and measuring its height
 //!   (`MailDocument::layout`, the frame's `measureNow` and `recomputeScale`);
 //! - `waft:mail-frame-load`: from the reader document being built to the body ready to paint
@@ -22,9 +23,9 @@
 //!   its body's first paint.
 //!
 //! And steps the desktop has no name for, as WebKit does them out of sight:
-//! `waft:mail-parse` (parsing and the first style pass), `waft:mail-scene` (recording the paint
-//! commands), `waft:mail-prepare` (preparing them for the painter) and `waft:mail-paint` (one
-//! frame's drawing of a body).
+//! `waft:mail-parse` (parsing and the first style pass), `waft:dark` (giving a mail its colours
+//! for the dark reader), `waft:mail-scene` (recording the paint commands), `waft:mail-prepare`
+//! (preparing them for the painter) and `waft:mail-paint` (one frame's drawing of a body).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};

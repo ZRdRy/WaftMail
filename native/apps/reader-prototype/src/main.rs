@@ -85,7 +85,7 @@ impl ReaderApp {
         let started = std::time::Instant::now();
         let raw = std::fs::read_to_string(&fixture.path).unwrap_or_default();
         // A fixture is a raw mail body: sanitize it as the app does and put it in the reader
-        // document, as `SandboxedEmailFrame` does (dark-dimmed: layer 1 here, layer 2 below).
+        // document, as `SandboxedEmailFrame` does.
         let policy = ResourcePolicy::default();
         let sanitized = sanitize_email_html(
             &raw,
@@ -111,7 +111,7 @@ impl ReaderApp {
             },
         );
         if theme == FrameTheme::DarkDimmed {
-            doc.apply_dark_luminance_inversion(sanitized.declares_dark_scheme);
+            doc.darken();
         }
         eprintln!(
             "[reader] sanitized and parsed {} in {:.1}ms ({} remote images blocked, {} trackers)",

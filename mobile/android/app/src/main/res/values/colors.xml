@@ -1,0 +1,14 @@
+<resources>
+    <!-- The sky of the welcome page, which the app begins with, and the envelope in it. -->
+    <color name="sky_top">#01AEFB</color>
+    <color name="sky">#0B7CF6</color>
+    <color name="sky_bottom">#0033E9</color>
+    <color name="envelope">#FFFFFF</color>
+    <!-- Of a page, as in ui/Theme.kt. -->
+    <color name="paper">#FFFFFF</color>
+    <color name="brand">#2563EB</color>
+    <!-- Not seen, but the system chooses dark or white buttons for a free window by it. -->
+    <color name="clear">#00FFFFFF</color>
+    <!-- Behind the pictures in the menu of the app's icon. -->
+    <color name="shortcut">#E8F0FE</color>
+</resources>

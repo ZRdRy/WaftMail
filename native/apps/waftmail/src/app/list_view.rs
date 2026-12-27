@@ -12,10 +12,11 @@
 use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, relative, Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Window};
-use waftmail_core::models::FolderReadResult;
+use waftmail_core::models::{FolderReadResult, SyncStatusPayload};
 
 use super::layout::text_width;
 use super::list::Status;
+use super::mail::AccountDetails;
 use super::toast::ToastKind;
 use super::{MenuAction, WaftApp};
 use crate::model::{ListScope, ThreadAction};
@@ -37,7 +38,8 @@ pub(crate) const EMPTY_COPY: &[(&str, &str)] = &[
 /// What the list area shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListView {
-    /// `firstLoad`: nothing listed while the first read of this scope is under way.
+    /// `firstLoad`: nothing listed while the first read of this scope, or the first mail of a
+    /// mailbox, is under way.
     Skeleton,
     /// `emptyList`: read, and nothing in it; `clear` offers 清除筛选.
     Empty { text: &'static str, clear: bool },
@@ -102,6 +104,11 @@ pub(super) fn line_baseline(
     f32::from((px(line_height) - line.ascent - line.descent) / 2. + line.ascent)
 }
 
+/// The first mail of a mailbox is on its way: that nothing is listed does not mean there is none.
+fn first_mail_comes<'a>(mut syncs: impl Iterator<Item = &'a SyncStatusPayload>, accounts: &[AccountDetails]) -> bool {
+    syncs.any(|s| s.state == "syncing" && accounts.iter().any(|a| a.id == s.account_id && a.last_synced_at.is_none()))
+}
+
 /// What the list's toasts and menus ask of it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ListAction {
@@ -121,6 +128,7 @@ impl WaftApp {
         match self.list.status {
             Status::Error if empty => ListView::Error,
             Status::Loading if empty => ListView::Skeleton,
+            Status::Ready if empty && !self.filters_active() && first_mail_comes(self.visible_syncs(), &self.mail.details) => ListView::Skeleton,
             Status::Ready if empty => {
                 // `filtersActive`, with 待回复 / 分类 (app/triage.rs).
                 let filters = self.filters_active();
@@ -588,6 +596,26 @@ mod tests {
         // Back to its own at the end of the cycle, and round again.
         assert!((pulse_opacity(0.64, ms(280), ms(2280)) - 0.64).abs() < 1e-4);
         assert!((pulse_opacity(1., ms(0), ms(2500)) - pulse_opacity(1., ms(0), ms(500))).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_empty_list_waits_for_the_first_mail_of_a_mailbox() {
+        let account = |id: &str, last_synced_at| AccountDetails { id: id.into(), last_synced_at, ..Default::default() };
+        let sync = |id: &str, state: &str| SyncStatusPayload {
+            account_id: id.into(),
+            state: state.into(),
+            detail: String::new(),
+            pending_ops_count: 0,
+            progress: None,
+            needs_review: false,
+            needs_reauth: false,
+        };
+        let accounts = [account("known", Some(1)), account("new", None)];
+        assert!(first_mail_comes([sync("known", "idle"), sync("new", "syncing")].iter(), &accounts));
+        // It has all there is, or could not get it: the list says that it is empty.
+        assert!(!first_mail_comes([sync("known", "syncing")].iter(), &accounts));
+        assert!(!first_mail_comes([sync("new", "error")].iter(), &accounts));
+        assert!(!first_mail_comes([].iter(), &accounts));
     }
 
     #[test]

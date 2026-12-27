@@ -660,12 +660,14 @@ impl WaftApp {
         let mut section = AiSection::default();
         let ready = ai_ui::ready(&self.ai_config());
         let lang = self.lang;
+        let shared = self.settings.icloud.on();
         let Some(panel) = self.reader.translation.panel.as_mut().filter(|p| p.kind == PanelKind::Ai) else { return section };
         let setting_up = !ready || panel.fixing;
         if !setting_up {
             panel.setup = None;
         } else if panel.setup.is_none() {
-            let intro = panel.ai_failure.as_ref().filter(|_| panel.fixing).map(|f| lang.diagnostic(&f.message));
+            let failed = panel.ai_failure.as_ref().filter(|_| panel.fixing).map(|f| lang.diagnostic(&f.message));
+            let intro = failed.or_else(|| shared.then(|| lang.t("选一个 AI 服务，粘贴它的密钥就能用。密钥会加密后同步到你的其他设备。")));
             let setup = self.new_quick_setup("ai-panel", intro, panel_setup, panel_setup_ready, window, cx);
             if let Some(panel) = self.reader.translation.panel.as_mut() {
                 panel.setup = Some(setup);

@@ -1,9 +1,12 @@
-use crate::credentials::load_secret;
+use crate::credentials::{load_secret, AccountSecret};
 use crate::db::{Database, FolderTarget};
-use crate::models::{AuthMethod, ProviderKind};
+use crate::models::{Account, AuthMethod, ProviderKind};
+use crate::net_proxy::Via;
 use super::{gmail, graph, imap, oauth};
 
-pub(super) fn check_leaf_name(name: &str, delimiter: Option<&str>) -> Result<(), String> {
+pub(crate) const NAME_TAKEN: &str = "已有同名的文件夹";
+
+pub(crate) fn check_leaf_name(name: &str, delimiter: Option<&str>) -> Result<(), String> {
     if name.is_empty() || name.chars().any(char::is_control) {
         return Err("请输入有效的标签名称".into());
     }
@@ -24,45 +27,18 @@ pub(super) fn resource_url(base: &str, parts: &[&str]) -> Result<url::Url, Strin
     Ok(url)
 }
 
-pub(crate) enum FolderEdit<'a> {
-    Create { name: &'a str, parent_id: Option<&'a str> },
-    Existing { id: &'a str, name: Option<&'a str> },
-}
-
-pub(crate) async fn edit_label(db: &Database, account_id: &str, edit: FolderEdit<'_>) -> Result<(), String> {
-    let editable = |id: &str| -> Result<FolderTarget, String> {
-        let folder = db.label_target(id)?;
-        if folder.account_id != account_id {
-            return Err("该标签已不存在，请刷新".into());
-        }
-        if folder.is_system {
-            return Err("系统标签只能隐藏".into());
-        }
-        Ok(folder)
-    };
-    let (folder, parent, name) = match edit {
-        FolderEdit::Create { name, parent_id } => (None, parent_id.map(editable).transpose()?, Some(name)),
-        FolderEdit::Existing { id, name } => (Some(editable(id)?), None, name),
-    };
+pub(crate) async fn edit_label(db: &Database, account_id: &str, folder_id: &str, name: Option<&str>) -> Result<(), String> {
+    let folder = editable_folder(db, account_id, folder_id)?;
     let name = name.map(str::trim);
     if let Some(name) = name {
         check_leaf_name(name, None)?;
     }
-    let account = db.get_account(account_id)?.ok_or("账号不存在")?;
-    if account.provider == ProviderKind::Demo || account.server_config.pop3.is_some() {
-        return Err("此账号不支持管理服务器标签".into());
-    }
+    let account = managed_account(db, &folder.account_id)?;
     let mut secret = load_secret(&account.id)?;
     let via = crate::net_proxy::via(&account.id);
     match (&account.provider, &account.auth_method) {
         (ProviderKind::Gmail | ProviderKind::Outlook, AuthMethod::Oauth) => {
             let token = oauth::ensure_fresh_access_token(db, &account.id, &account.provider, &mut secret).await?;
-            let Some(folder) = folder else {
-                let gmail = account.provider == ProviderKind::Gmail;
-                let base = if gmail { gmail::GMAIL_BASE } else { graph::GRAPH_BASE };
-                let name = name.ok_or("请输入有效的标签名称")?;
-                return create_api_folder(db, account_id, &token, parent.as_ref(), name, gmail, base).await;
-            };
             let server_name = if account.provider == ProviderKind::Gmail {
                 gmail::edit_label(via, &token, &folder.remote_name, name).await?
             } else {
@@ -71,15 +47,10 @@ pub(crate) async fn edit_label(db: &Database, account_id: &str, edit: FolderEdit
             db.update_catalog_label(&account.id, &folder.remote_name, server_name.as_deref())
         }
         _ => {
-            let mut session = open_imap(&account, &secret).await?;
-            let gmail = imap::is_gmail_host(&account.server_config);
-            let result = match folder {
-                Some(folder) => imap::edit_folder(&mut session, db, account_id, &folder.remote_name, name, gmail).await,
-                None => {
-                    let parent = parent.as_ref().map(|p| p.remote_name.as_str());
-                    imap::create_folder(&mut session, db, account_id, parent, name.ok_or("请输入有效的标签名称")?, gmail).await
-                }
-            };
+            let mut session = open_imap(via, &account, &secret).await?;
+            let result = imap::edit_folder(
+                &mut session, db, &account.id, &folder.remote_name, name, imap::is_gmail_host(&account.server_config),
+            ).await;
             if result.is_ok() {
                 imap::close(Some(session)).await;
             }
@@ -88,18 +59,78 @@ pub(crate) async fn edit_label(db: &Database, account_id: &str, edit: FolderEdit
     }
 }
 
-async fn open_imap(account: &crate::models::Account, secret: &crate::credentials::AccountSecret) -> Result<imap::ImapSession, String> {
+fn editable_folder(db: &Database, account_id: &str, id: &str) -> Result<FolderTarget, String> {
+    let folder = db.label_target(id)?;
+    if folder.account_id != account_id {
+        return Err("该标签已不存在，请刷新".into());
+    }
+    if folder.is_system {
+        return Err("系统标签只能隐藏".into());
+    }
+    Ok(folder)
+}
+
+pub(crate) async fn create_label(
+    db: &Database, account_id: &str, name: &str, parent_id: Option<&str>,
+) -> Result<String, String> {
+    let name = name.trim();
+    check_leaf_name(name, None)?;
+    let parent = parent_id.map(|id| editable_folder(db, account_id, id)).transpose()?;
+    let account = managed_account(db, account_id)?;
+    let mut secret = load_secret(&account.id)?;
+    let via = crate::net_proxy::via(&account.id);
+    match (&account.provider, &account.auth_method) {
+        (ProviderKind::Gmail | ProviderKind::Outlook, AuthMethod::Oauth) => {
+            let token = oauth::ensure_fresh_access_token(db, &account.id, &account.provider, &mut secret).await?;
+            let gmail = account.provider == ProviderKind::Gmail;
+            let base = if gmail { gmail::GMAIL_BASE } else { graph::GRAPH_BASE };
+            create_api_folder(db, account_id, &token, parent.as_ref(), name, gmail, base).await
+        }
+        _ => {
+            let mut session = open_imap(via, &account, &secret).await?;
+            let parent = parent.as_ref().map(|p| p.remote_name.as_str());
+            let gmail = imap::is_gmail_host(&account.server_config);
+            let result = imap::create_folder(&mut session, db, account_id, parent, name, gmail).await;
+            if result.is_ok() {
+                imap::close(Some(session)).await;
+            }
+            result
+        }
+    }
+}
+
+/// The account, if its server has folders that can be changed.
+fn managed_account(db: &Database, id: &str) -> Result<Account, String> {
+    let account = db.get_account(id)?.ok_or("账号不存在")?;
+    if account.provider == ProviderKind::Demo || account.server_config.pop3.is_some() {
+        return Err("此账号不支持管理服务器标签".into());
+    }
+    Ok(account)
+}
+
+async fn open_imap(via: Via, account: &Account, secret: &AccountSecret) -> Result<imap::ImapSession, String> {
     let (credential, use_oauth) = if let Some(password) = secret.password.as_deref() {
         (password, false)
     } else {
         (secret.access_token.as_deref().ok_or("钥匙串中未找到密码或授权令牌")?, true)
     };
-    imap::connect_imap(crate::net_proxy::via(&account.id), &account.server_config, &account.email, credential, use_oauth).await
+    imap::connect_imap(via, &account.server_config, &account.email, credential, use_oauth).await
+}
+
+/// The folder a mail service says it made.
+pub(super) async fn created_folder(
+    answer: Result<reqwest::Response, reqwest::Error>,
+) -> Result<serde_json::Value, String> {
+    let answer = answer.map_err(|e| e.to_string())?;
+    if answer.status() == 409 {
+        return Err(NAME_TAKEN.into());
+    }
+    answer.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())
 }
 
 pub(crate) async fn create_api_folder(
     db: &Database, account: &str, token: &str, parent: Option<&FolderTarget>, name: &str, gmail: bool, base: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let client = crate::http::mail_api(crate::net_proxy::via(account))?;
     let (url, field, name) = if gmail {
         check_leaf_name(name, Some("/"))?;
@@ -119,23 +150,17 @@ pub(crate) async fn create_api_folder(
         };
         (url, "displayName", name.to_owned())
     };
-    let response = client.post(url).bearer_auth(token).json(&serde_json::json!({(field): name}))
-        .send().await.map_err(|e| e.to_string())?;
-    if response.status() == reqwest::StatusCode::CONFLICT {
-        return Err("文件夹名称已被使用".into());
-    }
-    let created: serde_json::Value = response.error_for_status().map_err(|e| e.to_string())?
-        .json().await.map_err(|e| e.to_string())?;
+    let response = client.post(url).bearer_auth(token).json(&serde_json::json!({(field): name})).send().await;
+    let created = created_folder(response).await?;
     let id = created["id"].as_str().filter(|id| !id.is_empty()).ok_or("文件夹缺少编号")?;
     let display = created[field].as_str().unwrap_or(&name);
     if gmail {
-        db.upsert_folder(account, display, id, "label", None, 10)?;
+        db.add_label(account, display, id, None)
     } else {
         let mut path = parent.map(|p| p.path.clone()).unwrap_or_default();
         path.push(display.to_owned());
-        db.upsert_catalog_folder(account, display, id, "label", None, 10, Some(false), Some(&path))?;
+        db.add_label(account, display, id, Some(&path))
     }
-    Ok(())
 }
 
 pub(crate) async fn purge_remote(db: &Database, item: &crate::db::TrashItem) -> Result<(), String> {
@@ -154,7 +179,7 @@ pub(crate) async fn purge_remote(db: &Database, item: &crate::db::TrashItem) -> 
             let remote = item.folder.as_deref().ok_or(changed)?;
             let uid = item.uid.and_then(|n| u32::try_from(n).ok()).ok_or(changed)?;
             let validity = item.validity.ok_or(changed)?;
-            let mut session = open_imap(&account, &secret).await?;
+            let mut session = open_imap(crate::net_proxy::via(&account.id), &account, &secret).await?;
             imap::purge_uid(&mut session, remote, validity, uid).await?;
             imap::close(Some(session)).await;
             Ok(())

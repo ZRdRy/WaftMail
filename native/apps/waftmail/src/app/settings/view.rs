@@ -952,6 +952,7 @@ impl WaftApp {
                         .child(lang.t("邮箱凭据与 AI API Key 均由本机系统加密保存，邮件同步直连对应服务商 IMAP/SMTP 或官方 API，不经过任何第三方中转服务器。"))
                         // Not with a proxy between: the person's own choice, said here too.
                         .children(self.mail_proxy_note().map(|note| div().mt(px(6.)).child(lang.t(note))))
+                        .children(self.settings.icloud.on().then(|| div().mt(px(6.)).child(lang.t("你打开了 iCloud 同步，邮箱凭据和 API Key 也会加密存进你自己的 iCloud。"))))
                         .into_any_element(),
                 )],
             ),

@@ -35,6 +35,10 @@ use super::export::{presence, FileAction, SCRIM};
 use crate::theme::shadows;
 use crate::widgets::{equal_buttons, icon, labels_width};
 
+/// Behind a picture in the dark. It only shows through the holes of one that has any, such as a
+/// logo drawn for light paper: both black and white can be seen on it.
+const BEHIND_PICTURE: gpui::Rgba = gpui::Rgba { r: 0.557, g: 0.557, b: 0.576, a: 1. };
+
 /// The image preview.
 pub(crate) struct PreviewView {
     /// The conversation it was opened in; it closes when another one is opened.
@@ -443,11 +447,25 @@ impl WaftApp {
             // `w-full max-h-[340px] object-contain`: as wide as the sheet, as tall as the
             // picture at that width, at most 340px.
             let height = (inner * h / w.max(1.)).min(340.);
+            let ground = t.dark.then(|| {
+                // As large as the picture is shown, less a hair, so that no edge of it is seen.
+                let width = (height * w / h.max(1.)).min(inner);
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(px((inner - width) / 2. + 1.))
+                    .w(px((width - 2.).max(0.)))
+                    .h(px((height - 2.).max(0.)))
+                    .rounded(px(11.))
+                    .bg(BEHIND_PICTURE)
+            });
             div()
+                .relative()
                 .w(px(inner))
                 .h(px(height))
                 .rounded(px(12.))
                 .bg(gpui::Rgba { r: 0., g: 0., b: 0., a: 0.05 })
+                .children(ground)
                 .child(img(image.clone()).w(px(inner)).h(px(height)).rounded(px(12.)).object_fit(ObjectFit::Contain))
         });
         let close = press_button(t, "preview-close", lang.t("关闭"), None, Variant::Ghost, Size::Sm, false, None, false)

@@ -167,7 +167,7 @@ impl gpui::Render for Strip {
 /// unmeasured open; the medians and minimums are printed. Nothing is written.
 pub(crate) fn time_open(jobs: Vec<Job>, width: f32, appearance: Appearance, background: u32, scale: f32, rounds: usize) {
     use std::time::Instant;
-    use waftmail_mail_html::{MailDocument, MailDocumentOptions, ResourcePolicy};
+    use waftmail_mail_html::{FrameTheme, MailDocument, MailDocumentOptions, ResourcePolicy};
     use waftmail_mail_view::{MailBodyState, ReadyBody};
 
     let mut cx = HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(()), || {
@@ -190,16 +190,13 @@ pub(crate) fn time_open(jobs: Vec<Job>, width: f32, appearance: Appearance, back
         for round in 0..=rounds {
             let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
             let start = Instant::now();
-            let (html, dark_layer2) = match job.raw {
-                Some(theme) => crate::raw_mail_frame(&input, theme),
-                None => (input.clone(), None),
-            };
+            let html = job.raw.map_or_else(|| input.clone(), |theme| crate::raw_mail_frame(&input, theme));
             let frame = ms(start);
             let t = Instant::now();
             let policy = ResourcePolicy { column_width: width, display_density: scale, ..ResourcePolicy::default() };
             let mut doc = MailDocument::new(&html, MailDocumentOptions { appearance, policy, fetcher: None, on_resource: Arc::new(|| {}) });
-            if let Some(declares) = dark_layer2 {
-                doc.apply_dark_luminance_inversion(declares);
+            if job.raw == Some(FrameTheme::DarkDimmed) {
+                doc.darken();
             }
             let parse = ms(t);
             let t = Instant::now();

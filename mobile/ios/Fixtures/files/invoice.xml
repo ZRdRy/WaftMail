@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<EInvoice>
+  <Number>12345678</Number>
+  <IssueDate>2026-12-21</IssueDate>
+  <Seller taxId="91330000EXAMPLE002">流明云计算（示例）有限公司</Seller>
+  <Buyer taxId="91330000EXAMPLE001">远山工作室（示例）有限公司</Buyer>
+  <Item name="云计算服务 12 月" amount="1207.55" taxRate="0.06" tax="72.45"/>
+  <Total currency="CNY">1280.00</Total>
+</EInvoice>

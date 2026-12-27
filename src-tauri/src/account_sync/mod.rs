@@ -759,6 +759,7 @@ pub(crate) async fn disconnect_webdav(
 pub(crate) async fn background(app: AppHandle, db: Database) {
     tokio::time::sleep(Duration::from_secs(12)).await;
     loop {
+        crate::mail::sync::RESTING.until(false).await;
         let sync = app.state::<WebDavSync>();
         if let Ok(_gate) = sync.gate.try_lock() {
             let has_preview = sync

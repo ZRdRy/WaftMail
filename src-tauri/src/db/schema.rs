@@ -592,6 +592,22 @@ fn ensure_perf_aux_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Older clients used archive_origins for every kind of move. Only actual
+    // archive notes can be consumed by the archive-specific return path.
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('archive_origins') WHERE name='moved_to')",
+        [], |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute("DELETE FROM archive_origins WHERE moved_to<>'archive'", [])?;
+        // A chained legacy move names its previous destination by Message-ID
+        // alone. Its original UID is no longer a safe target for replay.
+        tx.execute(
+            "UPDATE pending_ops SET state='review',last_error=?1
+             WHERE queue='mutation' AND state IN ('pending','failed')
+               AND json_array_length(payload_json,'$.moved')>0",
+            [crate::mail::imap::MOVED_UID_MISSING],
+        )?;
+    }
     // A return note outlives the transient IMAP source row. All return
     // paths need the same mailbox version, exact UID or lower bound.
     for table in ["trash_origins", "archive_origins", "spam_origins", "mailbox_returns"] {

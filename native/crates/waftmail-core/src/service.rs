@@ -172,9 +172,27 @@ impl Core {
             // The automatic to-do scan and, 8 s after the start, the decision model's first
             // pass, which `run()` starts next to the sync (decision_model.rs).
             crate::decision_model::start_background(&app, &db);
+            // iCloud sync, where there is iCloud.
+            crate::icloud::start(self);
             tauri::async_runtime::spawn(crate::mail::sync::background_sync(app, db));
         }
         Ok(())
+    }
+
+    /// Removes files nothing refers to any more, as the desktop does after its start: cached
+    /// attachments of mail that is gone, and files picked for a message nobody kept (once they
+    /// are a day old). For an app with no other process on this data directory and no message
+    /// being written, so soon after the start (the iPhone app).
+    pub fn sweep_files(&self) -> impl Future<Output = Result<()>> + Send + 'static {
+        let (db, attachments) = (self.database().clone(), self.data_dir().join("attachments"));
+        on_mail_runtime(async move {
+            crate::mail::cache::sweep_all_orphan_attachments(&db, &attachments, std::time::Duration::from_secs(900)).await?;
+            let staged = tauri::async_runtime::spawn_blocking(move || {
+                crate::mail::files::sweep_staged(&db.referenced_staged_ids()?);
+                Ok(())
+            });
+            staged.await.map_err(|e| e.to_string())?
+        })
     }
 
     /// Whether [`Core::start_mail`] ran for this data directory.
@@ -183,6 +201,10 @@ impl Core {
     }
 
     fn mail_ready(&self) -> Result<()> {
+        #[cfg(feature = "sample-mail")]
+        if self.has_sample_mail() {
+            return Ok(());
+        }
         if self.mail_started() {
             Ok(())
         } else {
@@ -204,6 +226,15 @@ impl Core {
         if let Some(state) = self.host().try_state::<WindowInUse>() {
             state.0.store(in_use, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// Lets everything rest that looks for mail or changes by itself (the background sync with its
+    /// IDLE connections, the automatic to-do scan, account sync), or ends that rest: for a phone
+    /// whose app is not on the screen, where the system calls for mail from time to time. What
+    /// runs already is finished, and [`Core::sync_account`], the outbox and the user's own changes
+    /// go on as always. After a rest the caller looks for new mail first.
+    pub fn set_resting(&self, rests: bool) {
+        crate::mail::sync::RESTING.set(rests);
     }
 
     /// The latest sync status of each account, for a window opened after it was sent.
@@ -314,7 +345,10 @@ impl Core {
         let app = self.host().clone();
         let network = network.to_owned();
         when_ready(self.mail_ready(), move || async move {
-            commands::start_oauth_account(app.clone(), app.state::<AppState>(), provider, color, reauthorize_id, Some(network)).await
+            let account =
+                commands::start_oauth_account(app.clone(), app.state::<AppState>(), provider, color, reauthorize_id, Some(network)).await;
+            crate::icloud::touched(&app);
+            account
         })
     }
 
@@ -330,7 +364,9 @@ impl Core {
         let app = self.host().clone();
         let (account_id, password, login_name) = (account_id.to_owned(), password.to_owned(), login_name.map(str::to_owned));
         when_ready(self.mail_ready(), move || async move {
-            commands::update_account_password(app.clone(), app.state::<AppState>(), account_id, password, login_name).await
+            let account = commands::update_account_password(app.clone(), app.state::<AppState>(), account_id, password, login_name).await;
+            crate::icloud::touched(&app);
+            account
         })
     }
 
@@ -344,7 +380,9 @@ impl Core {
         let app = self.host().clone();
         let account_id = account_id.to_owned();
         when_ready(self.mail_ready(), move || async move {
-            commands::update_account_outgoing(app.clone(), app.state::<AppState>(), account_id, outgoing).await
+            let account = commands::update_account_outgoing(app.clone(), app.state::<AppState>(), account_id, outgoing).await;
+            crate::icloud::touched(&app);
+            account
         })
     }
 
@@ -415,20 +453,24 @@ impl Core {
         )
     }
 
-    pub fn create_folder(&self, account: &str, name: &str) -> impl Future<Output = Result<()>> + Send + 'static {
-        self.create_folder_under(account, None, name)
+    /// `create_folder`: makes a folder (or Gmail label) that is in no other one, on the server,
+    /// then locally, then syncs the account. Returns its id.
+    pub fn create_folder(&self, account_id: &str, name: &str) -> impl Future<Output = Result<String>> + Send + 'static {
+        let app = self.host().clone();
+        let (account_id, name) = (account_id.to_owned(), name.to_owned());
+        when_ready(self.mail_ready(), move || async move {
+            commands::create_folder(app.clone(), app.state::<AppState>(), account_id, name, None).await
+        })
     }
 
     pub fn create_folder_under(
         &self, account: &str, parent_id: Option<&str>, name: &str,
     ) -> impl Future<Output = Result<()>> + Send + 'static {
         let app = self.host().clone();
-        let db = self.database().clone();
         let (account, name) = (account.to_owned(), name.to_owned());
         let parent_id = parent_id.map(str::to_owned);
         when_ready(self.mail_ready(), move || async move {
-            let edit = crate::mail::folders::FolderEdit::Create { name: &name, parent_id: parent_id.as_deref() };
-            commands::edit_folder(&app, &db, account, edit).await
+            commands::create_folder(app.clone(), app.state::<AppState>(), account, name, parent_id).await.map(|_| ())
         })
     }
 

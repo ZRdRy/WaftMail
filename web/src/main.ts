@@ -4,13 +4,13 @@ import "@fontsource/spectral/latin-400.css";
 import "@fontsource/spectral/latin-500.css";
 import "@fontsource/spectral/latin-600.css";
 import "@fontsource/fragment-mono/latin-400.css";
-import "@fontsource-variable/noto-serif-sc/wght.css";
 import "./styles.css";
 
-import { detectOs, initDownloads } from "./download";
-import { initI18n, lang, onLang, t, type Lang } from "./i18n";
+import { createDeskStage } from "./desk-stage";
+import { PHONE_APPS, detectOs, initDownloads, isPhone } from "./download";
+import { initI18n, lang, onLang, t } from "./i18n";
 import { createLetterReader } from "./letter";
-import { createMock } from "./mock";
+import { createPhoneStage } from "./phone-stage";
 import { createScene, type SceneHandle } from "./scene";
 
 const root = document.documentElement;
@@ -21,38 +21,17 @@ initI18n();
 // ---- Download: one press starts the right installer -------------------------
 const os = detectOs();
 const paintDownloadLabels = () => {
+  const store = isPhone(os) && !!PHONE_APPS[os];
   document.querySelectorAll<HTMLElement>("[data-download-label]").forEach((el) => {
-    el.textContent = t(`dl.cta.${os}`);
+    el.textContent = t(`dl.${store ? "store" : "cta"}.${os}`);
   });
 };
 paintDownloadLabels();
 initDownloads(os);
+// On a phone the first button already is the phone app's.
+if (isPhone(os)) document.querySelector("[data-phone-link]")?.remove();
 
 // ---- The letter -------------------------------------------------------------
-// The sheet in the scene is drawn on a canvas. Where the system has a Songti face it
-// is used as is; elsewhere the web face is fetched for just the words on the sheet.
-function hasLocalFont(name: string) {
-  const ctx = document.createElement("canvas").getContext("2d");
-  if (!ctx) return false;
-  const sample = "见字如面";
-  ctx.font = "40px monospace";
-  const plain = ctx.measureText(sample).width;
-  ctx.font = `40px "${name}", monospace`;
-  return Math.abs(ctx.measureText(sample).width - plain) > 0.5;
-}
-
-const songti = hasLocalFont("Songti SC");
-const letterFor = (l: Lang) => ({
-  greeting: t("letter.hi"),
-  body: [t("letter.p1"), t("letter.p2"), t("letter.p3")],
-  font:
-    l === "zh"
-      ? songti
-        ? '"Songti SC", serif'
-        : '"Noto Serif SC Variable", "SimSun", serif'
-      : '"Spectral", Georgia, serif',
-});
-
 let scene: SceneHandle | null = null;
 const reader = createLetterReader({
   from: () => scene?.sheetRect() ?? null,
@@ -63,24 +42,28 @@ const reader = createLetterReader({
 // ---- The sky ----------------------------------------------------------------
 const canvas = document.getElementById("sky") as HTMLCanvasElement;
 scene = createScene(canvas, {
-  letter: letterFor(lang()),
   reducedMotion,
   onLetterOut: () => reader.open(),
+  onReady: () => {
+    root.classList.add("sky-on");
+    whenIdle(bringRest);
+  },
 });
-if (!scene) root.classList.add("no-webgl");
+if (!scene) {
+  root.classList.add("no-webgl");
+  whenIdle(bringRest);
+}
 
+// The sheet in the scene is drawn on a canvas, which waits for neither a font nor a picture by itself.
 function inkSheet() {
   if (!scene || !("fonts" in document)) return;
-  const copy = letterFor(lang());
-  const words = copy.greeting + copy.body.join("");
-  const faces =
-    lang() === "zh"
-      ? songti
-        ? []
-        : [document.fonts.load('600 64px "Noto Serif SC Variable"', words), document.fonts.load('400 33px "Noto Serif SC Variable"', words)]
-      : [document.fonts.load('600 64px "Spectral"', words), document.fonts.load('400 33px "Spectral"', words)];
-  Promise.all(faces)
-    .then(() => scene?.setLetter(copy))
+  const words = ["letter.hi", "letter.p1", "letter.p2", "letter.p3", "letter.p4"].map(t).join("");
+  const faces = lang() === "en" ? ['400 18px "Spectral"', '500 18px "Spectral"'] : ['500 18px "Spectral"', '500 18px "Waft Kai"'];
+  Promise.all([reader.stamped, ...faces.map((face) => document.fonts.load(face, words))])
+    .then(() => {
+      const copy = reader.copy();
+      if (copy) scene?.setLetter(copy);
+    })
     .catch(() => undefined);
 }
 inkSheet();
@@ -92,61 +75,46 @@ document.querySelector("[data-open-letter]")?.addEventListener("click", () => {
   else reader.open();
 });
 
-// ---- Everyday walkthrough ---------------------------------------------------
-const story = document.querySelector<HTMLElement>("[data-story]");
-const stepItems = Array.from(document.querySelectorAll<HTMLElement>("[data-steps] li"));
-const mockRoot = document.querySelector<HTMLElement>("[data-mock]");
-const STEPS = stepItems.length;
+// ---- The desktop window ------------------------------------------------------
+/** Something was sent or put away in a demo: the sky feels it. */
+function stir(kind: "sent" | "moved", at: DOMRect) {
+  if (kind === "sent") scene?.sendOff();
+  scene?.breeze(at.left + at.width / 2, at.top + at.height / 2, kind === "sent" ? 0.8 : 0.45);
+}
+const desk = createDeskStage({ lang, reducedMotion, os, onMove: stir });
 
-function scrollToStep(i: number) {
-  if (!story) return;
-  const top = story.getBoundingClientRect().top + window.scrollY;
-  const travel = story.offsetHeight - window.innerHeight;
-  window.scrollTo({ top: top + (travel * (i + 0.5)) / STEPS, behavior: reducedMotion ? "auto" : "smooth" });
+function whenIdle(run: () => void) {
+  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 1200 });
+  else setTimeout(run, 300);
+}
+/** What the first screen can do without: fetched once the sky is up and the browser has a moment. */
+function bringRest() {
+  void desk?.load();
+  // Chinese characters that src/fonts/waft-serif.woff2 lacks come from here. None should.
+  import("@fontsource-variable/noto-serif-sc/wght.css");
 }
 
-const mock = mockRoot ? createMock(mockRoot, lang, scrollToStep) : null;
-let activeStep = -1;
+// On a narrow screen the lines of the letter break differently, so its sheet is drawn again.
+let sheetWidth = window.innerWidth;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === sheetWidth) return;
+  sheetWidth = window.innerWidth;
+  inkSheet();
+});
 
-function setStep(i: number) {
-  if (i === activeStep) return;
-  activeStep = i;
-  stepItems.forEach((li, n) => {
-    li.classList.toggle("active", n === i);
-    li.querySelector("button")?.setAttribute("aria-current", n === i ? "step" : "false");
-  });
-  mock?.setStep(i);
-}
-
-function readStory() {
-  if (!story) return;
-  const r = story.getBoundingClientRect();
-  const travel = Math.max(r.height - window.innerHeight, 1);
-  const p = Math.min(0.9999, Math.max(0, -r.top / travel));
-  setStep(Math.floor(p * STEPS));
-}
-
-let queued = false;
-window.addEventListener(
-  "scroll",
-  () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      readStory();
-    });
-  },
-  { passive: true },
-);
-window.addEventListener("resize", readStory);
-stepItems.forEach((li, i) => li.querySelector("button")?.addEventListener("click", () => scrollToStep(i)));
-readStory();
+// ---- The phone --------------------------------------------------------------
+const phone = createPhoneStage({
+  lang,
+  reducedMotion,
+  live: !isPhone(os) && window.matchMedia("(hover: hover) and (pointer: fine)").matches,
+  onMove: stir,
+});
 
 // ---- Language ---------------------------------------------------------------
-onLang(() => {
+onLang((l) => {
   paintDownloadLabels();
-  mock?.refresh();
+  desk?.refresh();
+  phone?.setLang(l);
   inkSheet();
   scene?.relayout();
 });

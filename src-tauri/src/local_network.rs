@@ -1,8 +1,9 @@
 //! Reaching devices on the person's own network, such as a NAS holding the WebDAV folder.
 //!
 //! From macOS 15, an app needs the person's permission before it connects to a device on the
-//! local network. Waft's connections use BSD sockets, which macOS does not reliably pair with the
-//! permission prompt: the connection simply fails. When a connection that the person started from
+//! local network; on the iPhone it always does. Waft's connections use BSD sockets, which macOS
+//! does not reliably pair with the permission prompt: the connection simply fails, as it does on
+//! the iPhone while the prompt is on screen. When a connection that the person started from
 //! settings fails on its way to a local address, Waft asks again through the Network framework,
 //! which shows the prompt, and waits for the answer so the connection can continue by itself.
 //! Background syncs never ask; they report the failure instead.
@@ -10,27 +11,31 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::sync::{Mutex, OnceLock};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use tauri::{AppHandle, Emitter};
 
 /// Shown when macOS reports that Waft may not reach the local network.
+#[cfg(not(target_os = "ios"))]
 pub(crate) const DENIED: &str =
     "macOS 未允许 Waft 访问本地网络。请在“隐私与安全性 › 本地网络”中打开 Waft";
+#[cfg(target_os = "ios")]
+pub(crate) const DENIED: &str =
+    "iOS 未允许 Waft 访问本地网络。请在“设置 › 隐私与安全性 › 本地网络”中打开 Waft";
 /// Tells the window while Waft waits for the person to answer the macOS prompt.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const WAITING_EVENT: &str = "waftmail://local-network-waiting";
 /// How long the first request for a device waits for the person to answer the prompt.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const ANSWER_PATIENCE: Duration = Duration::from_secs(40);
 /// Later requests only check: macOS shows its prompt once, and a refusal is changed in settings.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const RECHECK_PATIENCE: Duration = Duration::from_secs(3);
 /// How long the probe may take to report anything at all.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const FIRST_REPORT: Duration = Duration::from_secs(6);
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const TICK: Duration = Duration::from_millis(150);
 
 /// Whether an address belongs to a home or office network rather than the internet:
@@ -90,7 +95,7 @@ async fn host_matches(host: &url::Host<&str>, port: u16, local: impl Fn(IpAddr) 
 }
 
 /// What the Network framework reports for a connection to the device.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Probe {
     Pending,
@@ -99,7 +104,7 @@ pub(crate) enum Probe {
     Unreachable,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     /// macOS lets Waft reach the device (perhaps just now, after the person allowed it).
@@ -113,7 +118,7 @@ pub(crate) enum Access {
 /// Follows a probe until macOS answers. Once access is reported denied, the system prompt is
 /// probably on screen, so this keeps waiting up to `patience` for the person to allow it. A
 /// probe that reports nothing within `first_report` is not about the permission.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) async fn follow(
     mut poll: impl FnMut() -> Probe,
     patience: Duration,
@@ -161,7 +166,7 @@ pub(crate) enum Recovery {
 /// Called when a request that the person started from settings could not connect. If it was
 /// heading for a device on the local network, makes sure macOS has asked for permission.
 pub(crate) async fn recover(error: &reqwest::Error) -> Recovery {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         if !error.is_connect() {
             return Recovery::Other;
@@ -179,29 +184,29 @@ pub(crate) async fn recover(error: &reqwest::Error) -> Recovery {
             url::Host::Ipv6(ip) => ip.to_string(),
             other => other.to_string(),
         };
-        match mac::request(&name, port).await {
+        match system::request(&name, port).await {
             Access::Allowed => Recovery::Retry,
             Access::Denied => Recovery::Denied,
             Access::Unknown => Recovery::Other,
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = error;
         Recovery::Other
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) fn setup(app: &AppHandle) {
     let _ = APP.set(app.clone());
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod system {
     use super::*;
     use std::collections::HashSet;
     use std::ffi::{c_char, c_int, c_void, CString};

@@ -1,5 +1,5 @@
-//! Compares the Rust dark reader (`waftmail_mail_html::dark`) with the app's TypeScript
-//! (`src/lib/darkFormatter.ts`) running in WebKit.
+//! Compares the Rust port of the WebView reader's dark mode (`waftmail_mail_html::dark`) with the
+//! TypeScript (`src/lib/darkFormatter.ts`) running in WebKit.
 //!
 //! `node scripts/export-dark.mjs` (from `native/`) sanitizes every corpus mail
 //! (`tests/browser/corpus.ts`), fixture (`fixtures/mail/*.html`) and colour case
@@ -9,8 +9,8 @@
 //! (`applyDarkLuminanceInversion`). It writes `target/dark/cases.jsonl`.
 //!
 //! - Layer 1: the Rust output must equal WebKit's byte for byte (or both must throw).
-//! - The reader document: `mail_frame_document` from the Rust sanitizer and layer 1 must
-//!   equal the document WebKit loaded, byte for byte.
+//! - The reader document: `frame_document` around the mail from the Rust sanitizer and layer 1
+//!   must equal the document WebKit loaded, byte for byte.
 //! - Layer 2: the native document (`MailDocument` with `apply_dark_luminance_inversion`, laid
 //!   out 716 px wide) must give `<body>` and every element in it the same computed `color`,
 //!   `background-color` and border colours as WebKit after its layer 2. Colours are compared
@@ -31,10 +31,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
-use waftmail_mail_html::dark::{try_transform_html_for_dark_mode, webkit_color_string};
+use waftmail_mail_html::dark::{transform_html_for_dark_mode, try_transform_html_for_dark_mode, webkit_color_string};
 use waftmail_mail_html::{
-    mail_frame_document, sanitize_email_html, Appearance, FrameTheme, InlineAttachment, MailDocument, MailDocumentOptions,
-    ResourcePolicy, SanitizeOptions,
+    frame_document, sanitize_email_html, Appearance, FrameTheme, InlineAttachment, MailDocument, MailDocumentOptions, ResourcePolicy,
+    SanitizeOptions,
 };
 
 fn native_dir() -> PathBuf {
@@ -186,7 +186,8 @@ fn layer2_matches_webkit() {
         let raw = case["raw"].as_str().unwrap_or("");
         let attachments = attachments(case);
         let sanitized = sanitize_email_html(raw, &SanitizeOptions { allow_remote_images: false, block_trackers: true, attachments: &attachments });
-        let frame = mail_frame_document(&sanitized, FrameTheme::DarkDimmed, 1.0, false);
+        let dark = transform_html_for_dark_mode(&sanitized.html, sanitized.declares_dark_scheme);
+        let frame = frame_document(&dark, FrameTheme::DarkDimmed, 1.0, false);
         let want_frame = layer2["frame"].as_str().unwrap_or("");
         if frame != want_frame {
             let at = first_difference(want_frame, &frame);

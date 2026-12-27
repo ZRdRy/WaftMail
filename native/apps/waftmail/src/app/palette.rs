@@ -171,7 +171,7 @@ pub(crate) fn filter_commands(commands: &[Command], typed: &str) -> Vec<usize> {
 /// The settings pages, each with the words that find it (`pages`).
 const SETTINGS_PAGES: [(&str, &str, &str, &[&str]); 8] = [
     ("general", "通用", "sliders", &["通用", "外观", "主题", "语言", "general", "appearance", "theme", "language", "ty"]),
-    ("accounts", "账号", "user", &["账号", "邮箱账号", "accounts", "webdav", "备份", "恢复邮箱", "backup", "restore", "zh"]),
+    ("accounts", "账号", "user", &["账号", "邮箱账号", "accounts", "webdav", "icloud", "备份", "恢复邮箱", "backup", "restore", "zh"]),
     ("reading", "阅读", "eye", &["阅读", "隐私", "远程图片", "追踪", "reading", "privacy", "images", "trackers", "yd"]),
     ("compose", "撰写与签名", "pen-line", &["撰写与签名", "签名", "撤销发送", "compose", "signature", "qm", "zxyqm"]),
     ("ai", "AI 与安全", "sparkles", &["AI 与安全", "模型", "安全", "钓鱼", "ai", "model", "security", "phishing", "mx", "aiyaq"]),
@@ -1717,8 +1717,8 @@ mod tests {
     #[test]
     fn account_restore_and_keyless_translation_are_searchable() {
         for (tab, queries) in [
-            ("accounts", ["WebDAV", "恢复邮箱", "backup", "szzh"]),
-            ("translation", ["免费翻译", "免密钥", "Google Translate", "szfy"]),
+            ("accounts", &["WebDAV", "iCloud", "恢复邮箱", "backup", "szzh"][..]),
+            ("translation", &["免费翻译", "免密钥", "Google Translate", "szfy"][..]),
         ] {
             let (_, _, _, terms) = SETTINGS_PAGES.iter().find(|p| p.0 == tab).unwrap();
             let terms = settings_terms(terms);

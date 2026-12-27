@@ -1,0 +1,4 @@
+<resources>
+    <!-- The outline of the envelope, in a space of 120 × 96. See drawable/envelope.xml. -->
+    <string name="envelope" translatable="false">M18,31C19,24 23,20 30,19L88,11C96,10 102,15 102,23L101,61C101,68 96,73 89,74L29,81C22,82 16,77 16,70Z</string>
+</resources>

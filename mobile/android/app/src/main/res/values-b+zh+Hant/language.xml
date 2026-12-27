@@ -1,0 +1,4 @@
+<resources>
+    <!-- The language of these texts, as the mail code names it. -->
+    <string name="language" translatable="false">zh-Hant</string>
+</resources>

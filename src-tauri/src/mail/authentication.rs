@@ -241,11 +241,28 @@ pub(crate) async fn verify_remote(
 fn authenticator() -> Result<&'static MessageAuthenticator, String> {
     AUTHENTICATOR
         .get_or_init(|| {
-            MessageAuthenticator::new_cloudflare_tls()
-                .map_err(|_| "无法初始化签名公钥查询".to_string())
+            #[cfg(not(target_os = "android"))]
+            let authenticator = MessageAuthenticator::new_cloudflare_tls().map_err(|_| ());
+            #[cfg(target_os = "android")]
+            let authenticator = cloudflare_on_android();
+            authenticator.map_err(|()| "无法初始化签名公钥查询".to_string())
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+/// `new_cloudflare_tls`, with the certificate checked as those of the mail servers are: Android's
+/// own check can only be asked from Java.
+#[cfg(target_os = "android")]
+fn cloudflare_on_android() -> Result<MessageAuthenticator, ()> {
+    use mail_auth::hickory_resolver::config::{ResolverConfig, CLOUDFLARE};
+    use mail_auth::hickory_resolver::{net::runtime::TokioRuntimeProvider, TokioResolver};
+    let tls = super::tls::connector().map_err(|_| ())?;
+    TokioResolver::builder_with_config(ResolverConfig::tls(&CLOUDFLARE), TokioRuntimeProvider::default())
+        .with_tls_config(rustls::ClientConfig::clone(tls.config()))
+        .build()
+        .map(MessageAuthenticator)
+        .map_err(|_| ())
 }
 
 async fn verify_with_public_keys(

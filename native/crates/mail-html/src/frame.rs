@@ -6,8 +6,8 @@
 pub enum FrameTheme {
     /// Light app theme.
     Light,
-    /// Dark app theme with "dim mail" on (the default in dark mode): the body is transformed
-    /// for dark mode and drawn on the reader's dark background.
+    /// Dark app theme with "dim mail" on (the default in dark mode): the mail turns dark (see
+    /// [`crate::dark`]) and is drawn on the reader's dark background.
     DarkDimmed,
     /// Dark app theme with "dim mail" off: the mail is shown on a white sheet.
     DarkPaper,
@@ -69,10 +69,9 @@ fn font_size(text_zoom: f32) -> String {
     }
 }
 
-/// The reader document around a prepared (sanitized, and for `DarkDimmed` dark-transformed)
-/// mail body. Mirrors `SandboxedEmailFrame.tsx` line for line; the CSP meta is kept for
-/// fidelity, while the native resource loader enforces its rules, except that it also loads
-/// `http:` pictures, trying them over `https` first (net.rs).
+/// The reader document around a prepared mail body. Mirrors `SandboxedEmailFrame.tsx` line for
+/// line; the CSP meta is kept for fidelity, while the native resource loader enforces its rules,
+/// except that it also loads `http:` pictures, trying them over `https` first (net.rs).
 pub fn frame_document(prepared_html: &str, theme: FrameTheme, text_zoom: f32, allow_remote_images: bool) -> String {
     let color_scheme = theme.color_scheme();
     let remote = if allow_remote_images { "https:" } else { "" };
@@ -141,24 +140,13 @@ thead, tbody, tfoot, tr { border-color: inherit; }
 hr[noshade]:not([data-waftmail-hr-color]) { border-color: rgb(128, 128, 128); background-color: rgb(128, 128, 128); }
 "#;
 
-/// The reader document for a sanitized mail, as `SandboxedEmailFrame.tsx` builds it: for
-/// [`FrameTheme::DarkDimmed`] the body first goes through dark layer 1
-/// ([`crate::dark::transform_html_for_dark_mode_cached`]; where the app's code throws, the body
-/// is used unchanged). For the dark-dimmed theme, then call
-/// [`crate::MailDocument::apply_dark_luminance_inversion`] on the document made from it.
+/// The reader document for a sanitized mail. With [`FrameTheme::DarkDimmed`], call
+/// [`crate::MailDocument::darken`] on the document made from it.
 pub fn mail_frame_document(
     sanitized: &crate::SanitizedEmail,
     theme: FrameTheme,
     text_zoom: f32,
     allow_remote_images: bool,
 ) -> String {
-    let body = match theme {
-        FrameTheme::DarkDimmed => {
-            crate::perf::time("waft:dark-layer1", || {
-                crate::dark::transform_html_for_dark_mode_cached(&sanitized.html, sanitized.declares_dark_scheme)
-            })
-        }
-        FrameTheme::Light | FrameTheme::DarkPaper => sanitized.html.clone(),
-    };
-    frame_document(&body, theme, text_zoom, allow_remote_images)
+    frame_document(&sanitized.html, theme, text_zoom, allow_remote_images)
 }

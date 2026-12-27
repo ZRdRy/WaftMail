@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Names that are the same in every language. -->
+<resources>
+    <string name="azure_translator" translatable="false">Azure Translator</string>
+    <string name="claude" translatable="false">Claude</string>
+    <string name="deepl" translatable="false">DeepL</string>
+    <string name="deepseek" translatable="false">DeepSeek</string>
+    <string name="gemini" translatable="false">Gemini</string>
+    <string name="google_ai_studio" translatable="false">Google AI Studio</string>
+    <string name="jev" translatable="false">Jev</string>
+    <string name="openai" translatable="false">OpenAI</string>
+    <string name="openrouter" translatable="false">OpenRouter</string>
+    <string name="typesafe" translatable="false">TypeSafe</string>
+</resources>

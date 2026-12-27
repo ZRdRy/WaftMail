@@ -1,0 +1,267 @@
+/* The page a mail body is shown on.
+   letter: text someone typed, straight on the reader's own background.
+   sheet:  a designed mail, on a white sheet of its own; dark when white mail is darkened. */
+
+:root {
+  /* What the app lays behind the page. */
+  --ground: #ffffff;
+  --ink: #18181c;
+  --ink-2: #585963;
+  --ink-3: #7f808a;
+  --line: rgba(15, 18, 28, 0.16);
+  --wash: rgba(15, 18, 28, 0.09);
+  --link: #1d4ed8;
+}
+:root.dark {
+  --ground: #121316;
+  --ink: #eceef2;
+  --ink-2: #a3a6b1;
+  --ink-3: #80838f;
+  --line: rgba(255, 255, 255, 0.18);
+  --wash: rgba(255, 255, 255, 0.12);
+  --link: #7cb3ff;
+}
+:root.sheet {
+  --ink: #1e2330;
+  --link: #1d5fd8;
+}
+:root.sheet.dark {
+  --ground: #181818;
+  --ink: #c7cbd5;
+  --link: #6da2ff;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: auto !important;
+  min-height: 0 !important;
+}
+body {
+  color: var(--ink);
+  font: 400 17px/1.62 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  overflow-wrap: break-word;
+  -webkit-tap-highlight-color: rgba(127, 128, 138, 0.25);
+  /* On paper, too, a button is a button. */
+  -webkit-print-color-adjust: exact;
+}
+.sheet body {
+  font-size: 16px;
+  line-height: 1.5;
+}
+/* Holds the margins of what is inside, so the page is as tall as it looks. */
+#mail {
+  display: flow-root;
+}
+/* Nothing in the mail changes its look by itself, or it would fade from its colours to ours. */
+#mail * {
+  transition: none !important;
+}
+/* What cannot be drawn small enough to fit scrolls by itself. */
+#mail.waft-wide,
+.waft-table {
+  overflow-x: auto;
+}
+.waft-table {
+  contain: inline-size;
+}
+
+/* Who wrote the mail and when, on paper. */
+body > header {
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  color: #18181c;
+  font-size: 13px;
+  line-height: 20px;
+}
+body > header h1 {
+  margin: 0 0 8px;
+  font-size: 21px;
+  line-height: 28px;
+}
+body > header div {
+  display: flex;
+  gap: 12px;
+}
+body > header b {
+  flex: none;
+  min-width: 46px;
+  color: #585963;
+  font-weight: 400;
+}
+
+a[href] {
+  color: var(--link);
+  text-decoration: none;
+}
+img {
+  max-width: 100%;
+}
+img:not([height]) {
+  height: auto;
+}
+table {
+  max-width: 100%;
+}
+pre {
+  white-space: pre-wrap;
+}
+pre,
+code {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.88em;
+}
+/* Word keeps its paragraph spacing in a style sheet that mail does not carry along. */
+p.MsoNormal,
+li.MsoNormal,
+div.MsoNormal {
+  margin: 0;
+}
+
+.letter p {
+  margin: 0.95em 0;
+}
+.letter p.MsoNormal {
+  margin: 0;
+}
+.letter :is(ul, ol) {
+  margin: 0.6em 0;
+  padding-left: 1.5em;
+}
+.letter h1 {
+  font-size: 1.35em;
+  line-height: 1.35;
+}
+.letter h2 {
+  font-size: 1.2em;
+  line-height: 1.4;
+}
+.letter h3 {
+  font-size: 1.06em;
+}
+.letter hr {
+  height: 1px;
+  margin: 1em 0;
+  border: 0;
+  background: var(--line);
+}
+.letter img {
+  border-radius: 6px;
+}
+.letter .text {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
+.letter blockquote {
+  margin: 0.95em 0;
+  padding-left: 13px;
+  border-left: 2.5px solid var(--line);
+  color: var(--ink-2);
+}
+
+/* Quoted history, behind its "···" button until it is asked for. */
+.waftmail-quote-block {
+  display: none;
+}
+.waftmail-quote-block.waft-open {
+  display: block;
+}
+.letter .waftmail-quote-block {
+  margin: 12px 0 0 !important;
+  padding: 0 0 0 13px !important;
+  border: 0 !important;
+  border-left: 2.5px solid var(--line) !important;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 23px;
+}
+.letter .waftmail-quote-block > blockquote {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+.letter .waftmail-quote-block p {
+  margin: 9px 0;
+}
+.gmail_attr {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.waft-more {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 26px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 13px;
+  background: var(--wash);
+  color: var(--ink-2);
+  font: 700 17px/22px -apple-system, sans-serif;
+  text-align: center;
+  -webkit-text-size-adjust: 100%;
+  -webkit-user-select: none;
+}
+.waft-more::after {
+  content: "";
+  position: absolute;
+  inset: -9px -12px;
+}
+.waft-more[aria-expanded="true"] {
+  color: var(--link);
+}
+
+/* Translation, paragraph by paragraph. */
+.waft-tr {
+  font: inherit;
+  color: inherit;
+}
+.waft-tr.waiting {
+  animation: waiting 1s ease-in-out infinite;
+}
+.waft-tr.arrived {
+  animation: arriving 280ms ease-out;
+}
+/* On a page of its own beside the mail, a translation that is not there yet is only the shape of
+   its lines, and history that is folded away does not matter. */
+.beside .waft-tr.waiting {
+  -webkit-text-fill-color: transparent;
+  text-decoration-color: transparent;
+  border-radius: 5px;
+  background: var(--wash);
+  -webkit-box-decoration-break: clone;
+}
+.beside .waft-tr.waiting img {
+  visibility: hidden;
+}
+.beside .waft-more {
+  display: none;
+}
+@keyframes waiting {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes arriving {
+  from {
+    opacity: 0.1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .waft-tr {
+    animation: none !important;
+  }
+}
+
+/* Find in the mail. */
+::highlight(waft-found) {
+  background-color: #ffe28a;
+  color: #1c1400;
+}
+::highlight(waft-current) {
+  background-color: #ff9f2e;
+  color: #1c1400;
+}

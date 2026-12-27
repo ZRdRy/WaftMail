@@ -45,6 +45,8 @@
 # Signing, with the secrets' names release.yml uses. Candidates require all platform inputs.
 #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY: the app is signed with
 #     the Developer ID by the bundler (otherwise signed ad hoc, so the bundle is sealed);
+#   APPLE_PROVISIONING_PROFILE (Base64): the Developer ID profile of this flavour's identifier,
+#     which lets a signed app sync through iCloud. Without it the app has no such switch.
 #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID: the app (by the bundler) and the DMG
 #     (.github/scripts/notarize-macos-dmg.sh) are notarized, only when the app was signed;
 #   TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD): a minisign `.sig` next to each updater package
@@ -119,7 +121,7 @@ fi
 case "$flavour" in
   test)
     [[ "$inspection" == 0 ]] || fail "--inspect-only requires --flavour production"
-    identifier=app.waft.native product="Waft Native" bin=waftmail-native
+    identifier=app.waft.native product="Waft Native" bin=waftmail-native sync=app.waftmail.sync.test
     features=(--no-default-features)
     identity=development
     # Never the release's key: with one, this build would offer the desktop's release as its
@@ -152,7 +154,7 @@ case "$flavour" in
       python3 -B "$native/scripts/ci/check-upgrade-acceptance.py" ||
         fail "GPUI upgrade evidence is incomplete. Keep the installed desktop unchanged."
     fi
-    identifier=app.waftmail.desktop product=Waft bin=Waft
+    identifier=app.waftmail.desktop product=Waft bin=Waft sync=app.waftmail.sync
     features=(--no-default-features --features production-identity)
     identity=production
     ;;
@@ -243,7 +245,7 @@ echo 'fn main() {}' > "$stage/src/main.rs"
 [ "$os" = macos ] && cp "$here/Info.plist" "$stage/Info.plist"
 sed "s/__WAFT_IDENTIFIER__/$identifier/" "$here/main.desktop" > "$stage/main.desktop"
 
-mac_identity=""
+mac_identity="" icloud=0
 if [ "$os" = macos ]; then
   apple_cert=0
   for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
@@ -254,6 +256,17 @@ if [ "$os" = macos ]; then
     3) note "signing with the Developer ID in APPLE_SIGNING_IDENTITY" ;;
     *) fail "APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY go together" ;;
   esac
+  # macOS opens an app with these entitlements only if it carries a profile that allows them.
+  if [ "$apple_cert" = 3 ] && [ -n "${APPLE_PROVISIONING_PROFILE:-}" ]; then
+    profile="$stage/embedded.provisionprofile"
+    printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 --decode > "$profile" || fail "APPLE_PROVISIONING_PROFILE is not Base64"
+    python3 -I "$here/icloud-entitlements.py" "$profile" "$identifier" "$sync" > "$stage/Entitlements.plist" ||
+      fail "APPLE_PROVISIONING_PROFILE cannot be used"
+    icloud=1
+    note "signed for iCloud, sync through $sync"
+  elif [ "$apple_cert" = 3 ]; then
+    echo "::warning::No APPLE_PROVISIONING_PROFILE: this app cannot sync through iCloud."
+  fi
   notarize=0
   for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
     if [ -n "${!v:-}" ]; then notarize=$((notarize + 1)); else unset "$v"; fi
@@ -268,7 +281,7 @@ if [ "$os" = macos ]; then
 fi
 
 PRODUCT="$product" BIN="$bin" VERSION="$version" MACOS_MIN="$macos_min" IDENTIFIER="$identifier" REPO="$(win "$repo")" \
-  MAC_IDENTITY="$mac_identity" STAGE="$(win "$stage")" node - <<'JS'
+  MAC_IDENTITY="$mac_identity" ICLOUD="$icloud" STAGE="$(win "$stage")" node - <<'JS'
 const { join } = require("node:path");
 const { readFileSync, writeFileSync } = require("node:fs");
 const env = process.env;
@@ -308,6 +321,10 @@ const config = {
     icon: bundle.icon.map(src),
     macOS: {
       ...(env.MAC_IDENTITY ? { signingIdentity: env.MAC_IDENTITY } : {}),
+      ...(env.ICLOUD === "1" ? {
+        entitlements: join(env.STAGE, "Entitlements.plist"),
+        files: { "embedded.provisionprofile": join(env.STAGE, "embedded.provisionprofile") },
+      } : {}),
       minimumSystemVersion: env.MACOS_MIN,
       dmg: { ...bundle.macOS.dmg, background: src(bundle.macOS.dmg.background) },
     },
@@ -394,6 +411,14 @@ case "$os" in
       # Signing rewrote the binary's signature; what it runs is still the checked build.
       sh "$native/scripts/ci/check-release-binary.sh" --packaged --identity "$identity" "$app/Contents/MacOS/$bin"
       codesign --verify --deep --strict "$app"
+      if [ "$icloud" = 1 ]; then
+        cmp -s "$stage/embedded.provisionprofile" "$app/Contents/embedded.provisionprofile" || fail "no provisioning profile in the app"
+        codesign --display --entitlements - --xml "$app" 2> /dev/null | grep -Fq "$sync" || fail "the app is not signed for iCloud"
+        # A renewed certificate needs a new profile; with the old one macOS would not open the app.
+        codesign --display --extract-certificates="$stage/signed-by-" "$app" 2> /dev/null
+        python3 -I "$here/icloud-entitlements.py" --signed-by "$stage/signed-by-0" "$stage/embedded.provisionprofile" ||
+          fail "APPLE_PROVISIONING_PROFILE cannot be used"
+      fi
       # The updater archive, as the release names it: `<Product>.app/…` inside.
       archive="$out/$product.app.tar.gz"
       [ "$arch" = x86_64 ] && archive="$out/${product}_x64.app.tar.gz"

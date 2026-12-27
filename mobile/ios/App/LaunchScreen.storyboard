@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23504" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="wft-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23506"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--A still picture of WelcomePage: its sky, and its mark at the same height-->
+        <scene sceneID="wft-sc-001">
+            <objects>
+                <viewController id="wft-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="wft-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleToFill" image="LaunchSky" translatesAutoresizingMaskIntoConstraints="NO" id="wft-im-sky">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleToFill" image="LaunchMark" translatesAutoresizingMaskIntoConstraints="NO" id="wft-im-mrk">
+                                <rect key="frame" x="36.666666666666657" y="175" width="320" height="320"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="320" id="wft-cn-wid"/>
+                                    <constraint firstAttribute="height" constant="320" id="wft-cn-hei"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <!--For the moment after an update in which iOS does not find new pictures-->
+                        <color key="backgroundColor" red="0.043" green="0.486" blue="0.965" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="wft-im-sky" firstAttribute="top" secondItem="wft-vw-001" secondAttribute="top" id="wft-cn-top"/>
+                            <constraint firstItem="wft-im-sky" firstAttribute="leading" secondItem="wft-vw-001" secondAttribute="leading" id="wft-cn-lea"/>
+                            <constraint firstAttribute="trailing" secondItem="wft-im-sky" secondAttribute="trailing" id="wft-cn-tra"/>
+                            <constraint firstAttribute="bottom" secondItem="wft-im-sky" secondAttribute="bottom" id="wft-cn-bot"/>
+                            <constraint firstItem="wft-im-mrk" firstAttribute="centerX" secondItem="wft-vw-001" secondAttribute="centerX" id="wft-cn-cex"/>
+                            <constraint firstItem="wft-im-mrk" firstAttribute="centerY" secondItem="wft-vw-001" secondAttribute="bottom" multiplier="0.393" id="wft-cn-cey"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="wft-fr-001" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0.0" y="0.0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="LaunchMark" width="320" height="320"/>
+        <image name="LaunchSky" width="4" height="874"/>
+    </resources>
+</document>

@@ -101,18 +101,18 @@ pub fn invalidate_account_secret(account_id: &str) {
     }
 }
 
-fn load_cached_optional_key(
+/// `Ok(None)`: there is none. An error: it can't be read now.
+fn read_cached_optional_key(
     cache: &RwLock<HashMap<String, Option<Zeroizing<String>>>>,
     key_id: &str,
     read_entry: impl FnOnce() -> Result<Entry, String>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     if let Ok(guard) = cache.read() {
         if let Some(cached) = guard.get(key_id) {
-            return cached.as_ref().map(|s| (**s).clone());
+            return Ok(cached.as_ref().map(|s| (**s).clone()));
         }
     }
-    let entry = read_entry().ok()?;
-    match entry.get_password() {
+    match read_entry()?.get_password() {
         Ok(raw) => {
             let raw = Zeroizing::new(raw);
             let trimmed = raw.trim();
@@ -120,15 +120,15 @@ fn load_cached_optional_key(
             if let Ok(mut guard) = cache.write() {
                 guard.insert(key_id.to_string(), val.clone());
             }
-            val.map(|s| (*s).clone())
+            Ok(val.map(|s| (*s).clone()))
         }
         Err(keyring::Error::NoEntry) => {
             if let Ok(mut guard) = cache.write() {
                 guard.insert(key_id.to_string(), None);
             }
-            None
+            Ok(None)
         }
-        Err(_) => None,
+        Err(e) => Err(format!("Failed to read an API key from the system credential store: {e}")),
     }
 }
 
@@ -289,8 +289,13 @@ pub fn save_ai_api_key(provider: &str, base: &str, api_key: &str) -> Result<(), 
 }
 
 pub fn load_ai_api_key(provider: &str, base: &str) -> Option<String> {
-    let id = ai_entry_id(provider, base).ok()?;
-    load_cached_optional_key(ai_key_cache(), &id, || ai_entry_by_id(&id))
+    read_ai_api_key(provider, base).ok().flatten()
+}
+
+/// `Ok(None)`: there is none. An error: it can't be read now.
+pub fn read_ai_api_key(provider: &str, base: &str) -> Result<Option<String>, String> {
+    let Ok(id) = ai_entry_id(provider, base) else { return Ok(None) };
+    read_cached_optional_key(ai_key_cache(), &id, || ai_entry_by_id(&id))
 }
 
 pub fn delete_ai_api_key(provider: &str, base: &str) -> Result<(), String> {
@@ -337,8 +342,13 @@ pub fn save_decision_api_key(provider: &str, base: &str, api_key: &str) -> Resul
 }
 
 pub fn load_decision_api_key(provider: &str, base: &str) -> Option<String> {
-    let id = decision_entry_id(provider, base).ok()?;
-    load_cached_optional_key(decision_key_cache(), &id, || decision_entry_by_id(&id))
+    read_decision_api_key(provider, base).ok().flatten()
+}
+
+/// `Ok(None)`: there is none. An error: it can't be read now.
+pub fn read_decision_api_key(provider: &str, base: &str) -> Result<Option<String>, String> {
+    let Ok(id) = decision_entry_id(provider, base) else { return Ok(None) };
+    read_cached_optional_key(decision_key_cache(), &id, || decision_entry_by_id(&id))
 }
 
 pub fn delete_decision_api_key(provider: &str, base: &str) -> Result<(), String> {
@@ -371,7 +381,12 @@ pub fn save_translation_api_key(provider: &str, api_key: &str) -> Result<(), Str
 }
 
 pub fn load_translation_api_key(provider: &str) -> Option<String> {
-    load_cached_optional_key(translation_key_cache(), provider, || {
+    read_translation_api_key(provider).ok().flatten()
+}
+
+/// `Ok(None)`: there is none. An error: it can't be read now.
+pub fn read_translation_api_key(provider: &str) -> Result<Option<String>, String> {
+    read_cached_optional_key(translation_key_cache(), provider, || {
         translation_entry(provider)
     })
 }

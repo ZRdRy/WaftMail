@@ -12,9 +12,6 @@ static RELIEFS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// database is trimmed, the free memory goes back to the system. Assets and glyph caches stay
 /// while a compose window is open, which still draws with them.
 pub fn after_release(cx: &mut App) {
-    // The reader's darkened bodies (`clearDarkHtmlCache`, which the reloaded page starts
-    // without).
-    waftmail_mail_html::dark::clear_dark_html_cache();
     let no_window = cx.windows().is_empty();
     if no_window {
         cx.forget_loaded_assets();

@@ -498,6 +498,7 @@ pub fn run() {
             commands::remove_account,
             commands::list_folders,
             commands::update_folder_meta,
+            commands::create_folder,
             commands::rename_folder,
             commands::delete_folder,
             commands::set_folder_hidden,

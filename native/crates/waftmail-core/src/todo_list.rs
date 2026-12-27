@@ -39,7 +39,8 @@ pub struct MailTodo {
     pub completed: bool,
 }
 
-/// What [`Core::extract_mail_todos`] did: how many mails were read and how many to-dos added.
+/// What [`Core::extract_mail_todos`] or [`Core::scan_recent_todos`] did: how many mails were
+/// read and how many to-dos added.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExtractionSummary {
     pub scanned: usize,
@@ -101,6 +102,22 @@ impl Core {
         async move { task.await.map_err(|e| Error::from(e.to_string()))?.map_err(Error::from) }
     }
 
+    /// Asks the AI model for the to-dos in the recent inbox mail (提取时间范围) nobody has
+    /// looked through yet, opened or not, for one account or all: the automatic extraction,
+    /// because the user asks for it (the iPhone app). Fails as [`Core::extract_mail_todos`] does;
+    /// what was read before a failure stays read, and its to-dos stay.
+    pub fn scan_recent_todos(&self, account_id: Option<&str>) -> impl Future<Output = Result<ExtractionSummary>> + Send + 'static {
+        let core = self.clone();
+        let account_id = account_id.map(str::to_owned);
+        let task = tauri::async_runtime::spawn(async move {
+            let on_added = || core.announce_todos_changed();
+            commands::scan_recent(core.database(), account_id.as_deref(), on_added)
+                .await
+                .map(|summary| ExtractionSummary { scanned: summary.scanned, added: summary.added })
+        });
+        async move { task.await.map_err(|e| Error::from(e.to_string()))?.map_err(Error::from) }
+    }
+
     /// Wakes the automatic to-do scan now (`todos::wake_auto_scan`), as a change to its
     /// settings or the AI settings does.
     pub fn wake_todo_scan(&self) {
@@ -153,6 +170,8 @@ mod tests {
         let core = Core::open(&dir).unwrap();
         let failed = tauri::async_runtime::block_on(core.extract_mail_todos("acct", "msg")).unwrap_err();
         assert_eq!(failed.message(), "请先在设置 → AI 助手中启用并配置 API Key");
+        let scan = tauri::async_runtime::block_on(core.scan_recent_todos(None)).unwrap_err();
+        assert_eq!(scan.message(), failed.message());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

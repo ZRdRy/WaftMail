@@ -11,9 +11,9 @@ const HW = ENVELOPE_W / 2;
 const HH = ENVELOPE_H / 2;
 const FLAP_L = 1.16;
 const FLAP_OPEN = -Math.PI * 1.045;
-const LETTER_RISE = 0.82;
+const LETTER_RISE = 0.95;
 /** How much further the letter travels when it is drawn out to be read. */
-const READ_RISE = 1.05;
+const READ_RISE = 0.92;
 /** The icon's lean. */
 const LEAN = 0.113;
 
@@ -76,6 +76,9 @@ interface PaperOptions {
   side?: THREE.Side;
 }
 
+/** 1 while the envelope is over cloud: white paper on white cloud needs a cooler tone. */
+const overCloud = { value: 0 };
+
 /** Matte paper: a soft top-to-bottom wash that cools toward blue as it turns from the light. */
 function paper({ top, bottom, shade = "#b4cbf7", y0, y1, side = THREE.FrontSide }: PaperOptions) {
   const rgb = (h: string) => {
@@ -93,6 +96,7 @@ function paper({ top, bottom, shade = "#b4cbf7", y0, y1, side = THREE.FrontSide 
       // three.js draws a BackSide material with the winding flipped, so the face
       // test below cannot tell: the normal has to be turned by hand.
       uFlip: { value: side === THREE.BackSide ? -1 : 1 },
+      uOverCloud: overCloud,
     },
     vertexShader: /* glsl */ `
       uniform float uY0;
@@ -111,6 +115,7 @@ function paper({ top, bottom, shade = "#b4cbf7", y0, y1, side = THREE.FrontSide 
       uniform vec3 uBottom;
       uniform vec3 uShade;
       uniform float uFlip;
+      uniform float uOverCloud;
       varying float vY;
       varying vec3 vN;
       void main() {
@@ -118,6 +123,7 @@ function paper({ top, bottom, shade = "#b4cbf7", y0, y1, side = THREE.FrontSide 
         if (uFlip > 0.0 && !gl_FrontFacing) n = -n;
         float l = clamp(dot(n, normalize(vec3(0.34, 0.5, 0.8))), 0.0, 1.0);
         vec3 base = mix(uBottom, uTop, vY);
+        base *= mix(vec3(1.0), mix(vec3(0.80, 0.885, 1.0), vec3(0.93, 0.965, 1.0), vY), uOverCloud);
         vec3 col = mix(uShade, base, smoothstep(-0.05, 0.76, l));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -125,60 +131,98 @@ function paper({ top, bottom, shade = "#b4cbf7", y0, y1, side = THREE.FrontSide 
   });
 }
 
+/** One run of text on the sheet, in the page letter's own CSS pixels. */
+export interface SheetLine {
+  text: string;
+  x: number;
+  /** The baseline. */
+  y: number;
+  /** Everything but the size, as canvas wants it: style and weight, then the families. */
+  face: string;
+  family: string;
+  size: number;
+  /** Letter spacing. */
+  track: number;
+  color: string;
+}
+
+/** The top of the letter as it is laid out on the page, in the page's own CSS pixels. */
 export interface LetterCopy {
-  greeting: string;
-  /** The letter's paragraphs. The sheet shows as many as fit. */
-  body: string[];
-  /** Typeface stack for the sheet, so it matches the letter once it is unfolded. */
-  font: string;
+  width: number;
+  height: number;
+  lines: SheetLine[];
+  /** What the lines are written on: the first rule, and how far apart they are. */
+  rules: { left: number; right: number; first: number; step: number; color: string };
+  /** Where its middle is, and how far it leans. */
+  stamp: { image: HTMLImageElement; x: number; y: number; width: number; height: number; angle: number } | null;
 }
 
-/** Break a paragraph into lines: Latin by word, Chinese by character. */
-function wrap(ctx: CanvasRenderingContext2D, text: string, width: number) {
-  const tokens = text.match(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]|[^\s\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\s*|\s+/g) ?? [];
-  const lines: string[] = [];
-  let line = "";
-  for (const token of tokens) {
-    // Closing punctuation never starts a line: it hangs on the end of the one before.
-    const hangs = /^[，。、：；！？」』）]/.test(token);
-    if (line && !hangs && ctx.measureText((line + token).trimEnd()).width > width) {
-      lines.push(line.trimEnd());
-      line = token.trimStart();
-    } else {
-      line += token;
-    }
-  }
-  if (line.trim()) lines.push(line.trimEnd());
-  return lines;
-}
+/** The sheet's proportions: this much of the letter shows before it is unfolded. */
+export const SHEET_RATIO = 1.84 / 2.84;
 
-function drawLetter(canvas: HTMLCanvasElement, copy: LetterCopy) {
+/** The same paper as `.letter` in styles.css: change one and the other has to follow. */
+function drawLetter(canvas: HTMLCanvasElement, copy: LetterCopy | null) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  const wash = ctx.createLinearGradient(0, 0, 0, h);
-  wash.addColorStop(0, "#ffffff");
-  wash.addColorStop(1, "#f1f6ff");
-  ctx.fillStyle = wash;
+  // Everything below is in the page letter's CSS pixels.
+  const w = copy?.width ?? 600;
+  const h = w * SHEET_RATIO;
+  ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+  const fade = (y0: number, y1: number, from: string, to: string) => {
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, from);
+    g.addColorStop(1, to);
+    return g;
+  };
+  ctx.fillStyle = fade(0, copy?.height ?? h * 1.8, "#ffffff", "#f4f8ff");
   ctx.fillRect(0, 0, w, h);
 
-  const margin = 88;
-  ctx.textBaseline = "top";
-  ctx.fillStyle = "#0d2c84";
-  ctx.font = `600 64px ${copy.font}`;
-  ctx.fillText(copy.greeting, margin, 66);
-
-  ctx.fillStyle = "#24408f";
-  ctx.font = `400 33px ${copy.font}`;
-  let y = 186;
-  for (const paragraph of copy.body) {
-    for (const line of wrap(ctx, paragraph, w - margin * 2)) {
-      if (y > h - 40) return;
-      ctx.fillText(line, margin, y);
-      y += 58;
+  if (copy) {
+    ctx.fillStyle = copy.rules.color;
+    for (let y = copy.rules.first; y < h; y += copy.rules.step) {
+      ctx.fillRect(copy.rules.left, y, copy.rules.right - copy.rules.left, 1);
     }
-    y += 20;
+  }
+
+  // Air mail stripes along the top, a whole number of them.
+  const pairs = Math.max(1, Math.round(w / 44));
+  for (let i = 0; i < pairs * 2; i++) {
+    const s = w / pairs / 44;
+    const x = i * 22 * s;
+    ctx.fillStyle = i % 2 ? "#46b6ff" : "#0a4fe6";
+    ctx.beginPath();
+    ctx.moveTo(x, 8);
+    ctx.lineTo(x + 6 * s, 0);
+    ctx.lineTo(x + 17 * s, 0);
+    ctx.lineTo(x + 11 * s, 8);
+    ctx.fill();
+  }
+
+  // The paper turns away toward the crease it is folded along.
+  ctx.fillStyle = fade(h - 26, h, "rgba(16, 56, 160, 0)", "rgba(16, 56, 160, 0.05)");
+  ctx.fillRect(0, h - 26, w, 26);
+  if (!copy) return;
+
+  if (copy.stamp) {
+    const { image, x, y, width, height, angle } = copy.stamp;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    // Shadows ignore the transform.
+    const k = canvas.width / w;
+    ctx.shadowColor = "rgba(16, 56, 160, 0.32)";
+    ctx.shadowBlur = 4 * k;
+    ctx.shadowOffsetY = k;
+    ctx.drawImage(image, -width / 2, -height / 2, width, height);
+    ctx.restore();
+  }
+
+  for (const line of copy.lines) {
+    if (line.y > h + line.size) continue;
+    ctx.fillStyle = line.color;
+    ctx.font = `${line.face} ${line.size}px ${line.family}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = `${line.track}px`;
+    ctx.fillText(line.text, line.x, line.y);
   }
 }
 
@@ -189,9 +233,11 @@ export interface EnvelopeTarget {
   open: number;
   /** 1 while the letter is being drawn out to be read. */
   read: number;
+  /** Half the view's width on the z = 0 plane: how far away "out of sight" is. */
+  edge: number;
 }
 
-export function createEnvelope(copy: LetterCopy) {
+export function createEnvelope() {
   const root = new THREE.Group();
   const tilt = new THREE.Group();
   root.add(tilt);
@@ -239,13 +285,30 @@ export function createEnvelope(copy: LetterCopy) {
   const letterCanvas = document.createElement("canvas");
   letterCanvas.width = 1136;
   letterCanvas.height = 736;
-  drawLetter(letterCanvas, copy);
+  drawLetter(letterCanvas, null);
   const letterTexture = new THREE.CanvasTexture(letterCanvas);
-  letterTexture.colorSpace = THREE.SRGBColorSpace;
   letterTexture.anisotropy = 8;
   const letter = new THREE.Mesh(
     new THREE.PlaneGeometry(2.84, 1.84),
-    new THREE.MeshBasicMaterial({ map: letterTexture }),
+    // Drawn as it is, without a detour through linear light: that would thin the writing out,
+    // and it has to be as dark as the page's when the page takes over.
+    new THREE.ShaderMaterial({
+      uniforms: { uSheet: { value: letterTexture } },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uSheet;
+        varying vec2 vUv;
+        void main() {
+          gl_FragColor = vec4(texture2D(uSheet, vUv, -0.5).rgb, 1.0);
+        }
+      `,
+    }),
   );
   const letterRest = -0.07;
   letter.position.set(0, letterRest, 0);
@@ -270,23 +333,37 @@ export function createEnvelope(copy: LetterCopy) {
   }
 
   // What the closed flap casts on the panel beneath it.
-  const shadowGeometry = new THREE.ShapeGeometry(flapShape(FLAP_L, 0), 10);
-  const shadows = [0.035, 0.075, 0.125].map((drop, i) => {
-    const mesh = new THREE.Mesh(
-      shadowGeometry,
-      new THREE.MeshBasicMaterial({
-        color: 0x0b3aa8,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      }),
-    );
-    mesh.position.set(0, HH - drop, 0.034 + i * 0.002);
-    mesh.scale.set(1 + i * 0.004, 1 + i * 0.012, 1);
-    tilt.add(mesh);
-    return mesh;
-  });
-  const shadowOpacity = [0.075, 0.05, 0.032];
+  const flapShadow = new THREE.Mesh(
+    new THREE.ShapeGeometry(roundedRect(), 10),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uStrength: { value: 0 } },
+      vertexShader: /* glsl */ `
+        varying vec2 vP;
+        void main() {
+          vP = position.xy;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform float uStrength;
+        varying vec2 vP;
+        void main() {
+          // Distance below the flap's edge, with its rounded point.
+          float ax = sqrt(vP.x * vP.x + 0.022);
+          float edge = ${(R * 0.8).toFixed(4)} + (${HW.toFixed(4)} - ax) * ${((FLAP_L - R * 0.8) / HW).toFixed(4)};
+          float d = (${HH.toFixed(4)} - vP.y - edge) * 0.842;
+          float near = 1.0 - smoothstep(-0.02, 0.10, d);
+          float far = 1.0 - smoothstep(-0.04, 0.34, d);
+          gl_FragColor = vec4(0.04, 0.20, 0.62, (near * 0.12 + far * far * 0.15) * uStrength);
+        }
+      `,
+    }),
+  );
+  flapShadow.position.z = 0.034;
+  tilt.add(flapShadow);
 
   // The flap hinges on the far panel, so once lifted it stands behind the letter.
   const hinge = new THREE.Group();
@@ -315,7 +392,7 @@ export function createEnvelope(copy: LetterCopy) {
   flap.add(inner);
 
   // Motion state. The envelope starts off-stage and is carried in.
-  const pos = new THREE.Vector2(-9, -3.5);
+  const pos = new THREE.Vector2(0, 0);
   const vel = new THREE.Vector2(0, 0);
   const kick = new THREE.Vector2(0, 0);
   const kickVel = new THREE.Vector2(0, 0);
@@ -330,6 +407,10 @@ export function createEnvelope(copy: LetterCopy) {
   let tiltY = 0;
   let hover = 0;
   let seeded = false;
+  /** Seconds since it first set out for the page. */
+  let arriving = 0;
+  /** Seconds since it was sent off, or -1 while it is at home. */
+  let away = -1;
 
   const ease = (p: number) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
   const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -345,25 +426,55 @@ export function createEnvelope(copy: LetterCopy) {
     still: boolean,
   ) {
     if (!seeded) {
-      scale = target.scale;
       seeded = true;
-      if (still) pos.set(target.x, target.y);
+      scale = target.scale;
+      if (still) {
+        pos.set(target.x, target.y);
+        arriving = 9;
+      } else {
+        // In from the right and above, on its own side of the page: never across the words.
+        scale *= 0.72;
+        pos.set(target.edge + 1.9 * target.scale + 0.6, target.y + 1.9);
+      }
+    }
+    arriving += dt;
+
+    let goalX = target.x;
+    let goalY = target.y;
+    if (away >= 0) {
+      const before = away;
+      away += dt;
+      const out = Math.min(away / 0.95, 1);
+      if (away < 1.5) {
+        // Lifted by the wind, slowly and then all at once.
+        goalX += out * out * out * (target.edge - target.x + 4.5 * target.scale);
+        goalY += out * out * 2.6;
+      } else if (before < 1.5) {
+        // Home again, from the side the wind comes from.
+        pos.set(target.edge + 2.2 * target.scale, target.y + 2.2);
+        vel.set(0, 0);
+        arriving = 0.3;
+      }
+      if (away > 2.6 || target.read > 0.5) away = -1;
     }
 
-    // Follow the stage with a soft spring: enough lag to feel carried.
-    const k = 26;
-    const c = 8.2;
-    vel.x += ((target.x - pos.x) * k - vel.x * c) * dt;
-    vel.y += ((target.y - pos.y) * k - vel.y * c) * dt;
+    // Follow the stage with a soft spring: enough lag to feel carried. The first
+    // approach is softer still, a glide rather than a snap.
+    const settle = clamp((arriving - 0.3) / 1.5, 0, 1);
+    const k = arriving < 0.3 ? 0 : 5 + 21 * settle * settle;
+    const c = 8.2 * Math.sqrt(Math.max(k, 4) / 26);
+    vel.x += ((goalX - pos.x) * k - vel.x * c) * dt;
+    vel.y += ((goalY - pos.y) * k - vel.y * c) * dt;
     pos.x += vel.x * dt;
     pos.y += vel.y * dt;
     scale += (target.scale - scale) * (1 - Math.exp(-dt * 5));
-    // Unhurried, and in order: the flap lifts, the letter rises, and only then is it
-    // drawn out. Putting it away runs the same steps backwards.
+    // In order: the flap lifts, the letter rises, and only then is it drawn out. Unhurried
+    // on its own, brisk once somebody has asked to read it. Putting it away runs the same
+    // steps backwards.
     const pace = (v: number, to: number, seconds: number) => v + clamp(to - v, -dt / seconds, dt / seconds);
     if (target.read > 0.5) {
-      open = pace(open, 1, 1.5);
-      if (open > 0.96) read = pace(read, 1, 1.45);
+      open = pace(open, 1, 0.8);
+      if (open > 0.86) read = pace(read, 1, 0.7);
     } else {
       read = pace(read, 0, 0.75);
       if (read < 0.04) open = pace(open, target.open, 1.5);
@@ -413,9 +524,7 @@ export function createEnvelope(copy: LetterCopy) {
     letter.position.y = letterRest + LETTER_RISE * out + READ_RISE * drawn;
     letter.position.z = drawn * 0.12;
     letter.rotation.z = -0.035 * out * calm - LEAN * drawn * 0.6;
-    shadows.forEach((mesh, i) => {
-      (mesh.material as THREE.MeshBasicMaterial).opacity = shadowOpacity[i] * (1 - lift) ** 2;
-    });
+    (flapShadow.material as THREE.ShaderMaterial).uniforms.uStrength.value = (1 - lift) ** 2;
   }
 
   function gust(from: THREE.Vector2, strength: number) {
@@ -433,11 +542,17 @@ export function createEnvelope(copy: LetterCopy) {
     letterTexture.needsUpdate = true;
   }
 
+  /** Off on the wind, and back again a moment later. */
+  function sendOff() {
+    if (away < 0) away = 0;
+  }
+
   return {
     root,
     update,
     gust,
     setLetter,
+    sendOff,
     /** Current centre and half extents on the z = 0 plane, for hit testing. */
     bounds() {
       return {
@@ -463,6 +578,11 @@ export function createEnvelope(copy: LetterCopy) {
     },
     setSheetVisible(visible: boolean) {
       letter.visible = visible;
+    },
+    /** Half the envelope's width on the z = 0 plane. */
+    halfWidth: () => HW * scale,
+    setOverCloud(amount: number) {
+      overCloud.value = amount;
     },
     setGlow(strength: number) {
       (glow.material as THREE.ShaderMaterial).uniforms.uStrength.value = strength;

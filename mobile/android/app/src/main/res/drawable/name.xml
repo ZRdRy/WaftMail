@@ -1,0 +1,19 @@
+<!-- “Waft” as strokes of a round pen that leans forward: no phone but Apple's has such letters. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="112dp" android:height="38.7dp" android:viewportWidth="168" android:viewportHeight="58">
+    <path
+        android:pathData="M6.5,6.1L7.7,52.6L37.1,6.1L40.8,52.6L67.9,6.1M99,30L92.9,52.6"
+        android:strokeWidth="10.6"
+        android:strokeColor="#fff"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M126.5,13L116.4,52.4M156.2,10.1L147.1,45C145.9,49.9 148.1,52.5 152.1,52.5L153.8,52.4"
+        android:strokeWidth="11.4"
+        android:strokeColor="#fff"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M75.2,24.2C78,20.7 83.5,19.2 89.5,19.2C97,19.2 101.2,21.8 99,30M97.6,36.1L82,36.8C72,37.6 67.3,41 67.3,46.3C67.3,50.8 70.4,53.4 74.8,53.4C82.5,53.4 91,49.6 94.8,42.5M138.7,5.2C131.5,4.4 127.9,7.2 126.5,13M117.2,19.8L134.8,19.8M146.2,19.8L162.8,19.8"
+        android:strokeWidth="9.4"
+        android:strokeColor="#fff"
+        android:strokeLineCap="round" />
+</vector>

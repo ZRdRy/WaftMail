@@ -34,6 +34,10 @@ ui-snapshot = ["gpui/test-support", "dep:gpui_platform_apple", "dep:image"]
 # with test features refuses to compile with it.
 production-identity = ["waftmail-core/production-identity", "waftmail-remote-images/production-identity"]
 
+# Test builds only: WAFT_TEST_ICLOUD_DIR names a folder that takes the place of iCloud, so two
+# copies of the app are two devices of one person (the core refuses it with `production-identity`).
+test-icloud = ["waftmail-core/test-icloud"]
+
 [dependencies]
 regex = "1"
 # Timing spans written out with WAFT_PERF_TRACE (src/perf_trace.rs).
@@ -94,7 +98,8 @@ rusty-leveldb = { version = "4.0.2", default-features = false }
 [dev-dependencies]
 # `test-support`: tests/oauth_app_e2e.rs stores its Outlook mailbox before starting the window.
 # `test-updater`: tests/update_e2e.rs points the updater at its own server, key and throwaway app.
-waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support", "test-updater"] }
+# `test-icloud`: tests/icloud_e2e.rs shares a folder with the app in the place of iCloud.
+waftmail-core = { path = "../../crates/waftmail-core", features = ["test-tls-roots", "test-support", "test-updater", "test-icloud"] }
 # tests/remote_images_e2e.rs: the pictures come from the test's own HTTPS server
 # (crates/remote-images/tests/support), trusted through SSL_CERT_FILE in test builds only.
 waftmail-remote-images = { path = "../../crates/remote-images", features = ["test-roots"] }

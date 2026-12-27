@@ -217,6 +217,7 @@ pub(crate) struct AddAccount {
     scroll: ScrollHandle,
     focus: FocusHandle,
     webdav_focus: FocusHandle,
+    icloud_focus: FocusHandle,
     google_method_focus: FocusHandle,
     imap_method_focus: FocusHandle,
     google_sign_in_focus: FocusHandle,
@@ -245,6 +246,17 @@ fn card_raised_shadow(t: &Theme) -> [Shadow; 2] {
     } else {
         [Shadow(0., 1., 2., 0., rgba(15, 18, 28, 0.045), false), Shadow(0., 0., 0., 0.5, rgba(15, 18, 28, 0.075), false)]
     }
+}
+
+/// A card of the gallery; one that can be pressed answers the pointer.
+pub(crate) fn gallery_card(t: &Theme, id: impl Into<SharedString>, pressed: bool) -> gpui::Stateful<Div> {
+    let (raised, raised_hover) = card_raised(t);
+    div()
+        .id(ElementId::Name(id.into()))
+        .rounded(px(12.))
+        .bg(raised)
+        .when(pressed, |d| d.hover(move |s| s.bg(raised_hover)))
+        .shadow(shadows(&card_raised_shadow(t)))
 }
 
 /// `ProviderIcon`: the provider's artwork, or for the custom mailbox the Mail glyph in ink-2.
@@ -651,12 +663,14 @@ impl WaftApp {
             scroll: ScrollHandle::new(),
             focus,
             webdav_focus: cx.focus_handle(),
+            icloud_focus: cx.focus_handle(),
             google_method_focus: cx.focus_handle(),
             imap_method_focus: cx.focus_handle(),
             google_sign_in_focus: cx.focus_handle(),
             bounds: Default::default(),
             _events: events,
         });
+        self.refresh_icloud(window, cx);
         cx.notify();
     }
 
@@ -671,6 +685,15 @@ impl WaftApp {
 
     pub(crate) fn add_account_open(&self) -> bool {
         self.mail.add_account.is_some()
+    }
+
+    /// The dialog shows the services to choose from, not one's form.
+    pub(crate) fn add_account_gallery_shows(&self) -> bool {
+        self.mail.add_account.as_ref().is_some_and(|state| state.preset.is_none())
+    }
+
+    pub(crate) fn icloud_offer_focus(&self) -> Option<&FocusHandle> {
+        self.mail.add_account.as_ref().map(|state| &state.icloud_focus)
     }
 
     fn add_account_input(&mut self, field: Field, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1264,6 +1287,7 @@ impl WaftApp {
 
     fn add_account_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        let offered = self.icloud_offers();
         let Some(state) = self.mail.add_account.as_mut() else { return };
         if let Some(popup) = state.popup.as_mut() {
             match key {
@@ -1322,20 +1346,27 @@ impl WaftApp {
             }
         }
         if state.preset.is_none() && !(mods.control || mods.platform || mods.alt) {
-            let webdav = state.webdav_focus.is_focused(window);
-            if key == "tab" && (webdav || state.focus.is_focused(window)) {
+            let mut buttons = vec![&state.webdav_focus, &state.focus];
+            if offered {
+                buttons.push(&state.icloud_focus);
+            }
+            let focused = buttons.iter().position(|button| button.is_focused(window));
+            if let Some(at) = focused.filter(|_| key == "tab") {
                 cx.stop_propagation();
                 window.prevent_default();
-                state.close_focused = webdav;
-                window.focus(if webdav { &state.focus } else { &state.webdav_focus }, cx);
+                let next = (at + if mods.shift { buttons.len() - 1 } else { 1 }) % buttons.len();
+                window.focus(buttons[next], cx);
+                state.close_focused = next == 1;
                 cx.notify();
                 return;
             }
-            if webdav && matches!(key, "enter" | "space") {
+            if let Some(at) = focused.filter(|at| *at != 1 && matches!(key, "enter" | "space")) {
                 cx.stop_propagation();
                 window.prevent_default();
-                if !event.is_held {
-                    self.open_webdav_from_gallery(window, cx);
+                match at {
+                    _ if event.is_held => {}
+                    0 => self.open_webdav_from_gallery(window, cx),
+                    _ => self.bring_icloud_mailboxes(window, cx),
                 }
                 return;
             }
@@ -1521,8 +1552,7 @@ impl WaftApp {
     fn add_account_gallery(&self, _window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme();
         let lang = self.lang;
-        let (raised, raised_hover) = card_raised(t);
-        let raised_shadow = card_raised_shadow(t);
+        let offer = self.icloud_offer_card(cx);
         let presets = &self.mail.presets;
         let featured: Vec<&ProviderPreset> =
             presets.iter().filter(|p| matches!(provider_id(&p.id).as_str(), "gmail" | "outlook")).collect();
@@ -1531,14 +1561,7 @@ impl WaftApp {
             .filter(|p| !matches!(provider_id(&p.id).as_str(), "gmail" | "outlook" | "customImap"))
             .collect();
         let custom = presets.iter().find(|p| provider_id(&p.id) == "customImap");
-        let card = |id: String| {
-            div()
-                .id(SharedString::from(id))
-                .rounded(px(12.))
-                .bg(raised)
-                .hover(move |s| s.bg(raised_hover))
-                .shadow(shadows(&raised_shadow))
-        };
+        let card = |id: String| gallery_card(t, id, true);
         let chevron = || icon("chevron-right", 16., Theme::alpha(t.ink_3, 0.6));
         let featured_cards = featured.into_iter().map(|p| {
             let id = provider_id(&p.id);
@@ -1594,6 +1617,7 @@ impl WaftApp {
             let title = short_label(&id).map_or(p.name.clone(), |(t, _)| t.to_owned());
             let choose = id.clone();
             card(format!("preset-{id}"))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1674,6 +1698,7 @@ impl WaftApp {
             .flex()
             .flex_col()
             .gap(px(20.))
+            .children(offer)
             .child(
                 div()
                     .text_size(px(13.))
@@ -2663,6 +2688,9 @@ impl WaftApp {
         self.open_add_account(window, cx);
         if let Some(state) = self.mail.add_account.as_mut() {
             state.still = true;
+        }
+        if let Some(icloud) = demo.strip_prefix("add-account-icloud") {
+            return self.icloud_offer_demo(icloud.trim_start_matches('-'));
         }
         let preset = match demo {
             "add-account" => return,

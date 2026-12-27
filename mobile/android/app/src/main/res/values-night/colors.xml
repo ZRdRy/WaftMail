@@ -1,0 +1,10 @@
+<resources>
+    <color name="sky_top">#123A94</color>
+    <color name="sky">#0B1D55</color>
+    <color name="sky_bottom">#050A22</color>
+    <color name="envelope">#DFE9FF</color>
+    <color name="paper">#121316</color>
+    <color name="brand">#3B82F6</color>
+    <color name="clear">#00000000</color>
+    <color name="shortcut">#1B2A4A</color>
+</resources>

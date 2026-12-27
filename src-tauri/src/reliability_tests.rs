@@ -7,6 +7,7 @@ use crate::{
 use crate::net_proxy::Via;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -2018,6 +2019,37 @@ async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail(
     assert!(labels().is_empty());
     assert!(db.get_message_for_security(&message_id).unwrap().is_some());
     assert!(db.get_thread_detail(&thread).unwrap().unwrap().summary.labels.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn new_provider_folders_are_kept_under_the_id_the_server_gave() {
+    let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| {
+        let data: Value = serde_json::from_slice(body).unwrap();
+        match (method, path) {
+            ("POST", "/labels") if data == json!({"name":"Travel"}) => (200, json!({"id":"Label_9", "name":"Travel"})),
+            ("POST", "/me/mailFolders") if data == json!({"displayName":"Travel"}) => {
+                (201, json!({"id":"folder-9", "displayName":"Travel"}))
+            }
+            ("POST", "/labels" | "/me/mailFolders") => (409, json!({"error":{}})),
+            _ => panic!("unexpected request {method} {path}"),
+        }
+    }).await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let gmail = |name| crate::mail::folders::create_api_folder(&db, &a, "fixture-token", None, name, true, &base);
+    let graph = |name| crate::mail::folders::create_api_folder(&db, &a, "fixture-token", None, name, false, &base);
+    let (label, folder) = (gmail("Travel").await.unwrap(), graph("Travel").await.unwrap());
+    assert_eq!(gmail("Taken").await.unwrap_err(), "已有同名的文件夹");
+    assert_eq!(graph("Taken").await.unwrap_err(), "已有同名的文件夹");
+    // Gmail would put it inside another label.
+    assert_eq!(gmail("Travel/2027").await.unwrap_err(), "新名称不能包含文件夹分隔符");
+    let labels = db.list_folders(Some(&a)).unwrap().into_iter().filter(|f| f.role == "label")
+        .map(|f| (f.id, f.remote_name, f.name)).collect::<Vec<_>>();
+    assert_eq!(labels, [
+        (label, "Label_9".to_owned(), "Travel".to_owned()),
+        (folder, "folder-9".to_owned(), "Travel".to_owned()),
+    ]);
     task.abort();
 }
 
@@ -5544,29 +5576,105 @@ fn unarchive_keeps_an_imap_archive_under_review_or_with_a_newer_action_or_target
     }
 }
 
+/// The notes of earlier versions are only about the archive, and don't say so.
+#[test]
+fn an_archive_noted_before_an_upgrade_is_still_undone() {
+    let dir = scratch();
+    let path = dir.join("moves-upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "undo", ProviderKind::CustomImap, AuthMethod::Password).id;
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    let thread = inbox_message(&db, &a, 7, "digest");
+    let (op, _) = queue_archive(&db, &thread);
+    db.complete_pending_op(&op.op_id).unwrap();
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "ALTER TABLE archive_origins DROP COLUMN target_folder_id;
+         ALTER TABLE archive_origins DROP COLUMN target_epoch;
+         ALTER TABLE archive_origins DROP COLUMN target_uid;
+         ALTER TABLE archive_origins DROP COLUMN min_uid;"
+    ).unwrap();
+    drop(raw);
+
+    let db = Database::open(&path).unwrap();
+    let back = mutate_inbox_thread(&db, &thread, "unarchive").remove(0);
+    let payload: crate::db::MutationOpPayload = serde_json::from_str(&back.payload_json).unwrap();
+    assert_eq!(payload.rfc_message_ids, ["<digest-7@example.invalid>"]);
+    assert_eq!(payload.target_folder_id, Some(format!("{a}:inbox")));
+    assert!(db.get_thread_detail(&thread).unwrap().unwrap().summary.in_inbox);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn upgrading_mixed_move_notes_keeps_only_real_archive_origins() {
+    let dir = scratch();
+    let path = dir.join("mixed-moves.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "mixed", ProviderKind::CustomImap, AuthMethod::Password).id;
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    let archived = inbox_message(&db, &a, 7, "archive");
+    let other = inbox_message(&db, &a, 8, "other");
+    let (archive, _) = queue_archive(&db, &archived);
+    let (later, _) = queue_archive(&db, &other);
+    drop(db);
+
+    // A previous version kept short-lived notes for all moves in this table.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "ALTER TABLE archive_origins ADD COLUMN moved_to TEXT NOT NULL DEFAULT 'archive';
+         ALTER TABLE archive_origins ADD COLUMN came_from TEXT;
+         UPDATE archive_origins SET moved_to='spam' WHERE remote_uid=8;"
+    ).unwrap();
+    raw.execute(
+        "UPDATE pending_ops SET payload_json=json_set(payload_json,'$.moved',
+         json_array(json_array('spam','<other-8@example.invalid>'))) WHERE op_id=?1", [&later.op_id],
+    ).unwrap();
+    drop(raw);
+
+    let db = Database::open(&path).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let note: String = raw.query_row("SELECT thread_id FROM archive_origins", [], |r| r.get(0)).unwrap();
+    assert_eq!(note, archived);
+    assert_eq!(raw.query_row("SELECT COUNT(*) FROM archive_origins", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert!(db.get_thread_detail(&other).unwrap().is_some());
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].op_id, archive.op_id);
+    assert_eq!(db.sync_review_items().unwrap()[0].id, later.op_id);
+    drop(raw);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A mail server that keeps its mail: moves give it a new number in the other folder, and a
 /// search only finds what is there. `INBOX` starts with 7, `Sent Messages` with 3.
 fn moving_server() -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    moving_server_with(&[("INBOX", 7, "<digest-7@example.invalid>"), ("Sent Messages", 3, "<answer-3@example.invalid>")])
+}
+
+/// The same with other mail: folder, number and Message-ID. The first message moved gets 41.
+fn moving_server_with(
+    mail: &[(&str, u32, &'static str)],
+) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
     use std::collections::BTreeMap;
     use tokio::io::{AsyncBufReadExt, BufReader};
     let (client, wire) = tokio::io::duplex(64 * 1024);
+    let mut mail: BTreeMap<(String, u32), &str> = mail.iter().map(|(folder, uid, id)| (((*folder).to_owned(), *uid), *id)).collect();
     let task = tokio::spawn(async move {
         let (read, mut write) = tokio::io::split(wire);
         let mut lines = BufReader::new(read).lines();
         let mut commands = Vec::new();
         let mut next = 40;
         let mut selected = String::new();
-        let mut mail: BTreeMap<(String, u32), &str> = BTreeMap::from([
-            (("INBOX".to_owned(), 7), "<digest-7@example.invalid>"),
-            (("Sent Messages".to_owned(), 3), "<answer-3@example.invalid>"),
-        ]);
         while let Some(line) = lines.next_line().await.unwrap() {
             let (tag, cmd) = line.split_once(' ').unwrap();
             commands.push(cmd.to_owned());
             let mut reply = String::new();
             let quoted = |text: &str| text.trim().trim_matches('"').to_owned();
             if cmd.starts_with("LIST ") {
-                for name in ["INBOX", "Sent Messages", "Drafts", "Deleted Messages", "Archive"] {
+                for name in ["INBOX", "Sent Messages", "Drafts", "Deleted Messages", "Archive", "Junk", "Travel", "Work"] {
                     reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
                 }
             } else if cmd == "CAPABILITY" {
@@ -5679,6 +5787,239 @@ async fn an_archive_the_server_has_done_is_undone_wherever_the_sync_has_got_to()
             assert_eq!(again.unwrap_err(), "找不到原邮件");
         }
     }
+}
+
+/// The folders of [`moving_server`], with one conversation listed as number 7 in `start`.
+struct MovedMail {
+    db: Database,
+    account: Account,
+    folders: HashMap<&'static str, String>,
+}
+
+impl MovedMail {
+    const ID: &'static str = "<trip@example.invalid>";
+
+    fn new(name: &str) -> Self {
+        Self::with_db(name, Database::open_in_memory().unwrap())
+    }
+
+    fn with_db(name: &str, db: Database) -> Self {
+        let account = own_account(&db, name, ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &account.id;
+        db.set_folder_sync_info(a, "INBOX", 10, 8).unwrap();
+        let mut folders = HashMap::from([("INBOX", format!("{a}:inbox"))]);
+        for (name, role) in [("Archive", "archive"), ("Junk", "spam"), ("Deleted Messages", "trash"), ("Travel", "label"), ("Work", "label")] {
+            folders.insert(name, db.upsert_catalog_folder(a, name, name, role, None, 20, None, None).unwrap());
+        }
+        Self { db, account, folders }
+    }
+
+    /// What a sync stores when it reads the message in `folder`; returns its conversation.
+    fn read(&self, folder: &str, uid: i64) -> String {
+        let id = &self.folders[folder];
+        self.db.set_folder_sync_info(&self.account.id, folder, 10, uid + 1).unwrap();
+        let mut message = source(&self.account.id, id, 10, "trip");
+        message.id = format!("{id}:imap:10:{uid}");
+        message.provider_msg_id = Some(format!("{id}:10:{uid}"));
+        message.rfc_message_id = Self::ID.into();
+        message.remote_uid = Some(uid);
+        message.in_inbox = folder == "INBOX";
+        message.is_spam = folder == "Junk";
+        message.is_trash = folder == "Deleted Messages";
+        self.db.upsert_message(message).unwrap()
+    }
+
+    /// One action as the windows ask for it, `move:` followed by the folder's name.
+    fn act(&self, thread: &str, action: &str) -> Vec<PendingOp> {
+        let (action, target) = action.split_once(':').map_or((action, None), |(action, name)| (action, Some(self.folders[name].clone())));
+        self.db.mutate_threads(&ThreadMutationRequest {
+            thread_ids: vec![thread.into()], action: action.into(), target_folder_id: target, snooze_until: None,
+        }).unwrap()
+    }
+
+    async fn send(&self, session: &mut Option<crate::mail::imap::ImapSession>) {
+        crate::mail::sync::drain_pending_ops(&self.db, &self.account, &password_secret(), session, |_| {}).await.unwrap();
+        assert_eq!(self.db.count_pending_ops(Some(&self.account.id)).unwrap(), 0);
+    }
+
+    /// The folders whose list shows something.
+    fn listed_in(&self) -> Vec<&'static str> {
+        let mut found: Vec<_> = [("INBOX", "inbox"), ("Archive", "archive"), ("Junk", "spam"), ("Deleted Messages", "trash"), ("Travel", "label"), ("Work", "label")]
+            .into_iter()
+            .filter(|(name, role)| {
+                let folder = (*role == "label").then(|| self.folders[name].as_str());
+                !listed(&self.db, &self.account.id, role, folder).is_empty()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        found.sort_unstable();
+        found
+    }
+}
+
+/// Undoing each kind of move, at each point: before it is sent, once the server has done it,
+/// once the folder it left was read again, and once it was read where it went. The steps are
+/// the ones the desktop app and the phone take for 撤销.
+#[tokio::test]
+async fn every_move_is_undone_wherever_the_sync_has_got_to() {
+    for (start, change, went, back) in [
+        ("INBOX", "move:Travel", "Travel", &["unarchive"][..]),
+        ("INBOX", "archive", "Archive", &["unarchive"]),
+        ("INBOX", "spam", "Junk", &["notSpam"]),
+        ("Work", "move:Travel", "Travel", &["move:Work"]),
+        ("Work", "archive", "Archive", &["move:Work"]),
+        ("Work", "unarchive", "INBOX", &["move:Work"]),
+        ("Work", "spam", "Junk", &["notSpam", "move:Work"]),
+        ("Archive", "unarchive", "INBOX", &["archive"]),
+        ("Archive", "move:Travel", "Travel", &["archive"]),
+        ("Junk", "notSpam", "INBOX", &["spam"]),
+        ("Junk", "move:Travel", "Travel", &["spam"]),
+        ("Deleted Messages", "unarchive", "INBOX", &["trash"]),
+    ] {
+        for reached in ["queued", "sent", "left", "arrived"] {
+            let case = format!("{start}, {change}, {reached}");
+            let mail = MovedMail::new("undo-move");
+            let thread = mail.read(start, 7);
+            let (stream, server) = moving_server_with(&[(start, 7, MovedMail::ID)]);
+            let mut session = Some(archive_session(stream).await);
+
+            assert_eq!(mail.act(&thread, change).len(), 1, "{case}");
+            if reached != "queued" {
+                mail.send(&mut session).await;
+            }
+            if matches!(reached, "left" | "arrived") {
+                mail.db.finish_imap_folder(&mail.folders[start], 10, 8, &[7], &[], &[]).unwrap();
+                assert!(!mail.listed_in().contains(&start), "{case}: source no longer listed");
+            }
+            if reached == "arrived" {
+                mail.read(went, 41);
+                assert_eq!(mail.listed_in(), [went], "{case}: read in destination");
+            }
+
+            for step in back {
+                mail.act(&thread, step);
+            }
+            if reached != "left" {
+                assert_eq!(mail.listed_in(), [start], "{case}: listed in its old place at once, and only there");
+            }
+            mail.send(&mut session).await;
+            assert!(mail.db.sync_review_items().unwrap().is_empty(), "{case}");
+            drop(session);
+            let commands = server.await.unwrap();
+            assert_eq!(commands.last().unwrap(), &format!("ends in {start}: {}", MovedMail::ID), "{case}: {commands:?}");
+        }
+    }
+}
+
+/// Changing one's mind within seconds: no folder was read again in between, so the mail is
+/// still listed under the number it had at first.
+#[tokio::test]
+async fn a_second_action_before_the_next_sync_finds_the_mail_where_the_first_one_took_it() {
+    for (steps, end) in [
+        (&["move:Travel", "move:Work"][..], "Work"),
+        (&["archive", "trash"], "Deleted Messages"),
+        (&["archive", "unarchive", "trash"], "Deleted Messages"),
+        (&["move:Travel", "unarchive", "archive"], "Archive"),
+        (&["trash", "restore", "archive"], "Archive"),
+        (&["trash", "unarchive", "move:Travel"], "Travel"),
+        (&["spam", "notSpam", "archive", "unarchive"], "INBOX"),
+        (&["archive", "archive"], "Archive"),
+    ] {
+        for each_sent in [true, false] {
+            let case = format!("{steps:?}, sent one by one: {each_sent}");
+            let mail = MovedMail::new("quick");
+            let thread = mail.read("INBOX", 7);
+            let (stream, server) = moving_server_with(&[("INBOX", 7, MovedMail::ID)]);
+            let mut session = Some(archive_session(stream).await);
+            for step in steps {
+                mail.act(&thread, step);
+                if each_sent {
+                    mail.send(&mut session).await;
+                }
+            }
+            mail.send(&mut session).await;
+            assert!(mail.db.sync_review_items().unwrap().is_empty(), "{case}");
+            drop(session);
+            let commands = server.await.unwrap();
+            assert_eq!(commands.last().unwrap(), &format!("ends in {end}: {}", MovedMail::ID), "{case}: {commands:?}");
+        }
+    }
+}
+
+/// Moved, taken back, moved again and taken back again within seconds. The sync has only read the
+/// folder the mail went to, once or twice, and never the one it came from.
+#[tokio::test]
+async fn a_move_made_again_is_undone_again() {
+    for (start, change, went, back) in [
+        ("INBOX", "move:Travel", "Travel", "unarchive"),
+        ("INBOX", "archive", "Archive", "unarchive"),
+        ("INBOX", "spam", "Junk", "notSpam"),
+        ("Work", "move:Travel", "Travel", "move:Work"),
+        ("Archive", "unarchive", "INBOX", "archive"),
+    ] {
+        for read_twice in [false, true] {
+            let case = format!("{start}, {change}, read twice: {read_twice}");
+            let mail = MovedMail::new("undo-again");
+            let first = mail.read(start, 7);
+            let (stream, server) = moving_server_with(&[(start, 7, MovedMail::ID)]);
+            let mut session = Some(archive_session(stream).await);
+            mail.act(&first, change);
+            mail.send(&mut session).await;
+            mail.db.finish_imap_folder(&mail.folders[start], 10, 8, &[7], &[], &[]).unwrap();
+            let second = mail.read(went, 41);
+            mail.act(&first, back);
+            mail.send(&mut session).await;
+            assert_eq!(mail.listed_in(), [start], "{case}");
+
+            mail.act(&second, change);
+            mail.send(&mut session).await;
+            assert_eq!(mail.listed_in(), [went], "{case}");
+            if read_twice {
+                mail.db.finish_imap_folder(&mail.folders[went], 10, 44, &[41], &[], &[]).unwrap();
+                mail.read(went, 43);
+                assert_eq!(mail.listed_in(), [went], "{case}: read second move");
+            }
+            mail.act(&second, back);
+            assert_eq!(mail.listed_in(), [start], "{case}: taken back again");
+            mail.send(&mut session).await;
+            assert!(mail.db.sync_review_items().unwrap().is_empty(), "{case}");
+            drop(session);
+            let commands = server.await.unwrap();
+            assert_eq!(commands.last().unwrap(), &format!("ends in {start}: {}", MovedMail::ID), "{case}: {commands:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn undoing_a_move_reports_mail_another_device_has_taken_elsewhere() {
+    let dir = scratch();
+    let path = dir.join("missing-move.sqlite");
+    let mail = MovedMail::with_db("undo-gone", Database::open(&path).unwrap());
+    let thread = mail.read("INBOX", 7);
+    for op in mail.act(&thread, "move:Travel") {
+        mail.db.complete_pending_op(&op.op_id).unwrap();
+    }
+    mail.act(&thread, "unarchive");
+    let (stream, server) = moving_server_with(&[("Work", 9, MovedMail::ID)]);
+    let mut session = Some(archive_session(stream).await);
+    use crate::mail::imap;
+    for attempt in 0..3 {
+        let sent = crate::mail::sync::drain_pending_ops(&mail.db, &mail.account, &password_secret(), &mut session, |_| {}).await;
+        if attempt < 2 {
+            assert_eq!(sent.unwrap_err(), imap::MOVED_UID_PENDING);
+            assert!(mail.db.sync_review_items().unwrap().is_empty());
+            rusqlite::Connection::open(&path).unwrap().execute("UPDATE pending_ops SET next_attempt_at=0", []).unwrap();
+        } else {
+            assert_eq!(sent.unwrap_err(), imap::ARCHIVED_NOT_FOUND);
+            assert_eq!(mail.db.sync_review_items().unwrap()[0].reason, imap::ARCHIVED_NOT_FOUND);
+        }
+    }
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(commands.iter().all(|command| !command.starts_with("UID MOVE ")));
+    assert_eq!(commands.last().unwrap(), &format!("ends in Work: {}", MovedMail::ID), "left alone");
+    drop(mail);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -7514,6 +7855,9 @@ fn check_sent_spam_return(stale_selection: bool) {
     }
     db.finish_imap_folder(&sent, 10, 8, &[7], &[], &[]).unwrap();
     let spam = format!("{a}:spam");
+    // Let the temporary source expire before the server finally lists the new UID.
+    db.finish_folder_moves(&spam).unwrap();
+    db.finish_folder_moves(&spam).unwrap();
     let mut moved = source(&a, &spam, 10, "reply");
     moved.id = format!("{spam}:10:31");
     moved.provider_msg_id = Some(moved.id.clone());

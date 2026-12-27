@@ -1,0 +1,24 @@
+// What differs from one computer to the next. Your own values go into a file named Local.xcconfig
+// beside this one, which Git leaves alone. The signing team (DEVELOPMENT_TEAM) belongs there too.
+
+// The identifier of the app. Its extensions add their own ending to it.
+WAFT_BUNDLE_ID = app.waftmail.ios
+
+// The client ID of the app's registration at Microsoft. Without it, nobody can sign in to Outlook.
+WAFT_OUTLOOK_CLIENT_ID =
+
+// Sync between the devices of one person, through their iCloud. It needs a paid developer account:
+// with NO, the app is signed without iCloud and does not show the switch.
+WAFT_ICLOUD = YES
+
+#include? "Local.xcconfig"
+
+// The place in iCloud and the keychain group that Waft on the iPhone and on the Mac share. Debug
+// builds have their own, away from the user's mailboxes.
+WAFT_ICLOUD_ID = app.waftmail.sync$(WAFT_ICLOUD_ENDING_$(CONFIGURATION))
+WAFT_ICLOUD_ENDING_Debug = .test
+WAFT_ICLOUD_GROUP = $(WAFT_ICLOUD_GROUP_$(WAFT_ICLOUD))
+WAFT_ICLOUD_GROUP_YES = $(AppIdentifierPrefix)$(WAFT_ICLOUD_ID)
+WAFT_ENTITLEMENTS = $(WAFT_ENTITLEMENTS_$(WAFT_ICLOUD))
+WAFT_ENTITLEMENTS_YES = App/Waft.entitlements
+WAFT_ENTITLEMENTS_NO = App/WaftWithoutICloud.entitlements

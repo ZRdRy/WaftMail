@@ -40,6 +40,7 @@ mod view;
 pub mod servers;
 pub(crate) use view::{select_list_top, SELECT_ITEM, SELECT_PAD};
 /// WebDAV 同步 on 账号 (`WebDavSettings`, `WebDavCredentialSettings`).
+pub mod icloud;
 pub mod webdav;
 
 pub(crate) use view::compact_row_line;
@@ -175,6 +176,8 @@ pub struct SettingsState {
     pub translation: translation::TranslationSettings,
     /// AI 与安全 (`ai.rs`), and the AI settings as last read or saved.
     pub ai: ai::AiSettings,
+    /// iCloud sync on 账号 and in 添加邮箱账号 (`icloud.rs`).
+    pub icloud: icloud::ICloudState,
     /// WebDAV 同步 on 账号 (`webdav.rs`).
     pub webdav: webdav::WebDavState,
     /// 决策模型 and 待办提取 (`decision.rs`).
@@ -279,6 +282,7 @@ impl SettingsState {
             agent: Default::default(),
             translation: Default::default(),
             ai: Default::default(),
+            icloud: Default::default(),
             webdav: Default::default(),
             decision: Default::default(),
             proxy: Default::default(),
@@ -367,7 +371,7 @@ impl WaftApp {
             self.unmount_proxy_card();
         }
         if self.settings.page == Page::Accounts {
-            self.load_accounts_page(cx);
+            self.load_accounts_page(window, cx);
         } else {
             self.leave_accounts_page();
         }
@@ -764,6 +768,8 @@ impl WaftApp {
             Some(rest) if rest.starts_with("accounts-") => self.accounts_demo(rest, window, cx),
             // 通用's 网络代理 card in one of its states.
             Some(rest) if rest.starts_with("proxy-") => self.proxy_demo(&rest["proxy-".len()..], window, cx),
+            // 账号's iCloud card in one of its states, or used with a folder in the place of iCloud.
+            Some(rest) if rest.starts_with("icloud-") => self.icloud_demo(&rest["icloud-".len()..], window, cx),
             // 账号's WebDAV 同步 card in one of its states, or used against a loopback server.
             Some(rest) if rest.starts_with("webdav") => self.webdav_demo(rest, window, cx),
             // 通用 as on Windows, scrolled to the row of Explorer's menu.

@@ -29,6 +29,7 @@ def rehearse(root, kind):
     if any(os.environ.get(k) for k in (
             "GH_TOKEN", "GITHUB_TOKEN", "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD",
             "APPLE_ID", "APPLE_TEAM_ID", "APPLE_PASSWORD", "APPLE_API_KEY", "APPLE_API_KEY_PATH",
+            "APPLE_PROVISIONING_PROFILE",
             "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD")):
         raise SystemExit("Unexpected signing or repository credential in the installation step")
     env = dict(os.environ, RUNNER_TEMP=str(root))

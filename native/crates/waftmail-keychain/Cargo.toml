@@ -10,3 +10,7 @@ publish.workspace = true
 # The same crate, version and features as src-tauri/Cargo.toml; only reached in `Keychain` mode.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 zeroize = "1"
+
+# What `keyring` itself uses on iOS, to say when a saved item may be read (see src/ios.rs).
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"

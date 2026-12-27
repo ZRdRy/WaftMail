@@ -1,0 +1,5 @@
+<resources>
+    <!-- On Android 10 another app could put a page of its own among ours. Without a name for our task it cannot.
+         Later versions prevent that themselves, and find the task by its name: Waft is among the recent apps only once. -->
+    <string name="task" translatable="false" />
+</resources>

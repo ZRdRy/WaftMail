@@ -9,6 +9,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "publish:android": "node scripts/publish.mjs --android",
+    "publish:site": "node scripts/publish.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

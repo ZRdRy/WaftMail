@@ -1,0 +1,59 @@
+[package]
+name = "waft-android"
+version = "0.1.0"
+description = "Waft's mail code for the Android app: mobile/ios/Bridge as a library that Kotlin loads"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# A workspace of its own: Gradle builds it with the app (scripts/build-core.sh). Cargo.lock keeps
+# the versions native/Cargo.lock pins.
+[workspace]
+
+[lib]
+name = "waft"
+crate-type = ["cdylib"]
+
+[features]
+# The fictional mailbox of the Bridge (`demo: true`). Debug builds of the app only.
+demo = ["waft-core/demo"]
+
+[dependencies]
+# Every method, event and answer: the same as in the iPhone app.
+waft-core = { path = "../../ios/Bridge" }
+# Passwords go to the vault of the app (Vault.kt), through the credential store of the mail code.
+waftmail-keychain = { path = "../../../native/crates/waftmail-keychain" }
+jni = "0.22"
+# Where the DNS lookups of the mail code find the phone's name servers.
+ndk-context = "0.1"
+# Some mail servers (imap.sina.cn, pop.sina.com) only offer key exchanges that rustls does not have
+# (src-tauri/src/mail/tls.rs). Android's own TLS dropped them too, so the desktop's comes along.
+openssl = { version = "0.10", features = ["vendored"] }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Small first: the time goes into the network and the database, not in here. Panics unwind, since
+# one only ends the call it happened in (Bridge/src/bridge.rs).
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = true
+
+# The release with the fictional mailbox in it, which the measurements (measure/) are taken with.
+[profile.measured]
+inherits = "release"
+
+# What sync spends its time on.
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+
+# The list of public suffixes is asked once in a while, and is larger than anything else.
+[profile.release.package.psl]
+opt-level = "z"

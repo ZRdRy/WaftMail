@@ -1,0 +1,130 @@
+# Waft.xcodeproj is made from this file. New files in the folders below join it by themselves; after
+# a change here, run `xcodegen`.
+name: Waft
+options:
+  bundleIdPrefix: app.waftmail
+  developmentLanguage: zh-Hans
+  deploymentTarget:
+    iOS: "26.0"
+  groupSortPosition: top
+
+configFiles:
+  Debug: Config/Waft.xcconfig
+  Release: Config/Waft.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  Waft:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        type: syncedFolder
+      - path: Shared
+        type: syncedFolder
+      - path: Features
+        type: syncedFolder
+      - path: Resources
+        type: syncedFolder
+      - path: Widgets/SignInCodeAttributes.swift
+        group: Shared with the extensions
+      - path: ../../src-tauri/icons/Waft.icon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WAFT_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(WAFT_ENTITLEMENTS)
+        ASSETCATALOG_COMPILER_APPICON_NAME: Waft
+        # The shared mail code (Bridge/), built by the script below.
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Bridge/include
+        LIBRARY_SEARCH_PATHS: $(inherited) $(CONFIGURATION_BUILD_DIR)
+        OTHER_LDFLAGS: $(inherited) -lwaft_core -framework Network -framework Security -framework SystemConfiguration
+    preBuildScripts:
+      - name: Build the mail code
+        script: '"$SRCROOT/scripts/build-core.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(CONFIGURATION_BUILD_DIR)/libwaft_core.a
+    dependencies:
+      - target: WaftWidgets
+      - target: WaftCodeNotice
+
+  # The sign-in code in the Dynamic Island and on the lock screen.
+  WaftWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        type: syncedFolder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WAFT_BUNDLE_ID).widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Widgets/Info.plist
+
+  # The sign-in code in an opened notification.
+  WaftCodeNotice:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CodeNotice
+        type: syncedFolder
+      - path: Features/System/NoticeNames.swift
+        group: Shared with the extensions
+      - path: Shared/UI/Clipboard.swift
+        group: Shared with the extensions
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WAFT_BUNDLE_ID).codenotice
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: CodeNotice/Info.plist
+    dependencies:
+      # Only a protocol of it is used, so the linker would leave it out, and iOS could not open the notification.
+      - sdk: UserNotificationsUI.framework
+
+  WaftTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        type: syncedFolder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WAFT_BUNDLE_ID).tests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Bridge/include
+    dependencies:
+      - target: Waft
+
+schemes:
+  Waft:
+    build:
+      targets:
+        Waft: all
+        WaftTests: [test]
+    run:
+      config: Debug
+      # Ticked in the scheme, it opens a fictional mailbox instead of the real one.
+      commandLineArguments:
+        "-demo": false
+    test:
+      config: Debug
+      targets: [WaftTests]
+      # The tests use the fictional mailbox, in Chinese.
+      commandLineArguments:
+        "-demo": true
+        "-AppleLanguages (zh-Hans)": true
+        "-AppleLocale zh_CN": true

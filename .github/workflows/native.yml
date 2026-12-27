@@ -555,6 +555,9 @@ jobs:
       - name: Check retry selection on synthetic failures
         if: runner.os == 'Linux'
         run: python3 -B -m unittest discover -s scripts/ci -p 'test_failed*.py'
+      - name: Check the iCloud entitlements made from a provisioning profile
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s scripts/package -p 'test_*.py'
 
       - name: Test the traversal buffer pool and stability checks
         if: matrix.gpui_tests

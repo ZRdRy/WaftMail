@@ -16,10 +16,10 @@ mkdirSync(out, { recursive: true });
 const NAMES = `AlertCircle AlertOctagon AlertTriangle Archive ArrowDownToLine ArrowLeft Ban BellOff Bold Calendar
 CalendarDays Check CheckCheck CheckCircle2 ChevronDown ChevronLeft ChevronRight ChevronsUpDown Clock Cloud Compass Copy
 Download ExternalLink Eye EyeOff FileCode2 FileDown FileText FolderInput Forward ImageOff Inbox Info Italic KeyRound
-Keyboard Languages Layers LayoutList List ListOrdered ListTodo Loader2 LoaderCircle Lock Mail MailOpen Monitor Moon
+Keyboard Languages Laptop Layers LayoutList List ListOrdered ListTodo Loader2 LoaderCircle Lock Mail MailOpen Monitor Moon
 MoreHorizontal MoveHorizontal PanelLeft Paperclip PenLine Pencil Plus Printer RefreshCw Reply ReplyAll RotateCcw
-RotateCw Rows3 Save Search Send Server Settings Settings2 Shield ShieldAlert ShieldCheck Sliders Sparkles Square SquarePen
-Star Sun SunMoon Sunset Tag Tags Terminal Trash2 Underline User Users Wand2 X`.split(/\s+/);
+RotateCw Rows3 Save Search Send Server Settings Settings2 Shield ShieldAlert ShieldCheck Sliders Smartphone Sparkles Square SquarePen
+Star Sun SunMoon Sunset Tablet Tag Tags Terminal Trash2 Underline User Users Wand2 X`.split(/\s+/);
 const VARIANTS = [["Check", 2.5], ["Check", 3], ["Check", 2.4], ["Plus", 2.5], ["Mail", 1.75]];
 const FILLED = ["Star", "Square"];
 

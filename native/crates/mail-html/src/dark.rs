@@ -1,36 +1,38 @@
-//! The dark-mode reader: a port of `src/lib/darkFormatter.ts`.
+//! The dark-mode reader.
 //!
-//! With the app in dark mode and "dim mail" on, `SandboxedEmailFrame.tsx` prepares a mail in
-//! two layers:
+//! With the app in dark mode and "dim mail" on, a sanitized mail goes into the reader document
+//! as it was written ([`crate::mail_frame_document`] with [`crate::FrameTheme::DarkDimmed`]).
+//! [`crate::MailDocument::darken`] then has its colours read and painted anew at every layout:
+//! [`mail`] decides about each element, [`pictures`] tells it what is seen in the pictures and
+//! gradients behind words, and [`drawings`] what logos, icons and codes need.
 //!
-//! 1. [`transform_html_for_dark_mode`] (`transformHtmlForDarkMode`, through its cached
-//!    variant) rewrites the sanitized body before it goes into the reader document: colours
-//!    in `<style>` sheets, inline `background-color`/`background`/`bgcolor`, `color` and
-//!    `<font color>`, and light inline borders.
+//! The rest of this module is how the WebView reader does it, a port of
+//! `src/lib/darkFormatter.ts`. The app takes only the arithmetic of colours from it;
+//! `tests/dark_equivalence.rs` compares the whole with the TypeScript running in WebKit. There,
+//! `SandboxedEmailFrame.tsx` prepares a mail in two layers:
+//!
+//! 1. [`transform_html_for_dark_mode`] (`transformHtmlForDarkMode`) rewrites the sanitized
+//!    body before it goes into the reader document: colours in `<style>` sheets, inline
+//!    `background-color`/`background`/`bgcolor`, `color` and `<font color>`, and light inline
+//!    borders.
 //! 2. Once the reader document is loaded, `applyDarkLuminanceInversion` walks the body's
 //!    elements reading their *computed* colours and writes `!important` inline overrides
 //!    where contrast is still too low. Natively this runs on the Blitz document after style
-//!    resolution: see [`crate::MailDocument::apply_dark_luminance_inversion`].
+//!    resolution: see [`crate::MailDocument::apply_dark_luminance_inversion`]. It lives there
+//!    rather than in a function over HTML because computed styles only exist once the document
+//!    is styled for the reading column.
 //!
 //! When the mail declares its own dark scheme (the sanitizer's `declares_dark_scheme`), layer 1
 //! leaves the body alone and layer 2 keeps the mail's backgrounds and borders, only lifting text
 //! that is below 4.5:1 against them.
 //!
-//! The end-to-end path for the dark-dimmed reader is [`crate::sanitize_email_html`], then
-//! [`crate::mail_frame_document`] with [`crate::FrameTheme::DarkDimmed`] (layer 1 and the
-//! reader template), then [`crate::MailDocument::new`] with [`crate::Appearance::Dark`] and
-//! [`crate::MailDocument::apply_dark_luminance_inversion`] (layer 2, run at the first layout).
-//! Layer 2 lives on `MailDocument` rather than in a function over HTML because it reads
-//! computed styles, which only exist once the document is styled for the reading column.
-//!
 //! The colour arithmetic is JavaScript's double arithmetic step for step (`Math.round`,
 //! `Math.pow` from the same C library, `toFixed`), so the results match bit for bit; the
 //! CSSOM reads and writes go through the WebKit declaration-block model of
-//! [`crate::sanitize::style`]. `tests/dark_equivalence.rs` compares both layers with the
-//! TypeScript running in WebKit.
+//! [`crate::sanitize::style`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use blitz_dom::{local_name, ns, BaseDocument, LocalName, NodeId as BlitzNodeId, QualName, RestyleHint};
 use regex::Regex;
@@ -38,6 +40,11 @@ use regex::Regex;
 use crate::sanitize::dom::{self, Data, Dom, NodeId};
 use crate::sanitize::js;
 use crate::sanitize::style::InlineStyle;
+
+mod drawings;
+mod mail;
+mod pictures;
+pub(crate) use mail::DarkMail;
 
 /// A colour as the TypeScript keeps it: channels 0–255 (whole numbers), alpha 0–1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,9 +55,41 @@ pub struct Rgba {
     pub a: f64,
 }
 
+/// What is less bright than this is dark.
+const DARK: f64 = 140.0;
+const WHITE: Rgba = Rgba { r: 255.0, g: 255.0, b: 255.0, a: 1.0 };
+const BLACK: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+const CLEAR: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+
 impl Rgba {
     fn same_rgb(&self, other: &Rgba) -> bool {
         self.r == other.r && self.g == other.g && self.b == other.b
+    }
+
+    /// How bright it looks, from 0 to 255.
+    fn brightness(&self) -> f64 {
+        0.299 * self.r + 0.587 * self.g + 0.114 * self.b
+    }
+
+    /// How colourful it is: 0 for a grey, 255 for a pure colour.
+    fn spread(&self) -> f64 {
+        self.r.max(self.g).max(self.b) - self.r.min(self.g).min(self.b)
+    }
+
+    /// Light turned dark and dark turned light, in the same hue: white becomes #181818 and black
+    /// #e7e7e7.
+    fn turned(&self) -> Rgba {
+        let [x, y, z] = [self.r, self.g, self.b].map(|part| 0.905 - 0.81 * part / 255.0);
+        let r = -0.574 * x + 1.43 * y + 0.144 * z;
+        let g = 0.426 * x + 0.43 * y + 0.144 * z;
+        let b = 0.426 * x + 1.43 * y - 0.856 * z;
+        Rgba { r: clamp255(r * 255.0), g: clamp255(g * 255.0), b: clamp255(b * 255.0), a: self.a }
+    }
+
+    /// On its way to another colour: itself at 0, that one at 1.
+    fn towards(&self, other: &Rgba, share: f64) -> Rgba {
+        let part = |from: f64, to: f64| clamp255(from + (to - from) * share);
+        Rgba { r: part(self.r, other.r), g: part(self.g, other.g), b: part(self.b, other.b), a: self.a }
     }
 }
 
@@ -739,86 +778,6 @@ fn walk(doc: &mut Dom, el: NodeId, parent_bg: Rgba, quirks_document: bool) -> Re
         }
     }
     Ok(())
-}
-
-// ----- `transformHtmlForDarkModeCached` --------------------------------------------------------
-
-/// The app's `createLruCache({ maxEntries: 24, maxWeight: 6_000_000 })` of dark bodies, weighed
-/// by the UTF-16 length of the body as given plus as darkened.
-struct DarkHtmlCache {
-    entries: VecDeque<(String, String, usize)>,
-    total: usize,
-}
-
-const DARK_CACHE_ENTRIES: usize = 24;
-const DARK_CACHE_WEIGHT: usize = 6_000_000;
-
-fn dark_html_cache() -> &'static Mutex<DarkHtmlCache> {
-    static CACHE: OnceLock<Mutex<DarkHtmlCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(DarkHtmlCache { entries: VecDeque::new(), total: 0 }))
-}
-
-fn utf16_len(s: &str) -> usize {
-    s.chars().map(char::len_utf16).sum()
-}
-
-impl DarkHtmlCache {
-    fn get(&mut self, key: &str) -> Option<String> {
-        let i = self.entries.iter().position(|(k, _, _)| k == key)?;
-        let entry = self.entries.remove(i)?;
-        let value = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(value)
-    }
-
-    fn set(&mut self, key: String, value: String) {
-        if let Some(i) = self.entries.iter().position(|(k, _, _)| *k == key) {
-            if let Some((_, _, w)) = self.entries.remove(i) {
-                self.total -= w;
-            }
-        }
-        let weight = utf16_len(&key) + utf16_len(&value);
-        if weight > DARK_CACHE_WEIGHT {
-            return;
-        }
-        self.entries.push_back((key, value, weight));
-        self.total += weight;
-        while self.entries.len() > DARK_CACHE_ENTRIES || self.total > DARK_CACHE_WEIGHT {
-            match self.entries.pop_front() {
-                Some((_, _, w)) => self.total -= w,
-                None => break,
-            }
-        }
-    }
-}
-
-/// `transformHtmlForDarkModeCached`: [`try_transform_html_for_dark_mode`], remembering the
-/// last 24 results (6 million UTF-16 units at most) as the reader does.
-pub fn try_transform_html_for_dark_mode_cached(raw_html: &str, declares_dark_scheme: bool) -> Result<String, DarkModeError> {
-    if declares_dark_scheme || raw_html.is_empty() {
-        return Ok(raw_html.to_owned());
-    }
-    if let Some(kept) = dark_html_cache().lock().ok().and_then(|mut c| c.get(raw_html)) {
-        return Ok(kept);
-    }
-    let dark = try_transform_html_for_dark_mode(raw_html, declares_dark_scheme)?;
-    if let Ok(mut cache) = dark_html_cache().lock() {
-        cache.set(raw_html.to_owned(), dark.clone());
-    }
-    Ok(dark)
-}
-
-/// `transformHtmlForDarkModeCached`; where the TypeScript throws, the body unchanged.
-pub fn transform_html_for_dark_mode_cached(raw_html: &str, declares_dark_scheme: bool) -> String {
-    try_transform_html_for_dark_mode_cached(raw_html, declares_dark_scheme).unwrap_or_else(|_| raw_html.to_owned())
-}
-
-/// `clearDarkHtmlCache`.
-pub fn clear_dark_html_cache() {
-    if let Ok(mut cache) = dark_html_cache().lock() {
-        cache.entries.clear();
-        cache.total = 0;
-    }
 }
 
 // ----- layer 2 ---------------------------------------------------------------------------------

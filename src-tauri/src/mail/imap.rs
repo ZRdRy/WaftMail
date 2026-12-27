@@ -1960,7 +1960,7 @@ async fn encoded_leaf(session: &mut ImapSession, name: &str, gmail: bool) -> Res
 
 pub(crate) async fn create_folder(
     session: &mut ImapSession, db: &Database, account: &str, parent: Option<&str>, name: &str, gmail: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let folders = account_folders(session, db, account).await?;
     let (prefix, delimiter) = if let Some(parent) = parent {
         let folder = folders.iter().find(|f| f.remote_name == parent).ok_or("该标签已不存在，请刷新")?;
@@ -1970,23 +1970,58 @@ pub(crate) async fn create_folder(
         let sep = folder.delimiter.as_deref().filter(|s| !s.is_empty()).ok_or("此文件夹不支持子文件夹")?;
         (format!("{parent}{sep}"), Some(sep))
     } else {
-        let inbox = folders.iter().find(|f| f.role == "inbox").or(folders.first());
-        (String::new(), inbox.and_then(|f| f.delimiter.as_deref()))
+        if infer_folder_role(name, &[]) != "label" {
+            return Err("这是邮箱自带文件夹的名称，请换一个".into());
+        }
+        let delimiter = folders.iter().find_map(|folder| folder.delimiter.as_deref());
+        (new_folder_parent(&folders).unwrap_or_default(), delimiter)
     };
     super::folders::check_leaf_name(name, delimiter)?;
     let leaf = encoded_leaf(session, name, gmail).await?;
     let remote = format!("{prefix}{leaf}");
-    if folders.iter().any(|f| same_mailbox(&remote, &f.remote_name)) || (parent.is_none() && infer_folder_role(name, &[]) != "label") {
-        return Err("文件夹名称已被使用".into());
+    if folders.iter().any(|f| same_mailbox(&remote, &f.remote_name)) {
+        return Err(super::folders::NAME_TAKEN.into());
     }
-    session.create(&remote).await.map_err(|e| e.to_string())?;
-    // Some servers prepend their namespace to CREATE. Use the name returned by LIST.
+    session.create(&remote).await.map_err(|error| {
+        let error = error.to_string();
+        if error.to_ascii_lowercase().contains("already") {
+            super::folders::NAME_TAKEN.into()
+        } else {
+            format!("新建文件夹失败: {error}")
+        }
+    })?;
+
+    // Some servers prepend their namespace to CREATE. Prefer the exact path,
+    // otherwise accept only a unique new root folder with the requested name.
     let after = account_folders(session, db, account).await?;
-    for folder in after.iter().filter(|f| !f.is_system() && !folders.iter().any(|old| old.remote_name == f.remote_name)) {
-        let path = mailbox_display_path(&folder.decoded_name, folder.delimiter.as_deref());
-        db.upsert_catalog_folder(account, &folder.display_name(), &folder.remote_name, "label", None, 10, Some(false), Some(&path))?;
-    }
-    Ok(())
+    let candidates = after.iter().filter(|folder| {
+        !folder.is_system() && !folders.iter().any(|old| old.remote_name == folder.remote_name)
+    });
+    let folder = candidates.clone().find(|folder| folder.remote_name == remote).or_else(|| {
+        if parent.is_some() {
+            return None;
+        }
+        let mut matching = candidates.filter(|folder| folder.display_name() == name);
+        let first = matching.next()?;
+        matching.next().is_none().then_some(first)
+    }).ok_or("新建的文件夹没有出现在服务器的列表里，请刷新后确认")?;
+    let _ = session.subscribe(&folder.remote_name).await;
+    let path = mailbox_display_path(&folder.decoded_name, folder.delimiter.as_deref());
+    db.add_label(account, &folder.display_name(), &folder.remote_name, Some(&path))
+}
+
+/// Some servers keep every folder of a mailbox inside its inbox, and take new ones only there.
+/// Where the mailbox's own ones are (Sent, Trash…) tells; without any, where all others are does.
+fn new_folder_parent(folders: &[RemoteFolder]) -> Option<String> {
+    let own: Vec<_> = folders.iter().filter(|folder| !matches!(folder.role, "inbox" | "label")).collect();
+    let guides = if own.is_empty() { folders.iter().filter(|folder| folder.role != "inbox").collect() } else { own };
+    let mut parents = guides.into_iter().map(|folder| {
+        let separator = folder.delimiter.as_deref().filter(|separator| !separator.is_empty())?;
+        let (parent, _) = folder.remote_name.split_once(separator)?;
+        parent.eq_ignore_ascii_case("INBOX").then(|| format!("{parent}{separator}"))
+    });
+    let first = parents.next()??;
+    parents.all(|parent| parent.is_some()).then_some(first)
 }
 
 pub(crate) async fn edit_folder(
@@ -2393,6 +2428,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn imap_folder_creation_finds_the_folder_where_the_server_put_it() {
+        let leaf = "&mHl27g- &- 2027";
+        let nested = format!("INBOX.{leaf}");
+        let filed = format!("Others/{leaf}");
+        // The folders there are, what CREATE has to ask for, and the folder that appears.
+        let servers: [(&str, &str, &str, &str, &[&str]); 5] = [
+            ("/", "Sent,INBOX/Work", leaf, leaf, &["项目 & 2027"]),
+            // Courier, Cyrus and cPanel keep everything inside the inbox.
+            (".", "INBOX.Sent,INBOX.Work,Shared.Team", &nested, &nested, &["INBOX", "项目 & 2027"]),
+            (".", "INBOX.Work", &nested, &nested, &["INBOX", "项目 & 2027"]),
+            // QQ Mail files new folders under one of its own.
+            ("/", "Sent Messages,Others/Work", leaf, &filed, &["Others", "项目 & 2027"]),
+            ("/", "", leaf, leaf, &["项目 & 2027"]),
+        ];
+        for (separator, folders, asked, appears, path) in servers {
+            let db = Database::open_in_memory().unwrap();
+            let account = crate::perf_tests::add_account(&db, "imap-new-folder");
+            db.upsert_folder(&account, "Work", "Work", "label", None, 30).unwrap();
+            let listed = |more: Option<&str>| {
+                std::iter::once("INBOX").chain(folders.split(',').filter(|name| !name.is_empty())).chain(more)
+                    .map(|name| format!("* LIST () \"{separator}\" \"{name}\"\r\n")).collect::<String>()
+            };
+            let (before, after) = (listed(None), listed(Some(appears)));
+            let (create, subscribe) = (format!("CREATE \"{asked}\""), format!("SUBSCRIBE \"{appears}\""));
+            let mut created = false;
+            let (mut session, server) = folder_session(move |command| match command {
+                "LIST \"\" *" => (if created { after.clone() } else { before.clone() }, "OK"),
+                "CAPABILITY" => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK"),
+                _ if command == create => {
+                    created = true;
+                    (String::new(), "OK")
+                }
+                // Not every server knows it, and the folder is there all the same.
+                _ if command == subscribe => (String::new(), "NO"),
+                _ => panic!("unexpected command {command}"),
+            }).await;
+            let id = create_folder(&mut session, &db, &account, None, "项目 & 2027", false).await.unwrap();
+            let stored = db.list_folders(Some(&account)).unwrap().pop().unwrap();
+            assert_eq!((stored.id, stored.remote_name, stored.name.as_str()), (id, appears.to_owned(), "项目 & 2027"));
+            assert_eq!((stored.role.as_str(), stored.is_system, stored.sort_order), ("label", false, 31));
+            assert_eq!(stored.path_segments.unwrap(), path);
+            drop(session);
+            assert_eq!(server.await.unwrap().last().unwrap(), &format!("SUBSCRIBE \"{appears}\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn imap_folder_creation_refused_leaves_nothing_behind() {
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "imap-refused-folder");
+        let (mut session, server) = folder_session(|command| match command {
+            "LIST \"\" *" => ("* LIST () \"/\" INBOX\r\n* LIST () \"/\" Work\r\n".into(), "OK"),
+            "CAPABILITY" => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK"),
+            "CREATE \"work\"" => (String::new(), "NO [ALREADYEXISTS]"),
+            "CREATE \"Travel\"" => (String::new(), "NO [OVERQUOTA]"),
+            "CREATE \"Trips\"" => (String::new(), "OK"),
+            _ => panic!("unexpected command {command}"),
+        }).await;
+        for (name, refusal) in [
+            ("Sent", "这是邮箱自带文件夹的名称，请换一个"),
+            ("inbox", "这是邮箱自带文件夹的名称，请换一个"),
+            ("已删除", "这是邮箱自带文件夹的名称，请换一个"),
+            ("Work/Travel", "新名称不能包含文件夹分隔符"),
+            ("Work", "已有同名的文件夹"),
+            ("work", "已有同名的文件夹"),
+            ("Travel", "新建文件夹失败"),
+            ("Trips", "新建的文件夹没有出现在服务器的列表里，请刷新后确认"),
+        ] {
+            let error = create_folder(&mut session, &db, &account, None, name, false).await.unwrap_err();
+            assert!(error.starts_with(refusal), "{name}: {error}");
+        }
+        assert!(db.list_folders(Some(&account)).unwrap().iter().all(|folder| folder.role != "label"));
+        drop(session);
+        assert_eq!(server.await.unwrap().iter().filter(|command| command.starts_with("CREATE ")).count(), 3);
+    }
+
+    #[tokio::test]
     async fn subfolders_use_the_listed_parent_delimiter_and_require_a_live_parent() {
         let db = Database::open_in_memory().unwrap();
         db.seed_demo_if_empty().unwrap();
@@ -2407,6 +2519,7 @@ mod tests {
                 (list, "OK")
             }
             "CAPABILITY" => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK"),
+            "SUBSCRIBE \"A.B.C\"" => (String::new(), "OK"),
             "CREATE \"A.B.C\"" if !created => {
                 created = true;
                 (String::new(), "OK")

@@ -1,0 +1,612 @@
+{
+  "clock": "09:41",
+  "accounts": [
+    {
+      "id": "me",
+      "provider": "gmail",
+      "email": "yuan@example.com",
+      "name": "予安",
+      "alias": "个人",
+      "color": "#2563eb",
+      "signature": "予安",
+      "synced": [0, "09:40"]
+    },
+    {
+      "id": "work",
+      "provider": "outlook",
+      "email": "yuan@studio.example",
+      "name": "沈予安",
+      "alias": "工作",
+      "color": "#16a34a",
+      "signature": "沈予安\n远山工作室 · 产品",
+      "synced": [0, "09:40"]
+    },
+    {
+      "id": "qq",
+      "provider": "qq",
+      "email": "yuan1994@qq.example",
+      "name": "予安",
+      "alias": "旧邮箱",
+      "color": "#e5484d",
+      "signature": "",
+      "synced": [1, "22:10"],
+      "refused": "邮箱没有接受保存的授权码，请更新密码"
+    }
+  ],
+  "labels": [
+    {"account": "me", "name": "旅行", "color": "#0D9488"},
+    {"account": "me", "name": "慢慢看", "color": "#8E4EC6"},
+    {"account": "work", "name": "产品", "color": "#0088FF"},
+    {"account": "work", "name": "财务", "color": "#F59E0B"},
+    {"account": "work", "name": "星海项目", "color": "#16A34A"}
+  ],
+  "contacts": [
+    ["陈禾", "chenhe@qichuan.example"],
+    ["林晓雯", "xiaowen@studio.example"],
+    ["林见川", "jianchuan@qingyu.example"],
+    ["Lars Eriksson", "lars@nordlys-press.example"],
+    ["Jordan Lee", "jordan@tidepool.example"],
+    ["苏黎", "suli@studio.example"],
+    ["周宁", "zhouning@studio.example"],
+    ["小林", "kobayashi@studio.example"],
+    ["栖川设计", "billing@qichuan.example"],
+    ["李阿姨", "li.house@example.org"]
+  ],
+  "threads": [
+    {
+      "id": "review",
+      "account": "work",
+      "category": "people",
+      "needsReply": true,
+      "unread": true,
+      "snippet": "附件是更新后的方案，第三页的时间线改过了，麻烦周四前看一眼。",
+      "letters": [
+        {
+          "from": ["陈禾", "chenhe@qichuan.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "cc": [["林晓雯", "xiaowen@studio.example"]],
+          "at": [0, "09:12"],
+          "subject": "周五评审的材料",
+          "html": "<p>予安：</p><p>附件是更新后的方案，第三页的时间线改过了，麻烦周四前看一眼。</p><p>评审定在周五下午三点，三楼会议室。开场想请你用两分钟讲讲用户访谈的结论。</p><p>陈禾</p>",
+          "files": [
+            {"name": "评审方案_v3.pdf", "file": "review-plan.pdf"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lars",
+      "account": "me",
+      "category": "people",
+      "needsReply": true,
+      "unread": true,
+      "snippet": "Thanks for the draft. I read it on the train this morning and the opening works well.",
+      "letters": [
+        {
+          "from": ["Lars Eriksson", "lars@nordlys-press.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [0, "08:36"],
+          "subject": "Re: Notes on the spring issue",
+          "html": "<p>Hi Yu'an,</p><p>Thanks for the draft. I read it on the train this morning and the opening works well. Could we move the interview to the second spread? I will send my notes by Thursday.</p><p>One more thing: the printer closes on 2 January, so we should lock the cover before the holidays.</p><p>Lars</p>",
+          "quote": {
+            "at": [1, "15:20"],
+            "lead": "On %a, %-d %b %Y at %H:%M, 予安 <yuan@example.com> wrote:",
+            "html": "<p>Hi Lars,</p><p>Here is the first draft of the spring issue. The interview runs a little long, tell me what you would cut.</p><p>Yu'an</p>"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ship",
+      "account": "me",
+      "category": "notification",
+      "unread": true,
+      "snippet": "快递员陈师傅正在派送，运单尾号 4458。",
+      "letters": [
+        {
+          "from": ["飞鸟物流", "notice@feiniao.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [0, "08:05"],
+          "subject": "包裹今天 14:00 前送达",
+          "page": "ship"
+        }
+      ]
+    },
+    {
+      "id": "phish",
+      "account": "me",
+      "category": "other",
+      "unread": true,
+      "snippet": "请立即点击下方链接完成身份验证，否则账户将被永久停用。",
+      "letters": [
+        {
+          "from": ["账户安全中心", "notice@acct-verify.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [0, "07:48"],
+          "subject": "您的账户将在 24 小时后停用",
+          "page": "phish"
+        }
+      ]
+    },
+    {
+      "id": "dispatch",
+      "account": "me",
+      "category": "newsletter",
+      "unread": true,
+      "snippet": "给隔离环境做快照只解决了一半问题，另一半是让调度器提前一步。",
+      "unsubscribe": "<https://lumen.example.com/unsubscribe/7f3a>, <mailto:unsubscribe@lumen.example>",
+      "oneClick": true,
+      "letters": [
+        {
+          "from": ["The Lumen Dispatch", "dispatch@lumen.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [0, "07:00"],
+          "subject": "冷启动 40 毫秒、边缘缓存指南，和冬天的聚会",
+          "page": "dispatch"
+        }
+      ]
+    },
+    {
+      "id": "plan",
+      "account": "work",
+      "category": "people",
+      "needsReply": true,
+      "unread": true,
+      "labels": ["产品"],
+      "snippet": "那就定 1 月 12 日上午十点，你这边方便的话我就发日程了。",
+      "letters": [
+        {
+          "from": ["林晓雯", "xiaowen@studio.example"],
+          "to": [["沈予安", "yuan@studio.example"], ["周宁", "zhouning@studio.example"]],
+          "at": [4, "10:02"],
+          "subject": "Q1 发布计划和评审时间",
+          "html": "<p>两位好：</p><p>Q1 的发布计划我列了一个初稿，想约个时间一起过一遍。你们一月第二周哪天方便？</p>",
+          "files": [
+            {"name": "Q1 发布计划.xlsx", "file": "q1-plan.xlsx"}
+          ]
+        },
+        {
+          "from": ["周宁", "zhouning@studio.example"],
+          "to": [["林晓雯", "xiaowen@studio.example"], ["沈予安", "yuan@studio.example"]],
+          "at": [4, "11:30"],
+          "subject": "Re: Q1 发布计划和评审时间",
+          "html": "<p>周一或周三上午都可以，周四全天在外面。</p>"
+        },
+        {
+          "from": ["沈予安", "yuan@studio.example"],
+          "to": [["林晓雯", "xiaowen@studio.example"], ["周宁", "zhouning@studio.example"]],
+          "at": [1, "09:15"],
+          "subject": "Re: Q1 发布计划和评审时间",
+          "html": "<p>我周一可以。计划里的灰度节奏能不能再放慢一档？上次第二批放得有点急。</p>"
+        },
+        {
+          "from": ["林晓雯", "xiaowen@studio.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "cc": [["周宁", "zhouning@studio.example"]],
+          "at": [1, "18:24"],
+          "subject": "Re: Q1 发布计划和评审时间",
+          "html": "<p>可以，灰度我改成四批了，第二批和第三批之间留了三天。</p><p>那就定 1 月 12 日上午十点，你这边方便的话我就发日程了。</p>",
+          "quote": {"at": [1, "09:15"], "lead": "沈予安 <yuan@studio.example> 于 %Y年%-m月%-d日 %H:%M 写道：", "html": "<p>我周一可以。计划里的灰度节奏能不能再放慢一档？上次第二批放得有点急。</p>"}
+        }
+      ]
+    },
+    {
+      "id": "photos",
+      "account": "me",
+      "category": "people",
+      "starred": true,
+      "labels": ["旅行"],
+      "snippet": "终于整理好了。灯塔那张是清晨拍的，那会儿风很大。",
+      "letters": [
+        {
+          "from": ["Jordan Lee", "jordan@tidepool.example"],
+          "to": [["予安", "yuan@example.com"], ["林见川", "jianchuan@qingyu.example"]],
+          "at": [1, "21:10"],
+          "subject": "上周末的照片",
+          "html": "<p>予安：</p><p>终于整理好了。灯塔那张是清晨拍的，那会儿风很大，三脚架差点被吹走。</p><p>喜欢哪张告诉我，我把原图发你。</p><p>Jordan</p>",
+          "files": [
+            {"name": "IMG_4012.JPG", "file": "photo-4012.jpg"},
+            {"name": "IMG_4015.JPG", "file": "photo-4015.jpg"},
+            {"name": "IMG_4021.JPG", "file": "photo-4021.jpg"},
+            {"name": "IMG_4033.JPG", "file": "photo-4033.jpg"},
+            {"name": "IMG_4052.JPG", "file": "photo-4052.jpg"},
+            {"name": "IMG_4060.JPG", "file": "photo-4060.jpg"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bill",
+      "account": "me",
+      "category": "receipt",
+      "snippet": "最后还款日 12月28日，请按时还款。",
+      "letters": [
+        {
+          "from": ["北风银行信用卡", "card@beifeng-bank.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [1, "10:00"],
+          "subject": "12 月账单：本期应还 ¥3,286.40",
+          "page": "bill"
+        }
+      ]
+    },
+    {
+      "id": "invoice",
+      "account": "work",
+      "category": "receipt",
+      "labels": ["财务"],
+      "snippet": "流明云计算（示例）有限公司已为你开具数电发票。",
+      "letters": [
+        {
+          "from": ["电子发票服务", "invoice@lumen.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [1, "09:30"],
+          "subject": "你的发票已开好 · ¥1,280.00",
+          "page": "invoice",
+          "files": [
+            {"name": "发票_12345678.pdf", "file": "invoice.pdf"},
+            {"name": "发票_12345678.xml", "file": "invoice.xml"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "weekly",
+      "account": "work",
+      "category": "people",
+      "snippet": "登录页改版已上线，搜索延迟降到 120 ms，下周开始测试新版同步。",
+      "letters": [
+        {
+          "from": ["小林", "kobayashi@studio.example"],
+          "to": [["产品组", "product@studio.example"]],
+          "at": [1, "17:40"],
+          "subject": "第 51 周周报",
+          "text": "大家好，本周的进展：\n\n1. 登录页改版已上线\n2. 搜索延迟降到 120 ms\n3. 下周开始测试新版同步\n\n上周提的问题都解决了，还有遗漏的直接回复我。\n\n小林"
+        }
+      ]
+    },
+    {
+      "id": "hike",
+      "account": "me",
+      "category": "people",
+      "answered": true,
+      "snippet": "天气预报说周六放晴，早上七点出发怎么样？",
+      "letters": [
+        {
+          "from": ["林见川", "jianchuan@qingyu.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [2, "20:16"],
+          "subject": "周末去爬山吗",
+          "text": "天气预报说周六放晴，早上七点出发怎么样？我带水和面包。\n\n见川"
+        },
+        {
+          "from": ["予安", "yuan@example.com"],
+          "to": [["林见川", "jianchuan@qingyu.example"]],
+          "at": [2, "20:31"],
+          "subject": "Re: 周末去爬山吗",
+          "text": "好，七点老地方见。我带咖啡。"
+        }
+      ]
+    },
+    {
+      "id": "focus",
+      "account": "me",
+      "category": "newsletter",
+      "snippet": "比上周多 12%，最长的几段都从上午十点以前开始。",
+      "unsubscribe": "<mailto:unsubscribe@focuswell.example?subject=unsubscribe>",
+      "letters": [
+        {
+          "from": ["Focuswell", "weekly@focuswell.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [2, "18:00"],
+          "subject": "这一周，你专注了 18 小时 40 分",
+          "page": "focus"
+        }
+      ]
+    },
+    {
+      "id": "sale",
+      "account": "me",
+      "category": "promotion",
+      "snippet": "暖和的衣服，冷静的价格。今晚 24:00 结束。",
+      "unsubscribe": "<https://kestrel.example/unsubscribe/58213>",
+      "letters": [
+        {
+          "from": ["Kestrel", "hello@kestrel.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [3, "11:00"],
+          "subject": "冬季特卖 6 折，最后一天",
+          "page": "sale",
+          "files": [
+            {"name": "ember-sweater.png", "file": "ember-sweater.png", "cid": "ember@kestrel.example"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "signin",
+      "account": "work",
+      "category": "notification",
+      "snippet": "We detected something unusual about a recent sign-in to your Meridian account.",
+      "letters": [
+        {
+          "from": ["Meridian Security", "security@meridian.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [4, "14:12"],
+          "subject": "Unusual sign-in activity",
+          "page": "signin"
+        }
+      ]
+    },
+    {
+      "id": "beans",
+      "account": "me",
+      "category": "receipt",
+      "snippet": "你订的两包豆子今天从大理发出，预计三天后到。",
+      "letters": [
+        {
+          "from": ["青屿咖啡", "hello@qingyu.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [5, "15:30"],
+          "subject": "十二月的豆子已寄出",
+          "html": "<p>予安，你好：</p><p>你订的两包豆子今天从大理发出，预计三天后到。这一批是水洗的，建议放一周再喝。</p><p>青屿咖啡</p>"
+        }
+      ]
+    },
+    {
+      "id": "maint",
+      "account": "work",
+      "category": "notification",
+      "snippet": "期间读取不受影响，写入最多可能延迟 90 秒。",
+      "letters": [
+        {
+          "from": ["流明云", "status@lumen.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [8, "16:00"],
+          "subject": "12 月 26 日凌晨升级存储层",
+          "page": "maint"
+        }
+      ]
+    },
+    {
+      "id": "qichuan",
+      "account": "work",
+      "category": "receipt",
+      "labels": ["财务"],
+      "snippet": "附件为十一月的发票，抬头和税号已按上次确认的信息填写。",
+      "letters": [
+        {
+          "from": ["栖川设计", "billing@qichuan.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [12, "11:08"],
+          "subject": "十一月发票",
+          "html": "<p>予安，你好：</p><p>附件为十一月的发票，抬头和税号已按上次确认的信息填写。如有问题，直接回复这封邮件即可。</p><p>栖川设计 财务</p>",
+          "files": [
+            {"name": "栖川设计_2026-11.pdf", "file": "qichuan-invoice.pdf"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "order",
+      "account": "me",
+      "category": "receipt",
+      "snippet": "谢谢你的订单，我们正在备货。合计 ¥636.00。",
+      "letters": [
+        {
+          "from": ["Tidewater Shop", "orders@tidewater.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [13, "10:12"],
+          "subject": "订单 TW-58213-0471 已确认",
+          "page": "order"
+        }
+      ]
+    },
+    {
+      "id": "title",
+      "account": "work",
+      "category": "people",
+      "answered": true,
+      "snippet": "抬头就用公司全称，发票开好后直接发我邮箱。",
+      "letters": [
+        {
+          "from": ["陈禾", "chenhe@qichuan.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [34, "16:44"],
+          "subject": "Re: 发票抬头确认",
+          "text": "抬头就用公司全称，发票开好后直接发我邮箱。\n\n陈禾"
+        }
+      ]
+    },
+    {
+      "id": "rent",
+      "account": "me",
+      "category": "people",
+      "snoozedUntil": [0, "20:00"],
+      "snippet": "合同二月到期，想先问问你的打算，租金可以不变。",
+      "letters": [
+        {
+          "from": ["李阿姨", "li.house@example.org"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [3, "19:22"],
+          "subject": "明年续租的事",
+          "text": "小沈：\n\n合同二月到期，想先问问你的打算。继续住的话租金可以不变，热水器我年前找人换新的。\n\n李阿姨"
+        }
+      ]
+    },
+    {
+      "id": "trip",
+      "account": "work",
+      "category": "notification",
+      "snoozedUntil": [-6, "09:00"],
+      "snippet": "入住 1月15日，离店 1月17日，可在前一天 18:00 前免费取消。",
+      "letters": [
+        {
+          "from": ["云栖酒店", "booking@yunqi-hotel.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [6, "13:05"],
+          "subject": "预订确认：1月15日 上海",
+          "html": "<p>沈予安，你好：</p><p>你的预订已确认。入住 1月15日，离店 1月17日，1 间高级大床房，可在前一天 18:00 前免费取消。</p><p>云栖酒店</p>"
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "account": "me",
+      "box": "sent",
+      "snippet": "Here is the first draft of the spring issue.",
+      "letters": [
+        {
+          "from": ["予安", "yuan@example.com"],
+          "to": [["Lars Eriksson", "lars@nordlys-press.example"]],
+          "at": [1, "15:20"],
+          "subject": "Notes on the spring issue",
+          "html": "<p>Hi Lars,</p><p>Here is the first draft of the spring issue. The interview runs a little long, tell me what you would cut.</p><p>Yu'an</p>"
+        }
+      ]
+    },
+    {
+      "id": "a1",
+      "account": "work",
+      "box": "archive",
+      "category": "people",
+      "snippet": "五位用户，文字稿在共享文件夹里，重点我标黄了。",
+      "letters": [
+        {
+          "from": ["苏黎", "suli@studio.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [6, "17:18"],
+          "subject": "访谈录音整理好了",
+          "text": "五位用户，文字稿在共享文件夹里，重点我标黄了。\n\n第三位说的“找不到上次写到哪”很有意思，建议先听那一段。\n\n苏黎"
+        }
+      ]
+    },
+    {
+      "id": "a2",
+      "account": "me",
+      "box": "archive",
+      "category": "notification",
+      "snippet": "请在 12月19日 前到总馆一楼自助取书柜取书。",
+      "letters": [
+        {
+          "from": ["杭州图书馆", "notice@hzlib.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [9, "10:00"],
+          "subject": "你预约的《风之门》可以取书了",
+          "text": "你预约的《风之门》已到馆，请在 12月19日 前到总馆一楼自助取书柜取书。"
+        }
+      ]
+    },
+    {
+      "id": "a3",
+      "account": "work",
+      "box": "archive",
+      "category": "people",
+      "labels": ["星海项目"],
+      "snippet": "还差两项，下周三之前能补齐。",
+      "letters": [
+        {
+          "from": ["周宁", "zhouning@studio.example"],
+          "to": [["沈予安", "yuan@studio.example"]],
+          "at": [15, "14:26"],
+          "subject": "星海项目验收清单",
+          "text": "还差两项：离线缓存说明和回滚步骤，下周三之前能补齐。"
+        }
+      ]
+    },
+    {
+      "id": "j1",
+      "account": "me",
+      "box": "spam",
+      "category": "promotion",
+      "snippet": "请在今日内填写收货地址与身份证号领取。",
+      "letters": [
+        {
+          "from": ["幸运抽奖办", "win@lucky-draw.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [2, "03:12"],
+          "subject": "恭喜您获得一台新手机",
+          "html": "<p>恭喜您获得一台新手机！请在今日内填写收货地址与身份证号<a href=\"http://203.0.113.77/prize\">领取</a>。</p>"
+        }
+      ]
+    },
+    {
+      "id": "t1",
+      "account": "me",
+      "box": "trash",
+      "category": "promotion",
+      "snippet": "两人同行再减 300 元。",
+      "letters": [
+        {
+          "from": ["某健身房", "ad@gym.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "at": [4, "09:00"],
+          "subject": "年卡限时优惠",
+          "html": "<p>两人同行再减 300 元。</p>"
+        }
+      ]
+    }
+  ],
+  "arriving": [
+    {
+      "id": "otp",
+      "account": "me",
+      "category": "verification",
+      "unread": true,
+      "snippet": "验证码 482913，10 分钟内有效。",
+      "letters": [
+        {
+          "from": ["流明账号", "account@lumen.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "subject": "登录验证码",
+          "page": "otp",
+          "text": "登录验证码：482913\n\n你正在登录流明云控制台，请在页面中输入上面的验证码。\n10 分钟内有效，请勿告诉任何人。\n\n如果不是你本人操作，请忽略这封邮件，并尽快修改密码。"
+        }
+      ]
+    },
+    {
+      "id": "spread",
+      "account": "me",
+      "category": "people",
+      "needsReply": true,
+      "unread": true,
+      "snippet": "访谈挪到第二个跨页以后，开头那张灯塔的照片正好能放满一页。",
+      "letters": [
+        {
+          "from": ["Jordan Lee", "jordan@tidepool.example"],
+          "to": [["予安", "yuan@example.com"]],
+          "subject": "春季刊的版式",
+          "text": "予安：\n\n访谈挪到第二个跨页以后，开头那张灯塔的照片正好能放满一页。\n\n要不要就这么定？今天下午我可以把样张发给你。\n\nJordan"
+        }
+      ]
+    }
+  ],
+  "drafts": [
+    {
+      "account": "work",
+      "to": [["苏黎", "suli@studio.example"]],
+      "subject": "访谈提纲",
+      "html": "<p>苏黎：</p><p>三个问题先发你看看：</p><p>1. 第一次打开时最想做什么<br>2. 哪一步停下来了<br>3. 如果只留一个功能，会留哪个</p>",
+      "at": [0, "08:20"]
+    },
+    {
+      "account": "me",
+      "to": [["李阿姨", "li.house@example.org"]],
+      "subject": "Re: 明年续租的事",
+      "html": "<p>李阿姨：</p><p>我打算继续住，合同还是一年一签就好。热水器的事麻烦您了。</p><p>予安</p>",
+      "at": [1, "22:41"],
+      "failed": "投递失败，草稿已保留"
+    }
+  ],
+  "todos": [
+    {"thread": "review", "title": "周四前看完评审方案第三页", "dueIn": 2},
+    {"thread": "plan", "title": "回复林晓雯：1 月 12 日上午十点是否可以", "dueIn": 0},
+    {"thread": "bill", "title": "12月28日前还信用卡 ¥3,286.40", "dueIn": 6},
+    {"thread": "qichuan", "title": "把发票抬头发给栖川设计", "done": true}
+  ],
+  "templates": [
+    {"name": "跟进提醒", "text": "你好：\n\n想跟进一下上次说的那件事，不知道有没有新的进展？\n\n方便时回复我即可。"},
+    {"name": "会议邀请", "text": "各位好：\n\n想约一个 30 分钟的会，议题是：\n\n时间：\n地点："},
+    {"name": "感谢回复", "text": "你好：\n\n谢谢你这么快回复，信息很完整，我这边先推进。"}
+  ]
+}

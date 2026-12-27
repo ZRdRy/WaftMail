@@ -27,6 +27,11 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
     Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
 }
 
+/// `--waftmail-surface` in the dark, which the text lies on.
+const DARK_SURFACE: Rgba = rgba(0x1b, 0x1d, 0x22, 1.0);
+/// The contrast text needs to be read (WCAG AA).
+const READABLE: f32 = 4.5;
+
 impl EditorTheme {
     pub fn light() -> EditorTheme {
         EditorTheme {
@@ -53,6 +58,37 @@ impl EditorTheme {
             selection_inactive: rgba(0x46, 0x46, 0x46, 1.0).into(),
         }
     }
+
+    /// How a text colour of the letter is shown. One that could not be read on the dark surface
+    /// is made lighter there: black becomes the ink, dark blue a lighter blue. The letter itself
+    /// keeps the colour it has.
+    pub fn shown(&self, color: Hsla) -> Hsla {
+        let is_readable = |color: &Hsla| contrast_on_dark(*color) >= READABLE;
+        if !self.dark || is_readable(&color) {
+            return color;
+        }
+        if color.s < 0.12 || color.l < 0.06 {
+            let ink = if color.l < 0.3 { self.ink } else { self.ink_2 };
+            return Hsla { a: color.a, ..ink };
+        }
+        let lighter = |n: u8| Hsla { l: color.l + (0.96 - color.l) * f32::from(n) / 24.0, ..color };
+        (1..24).map(lighter).find(is_readable).unwrap_or(lighter(24))
+    }
+}
+
+/// The contrast of a colour with the dark surface it is painted on.
+fn contrast_on_dark(color: Hsla) -> f32 {
+    let color = Rgba::from(color);
+    let over = |channel: f32, below: f32| channel * color.a + below * (1.0 - color.a);
+    let painted = [over(color.r, DARK_SURFACE.r), over(color.g, DARK_SURFACE.g), over(color.b, DARK_SURFACE.b)];
+    let [a, b] = [luminance(painted), luminance([DARK_SURFACE.r, DARK_SURFACE.g, DARK_SURFACE.b])];
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The relative luminance of a colour, as WCAG defines it.
+fn luminance(channels: [f32; 3]) -> f32 {
+    let [r, g, b] = channels.map(|c| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Parses a CSS colour as the `color` of a `textStyle` mark can hold it (`#rgb`, `#rrggbb`,
@@ -167,5 +203,24 @@ mod tests {
         assert_eq!(parse_css_color("rgba(255,0,0,0.5)").map(|c| c.a), Some(0.5));
         assert!(parse_css_color("var(--x)").is_none());
         assert!(parse_css_color("hsl(0, 100%, 50%)").is_some());
+    }
+
+    #[test]
+    fn dark_text_colours_can_be_read_in_the_dark() {
+        let (day, dark) = (EditorTheme::light(), EditorTheme::dark());
+        let color = |value: &str| parse_css_color(value).expect("a colour");
+        for value in ["black", "#111827", "#666", "navy", "#1d4ed8", "darkgreen", "maroon", "#7c2d12", "indigo"] {
+            assert!(contrast_on_dark(dark.shown(color(value))) >= READABLE, "{value}");
+            assert_eq!(day.shown(color(value)), color(value), "by day {value} stays");
+        }
+        // Black is what the letter is written in, and a blue stays one.
+        assert_eq!(dark.shown(color("#000")), dark.ink);
+        let blue = Rgba::from(dark.shown(color("#1d4ed8")));
+        assert!(blue.b > blue.r + 0.2 && blue.b > blue.g);
+        // What can be read is left alone, and what cannot be seen stays so.
+        for value in ["white", "#fbbf24", "#34d399", "pink"] {
+            assert_eq!(dark.shown(color(value)), color(value), "{value} stays");
+        }
+        assert_eq!(dark.shown(color("transparent")).a, 0.0);
     }
 }

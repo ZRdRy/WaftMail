@@ -196,6 +196,56 @@ pub(crate) mod desktop_update {
 /// scan that sync and the settings wake (`wake_auto_scan`), run by src/todo_list.rs.
 pub(crate) mod todos {
     shared!("todos.rs");
+
+    /// How many batches one [`scan_recent`] asks about at most.
+    const RECENT_BATCHES: usize = 5;
+
+    /// The next batch of mail for [`scan_recent`]: what the automatic scan would take, opened
+    /// mail too.
+    pub(crate) fn recent_sources(db: &Database, account_id: Option<&str>) -> Result<Vec<TodoSource>, String> {
+        let hours = i64::from(db.get_settings()?.todo_scan_hours.clamp(24, 168));
+        db.recent_todo_sources(account_id, chrono::Utc::now().timestamp_millis() - hours * 3_600_000)
+    }
+
+    /// The automatic scan because the user asks for it (the iPhone app's to-do page): it takes
+    /// opened mail too, does not need 自动提取待办事项, and goes on until nothing is left.
+    /// `on_added` hears of each batch that brought to-dos.
+    pub(crate) async fn scan_recent(
+        db: &Database,
+        account_id: Option<&str>,
+        on_added: impl Fn() + Send + Sync,
+    ) -> Result<ExtractionSummary, String> {
+        let _running = EXTRACTION.try_lock().map_err(|_| "正在提取待办，请稍候")?;
+        scan_batches(db, account_id, on_added).await
+    }
+
+    pub(crate) async fn scan_batches(
+        db: &Database,
+        account_id: Option<&str>,
+        on_added: impl Fn() + Send + Sync,
+    ) -> Result<ExtractionSummary, String> {
+        let cfg = db.read_ai_config()?;
+        let key = load_ai_api_key(&cfg.provider_preset, &cfg.base_url);
+        if !cfg.enabled || (key.is_none() && !local_ai(&cfg.base_url)) {
+            return Err("请先在设置 → AI 助手中启用并配置 API Key".into());
+        }
+        let settings = db.get_settings()?;
+        let mut total = ExtractionSummary::default();
+        for _ in 0..RECENT_BATCHES {
+            let sources = recent_sources(db, account_id)?;
+            if sources.is_empty() {
+                break;
+            }
+            let batch =
+                extract_sources(db, &cfg, key.as_deref(), &settings.language, &settings.todo_rules, sources).await?;
+            total.scanned += batch.scanned;
+            total.added += batch.added;
+            if batch.added > 0 {
+                on_added();
+            }
+        }
+        Ok(total)
+    }
 }
 
 /// `src-tauri/src/http.rs` (compiled whole as `crate::app::http`), with one test hook: in this

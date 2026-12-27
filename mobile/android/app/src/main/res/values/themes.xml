@@ -1,0 +1,18 @@
+<resources>
+    <!-- The system's own part of the look. All else is in ui/Theme.kt. -->
+    <style name="System" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Common" parent="System">
+        <!-- For what the system draws in our pages: the handles of a selection, its own dialogs. -->
+        <item name="android:colorAccent">@color/brand</item>
+        <item name="android:statusBarColor">@color/clear</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
+    <style name="Waft" parent="Common">
+        <item name="android:windowBackground">@drawable/launch</item>
+    </style>
+</resources>

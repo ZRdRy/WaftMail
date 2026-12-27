@@ -66,9 +66,11 @@ const EXTRACTS: &[Extract] = &[
             "fn local_storage_info",
             "fn clear_local_storage",
             "fn remove_account",
+            "fn create_folder",
             "fn rename_folder",
             "fn delete_folder",
             "fn edit_folder",
+            "fn change_folders",
             "fn get_message_body",
             "fn load_inline_images",
             "fn set_message_spam",
@@ -363,12 +365,12 @@ fn updater_config(app_src: &Path) {
     println!("cargo:rustc-env=WAFT_UPDATER_CONFIG={config}");
 }
 
-/// `local_network/probe.m`, which `local_network.rs` calls to have macOS ask for local network
-/// access (a NAS holding the WebDAV folder), built as src-tauri/build.rs builds it. The Network
-/// framework is linked by name; `@available` is answered by Rust's standard library, which
-/// provides the Clang runtime's version check on Apple targets.
+/// `local_network/probe.m`, which `local_network.rs` calls to have macOS or iOS ask for local
+/// network access (a NAS holding the WebDAV folder), built as src-tauri/build.rs builds it. The
+/// Network framework is linked by name; `@available` is answered by Rust's standard library,
+/// which provides the Clang runtime's version check on Apple targets.
 fn compile_local_network_probe(app_src: &Path) {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    if !matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "ios")) {
         return;
     }
     let probe = app_src.join("local_network/probe.m");

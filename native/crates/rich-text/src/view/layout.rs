@@ -166,7 +166,7 @@ fn run_for(len: usize, marks: &[Mark], base: Hsla, code_block: bool, theme: &Edi
         underline_color = Some(theme.accent_text);
     }
     if let Some(c) = marks.iter().find(|m| m.kind == MarkType::TextStyle).and_then(|m| m.color_attr()).and_then(parse_css_color) {
-        color = c;
+        color = theme.shown(c);
     }
     if has(MarkType::Underline) {
         underline_color = Some(color);
@@ -555,6 +555,17 @@ pub fn floor_char_boundary(s: &str, mut i: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::border_width;
+    use crate::model::Mark;
+    use crate::view::theme::{parse_css_color, EditorTheme};
+
+    /// Black words pasted into a letter are written in the ink in the dark, and black by day.
+    #[test]
+    fn the_colours_of_the_letter_are_shown_so_that_they_can_be_read() {
+        let black = [Mark::color(Some("#000000".to_string()))];
+        let (day, dark) = (EditorTheme::light(), EditorTheme::dark());
+        assert_eq!(super::run_for(4, &black, dark.ink_2, false, &dark).color, dark.ink);
+        assert_eq!(Some(super::run_for(4, &black, day.ink_2, false, &day).color), parse_css_color("#000000"));
+    }
 
     /// `convertLineWidth`: thinner than a device pixel is one device pixel, else whole device
     /// pixels, rounded down.

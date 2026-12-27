@@ -134,7 +134,9 @@ impl Core {
             signature: p.signature.clone(),
             organization: AccountOrganization::default(),
         };
-        Ok(self.database().edit_account_profile(account_id, fields(original), fields(updated))?)
+        self.database().edit_account_profile(account_id, fields(original), fields(updated))?;
+        crate::icloud::touched(self.host());
+        Ok(())
     }
 
     /// `edit_account_profile` from Settings › 账号 (编辑邮箱): each of the sender name,
@@ -147,7 +149,9 @@ impl Core {
             signature: p.signature.clone(),
             organization: AccountOrganization { alias: p.alias.clone(), group: p.group.clone() },
         };
-        Ok(self.database().edit_account_profile(account_id, fields(original), fields(updated))?)
+        self.database().edit_account_profile(account_id, fields(original), fields(updated))?;
+        crate::icloud::touched(self.host());
+        Ok(())
     }
 
     /// `get_cache_stats`: the messages kept locally and the bytes of their stored bodies.
@@ -158,6 +162,11 @@ impl Core {
     /// `list_allowed_image_senders`: senders whose pictures an older version always loaded.
     pub fn allowed_image_senders(&self) -> Result<Vec<String>> {
         Ok(self.database().list_allowed_image_senders()?)
+    }
+
+    /// `allow_image_sender`: always loads this sender's pictures.
+    pub fn allow_image_sender(&self, email: &str) -> Result<()> {
+        Ok(self.database().allow_image_sender(email)?)
     }
 
     /// `revoke_image_sender`.

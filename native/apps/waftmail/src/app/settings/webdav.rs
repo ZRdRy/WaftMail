@@ -27,6 +27,7 @@ use std::future::Future;
 
 use futures::StreamExt;
 use gpui::{Bounds, Focusable, Pixels, prelude::*, px, Context, Entity, Subscription, Task, Window};
+use waftmail_core::icloud::{ICLOUD_CHANGED, TEMPLATES_CHANGED};
 use waftmail_core::webdav::{
     WebDavCertificate, WebDavChoice, WebDavPreview, WebDavSetup, WebDavStatus, ACCOUNT_SYNC_CHANGED, LOCAL_NETWORK_WAITING,
     MAIL_CREDENTIAL_SYNC_CHANGED,
@@ -179,8 +180,9 @@ impl WaftApp {
         Some(core)
     }
 
-    /// Listens to account sync for as long as the window runs (App.tsx's listeners):
-    /// accounts and their settings read again when the sync changed them, and the card told.
+    /// Listens to account sync, over WebDAV and iCloud, for as long as the window runs (App.tsx's
+    /// listeners): accounts and their settings read again when the sync changed them, and the
+    /// cards told.
     pub(crate) fn watch_account_sync(&mut self, core: &Core, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.webdav.watcher.is_some() {
             return;
@@ -189,7 +191,8 @@ impl WaftApp {
         self.settings.webdav.watcher = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
                 let MailEvent::Other { name, payload } = event else { continue };
-                if ![ACCOUNT_SYNC_CHANGED, MAIL_CREDENTIAL_SYNC_CHANGED, LOCAL_NETWORK_WAITING].contains(&name.as_str()) {
+                let ours = [ACCOUNT_SYNC_CHANGED, MAIL_CREDENTIAL_SYNC_CHANGED, LOCAL_NETWORK_WAITING, ICLOUD_CHANGED, TEMPLATES_CHANGED];
+                if !ours.contains(&name.as_str()) {
                     continue;
                 }
                 if this.update_in(cx, |app, window, cx| app.on_account_sync_event(&name, &payload, window, cx)).is_err() {
@@ -226,6 +229,8 @@ impl WaftApp {
                     self.settings.webdav.asking_mac = payload.as_bool() == Some(true);
                 }
             }
+            ICLOUD_CHANGED => self.read_icloud(window, cx),
+            TEMPLATES_CHANGED => crate::compose::forget_templates(),
             _ => {}
         }
         cx.notify();
@@ -399,6 +404,11 @@ impl WaftApp {
     pub(crate) fn webdav_scroll_setup_into_view(&mut self, cx: &mut Context<Self>) {
         let state = &self.settings.webdav;
         let Some(row) = state.setup_actions.get().filter(|_| state.show_setup()) else { return };
+        self.scroll_settings_to_show(row, cx);
+    }
+
+    /// The page moved the least that brings `row`, and 24 px below it, into view.
+    pub(crate) fn scroll_settings_to_show(&mut self, row: Bounds<Pixels>, cx: &mut Context<Self>) {
         let scroll = &self.settings.scroll;
         let view = scroll.bounds();
         let (top, bottom) = (row.top(), row.bottom() + px(24.));

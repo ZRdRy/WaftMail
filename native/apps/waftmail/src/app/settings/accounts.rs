@@ -146,12 +146,13 @@ fn storage_eligible(account: &AccountDetails) -> bool {
 
 impl WaftApp {
     /// As the page opens: the accounts read again and the changes waiting for a decision.
-    pub(super) fn load_accounts_page(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_accounts_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_account_details();
         self.refresh_account_reviews();
         if self.mail.accounts_page.storage.open {
             self.load_storage_info(cx);
         }
+        self.mount_icloud(window, cx);
         self.mount_webdav(cx);
     }
 
@@ -174,6 +175,7 @@ impl WaftApp {
         page.storage.confirm = None;
         self.mail.settings_password = None;
         self.mail.settings_password_reveal = Reveal::new(false);
+        self.unmount_icloud();
         self.unmount_webdav();
     }
 
@@ -759,6 +761,7 @@ impl WaftApp {
         if let Some(storage) = self.storage_panel(window, cx) {
             cards.push(storage);
         }
+        cards.extend(self.icloud_card(cx));
         // WebDAV 同步 (`WebDavSettings`, webdav.rs).
         cards.push(self.webdav_card(measuring, window, cx));
         cards

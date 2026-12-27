@@ -1,0 +1,5 @@
+<resources>
+    <!-- Android 10 and 11 do not know the emoji that came after them, so a library brings those, with another that tells
+         it when the app is on the screen. Later versions keep up by themselves. -->
+    <string name="startup_before_android_12" translatable="false">androidx.startup</string>
+</resources>

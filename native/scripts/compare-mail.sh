@@ -4,14 +4,14 @@
 #
 # - webkit:  target/frames/fixture-*.<theme>.html (export-frames.mjs: the app's sanitizer and,
 #            for dark, its dark layers 1 and 2, run in WebKit) drawn by WebKit.
-# - native:  fixtures/mail/*.html through the native sanitizer and reader document (dark: the
-#            dark-dimmed reader with the Rust dark layers 1 and 2), drawn natively
-#            (waftmail-reader-snapshot --raw-mail).
+# - native:  fixtures/mail/*.html through the native sanitizer and reader document, drawn
+#            natively (waftmail-reader-snapshot --raw-mail). In the dark it gives mails their
+#            colours by rules of its own (crates/mail-html/src/dark.rs), so many differ there.
 # - baked:   the exported WebKit frame drawn natively, as scripts/compare.sh does.
 #
 # Prints per fixture the native-vs-WebKit difference, and the native pipeline against the
 # baked frame drawn by the same renderer: that column is the pipeline's own difference (the
-# port of the sanitizer and dark layers), without the layout engine's. Run
+# port of the sanitizer, and the colours in the dark), without the layout engine's. Run
 # `node scripts/export-frames.mjs` first. Leaves scripts/compare.sh and its outputs alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."

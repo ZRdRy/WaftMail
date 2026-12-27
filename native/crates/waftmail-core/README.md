@@ -75,6 +75,7 @@ to the end even if the future is dropped, as a desktop command does.
 | `remove_account(id) -> fut Result<()>` | `remove_account` | mail, files and credentials; nothing on the server |
 | `sync_account(Option<&str>) -> fut Result<usize>` | `sync_account` | one or all accounts, pending changes first |
 | `rename_folder(id, name)`, `delete_folder(id) -> fut Result<()>` | `rename_folder`, `delete_folder` (`edit_folder`, `mail::folders::edit_label`) | server first, then local, then a sync |
+| `create_folder(account, name) -> fut Result<String>` | `create_folder` (`change_folders`, `mail::folders::create_label`) | the same; answers with the folder's id. So far only the iPhone app offers it |
 | `review_sync_ops()`, `dismiss_review_op(id)`, `retry_review_flag(id)` | same | changes that stopped and need the user |
 | `load_message_body(id, version) -> fut Result<Option<MessageBody>>` | `get_message_body` | re-downloads bodies removed by storage cleanup |
 | `mark_folder_read(..) -> Result<FolderReadResult>`, `restore_unread(ids)` | same | pushed to the server |
@@ -365,6 +366,35 @@ Do not open a data directory the desktop app is using at the same time: like the
 `Core::open` assumes no send is in flight. The app keeps its data in the platform app-data
 directory for the identifier `app.waftmail.desktop` (e.g. `~/Library/Application Support/app.waftmail.desktop` on macOS).
 
+## On the iPhone (`mobile/ios`)
+
+The iPhone app links this crate into a static library that Swift calls
+(`mobile/ios/Bridge/README.md`). What is different when it is built for iOS:
+
+- **Passwords**: `waftmail-keychain` saves them readable from the first unlock after a restart on
+  (`kSecAttrAccessibleAfterFirstUnlock`), so that mail can be fetched while the phone is locked.
+- **Sign-in mail** is announced as `waftmail://sign-in-notch`, as on macOS, and also while the
+  app is in use. The event names the letter and its conversation.
+- **Local network**: the system is asked for access to a WebDAV device at home, as on macOS
+  (`local_network/probe.m`).
+- **Links and files**: there is no command that opens them; the app sets `set_url_opener` and
+  `set_file_opener`.
+
+Only the iPhone app calls these:
+
+| `Core` | |
+| --- | --- |
+| `find_messages(&FindRequest)`, `find_attachments(query, account, limit)` (`src/db_phone.rs`) | search with the newest mail first and every filter applied before the limit; search over file names |
+| `outbox_count()` (`src/db_phone.rs`) | messages queued or going out right now |
+| `follow_moved_files()` (`src/db_phone.rs`) | corrects the stored paths of attachments after iOS moved the app's folder; before `start_mail` |
+| `sweep_files()` (`src/service.rs`) | removes attachment files and staged files nothing refers to, as the desktop does after its start |
+| `scan_recent_todos(account)` (`src/todo_list.rs`) | the automatic to-do scan at the user's request, over opened mail too |
+| `allow_image_sender(email)` (`src/settings.rs`) | always loads a sender's pictures |
+
+The feature `sample-mail` (`src/sample_mail.rs`) stores a fictional mailbox and plays its server,
+for Debug builds of that app. After changing shared code,
+`cargo check -p waftmail-core --target aarch64-apple-ios` says whether it still builds for iOS.
+
 ## Sample data
 
 `waftmail_core::sample::seed_ui_fixture` fills an empty database from
@@ -392,7 +422,7 @@ against the fixture.
 
 ## Not included yet
 
-- **Attachment-cache maintenance**: the desktop's startup sweeps (`cache::migrate_all_previews_and_compact`, `sweep_all_orphan_attachments`, `files::sweep_staged`) are compiled but not scheduled; the staged-file sweep needs to know whether a compose window is open.
+- **Attachment-cache maintenance**: the desktop's startup sweeps (`cache::migrate_all_previews_and_compact`, `sweep_all_orphan_attachments`, `files::sweep_staged`) are compiled but not scheduled; the staged-file sweep needs to know whether a compose window is open. `sweep_files` runs the last two for the iPhone app.
 - **WebDAV account and credential sync**: `account_sync/` (uses `AppHandle`, `State`, credentials, argon2/chacha20poly1305). Only its stored state types are compiled here.
 - **Sign-in notch, OS notifications, tray, menu bar, updater, autostart, agent bridge**: app-shell features. New mail is reported as `MailEvent::NewMail` for the native app to show (the window only logs it so far).
 - **Windows**: this crate builds and its tests run on GitHub's Windows runners (`.github/workflows/native.yml`; results in `docs/native-rewrite/06-platform-ci.md`). The mail code there verifies certificates through Windows, as the desktop does (`mail/tls.rs`), which the loopback tests' own authority is not part of.

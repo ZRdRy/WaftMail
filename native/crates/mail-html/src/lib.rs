@@ -20,10 +20,7 @@ pub use blitz_dom::whole_css_metrics;
 pub use document::{Appearance, ContentSize, ElementBox, FocusLink, LinkHit, MailDocument, MailDocumentOptions, ReaderLayout, TextActionSelection};
 pub use document::{count_in_text, text_for_find, warm_up, FindMatch, MAX_FIND_MATCHES};
 pub use document::translation::{detect_needs_translation, is_already_in_target, pseudo_translate};
-pub use dark::{
-    clear_dark_html_cache, transform_html_for_dark_mode, transform_html_for_dark_mode_cached, try_transform_html_for_dark_mode,
-    DarkModeError,
-};
+pub use dark::{transform_html_for_dark_mode, try_transform_html_for_dark_mode, DarkModeError};
 pub use frame::{frame_document, mail_frame_document, FrameTheme};
 pub use kurbo;
 pub use net::{remote_image_allowed, Refusal, RemoteFetcher, RemoteRequest, ResourcePolicy, DEFAULT_COLUMN_WIDTH, MAX_REMOTE_IMAGE_PIXELS};

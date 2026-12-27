@@ -508,7 +508,8 @@ fn wording(step: &Step, last: bool, own_account: bool, sample: bool, lang: Lang)
 }
 
 impl WaftApp {
-    fn own_account(&self) -> bool {
+    /// Someone's own mailbox is here, not only the sample one.
+    pub(super) fn own_account(&self) -> bool {
         self.mailbox.accounts.iter().any(|a| a.provider != "demo")
     }
 

@@ -1,0 +1,5 @@
+<resources>
+    <!-- The language of these texts, as the mail code names it. -->
+    <string name="language" translatable="false">en</string>
+    <string name="app_name" translatable="false">Waft</string>
+</resources>

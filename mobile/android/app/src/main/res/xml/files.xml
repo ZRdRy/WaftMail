@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- What the mail code saved, and what is made to be handed on. -->
+    <files-path name="mail" path="Waft/Files/" />
+    <cache-path name="demo" path="Demo/Files/" />
+    <cache-path name="shared" path="shared/" />
+</paths>

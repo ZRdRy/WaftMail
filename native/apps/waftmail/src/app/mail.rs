@@ -389,8 +389,11 @@ impl WaftApp {
         // No 添加邮箱账号 here when there is no mailbox: the app opens it by itself only as
         // its welcome ends (FirstRunTour's `askForAccount`, app/tour.rs `sync_tour`).
         let watched = core.clone();
-        self.mail._activation = Some(cx.observe_window_activation(window, move |_, window, cx| {
+        self.mail._activation = Some(cx.observe_window_activation(window, move |app, window, cx| {
             watched.set_window_in_use(window.is_window_active() && !crate::system::window::main_hidden(cx));
+            if window.is_window_active() {
+                app.icloud_window_back(window, cx);
+            }
         }));
     }
 
@@ -712,7 +715,7 @@ impl WaftApp {
     // ------------------------------------------------------------------ what the list shows
 
     /// The statuses of the mailboxes shown (`visibleSyncs`).
-    fn visible_syncs(&self) -> impl Iterator<Item = &SyncStatusPayload> {
+    pub(super) fn visible_syncs(&self) -> impl Iterator<Item = &SyncStatusPayload> {
         let active = self.sidebar.active_account.clone();
         self.mail.statuses.iter().filter(move |s| active.as_ref().is_none_or(|a| &s.account_id == a))
     }

@@ -362,6 +362,8 @@ Rust 侧 `src-tauri/src/privacy.rs` 的 `scan_trackers_in_doc` 通过 `include_s
 
 ## 2. 深色模式（`src/lib/darkFormatter.ts`）
 
+本节写的是 WebView 阅读器的两层做法。原生阅读器的三种显示模式与它相同，但不用这两层：`MailDocument::darken` 在排版时读出发件人写的颜色，再一次上好色，文字背后的图片和渐变、logo、图标、二维码也一起处理；图片陆续到达时会再处理一遍。规则写在 `native/crates/mail-html/src/dark/mail.rs`，测试是 `native/crates/mail-html/tests/dark_mail.rs`。两层的 Rust 移植只用来和 WebKit 对照（`tests/dark_equivalence.rs`）。
+
 ### 2.1 三种显示模式
 
 | 应用主题 | 设置 `darkenMessages` | 变量 | 结果 |

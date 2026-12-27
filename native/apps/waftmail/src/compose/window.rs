@@ -17,6 +17,7 @@ mod slash;
 mod spelling;
 
 pub(crate) use demo::demo_partial;
+pub(crate) use slash::{forget_templates, template_names};
 
 use std::collections::VecDeque;
 use std::rc::Rc;

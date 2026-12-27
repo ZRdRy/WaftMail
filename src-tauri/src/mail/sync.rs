@@ -90,6 +90,14 @@ pub(crate) fn imap_password_accepted(db: &Database, id: &str) -> Result<(), Stri
 }
 
 pub(crate) fn note_rejected_password(db: &Database, account: &Account, error: &str) {
+    // Android cannot recover credentials if its platform key was lost. Ask the user to sign in again.
+    #[cfg(target_os = "android")]
+    if crate::credentials::account_has_secret(&account.id) == Ok(false) {
+        if let Err(error) = db.set_account_reauth(&account.id, true) {
+            tracing::warn!("无法记录邮箱登录状态: {error}");
+        }
+        return;
+    }
     if account.auth_method != AuthMethod::Password {
         return;
     }
@@ -264,10 +272,53 @@ fn same_network() -> tokio::sync::watch::Receiver<u64> {
     tokio::sync::watch::channel(0).1
 }
 
+/// Whether everything that looks for mail or changes by itself is to rest.
+///
+/// A phone does so only while the app is on the screen: after that its system calls for mail
+/// from time to time, and open connections would only cost power. A computer never rests.
+pub(crate) static RESTING: Rest = Rest(LazyLock::new(|| tokio::sync::watch::Sender::new(false)));
+
+pub(crate) struct Rest(LazyLock<tokio::sync::watch::Sender<bool>>);
+
+impl Rest {
+    /// What is running is finished, not broken off. Whoever ends the rest looks for new mail
+    /// themselves; the next look by itself follows after the usual time.
+    #[cfg_attr(not(test), allow(dead_code))] // For waftmail-core (`Core::set_resting`).
+    pub(crate) fn set(&self, rests: bool) {
+        self.0.send_if_modified(|now| std::mem::replace(now, rests) != rests);
+    }
+
+    pub(crate) async fn until(&self, rests: bool) {
+        // The sender lives as long as the app.
+        let _ = self.0.subscribe().wait_for(|now| *now == rests).await;
+    }
+
+    /// One look for mail, unless it is time to rest.
+    async fn look<Fut: Future<Output = Option<bool>>>(&self, sync: impl FnOnce() -> Fut) -> Option<bool> {
+        if *self.0.borrow() {
+            self.until(false).await;
+            return Some(true);
+        }
+        sync().await
+    }
+
+    /// Drops `work` for the time of rest and starts it anew afterwards, until it ends by itself.
+    async fn suspends<Fut: Future<Output = ()>>(&self, work: impl Fn() -> Fut) {
+        loop {
+            self.until(false).await;
+            tokio::select! {
+                () = work() => break,
+                () = self.until(true) => {}
+            }
+        }
+    }
+}
+
 pub async fn background_sync(app: AppHandle, db: Database) {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut workers = HashMap::new();
     loop {
+        RESTING.until(false).await;
         if db.release_due_snoozes().is_ok_and(|count| count > 0) {
             let _ = app.emit("waftmail://data-changed", ());
         }
@@ -280,20 +331,20 @@ pub async fn background_sync(app: AppHandle, db: Database) {
                         let wake = tokio::sync::Notify::new();
                         let polling = poll_account(Duration::from_secs(60), &wake, crate::net_proxy::changes(), NEW_MAIL_SETTLE, || {
                             let (app, db, id) = (&app, &db, &id);
-                            async move {
+                            RESTING.look(move || async move {
                                 match db.can_sync_in_background(id) {
                                     Ok(true) => Some(sync_account_now(app, db, id).await.is_ok()),
                                     Ok(false) => None,
                                     Err(_) => Some(false),
                                 }
-                            }
+                            })
                         });
                         // The watcher lives exactly as long as this worker: when polling ends
                         // (account removed, or waiting for a new password) it is dropped and
                         // its connection closes. If watching is not possible it simply
                         // finishes and polling carries on alone.
                         let watching = async {
-                            super::watch::watch_account(&db, &id, &wake).await;
+                            RESTING.suspends(|| super::watch::watch_account(&db, &id, &wake)).await;
                             std::future::pending::<()>().await
                         };
                         tokio::select! {
@@ -425,6 +476,72 @@ async fn mail_announced_during_a_sync_is_fetched_by_one_more_sync_right_after() 
     };
     settles_at(&rounds, 2).await;
     worker.abort();
+}
+
+#[tokio::test]
+async fn a_phone_at_rest_neither_looks_for_mail_nor_keeps_a_connection() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Counts the watchers that are alive.
+    struct Alive(Arc<AtomicUsize>);
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let rest = Arc::new(Rest(LazyLock::new(|| tokio::sync::watch::Sender::new(false))));
+    let (rounds, watchers) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let worker = {
+        let (rest, rounds, watchers) = (rest.clone(), rounds.clone(), watchers.clone());
+        tokio::spawn(async move {
+            let wake = tokio::sync::Notify::new();
+            let polling = poll_account(Duration::from_millis(20), &wake, same_network(), Duration::ZERO, || {
+                rest.look(|| {
+                    rounds.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(Some(true))
+                })
+            });
+            let watching = rest.suspends(|| async {
+                watchers.fetch_add(1, Ordering::SeqCst);
+                let _alive = Alive(watchers.clone());
+                std::future::pending::<()>().await
+            });
+            tokio::join!(polling, watching)
+        })
+    };
+    let until = |what: &'static str, done: Box<dyn Fn() -> bool>| async move {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+    };
+    let (seen, alive) = (rounds.clone(), watchers.clone());
+    until("it never looked for mail", Box::new(move || seen.load(Ordering::SeqCst) > 2 && alive.load(Ordering::SeqCst) == 1)).await;
+
+    rest.set(true);
+    let alive = watchers.clone();
+    until("the watcher stayed", Box::new(move || alive.load(Ordering::SeqCst) == 0)).await;
+    let before = rounds.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rounds.load(Ordering::SeqCst) <= before + 1);
+
+    rest.set(false);
+    let (seen, alive) = (rounds.clone(), watchers.clone());
+    until("it did not wake up", Box::new(move || seen.load(Ordering::SeqCst) > before + 2 && alive.load(Ordering::SeqCst) == 1)).await;
+    worker.abort();
+}
+
+#[tokio::test]
+async fn a_watcher_that_ends_by_itself_is_not_started_again() {
+    let rest = Rest(LazyLock::new(|| tokio::sync::watch::Sender::new(false)));
+    let starts = std::sync::atomic::AtomicUsize::new(0);
+    rest.suspends(|| async {
+        starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert_eq!(starts.into_inner(), 1);
 }
 
 /// Keep keystrokes durable locally. Only the latest pause in this editor

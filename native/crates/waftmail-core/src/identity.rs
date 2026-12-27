@@ -27,9 +27,9 @@ pub const DESKTOP_IDENTIFIER: &str = "app.waftmail.desktop";
 /// The identifier of every other build (window `app_id`, autostart label, notifications).
 pub const DEVELOPMENT_IDENTIFIER: &str = "app.waft.native";
 
-#[cfg(all(feature = "production-identity", any(feature = "test-updater", feature = "test-tls-roots", feature = "test-support")))]
+#[cfg(all(feature = "production-identity", any(feature = "test-updater", feature = "test-tls-roots", feature = "test-support", feature = "test-icloud")))]
 compile_error!(
-    "waftmail-core: `production-identity` cannot be built with a test feature (test-updater, test-tls-roots, test-support)"
+    "waftmail-core: `production-identity` cannot be built with a test feature (test-updater, test-tls-roots, test-support, test-icloud)"
 );
 
 /// Whether this build was made with the desktop's identity (`production-identity`).

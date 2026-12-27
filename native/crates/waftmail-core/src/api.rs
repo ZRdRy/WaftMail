@@ -400,6 +400,9 @@ impl Core {
         let (ops, report) = self.db.mutate_with_report(&request, Some(spam_scope), None)?;
         let moved_mail = !matches!(request.action.as_str(), "read" | "unread" | "star" | "unstar");
         self.push_to_server(&ops, moved_mail);
+        if matches!(request.action.as_str(), "snooze" | "unsnooze") {
+            crate::icloud::touched(self.host());
+        }
         Ok((ops, report))
     }
 

@@ -1,0 +1,9 @@
+<resources>
+    <!-- Since Android 12 the system draws the launch screen, on one colour. -->
+    <style name="Waft" parent="Common">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:windowSplashScreenBackground">@color/sky</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/envelope</item>
+        <item name="android:windowSplashScreenBehavior" tools:targetApi="33" xmlns:tools="http://schemas.android.com/tools">icon_preferred</item>
+    </style>
+</resources>

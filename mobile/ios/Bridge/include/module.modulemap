@@ -1,0 +1,4 @@
+module WaftCore {
+    header "waft_core.h"
+    export *
+}

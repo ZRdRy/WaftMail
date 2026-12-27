@@ -31,6 +31,8 @@ blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"
 blitz-paint = { version = "=0.3.0-beta.7", default-features = false, features = ["svg"] }
 anyrender = "0.16"
+# What an SVG looks like, for the dark reader (src/dark/drawings.rs); blitz-paint draws with it.
+anyrender_svg = { version = "0.17", default-features = false }
 kurbo = "0.13.1"
 peniko = "0.6"
 # blitz-dom pulls `image` without codecs; the formats a mail can carry are enabled here.

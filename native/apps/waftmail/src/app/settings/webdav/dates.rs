@@ -7,7 +7,7 @@
 //! - [`medium_date`]: `{ dateStyle: "medium" }`, a certificate's 有效期至;
 //! - [`full`]: `new Date(ms).toLocaleString(locale)`, the credential backup's 备份于 {0}.
 
-use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike, Utc};
 
 use crate::i18n::Lang;
 
@@ -46,6 +46,11 @@ pub fn short(ms: i64, lang: Lang) -> String {
 
 pub fn medium_date(ms: i64, lang: Lang) -> String {
     medium_date_at(local(ms), lang)
+}
+
+/// The date in UTC, as [`medium_date`]: for a day that is the same everywhere.
+pub fn utc_day(ms: i64, lang: Lang) -> String {
+    medium_date_at(Utc.timestamp_millis_opt(ms).single().unwrap_or_else(Utc::now), lang)
 }
 
 pub fn full(ms: i64, lang: Lang) -> String {

@@ -504,6 +504,40 @@ fn mail_end_to_end_against_loopback_servers() {
     assert_eq!((last_news().details, last_news().thread), (Some(details), thread_of("Named in the notification")));
     core.update_settings(|s| s.show_notification_details = false).unwrap();
 
+    // Make a folder on the server and move mail there.
+    let travel = block_on(core.create_folder(&account.id, " Travel ")).unwrap();
+    assert!(imap.state.lock().unwrap().folder("Travel").is_some());
+    let made = core.list_folders(Some(&account.id)).unwrap().into_iter().find(|f| f.id == travel).unwrap();
+    assert_eq!((made.name.as_str(), made.remote_name.as_str(), made.is_system), ("Travel", "Travel", false));
+    let moved = thread_of("Arrived just now").unwrap();
+    core.mutate_threads(&[moved], ThreadChange::Move { folder_id: travel.clone() }, false).unwrap();
+    wait_for("the mail to reach the new folder", || flags_of("Arrived just now").filter(|(folder, _)| folder == "Travel"));
+    assert_eq!(block_on(core.create_folder(&account.id, "Travel")).unwrap_err().message(), "已有同名的文件夹");
+
+    // 撤销 as soon as the server has moved mail, and again once the app has read it there.
+    let in_travel = ThreadQuery::folder(&made);
+    // The conversation can keep its ID through a confirmed move. Verify the
+    // fetched message against the server UID in the expected folder instead.
+    let fetched = |query: &ThreadQuery, uid: u32| {
+        let row = core.list_threads(query).unwrap().into_iter().find(|t| t.subject == "Seen in the window")?;
+        let detail = core.get_thread_detail(&row.id, false).unwrap()?;
+        let [message] = detail.messages.as_slice() else { return None };
+        (message.remote_uid == Some(i64::from(uid)) && message.rfc_message_id == "<m4@example.test>").then_some(row.id)
+    };
+    for read_there in [false, true] {
+        let id = thread_of("Seen in the window").unwrap();
+        core.mutate_threads(&[id.clone()], ThreadChange::Move { folder_id: travel.clone() }, false).unwrap();
+        let (_, moved) = wait_for("the move", || flags_of("Seen in the window").filter(|(folder, _)| folder == "Travel"));
+        if read_there {
+            wait_for("the app to read it there", || fetched(&in_travel, moved.uid));
+        }
+        core.mutate_threads(&[id.clone()], ThreadChange::Unarchive, false).unwrap();
+        assert!(thread_of("Seen in the window").is_some(), "listed in the Inbox at once");
+        let (_, back) = wait_for("the way back", || flags_of("Seen in the window").filter(|(folder, _)| folder == "INBOX"));
+        wait_for("the app to read it in the Inbox", || fetched(&inbox, back.uid));
+        assert!(!core.list_threads(&in_travel).unwrap().iter().any(|t| t.subject == "Seen in the window"));
+    }
+
     // A POP3 account.
     let pop_config = ServerConfig {
         imap_host: String::new(),

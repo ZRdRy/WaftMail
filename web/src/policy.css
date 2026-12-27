@@ -1,0 +1,717 @@
+/* The privacy policy: a letter on the same sky as the home page, without the 3D scene. */
+
+@import "@fontsource/spectral/latin-400.css";
+@import "@fontsource/spectral/latin-600.css";
+
+/* The characters the pages set in the serif, in one small file: see scripts/fonts.py. */
+@font-face {
+  font-family: "Waft Serif";
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("./fonts/waft-serif.woff2") format("woff2");
+  unicode-range: U+2010-201F, U+2026, U+00B7, U+3000-303F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+:root {
+  --ink: oklch(0.27 0.095 264);
+  --ink-2: oklch(0.44 0.075 262);
+  --ink-3: oklch(0.52 0.065 260);
+  --brand: #0a4fe6;
+  --line: oklch(0.27 0.095 264 / 0.13);
+  --wash: #f3f7ff;
+  --gutter: clamp(20px, 5.6vw, 92px);
+  --edge: clamp(22px, 5vw, 72px);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --font-display: "Spectral", "Waft Serif", "Songti SC", "Noto Serif SC", "SimSun", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: #eaf2ff;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 16.5px;
+  line-height: 1.8;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+[lang="en"] {
+  line-height: 1.65;
+}
+
+h1,
+h2,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+}
+
+a {
+  color: var(--brand);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+}
+
+@media (hover: hover) {
+  a:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* One language at a time. Without scripts both stay, one after the other. */
+html.js:lang(zh) :is(.title, article)[lang="en"],
+html.js:lang(en) :is(.title, article)[lang="zh-CN"],
+html.js:lang(zh) footer span[lang="en"]:not(.brand *),
+html.js:lang(en) footer span[lang="zh-CN"],
+html.js .both {
+  display: none;
+}
+
+/* ---------- Sky ---------- */
+
+.sky {
+  position: relative;
+  overflow: hidden;
+  padding: 0 var(--gutter) clamp(130px, 17vh, 180px);
+  background: linear-gradient(180deg, #0a2fd6, #0b52ec 36%, #1479f4 62%, #579ef8 76%, #a5cafc 89%, #eaf2ff);
+  color: rgba(255, 255, 255, 0.97);
+}
+
+.bar,
+.title {
+  position: relative;
+}
+
+.sky a {
+  color: inherit;
+}
+
+.wind {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sky > .mail {
+  position: absolute;
+  top: 27%;
+  right: 17%;
+  width: 104px;
+  aspect-ratio: 64 / 44;
+  rotate: -14deg;
+  animation: drift 9s ease-in-out infinite alternate;
+}
+
+.sky > .mail:nth-of-type(3) {
+  top: 49%;
+  right: 8.6%;
+  width: 46px;
+  rotate: 17deg;
+  opacity: 0.86;
+  animation-duration: 7s;
+  animation-delay: -3s;
+}
+
+.sky > .mail:nth-of-type(4) {
+  top: 16%;
+  right: 30%;
+  width: 34px;
+  rotate: -28deg;
+  opacity: 0.62;
+  animation-duration: 11s;
+  animation-delay: -5s;
+}
+
+.sky > .mail:nth-of-type(5) {
+  top: 23%;
+  right: 5%;
+  width: 26px;
+  rotate: 9deg;
+  opacity: 0.5;
+  animation-duration: 8s;
+  animation-delay: -1s;
+}
+
+.sky > .mail:nth-of-type(6) {
+  top: 63%;
+  right: 41%;
+  width: 22px;
+  rotate: -8deg;
+  opacity: 0.36;
+}
+
+@keyframes drift {
+  from {
+    translate: -6px 5px;
+  }
+  to {
+    translate: 9px -7px;
+  }
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 84px;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-family: var(--font-display);
+  font-size: 21px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.brand img {
+  display: block;
+  border-radius: 7px;
+}
+
+.lang {
+  min-width: 60px;
+  height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: 500 14px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background 0.25s var(--ease);
+}
+
+@media (hover: hover) {
+  .lang:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+}
+
+.both {
+  display: inline-flex;
+  gap: 18px;
+  font-size: 15px;
+}
+
+.title {
+  max-width: 1080px;
+  margin: clamp(26px, 6vh, 64px) auto 0;
+}
+
+.title h1 {
+  font-family: var(--font-display);
+  font-size: clamp(42px, 6.2vw, 78px);
+  font-weight: 600;
+  line-height: 1.14;
+  letter-spacing: 0.01em;
+}
+
+.title[lang="en"] h1 {
+  letter-spacing: -0.02em;
+}
+
+.lead {
+  max-width: 34em;
+  margin-top: 18px;
+  font-size: 18px;
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+
+.title[lang="en"] .lead {
+  line-height: 1.6;
+}
+
+.when {
+  margin-top: 14px;
+  font-size: 14.5px;
+  opacity: 0.9;
+}
+
+/* ---------- The letter ---------- */
+
+main {
+  position: relative;
+  max-width: 1176px;
+  margin: calc(-1 * clamp(78px, 10vh, 108px)) auto 0;
+  padding: 0 clamp(0px, 2.6vw, 48px);
+}
+
+article {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: clamp(28px, 4.6vw, 68px);
+  padding: clamp(34px, 5vw, 66px) var(--edge) clamp(48px, 6vw, 84px);
+  border-radius: 22px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(10, 40, 120, 0.05),
+    0 30px 70px -34px rgba(10, 50, 160, 0.26);
+}
+
+article + article {
+  margin-top: 28px;
+}
+
+/* A link to a language opens the page at its title, not below it. */
+html.js article {
+  scroll-margin-top: 100vh;
+}
+
+.toc {
+  position: sticky;
+  top: 28px;
+  align-self: start;
+  display: grid;
+  gap: 1px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.toc a {
+  position: relative;
+  padding: 7px 0 7px 16px;
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: color 0.2s var(--ease);
+}
+
+.toc a::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+
+.toc a[aria-current] {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.toc a[aria-current]::before {
+  width: 2px;
+  background: var(--brand);
+}
+
+@media (hover: hover) {
+  .toc a:hover {
+    color: var(--brand);
+  }
+}
+
+.text {
+  min-width: 0;
+}
+
+section {
+  scroll-margin-top: 28px;
+}
+
+section + section {
+  margin-top: clamp(44px, 5.4vw, 62px);
+}
+
+h2 {
+  font-family: var(--font-display);
+  font-size: clamp(23px, 2.5vw, 28px);
+  font-weight: 600;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+section > :not(h2, table, .short ul) {
+  max-width: 43em;
+}
+
+section > h2 + * {
+  margin-top: 16px;
+}
+
+section > p + p,
+dl + p,
+table + p {
+  margin-top: 14px;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+.short ul {
+  display: grid;
+  margin-top: 20px;
+  padding: 0;
+  list-style: none;
+}
+
+.short li {
+  padding: 15px 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+.short li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.short strong {
+  display: block;
+  color: var(--ink);
+  font-size: 17.5px;
+  font-weight: 600;
+}
+
+dl > div {
+  display: grid;
+  grid-template-columns: 9em minmax(0, 1fr);
+  gap: 4px 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+dl > div:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  color: var(--ink-2);
+}
+
+.plain {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding-left: 1.15em;
+}
+
+.plain li::marker {
+  color: var(--brand);
+}
+
+code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--wash);
+  font: 0.9em/1.4 var(--font-mono);
+}
+
+/* ---------- Who receives what ---------- */
+
+table {
+  width: 100%;
+  margin-top: 22px;
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+[lang="en"] table {
+  line-height: 1.55;
+}
+
+th,
+td {
+  padding: 14px 18px 14px 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+td {
+  color: var(--ink-2);
+}
+
+tr > :last-child {
+  padding-right: 0;
+}
+
+thead th {
+  padding-block: 0 10px;
+  border: 0;
+  color: var(--ink-3);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+tbody th {
+  width: 21%;
+  font-weight: 600;
+}
+
+tbody td:nth-of-type(1) {
+  width: 27%;
+}
+
+.group th {
+  padding: 34px 0 12px;
+  border: 0;
+  color: var(--brand);
+  font-size: 15px;
+}
+
+tbody:first-of-type .group th {
+  padding-top: 16px;
+}
+
+td ul {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 1.1em;
+}
+
+td li::marker {
+  color: var(--brand);
+}
+
+.note {
+  color: var(--ink-3);
+  font-size: 14.5px;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.links a {
+  padding: 4px 0;
+}
+
+/* ---------- Foot ---------- */
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 28px;
+  max-width: 1176px;
+  margin: 0 auto;
+  padding: 34px var(--gutter) 46px;
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
+footer a {
+  color: inherit;
+}
+
+footer p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 26px;
+}
+
+footer p a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* ---------- Smaller windows ---------- */
+
+@media (max-width: 960px) {
+  .gusts {
+    display: none;
+  }
+
+  .sky > .mail {
+    top: 25%;
+    right: 9%;
+  }
+
+  .sky > .mail:nth-of-type(3) {
+    top: 18%;
+    right: 26%;
+    width: 34px;
+  }
+
+  .sky > .mail:nth-of-type(n + 4) {
+    display: none;
+  }
+
+  article {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 34px;
+  }
+
+  .toc {
+    position: static;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 0 18px;
+  }
+
+  .toc a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .toc a::before {
+    display: none;
+  }
+
+  .toc a[aria-current] {
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+}
+
+@media (max-width: 700px) {
+  .bar {
+    height: 72px;
+  }
+
+  .sky > .mail {
+    top: 86px;
+    right: 24px;
+    width: 58px;
+  }
+
+  .sky > .mail:nth-of-type(3) {
+    display: none;
+  }
+
+  main {
+    padding: 0;
+  }
+
+  article {
+    border-radius: 22px 22px 0 0;
+  }
+
+  dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Each row turns into a short entry, with the column names written above its parts. */
+  table,
+  tbody,
+  tr,
+  th,
+  td {
+    display: block;
+    width: auto;
+  }
+
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  tbody th[scope="row"],
+  tbody td:nth-of-type(1),
+  td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  tr:not(.group) {
+    padding: 16px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  th[scope="row"] {
+    font-size: 16.5px;
+  }
+
+  td::before {
+    content: attr(data-label);
+    display: block;
+    margin-top: 8px;
+    color: var(--ink-3);
+    font-size: 13.5px;
+  }
+
+  tbody .group th {
+    width: auto;
+    padding: 26px 0 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sky > .mail {
+    animation: none;
+  }
+}
+
+@media print {
+  .wind,
+  .sky > .mail,
+  .lang,
+  .both,
+  .toc,
+  footer {
+    display: none;
+  }
+
+  .sky {
+    padding: 0;
+    background: none;
+    color: #000;
+  }
+
+  main,
+  article {
+    display: block;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  section,
+  tr {
+    break-inside: avoid;
+  }
+
+  #zh-online,
+  #en-online {
+    break-inside: auto;
+  }
+}

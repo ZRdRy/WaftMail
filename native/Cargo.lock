@@ -9064,9 +9064,11 @@ dependencies = [
  "async-imap",
  "base64 0.22.1",
  "blake2",
+ "block2 0.6.2",
  "cc",
  "chacha20poly1305",
  "chrono",
+ "core-foundation 0.10.1",
  "csv",
  "dirs 7.0.0",
  "dom_query",
@@ -9084,6 +9086,8 @@ dependencies = [
  "mail-auth",
  "mail-parser",
  "minisign-verify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "once_cell",
  "orion",
  "png",
@@ -9099,6 +9103,7 @@ dependencies = [
  "rust-argon2",
  "rustls",
  "rustls-platform-verifier",
+ "security-framework-sys",
  "semver",
  "serde",
  "serde_json",
@@ -9160,6 +9165,7 @@ name = "waftmail-keychain"
 version = "0.1.0"
 dependencies = [
  "keyring",
+ "security-framework 3.7.0",
  "zeroize",
 ]
 
@@ -9182,6 +9188,7 @@ name = "waftmail-mail-html"
 version = "0.1.0"
 dependencies = [
  "anyrender",
+ "anyrender_svg",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",

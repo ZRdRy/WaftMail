@@ -5,6 +5,8 @@ import { createRibbons, createTrail } from "./ribbons";
 import { createSky } from "./sky";
 import { hex, MAX_CALM, sampleSky, setSkyStops, shared, type SkyStop } from "./shared";
 
+export { SHEET_RATIO, type LetterCopy, type SheetLine } from "./envelope";
+
 /** Where something sits on screen, in CSS pixels, with its lean in radians. */
 export interface ScreenRect {
   cx: number;
@@ -26,13 +28,18 @@ export interface SceneHandle {
   closeLetter(): void;
   /** Recompute where the sky's bands fall after the page's layout changes. */
   relayout(): void;
+  /** A puff of wind from a point on screen: something on the page just moved a letter. */
+  breeze(px: number, py: number, strength: number): void;
+  /** The envelope leaves on the wind, and drifts back a moment later. */
+  sendOff(): void;
 }
 
 interface SceneOptions {
-  letter: LetterCopy;
   reducedMotion: boolean;
   /** Called once the letter has been drawn out and is ready to be read. */
   onLetterOut(): void;
+  /** Called after the first frame is on the canvas. */
+  onReady(): void;
 }
 
 const CAMERA_Z = 12;
@@ -60,13 +67,13 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   camera.position.set(0, 0, CAMERA_Z);
   const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
 
-  const sky = createSky();
+  const sky = createSky(renderer);
   scene.add(sky.mesh);
   const letters = createLetters(small ? 30 : 64);
   scene.add(letters.mesh);
   const ribbons = createRibbons(small ? 64 : 120);
   scene.add(ribbons.group);
-  const envelope = createEnvelope(options.letter);
+  const envelope = createEnvelope();
   scene.add(envelope.root);
   const trail = createTrail();
   if (!still) scene.add(trail.mesh);
@@ -79,6 +86,7 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   const anchors = Array.from(document.querySelectorAll<HTMLElement>("[data-env]"));
   const calmBlocks = Array.from(document.querySelectorAll<HTMLElement>("[data-calm]"));
   const heroStage = document.querySelector<HTMLElement>('[data-env="hero"]');
+  const sunStage = document.querySelector<HTMLElement>("[data-sun]");
 
   const pageTop = (el: Element) => el.getBoundingClientRect().top + window.scrollY;
 
@@ -86,28 +94,42 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
     const vh = window.innerHeight;
     const doc = Math.max(document.documentElement.scrollHeight, vh);
     const daily = document.getElementById("daily");
+    const phone = document.getElementById("phone");
     const privacy = document.getElementById("privacy");
     const download = document.getElementById("download");
-    if (!daily || !privacy || !download) return;
+    if (!daily || !phone || !privacy || !download) return;
     const dailyTop = pageTop(daily);
+    const phoneTop = pageTop(phone);
     const privacyTop = pageTop(privacy);
     const downloadTop = pageTop(download);
     const downloadH = download.offsetHeight;
 
-    // Clear air, down through the cloud layer, out beneath it at dusk, into night.
+    // Clear air, down through the cloud layer, out beneath it at golden hour, into dusk
+    // and then night.
     stops = [
       { y: 0, color: hex("#0a2fd6"), cloud: 0 },
       { y: dailyTop * 0.5, color: hex("#0b52ec"), cloud: 0 },
       { y: dailyTop - vh * 0.2, color: hex("#1479f4"), cloud: 0 },
       { y: dailyTop + vh * 0.16, color: hex("#eaf2ff"), cloud: 1 },
-      { y: privacyTop - vh * 0.26, color: hex("#eaf2ff"), cloud: 1 },
-      { y: privacyTop + vh * 0.14, color: hex("#1c4fc6"), cloud: 0 },
+      { y: phoneTop - vh * 0.26, color: hex("#eaf2ff"), cloud: 1 },
+      { y: phoneTop + vh * 0.14, color: hex("#2f62d6"), cloud: 0 },
+      { y: privacyTop, color: hex("#1b48b8"), cloud: 0 },
       { y: downloadTop, color: hex("#123a94"), cloud: 0 },
       { y: downloadTop + downloadH * 0.55, color: hex("#0b1f63"), cloud: 0 },
       { y: doc, color: hex("#050a22"), cloud: 0 },
     ];
     setSkyStops(stops);
-    sky.uniforms.uCloudEdge.value.set(dailyTop + vh * 0.16, privacyTop - vh * 0.26);
+    sky.uniforms.uCloudEdge.value.set(dailyTop + vh * 0.16, phoneTop - vh * 0.26);
+
+    if (sunStage) {
+      const r = sunStage.getBoundingClientRect();
+      sky.uniforms.uSun.value.set(
+        r.left + r.width / 2,
+        r.top + window.scrollY + r.height * 0.42,
+        Math.max(r.height, 480),
+        1,
+      );
+    }
 
     if (heroStage) {
       const r = heroStage.getBoundingClientRect();
@@ -162,7 +184,7 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   let rippleAge = 99;
 
   const isControl = (target: EventTarget | null) =>
-    target instanceof Element && !!target.closest("a, button, input, textarea, select, label, [data-mock], [data-letter-layer]");
+    target instanceof Element && !!target.closest("a, button, input, textarea, select, label, [data-desk], [data-phone], [data-letter-layer]");
 
   function envelopeAt(px: number, py: number) {
     const b = envelope.bounds();
@@ -176,7 +198,7 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
       pointer.x = e.clientX;
       pointer.y = e.clientY;
       pointer.active = true;
-      const over = !reading && !isControl(e.target) && envelopeAt(e.clientX, e.clientY);
+      const over = !handedOver && !isControl(e.target) && envelopeAt(e.clientX, e.clientY);
       if (over !== overEnvelope) {
         overEnvelope = over;
         document.documentElement.classList.toggle("over-letter", over);
@@ -203,11 +225,11 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
 
   window.addEventListener("click", (e) => {
     if (isControl(e.target)) return;
-    if (envelopeAt(e.clientX, e.clientY)) {
+    if (reading || envelopeAt(e.clientX, e.clientY)) {
       openLetter();
       return;
     }
-    if (still || reading) return;
+    if (still) return;
     const p = toWorld(e.clientX, e.clientY, new THREE.Vector2());
     letters.gust((e.clientX / width) * 2 - 1, 1 - (e.clientY / height) * 2, width / height, 1);
     envelope.gust(p, 1);
@@ -217,11 +239,16 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   });
 
   // ---- frame --------------------------------------------------------------
-  const target = { x: 0, y: 0, scale: 1, open: 0, read: 0 };
+  const target = { x: 0, y: 0, scale: 1, open: 0, read: 0, edge: 6 };
   const corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 
   function openLetter() {
-    if (reading) return;
+    wake();
+    if (reading) {
+      // Asked twice: skip the ceremony and hand the sheet over from wherever it is.
+      handOver();
+      return;
+    }
     reading = true;
     handedOver = false;
     document.documentElement.classList.add("letter-out");
@@ -229,6 +256,12 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
       overEnvelope = false;
       document.documentElement.classList.remove("over-letter");
     }
+  }
+
+  function handOver() {
+    if (handedOver) return;
+    handedOver = true;
+    options.onLetterOut();
   }
 
   function sheetRect(): ScreenRect {
@@ -253,7 +286,20 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   let slowFrames = 0;
   let sampled = 0;
   let sampleTime = 0;
+  /** Average frame before the last cut in sharpness, to tell whether cutting helped. */
+  let beforeCut = 0;
+  let mayCut = true;
   let raf = 0;
+  let ready = false;
+  /** With reduced motion nothing moves by itself: frames are drawn only for a while after a change. */
+  let awakeUntil = 0;
+
+  function wake() {
+    awakeUntil = performance.now() + 1800;
+    if (raf || document.hidden) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  }
 
   function pickAnchor() {
     let best: HTMLElement | null = null;
@@ -275,6 +321,7 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
     target.x = centre.x;
     target.y = centre.y;
     target.scale = (bestRect.width * worldPerPx) / ENVELOPE_W;
+    target.edge = (width * worldPerPx) / 2;
     // An anchor that asks for an open letter gets one once it is properly in view.
     const inView = bestRect.top < height * 0.82 && bestRect.bottom > height * 0.1;
     const wantsOpen = best.dataset.envOpen === "1" && inView;
@@ -288,16 +335,19 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
       if (n >= MAX_CALM) break;
       const r = el.getBoundingClientRect();
       if (r.bottom < -40 || r.top > height + 40 || r.width < 2) continue;
-      shared.uCalm.value[n].set(r.left, r.top, r.right, r.bottom);
+      // A number in the attribute reaches that much further up.
+      shared.uCalm.value[n].set(r.left, r.top - Number(el.dataset.calm), r.right, r.bottom);
       n++;
     }
     shared.uCalmCount.value = n;
   }
 
   function frame(now: number) {
-    raf = requestAnimationFrame(frame);
+    raf = !still || now < awakeUntil || (reading && !handedOver) ? requestAnimationFrame(frame) : 0;
     const rawDt = (now - last) / 1000;
     last = now;
+    // Behind the enlarged window the sky is only a blur: it can hold its breath.
+    if (ready && document.documentElement.classList.contains("desk-open")) return;
     const dt = Math.min(rawDt, 1 / 24);
     if (!still) clock += dt;
     shared.uTime.value = clock;
@@ -338,14 +388,19 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
     pickAnchor();
     updateCalm();
     envelope.update(dt, clock, target, pointerWorld, pointerVel, pointer.active && !still, overEnvelope, still);
-    if (reading && !handedOver && envelope.readProgress() >= 0.999) {
-      handedOver = true;
-      options.onLetterOut();
-    }
+    if (reading && envelope.readProgress() >= 0.999) handOver();
     const cloudHere = sampleSky(stops, scrollY + (1 - (envelope.root.position.y / (tanHalfFov * CAMERA_Z)) * 0.5 - 0.5) * height).cloud;
     envelope.setGlow(1 - cloudHere);
+    envelope.setOverCloud(cloudHere);
 
     const worldPerPx = (2 * tanHalfFov * CAMERA_Z) / height;
+    raycast.copy(envelope.root.position).project(camera);
+    sky.uniforms.uLetter.value.set(
+      (raycast.x * 0.5 + 0.5) * width,
+      (0.5 - raycast.y * 0.5) * height,
+      envelope.halfWidth() / worldPerPx,
+      cloudHere,
+    );
     letters.update({
       dt: still ? 0 : dt,
       time: clock,
@@ -363,18 +418,32 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
     if (!still) trail.update(dt, clock, pointerWorld.x, pointerWorld.y, pointer.active);
 
     renderer.render(scene, camera);
+    if (!ready) {
+      ready = true;
+      options.onReady();
+    }
 
-    // If the machine cannot keep up, trade sharpness for smoothness.
-    if (rawDt < 0.2) {
+    // If the machine cannot keep up, trade sharpness for smoothness. A browser saving
+    // battery also hands out fewer frames, and there a blurrier sky would buy nothing: if the
+    // first cut does not help, it is undone for good.
+    if (rawDt < 0.2 && mayCut) {
       sampled++;
       sampleTime += rawDt;
       if (sampled >= 50) {
         const average = sampleTime / sampled;
         sampled = 0;
         sampleTime = 0;
+        if (beforeCut > 0 && average > beforeCut * 0.92) {
+          mayCut = false;
+          pixelRatio = Math.min(pixelRatio + 0.25, Math.min(window.devicePixelRatio || 1, 2));
+          resize();
+          return;
+        }
+        beforeCut = 0;
         if (average > 0.024) slowFrames++;
         else slowFrames = 0;
         if (slowFrames >= 2 && pixelRatio > 0.75) {
+          beforeCut = average;
           pixelRatio = Math.max(0.75, pixelRatio - 0.25);
           slowFrames = 0;
           resize();
@@ -384,25 +453,52 @@ export function createScene(canvas: HTMLCanvasElement, options: SceneOptions): S
   }
 
   resize();
-  window.addEventListener("resize", resize);
-  new ResizeObserver(() => relayout()).observe(document.body);
+  window.addEventListener("resize", () => {
+    resize();
+    wake();
+  });
+  new ResizeObserver(() => {
+    relayout();
+    wake();
+  }).observe(document.body);
   document.addEventListener("visibilitychange", () => {
     cancelAnimationFrame(raf);
-    if (!document.hidden) {
-      last = performance.now();
-      raf = requestAnimationFrame(frame);
-    }
+    raf = 0;
+    if (!document.hidden) wake();
   });
+  if (still) {
+    window.addEventListener("scroll", wake, { passive: true });
+    window.addEventListener("pointermove", wake, { passive: true });
+  }
   if (coarse) pointer.active = false;
-  raf = requestAnimationFrame(frame);
+  wake();
 
   return {
-    setLetter: (copy) => envelope.setLetter(copy),
-    relayout,
+    setLetter(copy) {
+      envelope.setLetter(copy);
+      wake();
+    },
+    relayout() {
+      relayout();
+      wake();
+    },
     openLetter,
     sheetRect,
-    setSheetVisible: (visible) => envelope.setSheetVisible(visible),
+    setSheetVisible(visible) {
+      envelope.setSheetVisible(visible);
+      wake();
+    },
+    breeze(px, py, strength) {
+      if (still) return;
+      letters.gust((px / width) * 2 - 1, 1 - (py / height) * 2, width / height, strength);
+      envelope.gust(toWorld(px, py, new THREE.Vector2()), strength);
+      shared.uGust.value = Math.max(shared.uGust.value, strength);
+    },
+    sendOff() {
+      if (!still && !reading) envelope.sendOff();
+    },
     closeLetter() {
+      wake();
       envelope.setSheetVisible(true);
       reading = false;
       handedOver = false;

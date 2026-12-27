@@ -245,6 +245,7 @@ pub(crate) async fn scan_automatic_todos(db: &Database) -> Result<ExtractionSumm
 
 pub(crate) async fn background_scan(app: AppHandle, db: Database) {
     loop {
+        crate::mail::sync::RESTING.until(false).await;
         match scan_automatic_todos(&db).await {
             Ok(result) if result.added > 0 => {
                 let _ = app.emit(TODOS_CHANGED, ());
