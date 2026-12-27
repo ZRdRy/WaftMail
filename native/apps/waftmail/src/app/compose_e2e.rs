@@ -6,8 +6,7 @@
 //! `[compose-e2e] check <step>` and waits for the test, which looks at what the servers hold,
 //! to answer `ok` on stdin:
 //!
-//! 1. `draft-saved`: a new message (its window 新邮件, then named after the subject) typed,
-//!    edited and saved again by autosave, leaves one draft locally and on IMAP.
+//! 1. `draft-saved`: ten local autosaves of one message leave just the last version on IMAP.
 //! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
 //!    text (asked for again, its window comes forward), edited and sent: delivered once, the
 //!    draft gone.
@@ -327,7 +326,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         return Err(format!("a new message's window is called {title:?}"));
     }
     let draft_id = with(cx, w, |view, window, cx| {
-        view.type_message(&["dana@example.test"], "Draft lifecycle", "<p>First version.</p>", window, cx);
+        view.type_message(&["dana@example.test"], "Draft lifecycle", "<p>Revision 1.</p>", window, cx);
         view.draft_id().to_owned()
     })?;
     // The window is named after the subject once typing pauses (250 ms).
@@ -335,28 +334,26 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         with(cx, w, |_, window, _| !titles || window.window_title() == "Draft lifecycle")
     })
     .await?;
-    let mut saved = None;
-    let started = Instant::now();
-    while saved.as_ref().is_none_or(|r: &ComposeRequest| !r.html_body.contains("First version.")) {
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err("the autosave did not store the draft".into());
+    // Let each edit reach the database so every revision starts its own upload timer.
+    for revision in 1..=10 {
+        let text = format!("Revision {revision}.");
+        let html = format!("<p>{text}</p>");
+        if revision > 1 {
+            with(cx, w, |view, window, cx| view.set_body(&html, window, cx))?;
         }
-        pause(cx, 50).await;
-        saved = stored(&core, cx, &draft_id).await?;
+        let started = Instant::now();
+        loop {
+            let saved = stored(&core, cx, &draft_id).await?;
+            if saved.as_ref().is_some_and(|r| r.text_body == text && r.html_body == html && r.to == ["dana@example.test"]) {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err(format!("revision {revision} was not saved: {saved:?}"));
+            }
+            pause(cx, 50).await;
+        }
     }
     println!("[compose-e2e] the autosave stored the draft");
-    with(cx, w, |view, window, cx| view.set_body("<p>Second version.</p>", window, cx))?;
-    let started = Instant::now();
-    loop {
-        let saved = stored(&core, cx, &draft_id).await?;
-        if saved.as_ref().is_some_and(|r| r.html_body.contains("Second version.") && r.to == ["dana@example.test"]) {
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err(format!("the edit was not saved: {saved:?}"));
-        }
-        pause(cx, 50).await;
-    }
     let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
     if drafts.len() != 1 || drafts[0].id != draft_id {
         return Err(format!("expected one draft {draft_id}, found {:?}", drafts.iter().map(|d| &d.id).collect::<Vec<_>>()));
@@ -365,12 +362,12 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
 
     // 2. ⌘W keeps it (the same draft, not a second one); 继续编辑草稿 brings it back.
     with(cx, w, |view, window, cx| {
-        view.set_body("<p>Third version.</p>", window, cx);
+        view.set_body("<p>Revision 11.</p>", window, cx);
         view.close(window, cx);
     })?;
     wait_until(cx, "⌘W saved the draft and closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
     let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
-    if drafts.len() != 1 || !stored(&core, cx, &draft_id).await?.is_some_and(|r| r.html_body.contains("Third version.")) {
+    if drafts.len() != 1 || !stored(&core, cx, &draft_id).await?.is_some_and(|r| r.html_body == "<p>Revision 11.</p>") {
         return Err(format!("closing left {} drafts, or not the last text", drafts.len()));
     }
     let before = windows(cx)?;
@@ -378,14 +375,14 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
     let w = new_window(cx, &before, "继续编辑草稿 opened the draft").await?;
     let reopened = with(cx, w, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;
-    if reopened.0 != draft_id || !reopened.1.html_body.contains("Third version.") || reopened.1.subject != "Draft lifecycle" {
+    if reopened.0 != draft_id || reopened.1.html_body != "<p>Revision 11.</p>" || reopened.1.subject != "Draft lifecycle" {
         return Err(format!("the draft came back as {reopened:?}"));
     }
     let continued = with(cx, w, |view, window, cx| {
         view.type_body(" continued", window, cx);
         view.current_request(cx).text_body
     })?;
-    if !continued.trim_end().ends_with("Third version. continued") {
+    if continued.trim_end() != "Revision 11. continued" {
         return Err(format!("continuing the draft inserted at the wrong caret position: {continued:?}"));
     }
     // The same draft asked for again: its window comes forward, no second one.

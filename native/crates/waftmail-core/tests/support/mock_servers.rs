@@ -173,6 +173,9 @@ pub struct ImapState {
     pub fetch_replies: usize,
     /// The next APPEND is stored but the connection drops before its confirmation.
     pub lose_next_append_reply: bool,
+    /// Hold the next draft acknowledgement while the editor saves a newer revision.
+    pub hold_draft_reply: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub draft_appends: Vec<std::time::Instant>,
     /// Simulate providers that stamp delivery metadata on uploaded drafts.
     pub stamp_drafts: bool,
     /// The next UID MOVE is carried out but the connection drops before its confirmation.
@@ -553,15 +556,24 @@ async fn imap_session(
                     .find(|a| a.starts_with('('))
                     .map(|a| a.trim_matches(['(', ')']).split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default();
-                let lose_reply = {
+                let (lose_reply, hold) = {
                     let mut st = state.lock().unwrap();
-                    if st.stamp_drafts && args[0] == "Drafts" {
-                        raw.splice(..0, b"Received: by imap.example.test\r\nX-Provider-Id: local-id\r\n".iter().copied());
-                    }
+                    let hold = if args[0] == "Drafts" {
+                        st.draft_appends.push(std::time::Instant::now());
+                        if st.stamp_drafts {
+                            raw.splice(..0, b"Received: by imap.example.test\r\nX-Provider-Id: local-id\r\n".iter().copied());
+                        }
+                        st.hold_draft_reply.take()
+                    } else {
+                        None
+                    };
                     let folder = st.folder_mut(&args[0]).unwrap();
                     folder.add(raw, &flags.iter().map(String::as_str).collect::<Vec<_>>());
-                    std::mem::take(&mut st.lose_next_append_reply)
+                    (std::mem::take(&mut st.lose_next_append_reply), hold)
                 };
+                if let Some(resume) = hold {
+                    let _ = resume.await;
+                }
                 if lose_reply {
                     return Ok(());
                 }

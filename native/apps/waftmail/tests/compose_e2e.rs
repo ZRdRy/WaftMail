@@ -3,7 +3,7 @@
 //! this test's IMAP and SMTP servers and works the compose windows as a person would. After
 //! each step it asks this test, which checks what the servers hold:
 //!
-//! - `draft-saved`: autosave replaces the draft on IMAP without sending it;
+//! - `draft-saved`: ten edits produce one IMAP upload of the final body without sending it;
 //! - `draft-sent`: the draft reopened and sent: delivered exactly once, with its last text;
 //! - `attachments`: a picked file and a pasted picture arrive byte for byte; the file over
 //!   20 MB and the one removed don't arrive at all;
@@ -85,9 +85,20 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
         loop {
             let state = imap.state.lock().unwrap();
             let drafts = &state.folder("Drafts").unwrap().messages;
-            let saved = drafts.len() == 1 && MessageParser::default().parse(&drafts[0].raw)
-                .is_some_and(|msg| msg.body_text(0).is_some_and(|text| text.contains("Second version.")));
-            if (step == "draft-saved" && saved) || (step == "draft-sent" && drafts.is_empty()) {
+            if step == "draft-saved" && !drafts.is_empty() {
+                let uploads = state.draft_appends.len();
+                let message = MessageParser::default().parse(&drafts[0].raw);
+                let text = message.as_ref().and_then(|msg| msg.body_text(0)).unwrap_or_default();
+                let html = message.as_ref().and_then(|msg| msg.body_html(0)).unwrap_or_default();
+                if uploads != 1 || drafts.len() != 1
+                    || text.trim_end_matches(['\r', '\n']) != "Revision 10."
+                    || html.trim_end_matches(['\r', '\n']) != "<p>Revision 10.</p>"
+                {
+                    wrong.push(format!("after ten edits: {uploads} uploads, {} drafts, text {text:?}, HTML {html:?}", drafts.len()));
+                }
+                break;
+            }
+            if step == "draft-sent" && drafts.is_empty() {
                 break;
             }
             if started.elapsed() > timeout {
@@ -116,7 +127,7 @@ fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]
             if let Some(m) = once("Draft lifecycle", &mut wrong) {
                 let parsed = MessageParser::default().parse(&m.data).unwrap();
                 let text = parsed.body_text(0).unwrap_or_default().into_owned();
-                if m.rcpt_to != ["dana@example.test"] || !text.contains("Final version.") || text.contains("Third version.") {
+                if m.rcpt_to != ["dana@example.test"] || text.trim_end_matches(['\r', '\n']) != "Final version." {
                     wrong.push(format!("the draft went to {:?} saying {text:?}", m.rcpt_to));
                 }
             }

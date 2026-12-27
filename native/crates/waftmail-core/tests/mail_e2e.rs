@@ -182,18 +182,68 @@ fn mail_end_to_end_against_loopback_servers() {
     note.subject = "ce's".into();
     let local_id = core.autosave_draft(note.clone()).unwrap();
     note.draft_id = Some(local_id.clone());
+    // Separate the two deadlines so an upload on the first timer is observable.
+    std::thread::sleep(Duration::from_secs(2));
     note.subject = "Draft sync".into();
+    let last_edit = Instant::now();
     assert_eq!(core.autosave_draft(note.clone()).unwrap(), local_id);
     block_on(core.sync_account(Some(&account.id))).unwrap();
     assert!(remote_drafts().is_empty(), "background sync during typing must not upload partial drafts");
     assert_eq!(core.draft_request(&local_id).unwrap().unwrap().subject, "Draft sync");
     imap.state.lock().unwrap().lose_next_append_reply = true;
-    wait_for("idle autosave to reach IMAP", || (remote_drafts().len()==1).then_some(()));
+    wait_for("idle autosave to reach IMAP", || (remote_drafts().len() == 1).then_some(()));
+    let idle = Duration::from_secs(15);
+    let first_append = imap.state.lock().unwrap().draft_appends[0];
+    assert!(first_append >= last_edit + idle, "editing must restart the full idle period");
     block_on(core.sync_account(Some(&account.id))).unwrap();
     let first_copy = remote_drafts();
     assert_eq!(first_copy.len(), 1);
     assert!(first_copy[0].flags.contains(r"\Draft"));
-    assert!(MessageParser::default().parse(&first_copy[0].raw).unwrap().to().is_none());
+    let first = MessageParser::default().parse(&first_copy[0].raw).unwrap();
+    assert!(first.to().is_none());
+    assert_eq!(first.subject(), Some("Draft sync"));
+    assert_eq!(first.body_text(0).unwrap().trim_end_matches(['\r', '\n']), "first");
+    assert_eq!(first.body_html(0).unwrap().trim_end_matches(['\r', '\n']), "<p>first</p>");
+
+    // Hold the second automatic upload after IMAP has stored it, before the client
+    // can acknowledge it locally. A new edit must survive that acknowledgement.
+    let (resume, hold) = tokio::sync::oneshot::channel();
+    imap.state.lock().unwrap().hold_draft_reply = Some(hold);
+    note.text_body = "second".into();
+    note.html_body = "<p>second</p>".into();
+    let second_edit = Instant::now();
+    assert_eq!(core.autosave_draft(note.clone()).unwrap(), local_id);
+    wait_for("second autosave awaiting its IMAP reply", || {
+        imap.state.lock().unwrap().hold_draft_reply.is_none().then_some(())
+    });
+    note.text_body = "third".into();
+    note.html_body = "<p>third</p>".into();
+    let third_edit = Instant::now();
+    assert_eq!(core.autosave_draft(note.clone()).unwrap(), local_id);
+    assert_eq!(core.draft_request(&local_id).unwrap().unwrap().text_body, "third");
+    resume.send(()).expect("second upload still awaiting its reply");
+
+    let only_draft = |expected: &str| {
+        let copies = remote_drafts();
+        let [copy] = copies.as_slice() else { return None };
+        let message = MessageParser::default().parse(&copy.raw)?;
+        let text = message.body_text(0)?;
+        let html = message.body_html(0)?;
+        (text.trim_end_matches(['\r', '\n']) == expected && html.trim_end_matches(['\r', '\n']) == format!("<p>{expected}</p>"))
+            .then_some(copy.uid)
+    };
+    let second_uid = wait_for("second autosave to replace the first", || only_draft("second"));
+    assert_ne!(second_uid, first_copy[0].uid);
+    assert_eq!(core.draft_request(&local_id).unwrap().unwrap().text_body, "third");
+    let third_uid = wait_for("third autosave to replace the second", || only_draft("third"));
+    assert_ne!(third_uid, second_uid);
+    let appends = imap.state.lock().unwrap().draft_appends.clone();
+    assert_eq!(appends.len(), 3, "one APPEND per idle period, including the lost reply");
+    assert!(appends[1] >= second_edit + idle, "second upload bypassed the idle period");
+    assert!(appends[2] >= third_edit + idle, "late reply bypassed the idle period");
+    assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
+    assert_eq!(core.draft_request(&local_id).unwrap().unwrap().text_body, "third");
+
     note.text_body = "new text".into();
     note.html_body = "<p>new text</p>".into();
     core.autosave_draft(note.clone()).unwrap();
@@ -201,7 +251,7 @@ fn mail_end_to_end_against_loopback_servers() {
     block_on(core.sync_account(Some(&account.id))).unwrap();
     let latest = remote_drafts();
     assert_eq!(latest.len(), 1);
-    assert_ne!(first_copy[0].uid, latest[0].uid);
+    assert_ne!(third_uid, latest[0].uid);
     assert!(MessageParser::default().parse(&latest[0].raw).unwrap().body_text(0).unwrap().contains("new text"));
     assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
     assert!(core.draft_request(&local_id).unwrap().is_some());
