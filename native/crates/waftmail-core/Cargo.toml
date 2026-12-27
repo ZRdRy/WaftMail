@@ -88,7 +88,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSEnumerator", "NSFileManager",
     "NSNotification", "NSObject", "NSOperation", "NSString", "NSUbiquitousKeyValueStore", "NSValue",
 ] }
-security-framework-sys = { version = "2", features = ["OSX_10_15"] }
+# Without the names a Mac has only since macOS 10.15: the Intel app starts on 10.14 too.
+security-framework-sys = "2"
 
 # As src-tauri/Cargo.toml: the Windows credential store (credentials/windows_store.rs) and the
 # platform certificate verifier for mail TLS. `dirs` is a stand-in whose data_local_dir() is

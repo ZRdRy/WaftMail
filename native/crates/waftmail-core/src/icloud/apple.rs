@@ -6,6 +6,8 @@
 #![allow(non_upper_case_globals)] // Apple's names.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
@@ -34,8 +36,27 @@ use super::store::{Cloud, KeyRing};
 use super::Platform;
 
 pub(super) fn platform() -> Option<Platform> {
+    data_protection()?;
     let ring = Keychain { group: shared_group()?, kept: Mutex::default() };
     Some(Platform { cloud: Box::new(KeyValueStore), ring: Box::new(ring) })
+}
+
+/// `kSecUseDataProtectionKeychain`, which asks for the keychain with the groups. A Mac has it since
+/// macOS 10.15 and is asked for it by name: one that is older would not even start an app that is
+/// linked to it, and goes without iCloud sync instead.
+#[cfg(target_os = "macos")]
+fn data_protection() -> Option<CFString> {
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_DEFAULT: isize = -2;
+    let constant = unsafe { dlsym(RTLD_DEFAULT as *mut c_void, c"kSecUseDataProtectionKeychain".as_ptr()) };
+    NonNull::new(constant.cast::<CFStringRef>()).map(|constant| name(unsafe { constant.read() }))
+}
+
+#[cfg(target_os = "ios")]
+fn data_protection() -> Option<CFString> {
+    Some(name(unsafe { kSecUseDataProtectionKeychain }))
 }
 
 /// The keychain group Waft's apps share, if this copy is signed for it and for iCloud.
@@ -180,15 +201,16 @@ fn failed(status: i32) -> String {
 
 impl Keychain {
     fn query(&self, everywhere: bool) -> Query {
-        unsafe {
+        let mut query = unsafe {
             vec![
                 (name(kSecClass), name(kSecClassGenericPassword).into_CFType()),
                 (name(kSecAttrService), CFString::new(SERVICE).into_CFType()),
                 (name(kSecAttrAccessGroup), CFString::new(&self.group).into_CFType()),
                 (name(kSecAttrSynchronizable), CFBoolean::from(everywhere).into_CFType()),
-                (name(kSecUseDataProtectionKeychain), CFBoolean::true_value().into_CFType()),
             ]
-        }
+        };
+        query.extend(data_protection().map(|key| (key, CFBoolean::true_value().into_CFType())));
+        query
     }
 
     fn find(query: &Query) -> Result<Option<CFType>, String> {
@@ -280,5 +302,20 @@ impl KeyRing for Keychain {
         self.kept().clear();
         self.remove(false)?;
         if everywhere { self.remove(true) } else { Ok(()) }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// A slip in its name would take iCloud sync away from every Mac without a word.
+    #[test]
+    fn the_keychain_with_the_groups_is_found_by_name() {
+        #[link(name = "Security", kind = "framework")]
+        extern "C" {
+            static kSecUseDataProtectionKeychain: CFStringRef;
+        }
+        assert_eq!(data_protection(), Some(name(unsafe { kSecUseDataProtectionKeychain })));
     }
 }
