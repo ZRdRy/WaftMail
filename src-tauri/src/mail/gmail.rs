@@ -579,7 +579,7 @@ pub(crate) async fn apply_gmail_action(
         "notSpam" if target == Some("trash") => (vec!["TRASH"], vec!["SPAM"]),
         "notSpam" if target.is_some() => (vec![], vec!["SPAM"]),
         "unarchive" | "notSpam" => (vec!["INBOX"], vec!["TRASH", "SPAM"]),
-        // Trashed mail keeps its other labels; only the Inbox one was taken away.
+        // Restore the previous Inbox or Spam label if one was removed.
         "restore" => (target.into_iter().collect(), vec!["TRASH"]),
         "trash" => (vec!["TRASH"], vec!["INBOX", "SPAM"]),
         "spam" => (vec!["SPAM"], vec!["INBOX", "TRASH"]),

@@ -1,8 +1,11 @@
 pub mod schema;
 mod account_sync;
 mod contacts;
+mod drafts;
+pub(crate) use drafts::{DraftJob, DraftRemote};
 pub(crate) use contacts::ContactImportSummary;
 mod folders;
+mod mailbox_returns;
 mod move_undo;
 mod spam;
 pub(crate) use folders::FolderTarget;
@@ -51,6 +54,22 @@ impl TrashItem {
 }
 
 pub const SPAM_UNDO_MS: i64 = 8000;
+
+/// Resolved in the same transaction as the move. System folders use their
+/// role for translation, user folders use their account-specific ID.
+#[derive(Default, Debug, Serialize)]
+pub struct RestoreReport {
+    pub restored: BTreeSet<String>,
+    pub fallback: BTreeSet<String>,
+}
+
+impl RestoreReport {
+    fn record(&mut self, role: &str, folder: Option<&str>, fallback: bool) {
+        let key = if role == "label" { folder.unwrap_or(role) } else { role };
+        let destinations = if fallback { &mut self.fallback } else { &mut self.restored };
+        destinations.insert(key.to_owned());
+    }
+}
 pub(crate) const MOVE_UNDO_MS: i64 = 8000;
 const LOCAL_ONLY_ACCOUNT: &str = "(a.provider = 'demo' OR CASE WHEN json_valid(a.server_config_json)
     THEN json_type(a.server_config_json, '$.pop3') IS 'object' ELSE 0 END)";
@@ -115,11 +134,67 @@ pub struct MutationOpPayload {
     pub provider_msg_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Message-IDs of mail being restored or taken back out of the archive. An IMAP server
+    /// Message-IDs for spam and return operations. An IMAP server
     /// gives mail a new number when it moves; until the next sync has read it in the Trash or
     /// the archive, this is how it is found there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rfc_message_ids: Vec<String>,
+    /// Target mailbox, UIDVALIDITY and UIDNEXT before an IMAP move. A
+    /// subsequent pull advances the checkpoint, even for a failed write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_boundary: Option<(String, i64, i64)>,
+    /// Index in remote_uids -> (new UID, UIDVALIDITY). A folder has one
+    /// shared version, so switch all siblings together after a round trip.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub rebound_uids: HashMap<usize, (i64, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_snooze: Option<i64>,
+    /// Return history consumed by an explicit filing, indexed by remote_uids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing_history: Option<serde_json::Value>,
+}
+
+// Share the eligibility check between the settings list and the atomic retry.
+// A folder lookup failed before MOVE. Never replay an uncertain write or
+// override a newer location choice, even if the settings page is stale.
+const RETRYABLE_REVIEW: &str = "
+    json_extract(p.payload_json,'$.action')='saveSentCopy'
+    OR (
+        ((json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar','answered') AND instr(p.last_error,?1)=1)
+         OR (json_extract(p.payload_json,'$.action')='archive' AND p.last_error IN (?2,?3)
+             AND NOT EXISTS (SELECT 1 FROM pending_ops n WHERE n.account_id=p.account_id
+                 AND n.slot_key=p.slot_key AND n.seq>p.seq AND n.state!='settled'
+                 AND json_extract(n.payload_json,'$.action') IN ('move','archive','unarchive','spam','notSpam','trash','restore'))
+             AND json_array_length(p.payload_json,'$.remote_uids')>0))
+        AND NOT EXISTS (SELECT 1 FROM json_each(p.payload_json,'$.remote_uids') r WHERE NOT EXISTS (
+            SELECT 1 FROM folders f JOIN messages m ON m.folder_id=f.id
+            JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=f.remote_name AND v.value=m.uid_validity
+            WHERE f.account_id=p.account_id AND f.remote_name=json_extract(r.value,'$[0]')
+              AND m.remote_uid=json_extract(r.value,'$[1]') AND m.thread_id=json_extract(p.payload_json,'$.thread_id')
+              AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id AND h.ambiguous=1)
+        )))";
+
+// QQ can hide all custom folders from IMAP, including its Archive folder.
+// Local default folders exist even before a sync and have no UIDVALIDITY.
+fn qq_system_folders_only(conn: &Connection, account: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND provider='qq')
+            AND EXISTS(SELECT 1 FROM folders WHERE account_id=?1 AND is_present=1
+                       AND role='inbox' AND uid_validity>0)
+            AND NOT EXISTS(SELECT 1 FROM folders WHERE account_id=?1 AND is_present=1
+                           AND role IN ('archive','label') AND uid_validity>0)",
+        [account], |r| r.get(0),
+    )
+}
+
+fn review_reason(conn: &Connection, account: &str, reason: String, retryable: bool) -> rusqlite::Result<String> {
+    use crate::mail::imap::{ARCHIVE_CREATE_FAILED, ARCHIVE_UNCONFIRMED, QQ_ARCHIVE_HINT};
+    Ok(match reason.as_str() {
+        ARCHIVE_CREATE_FAILED | ARCHIVE_UNCONFIRMED if retryable && qq_system_folders_only(conn, account)? => QQ_ARCHIVE_HINT.into(),
+        ARCHIVE_CREATE_FAILED | ARCHIVE_UNCONFIRMED if retryable => ARCHIVE_UNCONFIRMED.into(),
+        ARCHIVE_CREATE_FAILED | ARCHIVE_UNCONFIRMED => "此前归档时未能确认文件夹。请核对服务器上的邮件位置。".into(),
+        _ => reason,
+    })
 }
 
 /// What discarding drafts did, with what is needed to take it back.
@@ -263,6 +338,7 @@ const MAX_NEW_SIGN_IN_MAIL: usize = 8;
 
 pub(crate) enum DraftWrite<'a> {
     Upsert,
+    Autosave(Uuid),
     SentCopy,
     /// SMTP files its own Sent copy. Reconcile by Message-ID without queuing IMAP APPEND.
     ServerFiledSent,
@@ -833,17 +909,18 @@ impl Database {
     ) -> Result<String, String> {
         let path = display_path.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let existing: Option<String> = conn
+        let existing: Option<(String, String)> = conn
             .query_row(
-                "SELECT id FROM folders WHERE account_id = ?1 AND remote_name = ?2",
+                "SELECT id,role FROM folders WHERE account_id = ?1 AND remote_name = ?2",
                 params![account_id, remote_name],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        if let Some(id) = existing {
-            let updated = conn.execute(
+        if let Some((id, old_role)) = existing {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let updated = tx.execute(
                 "UPDATE folders SET name=?1, role=?2, color=COALESCE(?3,color), is_system=COALESCE(?5,is_system),
                  is_hidden=CASE WHEN ?5=0 THEN 0 ELSE is_hidden END, is_present=1, display_path_json=?6 WHERE id=?4
                  AND (name IS NOT ?1 OR role IS NOT ?2 OR (?3 IS NOT NULL AND color IS NOT ?3)
@@ -851,8 +928,28 @@ impl Database {
                 params![name, role, color, id, is_system, path],
             )
             .map_err(|e| e.to_string())?;
+            // An unchanged IMAP snapshot may skip every FETCH after LIST identifies
+            // an old custom folder as Archive. Update its cached conversations too.
+            let archive_changed = matches!((old_role.as_str(), role), ("label", "archive") | ("archive", "label"));
+            if archive_changed {
+                tx.execute(
+                    "UPDATE threads SET is_archived=?2 WHERE folder_id=?1 AND in_inbox=0 AND is_spam=0 AND is_trash=0
+                     AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=threads.id AND m.folder_id=?1
+                        AND m.remote_uid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id))
+                     AND NOT EXISTS(SELECT 1 FROM pending_ops p WHERE p.account_id=threads.account_id
+                        AND p.slot_key='thread:'||threads.id AND p.state!='settled'
+                        AND json_extract(p.payload_json,'$.action') IN ('move','restore','notSpam','archive','unarchive','spam','trash'))",
+                    params![id, role == "archive"],
+                ).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
             if updated > 0 {
-                self.record_sync_change(|changes| changes.folders_changed = true);
+                self.record_sync_change(|changes| {
+                    changes.folders_changed = true;
+                    if archive_changed {
+                        changes.thread_ids = None;
+                    }
+                });
             }
             return Ok(id);
         }
@@ -1446,7 +1543,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         if let Some(c) = color {
             conn.execute(
-                "UPDATE folders SET color = ?1 WHERE id = ?2",
+                "UPDATE folders SET color = NULLIF(?1,'') WHERE id = ?2",
                 params![c, folder_id],
             )
             .map_err(|e| e.to_string())?;
@@ -1478,6 +1575,12 @@ impl Database {
         Ok(res.unwrap_or((0, 0)))
     }
 
+    pub(crate) fn imap_search_boundary(&self, account: &str, name: &str) -> Result<(i64, i64), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Ok(imap_move_boundary(&conn, account, Some(name), None, None)?
+            .map(|(_, epoch, floor)| (epoch, floor)).unwrap_or_default())
+    }
+
     pub fn set_folder_sync_info(
         &self,
         account_id: &str,
@@ -1505,6 +1608,11 @@ impl Database {
         let sign_in = prepared.sign_in.take();
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
+        if prepared.input.is_draft {
+            if let Some(thread) = drafts::echo_thread(&conn, &prepared.input, None)? {
+                return Ok(thread);
+            }
+        }
         let (thread, previous_thread, arrival) = Self::write_message_prepared(&conn, prepared)?;
         conn.commit().map_err(|e| e.to_string())?;
         self.record_new_inbox(arrival.map(|(date, id)| (received_at.unwrap_or(date), id)), sign_in);
@@ -1523,14 +1631,21 @@ impl Database {
         &self,
         batch: impl ExactSizeIterator<Item = (UpsertMessageInput, Option<i64>, Option<Uuid>)>,
     ) -> Result<usize, String> {
+        self.upsert_versioned_batch(batch.map(|(input, date, submission)| (input, date, submission, None)))
+    }
+
+    pub(crate) fn upsert_versioned_batch(
+        &self,
+        batch: impl ExactSizeIterator<Item = (UpsertMessageInput, Option<i64>, Option<Uuid>, Option<String>)>,
+    ) -> Result<usize, String> {
         if batch.len() == 0 {
             return Ok(0);
         }
         let mut prepared = Vec::with_capacity(batch.len());
-        for (input, received_at, submission) in batch {
+        for (input, received_at, submission, version) in batch {
             let mut item = PreparedMessageWrite::new(input)?;
             item.submission = submission;
-            prepared.push((item, received_at));
+            prepared.push((item, received_at, version));
         }
         let count = prepared.len();
         let mut arrivals = Vec::new();
@@ -1539,10 +1654,23 @@ impl Database {
             let guard = self.conn.lock().map_err(|e| e.to_string())?;
             let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
             let mut incoming = BTreeSet::new();
-            for (mut item, received_at) in prepared {
+            for (mut item, received_at, version) in prepared {
+                if item.input.is_draft && drafts::echo_thread(&tx, &item.input, version.as_deref())?.is_some() {
+                    continue;
+                }
+                let graph_draft = version.filter(|_| item.input.is_draft).map(|etag| {
+                    (item.input.account_id.clone(), item.input.provider_msg_id.clone(), etag)
+                });
                 let sign_in = item.sign_in.take();
                 let (thread, previous_thread, arrival) =
                     Self::write_message_in_batch(&tx, item, Some(&mut incoming))?;
+                if let Some((account, Some(provider_id), etag)) = graph_draft {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO graph_draft_versions(message_id,etag)
+                         SELECT id,?3 FROM messages WHERE account_id=?1 AND provider_msg_id=?2 AND is_draft=1",
+                        params![account, provider_id, etag],
+                    ).map_err(|e| e.to_string())?;
+                }
                 if let Some((date, id)) = arrival {
                     arrivals.push(((received_at.unwrap_or(date), id), sign_in));
                 }
@@ -1724,9 +1852,21 @@ impl Database {
         if input.is_trash {
             input.is_spam = false;
         }
-        // The server snapshot predates any local flags or moves still in the queue.
-        if let Some((id, _)) = previous.as_ref() {
-            let held = queued_message_flags(conn, id)?;
+        let moved = if previous.is_none() && input.remote_uid.is_some() {
+            move_undo::matching_source(conn, &input, incoming.is_some())?
+        } else {
+            None
+        };
+        // A FETCH of an intermediate folder can arrive while the next move
+        // is queued. Rebind it and preserve the newer local flags atomically.
+        if let Some((id, _)) = previous.as_ref().or(moved.as_ref()) {
+            let held = match (&moved, input.remote_uid, input.uid_validity) {
+                (Some(_), Some(uid), Some(epoch)) => move_undo::retarget_pending(
+                    conn, id, &input.id, &input.folder_id, &input.rfc_message_id, uid, epoch,
+                )?,
+                (Some(_), _, _) => QueuedFlags::default(),
+                _ => queued_message_flags(conn, id)?,
+            };
             if held != QueuedFlags::default() {
                 let (unread, starred, inbox, spam, trash, sent, draft): (bool, bool, bool, bool, bool, bool, bool) = conn.query_row(
                     "SELECT is_unread,is_starred,in_inbox,is_spam,is_trash,is_sent,is_draft FROM messages WHERE id=?1",
@@ -1760,11 +1900,6 @@ impl Database {
         let arrival = (previous.is_none() && gmail_thread.is_none() && input.in_inbox
             && input.is_unread && !input.is_spam && !input.is_trash && !input.is_sent && !input.is_draft)
             .then(|| (input.date, message_id.clone()));
-        let moved = if previous.is_none() && input.remote_uid.is_some() {
-            move_undo::matching_source(conn, &input)?
-        } else {
-            None
-        };
         let thread_id = match moved.as_ref().map(|(_, thread)| thread.clone()).or(gmail_thread) {
             Some(thread) => thread,
             None => resolve_thread_id(
@@ -2119,8 +2254,7 @@ impl Database {
         // Replace exactly one moved UID in the same transaction as the new copy.
         // Readers see one message throughout, even across multiple FETCH batches.
         if let Some((source, _)) = &moved {
-            conn.execute("DELETE FROM messages WHERE id=?1 AND thread_id=?2", params![source, thread_id])
-                .map_err(|e| e.to_string())?;
+            retire_moved_source(conn, source, &message_id, &thread_id)?;
         }
 
         // Update contacts table for autocomplete
@@ -2306,7 +2440,7 @@ impl Database {
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let id = input.id.clone();
         let valid = match write {
-            DraftWrite::Upsert | DraftWrite::SentCopy | DraftWrite::ServerFiledSent => true,
+            DraftWrite::Upsert | DraftWrite::Autosave(_) | DraftWrite::SentCopy | DraftWrite::ServerFiledSent => true,
             DraftWrite::Create => !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
                 [&id],
@@ -2357,10 +2491,26 @@ impl Database {
             }
             return tx.commit().map_err(|e| e.to_string());
         }
+        let payload = serde_json::to_string(request).map_err(|e| e.to_string())?;
+        if input.is_draft {
+            let unchanged = state == "draft" && drafts::matches_saved(&tx, &input.account_id, &id, &payload)?;
+            // A manual save or close must release an identical autosave too.
+            if let DraftWrite::Autosave(token) = write {
+                tx.execute("INSERT OR REPLACE INTO draft_quiet(message_id,token) VALUES(?1,?2)",
+                    params![id, token.to_string()]).map_err(|e| e.to_string())?;
+            } else {
+                tx.execute("DELETE FROM draft_quiet WHERE message_id=?1", [&id]).map_err(|e| e.to_string())?;
+                drafts::resume_edited(&tx, &input.account_id, &id, unchanged)?;
+            }
+            if unchanged {
+                return tx.commit().map_err(|e| e.to_string());
+            }
+            drafts::queue(&tx, &input.account_id, &id)?;
+        }
         let (thread, _, _) = Self::write_message(&tx, input)?;
         tx.execute("INSERT INTO draft_payloads(message_id,request,state,send_at) VALUES (?1,?2,?3,?4)
             ON CONFLICT(message_id) DO UPDATE SET request=excluded.request,state=excluded.state,send_at=excluded.send_at,error=NULL",
-            params![id,serde_json::to_string(request).map_err(|e|e.to_string())?,state,send_at]).map_err(|e|e.to_string())?;
+            params![id, payload, state, send_at]).map_err(|e| e.to_string())?;
         if matches!(write, DraftWrite::SentCopy) {
             enqueue_mutation(&tx, &request.account_id, MutationOpPayload {
                 thread_id: thread,
@@ -2619,11 +2769,23 @@ impl Database {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut threads = BTreeSet::new();
+        // A reset invalidates source UIDs, but a receipt belongs to the
+        // destination's epoch. Keep the source until FETCH binds that copy.
+        tx.execute(
+            "UPDATE imap_folder_moves SET source_gone=1
+             WHERE message_id IN (SELECT id FROM messages WHERE folder_id=?1 AND uid_validity IS NOT ?2)
+               AND ((target_folder_id=?1 AND target_epoch=?2)
+                 OR (target_folder_id<>?1 AND target_uid>0 AND target_epoch>0))",
+            params![folder, epoch],
+        ).map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
                 .prepare(
                     "DELETE FROM messages WHERE folder_id=?1 AND remote_uid IS NOT NULL
-                AND uid_validity IS NOT ?2 RETURNING thread_id",
+                AND uid_validity IS NOT ?2 AND NOT EXISTS (
+                    SELECT 1 FROM imap_folder_moves h WHERE h.message_id=messages.id
+                    AND h.source_gone=1 AND (h.target_folder_id<>?1 OR h.target_epoch=?2))
+                RETURNING thread_id",
                 )
                 .map_err(|e| e.to_string())?;
             for t in stmt
@@ -2648,13 +2810,24 @@ impl Database {
             let rows = stmt.query_map(params![folder, epoch], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
             rows.collect::<rusqlite::Result<HashSet<_>>>().map_err(|e| e.to_string())?
         };
+        // Ordinary outbound moves can be rediscovered under a new thread ID.
+        // Retain a placeholder when its local data or a follow-up still needs it.
         let mut hold_move = tx.prepare_cached(
             "UPDATE imap_folder_moves SET source_gone=1 WHERE message_id=(
-                SELECT id FROM messages WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3)"
+                SELECT id FROM messages WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid=?3)
+             AND (target_uid>0 OR EXISTS(SELECT 1 FROM folders WHERE id=target_folder_id AND role NOT IN ('archive','spam','trash'))
+               OR EXISTS(SELECT 1 FROM folders WHERE id=?1 AND role='archive')
+               OR EXISTS(SELECT 1 FROM mail_todo_scans s WHERE s.message_id=imap_folder_moves.message_id)
+               OR EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=imap_folder_moves.message_id)
+               OR EXISTS(SELECT 1 FROM messages m JOIN pending_ops p ON p.account_id=m.account_id
+                    AND p.slot_key='thread:'||m.thread_id WHERE m.id=imap_folder_moves.message_id
+                    AND (p.state IN ('pending','failed') OR (p.state='review' AND
+                         (instr(p.last_error,?4)=1 OR p.last_error IN (?5,?6))))))"
         ).map_err(|e| e.to_string())?;
         let mut checkpoint = next;
         for uid in vanished {
-            if hold_move.execute(params![folder, epoch, uid]).map_err(|e| e.to_string())? != 0 {
+            if hold_move.execute(params![folder, epoch, uid, crate::mail::sync::FLAG_RETRIES_EXHAUSTED,
+                crate::mail::imap::MOVED_UID_MISSING, crate::mail::imap::ARCHIVED_NOT_FOUND]).map_err(|e| e.to_string())? != 0 {
                 continue;
             }
             if returning.contains(&i64::from(*uid)) {
@@ -2697,14 +2870,31 @@ impl Database {
                 }
             }
         }
-        for t in &threads {
-            recompute_thread_aggregates(&tx, t, &[])?;
-        }
         tx.execute(
             "UPDATE folders SET uid_validity=?1,uid_next=?2 WHERE id=?3",
             params![epoch, checkpoint, folder],
         )
         .map_err(|e| e.to_string())?;
+        let settled: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_ops p JOIN folders f ON f.account_id=p.account_id
+                WHERE f.id=?1 AND p.state='settled'
+                  AND (p.last_error=?2 OR EXISTS (SELECT 1 FROM json_each(p.payload_json,'$.await_checkpoint') WHERE key=f.id)))",
+            params![folder, crate::mail::imap::MOVE_OUTCOME_UNKNOWN], |r| r.get(0),
+        ).map_err(|e| e.to_string())?;
+        if settled {
+            threads.extend(restore_review_sources(&tx, None, Some(folder))?);
+            tx.execute(
+                "UPDATE pending_ops AS p SET payload_json=json_set(payload_json,'$.await_checkpoint',
+                    (SELECT json_group_object(key,value) FROM json_each(p.payload_json,'$.await_checkpoint') WHERE key<>?1))
+                 WHERE state='settled' AND EXISTS (SELECT 1 FROM json_each(p.payload_json,'$.await_checkpoint') WHERE key=?1)",
+                [folder],
+            ).map_err(|e| e.to_string())?;
+            // Keep the complete source set until reconciliation has also
+            // seen the destination. Either folder can be pulled first.
+        }
+        for t in &threads {
+            recompute_thread_aggregates(&tx, t, &[])?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
         self.record_sync_threads(&threads);
         Ok(())
@@ -2730,7 +2920,8 @@ impl Database {
     ) -> Result<std::collections::HashSet<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt=conn.prepare("SELECT provider_msg_id FROM messages WHERE account_id=?1 AND (?2 IS NULL OR folder_id=?2)
-            AND instr(id,account_id || ':' || ?3 || ':')=1 AND provider_msg_id IS NOT NULL
+            AND (instr(id,account_id || ':' || ?3 || ':')=1 OR
+                 ((id LIKE 'draft:%' OR instr(id,account_id||':draft:')=1) AND provider_msg_id<>id AND remote_uid IS NULL)) AND provider_msg_id IS NOT NULL
             AND (?4 IS NULL OR date>=?4)").map_err(|e|e.to_string())?;
         let rows = stmt
             .query_map(params![account, folder, kind, since], |r| r.get(0))
@@ -2896,6 +3087,7 @@ pub(crate) fn thread_list_query_triaged(
         }
 
         let only_spam = i64::from(folder_role == "spam");
+        let archived = if folder_role == "archive" { "1" } else { "t.is_archived" };
         let (subject, snippet, people, date, count, unread, message_join) = if only_spam == 1 {
             (
                 "ms.subject", "ms.snippet",
@@ -2935,7 +3127,7 @@ pub(crate) fn thread_list_query_triaged(
             r#"
             SELECT t.id, t.account_id, a.color, a.email, {subject}, {snippet},
                    {people}, {date} AS display_date, {count}, {unread},
-                   t.is_starred, t.is_important, t.in_inbox, t.is_archived, t.is_trash,
+                   t.is_starred, t.is_important, t.in_inbox, {archived}, t.is_trash,
                    (t.is_spam OR {only_spam}), t.is_sent, t.is_draft, t.snooze_until, t.has_attachments,
                    t.tracker_count, t.otp_code, t.labels_json, t.folder_id,
                    (SELECT sa.risk_level FROM security_analyses sa
@@ -3089,6 +3281,12 @@ impl Database {
     pub(crate) fn mutate_thread_scope_checked(
         &self, req: &ThreadMutationRequest, spam: Option<bool>, expected: Option<&str>,
     ) -> Result<Vec<PendingOp>, String> {
+        self.mutate_with_report(req, spam, expected).map(|(ops, _)| ops)
+    }
+
+    pub(crate) fn mutate_with_report(
+        &self, req: &ThreadMutationRequest, spam: Option<bool>, expected: Option<&str>,
+    ) -> Result<(Vec<PendingOp>, RestoreReport), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
         // Sync may move or delete a search hit between rendering and automatic read.
@@ -3100,9 +3298,10 @@ impl Database {
                 return Err("找不到原邮件".into());
             }
         }
-        let (created_ops, _) = self.apply_with_held_moves(&conn, req, spam)?;
+        let mut report = RestoreReport::default();
+        let (created_ops, _) = self.apply_with_held_moves(&conn, req, spam, &mut report)?;
         conn.commit().map_err(|e| e.to_string())?;
-        Ok(created_ops)
+        Ok((created_ops, report))
     }
 
     /// Marks every unread conversation of one folder view read, beyond the loaded page. Each
@@ -3169,6 +3368,7 @@ impl Database {
                 snooze_until: None,
             },
             Some(spam),
+            &mut RestoreReport::default(),
         )?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok((ops, FolderReadResult { thread_count, message_ids }))
@@ -3240,6 +3440,8 @@ impl Database {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
         let mut done = DiscardedDrafts::default();
+        let source = message_id.map(|id| drafts::edit_source(&tx, id)).transpose()?.flatten();
+        let message_id = source.as_ref().map(|(id, _, _)| id.as_str()).or(message_id);
         let threads: Vec<String> = match message_id {
             Some(id) => tx.query_row(
                 "SELECT thread_id FROM messages WHERE id=?1 AND is_draft=1 AND is_trash=0",
@@ -3255,7 +3457,7 @@ impl Database {
             ).optional().map_err(|e| e.to_string())? else { continue };
             let drafts: Vec<(String, bool, Option<String>, Option<String>)> = {
                 let mut stmt = tx.prepare_cached(
-                    "SELECT m.id, m.remote_uid IS NULL AND m.id LIKE 'draft:%', d.state, d.request
+                    "SELECT m.id, m.remote_uid IS NULL AND (m.id LIKE 'draft:%' OR instr(m.id,m.account_id||':draft:')=1) AND (m.provider_msg_id IS m.id OR (m.provider_msg_id IS NULL AND d.message_id IS NOT NULL)), d.state, d.request
                      FROM messages m LEFT JOIN draft_payloads d ON d.message_id=m.id
                      WHERE m.thread_id=?1 AND m.is_draft=1 AND m.is_trash=0
                        AND ((?2 IS NULL AND m.is_spam=0) OR m.id=?2)
@@ -3284,7 +3486,7 @@ impl Database {
                     action: "trash".into(),
                     target_folder_id: None,
                     snooze_until: None,
-                }, None)?);
+                }, None, &mut RestoreReport::default())?);
                 recompute_thread_aggregates(&tx, tid, &[])?;
                 done.trashed_threads.push(tid.clone());
                 continue;
@@ -3298,7 +3500,7 @@ impl Database {
                     }
                     continue;
                 }
-                remember_trash_origins(&tx, tid, Some(&id), now)?;
+                remember_trash_origins(&tx, tid, Some(&id), None, now)?;
                 if !local_only {
                     done.ops.push(enqueue_mutation(&tx, &account_id, MutationOpPayload {
                         thread_id: tid.clone(),
@@ -3336,6 +3538,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         check_trash_item(&tx, item)?;
+        mailbox_returns::clear(&tx, &item.thread, Some(&item.id), None)?;
         tx.execute("DELETE FROM trash_origins WHERE account_id=?1 AND thread_id=?2
             AND rfc_message_id=(SELECT rfc_message_id FROM messages WHERE id=?3)",
             params![item.account, item.thread, item.id]).map_err(|e| e.to_string())?;
@@ -3356,7 +3559,7 @@ impl Database {
                     JOIN accounts a ON a.id=m.account_id WHERE m.id=?1 AND m.is_trash=1"),
                 [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
             ).optional().map_err(|e| e.to_string())? else { continue };
-            ops.extend(restore_from_trash(&tx, &thread_id, &account_id, local_only, Some(std::slice::from_ref(id)))?);
+            ops.extend(restore_from_trash(&tx, &thread_id, &account_id, local_only, std::slice::from_ref(id), &mut RestoreReport::default())?);
             triage::refresh_thread_triage(&tx, &thread_id)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
@@ -3377,6 +3580,10 @@ impl Database {
 
     /// Change only the selected message and enqueue only its provider identifier.
     pub fn set_message_spam(&self, id: &str, spam: bool) -> Result<Option<PendingOp>, String> {
+        self.set_message_spam_with_report(id, spam, &mut RestoreReport::default())
+    }
+
+    pub(crate) fn set_message_spam_with_report(&self, id: &str, spam: bool, report: &mut RestoreReport) -> Result<Option<PendingOp>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let (thread_id, account_id, local_only, current, was_inbox): (String, String, bool, bool, bool) = tx.query_row(
@@ -3398,7 +3605,7 @@ impl Database {
             return Err("此邮件正在同步。撤销期内可使用原提示中的撤销按钮。".into());
         }
         if !spam {
-            let op = spam::restore(&tx, &account_id, &thread_id, local_only, Some(id))?.pop();
+            let op = spam::restore(&tx, &account_id, &thread_id, local_only, Some(id), report)?.pop();
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(op);
         }
@@ -3435,6 +3642,10 @@ impl Database {
     }
 
     pub fn undo_message_spam(&self, id: &str) -> Result<bool, String> {
+        self.undo_message_spam_with_report(id, &mut RestoreReport::default())
+    }
+
+    pub(crate) fn undo_message_spam_with_report(&self, id: &str, report: &mut RestoreReport) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
@@ -3454,13 +3665,17 @@ impl Database {
             }
         }
         let account: Option<String> = tx.query_row(
-            "SELECT o.account_id FROM spam_origins o JOIN messages m ON m.id=o.message_id AND m.account_id=o.account_id
-             WHERE m.id=?1", [id], |r| r.get(0),
+            "SELECT account_id FROM spam_origins WHERE message_id=?1
+             UNION SELECT account_id FROM mailbox_returns WHERE message_id=?1 AND destination='spam'",
+            [id], |r| r.get(0),
         ).optional().map_err(|e| e.to_string())?;
         if let Some(account) = account {
-            spam::restore(&tx, &account, &thread, true, Some(id))?;
+            spam::restore(&tx, &account, &thread, true, Some(id), report)?;
         } else {
             // Undo entries saved by older versions only recorded Inbox membership.
+            if was_inbox {
+                report.record("inbox", None, false);
+            }
             tx.execute("UPDATE messages SET is_spam=0,in_inbox=?2 WHERE id=?1", params![id, was_inbox])
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM message_spam_undo WHERE message_id=?1", [id]).map_err(|e| e.to_string())?;
@@ -3475,7 +3690,7 @@ impl Database {
         let now = Utc::now().timestamp_millis();
         let changed = conn
             .execute(
-                "UPDATE threads SET snooze_until = NULL, in_inbox = 1 WHERE snooze_until IS NOT NULL AND snooze_until <= ?1",
+                &format!("{END_SNOOZE} WHERE snooze_until IS NOT NULL AND snooze_until <= ?1"),
                 params![now],
             )
             .map_err(|e| e.to_string())?;
@@ -3498,8 +3713,44 @@ impl Database {
                     SELECT slot_key, seq FROM pending_ops
                     WHERE account_id = ?1 AND (
                         (state IN ('pending', 'failed') AND next_attempt_at > ?2)
-                        OR (state = 'review' AND (last_error = ?3 OR instr(last_error, ?4) = 1))
+                        OR state = 'settled'
+                        OR (state='review' AND last_error IN (?7,?8,?9,?10,?11,?12)
+                            AND EXISTS (SELECT 1 FROM json_each(pending_ops.payload_json,'$.remote_uids') r
+                                WHERE NOT EXISTS (SELECT 1 FROM folders f JOIN messages m ON m.folder_id=f.id
+                                    JOIN json_each(pending_ops.payload_json,'$.uid_validities') v ON v.key=f.remote_name
+                                    WHERE f.account_id=?1 AND f.remote_name=json_extract(r.value,'$[0]')
+                                      AND m.remote_uid=json_extract(r.value,'$[1]') AND m.uid_validity=v.value)))
+                        OR (state = 'review' AND (last_error IN (?3, ?5, ?6) OR instr(last_error, ?4) = 1))
                     )
+                    -- After a partial FETCH a dependent still owns its old slot.
+                    -- Order actions on the rebound copies behind it as well.
+                    UNION ALL
+                    SELECT 'thread:'||m.thread_id, p.seq FROM pending_ops settled
+                    JOIN pending_ops p ON p.account_id=settled.account_id AND p.slot_key=settled.slot_key
+                        AND p.seq>settled.seq AND p.state!='settled'
+                    JOIN json_each(p.payload_json,'$.remote_uids') r
+                    JOIN folders f ON f.account_id=p.account_id AND f.remote_name=json_extract(r.value,'$[0]')
+                    JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=f.remote_name
+                    JOIN messages m ON m.folder_id=f.id AND m.uid_validity=v.value AND m.remote_uid=json_extract(r.value,'$[1]')
+                    WHERE settled.account_id=?1 AND settled.state='settled' AND p.slot_key<>'thread:'||m.thread_id
+                    -- FETCH is visible even when another folder aborts the sync before
+                    -- reconciliation. Reserve the candidate slot without authorizing a write.
+                    UNION ALL
+                    SELECT 'thread:'||m.thread_id, p.seq FROM pending_ops settled
+                    JOIN json_each(settled.payload_json,'$.remote_uids') source
+                    JOIN json_each(settled.payload_json,'$.rfc_message_ids') rid ON rid.key=source.key
+                    JOIN folders f ON f.account_id=settled.account_id
+                        AND f.remote_name=json_extract(settled.payload_json,'$.move_boundary[0]')
+                    JOIN messages m ON m.folder_id=f.id AND m.rfc_message_id=rid.value
+                        AND m.uid_validity>0 AND m.remote_uid>=json_extract(settled.payload_json,'$.move_boundary[2]')
+                        AND json_extract(settled.payload_json,'$.move_boundary[1]') IN (0,m.uid_validity)
+                    JOIN pending_ops p ON p.account_id=settled.account_id AND p.slot_key=settled.slot_key
+                        AND p.seq>settled.seq AND p.state!='settled'
+                    JOIN json_each(p.payload_json,'$.remote_uids') r ON r.value=source.value
+                    JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=json_extract(r.value,'$[0]')
+                    JOIN json_each(settled.payload_json,'$.uid_validities') old ON old.key=v.key AND old.value=v.value
+                    WHERE settled.account_id=?1 AND settled.state='settled' AND trim(rid.value)<>''
+                        AND p.slot_key<>'thread:'||m.thread_id
                 ), first_blockers AS MATERIALIZED (
                     SELECT slot_key, MIN(seq) AS seq FROM blockers GROUP BY slot_key
                 )
@@ -3521,21 +3772,11 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![account_id, now, crate::mail::imap::MOVE_OUTCOME_UNKNOWN,
-                crate::mail::sync::FLAG_RETRIES_EXHAUSTED], |r| {
-                Ok(PendingOp {
-                    op_id: r.get(0)?,
-                    account_id: r.get(1)?,
-                    queue: r.get(2)?,
-                    kind: r.get(3)?,
-                    slot_key: r.get(4)?,
-                    payload_json: r.get(5)?,
-                    seq: r.get(6)?,
-                    state: r.get(7)?,
-                    attempt: r.get(8)?,
-                    last_error: r.get(9)?,
-                    created_at: r.get(10)?,
-                })
-            })
+                crate::mail::sync::FLAG_RETRIES_EXHAUSTED, crate::mail::imap::MOVED_UID_MISSING,
+                crate::mail::imap::ARCHIVED_NOT_FOUND, crate::mail::imap::CHANGED_FOLDER,
+                crate::mail::imap::ARCHIVE_CREATE_FAILED, crate::mail::imap::ARCHIVE_UNCONFIRMED,
+                crate::mail::imap::MOVE_TARGET_UNCLEAR, crate::mail::imap::MOVE_UNSUPPORTED,
+                crate::mail::sync::MISSING_TARGET], pending_op_row)
             .map_err(|e| e.to_string())?;
         let mut ops = Vec::new();
         for item in rows {
@@ -3548,9 +3789,9 @@ impl Database {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare(
             "SELECT json_extract(location.value,'$[0]') FROM pending_ops p, json_each(p.payload_json,'$.remote_uids') location
-               WHERE p.account_id=?1 AND p.state!='settled'
+               WHERE p.account_id=?1
              UNION SELECT f.remote_name FROM pending_ops p JOIN folders f ON f.id=json_extract(p.payload_json,'$.target_folder_id')
-               WHERE p.account_id=?1 AND p.state!='settled'
+               WHERE p.account_id=?1
              UNION SELECT f.remote_name FROM imap_folder_moves h JOIN messages m ON m.id=h.message_id
                JOIN folders f ON f.id IN (h.target_folder_id,m.folder_id) WHERE f.account_id=?1",
         ).map_err(|e| e.to_string())?;
@@ -3578,9 +3819,13 @@ impl Database {
     }
 
     pub fn complete_pending_op(&self, op_id: &str) -> Result<(), String> {
+        self.complete_with_receipt(op_id, &Default::default())
+    }
+
+    pub(crate) fn complete_with_receipt(&self, op_id: &str, receipt: &crate::mail::imap::MoveReceipt) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        move_undo::remember_confirmed_move(&tx, op_id)?;
+        move_undo::remember_confirmed_move(&tx, op_id, receipt)?;
         tx.execute("DELETE FROM pending_ops WHERE op_id = ?1", params![op_id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM message_spam_undo WHERE op_id=?1", [op_id]).map_err(|e| e.to_string())?;
@@ -3600,44 +3845,159 @@ impl Database {
     /// How many of the account's operations wait for the user, and why the oldest one stopped.
     pub fn review_summary(&self, account_id: &str) -> Result<Option<(i64, String)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT COUNT(*) OVER (), COALESCE(last_error, '') FROM pending_ops
-             WHERE account_id=?1 AND state='review' ORDER BY seq LIMIT 1",
-            [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        let draft:Option<(i64,String)>=conn.query_row("SELECT COUNT(*) OVER (),kind FROM draft_sync_state
+            WHERE account_id=?1 AND review_id IS NOT NULL AND dismissed=0 ORDER BY rowid LIMIT 1",[account_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+        let other:Option<(i64,String)>=conn.query_row(
+            &format!("SELECT COUNT(*) OVER (), COALESCE(p.last_error,''), ({RETRYABLE_REVIEW})
+             FROM pending_ops p WHERE p.account_id=?4 AND p.state='review' ORDER BY p.seq LIMIT 1"),
+            [crate::mail::sync::FLAG_RETRIES_EXHAUSTED, crate::mail::imap::ARCHIVE_CREATE_FAILED,
+                crate::mail::imap::ARCHIVE_UNCONFIRMED, account_id],
+            |r| {
+                let retryable = r.get::<_, Option<bool>>(2)?.unwrap_or_default();
+                Ok((r.get(0)?, review_reason(&conn, account_id, r.get(1)?, retryable)?))
+            },
         )
         .optional()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        Ok(match (other,draft) {
+            (Some((count,reason)),Some((extra,_)))=>Some((count+extra,reason)),
+            (None,Some((count,kind)))=>Some((count,if kind=="upload" {drafts::UPLOAD_ISSUE}else{drafts::CLEANUP_ISSUE}.into())),
+            (other,None)=>other,
+        })
+    }
+
+    pub(crate) fn imap_archive_names(&self, account: &str) -> Result<HashSet<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT remote_name FROM folders WHERE account_id=?1 AND role='archive'
+             AND is_present=1 AND id!=?1||':archive'"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([account], |row| row.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+    }
+
+    // Keep the exact LIST result for the handoff to FETCH. Only change the
+    // serialized payload when claiming the first write: until then an immediate
+    // unarchive can still cancel the untouched original operation by its payload.
+    pub(crate) fn claim_imap_move(
+        &self, account: &str, op: &str, destination: &str, receipt: &crate::mail::imap::MoveReceipt,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let (epoch, floor) = if receipt.epoch > 0 {
+            (i64::from(receipt.epoch), i64::from(receipt.next))
+        } else {
+            imap_move_boundary(&conn, account, Some(destination), None, None)?
+                .map(|(_, epoch, floor)| (epoch, floor)).unwrap_or_default()
+        };
+        let claimed = conn.execute(
+            "UPDATE pending_ops SET state='review',last_error=?4,
+                payload_json=COALESCE((SELECT json_set(pending_ops.payload_json,'$.target_folder_id',f.id,
+                    '$.move_boundary',json_array(f.remote_name,?5,?6),
+                    '$.rfc_message_ids',json((SELECT json_group_array(COALESCE(m.rfc_message_id,'') ORDER BY r.key)
+                        FROM json_each(pending_ops.payload_json,'$.remote_uids') r
+                        LEFT JOIN folders s ON s.account_id=?1 AND s.remote_name=json_extract(r.value,'$[0]')
+                        LEFT JOIN json_each(pending_ops.payload_json,'$.uid_validities') v ON v.key=s.remote_name
+                        LEFT JOIN messages m ON m.folder_id=s.id AND m.uid_validity=v.value
+                          AND m.remote_uid=json_extract(r.value,'$[1]'))))
+                    FROM folders f WHERE f.account_id=?1 AND f.remote_name=?3),payload_json)
+             WHERE account_id=?1 AND op_id=?2 AND state IN ('pending','failed')",
+            params![account, op, destination, crate::mail::imap::MOVE_OUTCOME_UNKNOWN, epoch, floor],
+        ).map_err(|e| e.to_string())?;
+        Ok(claimed > 0)
+    }
+
+    pub(crate) fn waiting_for_archive(&self, account: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_ops WHERE account_id=?1 AND state='failed' AND last_error=?2)",
+            params![account, crate::mail::imap::ARCHIVE_PENDING], |r| r.get(0),
+        ).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn waiting_for_qq_folders(&self, account: &str) -> Result<bool, String> {
+        if !self.waiting_for_archive(account)? {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        qq_system_folders_only(&conn, account).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn resume_waiting_archives(&self, account: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE pending_ops SET next_attempt_at=0 WHERE account_id=?1 AND state='failed'
+             AND last_error=?2 AND json_extract(payload_json,'$.action')='archive'",
+            params![account, crate::mail::imap::ARCHIVE_PENDING],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn sync_review_items(&self) -> Result<Vec<crate::models::SyncReviewItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt=conn.prepare("SELECT p.op_id,p.account_id,COALESCE(t.subject,'原邮件已变更'),
-          json_extract(p.payload_json,'$.action'),p.last_error,
-          (json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar','answered') AND instr(p.last_error,?1)=1)
-          OR json_extract(p.payload_json,'$.action')='saveSentCopy'
-          FROM pending_ops p
-          LEFT JOIN threads t ON t.id=json_extract(p.payload_json,'$.thread_id') AND t.account_id=p.account_id
-          WHERE p.state='review' ORDER BY p.seq").map_err(|e|e.to_string())?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT p.op_id,p.account_id,COALESCE(t.subject,'原邮件已变更'),
+             json_extract(p.payload_json,'$.action'),COALESCE(p.last_error,''),
+             ({RETRYABLE_REVIEW}) FROM pending_ops p
+             LEFT JOIN threads t ON t.id=json_extract(p.payload_json,'$.thread_id') AND t.account_id=p.account_id
+             WHERE p.state='review' ORDER BY p.seq"
+        )).map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([crate::mail::sync::FLAG_RETRIES_EXHAUSTED], |r| {
+            .query_map([crate::mail::sync::FLAG_RETRIES_EXHAUSTED, crate::mail::imap::ARCHIVE_CREATE_FAILED,
+                crate::mail::imap::ARCHIVE_UNCONFIRMED], |r| {
+                let retryable = r.get::<_, Option<bool>>(5)?.unwrap_or_default();
+                let account_id: String = r.get(1)?;
+                let reason = review_reason(&conn, &account_id, r.get(4)?, retryable)?;
                 Ok(crate::models::SyncReviewItem {
                     id: r.get(0)?,
-                    account_id: r.get(1)?,
+                    account_id,
                     subject: r.get(2)?,
                     action: r.get(3)?,
-                    reason: r.get(4)?,
-                    retryable: r.get(5)?,
+                    reason,
+                    retryable,
                 })
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<_>>()
-            .map_err(|e| e.to_string())
+        let mut items = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
+        let mut drafts=conn.prepare("SELECT s.review_id,s.account_id,COALESCE(m.subject,''),s.kind
+            FROM draft_sync_state s LEFT JOIN messages m ON m.account_id=s.account_id AND m.id=s.target AND s.kind='upload'
+            WHERE s.review_id IS NOT NULL AND s.dismissed=0 ORDER BY s.rowid").map_err(|e|e.to_string())?;
+        let reviews=drafts.query_map([],|r| {
+            let upload=r.get::<_,String>(3)?=="upload";
+            Ok(crate::models::SyncReviewItem{
+                id:r.get(0)?,account_id:r.get(1)?,subject:r.get(2)?,action:"draftSync".into(),
+                reason:if upload {drafts::UPLOAD_ISSUE} else {drafts::CLEANUP_ISSUE}.into(),retryable:false,
+            })
+        }).map_err(|e|e.to_string())?;
+        for review in reviews {items.push(review.map_err(|e|e.to_string())?);}
+        Ok(items)
     }
 
     pub fn dismiss_review_op(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if tx.execute("UPDATE draft_sync_state SET dismissed=1 WHERE review_id=?1",[id]).map_err(|e|e.to_string())? > 0 {
+            tx.execute("DELETE FROM draft_cleanup WHERE (account_id,remote) IN (
+                SELECT account_id,target FROM draft_sync_state WHERE review_id=?1 AND kind='cleanup')",[id]).map_err(|e|e.to_string())?;
+            return tx.commit().map_err(|e|e.to_string());
+        }
+        // If the source belongs to an unfinished epoch, only the completed
+        // folder listing can establish whether this exact UID is still present.
+        tx.execute(
+            "UPDATE pending_ops AS p SET payload_json=json_set(payload_json,'$.await_checkpoint',json((
+                 SELECT json_group_object(f.id,1) FROM json_each(p.payload_json,'$.remote_uids') r
+                 JOIN folders f ON f.account_id=p.account_id AND f.remote_name=json_extract(r.value,'$[0]')
+                 JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=f.remote_name
+                 JOIN messages m ON m.folder_id=f.id AND m.remote_uid=json_extract(r.value,'$[1]') AND m.uid_validity=v.value
+                 WHERE f.uid_validity>0 AND v.value>0 AND f.uid_validity<>v.value)))
+             WHERE op_id=?1 AND state='review' AND last_error IN (?2,?3,?4,?5,?6,?7)",
+            params![id, crate::mail::imap::ARCHIVE_CREATE_FAILED, crate::mail::imap::ARCHIVE_UNCONFIRMED,
+                crate::mail::imap::MOVE_TARGET_UNCLEAR, crate::mail::imap::MOVE_UNSUPPORTED,
+                crate::mail::imap::CHANGED_FOLDER, crate::mail::sync::MISSING_TARGET],
+        ).map_err(|e| e.to_string())?;
+        mailbox_returns::pass_rollback(&tx, id)?;
+        for thread in restore_review_sources(&tx, Some(id), None)? {
+            recompute_thread_aggregates(&tx, &thread, &[])?;
+        }
         // The dismissed change exists only locally. Forget the "folder unchanged" snapshots so
         // the next sync compares every flag with the server again and puts things right.
         tx.execute(
@@ -3646,6 +4006,17 @@ impl Database {
             [id],
         )
         .map_err(|e| e.to_string())?;
+        // Dismissing a MOVE does not validate the UID used by later commands.
+        // Keep their place in the queue until a full pull checks their sources.
+        tx.execute(
+            "UPDATE pending_ops AS p SET state='settled',attempt=0 WHERE op_id=?1 AND state='review'
+             AND (last_error=?2 OR EXISTS (SELECT 1 FROM json_each(payload_json,'$.await_checkpoint'))
+                  OR EXISTS (SELECT 1 FROM pending_ops n WHERE n.account_id=p.account_id
+                  AND n.slot_key=p.slot_key AND n.seq>p.seq AND n.state!='settled'))
+             AND json_extract(payload_json,'$.action') IN ('archive','spam','trash','unarchive','notSpam','restore','move')
+             AND json_array_length(payload_json,'$.remote_uids')>0",
+            params![id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN],
+        ).map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM pending_ops WHERE op_id=?1 AND state='review'",
             [id],
@@ -3654,16 +4025,15 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    pub fn retry_review_flag(&self, id: &str) -> Result<Option<String>, String> {
+    pub fn retry_review_op(&self, id: &str) -> Result<Option<(String, bool)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "UPDATE pending_ops SET state='pending',attempt=0,next_attempt_at=?2,last_error=NULL,updated_at=?2
-              WHERE op_id=?1 AND state='review' AND (
-                (instr(last_error,?3)=1 AND json_extract(payload_json,'$.action') IN ('read','unread','star','unstar','answered'))
-                OR json_extract(payload_json,'$.action')='saveSentCopy')
-              RETURNING account_id",
-            params![id, Utc::now().timestamp_millis(), crate::mail::sync::FLAG_RETRIES_EXHAUSTED],
-            |row| row.get(0),
+            &format!("UPDATE pending_ops AS p SET state='pending',attempt=0,next_attempt_at=?5,last_error=NULL,updated_at=?5
+                WHERE p.op_id=?4 AND p.state='review' AND ({RETRYABLE_REVIEW})
+                RETURNING account_id,json_extract(payload_json,'$.action')='archive'"),
+            params![crate::mail::sync::FLAG_RETRIES_EXHAUSTED, crate::mail::imap::ARCHIVE_CREATE_FAILED,
+                crate::mail::imap::ARCHIVE_UNCONFIRMED, id, Utc::now().timestamp_millis()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|e| e.to_string())
     }
 
@@ -4641,7 +5011,7 @@ fn trash_selection(conn: &Connection, thread: &str, message: Option<&str>) -> Re
     // original SMTP copy still has its own ID as provider ID and no server UID.
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT m.account_id, m.id, {LOCAL_ONLY_ACCOUNT} OR (m.remote_uid IS NULL AND (
-                m.id LIKE 'draft:%' OR (m.is_sent=1 AND d.state IS 'sent' AND m.provider_msg_id IS m.id
+                ((m.id LIKE 'draft:%' OR instr(m.id,m.account_id||':draft:')=1) AND (m.provider_msg_id IS m.id OR (m.provider_msg_id IS NULL AND d.message_id IS NOT NULL))) OR (m.is_sent=1 AND d.state IS 'sent' AND m.provider_msg_id IS m.id
                     AND instr(m.id, m.account_id || ':local-sent:')=1))),
                 f.remote_name, m.remote_uid, m.uid_validity, m.provider_msg_id, m.date, m.is_trash, d.state
          FROM messages m JOIN threads t ON t.id=m.thread_id JOIN accounts a ON a.id=m.account_id
@@ -4704,6 +5074,98 @@ fn separate_reply_drafts(conn: &Connection, thread: &str) -> Result<(), String> 
     recompute_thread_aggregates(conn, &drafts, &[])
 }
 
+// FLAGS alone cannot undo optimistic folder membership. For a rejected MOVE
+// the original UID is still authoritative. For an uncertain write wait for
+// the next pull to verify that UID in the same mailbox version.
+fn restore_review_sources(
+    conn: &Connection, op: Option<&str>, pulled: Option<&str>,
+) -> Result<BTreeSet<String>, String> {
+    use crate::mail::imap;
+    let restored = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.id,m.thread_id,COALESCE(dest.role,f.role),json_extract(p.payload_json,'$.action'),
+                    json_extract(p.payload_json,'$.target_folder_id'),json_extract(p.payload_json,'$.prior_snooze'),
+                    json_extract(p.payload_json,'$.filing_history.'||r.key)
+             FROM pending_ops p JOIN json_each(p.payload_json,'$.remote_uids') r
+             JOIN folders f ON f.account_id=p.account_id AND f.remote_name=json_extract(r.value,'$[0]')
+             JOIN json_each(p.payload_json,'$.uid_validities') v ON v.key=f.remote_name
+             JOIN threads t ON t.id=json_extract(p.payload_json,'$.thread_id') AND t.account_id=p.account_id
+             JOIN messages m ON m.folder_id=f.id AND m.thread_id=t.id AND m.remote_uid=json_extract(r.value,'$[1]')
+             LEFT JOIN imap_folder_moves h ON h.message_id=m.id
+             LEFT JOIN folders dest ON dest.id=h.target_folder_id AND dest.account_id=p.account_id
+                AND h.target_uid>0 AND h.target_epoch>0 AND dest.uid_validity IN (0,h.target_epoch)
+             WHERE ((p.op_id=?1 AND p.state='review' AND p.last_error IN (?3,?4,?5,?6,?7,?9))
+                 OR (p.state='settled' AND f.id=?2 AND (p.last_error=?8 OR EXISTS (
+                     SELECT 1 FROM json_each(p.payload_json,'$.await_checkpoint') WHERE key=f.id))))
+               AND p.queue='mutation' AND json_extract(p.payload_json,'$.action') IN
+                   ('archive','spam','trash','move','unarchive','notSpam','restore')
+               AND m.uid_validity=v.value AND v.value>0 AND f.is_present=1
+               AND (f.uid_validity=v.value OR (f.uid_validity=0 AND NOT EXISTS (
+                   SELECT 1 FROM messages other WHERE other.folder_id=f.id AND other.remote_uid>0
+                     AND other.uid_validity IS NOT v.value)))
+               AND (h.message_id IS NULL OR (dest.id IS NOT NULL AND p.last_error<>?8))
+               AND NOT EXISTS (SELECT 1 FROM pending_ops n
+                   JOIN json_each(n.payload_json,'$.remote_uids') later ON later.value=r.value
+                   JOIN json_each(n.payload_json,'$.uid_validities') nv ON nv.key=v.key AND nv.value=v.value
+                   WHERE n.account_id=p.account_id AND n.slot_key=p.slot_key AND n.seq>p.seq AND n.state!='settled'
+                   AND json_extract(n.payload_json,'$.action') IN ('move','archive','unarchive','spam','notSpam','trash','restore'))
+             ORDER BY p.seq DESC"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![op, pulled, imap::ARCHIVE_CREATE_FAILED, imap::ARCHIVE_UNCONFIRMED,
+            imap::MOVE_TARGET_UNCLEAR, imap::MOVE_UNSUPPORTED, imap::CHANGED_FOLDER, imap::MOVE_OUTCOME_UNKNOWN,
+            crate::mail::sync::MISSING_TARGET],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<String>>(6)?))).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+    };
+    let mut threads = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let now = Utc::now().timestamp_millis();
+    for (message, thread, role, action, target, snooze, history) in restored {
+        if !seen.insert(message.clone()) { continue; }
+        if let Some(history) = history {
+            mailbox_returns::restore_filing(conn, &message, &history)?;
+        }
+        // Optimistic returns consumed the top step. Restore it only for
+        // the exact source UID that the server still reports in that role.
+        if matches!((action.as_str(), role.as_str()),
+            ("unarchive", "archive") | ("notSpam", "spam") | ("restore", "trash")) {
+            conn.execute(
+                "INSERT INTO mailbox_returns(account_id,message_id,rfc_message_id,thread_id,source,source_folder,destination,snooze_until)
+                 SELECT m.account_id,m.id,NULLIF(m.rfc_message_id,''),m.thread_id,d.role,d.id,?3,t.snooze_until
+                 FROM messages m JOIN threads t ON t.id=m.thread_id JOIN folders d ON d.account_id=m.account_id
+                 WHERE m.id=?1 AND d.id=?2 AND d.is_present IS NOT 0 AND d.role<>?3
+                   AND NOT EXISTS (SELECT 1 FROM mailbox_returns WHERE message_id=m.id AND destination=?3
+                       AND source_folder=d.id AND seq=(SELECT MAX(seq) FROM mailbox_returns WHERE message_id=m.id))",
+                params![message, target, role],
+            ).map_err(|e| e.to_string())?;
+        }
+        conn.execute("UPDATE messages SET in_inbox=?2='inbox',is_spam=?2='spam',is_trash=?2='trash',
+            is_sent=CASE WHEN ?2='sent' THEN 1 WHEN ?3='move' THEN 0 ELSE is_sent END WHERE id=?1",
+            params![message, role, action]).map_err(|e| e.to_string())?;
+        let nested = conn.execute("DELETE FROM mailbox_returns WHERE seq=(SELECT MAX(seq) FROM mailbox_returns WHERE message_id=?1)
+            AND destination=?2", params![message, action]).map_err(|e| e.to_string())?;
+        if nested == 0 && matches!(action.as_str(), "spam" | "trash" | "archive") {
+            let cleanup = match action.as_str() {
+                "spam" => "DELETE FROM spam_origins WHERE message_id=?1",
+                "trash" => "DELETE FROM trash_origins WHERE (account_id,folder_id,rfc_message_id,thread_id) IN
+                    (SELECT account_id,folder_id,rfc_message_id,thread_id FROM messages WHERE id=?1)",
+                _ => "DELETE FROM archive_origins WHERE (folder_id,remote_uid,uid_validity,thread_id) IN
+                    (SELECT folder_id,remote_uid,uid_validity,thread_id FROM messages WHERE id=?1)",
+            };
+            conn.execute(cleanup, [&message]).map_err(|e| e.to_string())?;
+        }
+        if action == "trash" { rejoin_reply_drafts(conn, &thread)?; }
+        conn.execute("UPDATE threads SET is_archived=?2='archive',
+            snooze_until=COALESCE(snooze_until, CASE WHEN ?3>?4 THEN ?3 END) WHERE id=?1",
+            params![thread, role, snooze, now])
+            .map_err(|e| e.to_string())?;
+        threads.insert(thread);
+    }
+    Ok(threads)
+}
+
 fn rejoin_reply_drafts(conn: &Connection, thread: &str) -> Result<(), String> {
     let drafts = reply_drafts_thread(thread);
     let moved = conn.execute(
@@ -4716,11 +5178,16 @@ fn rejoin_reply_drafts(conn: &Connection, thread: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Snoozing hides the thread, leaving the messages' actual locations intact.
+const END_SNOOZE: &str = "UPDATE threads SET snooze_until=NULL, in_inbox=EXISTS(
+    SELECT 1 FROM messages WHERE thread_id=threads.id AND in_inbox=1 AND is_spam=0 AND is_trash=0 AND is_draft=0)";
+
 /// Applies one thread action inside the caller's transaction and queues it for the server.
 fn mutate_threads_in(
     conn: &Connection,
     req: &ThreadMutationRequest,
     spam: Option<bool>,
+    report: &mut RestoreReport,
 ) -> Result<Vec<PendingOp>, String> {
     let now = Utc::now().timestamp_millis();
     let mut created_ops = Vec::new();
@@ -4729,44 +5196,37 @@ fn mutate_threads_in(
          AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND (?2 IS NULL OR m.is_spam=?2))"
     );
 
-    let restored;
-    let thread_ids = if req.action == "restore" {
-        restored = trashed_threads(conn, &req.thread_ids)?;
-        &restored
-    } else {
-        &req.thread_ids
-    };
     let mut lookup = conn.prepare_cached(&lookup).map_err(|e| e.to_string())?;
+    let mut thread_account = |thread: &str| {
+        lookup.query_row(params![thread, spam], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))
+            .optional().map_err(|e| e.to_string())
+    };
+    if req.action == "restore" {
+        for (thread, messages) in trash_restore_targets(conn, &req.thread_ids)? {
+            if let Some((account, local_only)) = thread_account(&thread)? {
+                created_ops.extend(restore_from_trash(conn, &thread, &account, local_only, &messages, report)?);
+            }
+        }
+        return Ok(created_ops);
+    }
+    let thread_ids = &req.thread_ids;
     // A pull can replace a selected conversation between rendering and clicking.
     let mut lost = 0;
     for tid in thread_ids {
-        let acc_info: Option<(String, bool)> = lookup
-            .query_row(
-                params![tid, spam],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-
-        let Some((account_id, local_only)) = acc_info else {
+        let Some((account_id, local_only)) = thread_account(tid)? else {
             // An IMAP server that has moved the archived mail gives it a new number, and the
             // conversation a new identifier with it; the note taken then leads to the mail.
             if req.action == "unarchive" {
-                let ops = undo_sent_archive(conn, tid)?;
+                let ops = undo_sent_archive(conn, tid, report)?;
                 lost += usize::from(ops.is_empty());
                 created_ops.extend(ops);
             } else if req.action == "notSpam" {
-                let ops = spam::restore_relocated(conn, tid)?;
+                let ops = spam::restore_relocated(conn, tid, report)?;
                 lost += usize::from(ops.is_empty());
                 created_ops.extend(ops);
             }
             continue;
         };
-
-        if req.action == "restore" {
-            created_ops.extend(restore_from_trash(conn, tid, &account_id, local_only, None)?);
-            continue;
-        }
 
         if req.action == "trash" && spam != Some(true) {
             // Separate before collecting server targets or recording trash origins.
@@ -4774,7 +5234,7 @@ fn mutate_threads_in(
         }
 
         if req.action == "notSpam" {
-            created_ops.extend(spam::restore(conn, &account_id, tid, local_only, None)?);
+            created_ops.extend(spam::restore(conn, &account_id, tid, local_only, None, report)?);
             continue;
         }
         if req.action == "spam" {
@@ -4784,19 +5244,25 @@ fn mutate_threads_in(
 
         if req.action == "archive" {
             remember_archive_origins(conn, tid, spam, now)?;
-        } else if matches!(req.action.as_str(), "trash" | "spam" | "move" | "moveToInbox") {
-            forget_archive_origins(conn, tid)?;
         }
         if req.action == "unarchive" {
-            if let Some(ops) = restore_archive_positions(conn, tid, &account_id)? {
+            if let Some(ops) = mailbox_returns::unarchive(conn, tid, &account_id, local_only, report)? {
                 created_ops.extend(ops);
-                created_ops.extend(undo_sent_archive(conn, tid)?);
+                continue;
+            }
+            if let Some(ops) = restore_archive_positions(conn, tid, &account_id, report, &[])? {
+                created_ops.extend(ops);
+                created_ops.extend(undo_sent_archive(conn, tid, report)?);
+                continue;
+            }
+            if local_only {
+                mailbox_returns::unarchive_without_origin(conn, tid, &account_id, true, report, &[])?;
                 continue;
             }
         }
 
         if !local_only && !matches!(req.action.as_str(), "snooze" | "unsnooze") {
-            let payload = mutation_targets(
+            let mut payload = mutation_targets(
                 conn,
                 MutationOpPayload {
                     thread_id: tid.clone(),
@@ -4807,9 +5273,18 @@ fn mutate_threads_in(
                 },
                 spam,
             )?;
+            if !payload.remote_uids.is_empty() {
+                if matches!(req.action.as_str(), "archive" | "spam" | "trash" | "move") {
+                    payload.prior_snooze = conn.query_row("SELECT snooze_until FROM threads WHERE id=?1", [tid],
+                        |row| row.get(0)).map_err(|e| e.to_string())?;
+                }
+                if matches!(req.action.as_str(), "move" | "moveToInbox") {
+                    payload.filing_history = mailbox_returns::capture_filing(conn, &payload)?;
+                }
+            }
             let canceled = req.action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
             if req.action == "unarchive" && !canceled {
-                let ops = undo_sent_archive(conn, tid)?;
+                let ops = undo_sent_archive(conn, tid, report)?;
                 if !ops.is_empty() {
                     created_ops.extend(ops);
                     continue;
@@ -4827,18 +5302,36 @@ fn mutate_threads_in(
             }
             if canceled {
                 forget_archive_origins(conn, tid)?;
+                report.record("inbox", None, false);
+            } else if req.action == "unarchive" {
+                created_ops.extend(mailbox_returns::unarchive_without_origin(conn, tid, &account_id, false, report, &[])?);
+                continue;
             }
-            let local_spam = req.action == "spam" && payload.remote_uids.is_empty() && payload.provider_msg_ids.is_empty();
-            if !canceled && !local_spam {
+            let local_move = matches!(req.action.as_str(), "spam" | "trash" | "archive" | "move" | "moveToInbox")
+                && payload.remote_uids.is_empty() && payload.provider_msg_ids.is_empty();
+            if !canceled && !local_move {
                 created_ops.push(queue_mutation(conn, &account_id, payload)?);
             }
         }
 
+        if matches!(req.action.as_str(), "move" | "moveToInbox") {
+            forget_archive_origins(conn, tid)?;
+            mailbox_returns::clear(conn, tid, None, spam)?;
+        }
         let update_messages = |assignment: &str| -> Result<(), String> {
+            let scope = flag_copy_scope(&req.action);
             conn.prepare_cached(
-                &format!("UPDATE messages SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2)"),
+                &format!("UPDATE messages AS m SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2) {scope}"),
             ).and_then(|mut stmt| stmt.execute(params![tid, spam])).map(|_| ()).map_err(|e| e.to_string())
         };
+        // A later local reminder choice supersedes every outstanding rollback.
+        if matches!(req.action.as_str(), "snooze" | "unsnooze") {
+            conn.execute(
+                "UPDATE pending_ops SET payload_json=json_remove(payload_json,'$.prior_snooze')
+                 WHERE account_id=?1 AND slot_key='thread:'||?2 AND json_extract(payload_json,'$.prior_snooze') IS NOT NULL",
+                params![account_id, tid],
+            ).map_err(|e| e.to_string())?;
+        }
         match req.action.as_str() {
             "archive" => {
                 conn.execute(
@@ -4861,7 +5354,7 @@ fn mutate_threads_in(
                 }
             }
             "trash" => {
-                remember_trash_origins(conn, tid, None, now)?;
+                remember_trash_origins(conn, tid, None, spam, now)?;
                 conn.execute(
                     "UPDATE threads SET is_trash = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
                     params![tid],
@@ -4917,20 +5410,36 @@ fn mutate_threads_in(
             }
             "unsnooze" => {
                 conn.execute(
-                    "UPDATE threads SET snooze_until = NULL, in_inbox = 1 WHERE id = ?1",
+                    &format!("{END_SNOOZE} WHERE id=?1"),
                     params![tid],
                 )
                 .map_err(|e| e.to_string())?;
             }
             "move" => {
                 if let Some(ref target_fid) = req.target_folder_id {
-                    if local_only {
-                        conn.execute(
-                            "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL",
-                            params![target_fid, tid, spam],
-                        )
-                        .map_err(|e| e.to_string())?;
+                    let (role, gmail_api): (String, bool) = conn.query_row(
+                        "SELECT f.role, a.provider='gmail' AND a.auth_method='oauth'
+                         FROM folders f JOIN accounts a ON a.id=f.account_id
+                         WHERE f.id=?1 AND f.account_id=?2 AND f.is_present=1",
+                        params![target_fid, account_id], |r| Ok((r.get(0)?, r.get(1)?)),
+                    ).optional().map_err(|e| e.to_string())?.ok_or("找不到目标文件夹")?;
+                    if role == "sent" {
+                        if gmail_api {
+                            return Err("Gmail 不允许手动添加已发送标签".into());
+                        }
+                        if conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND is_draft=1 AND (?2 IS NULL OR is_spam=?2))",
+                            params![tid, spam], |r| r.get::<_, bool>(0),
+                        ).map_err(|e| e.to_string())? {
+                            return Err("草稿不能移至已发送".into());
+                        }
+                        update_messages("is_sent = 1")?;
                     }
+                    conn.execute(
+                        "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL",
+                        params![target_fid, tid, spam],
+                    )
+                    .map_err(|e| e.to_string())?;
                     update_messages("in_inbox = 0, is_trash = 0, is_spam = 0")?;
                     recompute_thread_aggregates(conn, tid, &[])?;
                     conn.execute(
@@ -4961,14 +5470,13 @@ fn mutate_threads_in(
 /// Keep each origin until the move is reversed or superseded. A user may open
 /// Archive long after the short undo window has expired.
 fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<bool>, now: i64) -> Result<(), String> {
+    mailbox_returns::push(conn, thread_id, None, spam, "archive")?;
     conn.execute(
         "INSERT OR IGNORE INTO archive_positions(message_id,folder_id,was_sent,was_draft)
-         SELECT m.id,CASE WHEN m.is_trash THEN m.account_id||':trash'
-                          WHEN m.is_spam THEN m.account_id||':spam'
-                          ELSE m.folder_id END,m.is_sent,m.is_draft
+         SELECT m.id,m.folder_id,m.is_sent,m.is_draft
          FROM messages m JOIN folders f ON f.id=m.folder_id
          WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND m.remote_uid IS NULL
-           AND f.account_id=m.account_id AND (f.role<>'archive' OR m.is_trash OR m.is_spam) AND f.is_present IS NOT 0",
+           AND NOT m.is_spam AND NOT m.is_trash AND f.account_id=m.account_id AND f.role<>'archive' AND f.is_present IS NOT 0",
         params![thread_id, spam],
     ).map_err(|e| e.to_string())?;
     conn.prepare_cached(
@@ -4977,6 +5485,8 @@ fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<boo
          SELECT m.thread_id, m.folder_id, m.remote_uid, m.uid_validity, m.account_id, m.rfc_message_id, ?3
          FROM messages m JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id
          WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND f.role<>'archive' AND f.is_present IS NOT 0
+           AND NOT m.is_spam AND NOT m.is_trash
+           AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='archive')
            AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND trim(m.rfc_message_id)<>''
            AND NOT (a.provider IN ('gmail','outlook') AND a.auth_method='oauth')",
     )
@@ -4989,7 +5499,9 @@ fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<boo
 // pull. Follow a changed ID only for an unambiguous copy in the same account.
 const ARCHIVE_ORIGIN_SCOPE: &str = "o.thread_id=?1 OR ((o.account_id,o.rfc_message_id) IN (
     SELECT m.account_id,m.rfc_message_id FROM messages m JOIN folders f ON f.id=m.folder_id
-    WHERE m.thread_id=?1 AND f.role='archive' AND m.is_spam=0 AND m.is_trash=0
+    JOIN threads t ON t.id=m.thread_id
+    WHERE m.thread_id=?1 AND (f.role='archive' OR (t.is_archived AND f.role IN ('spam','trash')))
+      AND m.is_spam=0 AND m.is_trash=0
       AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0
     GROUP BY m.account_id,m.rfc_message_id HAVING COUNT(*)=1
 ) AND (SELECT COUNT(*) FROM archive_origins other WHERE other.account_id=o.account_id
@@ -5006,10 +5518,12 @@ fn forget_archive_origins(conn: &Connection, thread_id: &str) -> Result<(), Stri
 
 /// API messages keep their IDs. Local drafts, SMTP copies and POP mail use the
 /// same positions but have no provider operation to send.
-fn restore_archive_positions(conn: &Connection, thread: &str, account: &str) -> Result<Option<Vec<PendingOp>>, String> {
+fn restore_archive_positions(
+    conn: &Connection, thread: &str, account: &str, report: &mut RestoreReport, handled: &[String],
+) -> Result<Option<Vec<PendingOp>>, String> {
     let mut stmt = conn.prepare_cached(
         "SELECT m.id,f.id,f.role,p.was_sent,p.was_draft,
-                a.auth_method='oauth' AND a.provider IN ('gmail','outlook') AND m.id NOT LIKE 'draft:%'
+                a.auth_method='oauth' AND a.provider IN ('gmail','outlook') AND m.provider_msg_id<>m.id
          FROM messages m JOIN archive_positions p ON p.message_id=m.id
          JOIN folders f ON f.id=p.folder_id AND f.account_id=m.account_id AND f.is_present IS NOT 0
          JOIN accounts a ON a.id=m.account_id WHERE m.thread_id=?1 AND m.account_id=?2",
@@ -5018,12 +5532,15 @@ fn restore_archive_positions(conn: &Connection, thread: &str, account: &str) -> 
         r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
         r.get::<_, bool>(3)?, r.get::<_, bool>(4)?, r.get::<_, bool>(5)?,
     ))).map_err(|e| e.to_string())?;
-    let positions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    let mut positions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    positions.retain(|(id, ..)| !handled.contains(id));
     if positions.is_empty() {
         return Ok(None);
     }
     let mut groups = BTreeMap::<String, Vec<String>>::new();
     for (id, folder, role, sent, draft, remote) in positions {
+        conn.execute("DELETE FROM archive_positions WHERE message_id=?1", [&id]).map_err(|e| e.to_string())?;
+        report.record(&role, Some(&folder), false);
         conn.execute(
             "UPDATE messages SET folder_id=?2, in_inbox=?3, is_spam=?4, is_trash=?5, is_sent=?6, is_draft=?7 WHERE id=?1",
             params![id, folder, role == "inbox", role == "spam", role == "trash", sent, draft],
@@ -5034,7 +5551,7 @@ fn restore_archive_positions(conn: &Connection, thread: &str, account: &str) -> 
     }
     let mut ops = Vec::new();
     for (folder, ids) in groups {
-        ops.push(enqueue_restore(conn, account, MutationOpPayload {
+        ops.extend(enqueue_restore(conn, account, MutationOpPayload {
             thread_id: thread.to_owned(), action: "unarchive".into(), target_folder_id: Some(folder),
             ..Default::default()
         }, &ids)?);
@@ -5048,8 +5565,16 @@ fn restore_archive_positions(conn: &Connection, thread: &str, account: &str) -> 
 /// done: every message to the folder it was in. Mail the last sync has read in the archive is
 /// moved by its number there. For the rest the server is asked by Message-ID, since its number
 /// in the archive is not known here yet. Nothing is queued without a note from the archiving.
-fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp>, String> {
+fn undo_sent_archive(conn: &Connection, thread_id: &str, report: &mut RestoreReport) -> Result<Vec<PendingOp>, String> {
+    undo_sent_archive_except(conn, thread_id, report, &[])
+}
+
+fn undo_sent_archive_except(
+    conn: &Connection, thread_id: &str, report: &mut RestoreReport, handled: &[String],
+) -> Result<Vec<PendingOp>, String> {
     struct Origin {
+        bound: bool,
+        copy: Option<String>,
         account: String,
         folder: String,
         remote_name: String,
@@ -5061,24 +5586,37 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
     }
     let origins: Vec<Origin> = {
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT o.account_id, o.folder_id, f.remote_name, f.role, o.remote_uid, o.uid_validity, o.rfc_message_id, o.thread_id
+            "SELECT o.account_id, o.folder_id, f.remote_name, f.role, o.remote_uid, o.uid_validity, o.rfc_message_id, o.thread_id,
+                    o.target_folder_id IS NOT NULL,
+                    CASE WHEN o.target_folder_id IS NOT NULL THEN (
+                        SELECT m.id FROM messages m WHERE m.account_id=o.account_id AND m.rfc_message_id=o.rfc_message_id
+                          AND (m.thread_id=?1 OR o.thread_id=?1) AND {copy}
+                        ORDER BY EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id) LIMIT 1) END
              FROM archive_origins o JOIN folders f ON f.id=o.folder_id AND f.account_id=o.account_id
              WHERE f.is_present IS NOT 0 AND ({ARCHIVE_ORIGIN_SCOPE})
              ORDER BY f.role='inbox' DESC, o.folder_id, o.remote_uid",
+            copy = return_copy(),
         )).map_err(|e| e.to_string())?;
         let rows = stmt.query_map([thread_id], |row| Ok(Origin {
             account: row.get(0)?, folder: row.get(1)?, remote_name: row.get(2)?, role: row.get(3)?,
             uid: row.get(4)?, epoch: row.get(5)?, message_id: row.get(6)?, original_thread: row.get(7)?,
+            bound: row.get(8)?, copy: row.get(9)?,
         })).map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
     };
 
+    if origins.iter().any(|o| o.bound && o.copy.is_none()) {
+        return Err(crate::mail::imap::MOVED_UID_PENDING.into());
+    }
+    let excluded = mailbox_returns::excluded_copies(conn, thread_id, "archive")?;
     // Consume the same scope before restoring spam/trash flags changes it.
-    forget_archive_origins(conn, thread_id)?;
+    if handled.is_empty() {
+        forget_archive_origins(conn, thread_id)?;
+    }
     // One operation per folder the mail goes back to, the Inbox first.
     let mut ops: Vec<(String, MutationOpPayload)> = Vec::new();
     let mut threads = BTreeSet::new();
-    let mut taken: Vec<String> = Vec::new();
+    let mut taken = handled.to_vec();
     for origin in &origins {
         // Still listed where it was, or read there again under another number.
         let mut here: Option<(String, String, i64, i64)> = None;
@@ -5094,7 +5632,7 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
             }).map_err(|e| e.to_string())?;
             for row in rows {
                 let row: (String, String, i64, i64) = row.map_err(|e| e.to_string())?;
-                if !taken.contains(&row.0) {
+                if !taken.contains(&row.0) && origin.copy.as_ref().is_none_or(|id| id == &row.0) {
                     here = Some(row);
                     break;
                 }
@@ -5104,23 +5642,33 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
         if here.is_none() {
             let mut stmt = conn.prepare_cached(
                 "SELECT m.id, m.thread_id, f.remote_name, m.remote_uid, m.uid_validity
-                 FROM messages m JOIN folders f ON f.id=m.folder_id
-                 WHERE m.account_id=?1 AND m.rfc_message_id=?2 AND f.role='archive' AND f.is_present IS NOT 0
+                 FROM messages m JOIN folders f ON f.id=m.folder_id JOIN threads t ON t.id=m.thread_id
+                 WHERE m.account_id=?1 AND m.rfc_message_id=?2 AND f.is_present IS NOT 0
+                   AND (f.role='archive' OR (m.thread_id=?3 AND t.is_archived=1 AND f.role IN ('spam','trash')))
                    AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND m.is_trash=0 AND m.is_spam=0
                    AND (m.thread_id=?3 OR ?3=?4)
-                 ORDER BY m.thread_id=?3 DESC, m.remote_uid DESC",
+                 ORDER BY m.thread_id=?3 DESC, f.role='archive' DESC, m.remote_uid DESC",
             ).map_err(|e| e.to_string())?;
             let rows = stmt.query_map(params![origin.account, origin.message_id, thread_id, origin.original_thread], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
             }).map_err(|e| e.to_string())?;
             for row in rows {
                 let row: (String, String, String, i64, i64) = row.map_err(|e| e.to_string())?;
-                if !taken.contains(&row.0) {
+                if !taken.contains(&row.0) && origin.copy.as_ref().is_none_or(|id| id == &row.0) {
                     archived = Some(row);
                     break;
                 }
             }
         }
+        if !handled.is_empty() {
+            if !here.as_ref().is_some_and(|row| row.1 == thread_id)
+                && !archived.as_ref().is_some_and(|row| row.1 == thread_id) {
+                continue;
+            }
+            conn.execute("DELETE FROM archive_origins WHERE thread_id=?1 AND folder_id=?2 AND remote_uid=?3 AND uid_validity=?4",
+                params![origin.original_thread, origin.folder, origin.uid, origin.epoch]).map_err(|e| e.to_string())?;
+        }
+        report.record(&origin.role, Some(&origin.folder), false);
         let position = match ops.iter().position(|(folder, _)| *folder == origin.folder) {
             Some(position) => position,
             None => {
@@ -5135,6 +5683,7 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
             }
         };
         let payload = &mut ops[position].1;
+        payload.rfc_message_ids.push(origin.message_id.clone());
         if let Some((_, _, folder, uid, epoch)) = &archived {
             payload.uid_validities.insert(folder.clone(), *epoch);
             payload.remote_uids.push((folder.clone(), *uid));
@@ -5142,9 +5691,9 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
             let (uid, epoch) = here.as_ref().map_or((origin.uid, origin.epoch), |(_, _, uid, epoch)| (*uid, *epoch));
             payload.uid_validities.insert(origin.remote_name.clone(), epoch);
             payload.remote_uids.push((origin.remote_name.clone(), uid));
-            payload.rfc_message_ids.push(origin.message_id.clone());
         }
-        if let Some((id, thread)) = here.map(|(id, thread, ..)| (id, thread)).or(archived.map(|(id, thread, ..)| (id, thread))) {
+        let visible = here.map(|(id, thread, ..)| (id, thread)).or(archived.map(|(id, thread, ..)| (id, thread)));
+        if let Some((id, thread)) = visible {
             conn.execute(
                 "UPDATE messages SET in_inbox=?2, is_sent=?3, is_draft=?4, is_spam=?5, is_trash=?6 WHERE id=?1",
                 params![id, origin.role == "inbox", origin.role == "sent", origin.role == "drafts",
@@ -5158,6 +5707,15 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
     for (_, payload) in ops {
         created.push(queue_mutation(conn, &origins[0].account, payload)?);
     }
+    // A sibling may have lost its origin (e.g. a folder removed on another
+    // device). Only apply fallback to still-archived, unhandled copies.
+    if !taken.is_empty() {
+        if let Some(account) = conn.query_row("SELECT account_id FROM threads WHERE id=?1", [thread_id],
+            |row| row.get::<_, String>(0)).optional().map_err(|e| e.to_string())? {
+            taken.extend(excluded);
+            created.extend(mailbox_returns::unarchive_without_origin(conn, thread_id, &account, false, report, &taken)?);
+        }
+    }
     for thread in threads {
         conn.execute("UPDATE threads SET is_archived=0 WHERE id=?1", [&thread]).map_err(|e| e.to_string())?;
         recompute_thread_aggregates(conn, &thread, &[])?;
@@ -5165,15 +5723,17 @@ fn undo_sent_archive(conn: &Connection, thread_id: &str) -> Result<Vec<PendingOp
     Ok(created)
 }
 
-/// Notes where the messages of a conversation are before they go to the Trash. Mail that is
-/// already there, and spam, keep whatever was noted before (spam goes back to the Inbox).
+/// Record the visible location, even when a draft or an IMAP UID still names
+/// the folder it belonged to before the last Archive or Junk action.
 fn remember_trash_origins(
     conn: &Connection,
     thread_id: &str,
     message_id: Option<&str>,
+    spam: Option<bool>,
     now: i64,
 ) -> Result<(), String> {
     const KEPT_FOR: i64 = 180 * 24 * 3_600_000;
+    mailbox_returns::push(conn, thread_id, message_id, spam, "trash")?;
     conn.execute("DELETE FROM trash_origins WHERE trashed_at < ?1", [now - KEPT_FOR])
         .map_err(|e| e.to_string())?;
     // The same mail can sit in several folders: a message sent to oneself is in Sent and in
@@ -5181,46 +5741,60 @@ fn remember_trash_origins(
     conn.execute(
         "INSERT OR REPLACE INTO trash_origins
             (account_id, rfc_message_id, thread_id, folder_id, in_inbox, was_archived, trashed_at)
-         SELECT m.account_id, m.rfc_message_id, m.thread_id, m.folder_id, m.in_inbox, t.is_archived, ?3
-         FROM messages m JOIN threads t ON t.id=m.thread_id LEFT JOIN folders f ON f.id=m.folder_id
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND m.is_trash=0 AND m.is_spam=0
-           AND m.folder_id IS NOT NULL
-           AND trim(m.rfc_message_id)<>'' AND COALESCE(f.role,'') NOT IN ('trash','spam')",
-        params![thread_id, message_id, now],
+         SELECT m.account_id, m.rfc_message_id, m.thread_id, m.folder_id, m.in_inbox, 0, ?3
+         FROM messages m JOIN threads t ON t.id=m.thread_id
+         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND m.is_trash=0 AND m.is_spam=0 AND NOT t.is_archived
+           AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='trash')
+           AND (?4 IS NULL OR m.is_spam=?4) AND m.folder_id IS NOT NULL AND trim(m.rfc_message_id)<>''",
+        params![thread_id, message_id, now, spam],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-/// The conversations that now hold the trashed mail of the given ones. A conversation whose
-/// mail the server moved is read again under a new identifier; the note taken when it was
-/// trashed leads from the old identifier to the new one.
-fn trashed_threads(conn: &Connection, thread_ids: &[String]) -> Result<Vec<String>, String> {
-    let mut found = Vec::new();
+// Keep COPYUID and the pre-MOVE boundary beyond the lifetime of the source
+// placeholder. Without an exact UID the eligible copy must also be unique.
+const RECEIVED_COPY: &str = "(m.folder_id=o.target_folder_id AND m.uid_validity=o.target_epoch AND m.remote_uid>=o.min_uid
+     AND (m.remote_uid=o.target_uid OR (o.target_uid=0 AND NOT EXISTS (
+         SELECT 1 FROM messages sibling WHERE sibling.folder_id=m.folder_id AND sibling.uid_validity=m.uid_validity
+           AND sibling.remote_uid>=o.min_uid AND sibling.rfc_message_id=m.rfc_message_id AND sibling.id<>m.id))))";
+
+fn return_copy() -> String {
+    format!("(o.target_folder_id IS NULL OR {RECEIVED_COPY} OR
+    EXISTS(SELECT 1 FROM imap_folder_moves moved WHERE moved.message_id=m.id
+        AND moved.target_folder_id=o.target_folder_id AND moved.target_epoch=o.target_epoch
+        AND moved.target_uid=o.target_uid AND moved.min_uid=o.min_uid))")
+}
+
+fn trash_restore_targets(conn: &Connection, thread_ids: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
+    // Resolving an old thread to a new one must never widen the selection
+    // to every message in the new conversation.
+    let mut stmt = conn.prepare_cached(&format!(
+        "WITH direct AS (SELECT thread_id,id FROM messages WHERE thread_id=?1 AND is_trash=1),
+         scoped AS (SELECT 1 FROM trash_origins WHERE thread_id=?1 AND target_folder_id IS NOT NULL
+                    UNION ALL SELECT 1 FROM mailbox_returns WHERE thread_id=?1 AND destination='trash' AND target_folder_id IS NOT NULL
+                    UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM direct))
+         SELECT thread_id,id FROM direct WHERE NOT EXISTS (SELECT 1 FROM scoped)
+         UNION SELECT m.thread_id,m.id FROM trash_origins o
+           JOIN messages m ON m.account_id=o.account_id AND m.rfc_message_id=o.rfc_message_id
+           WHERE o.thread_id=?1 AND m.is_trash=1 AND EXISTS (SELECT 1 FROM scoped) AND {copy}
+             AND (o.target_folder_id IS NOT NULL OR m.folder_id=o.folder_id OR NOT EXISTS (
+                 SELECT 1 FROM messages other WHERE other.account_id=m.account_id AND other.is_trash=1
+                    AND other.rfc_message_id=m.rfc_message_id AND other.id<>m.id))
+         UNION SELECT m.thread_id,m.id FROM mailbox_returns h JOIN messages m ON {history}
+           WHERE h.thread_id=?1 AND h.destination='trash' AND m.is_trash=1 AND EXISTS (SELECT 1 FROM scoped)",
+        copy = return_copy(),
+        history = mailbox_returns::match_sql(),
+    )).map_err(|e| e.to_string())?;
+    let mut targets = BTreeMap::<String, Vec<String>>::new();
     for tid in thread_ids {
-        let here: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND is_trash=1)",
-            [tid], |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if here {
-            if !found.contains(tid) {
-                found.push(tid.clone());
-            }
-            continue;
-        }
-        let mut moved = conn.prepare_cached(
-            "SELECT DISTINCT m.thread_id FROM trash_origins o
-             JOIN messages m ON m.account_id=o.account_id AND m.rfc_message_id=o.rfc_message_id
-             WHERE o.thread_id=?1 AND m.is_trash=1",
-        ).map_err(|e| e.to_string())?;
-        let rows = moved.query_map([tid], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([tid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
         for row in rows {
-            let thread = row.map_err(|e| e.to_string())?;
-            if !found.contains(&thread) {
-                found.push(thread);
-            }
+            let (thread, id) = row.map_err(|e| e.to_string())?;
+            targets.entry(thread).or_default().push(id);
         }
     }
-    Ok(found)
+    Ok(targets)
 }
 
 /// Puts the trashed messages of a conversation back where they were before they went to the
@@ -5232,7 +5806,8 @@ fn restore_from_trash(
     thread_id: &str,
     account_id: &str,
     local_only: bool,
-    only: Option<&[String]>,
+    only: &[String],
+    report: &mut RestoreReport,
 ) -> Result<Vec<PendingOp>, String> {
     let trashed: Vec<(String, String, bool, bool, Option<String>)> = {
         let mut stmt = conn.prepare_cached(
@@ -5243,7 +5818,7 @@ fn restore_from_trash(
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|(id, ..)| only.is_none_or(|ids| ids.contains(id)))
+            .filter(|(id, ..)| only.contains(id))
             .collect()
     };
     if trashed.is_empty() {
@@ -5257,38 +5832,55 @@ fn restore_from_trash(
     let mut last_folder = None;
     // The notes already given to a copy of the same message in this conversation.
     let mut taken: Vec<(&str, String)> = Vec::new();
+    let mut consumed = BTreeSet::new();
+    let mut snooze = None;
     for (id, rfc_message_id, is_draft, is_sent, own_folder) in &trashed {
         // The Inbox first, then a folder of the user's, then the archive.
-        let noted: Vec<(String, bool, bool)> = {
-            let mut stmt = conn.prepare_cached(
-                "SELECT o.folder_id, o.in_inbox, o.was_archived FROM trash_origins o
+        let noted: Vec<(String, bool, bool, String)> = {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT o.folder_id, o.in_inbox, o.was_archived, f.role FROM trash_origins o
                  JOIN folders f ON f.id=o.folder_id AND f.account_id=o.account_id
-                 WHERE o.account_id=?1 AND o.rfc_message_id=?2 AND trim(?2)<>''
-                   AND f.is_present IS NOT 0 AND f.role NOT IN ('trash','spam')
-                 ORDER BY o.in_inbox DESC, f.role NOT IN ('archive','all') DESC, o.folder_id",
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(params![account_id, rfc_message_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                 JOIN messages m ON m.id=?3 AND m.account_id=o.account_id
+                 WHERE o.account_id=?1 AND o.rfc_message_id=?2 AND trim(?2)<>'' AND {copy}
+                   AND f.is_present IS NOT 0 AND f.role <> 'trash'
+                 ORDER BY o.target_folder_id IS NOT NULL DESC, o.in_inbox DESC, f.role NOT IN ('archive','all') DESC, o.folder_id",
+                copy = return_copy(),
+            )).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![account_id, rfc_message_id, id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
                 .map_err(|e| e.to_string())?;
             rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
         };
         let free = |folder: &String| !taken.iter().any(|(message, used)| *message == rfc_message_id.as_str() && used == folder);
         // A copy that has not been read again since it was trashed still names the folder it
-        // was in. One the server has moved is as good as any other copy of the same message.
-        let origin = noted.iter()
-            .find(|(folder, ..)| own_folder.as_ref() == Some(folder) && free(folder))
-            .or_else(|| noted.iter().find(|(folder, ..)| free(folder)))
-            .cloned();
+        // was in. After a MOVE, only a matching receipt can claim a bound origin.
+        let step = mailbox_returns::pop(conn, id, "trash")?;
+        let origin = if let Some(step) = step {
+            snooze = snooze.max(step.snooze);
+            (!step.fallback).then_some((step.folder, step.role == "inbox", step.role == "archive", step.role))
+        } else {
+            consumed.insert((rfc_message_id, id));
+            noted.iter()
+                .find(|(folder, ..)| own_folder.as_ref() == Some(folder) && free(folder))
+                .or_else(|| noted.iter().find(|(folder, ..)| free(folder)))
+                .cloned()
+        };
         if let Some((folder, ..)) = &origin {
             taken.push((rfc_message_id.as_str(), folder.clone()));
         }
-        let (folder, in_inbox, archived) = match origin {
-            _ if *is_draft => (role_folder("drafts")?, false, false),
-            Some((folder, in_inbox, archived)) => (Some(folder), in_inbox, archived),
-            None if *is_sent => (role_folder("sent")?, false, false),
-            None => (role_folder("inbox")?, true, false),
+        let fallback = origin.is_none();
+        let (folder, in_inbox, archived, role) = match origin {
+            Some((folder, in_inbox, archived, role)) => (Some(folder), in_inbox, archived, role),
+            None if *is_draft => (role_folder("drafts")?, false, false, "drafts".into()),
+            None if *is_sent => (role_folder("sent")?, false, false, "sent".into()),
+            None => (role_folder("inbox")?, true, false, "inbox".into()),
         };
-        conn.execute("UPDATE messages SET is_trash=0, in_inbox=?2 WHERE id=?1", params![id, in_inbox])
-            .map_err(|e| e.to_string())?;
+        report.record(if archived { "archive" } else { &role }, folder.as_deref(), fallback);
+        conn.execute(
+            "UPDATE messages SET is_trash=0, in_inbox=?2, is_spam=?3,
+                 is_sent=is_sent OR ?4, is_draft=is_draft OR ?5,
+                 folder_id=CASE WHEN remote_uid IS NULL THEN COALESCE(?6,folder_id) ELSE folder_id END WHERE id=?1",
+            params![id, in_inbox, role == "spam", role == "sent", role == "drafts", folder],
+        ).map_err(|e| e.to_string())?;
         was_archived |= archived;
         last_folder.clone_from(&folder);
         match groups.iter_mut().find(|(target, ..)| *target == folder) {
@@ -5296,10 +5888,11 @@ fn restore_from_trash(
             None => groups.push((folder, in_inbox, vec![id.clone()])),
         }
     }
-    for (_, rfc_message_id, ..) in &trashed {
+    for (rfc_message_id, id) in consumed {
         conn.execute(
-            "DELETE FROM trash_origins WHERE account_id=?1 AND rfc_message_id=?2",
-            params![account_id, rfc_message_id],
+            &format!("DELETE FROM trash_origins AS o WHERE account_id=?1 AND rfc_message_id=?2
+                AND EXISTS (SELECT 1 FROM messages m WHERE m.id=?3 AND {copy})", copy = return_copy()),
+            params![account_id, rfc_message_id, id],
         ).map_err(|e| e.to_string())?;
     }
     // The Inbox goes first: where the server keeps one message for several copies, the first
@@ -5309,7 +5902,7 @@ fn restore_from_trash(
     let mut ops = Vec::new();
     if !local_only {
         for (target, _, ids) in &groups {
-            ops.push(enqueue_restore(
+            ops.extend(enqueue_restore(
                 conn, account_id,
                 MutationOpPayload {
                     thread_id: thread_id.to_owned(),
@@ -5330,14 +5923,70 @@ fn restore_from_trash(
     conn.execute(
         "UPDATE threads SET
             folder_id = CASE WHEN is_trash=0 AND ?2 IS NOT NULL THEN ?2 ELSE folder_id END,
+            snooze_until = COALESCE(?4,snooze_until),
             is_archived = CASE WHEN in_inbox=1 OR is_trash=1 THEN is_archived
                 WHEN ?3 OR EXISTS(SELECT 1 FROM folders f WHERE f.id=?2 AND f.role='archive') THEN 1
                 ELSE is_archived END
          WHERE id=?1",
-        params![thread_id, last_folder, was_archived],
+        params![thread_id, last_folder, was_archived, snooze.filter(|until| *until > Utc::now().timestamp_millis())],
     ).map_err(|e| e.to_string())?;
     Ok(ops)
 }
+
+// A thread's folder follows its newest message. Other IMAP copies and Gmail labels
+// can put the same thread in additional folders. Count each extra pair only once.
+// During MOVE the old UID remains usable for reconciliation, not for display.
+// CROSS JOIN keeps the small folder set first, including when there are no
+// confirmed moves. Otherwise counting the sidebar can scan the entire mailbox.
+fn additional_folder_threads(scope: &str) -> String {
+    format!("WITH selected AS (SELECT id,account_id,remote_name FROM folders WHERE {scope}),
+      imap AS (
+        SELECT f.id AS folder_id,m.id,m.account_id,m.thread_id FROM selected f
+        CROSS JOIN messages m ON m.folder_id=f.id AND m.account_id=f.account_id
+        WHERE m.remote_uid IS NOT NULL AND m.in_inbox=0 AND m.is_spam=0 AND m.is_trash=0
+          AND NOT EXISTS (SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id)
+        UNION ALL
+        SELECT f.id,m.id,m.account_id,m.thread_id FROM selected f
+        CROSS JOIN imap_folder_moves h ON h.target_folder_id=f.id
+        CROSS JOIN messages m ON m.id=h.message_id AND m.account_id=f.account_id
+        WHERE m.in_inbox=0 AND m.is_spam=0 AND m.is_trash=0
+      ), members AS (
+        SELECT f.id AS folder_id,m.thread_id FROM selected f
+        CROSS JOIN message_labels l ON l.label=f.remote_name
+        JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
+        WHERE m.is_spam=0 AND m.is_trash=0
+        UNION
+        SELECT m.folder_id,m.thread_id FROM imap m
+        CROSS JOIN threads t ON t.id=m.thread_id
+        WHERE (t.folder_id IS NOT m.folder_id OR (t.is_archived=1 AND EXISTS (
+              SELECT 1 FROM messages sibling JOIN folders f ON f.id=sibling.folder_id
+              WHERE sibling.thread_id=t.id AND f.role='archive' AND sibling.is_trash=0 AND sibling.is_spam=0)))
+          AND NOT EXISTS (SELECT 1 FROM pending_ops p WHERE p.account_id=m.account_id
+            AND p.slot_key='thread:'||m.thread_id AND p.state!='settled' AND (p.state IN ('pending','failed')
+              OR (p.state='review' AND p.last_error=?))
+            AND json_extract(p.payload_json,'$.action') IN ('move','restore','notSpam','archive','unarchive','spam','trash')
+            AND COALESCE(json_extract(p.payload_json,'$.message_id'),m.id)=m.id)
+      ) SELECT t.account_id,m.folder_id,t.id AS thread_id,t.is_unread FROM members m
+        CROSS JOIN threads t ON t.id=m.thread_id WHERE t.is_trash=0 AND t.is_spam=0
+        AND (t.folder_id IS NOT m.folder_id OR t.is_archived=1)")
+}
+
+// A newer reply can put the conversation in Inbox while an earlier message
+// is still in Archive. Gmail's All Mail also includes unarchived messages.
+const EXTRA_ARCHIVE_THREADS: &str = "
+    SELECT DISTINCT t.account_id,t.id AS thread_id,t.is_unread
+    FROM folders f CROSS JOIN messages m ON m.folder_id=f.id AND m.account_id=f.account_id
+    JOIN threads t ON t.id=m.thread_id
+    WHERE f.role='archive' AND f.is_present=1 AND (? IS NULL OR f.account_id=?)
+      AND t.is_archived=0 AND t.is_trash=0 AND t.is_spam=0
+      AND m.remote_uid IS NOT NULL AND m.in_inbox=0 AND m.is_spam=0 AND m.is_trash=0
+      AND COALESCE(m.provider_msg_id,'') NOT LIKE 'gmail-imap:%'
+      AND NOT EXISTS (SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id)
+      AND NOT EXISTS (SELECT 1 FROM pending_ops p WHERE p.account_id=m.account_id
+          AND p.slot_key='thread:'||m.thread_id AND (p.state IN ('pending','failed')
+            OR (p.state='review' AND p.last_error=?))
+          AND json_extract(p.payload_json,'$.action') IN ('move','restore','notSpam','archive','unarchive','spam','trash')
+          AND COALESCE(json_extract(p.payload_json,'$.message_id'),m.id)=m.id)";
 
 /// Conditions on `threads t` that select one folder view with its filters. The list and
 /// folder-wide actions share them, so "everything in this folder" means exactly the mail shown.
@@ -5377,7 +6026,10 @@ fn thread_scope_filter(
             conditions.push("t.is_draft = 1 AND t.is_archived = 0 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
         "archive" => {
-            conditions.push("t.is_archived = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+            conditions.push(format!("(t.is_archived=1 OR t.id IN (SELECT thread_id FROM ({EXTRA_ARCHIVE_THREADS})))
+                AND t.is_trash=0 AND t.is_spam=0"));
+            bind_values.extend([account_id.map(str::to_owned).into(), account_id.map(str::to_owned).into(),
+                crate::mail::imap::MOVE_OUTCOME_UNKNOWN.to_owned().into()]);
         }
         "spam" => {
             // The spam threads are read once from the small index kept for them
@@ -5393,14 +6045,12 @@ fn thread_scope_filter(
         }
         _ => {
             if let Some(fid) = folder_id {
-                // Collect the label's thread ids once. The previous correlated EXISTS walked
-                // every message carrying the label again for each thread in the account.
-                conditions.push("(t.folder_id = ? OR t.id IN (SELECT m.thread_id FROM folders f
-                  JOIN message_labels l ON l.label=f.remote_name
-                  JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
-                  WHERE f.id=? AND m.is_spam=0 AND m.is_trash=0)) AND t.is_trash=0 AND t.is_spam=0".to_string());
+                let extra = additional_folder_threads("id=?");
+                conditions.push(format!("((t.folder_id=? AND t.is_archived=0) OR t.id IN
+                    (SELECT thread_id FROM ({extra}))) AND t.is_trash=0 AND t.is_spam=0"));
                 bind_values.push(fid.to_string().into());
                 bind_values.push(fid.to_string().into());
+                bind_values.push(crate::mail::imap::MOVE_OUTCOME_UNKNOWN.to_string().into());
             }
         }
     }
@@ -5443,7 +6093,8 @@ impl QueuedFlags {
 }
 
 /// The account's (`?1`) operations that change a flag and are still to be sent.
-const QUEUED_FLAG_OPS: &str = "p.account_id=?1 AND p.state IN ('pending','failed')
+const QUEUED_FLAG_OPS: &str = "p.account_id=?1 AND (p.state IN ('pending','failed')
+      OR (p.state='review' AND instr(p.last_error,?4)=1))
       AND json_extract(p.payload_json,'$.action') IN ('read','unread','star','unstar')";
 
 /// [`QueuedFlags`] by UID for one IMAP folder (`folder`, its id) at UIDVALIDITY `epoch`. An
@@ -5461,14 +6112,17 @@ fn queued_imap_flags(conn: &Connection, folder: &str, epoch: i64) -> Result<Hash
     };
     let mut stmt = conn
         .prepare_cached(&format!(
-            "SELECT json_extract(r.value,'$[1]'),json_extract(p.payload_json,'$.action')
+            "SELECT COALESCE(json_extract(b.value,'$[0]'),json_extract(r.value,'$[1]')),json_extract(p.payload_json,'$.action')
              FROM pending_ops p JOIN json_each(p.payload_json,'$.remote_uids') r ON json_extract(r.value,'$[0]')=?2
+             LEFT JOIN json_each(p.payload_json,'$.rebound_uids') b ON b.key=CAST(r.key AS TEXT)
              WHERE {QUEUED_FLAG_OPS}
-               AND NOT EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v WHERE v.key=?2 AND v.value IS NOT ?3)"
+               AND CASE WHEN b.key IS NOT NULL THEN json_extract(b.value,'$[1]')=?3 ELSE NOT EXISTS(
+                  SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v WHERE v.key=?2 AND v.value IS NOT ?3) END"
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![account, remote_name, epoch], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
+        .query_map(params![account, remote_name, epoch, crate::mail::sync::FLAG_RETRIES_EXHAUSTED],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
         .map_err(|e| e.to_string())?;
     let mut held: HashMap<i64, QueuedFlags> = HashMap::new();
     for row in rows {
@@ -5478,6 +6132,19 @@ fn queued_imap_flags(conn: &Connection, folder: &str, epoch: i64) -> Result<Hash
         }
     }
     Ok(held)
+}
+
+// The old message owns its scan and tasks through cascading foreign keys.
+// Transfer them before retiring the obsolete UID.
+fn retire_moved_source(conn: &Connection, source: &str, message: &str, thread: &str) -> Result<(), String> {
+    conn.execute("INSERT OR IGNORE INTO mail_todo_scans(message_id)
+                  SELECT ?2 FROM mail_todo_scans WHERE message_id=?1", params![source, message])
+        .map_err(|e| e.to_string())?;
+    conn.execute("UPDATE mail_todos SET message_id=?2 WHERE message_id=?1", params![source, message])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM messages WHERE id=?1 AND thread_id=?2", params![source, thread])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// [`QueuedFlags`] for one stored message. An operation names it by folder and UID (IMAP, at
@@ -5495,19 +6162,24 @@ fn queued_message_flags(conn: &Connection, message_id: &str) -> Result<QueuedFla
             "SELECT 'move' FROM imap_folder_moves WHERE message_id=?2
              UNION SELECT json_extract(p.payload_json,'$.action') FROM pending_ops p
              WHERE p.account_id=?1 AND p.queue='mutation' AND (p.state IN ('pending','failed')
-               OR (p.state='review' AND json_extract(p.payload_json,'$.action')='move' AND p.last_error=?3))
+               OR (p.state='review' AND (instr(p.last_error,?4)=1 OR
+                    (json_extract(p.payload_json,'$.action')='move' AND p.last_error=?3))))
                AND EXISTS(SELECT 1 FROM messages m LEFT JOIN folders f ON f.id=m.folder_id WHERE m.id=?2 AND (
                  (m.remote_uid IS NOT NULL
                   AND EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.remote_uids') r
-                      WHERE json_extract(r.value,'$[0]')=COALESCE(f.remote_name,'INBOX') AND json_extract(r.value,'$[1]')=m.remote_uid)
-                  AND NOT EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v
-                      WHERE v.key=COALESCE(f.remote_name,'INBOX') AND v.value IS NOT m.uid_validity))
+                      LEFT JOIN json_each(p.payload_json,'$.rebound_uids') b ON b.key=CAST(r.key AS TEXT)
+                      WHERE json_extract(r.value,'$[0]')=COALESCE(f.remote_name,'INBOX')
+                        AND COALESCE(json_extract(b.value,'$[0]'),json_extract(r.value,'$[1]'))=m.remote_uid
+                        AND CASE WHEN b.key IS NOT NULL THEN json_extract(b.value,'$[1]')=m.uid_validity ELSE NOT EXISTS(
+                            SELECT 1 FROM json_each(p.payload_json,'$.uid_validities') v
+                            WHERE v.key=COALESCE(f.remote_name,'INBOX') AND v.value IS NOT m.uid_validity) END))
                  OR (m.remote_uid IS NULL AND m.provider_msg_id IS NOT NULL
                   AND EXISTS(SELECT 1 FROM json_each(p.payload_json,'$.provider_msg_ids') i WHERE i.value=m.provider_msg_id))))"
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![account, message_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN], |r| r.get::<_, String>(0))
+        .query_map(params![account, message_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN,
+            crate::mail::sync::FLAG_RETRIES_EXHAUSTED], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
     let mut held = QueuedFlags::default();
     for action in rows {
@@ -5525,19 +6197,32 @@ fn enqueue_mutation(
     queue_mutation(conn, account_id, mutation_targets(conn, payload, spam)?)
 }
 
+// A thread can already contain an older copy of a just-filed message.
+// While the new UID is in flight, keep that sibling out of both the local
+// flag change and its IMAP payload. An explicit per-message action wins.
+fn flag_copy_scope(action: &str) -> &'static str {
+    if !matches!(action, "read" | "unread" | "star" | "unstar") { return ""; }
+    "AND NOT EXISTS (SELECT 1 FROM messages src JOIN imap_folder_moves h ON h.message_id=src.id
+        WHERE src.thread_id=m.thread_id AND src.id<>m.id AND h.target_folder_id=m.folder_id
+          AND src.rfc_message_id=m.rfc_message_id AND trim(m.rfc_message_id)<>''
+          AND m.remote_uid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM imap_folder_moves own WHERE own.message_id=m.id))"
+}
+
 fn mutation_targets(
     conn: &Connection,
     mut payload: MutationOpPayload,
     spam: Option<bool>,
 ) -> Result<MutationOpPayload, String> {
+    let scope = if payload.message_id.is_some() { "" } else { flag_copy_scope(&payload.action) };
     let mut stmt = conn.prepare_cached(&format!(
         "{REMOTE_TARGET} WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)
-         AND (?4=0 OR (m.is_spam=0 AND m.is_trash=(SELECT is_trash FROM threads WHERE id=?1)))"
+         AND (?4=0 OR (m.is_spam=0 AND m.is_trash=(SELECT is_trash FROM threads WHERE id=?1))) {scope}"
     )).map_err(|e| e.to_string())?;
     let rows = stmt.query_map(params![payload.thread_id, payload.message_id, spam, payload.action == "spam" && payload.message_id.is_none()], remote_target)
         .map_err(|e| e.to_string())?;
+    let keep_identity = payload.action == "spam";
     for row in rows {
-        add_remote_target(&mut payload, row.map_err(|e| e.to_string())?, false);
+        add_remote_target(&mut payload, row.map_err(|e| e.to_string())?, keep_identity);
     }
     Ok(payload)
 }
@@ -5569,7 +6254,7 @@ fn cancel_unsent_inbox_archive(
          WHERE op_id=(SELECT op_id FROM pending_ops WHERE account_id=?1 AND slot_key=?2
                       AND state!='settled' ORDER BY seq DESC LIMIT 1)
            AND queue='mutation' AND kind='action' AND state='pending' AND attempt=0 AND last_error IS NULL
-           AND payload_json=?3
+           AND json_remove(payload_json,'$.move_boundary','$.prior_snooze')=?3
            AND NOT EXISTS (
              SELECT 1 FROM pending_ops prior
              WHERE prior.account_id=?1 AND prior.slot_key=?2 AND prior.state!='settled' AND prior.seq<pending_ops.seq
@@ -5592,7 +6277,7 @@ fn cancel_unsent_inbox_archive(
 fn folder_for_role(conn: &Connection, account_id: &str, role: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT id FROM folders WHERE account_id=?1 AND role=?2 AND is_present IS NOT 0
-         ORDER BY COALESCE(uid_validity,0)>0 DESC, id=?1||':'||?2 DESC, sort_order, id LIMIT 1",
+         ORDER BY COALESCE(uid_validity,0)>0 DESC, id=?1||':'||?2, sort_order, id LIMIT 1",
         params![account_id, role], |row| row.get(0),
     ).optional().map_err(|e| e.to_string())
 }
@@ -5603,21 +6288,26 @@ fn enqueue_restore(
     account_id: &str,
     mut payload: MutationOpPayload,
     message_ids: &[String],
-) -> Result<PendingOp, String> {
+) -> Result<Option<PendingOp>, String> {
     let mut stmt = conn.prepare(&format!("{REMOTE_TARGET} WHERE m.id=?1")).map_err(|e| e.to_string())?;
     for id in message_ids {
         if let Some(target) = stmt.query_row([id], remote_target).optional().map_err(|e| e.to_string())? {
             add_remote_target(&mut payload, target, true);
         }
     }
-    queue_mutation(conn, account_id, payload)
+    // An empty restore would pin a local draft to this destination even after
+    // the next local move, when the thread aggregates consult the queue.
+    if payload.remote_uids.is_empty() && payload.provider_msg_ids.is_empty() {
+        return Ok(None);
+    }
+    queue_mutation(conn, account_id, payload).map(Some)
 }
 
 // A draft written here exists on no server: its identifier would be refused there, and the
 // refusal would hold back the change for the rest of the conversation.
 const REMOTE_TARGET: &str = "SELECT COALESCE(f.remote_name, 'INBOX'),
        CASE WHEN f.is_present IS NOT 0 THEN m.remote_uid END,
-       CASE WHEN m.id LIKE 'draft:%' AND m.remote_uid IS NULL THEN NULL ELSE m.provider_msg_id END,
+       CASE WHEN (m.id LIKE 'draft:%' OR instr(m.id,m.account_id||':draft:')=1) AND m.remote_uid IS NULL AND m.provider_msg_id IS m.id THEN NULL ELSE m.provider_msg_id END,
        CASE WHEN f.is_present IS NOT 0 THEN m.uid_validity END,
        m.rfc_message_id
      FROM messages m LEFT JOIN folders f ON f.id=m.folder_id";
@@ -5644,11 +6334,80 @@ fn add_remote_target(payload: &mut MutationOpPayload, target: RemoteTarget, with
     }
 }
 
+fn pending_op_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingOp> {
+    Ok(PendingOp {
+        op_id: r.get(0)?,
+        account_id: r.get(1)?,
+        queue: r.get(2)?,
+        kind: r.get(3)?,
+        slot_key: r.get(4)?,
+        payload_json: r.get(5)?,
+        seq: r.get(6)?,
+        state: r.get(7)?,
+        attempt: r.get(8)?,
+        last_error: r.get(9)?,
+        created_at: r.get(10)?,
+    })
+}
+
+// FETCH batches can commit before the folder checkpoint. Include those
+// UIDs when excluding historical copies, without advancing the sync cursor.
+fn imap_move_boundary(
+    conn: &Connection, account: &str, name: Option<&str>, id: Option<&str>, role: Option<&str>,
+) -> Result<Option<(String, i64, i64)>, String> {
+    conn.prepare_cached(
+        "WITH target AS (
+            SELECT f.id,f.remote_name,f.uid_validity,f.uid_next FROM folders f
+            WHERE f.account_id=?1 AND CASE WHEN ?2 IS NOT NULL THEN f.remote_name=?2
+                WHEN ?3 IS NOT NULL THEN f.id=?3 ELSE f.role=?4 AND f.is_present IS NOT 0 END
+              AND (f.uid_validity>0 OR EXISTS (SELECT 1 FROM messages m WHERE m.folder_id=f.id AND m.remote_uid>0))
+            GROUP BY f.account_id HAVING COUNT(*)=1
+         ), versioned AS (
+            SELECT f.*,COALESCE(NULLIF(f.uid_validity,0),(
+                SELECT CASE WHEN MIN(m.uid_validity)=MAX(m.uid_validity) THEN MAX(m.uid_validity) ELSE -1 END
+                FROM messages m WHERE m.folder_id=f.id AND m.remote_uid>0)) AS epoch FROM target f
+         )
+         SELECT f.remote_name,f.epoch,MAX(f.uid_next,COALESCE((SELECT MAX(m.remote_uid)+1
+             FROM messages m WHERE m.folder_id=f.id AND m.uid_validity=f.epoch),0)) FROM versioned f",
+    ).and_then(|mut stmt| stmt.query_row(params![account, name, id, role],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()).map_err(|e| e.to_string())
+}
+
 fn queue_mutation(
     conn: &Connection,
     account_id: &str,
-    payload: MutationOpPayload,
+    mut payload: MutationOpPayload,
 ) -> Result<PendingOp, String> {
+    let target_role = match payload.action.as_str() {
+        "archive" | "spam" => Some(payload.action.as_str()),
+        "unarchive" | "notSpam" | "restore" => Some("inbox"),
+        _ => None,
+    };
+    if target_role.is_some() && !payload.remote_uids.is_empty() {
+        payload.move_boundary = imap_move_boundary(conn, account_id, None, payload.target_folder_id.as_deref(), target_role)?;
+    }
+    // A delayed FETCH can make a paused return runnable just before the user
+    // repeats it. Reuse the original queue position even if flags followed.
+    if matches!(payload.action.as_str(), "unarchive" | "notSpam" | "restore") && !payload.remote_uids.is_empty() {
+        let prior = conn.query_row(
+            "SELECT op_id,account_id,queue,kind,slot_key,payload_json,seq,state,attempt,last_error,created_at
+             FROM pending_ops WHERE account_id=?1 AND slot_key='thread:'||?2 AND state='pending'
+               AND attempt=0 AND next_attempt_at=0 AND json_extract(payload_json,'$.action')=?3
+               AND COALESCE(json_extract(payload_json,'$.target_folder_id'),?1||':inbox')=COALESCE(?4,?1||':inbox')
+               AND seq=(SELECT MAX(seq) FROM pending_ops WHERE account_id=?1 AND slot_key='thread:'||?2
+                   AND json_extract(payload_json,'$.action') NOT IN ('read','unread','star','unstar','answered'))",
+            params![account_id, payload.thread_id, payload.action, payload.target_folder_id], pending_op_row,
+        ).optional().map_err(|e| e.to_string())?;
+        if let Some(prior) = prior {
+            let mut previous: MutationOpPayload = serde_json::from_str(&prior.payload_json).map_err(|e| e.to_string())?;
+            let mut current = payload.remote_uids.clone();
+            current.sort_unstable();
+            previous.remote_uids.sort_unstable();
+            if current == previous.remote_uids && payload.uid_validities == previous.uid_validities {
+                return Ok(prior);
+            }
+        }
+    }
     let now = Utc::now().timestamp_millis();
     let op = PendingOp {
         op_id: Uuid::new_v4().to_string(),
@@ -5694,7 +6453,7 @@ pub(crate) const COUNTS_BY_ROLE: &str = "SELECT account_id,
           count(*) FILTER (WHERE is_trash = 1 AND is_unread=1), count(*) FILTER (WHERE is_trash = 1)
         FROM threads WHERE (?1 IS NULL OR account_id=?1) GROUP BY account_id";
 pub(crate) const COUNTS_BY_FOLDER: &str = "SELECT account_id,folder_id,SUM(is_unread),COUNT(*) FROM threads
-      WHERE is_trash=0 AND is_spam=0 AND (?1 IS NULL OR account_id=?1) GROUP BY account_id,folder_id";
+      WHERE is_trash=0 AND is_spam=0 AND is_archived=0 AND (?1 IS NULL OR account_id=?1) GROUP BY account_id,folder_id";
 
 fn folder_counts(
     conn: &Connection,
@@ -5728,21 +6487,29 @@ fn folder_counts(
     while let Some(row) = rows.next()? {
         result.insert((row.get(0)?, "spam".into()), (row.get(1)?, row.get(2)?));
     }
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT account_id,SUM(is_unread),COUNT(*) FROM ({EXTRA_ARCHIVE_THREADS}) GROUP BY account_id"
+    ))?;
+    let mut rows = stmt.query(params![account, account, crate::mail::imap::MOVE_OUTCOME_UNKNOWN])?;
+    while let Some(row) = rows.next()? {
+        let counts = result.entry((row.get(0)?, "archive".into())).or_default();
+        counts.0 += row.get::<_, i64>(1)?;
+        counts.1 += row.get::<_, i64>(2)?;
+    }
     let mut stmt = conn.prepare_cached(COUNTS_BY_FOLDER)?;
     let mut rows = stmt.query([account])?;
     while let Some(r) = rows.next()? {
         result.insert((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?));
     }
-    let mut stmt=conn.prepare_cached("SELECT account_id,folder_id,SUM(is_unread),COUNT(*) FROM (
-        SELECT DISTINCT f.account_id,f.id AS folder_id,t.id,t.is_unread FROM folders f
-        CROSS JOIN message_labels l ON l.label=f.remote_name
-        JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
-        JOIN threads t ON t.id=m.thread_id
-        WHERE f.role='label' AND t.is_trash=0 AND t.is_spam=0 AND m.is_trash=0 AND m.is_spam=0 AND (?1 IS NULL OR f.account_id=?1)
-      ) GROUP BY account_id,folder_id")?;
-    let mut rows = stmt.query([account])?;
+    let extra = additional_folder_threads("role='label' AND (?1 IS NULL OR account_id=?1)");
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT account_id,folder_id,SUM(is_unread),COUNT(*) FROM ({extra}) GROUP BY account_id,folder_id"
+    ))?;
+    let mut rows = stmt.query(params![account, crate::mail::imap::MOVE_OUTCOME_UNKNOWN])?;
     while let Some(r) = rows.next()? {
-        result.insert((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?));
+        let counts = result.entry((r.get(0)?, r.get(1)?)).or_default();
+        counts.0 += r.get::<_, i64>(2)?;
+        counts.1 += r.get::<_, i64>(3)?;
     }
     Ok(result)
 }
@@ -6054,7 +6821,7 @@ fn recompute_thread_aggregates(
             "SELECT json_extract(p.payload_json,'$.target_folder_id') FROM threads t
              JOIN pending_ops p ON p.account_id=t.account_id AND p.slot_key='thread:'||t.id
              WHERE t.id=?1 AND p.state!='settled' AND (p.state IN ('pending','failed')
-               OR (p.state='review' AND json_extract(p.payload_json,'$.action')='move' AND p.last_error=?2))
+               OR (p.state='review' AND p.last_error=?2))
                AND json_extract(p.payload_json,'$.action') IN ('move','restore','notSpam','archive','unarchive','spam','trash')
              ORDER BY p.seq DESC LIMIT 1"
         ).and_then(|mut stmt| stmt.query_row(params![thread_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN], |r| r.get(0)).optional())

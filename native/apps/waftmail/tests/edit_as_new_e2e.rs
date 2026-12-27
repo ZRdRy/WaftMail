@@ -103,13 +103,18 @@ fn check(imap: &MockImap, smtp: &MockSmtp, original: &[u8], pdf: &[u8]) -> Vec<S
         [(name, bytes)] if name == "plan.pdf" && bytes == pdf => {}
         other => wrong.push(format!("attachments {:?}", other.iter().map(|(n, b)| (n, b.len())).collect::<Vec<_>>())),
     }
+    // Both compose windows can autosave before one is discarded and the other sent.
+    let started = std::time::Instant::now();
+    while imap.state.lock().unwrap().folder("Drafts").is_some_and(|f| !f.messages.is_empty()) {
+        if started.elapsed() > Duration::from_secs(15) {
+            wrong.push("the sent or discarded copy is still in Drafts".into());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let state = imap.state.lock().unwrap();
     if !state.folder("Sent").is_some_and(|f| f.messages.iter().any(|m| m.raw == original)) {
         wrong.push("the original in Sent changed or is gone".into());
-    }
-    let appended: Vec<&String> = state.log.iter().filter(|c| c.to_ascii_uppercase().starts_with("APPEND") && c.contains("Drafts")).collect();
-    if !appended.is_empty() {
-        wrong.push(format!("drafts APPENDed to the server: {appended:?}"));
     }
     wrong
 }

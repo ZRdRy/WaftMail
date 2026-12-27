@@ -98,6 +98,7 @@ pub struct ComposeDraft {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: String,
+    pub start_at_end: bool,
     /// The request an AI-written reply came from (`aiReply`), so it can be written again.
     pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
@@ -119,6 +120,7 @@ pub struct ComposePartial {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: Option<String>,
+    pub start_at_end: bool,
     pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
 
@@ -141,6 +143,7 @@ impl ComposePartial {
             references: fields.references,
             thread_id: Some(fields.thread_id),
             draft_id: None,
+            start_at_end: false,
             ai_reply: None,
         }
     }
@@ -162,6 +165,7 @@ impl ComposePartial {
             references: req.references,
             thread_id: req.thread_id,
             draft_id: req.draft_id,
+            start_at_end: true,
             ai_reply: None,
         }
     }
@@ -225,6 +229,7 @@ pub fn open_compose_draft(partial: ComposePartial, accounts: &[ComposeAccount], 
         references: partial.references,
         thread_id: partial.thread_id,
         draft_id: partial.draft_id.unwrap_or_else(|| format!("draft:{}", uuid::Uuid::new_v4())),
+        start_at_end: partial.start_at_end,
         ai_reply: partial.ai_reply,
     }
 }

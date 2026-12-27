@@ -50,7 +50,15 @@ pub(crate) fn build_mime_with_identity(
             .map_err(|e| format!("发件人地址格式错误: {e}"))?,
     };
 
-    let mut builder = Message::builder().from(from_mbox).subject(&req.subject);
+    // A draft may have no recipients. The envelope is only needed by lettre's
+    // builder and never appears in the MIME uploaded to the draft folder.
+    let mut builder = Message::builder().subject(&req.subject);
+    if identity.is_some_and(|(id, _)| id.starts_with("<draft-")) {
+        let envelope = lettre::address::Envelope::new(None, vec![from_mbox.email.clone()])
+            .map_err(|err| err.to_string())?;
+        builder = builder.envelope(envelope);
+    }
+    builder = builder.from(from_mbox);
 
     if keep_bcc {
         builder = builder.keep_bcc();

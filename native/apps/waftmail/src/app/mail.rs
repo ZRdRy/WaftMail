@@ -400,6 +400,12 @@ impl WaftApp {
                 // `setSyncStatus`.
                 // A sync round's timing for WAFT_PERF_TRACE (src/perf_trace.rs).
                 crate::perf_trace::sync_status(&status.account_id, &status.state);
+                if self.settings.open && self.settings.page == super::settings::values::Page::Accounts
+                    && matches!(status.state.as_str(), "idle" | "error" | "retrying")
+                    && (status.needs_review || self.mail.accounts_page.review.iter().any(|op| op.account_id == status.account_id))
+                {
+                    self.refresh_account_reviews();
+                }
                 match self.mail.statuses.iter_mut().find(|s| s.account_id == status.account_id) {
                     Some(slot) => *slot = status,
                     None => self.mail.statuses.push(status),

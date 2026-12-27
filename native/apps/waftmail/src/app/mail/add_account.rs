@@ -1919,6 +1919,9 @@ impl WaftApp {
                     } else {
                         &preset.auth_hint
                     }))
+                    .when(id == "qq", |d| {
+                        d.child(lang.t("如需同步历史邮件和自定义文件夹，请在网页版打开「设置 → 账号与安全 → 安全设置」，在「收取选项」中选择「全部邮件」，并勾选「收取我的文件夹」。"))
+                    })
                     .when_some(help, |d, url| {
                         d.child(
                             div().flex().child(

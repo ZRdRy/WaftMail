@@ -927,6 +927,14 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [reviewOps, setReviewOps] = useState<
     Awaited<ReturnType<typeof api.reviewSyncOps>>
   >([]);
+  const reviewStatus = useWaftmailStore((state) =>
+    settingsOpen && tab === "accounts"
+      ? Object.values(state.syncStatus)
+          .filter((status) => status.state !== "syncing" && status.state !== "writing")
+          .map((status) => [status.accountId, status.state, status.pendingOpsCount, status.detail].join("|"))
+          .join("\n")
+      : ""
+  );
   useEffect(() => {
     if (!settingsOpen || tab !== "accounts") return;
     let active = true;
@@ -941,7 +949,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     return () => {
       active = false;
     };
-  }, [settingsOpen, tab, accounts]);
+  }, [settingsOpen, tab, accounts, reviewStatus]);
   const [removing, setRemoving] = useState(false);
   const [editingAccId, setEditingAccId] = useState<string | null>(null);
   const [passwordAccId, setPasswordAccId] = useState<string | null>(null);
@@ -2021,6 +2029,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                             unstar: uiText("取消星标"),
                                             answered: uiText("已回复"),
                                             saveSentCopy: uiText("保存服务器发件副本"),
+                                            draftSync: uiText("草稿箱"),
                                             archive: uiText("归档"),
                                             unarchive: uiText("取消归档"),
                                             trash: uiText("移至废纸篓"),
@@ -2050,6 +2059,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                         onClick={async () => {
                                           try {
                                             await api.dismissReviewOp(op.id);
+                                            void useWaftmailStore.getState().refreshAll().catch((error) => toast.error(uiDiagnostic(error)));
                                             setReviewOps((items) =>
                                               items.filter(
                                                 (item) => item.id !== op.id
@@ -2061,7 +2071,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                           }
                                         }}
                                       >
-                                        {uiText("采用服务器状态")}
+                                        {op.action === "draftSync" ? uiText("关闭这条旧操作") : uiText("采用服务器状态")}
                                       </PressButton>
                                       </div>
                                     </div>

@@ -38,7 +38,7 @@ use crate::widgets::{dialog_button, equal_buttons, icon, icon_pill, labels_width
 const COLLAPSED_KEY: &str = "collapsedLabels";
 
 /// `LABEL_COLORS`: the colours a label's menu offers.
-const LABEL_COLORS: [&str; 6] = ["#0088FF", "#16A34A", "#F59E0B", "#8E4EC6", "#E5484D", "#0D9488"];
+const LABEL_COLORS: [&str; 7] = ["#0088FF", "#16A34A", "#F59E0B", "#8E4EC6", "#E5484D", "#0D9488", ""];
 
 /// A press on a list row becomes a drag once the pointer has moved this far (`THRESHOLD`).
 const DRAG_THRESHOLD: f32 = 5.;
@@ -207,7 +207,7 @@ pub(crate) struct SidebarState {
     /// draw no frame while it turns).
     theme_turned: Cell<Option<(ThemeChoice, ThemeChoice, Instant)>>,
     /// The label menu's colours growing under the pointer (0 → 1 each).
-    swatches: Cell<[Transition; 6]>,
+    swatches: Cell<[Transition; LABEL_COLORS.len()]>,
 }
 
 /// `<motion.span layoutId="waftmail-folder-pill" transition={SPRING_SNAPPY}>`: the open
@@ -365,7 +365,7 @@ impl SidebarState {
             was_collapsed: Cell::new(None),
             theme_icon: Cell::new(None),
             theme_turned: Cell::new(None),
-            swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); 6]),
+            swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); LABEL_COLORS.len()]),
         }
     }
 }
@@ -710,7 +710,7 @@ impl WaftApp {
         window.prevent_default();
         self.sidebar.label_menu = Some(LabelMenu { folder: folder.to_owned(), at, highlighted: None, focus });
         // A new menu's colours start at their size.
-        self.sidebar.swatches.set([Transition::at_rest(SWATCH_TWEEN, 0.); 6]);
+        self.sidebar.swatches.set([Transition::at_rest(SWATCH_TWEEN, 0.); LABEL_COLORS.len()]);
         cx.notify();
     }
 
@@ -2178,7 +2178,7 @@ impl WaftApp {
         self.open_label_menu(folder, at, window, cx);
     }
 
-    /// A label's right-click menu at the pointer: 选择标签颜色 and the six colours, then
+    /// A label's right-click menu at the pointer: 选择标签颜色 and the colours, then
     /// 隐藏标签 or the actions for a custom folder below a line.
     fn render_label_menu(&self, t: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.sidebar.label_menu.as_ref()?;
@@ -2207,7 +2207,8 @@ impl WaftApp {
             let id = folder.id.clone();
             let size = 16. * (1. + 0.1 * grown[ix].sample(now).0);
             div()
-                .id(c)
+                .id(if c.is_empty() { "default-label-color" } else { c })
+                .when(c.is_empty(), |d| d.tooltip(crate::compose::tooltip::tip(lang.t("默认"), t, t.dark)))
                 .relative()
                 .size(px(16.))
                 .flex_none()
@@ -2221,7 +2222,7 @@ impl WaftApp {
                         .rounded_full()
                         .border_1()
                         .border_color(Rgba { r: 1., g: 1., b: 1., a: 0.2 })
-                        .bg(parse_hex(c).unwrap_or(t.ink_3)),
+                        .bg(parse_hex(c).unwrap_or_else(|| t.sidebar_icon())),
                 )
                 .on_hover(cx.listener(move |app, on: &bool, _, cx| {
                     let mut grown = app.sidebar.swatches.get();
@@ -2791,6 +2792,8 @@ mod tests {
             account_id: account.into(),
             folder_id: folder.into(),
             in_inbox: inbox,
+            in_sent: false,
+            is_draft: false,
             is_archived: !inbox,
             is_trash: false,
             is_spam: false,

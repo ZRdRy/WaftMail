@@ -154,6 +154,47 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS draft_delivery_due ON draft_payloads(send_at) WHERE state='queued';
 
+        -- Only this process can still be typing. A restart makes persisted edits due.
+        CREATE TEMP TABLE IF NOT EXISTS draft_quiet (
+            message_id TEXT PRIMARY KEY, token TEXT NOT NULL
+        );
+        -- Survives local deletion while an APPEND/POST is in flight. Never stores a
+        -- second copy of the body or attachments. A token identifies one revision.
+        CREATE TABLE IF NOT EXISTS draft_uploads (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL, revision TEXT NOT NULL, attempt TEXT, previous TEXT,
+            appended INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account_id,message_id)
+        );
+        CREATE TABLE IF NOT EXISTS draft_cleanup (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            remote TEXT NOT NULL, PRIMARY KEY(account_id,remote)
+        );
+        -- Per-item retry state. A persisted digest marks the point after which
+        -- a lost acknowledgement must be reconciled before another write.
+        CREATE TABLE IF NOT EXISTS draft_sync_state (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, target TEXT NOT NULL, digest BLOB,
+            failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+            review_id TEXT UNIQUE, dismissed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account_id,kind,target)
+        );
+        CREATE TRIGGER IF NOT EXISTS draft_upload_finished AFTER DELETE ON draft_uploads BEGIN
+            DELETE FROM draft_sync_state WHERE account_id=OLD.account_id AND kind='upload' AND target=OLD.message_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS draft_cleanup_finished AFTER DELETE ON draft_cleanup BEGIN
+            DELETE FROM draft_sync_state WHERE account_id=OLD.account_id AND kind='cleanup' AND target=OLD.remote;
+        END;
+        CREATE TABLE IF NOT EXISTS draft_edits (
+            edit_id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            remote TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS draft_edit_source ON draft_edits(source_id);
+        CREATE TABLE IF NOT EXISTS graph_draft_versions (
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            etag TEXT NOT NULL
+        );
+
         -- A successful IMAP MOVE stops being retryable before the destination UID is known.
         CREATE TABLE IF NOT EXISTS imap_folder_moves (
             message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -186,6 +227,23 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_spam_origins_rfc ON spam_origins(account_id,rfc_message_id);
         CREATE INDEX IF NOT EXISTS idx_spam_origins_expiry ON spam_origins(moved_at);
+
+        -- Each visit between Archive, Junk and Trash adds one return step.
+        -- A UID replacement deletes the message row, so only the account owns these steps.
+        CREATE TABLE IF NOT EXISTS mailbox_returns (
+            seq INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL,
+            rfc_message_id TEXT,
+            thread_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_folder TEXT,
+            destination TEXT NOT NULL,
+            snooze_until INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_returns_message ON mailbox_returns(message_id);
+        CREATE INDEX IF NOT EXISTS idx_returns_rfc ON mailbox_returns(account_id,rfc_message_id);
+        CREATE INDEX IF NOT EXISTS idx_returns_thread ON mailbox_returns(thread_id);
 
         CREATE TABLE IF NOT EXISTS message_bodies (
             message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -336,6 +394,15 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         [], |r| r.get::<_, bool>(0),
     )? {
         conn.execute_batch("ALTER TABLE spam_origins ADD COLUMN thread_id TEXT;")?;
+    }
+    // Existing handoffs have no server receipt. Zero denotes an unknown bound.
+    for column in ["target_epoch", "min_uid", "target_uid", "ambiguous"] {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('imap_folder_moves') WHERE name=?1)",
+            [column], |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute_batch(&format!("ALTER TABLE imap_folder_moves ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
+        }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_spam_origins_thread ON spam_origins(thread_id);")?;
     if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
@@ -525,6 +592,21 @@ fn ensure_perf_aux_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // A return note outlives the transient IMAP source row. All return
+    // paths need the same mailbox version, exact UID or lower bound.
+    for table in ["trash_origins", "archive_origins", "spam_origins", "mailbox_returns"] {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='target_folder_id')",
+            [table], |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN target_folder_id TEXT;
+                 ALTER TABLE {table} ADD COLUMN target_epoch INTEGER;
+                 ALTER TABLE {table} ADD COLUMN target_uid INTEGER;
+                 ALTER TABLE {table} ADD COLUMN min_uid INTEGER;"
+            ))?;
+        }
+    }
     let marked = tx.execute(
         "INSERT OR IGNORE INTO kv_settings (key, value_json) VALUES ('perf_aux_tables_v1', '1')",
         [],

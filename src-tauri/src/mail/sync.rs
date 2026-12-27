@@ -117,7 +117,7 @@ pub(crate) fn note_rejected_password(db: &Database, account: &Account, error: &s
     }
 }
 
-const MISSING_TARGET: &str = "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
+pub(crate) const MISSING_TARGET: &str = "目标文件夹已被移除，请重新选择目录，并在设置的邮箱页关闭旧操作。";
 pub(crate) const FLAG_RETRIES_EXHAUSTED: &str = "邮件标记多次提交失败：";
 
 /// Failures that stop an operation until the user looks at it; retrying alone cannot help.
@@ -126,7 +126,8 @@ fn is_review_reason(error: &str) -> bool {
         imap::MOVE_OUTCOME_UNKNOWN,
         imap::MOVE_UNSUPPORTED,
         imap::MOVE_TARGET_UNCLEAR,
-        imap::ARCHIVE_CREATE_FAILED,
+        imap::MOVED_UID_MISSING,
+        imap::ARCHIVE_UNCONFIRMED,
         imap::ARCHIVED_NOT_FOUND,
         imap::CHANGED_FOLDER,
         MISSING_TARGET,
@@ -146,6 +147,9 @@ pub(crate) fn problem_detail(
     let review = db.review_summary(account_id).ok().flatten();
     match (error, review) {
         (_, Some((count, reason))) => (format!("有 {count} 项邮件操作需要你处理：{reason}"), true),
+        (None, None) if pending > 0 && db.waiting_for_qq_folders(account_id).unwrap_or(false) => {
+            (imap::QQ_ARCHIVE_HINT.into(), false)
+        }
         (Some(error), None) => (error, false),
         (None, None) => (format!("有 {pending} 项邮件操作等待提交"), false),
     }
@@ -160,7 +164,10 @@ fn emit_problem(
 ) -> String {
     let (detail, needs_review) = problem_detail(db, account_id, error, pending);
     let needs_reauth = db.account_needs_reauth(account_id).unwrap_or(false);
-    let state = if needs_reauth || needs_review || (pending == 0 && imap::login_reply_code(&detail).is_none()) {
+    // Both clients condense retrying statuses to a count. Keep the QQ setting visible.
+    let state = if needs_reauth || needs_review || detail == imap::QQ_ARCHIVE_HINT
+        || (pending == 0 && imap::login_reply_code(&detail).is_none())
+    {
         "error"
     } else {
         "retrying"
@@ -420,6 +427,24 @@ async fn mail_announced_during_a_sync_is_fetched_by_one_more_sync_right_after() 
     worker.abort();
 }
 
+/// Keep keystrokes durable locally. Only the latest pause in this editor
+/// may release the upload, even if an unrelated sync runs in the meantime.
+pub(crate) fn autosave_draft(app: &AppHandle, db: &Database, req: ComposeRequest) -> Result<String, String> {
+    let account = req.account_id.clone();
+    let token = uuid::Uuid::new_v4();
+    let id = crate::commands::persist_draft_checked(db, req, None, DraftWrite::Autosave(token))?;
+    let (app, db, draft) = (app.clone(), db.clone(), id.clone());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        match db.release_autosave(&draft, token) {
+            Ok(true) => schedule_follow_up(&app, &db, &account, false),
+            Ok(false) => (),
+            Err(error) => tracing::warn!("草稿同步调度失败: {error}"),
+        }
+    });
+    Ok(id)
+}
+
 /// Follow-up work requested by local actions, per account. `true` means the action moved
 /// mail between folders, which needs a pull afterwards; flag changes only need the push.
 static FOLLOW_UPS: LazyLock<std::sync::Mutex<HashMap<String, bool>>> =
@@ -457,11 +482,14 @@ pub fn schedule_follow_up(app: &AppHandle, db: &Database, account_id: &str, move
         });
         // Only IMAP hands out new message numbers when mail moves; there the folders have to
         // be read again. Gmail and Outlook keep their ids, the push alone is enough.
-        if moved_mail && imap_style {
-            let _ = sync_locked(&app, &db, &account_id).await;
-        } else {
-            let _ = push_locked(&app, &db, &account_id).await;
+        if !moved_mail || !imap_style {
+            // Even a flag can need a FETCH if the message just moved.
+            let pushed = push_locked(&app, &db, &account_id).await;
+            if pushed.err().as_deref() != Some(imap::MOVED_UID_PENDING) {
+                return;
+            }
         }
+        let _ = sync_locked(&app, &db, &account_id).await;
     });
 }
 
@@ -497,6 +525,9 @@ async fn push_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         }
         Ok(()) => {
             emit_problem(app, db, account_id, None, pending);
+        }
+        Err(e) if e == imap::MOVED_UID_PENDING => {
+            emit_status(app, account_id, "syncing", e.clone(), pending);
         }
         Err(e) => {
             crate::credentials::invalidate_account_secret(account_id);
@@ -551,8 +582,9 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
             progress(pending_count);
         }
         let written = drain_pending_ops(db, &account, &secret, &mut session, progress).await;
+        let before_pull = db.sync_pending_count(account_id)?;
         emit_status(app, account_id, "syncing", format!("正在同步 {}…", account.email),
-            db.sync_pending_count(account_id)?);
+            before_pull);
         let attachments_dir = app
             .path()
             .app_data_dir()
@@ -620,9 +652,23 @@ async fn sync_locked(app: &AppHandle, db: &Database, account_id: &str) -> Result
         imap::close(session).await;
 
         let n = pulled?;
-        // The pull can confirm a return that the earlier Junk search missed.
+        // FETCH can supply a new UID even when SEARCH was still empty.
+        // Queue a fresh round after this account lock is released. Operations
+        // still in backoff stay queued for the regular background sync.
+        let waiting = matches!(written.as_ref().err().map(String::as_str), Some(imap::MOVED_UID_PENDING | imap::ARCHIVE_PENDING));
+        // A pull can release an entire slot without reducing its size (a
+        // review became pending or a dismissed MOVE released its flags).
+        let unblocked = before_pull > 0 && (written.is_ok() || db.sync_pending_count(account_id)? < before_pull);
+        if before_pull > 0 && uses_imap(&account) && db.list_due_pending_ops(account_id)?.iter()
+            .any(|op| unblocked || waiting || matches!(op.last_error.as_deref(), Some(imap::MOVED_UID_PENDING | imap::ARCHIVE_PENDING)))
+        {
+            schedule_follow_up(app, db, account_id, true);
+        }
         if let Err(error) = written {
-            if error != imap::SPAM_NOT_FOUND || db.count_pending_ops(Some(account_id))? != 0 {
+            let settled = matches!(error.as_str(), imap::SPAM_NOT_FOUND | imap::ARCHIVED_NOT_FOUND | imap::MOVED_UID_MISSING
+                | imap::ARCHIVE_UNCONFIRMED | imap::ARCHIVE_CREATE_FAILED | imap::CHANGED_FOLDER)
+                && db.count_pending_ops(Some(account_id))? == 0;
+            if !waiting && !settled {
                 return Err(error);
             }
         }
@@ -746,11 +792,19 @@ pub(crate) async fn drain_pending_ops(
         // on this session before pulling the intermediate folder contents.
         drain_batch(db, account, secret, session, &mut moves, ops, &mut progress).await?;
     }
-    Ok(())
+    match tokio::time::timeout(Duration::from_secs(180), super::drafts::drain(db, account, secret, session)).await {
+        Ok(Ok(())) => Ok(()),
+        result => {
+            // A timeout or interrupted literal leaves the IMAP command stream ambiguous.
+            session.take();
+            result.unwrap_or_else(|_| Err("草稿同步超时，稍后重试".into()))
+        }
+    }
 }
 
 fn merge_flag_write(batch: &mut MutationOpPayload, next: MutationOpPayload) -> bool {
     if batch.action != next.action
+        || !batch.rebound_uids.is_empty() || !next.rebound_uids.is_empty()
         || !matches!(batch.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered")
         || batch.target_folder_id.is_some()
         || next.target_folder_id.is_some()
@@ -775,8 +829,12 @@ pub(crate) fn restore_destination(db: &Database, account: &Account, folder_id: &
         return Ok(None);
     };
     Ok(match (&account.provider, &account.auth_method) {
-        // Gmail keeps every label of trashed mail but the Inbox one.
-        (ProviderKind::Gmail, AuthMethod::Oauth) => (role == "inbox").then(|| "INBOX".to_owned()),
+        // Trashing removes the mutually exclusive Inbox and Spam labels.
+        (ProviderKind::Gmail, AuthMethod::Oauth) => match role.as_str() {
+            "inbox" => Some("INBOX".to_owned()),
+            "spam" => Some("SPAM".to_owned()),
+            _ => None,
+        },
         // Outlook's own folders are addressed by their well-known names.
         (ProviderKind::Outlook, AuthMethod::Oauth) => match role.as_str() {
             "inbox" => None,
@@ -809,6 +867,7 @@ async fn drain_batch(
         }
         let mut payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json).map_err(|e| e.to_string());
         let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered"));
+        let unarchive = payload.as_ref().is_ok_and(|p| p.action == "unarchive");
         let save_sent = payload.as_ref().is_ok_and(|p| p.action == SAVE_SENT_COPY);
         let server_filed = save_sent && matches!(sent_copy_write(account), DraftWrite::ServerFiledSent);
         let mut group = vec![op];
@@ -856,7 +915,7 @@ async fn drain_batch(
                 Some(id) if payload.action == "notSpam" => {
                     Some(restore_destination(db, account, id)?.ok_or(MISSING_TARGET)?)
                 }
-                Some(id) if payload.action == "unarchive" && account.provider == ProviderKind::Outlook
+                Some(id) if matches!(payload.action.as_str(), "unarchive" | "move") && account.provider == ProviderKind::Outlook
                     && account.auth_method == AuthMethod::Oauth => restore_destination(db, account, id)?,
                 Some(id) if payload.action == "restore" => restore_destination(db, account, id)?,
                 Some(id) => Some(db.remote_folder(&account.id, id)?.ok_or(MISSING_TARGET)?),
@@ -884,21 +943,34 @@ async fn drain_batch(
 
         match res {
             Ok(()) => {
+                let receipt = std::mem::take(&mut moves.receipt);
                 for op in group {
-                    db.complete_pending_op(&op.op_id)?;
+                    db.complete_with_receipt(&op.op_id, &receipt)?;
                 }
                 progress(db.count_pending_ops(Some(&account.id))?);
             }
             Err(error) => {
-                *session = None;
-                *moves = imap::ImapMoveContext::default();
-                let error = if move_started { imap::MOVE_OUTCOME_UNKNOWN.to_owned() } else { error };
+                // Completed SEARCH and LIST commands leave the session usable for FETCH.
+                if move_started || !matches!(error.as_str(), imap::MOVED_UID_PENDING | imap::ARCHIVE_PENDING) {
+                    *session = None;
+                    *moves = imap::ImapMoveContext::default();
+                }
                 let single = group.len() == 1;
+                let error = if move_started {
+                    imap::MOVE_OUTCOME_UNKNOWN.to_owned()
+                } else if error == imap::ARCHIVE_PENDING && group[0].attempt >= 2 {
+                    imap::ARCHIVE_UNCONFIRMED.to_owned()
+                } else if single && !changes_flag && error == imap::MOVED_UID_PENDING && group[0].attempt >= 2 {
+                    if unarchive { imap::ARCHIVED_NOT_FOUND } else { imap::MOVED_UID_MISSING }.to_owned()
+                } else {
+                    error
+                };
                 for op in group {
                     if single && is_review_reason(&error) {
                         db.mark_op_for_review(&op.op_id, &error)?;
                     } else if single && changes_flag && op.attempt >= 4 {
-                        db.mark_op_for_review(&op.op_id, &format!("{FLAG_RETRIES_EXHAUSTED}{error}"))?;
+                        let reason = if error == imap::MOVED_UID_PENDING { imap::MOVED_UID_MISSING } else { &error };
+                        db.mark_op_for_review(&op.op_id, &format!("{FLAG_RETRIES_EXHAUSTED}{reason}"))?;
                     } else if save_sent && op.attempt >= 4 {
                         db.mark_op_for_review(&op.op_id, &format!("服务器发件副本保存失败：{error}"))?;
                     } else {
@@ -1060,11 +1132,17 @@ pub async fn send_message_now(
 
     let mut resp = resp;
     if resp.outcome == SendOutcome::Sent {
-        let mut queued = false;
+        let mut queued = match db.finish_immediate_draft(req) {
+            Ok(removed) => removed,
+            Err(error) => {
+                resp.detail.push_str(&format!("。草稿清理失败: {error}"));
+                false
+            }
+        };
         if account.auth_method != AuthMethod::Oauth {
             let append = matches!(sent_write, DraftWrite::SentCopy);
             match save_local(sent_write) {
-                Ok(()) => queued = append,
+                Ok(()) => queued |= append,
                 Err(err) => resp.detail.push_str(&format!("。本地副本保存失败: {err}")),
             }
         }

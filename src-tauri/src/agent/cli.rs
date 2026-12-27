@@ -207,6 +207,10 @@ pub(super) fn interrupted() -> Failure {
 }
 
 fn call(data: &Path, request: Request) -> Result<Value, Failure> {
+    let read_only = matches!(
+        &request,
+        Request::Accounts | Request::List { .. } | Request::Search { .. } | Request::Read { .. }
+    );
     let bytes = serde_json::to_vec(&RequestFrame {
         version: VERSION,
         request,
@@ -221,6 +225,13 @@ fn call(data: &Path, request: Request) -> Result<Value, Failure> {
             "response_too_large",
             "Use a smaller list limit or a more specific search.",
         ));
+    }
+    if buffer.is_empty() && read_only {
+        // Revoking Agent Access aborts the listener task. A read that connected just
+        // before shutdown can therefore see EOF instead of a protocol response.
+        // Report that state as unavailable. Writes keep transport_error because
+        // their server-side outcome may be unknown and must not be retried blindly.
+        return Err(stopped());
     }
     let result: Value = serde_json::from_slice(&buffer).map_err(|_| interrupted())?;
     if result["apiVersion"] != VERSION || !result["ok"].is_boolean() {

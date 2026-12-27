@@ -74,6 +74,7 @@ const LABEL_COLORS = [
   "#8E4EC6",
   "#E5484D",
   "#0D9488",
+  "",
 ];
 
 const LABEL_MENU_ITEM =
@@ -370,7 +371,9 @@ export function Sidebar({ updater }: { updater: DesktopUpdater }) {
                           void handleSetFolderColor(folder.id, c)
                         }
                         className="w-4 h-4 rounded-full border border-white/20 hover:scale-110 transition-transform"
-                        style={{ background: c }}
+                        title={c || uiText("默认")}
+                        aria-label={c || uiText("默认")}
+                        style={{ background: c || "var(--waftmail-ink-3)" }}
                       />
                     ))}
                   </div>

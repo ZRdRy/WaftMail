@@ -7,8 +7,7 @@
 //! to answer `ok` on stdin:
 //!
 //! 1. `draft-saved`: a new message (its window 新邮件, then named after the subject) typed,
-//!    edited and saved again by the autosave: one draft, in the database only (the app never
-//!    puts drafts on the server).
+//!    edited and saved again by autosave, leaves one draft locally and on IMAP.
 //! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
 //!    text (asked for again, its window comes forward), edited and sent: delivered once, the
 //!    draft gone.
@@ -381,6 +380,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let reopened = with(cx, w, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;
     if reopened.0 != draft_id || !reopened.1.html_body.contains("Third version.") || reopened.1.subject != "Draft lifecycle" {
         return Err(format!("the draft came back as {reopened:?}"));
+    }
+    let continued = with(cx, w, |view, window, cx| {
+        view.type_body(" continued", window, cx);
+        view.current_request(cx).text_body
+    })?;
+    if !continued.trim_end().ends_with("Third version. continued") {
+        return Err(format!("continuing the draft inserted at the wrong caret position: {continued:?}"));
     }
     // The same draft asked for again: its window comes forward, no second one.
     let id = draft_id.clone();

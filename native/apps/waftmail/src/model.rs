@@ -165,7 +165,7 @@ impl ThreadAction {
     pub fn toast_label(self) -> &'static str {
         match self {
             ThreadAction::Archive => "已归档",
-            ThreadAction::Unarchive => "已恢复原位置",
+            ThreadAction::Unarchive => "操作已完成",
             ThreadAction::MoveToInbox => "已移回收件箱",
             ThreadAction::Trash => "已移至废纸篓",
             ThreadAction::Restore => "已恢复到原来的位置",
@@ -584,7 +584,7 @@ impl Mailbox {
             return self.reload_folders();
         }
         for f in self.folders.iter_mut().filter(|f| f.id == folder_id) {
-            f.color = Some(color.to_owned());
+            f.color = (!color.is_empty()).then(|| color.to_owned());
         }
         Ok(())
     }
@@ -719,6 +719,11 @@ impl Mailbox {
     /// sends that queue yet. Returns the error the app would show ("操作未完成：…"), in which
     /// case nothing was changed.
     pub fn apply(&mut self, ids: &[String], action: ThreadAction, folder: &str) -> Result<(), String> {
+        self.apply_with_report(ids, action, folder).map(|_| ())
+    }
+
+    pub fn apply_with_report(&mut self, ids: &[String], action: ThreadAction, folder: &str) -> Result<waftmail_core::RestoreReport, String> {
+        let mut report = waftmail_core::RestoreReport::default();
         if let Some(core) = &self.core {
             use waftmail_core::ThreadChange as C;
             let change = match action {
@@ -736,19 +741,20 @@ impl Mailbox {
                 ThreadAction::Trash => C::Trash,
                 ThreadAction::Restore => C::Restore,
             };
-            core.mutate_threads(ids, change, folder == "spam").map_err(|e| e.message().to_owned())?;
+            let (_, result) = core.mutate_threads_with_report(ids, change, folder == "spam").map_err(|e| e.message().to_owned())?;
             // The counts in the menu bar and on the Dock icon, without waiting for the server.
             crate::system::send(crate::system::SystemEvent::DataChanged);
             // One conversation can return to several folders. list_changed refreshes
             // them from the committed local state, including after a restart.
-            if action == ThreadAction::Unarchive {
-                return Ok(());
+            if matches!(action, ThreadAction::Unarchive | ThreadAction::Restore | ThreadAction::NotSpam) {
+                return Ok(result);
             }
         }
         let mut counted = std::collections::HashSet::new();
         let mut changes: Vec<(String, bool)> = Vec::new();
         for t in self.copies_mut(ids) {
             let was_unread_inbox = t.unread && t.folder == "inbox";
+            let known = t.previous_folder.is_some();
             match action {
                 ThreadAction::Archive => {
                     if !t.archived {
@@ -799,6 +805,10 @@ impl Mailbox {
                     t.archived = t.folder == "archive";
                 }
             }
+            if matches!(action, ThreadAction::Unarchive | ThreadAction::Restore | ThreadAction::NotSpam) {
+                let locations = if known { &mut report.restored } else { &mut report.fallback };
+                locations.insert(if t.folder == "label" { t.folder_id.clone() } else { t.folder.clone() });
+            }
             let is_unread_inbox = t.unread && t.folder == "inbox";
             // Counted once per conversation, from its first copy.
             if counted.insert(t.id.clone()) && was_unread_inbox != is_unread_inbox {
@@ -813,14 +823,10 @@ impl Mailbox {
                 a.unread = if is_unread_inbox { a.unread + 1 } else { a.unread.saturating_sub(1) };
             }
         }
-        Ok(())
+        Ok(report)
     }
 
-    /// `mutateThreads(ids, "move", { targetFolderId })`: files the conversations `ids`, listed
-    /// in `folder`, in another folder of their account, as the app's database does it: the
-    /// conversation leaves the Inbox and keeps its other marks, so one in Trash, Junk, Snoozed,
-    /// Sent or the archive stays listed there. With the mail core the change is written and
-    /// queued for the server like the other actions. Returns the error the app would show.
+    /// File conversations in a folder of their own account and queue the server move.
     pub fn move_threads(&mut self, ids: &[String], folder_id: &str, folder: &str) -> Result<(), String> {
         if let Some(core) = &self.core {
             let change = waftmail_core::ThreadChange::Move { folder_id: folder_id.to_owned() };
@@ -829,13 +835,14 @@ impl Mailbox {
         }
         let mut counted = std::collections::HashSet::new();
         let mut left_unread: Vec<String> = Vec::new();
+        let sent = self.folders.iter().any(|f| f.id == folder_id && f.role == "sent");
         for t in self.copies_mut(ids) {
             t.folder_id = folder_id.to_owned();
-            if t.folder != "inbox" {
-                continue;
-            }
-            t.folder = if t.archived { "archive" } else { "label" }.into();
-            if t.unread && counted.insert(t.id.clone()) {
+            let was_inbox = t.folder == "inbox";
+            t.folder = if sent { "sent" } else { "label" }.into();
+            t.archived = false;
+            t.snooze_until = None;
+            if was_inbox && t.unread && counted.insert(t.id.clone()) {
                 left_unread.push(t.account_id.clone());
             }
         }
@@ -888,6 +895,8 @@ impl Thread {
             "trash"
         } else if t.is_spam || role == "spam" {
             "spam"
+        } else if role == "archive" && t.is_archived {
+            "archive"
         } else if t.snooze_until.is_some() {
             "snoozed"
         } else if t.in_inbox {

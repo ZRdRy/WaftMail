@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { streamAi } from "@/lib/aiStream";
+import type { RestoreReport } from "@/lib/moveTargets";
 import type { UiLanguage } from "@/i18n/languages";
 import type {
   Account,
@@ -215,9 +216,9 @@ export const api = {
   loadInlineImages: (messageId: string, bodyVersion: number, attachmentIds: string[]) =>
     invoke<AttachmentInfo[]>("load_inline_images", { messageId, bodyVersion, attachmentIds }),
   setMessageSpam: (messageId: string, spam: boolean) =>
-    invoke<void>("set_message_spam", { messageId, spam }),
+    invoke<RestoreReport>("set_message_spam", { messageId, spam }),
   undoMessageSpam: (messageId: string) =>
-    invoke<boolean>("undo_message_spam", { messageId }),
+    invoke<RestoreReport | null>("undo_message_spam", { messageId }),
   moveWithUndo: (req: { threadIds: string[]; action: ThreadAction; targetFolderId?: string | null }, spamScope: boolean) =>
     invoke<string>("move_with_undo", { req, spamScope }),
   undoMoves: (tokens: string[]) => invoke<boolean>("undo_moves", { tokens }),
@@ -227,7 +228,7 @@ export const api = {
     targetFolderId?: string | null;
     snoozeUntil?: number | null;
   }, spamScope = false, expectedMessageId?: string) =>
-    invoke<void>("mutate_threads", { req, spamScope, expectedMessageId }),
+    invoke<RestoreReport>("mutate_threads", { req, spamScope, expectedMessageId }),
   /** Removes drafts and leaves the mail they answer alone: one draft, or all in the conversations. */
   discardDrafts: (threadIds: string[], messageId: string | null = null) =>
     invoke<DiscardedDrafts>("discard_drafts", { threadIds, messageId }),
@@ -404,8 +405,8 @@ export const api = {
   clearTranslationCache: () => invoke<number>("clear_translation_cache"),
   stageAttachment: (dataBase64: string) =>
     invoke<StagedAttachment>("stage_attachment", { dataBase64 }),
-  saveDraft: (req: ComposeRequest, notify = true) =>
-    invoke<string>("save_draft", { req, notify }),
+  saveDraft: (req: ComposeRequest, notify = true, autosave = false) =>
+    invoke<string>("save_draft", { req, notify, autosave }),
   queueDelivery: (req: ComposeRequest, delaySeconds: number) =>
     invoke<{ deliveryId: string; sendAt: number }>("queue_delivery", { req, delaySeconds }),
   undoScheduledDelivery: (id: string) => invoke<ComposeRequest | null>("undo_scheduled_delivery", { id }),

@@ -46,17 +46,26 @@ impl Core {
     /// which also announces the change (`waftmail://data-changed`); before that only the
     /// database changes, and the move waits for the next sync.
     pub fn set_message_spam(&self, message_id: &str, spam: bool) -> Result<()> {
+        self.set_message_spam_with_report(message_id, spam).map(|_| ())
+    }
+
+    pub fn set_message_spam_with_report(&self, message_id: &str, spam: bool) -> Result<crate::RestoreReport> {
         if self.mail_started() {
             let app = self.host().clone();
             return Ok(crate::commands::set_message_spam(app.clone(), app.state::<AppState>(), message_id.to_owned(), spam)?);
         }
-        self.database().set_message_spam(message_id, spam)?;
-        Ok(())
+        let mut report = crate::RestoreReport::default();
+        self.database().set_message_spam_with_report(message_id, spam, &mut report)?;
+        Ok(report)
     }
 
     /// `undo_message_spam`: puts a message moved to Junk back where it was, if the undo window
     /// is still open. Whether it was put back.
     pub fn undo_message_spam(&self, message_id: &str) -> Result<bool> {
+        Ok(self.undo_message_spam_with_report(message_id)?.is_some())
+    }
+
+    pub fn undo_message_spam_with_report(&self, message_id: &str) -> Result<Option<crate::RestoreReport>> {
         let app = self.host().clone();
         Ok(crate::commands::undo_message_spam(app.clone(), app.state::<AppState>(), message_id.to_owned())?)
     }

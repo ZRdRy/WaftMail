@@ -386,12 +386,20 @@ impl ComposeWindow {
         };
         view.initial = Some(view.draft_fingerprint(cx));
         // With recipients filled in (a reply) the caret starts in the body; otherwise in To.
-        if view.compose.to.is_empty() {
+        if view.compose.to.is_empty() && !view.compose.start_at_end {
             let handle = view.fields[0].input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         } else {
             let editor = view.editor.clone();
-            editor.update(cx, |e, cx| e.focus(window, cx));
+            let start_at_end = view.compose.start_at_end;
+            editor.update(cx, |e, cx| {
+                if start_at_end {
+                    let (text, _) = e.input_text();
+                    let end = text.len();
+                    e.select_input_range(end..end, window, cx);
+                }
+                e.focus(window, cx);
+            });
         }
         // Not in packaged builds (the `e2e-drivers` feature, Cargo.toml).
         #[cfg(feature = "e2e-drivers")]

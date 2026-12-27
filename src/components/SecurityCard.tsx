@@ -19,6 +19,7 @@ import { confirmMailAction } from "@/lib/mailConfirmation";
 import { securityFindingDetail, securitySummary } from "@/lib/securityText";
 import { ModalDialog } from "@/components/ModalDialog";
 import { useDecisionPhishingHints } from "@/hooks/useDecisionPhishingHints";
+import { restoreTitle } from "@/lib/moveTargets";
 import { useWaftmailSelect, useWaftmailStore } from "@/store/useWaftmailStore";
 import { useJsonStable } from "@/hooks/useJsonStable";
 import { PressButton } from "@/components/motion/PressButton";
@@ -267,7 +268,7 @@ export function SecurityCard({
         cancel: uiText("返回邮件"),
         accept: uiText("移入垃圾邮件"),
       })) return;
-      await api.setMessageSpam(messageId, spam);
+      const report = await api.setMessageSpam(messageId, spam);
       setModalOpen(false);
       if (spam) {
         toast.success(uiText("已将这封邮件移入垃圾邮件"), {
@@ -276,9 +277,11 @@ export function SecurityCard({
             label: uiText("撤销"),
             onClick: async () => {
               try {
-                if (await api.undoMessageSpam(messageId)) {
+                const restored = await api.undoMessageSpam(messageId);
+                if (restored) {
                   await refreshAll();
-                  toast.success(uiText("已恢复原位置"));
+                  const { folders, accounts } = useWaftmailStore.getState();
+                  toast.success(restoreTitle(restored, folders, accounts) ?? uiText("已移出垃圾邮件"));
                 } else {
                   toast.info(uiText("撤销期已结束，可在垃圾邮件中恢复这封邮件。"));
                 }
@@ -289,7 +292,8 @@ export function SecurityCard({
           },
         });
       } else {
-        toast.success(uiText("已移出垃圾邮件"));
+        const { folders, accounts } = useWaftmailStore.getState();
+        toast.success(restoreTitle(report, folders, accounts) ?? uiText("已移出垃圾邮件"));
       }
       await refreshAll();
     } catch (e) {

@@ -109,7 +109,7 @@ pub fn all_presets() -> Vec<ProviderPreset> {
             smtp_port: 465,
             smtp_tls: "tls".into(),
             needs_imap_id: true,
-            auth_hint: "请在 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启服务并填入 16 位授权码（SSL 端口 993 / 465）。".into(),
+            auth_hint: "请在 QQ 邮箱网页版开启 IMAP/SMTP 服务，并填入 16 位授权码（SSL 端口 993 / 465）。".into(),
             capabilities: capabilities_for(&ProviderKind::Qq),
             accent_color: "#12B7F5".into(),
         },

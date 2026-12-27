@@ -3,8 +3,7 @@
 //! this test's IMAP and SMTP servers and works the compose windows as a person would. After
 //! each step it asks this test, which checks what the servers hold:
 //!
-//! - `draft-saved`: a draft typed, edited and saved again: nothing on the servers (the app
-//!   keeps drafts in its database and never APPENDs them to the server's Drafts);
+//! - `draft-saved`: autosave replaces the draft on IMAP without sending it;
 //! - `draft-sent`: the draft reopened and sent: delivered exactly once, with its last text;
 //! - `attachments`: a picked file and a pasted picture arrive byte for byte; the file over
 //!   20 MB and the one removed don't arrive at all;
@@ -14,7 +13,7 @@
 //! - `archived`: the reply went out with In-Reply-To and its conversation moved to Archive;
 //! - `reject-next`, then `retried`: this test refuses the next message; sent again from the
 //!   draft (发送 pressed twice), it is delivered exactly once;
-//! - `windows`: closing two windows at once sent nothing and put nothing on the server;
+//! - `windows`: closing two windows at once sent nothing;
 //! - `saved-and-discarded`: 存草稿 and 舍弃 (and its 撤销) sent nothing either;
 //! - `receive-only`: 发送 and ⌘↩ in a window sending from a 仅收信 account sent nothing
 //!   (turning its sending on in Settings, and off again, follows);
@@ -79,16 +78,22 @@ fn document(seed: u32) -> Vec<u8> {
 fn check(step: &str, imap: &MockImap, smtp: &MockSmtp, report: &[u8], png: &[u8]) -> Vec<String> {
     let mut wrong = Vec::new();
     let sent = smtp.state.lock().unwrap().messages.clone();
-    {
-        // Drafts never go to the server (the app keeps them locally, as the desktop app does).
-        let state = imap.state.lock().unwrap();
-        let appended: Vec<&String> =
-            state.log.iter().filter(|c| c.to_ascii_uppercase().starts_with("APPEND") && c.contains("Drafts")).collect();
-        if !appended.is_empty() {
-            wrong.push(format!("drafts APPENDed to the server: {appended:?}"));
-        }
-        if state.folder("Drafts").is_some_and(|f| !f.messages.is_empty()) {
-            wrong.push("the server's Drafts is not empty".into());
+    if matches!(step, "draft-saved" | "draft-sent") {
+        let started = std::time::Instant::now();
+        loop {
+            let state = imap.state.lock().unwrap();
+            let drafts = &state.folder("Drafts").unwrap().messages;
+            let saved = drafts.len() == 1 && MessageParser::default().parse(&drafts[0].raw)
+                .is_some_and(|msg| msg.body_text(0).is_some_and(|text| text.contains("Second version.")));
+            if (step == "draft-saved" && saved) || (step == "draft-sent" && drafts.is_empty()) {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                wrong.push(format!("{step}: unexpected IMAP drafts ({})", drafts.len()));
+                break;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
     let once = |subject: &str, wrong: &mut Vec<String>| -> Option<SmtpMessage> {

@@ -392,11 +392,15 @@ impl Core {
     /// with [`Core::set_flag`]; after a move the folders are read again. Snooze and unsnooze
     /// stay local, as in the app.
     pub fn mutate_threads(&self, thread_ids: &[String], change: ThreadChange, spam_scope: bool) -> Result<Vec<PendingOp>> {
+        self.mutate_threads_with_report(thread_ids, change, spam_scope).map(|(ops, _)| ops)
+    }
+
+    pub fn mutate_threads_with_report(&self, thread_ids: &[String], change: ThreadChange, spam_scope: bool) -> Result<(Vec<PendingOp>, crate::RestoreReport)> {
         let request = change.request(thread_ids);
-        let ops = self.db.mutate_thread_scope_checked(&request, Some(spam_scope), None)?;
+        let (ops, report) = self.db.mutate_with_report(&request, Some(spam_scope), None)?;
         let moved_mail = !matches!(request.action.as_str(), "read" | "unread" | "star" | "unstar");
         self.push_to_server(&ops, moved_mail);
-        Ok(ops)
+        Ok((ops, report))
     }
 
     /// Move locally and keep the server operation cancellable during the undo toast.
@@ -430,7 +434,21 @@ impl Core {
     /// `save_draft`: stores the compose window's draft (the app's `persist_draft`, as it is) and
     /// returns its id. The app then tells its windows the data changed; the caller does that.
     pub fn save_draft(&self, req: ComposeRequest) -> Result<String> {
-        Ok(crate::commands::persist_draft(&self.db, req, None)?)
+        let account = req.account_id.clone();
+        let id = crate::commands::persist_draft(&self.db, req, None)?;
+        if self.mail_started() {
+            crate::mail::sync::schedule_follow_up(self.host(), &self.db, &account, false);
+        }
+        Ok(id)
+    }
+
+    /// Save locally during composition and coalesce background uploads.
+    pub fn autosave_draft(&self, req: ComposeRequest) -> Result<String> {
+        if self.mail_started() {
+            Ok(crate::mail::sync::autosave_draft(self.host(), &self.db, req)?)
+        } else {
+            self.save_draft(req)
+        }
     }
 
     /// The draft request stored for a message, if it was written in Waft.
@@ -453,6 +471,7 @@ impl Core {
         if !msg.is_draft {
             return Ok(None);
         }
+        let (edit_id, in_reply_to, references) = self.db.draft_edit_info(&msg.account_id, id)?;
         let addresses = |p: Vec<Participant>| p.into_iter().map(|p| p.email).collect();
         Ok(Some(ComposeRequest {
             account_id: msg.account_id,
@@ -462,14 +481,10 @@ impl Core {
             subject: msg.subject,
             html_body: msg.html_body,
             text_body: msg.text_body,
-            in_reply_to: None,
-            references: None,
+            in_reply_to,
+            references,
             thread_id: Some(msg.thread_id),
-            draft_id: Some(if id.contains(":draft:") {
-                id.to_owned()
-            } else {
-                format!("draft:{}", uuid::Uuid::new_v4())
-            }),
+            draft_id: Some(edit_id),
             attachments: Vec::new(),
         }))
     }

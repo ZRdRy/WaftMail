@@ -49,6 +49,7 @@ import {
   Loader2,
   X,
   Inbox,
+  Send,
   Tag,
   RotateCcw,
 } from "lucide-react";
@@ -1056,7 +1057,7 @@ export const ThreadReader = memo(function ThreadReader({
         return;
       const saved = await api.editLocalDraft(msg.id, confirmUncertain);
       if (saved) {
-        openCompose(saved);
+        openCompose({ ...saved, startAtEnd: true });
         return;
       }
       const withBody = await readMessageBody(msg);
@@ -1070,6 +1071,7 @@ export const ThreadReader = memo(function ThreadReader({
         htmlBody: withBody.htmlBody,
         threadId: msg.threadId,
         draftId: msg.id.includes(":draft:") ? msg.id : null,
+        startAtEnd: true,
       });
     } catch (e) {
       toast.error(uiDiagnostic(e));
@@ -1485,7 +1487,7 @@ export const ThreadReader = memo(function ThreadReader({
                             ? Inbox
                             : option.destination.kind === "archive"
                               ? Archive
-                              : Tag;
+                              : option.destination.kind === "sent" ? Send : Tag;
                         return (
                           <DropdownMenu.Item
                             key={option.key}

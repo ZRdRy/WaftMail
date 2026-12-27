@@ -87,7 +87,7 @@
   "smtpPort": 465,
   "smtpTls": "tls",
   "needsImapId": true,
-  "authHint": "请在 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启服务并填入 16 位授权码（SSL 端口 993 / 465）。",
+  "authHint": "请在 QQ 邮箱网页版开启 IMAP/SMTP 服务，并填入 16 位授权码（SSL 端口 993 / 465）。",
   "capabilities": {
    "labels": false,
    "threading": "references",

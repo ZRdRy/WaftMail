@@ -483,7 +483,7 @@ impl Core {
         Ok(commands::dismiss_review_op(self.host().state::<AppState>(), op_id.to_owned())?)
     }
 
-    /// `retry_review_flag`: tries a stopped read/star change again.
+    /// Retry a recoverable operation selected in account settings.
     pub fn retry_review_flag(&self, op_id: &str) -> Result<()> {
         self.mail_ready()?;
         let app = self.host().clone();

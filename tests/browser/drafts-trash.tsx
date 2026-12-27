@@ -129,7 +129,20 @@ export function mount() {
         const entry = letters.find((item) => item.summary.id === args.threadId);
         return entry ? structuredClone(entry) : null;
       }
-      case "mutate_threads": return mutate(args.req!);
+      case "mutate_threads": {
+        const request = args.req!;
+        mutate(request);
+        const restored: string[] = [];
+        const fallback: string[] = [];
+        if (request.action === "restore") {
+          for (const id of request.threadIds) {
+            const origin = origins.get(id);
+            if (origin) restored.push(origin.inInbox ? "inbox" : projects.id);
+            else fallback.push("inbox");
+          }
+        }
+        return { restored, fallback };
+      }
       case "move_with_undo": return moveWithUndo(args.req!);
       case "undo_moves": return undoMoves(args.tokens!);
       case "discard_drafts": {

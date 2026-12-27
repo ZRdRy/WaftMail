@@ -93,7 +93,7 @@ use app::{ai, translate};
 use shim::http;
 
 pub use app::models;
-pub use app::db::TrashItem;
+pub use app::db::{RestoreReport, TrashItem};
 pub use app::security::LinkPreview;
 
 /// Keep new Gmail sign-ins off until Google approves the requested scopes.

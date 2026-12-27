@@ -323,6 +323,8 @@ pub fn run() {
                                     });
                                 if let Err(e) = db.finish_delivery(&id, &result) {
                                     tracing::error!("保存投递状态失败: {e}");
+                                } else if result.outcome != models::SendOutcome::Uncertain {
+                                    mail::sync::schedule_follow_up(&app, &db, &req.account_id, false);
                                 }
                                 main_window::announce_delivery(&app, &result);
                                 let _ = app.emit("waftmail://data-changed", ());

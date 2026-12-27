@@ -10,7 +10,7 @@
 //!   the body, laid out by the reader's own code (`app/thread_reader.rs`). While the flow shows,
 //!   the reader state holds the card's conversation (`selected`), opened without being marked
 //!   read; the Inbox's own open conversation is kept aside and given back when the flow ends.
-//! - **完成 (E)** and **稍后 (L)** are `stepFlow`: archived without a toast, or snoozed with one,
+//! - **归档 (E)** and **稍后 (L)** are `stepFlow`: archived without a toast, or snoozed with one,
 //!   then counted in 今日已处理. Delete (⌫), star (S), read (U), move (V), reply (R) and translate
 //!   (T) act on the card as `mutateThreads` and the reader's actions do. AI 回复 (I) opens the
 //!   reader's AiReplyPopover above its button (app/ai_reply.rs).
@@ -63,7 +63,7 @@ pub(crate) fn bind_keys(cx: &mut App, list: &str) {
 /// A card's exit and each half of the switch between the Inbox and the flow
 /// (`{ duration: 0.16, ease: EASE_APPLE }`).
 const EXIT: Duration = Duration::from_millis(160);
-/// `@max-[560px]`: 完成 and 稍后 keep only their icons and keys below this container width.
+/// `@max-[560px]`: 归档 and 稍后 keep only their icons and keys below this container width.
 const NARROW: f32 = 560.;
 /// `@max-3xl` (48rem): AI 回复, 翻译 and 回复 too.
 const NARROW_3XL: f32 = 768.;
@@ -1157,7 +1157,7 @@ impl WaftApp {
     }
 
     /// The bar at the bottom (`waftmail-glass waftmail-flow-actions`, `rounded-full p-1.5`):
-    /// 完成, 稍后 | AI 回复, 翻译, 回复 | star, delete, each with its key.
+    /// 归档, 稍后 | AI 回复, 翻译, 回复 | star, delete, each with its key.
     fn flow_actions(&self, current: &Thread, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme();
         let lang = self.lang;
@@ -1181,9 +1181,9 @@ impl WaftApp {
             .pl(px(12.))
             .pr(px(8.))
             .child(icon("archive", 16., WHITE))
-            .when(!narrow, |d| d.child(lang.t("完成")))
+            .when(!narrow, |d| d.child(lang.t("归档")))
             .child(key_cap(t, "E", true))
-            .tooltip(tip(lang.t("完成")))
+            .tooltip(tip(lang.t("归档")))
             .tooltip_show_delay(delay)
             .on_mouse_down(MouseButton::Left, keep_press)
             .on_click({
@@ -1454,7 +1454,7 @@ mod tests {
     #[test]
     fn every_text_is_translated() {
         let texts = [
-            "(无主题)", "今天已处理 {0} 封邮件。保持从容与专注。", "今日已处理", "原文", "取消星标", "回复", "复制", "完成", "封",
+            "(无主题)", "今天已处理 {0} 封邮件。保持从容与专注。", "今日已处理", "原文", "取消星标", "回复", "复制", "归档", "封",
             "已复制", "已屏蔽 {0} 张远程图片", "待处理已清空", "星标", "显示原文", "显示这封邮件的图片", "未知发件人",
             "查看会话中其他有风险提示的邮件", "正在加载邮件…", "移至废纸篓", "稍后", "翻译", "翻译失败", "翻译设置", "翻译邮件",
             "返回收件箱", "逐封处理 · 还剩", "验证码 {0} 已复制", "AI 回复", "撤销", "已设稍后提醒",
@@ -1467,7 +1467,7 @@ mod tests {
                 // ja.json and zh-Hant.json have them.
                 let same = match lang {
                     Lang::Ja => ["原文"].as_slice(),
-                    Lang::ZhHant => ["原文", "完成", "封", "返回收件箱"].as_slice(),
+                    Lang::ZhHant => ["原文", "封", "返回收件箱"].as_slice(),
                     _ => [].as_slice(),
                 };
                 if !same.contains(&text) {

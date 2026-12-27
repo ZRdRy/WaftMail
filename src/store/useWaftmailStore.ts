@@ -5,7 +5,7 @@ import { clearSanitizeCache } from "@/lib/emailSanitizer";
 import { clearDarkHtmlCache } from "@/lib/darkFormatter";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import { threadsInListOrder } from "@/lib/threadSelection";
-import { destinationName, rememberMoveTarget, type MoveDestination } from "@/lib/moveTargets";
+import { destinationName, inSent, rememberMoveTarget, restoreTitle, type MoveDestination, type RestoreReport } from "@/lib/moveTargets";
 import { jsonEqual } from "@/lib/jsonEqual";
 import { perfMark } from "@/lib/perf";
 import { effectiveTriageFilter } from "@/lib/triage";
@@ -316,10 +316,10 @@ let composeIntent = 0;
 
 const ACTION_LABELS: Record<ThreadAction, string> = {
   archive: "已归档",
-  unarchive: "已恢复原位置",
+  unarchive: "操作已完成",
   moveToInbox: "已移回收件箱",
   trash: "已移至废纸篓",
-  restore: "已恢复到原来的位置",
+  restore: "操作已完成",
   spam: "已标记为垃圾邮件",
   notSpam: "已移出垃圾邮件",
   read: "已标记为已读",
@@ -1382,6 +1382,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const refreshAfterCommit = () => get().refreshAll().catch(() => {
       toast.error(uiText("操作已保存，刷新邮箱失败"));
     });
+    let report: RestoreReport | undefined;
     const commit = async () => {
       try {
         if (discarding) {
@@ -1393,7 +1394,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
           moveTokens.push(token);
           return true;
         }
-        await api.mutateThreads({
+        report = await api.mutateThreads({
           threadIds,
           action,
           targetFolderId: opts?.targetFolderId ?? null,
@@ -1510,7 +1511,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const undo = UNDO_ACTION[action];
       const message = action === "snooze" && opts?.snoozeUntil
         ? uiText("将于 {0} 回到收件箱", new Date(opts.snoozeUntil).toLocaleString(getUiLanguage(), { dateStyle: "medium", timeStyle: "short" }))
-        : uiText(ACTION_LABELS[action] || "操作已完成");
+        : restoreTitle(report, get().folders, get().accounts) ?? uiText(ACTION_LABELS[action] || "操作已完成");
       toast.success(message, {
         action: undo
           ? {
@@ -1554,11 +1555,11 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const name = destinationName(destination);
 
     const calls: Array<{ ids: string[]; action: ThreadAction; targetFolderId?: string }> = [];
-    if (destination.kind === "folder") {
+    if (destination.kind === "folder" || destination.kind === "sent") {
       const byFolder = new Map<string, string[]>();
       for (const t of targets) {
         const folderId = destination.folderIds[t.accountId];
-        if (!folderId || t.folderId === folderId) continue;
+        if (!folderId || (destination.kind === "sent" ? inSent(t) : t.folderId === folderId)) continue;
         byFolder.set(folderId, [...(byFolder.get(folderId) ?? []), t.id]);
       }
       for (const [folderId, ids] of byFolder) {

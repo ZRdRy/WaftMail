@@ -418,8 +418,12 @@ where
     if let Some(error) = first_error {
         return Err(format!("未完整同步 {failed_folders} 个文件夹：{error}"));
     }
-    if !pending_folders.is_empty() && remote_folders.iter().any(|f| f.role == "spam") {
-        db.reconcile_spam_returns(account_id, &names)?;
+    if !pending_folders.is_empty() {
+        let roles = remote_folders.iter().map(|f| f.role).collect::<Vec<_>>();
+        db.reconcile_imap_returns(account_id, &names, &roles)?;
+        if roles.iter().filter(|role| **role == "archive").count() == 1 {
+            db.resume_waiting_archives(account_id)?;
+        }
     }
     if gmail_ids {
         if let Err(error) = db.share_cached_gmail_bodies(account_id) {
@@ -461,7 +465,10 @@ async fn checked_mail_command(
             .await.map_err(|_| "IMAP 邮件读取超时")?.map_err(|e| e.to_string())?
             .ok_or("读取 IMAP 邮件时连接已关闭")?;
         match response.parsed() {
-            Response::Done { tag: done, status, .. } if *done == tag => return Ok(*status == Status::Ok),
+            Response::Done { tag: done, status, .. } if *done == tag => {
+                consume(response.parsed());
+                return Ok(*status == Status::Ok);
+            }
             Response::Data { status: Status::Bye, .. } => return Err("读取 IMAP 邮件时连接已关闭".into()),
             other => consume(other),
         }
@@ -1021,46 +1028,130 @@ async fn move_mode(session: &mut ImapSession) -> Result<MoveMode, String> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MoveReceipt {
+    pub epoch: u32,
+    pub next: u32,
+    // Original queue coordinates -> server-assigned UIDVALIDITY and UID.
+    pub mapped: std::collections::HashMap<(String, i64), (u32, u32)>,
+}
+
+pub(crate) struct MovedCopy {
+    pub id: String,
+    pub epoch: u32,
+    pub min_uid: u32,
+    pub uid: u32,
+    pub handoff: Option<(String, String)>,
+    pub ambiguous: bool,
+}
+
+fn quoted_mailbox(name: &str) -> Result<String, String> {
+    if name.contains(['\r', '\n', '\0']) {
+        return Err(MOVE_TARGET_UNCLEAR.into());
+    }
+    Ok(format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+async fn destination_boundary(session: &mut ImapSession, destination: &str) -> Result<MoveReceipt, String> {
+    let mut receipt = MoveReceipt::default();
+    let query = format!("STATUS {} (UIDVALIDITY UIDNEXT)", quoted_mailbox(destination)?);
+    let ok = checked_mail_command(session, &query, |response| {
+        if let Response::MailboxData(MailboxDatum::Status { mailbox, status }) = response {
+            if same_mailbox(mailbox, destination) {
+                for attribute in status {
+                    match attribute {
+                        imap_proto::StatusAttribute::UidValidity(epoch) => receipt.epoch = *epoch,
+                        imap_proto::StatusAttribute::UidNext(next) => receipt.next = *next,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }).await?;
+    if ok && receipt.epoch > 0 && receipt.next > 0 { Ok(receipt) } else { Ok(MoveReceipt::default()) }
+}
+
+// COPYUID can be tagged (COPY) or untagged (MOVE). Bound range expansion by
+// the request size and reject partial, duplicate or unrelated mappings.
+fn expand_uids(set: &[imap_proto::rfc4315::UidSetMember], limit: usize) -> Option<Vec<u32>> {
+    use imap_proto::rfc4315::UidSetMember::{Uid, UidRange};
+    let mut result = Vec::new();
+    for item in set {
+        match item {
+            Uid(uid) => result.push(*uid),
+            UidRange(range) => result.extend(range.clone().take(limit + 1 - result.len())),
+        }
+        if result.len() > limit { return None; }
+    }
+    (result.len() == limit && !result.contains(&0)).then_some(result)
+}
+
+type CopyUids = std::collections::HashMap<u32, (u32, u32)>;
+
 async fn move_uids(
     session: &mut ImapSession,
     uid_set: &str,
     destination: &str,
     mode: MoveMode,
-) -> Result<(), String> {
-    match mode {
-        MoveMode::Native => session.uid_mv(uid_set, destination).await,
-        MoveMode::CopyWithUidPlus => {
-            session.uid_copy(uid_set, destination).await.map_err(|e| e.to_string())?;
-            session
-                .run_command_and_check_ok(&format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)"))
-                .await
-                .map_err(|e| e.to_string())?;
-            session
-                .run_command_and_check_ok(&format!("UID EXPUNGE {uid_set}"))
-                .await
+) -> Result<CopyUids, String> {
+    let command = match mode { MoveMode::Native => "MOVE", MoveMode::CopyWithUidPlus => "COPY" };
+    let query = format!("UID {command} {uid_set} {}", quoted_mailbox(destination)?);
+    let requested: std::collections::HashSet<u32> = uid_set.split(',').filter_map(|uid| uid.parse().ok()).collect();
+    let mut mapped = CopyUids::new();
+    let mut invalid = false;
+    let ok = checked_mail_command(session, &query, |response| {
+        let outcome = match response {
+            Response::Done { outcome, .. } | Response::Data { status: Status::Ok, outcome } => outcome,
+            _ => return,
+        };
+        let Some(imap_proto::ResponseCode::CopyUid(epoch, from, to)) = &outcome.code else { return };
+        let n = requested.len();
+        let (Some(from), Some(to)) = (expand_uids(from, n), expand_uids(to, n)) else {
+            invalid = true;
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (src, dst) in from.into_iter().zip(to) {
+            if *epoch == 0 || !requested.contains(&src) || !seen.insert(dst) || mapped.insert(src, (*epoch, dst)).is_some() {
+                invalid = true;
+            }
         }
+    }).await?;
+    if !ok || invalid { return Err(MOVE_OUTCOME_UNKNOWN.into()); }
+    if matches!(mode, MoveMode::CopyWithUidPlus) {
+        session.run_command_and_check_ok(&format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)"))
+            .await.map_err(|e| e.to_string())?;
+        session.run_command_and_check_ok(&format!("UID EXPUNGE {uid_set}"))
+            .await.map_err(|e| e.to_string())?;
     }
-    .map_err(|e| e.to_string())
+    Ok(mapped)
 }
 
 pub(crate) const CHANGED_FOLDER: &str = "邮件目录版本无法核实，旧操作已暂停。请在刷新后对目标邮件重新操作，并在设置的邮箱页关闭旧操作。";
 pub(crate) const MOVE_UNSUPPORTED: &str = "此邮箱暂不支持安全移动邮件，请在网页版邮箱处理。";
 pub(crate) const MOVE_TARGET_UNCLEAR: &str = "无法确认唯一的系统文件夹，移动已暂停。";
+pub(crate) const ARCHIVE_PENDING: &str = "正在等待服务器更新归档文件夹列表。";
+pub(crate) const QQ_ARCHIVE_HINT: &str = "QQ 邮箱未返回归档文件夹。请在网页版打开「设置 → 账号与安全 → 安全设置」，在「收取选项」中勾选「收取我的文件夹」，保存后同步。";
+pub(crate) const ARCHIVE_UNCONFIRMED: &str = "无法确认服务器上的归档文件夹。请刷新邮箱后重新提交归档。";
+// Persisted by previous versions before any MOVE was sent.
 pub(crate) const ARCHIVE_CREATE_FAILED: &str = "邮箱服务器上没有归档文件夹，自动创建也没有成功，归档已暂停。";
 /// Name of the folder created on servers that offer no archive folder of their own.
 const ARCHIVE_FOLDER_NAME: &str = "Archive";
 /// Remembers that folder per account: servers may file it under a parent of their choosing.
 const CREATED_ARCHIVE_SCOPE: &str = "imap_created_archive";
+pub(crate) const MOVED_UID_MISSING: &str = "多次同步后仍找不到移动后的邮件，请核对服务器上的邮件位置。";
+pub(crate) const MOVED_UID_PENDING: &str = "正在等待服务器同步移动后的邮件。";
 pub(crate) const ARCHIVED_NOT_FOUND: &str = "没有在归档文件夹里找到要移回的邮件，请到归档文件夹里手动移回。";
 pub(crate) const SPAM_NOT_FOUND: &str = "无法在垃圾邮件中查找要恢复的邮件";
 pub(crate) const MOVE_OUTCOME_UNKNOWN: &str = "移动结果未核实。请先检查原文件夹和目标文件夹，再处理这条操作。";
 
 #[derive(Default)]
 pub(crate) struct ImapMoveContext {
+    pub receipt: MoveReceipt,
     folders: Option<Vec<RemoteFolder>>,
     mode: Option<MoveMode>,
     /// The folder currently selected on the session and the UIDVALIDITY it reported.
-    selected: Option<(String, Option<i64>)>,
+    selected: Option<(String, i64)>,
 }
 
 /// Save a copy of a confirmed SMTP delivery in the account's server Sent folder.
@@ -1114,6 +1205,9 @@ pub(crate) async fn apply_imap_action(
     moves: &mut ImapMoveContext,
     move_started: &mut bool,
 ) -> Result<(), String> {
+    if !payload.rebound_uids.is_empty() {
+        return Err(MOVED_UID_PENDING.into());
+    }
     if payload.remote_uids.is_empty() {
         return Ok(());
     }
@@ -1127,10 +1221,20 @@ pub(crate) async fn apply_imap_action(
         "answered" => Some(r"+FLAGS.SILENT (\Answered)"),
         _ => None,
     };
-    let destination = match action {
+    // A rapid Archive → Junk → Not Junk can queue the return before the first
+    // LIST. Resolve the local ARCHIVE placeholder against the live account.
+    let returning_to_archive = if matches!(action, "notSpam" | "restore" | "unarchive") {
+        match payload.target_folder_id.as_deref() {
+            Some(id) => db.restore_target(account_id, id)?.is_some_and(|(_, role)| role == "archive"),
+            None => false,
+        }
+    } else {
+        false
+    };
+    let destination = match if returning_to_archive { "archive" } else { action } {
         "move" => Some(target.ok_or(MOVE_TARGET_UNCLEAR)?),
         "notSpam" | "restore" | "unarchive" => Some(target.unwrap_or("INBOX")),
-        "trash" | "spam" | "archive" => {
+        role @ ("trash" | "spam" | "archive") => {
             if moves.folders.is_none() {
                 moves.folders = Some(account_folders(session, db, account_id).await?);
             }
@@ -1139,11 +1243,15 @@ pub(crate) async fn apply_imap_action(
                 let before = moves.folders.take().unwrap_or_default();
                 moves.folders = Some(create_archive_folder(session, db, account_id, &before).await?);
             }
-            let mut candidates = moves.folders.iter().flatten().filter(|folder| folder.role == action);
+            let mut candidates = moves.folders.iter().flatten().filter(|folder| folder.role == role);
             let folder = candidates.next().ok_or(MOVE_TARGET_UNCLEAR)?;
             if candidates.next().is_some() {
                 return Err(MOVE_TARGET_UNCLEAR.into());
             }
+            // Another action may run before the first pull. Bind the handoff
+            // to the listed server path, including Junk and Deleted Messages.
+            db.upsert_catalog_folder(account_id, &folder.display_name(), &folder.remote_name,
+                role, None, 6, Some(true), None)?;
             Some(folder.remote_name.as_str())
         }
         _ => None,
@@ -1157,9 +1265,50 @@ pub(crate) async fn apply_imap_action(
         None
     };
 
+    let moved = db.moved_imap_sources(account_id, payload)?;
+    let mut relocated = std::collections::BTreeMap::<String, Vec<_>>::new();
+    let mut originals = std::collections::HashMap::new();
     let mut by_folder: std::collections::BTreeMap<&str, Vec<i64>> = std::collections::BTreeMap::new();
-    for (folder, uid) in &payload.remote_uids {
-        by_folder.entry(folder.as_str()).or_default().push(*uid);
+    for key @ (folder, uid) in &payload.remote_uids {
+        if !moved.contains_key(key) {
+            by_folder.entry(folder.as_str()).or_default().push(*uid);
+        }
+    }
+    for (original, (source, copy)) in moved {
+        relocated.entry(source).or_default().push((original, copy));
+    }
+    // A confirmed MOVE can become searchable later than its tagged OK. Resolve
+    // every such UID before the first write, even for multi-folder threads.
+    let mut resolved_epochs = std::collections::BTreeMap::new();
+    for (source, copies) in &relocated {
+        if destination.is_some_and(|target| same_mailbox(source, target)) {
+            continue;
+        }
+        moves.selected = None;
+        let lookups = copies.iter().map(|(_, copy)| copy).collect::<Vec<_>>();
+        // A round trip can end in the same named folder with a new epoch.
+        // Only COPYUID can replace the original version for every UID here.
+        // Mixed batches still have to validate all untouched original UIDs.
+        let original_epoch = if by_folder.contains_key(source.as_str()) {
+            Some(*payload.uid_validities.get(source).ok_or(CHANGED_FOLDER)?)
+        } else if lookups.iter().any(|c| c.uid == 0) {
+            let original = payload.uid_validities.get(source).copied();
+            // All originals moved. STATUS may already describe a new mailbox
+            // version, but without COPYUID only FETCH can bind the new copy.
+            if original.is_some_and(|old| lookups.iter().any(|c| c.epoch > 0 && i64::from(c.epoch) != old)) {
+                return Err(MOVED_UID_PENDING.into());
+            }
+            original
+        } else {
+            None
+        };
+        let (epoch, found) = locate_moved_uids(session, db, source, &lookups, original_epoch).await?;
+        moves.selected = Some((source.clone(), epoch));
+        resolved_epochs.insert(source.as_str(), epoch);
+        for ((original, _), uid) in copies.iter().zip(found) {
+            originals.insert((source.clone(), i64::from(uid)), original.clone());
+            by_folder.entry(source).or_default().push(i64::from(uid));
+        }
     }
     // Mail restored before a sync has read it in the Trash (or taken back out of the archive
     // before it was read there) is still listed in the folder it came from, under a number the
@@ -1169,35 +1318,39 @@ pub(crate) async fn apply_imap_action(
         // Marking a run of messages read (or starred) queues one operation per conversation,
         // usually all in the same folder. The folder selected for the previous flag change
         // is still selected, with the version it reported then, so it is not selected again.
-        // Anything that moves mail always selects its folder afresh.
+        // A relocated UID has just been looked up on a fresh SELECT.
+        let expected = resolved_epochs.get(folder).or_else(|| payload.uid_validities.get(folder))
+            .copied().filter(|epoch| *epoch > 0).ok_or(CHANGED_FOLDER)?;
         let validity = match &moves.selected {
-            Some((name, validity)) if flags.is_some() && name == folder => *validity,
+            Some((name, validity)) if name == folder && (flags.is_some() || resolved_epochs.contains_key(folder)) => *validity,
             _ => {
                 moves.selected = None;
-                let selected = session.select(folder).await.map_err(|e| e.to_string())?;
-                let validity = selected.uid_validity.map(i64::from);
+                let required = flags.is_none().then_some(expected);
+                let validity = i64::from(select_move_folder(session, folder, required).await?);
                 moves.selected = Some((folder.to_owned(), validity));
                 validity
             }
         };
-        let expected = payload.uid_validities.get(folder).copied().ok_or(CHANGED_FOLDER)?;
-        if expected == 0 || validity != Some(expected) {
+        if validity != expected {
             return Err(CHANGED_FOLDER.into());
         }
         if let Some(flags) = flags {
             let mut uids = uids;
             uids.sort_unstable();
             uids.dedup();
-            for batch in uids.chunks(200) {
-                let uid_set = batch.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-                session.run_command_and_check_ok(&format!("UID STORE {uid_set} {flags}"))
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
+            store_flags(session, &uids, flags).await?;
         } else if let (Some(destination), Some(mode)) = (destination, mode) {
             let uid_set = uids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             if same_mailbox(destination, folder) {
-                not_yet_read_there |= action == "restore";
+                // A confirmed trash MOVE is already resolved through moved_imap_sources.
+                // If the source still names the destination, a header-only search
+                // in Trash could pick up an unrelated, older copy.
+                if action == "restore" {
+                    let here = checked_uid_search(session, &format!("UID {uid_set}")).await?;
+                    if !here.is_some_and(|found| uids.iter().all(|uid| u32::try_from(*uid).is_ok_and(|n| found.contains(&n)))) {
+                        return Err(MOVED_UID_PENDING.into());
+                    }
+                }
                 // Without Message-IDs there is nothing to look for (operations queued before
                 // they were noted). Mail that never left the folder is where it should be.
                 if matches!(action, "unarchive" | "notSpam") && !payload.rfc_message_ids.is_empty() {
@@ -1208,16 +1361,32 @@ pub(crate) async fn apply_imap_action(
                 continue;
             }
             // A disconnect or restart after the first write cannot safely be replayed.
-            if !*move_started && !db.mark_op_for_review(op_id, MOVE_OUTCOME_UNKNOWN)? {
-                return Ok(());
+            if !*move_started {
+                moves.receipt = destination_boundary(session, destination).await?;
+                if !db.claim_imap_move(account_id, op_id, destination, &moves.receipt)? {
+                    return Ok(());
+                }
             }
             *move_started = true;
-            move_uids(session, &uid_set, destination, mode).await?;
+            for (uid, mapped) in move_uids(session, &uid_set, destination, mode).await? {
+                let key = (folder.to_owned(), i64::from(uid));
+                moves.receipt.mapped.insert(originals.remove(&key).unwrap_or(key), mapped);
+            }
         }
     }
     // An owned name: the folder list the search reads next is part of the same context.
     if let (true, Some(destination), Some(mode)) = (not_yet_read_there, destination.map(str::to_owned), mode) {
         restore_by_message_id(session, db, account_id, op_id, payload, &destination, mode, moves, move_started).await?;
+    }
+    Ok(())
+}
+
+async fn store_flags(session: &mut ImapSession, uids: &[i64], flags: &str) -> Result<(), String> {
+    for batch in uids.chunks(200) {
+        let uid_set = batch.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        session.run_command_and_check_ok(&format!("UID STORE {uid_set} {flags}"))
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1228,8 +1397,7 @@ fn same_mailbox(a: &str, b: &str) -> bool {
 }
 
 /// Finds mail in the Trash (or, taken back out of the archive, there) by its Message-ID and
-/// moves it to `destination`. For each message it moves as many copies as were asked for, the
-/// ones that got there last: an older copy that was deleted or archived before stays there.
+/// moves it to the destination only when there is a unique match.
 #[allow(clippy::too_many_arguments)]
 async fn restore_by_message_id(
     session: &mut ImapSession,
@@ -1259,35 +1427,145 @@ async fn restore_by_message_id(
         return Ok(());
     }
     moves.selected = None;
-    session.select(&folder).await.map_err(|e| e.to_string())?;
-    let mut wanted = std::collections::BTreeMap::<&str, usize>::new();
-    for id in &payload.rfc_message_ids {
-        *wanted.entry(id.trim()).or_default() += 1;
+    let epoch = select_move_folder(session, &folder, None).await?;
+    // With no acknowledged handoff the local checkpoint is a conservative
+    // lower bound. Never move a pre-existing copy found by header alone.
+    let (version, next) = db.imap_search_boundary(account_id, &folder)?;
+    if version != 0 && version != i64::from(epoch) {
+        return Err(CHANGED_FOLDER.into());
     }
-    let mut found = std::collections::BTreeSet::new();
-    for (id, copies) in wanted {
-        // Anything that could end the quoted string early is not a Message-ID a server
-        // would have stored.
-        if id.is_empty() || id.contains(['"', '\\', '\r', '\n']) {
-            continue;
-        }
-        let mut matches: Vec<u32> = checked_uid_search(session, &format!(r#"HEADER Message-ID "{id}""#)).await?
-            .ok_or(missing)?
-            .into_iter()
-            .collect();
-        matches.sort_unstable_by(|a, b| b.cmp(a));
-        found.extend(matches.into_iter().take(copies));
-    }
+    let min_uid = u32::try_from(next).map_err(|_| CHANGED_FOLDER)?;
+    let copies = payload.rfc_message_ids.iter().map(|id| MovedCopy {
+        id: id.clone(), epoch, min_uid, uid: 0, handoff: None, ambiguous: false,
+    }).collect::<Vec<_>>();
+    let found = find_moved_uids(session, db, &copies.iter().collect::<Vec<_>>(), epoch, missing).await?;
     if found.is_empty() {
         // 撤销 said nothing yet; the user has to know that the mail stayed in the archive.
         return if role == "trash" { Ok(()) } else { Err(missing.into()) };
     }
-    if !*move_started && !db.mark_op_for_review(op_id, MOVE_OUTCOME_UNKNOWN)? {
-        return Ok(());
+    if !*move_started {
+        moves.receipt = destination_boundary(session, destination).await?;
+        if !db.claim_imap_move(account_id, op_id, destination, &moves.receipt)? {
+            return Ok(());
+        }
     }
     *move_started = true;
     let uid_set = found.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    move_uids(session, &uid_set, destination, mode).await
+    let mapped = move_uids(session, &uid_set, destination, mode).await?;
+    for (original, uid) in payload.remote_uids.iter().zip(found) {
+        if let Some(target) = mapped.get(&uid) {
+            moves.receipt.mapped.insert(original.clone(), *target);
+        }
+    }
+    Ok(())
+}
+
+// A SELECT immediately after MOVE may lack UIDVALIDITY or report a stale
+// version. Retry only the read, never the MOVE or a write using an old UID.
+async fn select_move_folder(
+    session: &mut ImapSession, folder: &str, expected: Option<i64>,
+) -> Result<u32, String> {
+    // Only a positive, conflicting version proves that the UID cannot be
+    // used. Missing metadata can recover via the bounded pull/rebind path.
+    let mut failure = MOVED_UID_PENDING;
+    for delay in [0, 150, 350] {
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        let selected = session.select(folder).await.map_err(|e| e.to_string())?;
+        if let Some(epoch) = selected.uid_validity.filter(|v| *v > 0) {
+            if expected.is_none_or(|wanted| wanted == i64::from(epoch)) {
+                return Ok(epoch);
+            }
+            failure = CHANGED_FOLDER;
+        }
+    }
+    Err(failure.into())
+}
+
+async fn locate_moved_uids(
+    session: &mut ImapSession, db: &Database, folder: &str, copies: &[&MovedCopy], original_epoch: Option<i64>,
+) -> Result<(i64, Vec<u32>), String> {
+    let mut epoch = original_epoch;
+    for copy in copies.iter().filter(|copy| copy.epoch > 0) {
+        let version = i64::from(copy.epoch);
+        if epoch.replace(version).is_some_and(|other| other != version) {
+            return Err(CHANGED_FOLDER.into());
+        }
+    }
+    for delay in [0, 150, 350] {
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        let current = select_move_folder(session, folder, epoch).await?;
+        epoch = Some(i64::from(current));
+        let found = find_moved_uids(session, db, copies, current, MOVED_UID_PENDING).await?;
+        if found.len() == copies.len() {
+            return Ok((i64::from(current), found));
+        }
+    }
+    Err(MOVED_UID_PENDING.into())
+}
+
+// IMAP HEADER searches are case-insensitive substring matches. Verify the
+// actual header without setting Seen before using a search hit for a write.
+async fn matches_message_id(session: &mut ImapSession, uid: u32, id: &str) -> Result<bool, String> {
+    let query = format!("UID FETCH {uid} (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])");
+    let expected = id.trim_start_matches('<').trim_end_matches('>');
+    let mut matched = false;
+    let ok = checked_mail_command(session, &query, |response| {
+        let Response::Fetch(_, attrs) = response else { return };
+        if !attrs.iter().any(|attr| matches!(attr, AttributeValue::Uid(value) if *value == uid)) {
+            return;
+        }
+        for attr in attrs {
+            if let AttributeValue::BodySection { data: Some(body), .. } = attr {
+                matched = MessageParser::default().parse(body.as_ref())
+                    .is_some_and(|message| message.message_id() == Some(expected));
+            }
+        }
+    }).await?;
+    Ok(ok && matched)
+}
+
+async fn find_moved_uids(
+    session: &mut ImapSession, db: &Database, copies: &[&MovedCopy], epoch: u32, missing: &str,
+) -> Result<Vec<u32>, String> {
+    let mut found = Vec::with_capacity(copies.len());
+    let mut seen = std::collections::HashSet::new();
+    for copy in copies {
+        if copy.epoch != 0 && copy.epoch != epoch { return Err(CHANGED_FOLDER.into()); }
+        if copy.ambiguous { return Err(MOVED_UID_PENDING.into()); }
+        if copy.uid > 0 {
+            // A retained STATUS boundary means COPYUID was inconsistent.
+            if copy.min_uid > 0 { return Err(MOVED_UID_PENDING.into()); }
+            if !seen.insert(copy.uid) { return Err(MOVED_UID_PENDING.into()); }
+            found.push(copy.uid);
+            continue;
+        }
+        let id = copy.id.trim();
+        // Anything that could end the quoted string early is not a Message-ID a server
+        // would have stored.
+        if id.is_empty() || id.contains(['"', '\\', '\r', '\n']) {
+            return Err(missing.into());
+        }
+        let mut matches = checked_uid_search(session, &format!(r#"HEADER Message-ID "{id}""#)).await?
+            .ok_or(missing)?
+            .into_iter()
+            .filter(|uid| *uid > 0 && *uid >= copy.min_uid);
+        let Some(uid) = matches.next() else { return Ok(Vec::new()) };
+        if matches.next().is_some() {
+            if let Some((message, target)) = &copy.handoff {
+                db.mark_ambiguous_move(message, target)?;
+            }
+            return Err(MOVED_UID_PENDING.into());
+        }
+        if !seen.insert(uid) || !matches_message_id(session, uid, id).await? {
+            return Err(MOVED_UID_PENDING.into());
+        }
+        found.push(uid);
+    }
+    Ok(found)
 }
 
 /// Decodes RFC 3501 Modified UTF-7 folder names (e.g. `&XfJT0ZAB-` -> `已删除`)
@@ -1409,6 +1687,39 @@ impl RemoteFolder {
         self.role != "label" || self.special_use
     }
 
+    fn archive_parts(&self) -> (Option<&str>, &str) {
+        let name = self.decoded_name.as_str();
+        let parts = match self.delimiter.as_deref().filter(|d| !d.is_empty()) {
+            Some(delimiter) => name.rsplit_once(delimiter),
+            None => name.rsplit_once(['/', '.']),
+        };
+        parts.map_or((None, name), |(parent, leaf)| (Some(parent), leaf))
+    }
+
+    fn qq_root(name: &str) -> bool {
+        matches!(name.to_ascii_lowercase().as_str(),
+            "其他文件夹" | "其它文件夹" | "我的文件夹" | "其他資料夾" | "其它資料夾" | "我的資料夾"
+            | "other folders" | "my folders" | "inbox")
+    }
+
+    fn qq_archive_candidate(&self) -> bool {
+        let (parent, leaf) = self.decoded_name.rsplit_once('/').map_or_else(
+            || self.archive_parts(), |(root, name)| (Some(root), name));
+        parent.is_none_or(Self::qq_root) && (infer_folder_role(leaf, &[]) == "archive"
+            || matches!(leaf, "归档邮件" | "歸檔" | "已歸檔" | "歸檔郵件"))
+    }
+
+    // Keep the exact wire spelling and separator of a listed sibling.
+    fn qq_archive_sibling(&self) -> Option<String> {
+        let separator = if self.remote_name.contains('/') {
+            "/"
+        } else {
+            self.delimiter.as_deref().filter(|s| !s.is_empty())?
+        };
+        let (root, _) = self.remote_name.split_once(separator)?;
+        Self::qq_root(&decode_mutf7(root)).then(|| format!("{root}{separator}{ARCHIVE_FOLDER_NAME}"))
+    }
+
     fn display_name(&self) -> String {
         localized_folder_name(&self.decoded_name, self.role, self.delimiter.as_deref())
     }
@@ -1471,12 +1782,13 @@ async fn list_remote_folders(session: &mut ImapSession) -> Result<Vec<RemoteFold
         let decoded_name = decode_mutf7(&remote_name);
         let explicit = server_folder_role(&decoded_name, attrs);
         let role = explicit.unwrap_or_else(|| {
-            // Dovecot can expose cPanel's Sent mailbox inside the INBOX namespace.
-            let inbox_sent = delimiter.as_deref()
+            // Dovecot can expose special mailboxes inside the INBOX namespace.
+            delimiter.as_deref()
                 .and_then(|sep| decoded_name.split_once(sep))
-                .is_some_and(|(parent, leaf)| parent.eq_ignore_ascii_case("INBOX")
-                    && infer_folder_role(leaf, &[]) == "sent");
-            if inbox_sent { "sent" } else { infer_folder_role(&decoded_name, attrs) }
+                .filter(|(parent, _)| parent.eq_ignore_ascii_case("INBOX"))
+                .map(|(_, leaf)| infer_folder_role(leaf, &[]))
+                .filter(|role| matches!(*role, "sent" | "drafts"))
+                .unwrap_or_else(|| infer_folder_role(&decoded_name, attrs))
         });
         folders.push(RemoteFolder {
             remote_name,
@@ -1528,6 +1840,89 @@ fn encode_mutf7(name: &str) -> String {
     encoded
 }
 
+pub(super) async fn draft_folder(session: &mut ImapSession, db: &Database, account: &str) -> Result<(String, i64), String> {
+    let mut folders = list_remote_folders(session).await?;
+    if !folders.iter().any(|f| f.role == "drafts" || infer_folder_role(&f.decoded_name, &[]) == "drafts") {
+        // New IMAP mailboxes may contain only INBOX. Re-list even if a second
+        // client raced CREATE, and only use a confirmed Drafts folder.
+        let _ = session.create("Drafts").await;
+        folders = list_remote_folders(session).await?;
+    }
+    let mut drafts = folders.iter().filter(|f| f.role == "drafts");
+    let folder = drafts.next().ok_or("服务器未列出草稿箱，草稿已保存在本机")?;
+    if drafts.next().is_some() {
+        return Err("无法确认唯一的服务器草稿箱，草稿已保存在本机".into());
+    }
+    let selected = session.select(&folder.remote_name).await.map_err(|e| e.to_string())?;
+    let epoch = selected.uid_validity.filter(|v| *v > 0).ok_or(CHANGED_FOLDER)?;
+    db.upsert_folder(account, &folder.display_name(), &folder.remote_name, "drafts", None, 5)?;
+    Ok((folder.remote_name.clone(), i64::from(epoch)))
+}
+
+pub(super) async fn draft_uid(session: &mut ImapSession, id: &str) -> Result<Option<u32>, String> {
+    let query = format!(r#"HEADER Message-ID "{id}""#);
+    let matches = checked_uid_search(session, &query).await?.unwrap_or_default();
+    let mut found = None;
+    for uid in matches {
+        if matches_message_id(session, uid, id).await? && found.replace(uid).is_some() {
+            return Err("服务器存在多份相同版本的草稿".into());
+        }
+    }
+    if found.is_some() { return Ok(found); }
+    // Some servers do not index newly appended drafts immediately, or do
+    // not implement HEADER search. Read headers without setting Seen.
+    let mut duplicate = false;
+    let query = "UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])";
+    let ok = checked_mail_command(session, query, |response| {
+        let Response::Fetch(_, attrs) = response else { return };
+        let uid = attrs.iter().find_map(|a| match a {
+            AttributeValue::Uid(uid) if *uid > 0 => Some(*uid),
+            _ => None,
+        });
+        let Some(uid) = uid else { return };
+        for attr in attrs {
+            if let AttributeValue::BodySection { data: Some(body), .. } = attr {
+                if MessageParser::default().parse(body.as_ref()).is_some_and(|m| m.message_id() == Some(id.trim_matches(['<','>']))) {
+                    duplicate |= found.replace(uid).is_some_and(|other| other != uid);
+                }
+            }
+        }
+    }).await?;
+    if !ok || duplicate { return Err("无法核对唯一的服务器草稿".into()); }
+    Ok(found)
+}
+
+pub(super) async fn draft_bytes(session: &mut ImapSession, uid: u32) -> Result<Vec<u8>,String> {
+    let range = uid.to_string();
+    let mut stream = session.uid_fetch(&range, "(UID BODY.PEEK[])").await.map_err(|e|e.to_string())?;
+    let mut raw = None;
+    while let Some(row) = stream.next().await {
+        let fetch = row.map_err(|e|e.to_string())?;
+        if fetch.uid == Some(uid) {
+            if let Some(bytes) = fetch.body() {
+                raw = Some(bytes.to_vec());
+            }
+        }
+    }
+    raw.ok_or_else(|| "服务器尚未返回新草稿的编号".into())
+}
+
+pub(super) async fn remove_draft_uid(session: &mut ImapSession, uid: u32) -> Result<(),String> {
+    let caps = session.capabilities().await.map_err(|e| e.to_string())?;
+    if !(caps.has_str("UIDPLUS") || caps.has_str("IMAP4rev2")) {
+        if caps.has_str("MOVE") {
+            let folders = list_remote_folders(session).await?;
+            let trash: Vec<_> = folders.iter().filter(|f| f.role == "trash").collect();
+            if let [folder] = trash.as_slice() {
+                let cmd = format!("UID MOVE {uid} {}", quoted_mailbox(&folder.remote_name)?);
+                return session.run_command_and_check_ok(&cmd).await.map_err(|e| e.to_string());
+            }
+        }
+        return Err("服务器不支持单独清理旧草稿，请在网页邮箱核对".into());
+    }
+    expunge_one(session, uid).await
+}
+
 pub(crate) async fn purge_uid(session: &mut ImapSession, remote: &str, validity: i64, uid: u32) -> Result<(), String> {
     let caps = session.capabilities().await.map_err(|e| e.to_string())?;
     if !(caps.has_str("UIDPLUS") || caps.has_str("IMAP4rev2")) {
@@ -1541,6 +1936,10 @@ pub(crate) async fn purge_uid(session: &mut ImapSession, remote: &str, validity:
     if uid == 0 || validity <= 0 || selected.uid_validity.map(i64::from) != Some(validity) {
         return Err(CHANGED_FOLDER.into());
     }
+    expunge_one(session, uid).await
+}
+
+async fn expunge_one(session: &mut ImapSession, uid: u32) -> Result<(), String> {
     // A plain EXPUNGE would also remove messages flagged by another client.
     session.run_command_and_check_ok(&format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"))
         .await.map_err(|e| e.to_string())?;
@@ -1636,6 +2035,14 @@ pub(crate) async fn edit_folder(
 }
 
 /// The server's folders, with the archive folder Waftmail created earlier counted as such.
+fn is_qq_account(db: &Database, account_id: &str) -> Result<bool, String> {
+    Ok(db.get_account(account_id)?.is_some_and(|a| {
+        let host = a.server_config.imap_host.trim().trim_end_matches('.');
+        matches!(a.provider, crate::models::ProviderKind::Qq | crate::models::ProviderKind::ExmailQq)
+            || host.eq_ignore_ascii_case("imap.qq.com") || host.eq_ignore_ascii_case("imap.exmail.qq.com")
+    }))
+}
+
 async fn account_folders(
     session: &mut ImapSession,
     db: &Database,
@@ -1644,7 +2051,70 @@ async fn account_folders(
     let mut folders = list_remote_folders(session).await?;
     let created = db.get_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE)?;
     adopt_created_archive(&mut folders, created.as_deref());
+    // QQ puts CREATE "Archive" below its own namespace. A new installation
+    // has no remembered path. Never adopt an arbitrary user's Project/Archive.
+    if !folders.iter().any(|f| f.role == "archive") && is_qq_account(db, account_id)? {
+        // Prefer LIST. A mailbox missing from LIST must answer STATUS by its exact name.
+        let cached = db.imap_archive_names(account_id)?;
+        let mut known = folders.iter().filter(|f| !f.is_system() && cached.contains(&f.remote_name));
+        let path = match (known.next(), known.next()) {
+            (Some(folder), None) => Some(folder.remote_name.clone()),
+            (None, None) => {
+                let mut candidates = folders.iter().filter(|f| !f.is_system() && f.qq_archive_candidate());
+                match (candidates.next(), candidates.next()) {
+                    (Some(folder), None) => Some(folder.remote_name.clone()),
+                    (None, None) => {
+                        let remembered = created.as_ref().or_else(|| cached.iter().next().filter(|_| cached.len() == 1));
+                        discover_qq_archive(session, &mut folders, remembered).await?
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(path) = path {
+            adopt_created_archive(&mut folders, Some(&path));
+            db.set_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE, &path)?;
+        }
+    }
     Ok(folders)
+}
+
+// STATUS is read-only and does not change the selected source mailbox. Only
+// use an exact, positive UIDVALIDITY response, never a bare tagged OK.
+async fn discover_qq_archive(
+    session: &mut ImapSession,
+    folders: &mut Vec<RemoteFolder>,
+    remembered: Option<&String>,
+) -> Result<Option<String>, String> {
+    let mut paths = vec![ARCHIVE_FOLDER_NAME.to_owned(), encode_mutf7("其他文件夹/Archive")];
+    paths.extend(folders.iter().filter_map(RemoteFolder::qq_archive_sibling));
+    paths.extend(remembered.cloned());
+    paths.sort();
+    paths.dedup();
+    let mut confirmed = Vec::new();
+    for remote in paths {
+        if folders.iter().any(|f| f.remote_name == remote) {
+            continue;
+        }
+        let status = tokio::time::timeout(std::time::Duration::from_secs(15),
+            session.status(&remote, "(UIDVALIDITY)")).await.map_err(|_| "IMAP 文件夹列表超时")?;
+        match status {
+            Ok(mailbox) if mailbox.uid_validity.is_some_and(|epoch| epoch > 0) => confirmed.push(remote),
+            Ok(_) | Err(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)) => {}
+            Err(error) => return Err(format!("读取目录失败: {error}")),
+        }
+    }
+    // Read both if more than one is accessible. The normal MOVE guard requires
+    // exactly one archive and will ask for review instead of choosing for us.
+    let unique = confirmed.first().filter(|_| confirmed.len() == 1).cloned();
+    for remote_name in confirmed {
+        folders.push(RemoteFolder {
+            decoded_name: decode_mutf7(&remote_name), remote_name,
+            delimiter: None, role: "archive", server_role: false, special_use: false,
+        });
+    }
+    Ok(unique)
 }
 
 fn adopt_created_archive(folders: &mut [RemoteFolder], created: Option<&str>) {
@@ -1654,7 +2124,7 @@ fn adopt_created_archive(folders: &mut [RemoteFolder], created: Option<&str>) {
     }
     if let Some(folder) = folders
         .iter_mut()
-        .find(|folder| folder.remote_name == created && folder.role == "label")
+        .find(|folder| folder.remote_name == created && !folder.is_system())
     {
         folder.role = "archive";
     }
@@ -1669,46 +2139,72 @@ async fn create_archive_folder(
     account_id: &str,
     before: &[RemoteFolder],
 ) -> Result<Vec<RemoteFolder>, String> {
+    // Ambiguous LIST matches stay visible as ordinary folders. Creating a
+    // third one cannot establish which one the user meant.
+    if is_qq_account(db, account_id)? {
+        let cached = db.imap_archive_names(account_id)?;
+        let mut candidates = before.iter().filter(|f| {
+            !f.is_system() && (cached.contains(&f.remote_name) || f.qq_archive_candidate())
+        });
+        if candidates.nth(1).is_some() {
+            return Err(MOVE_TARGET_UNCLEAR.into());
+        }
+    }
+    // A prior CREATE may be acknowledged before LIST exposes its result.
+    // Do not issue another CREATE while that account is waiting for it.
+    if db.waiting_for_archive(account_id)? {
+        return Err(ARCHIVE_PENDING.into());
+    }
     let created = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         session.create(ARCHIVE_FOLDER_NAME),
     )
     .await
     .map_err(|_| "IMAP 创建归档文件夹超时")?;
-    let mut after = list_remote_folders(session).await?;
-    let remote_name = if let Some(folder) = after.iter().find(|folder| folder.role == "archive") {
-        // A top-level "Archive" is recognised by its name alone, as is one another client made.
-        if created.is_err() {
-            return Ok(after);
+    let already_exists = matches!(&created, Err(async_imap::error::Error::No(detail))
+        if detail.to_ascii_uppercase().contains("[ALREADYEXISTS]"));
+    for delay in [0, 200, 600] {
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
-        folder.remote_name.clone()
-    } else {
-        if created.is_err() {
-            return Err(ARCHIVE_CREATE_FAILED.into());
-        }
-        let mut appeared = after.iter_mut().filter(|folder| {
-            folder.role == "label"
-                && !before.iter().any(|old| old.remote_name == folder.remote_name)
-                && folder
-                    .decoded_name
-                    .rsplit(['/', '.'])
-                    .next()
-                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(ARCHIVE_FOLDER_NAME))
-        });
-        let (Some(folder), None) = (appeared.next(), appeared.next()) else {
-            return Err(ARCHIVE_CREATE_FAILED.into());
+        let mut after = account_folders(session, db, account_id).await?;
+        let mut archives = after.iter().filter(|f| f.role == "archive");
+        let remote_name = if let Some(folder) = archives.next() {
+            if archives.next().is_some() {
+                return Err(MOVE_TARGET_UNCLEAR.into());
+            }
+            folder.remote_name.clone()
+        } else if created.is_ok() {
+            let mut appeared = after.iter_mut().filter(|folder| {
+                !folder.is_system() && folder.archive_parts().1.eq_ignore_ascii_case(ARCHIVE_FOLDER_NAME)
+                    && !before.iter().any(|old| old.remote_name == folder.remote_name)
+            });
+            let Some(folder) = appeared.next() else { continue };
+            if appeared.next().is_some() {
+                return Err(MOVE_TARGET_UNCLEAR.into());
+            }
+            folder.role = "archive";
+            folder.remote_name.clone()
+        } else {
+            continue;
         };
-        db.set_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE, &folder.remote_name)?;
-        folder.role = "archive";
-        folder.remote_name.clone()
-    };
-    // Clients that show only subscribed folders should list it as well.
-    let _ = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        session.subscribe(&remote_name),
-    )
-    .await;
-    Ok(after)
+        if infer_folder_role(&decode_mutf7(&remote_name), &[]) != "archive" {
+            db.set_sync_cursor(account_id, CREATED_ARCHIVE_SCOPE, &remote_name)?;
+        }
+        if created.is_ok() {
+            // Clients that show only subscribed folders should list it as well.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                session.subscribe(&remote_name),
+            ).await;
+        }
+        return Ok(after);
+    }
+    if created.is_ok() || already_exists {
+        Err(ARCHIVE_PENDING.into())
+    } else {
+        Err(ARCHIVE_UNCONFIRMED.into())
+    }
 }
 
 fn resolve_folder_roles(folders: &mut [RemoteFolder]) {
@@ -1756,7 +2252,7 @@ fn infer_folder_role(remote_name: &str, attrs: &[NameAttribute<'_>]) -> &'static
         .unwrap_or(&lower);
     match name {
         "sent" | "sent mail" | "sent items" | "sent messages" | "已发送" | "已发送邮件" => "sent",
-        "draft" | "drafts" | "草稿" | "草稿箱" => "drafts",
+        "draft" | "drafts" | "draft messages" | "草稿" | "草稿箱" | "草稿匣" => "drafts",
         "trash" | "bin" | "deleted" | "deleted items" | "deleted messages" | "已删除" | "已删除邮件" | "废纸篓" => "trash",
         "junk" | "junk mail" | "junk email" | "spam" | "bulk mail" | "垃圾邮件" | "垃圾箱" => "spam",
         "archive" | "archives" | "all mail" | "归档" | "已归档" => "archive",
@@ -2493,8 +2989,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_pull_settles_only_confirmed_not_spam_returns_during_backoff() {
-        for case in ["missing", "wrong message", "still in junk", "partial", "returned"] {
+    async fn a_full_pull_settles_only_confirmed_returns_during_backoff() {
+        for case in ["missing", "wrong message", "still in junk", "partial", "returned", "legacy", "unarchive", "review"] {
             let db = Database::open_in_memory().unwrap();
             let account = crate::perf_tests::add_account(&db, "retry-spam");
             sync_two_messages(&db, &account, ["", ""], || {}).await;
@@ -2503,17 +2999,27 @@ mod tests {
             let act = |action: &str| db.mutate_threads(&crate::models::ThreadMutationRequest {
                 thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
             }).unwrap().remove(0);
-            db.complete_pending_op(&act("spam").op_id).unwrap();
-            let op = act("notSpam");
-            db.fail_pending_op(&op.op_id, "无法在垃圾邮件中查找要恢复的邮件").unwrap();
+            let archive = matches!(case, "unarchive" | "review");
+            db.complete_pending_op(&act(if archive { "archive" } else { "spam" }).op_id).unwrap();
+            let op = act(if archive { "unarchive" } else { "notSpam" });
+            if case == "unarchive" {
+                act("star");
+            }
+            if case == "review" {
+                db.mark_op_for_review(&op.op_id, super::ARCHIVED_NOT_FOUND).unwrap();
+            } else {
+                let reason = if case == "legacy" { super::SPAM_NOT_FOUND } else { super::MOVED_UID_PENDING };
+                db.fail_pending_op(&op.op_id, reason).unwrap();
+            }
             assert!(db.list_due_pending_ops(&account).unwrap().is_empty());
 
             // The original UID 1 is gone. A matching new UID must be in the
             // Inbox, with no copy left in Junk, before we retire the retry.
             let (session, server) = folder_session(move |command| match command {
+                "LIST \"\" *" if archive => ("* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Archive) \"/\" \"Archive\"\r\n".into(), "OK"),
                 "LIST \"\" *" => ("* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Junk) \"/\" \"Junk\"\r\n".into(), "OK"),
                 cmd if cmd.starts_with("EXAMINE ") => {
-                    let junk = cmd.contains("Junk");
+                    let junk = cmd.contains("Junk") || cmd.contains("Archive");
                     if junk && case == "partial" { return (String::new(), "NO"); }
                     let exists = if junk { case == "still in junk" } else { case != "missing" };
                     (format!("* {} EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 4] next\r\n", usize::from(exists)), "OK")
@@ -2531,7 +3037,18 @@ mod tests {
                 || async { Err("unexpected reconnect".into()) }, |_| {}).await;
             server.await.unwrap();
             assert_eq!(pulled.is_ok(), case != "partial", "{case}: {pulled:?}");
-            assert_eq!(db.sync_pending_count(&account).unwrap(), i64::from(case != "returned"), "{case}");
+            let returned = matches!(case, "returned" | "legacy" | "unarchive" | "review");
+            if case == "unarchive" {
+                let due = db.list_due_pending_ops(&account).unwrap();
+                assert_eq!(due.len(), 1);
+                let star: super::MutationOpPayload = serde_json::from_str(&due[0].payload_json).unwrap();
+                assert_eq!(star.action, "star");
+                assert_eq!(star.remote_uids, [("INBOX".to_owned(), 3)]);
+            }
+            assert_eq!(db.sync_pending_count(&account).unwrap(), i64::from(!returned || case == "unarchive"), "{case}");
+            if returned {
+                assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 1, "{case}");
+            }
         }
     }
 
@@ -2636,6 +3153,220 @@ mod tests {
         assert_eq!(decode_mutf7("&g0l6P3ux-"), "草稿箱");
         assert_eq!(decode_mutf7("A&-B"), "A&B");
         assert_eq!(decode_mutf7("INBOX"), "INBOX");
+    }
+
+    #[tokio::test]
+    async fn qq_system_folders_only_explains_the_pause_until_archive_is_visible() {
+        let db = Database::open_in_memory().unwrap();
+        let template = crate::perf_tests::add_account(&db, "template");
+        let mut config = db.get_account(&template).unwrap().unwrap();
+        let account = "qq-hidden".to_owned();
+        config.id = account.clone();
+        config.email = "qq-hidden@example.invalid".into();
+        config.provider = crate::models::ProviderKind::Qq;
+        db.insert_account(&config).unwrap();
+        db.ensure_default_folders(&account).unwrap();
+        sync_two_messages(&db, &account, ["", ""], || {}).await;
+        let rows = db.list_threads(Some(&account), "inbox", None, false, false, 50, None).unwrap();
+        let archive = |subject: &str| {
+            let thread = rows.iter().find(|t| t.subject == subject).unwrap();
+            db.mutate_threads(&crate::models::ThreadMutationRequest {
+                thread_ids: vec![thread.id.clone()], action: "archive".into(), target_folder_id: None, snooze_until: None,
+            }).unwrap().remove(0)
+        };
+        let op = archive("s1");
+        db.fail_pending_op(&op.op_id, ARCHIVE_PENDING).unwrap();
+        let detail = crate::mail::sync::problem_detail(&db, &account, None, 1);
+        assert!(detail.0.contains("设置 → 账号与安全 → 安全设置"), "{detail:?}");
+        assert!(detail.0.contains("收取选项"), "{detail:?}");
+        db.mark_op_for_review(&op.op_id, ARCHIVE_UNCONFIRMED).unwrap();
+        assert!(db.review_summary(&account).unwrap().unwrap().1.contains("我的文件夹"));
+        assert!(db.sync_review_items().unwrap()[0].reason.contains("我的文件夹"));
+        let unknown = archive("s2");
+        db.mark_op_for_review(&unknown.op_id, MOVE_OUTCOME_UNKNOWN).unwrap();
+        sync_two_messages(&db, &account, ["", ""], || {}).await;
+        assert!(db.list_due_pending_ops(&account).unwrap().is_empty());
+
+        let (session, server) = folder_session(|command| {
+            let data = match command {
+                "LIST \"\" *" => "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Archive\r\n",
+                "EXAMINE \"INBOX\"" => "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 3] next\r\n",
+                "EXAMINE \"Archive\"" => "* 0 EXISTS\r\n* OK [UIDVALIDITY 9] epoch\r\n* OK [UIDNEXT 1] next\r\n",
+                _ if command.starts_with("UID FETCH") => "* 1 FETCH (UID 1 FLAGS ())\r\n* 2 FETCH (UID 2 FLAGS ())\r\n",
+                "LOGOUT" => "* BYE bye\r\n",
+                _ => "",
+            };
+            (data.into(), "OK")
+        }).await;
+        sync_session(session, &db, &account, "self@example.invalid", Path::new("."), false,
+            || async { Err("unexpected reconnect".into()) }, |_| {}).await.unwrap();
+        server.await.unwrap();
+        let review = db.sync_review_items().unwrap();
+        assert_eq!(review[0].reason, ARCHIVE_UNCONFIRMED);
+        assert!(review[0].retryable);
+        assert!(!review[1].retryable);
+        assert_eq!(db.retry_review_op(&op.op_id).unwrap(), Some((account.clone(), true)));
+        let due = db.list_due_pending_ops(&account).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].op_id, op.op_id);
+        assert_eq!(db.sync_review_items().unwrap()[0].id, unknown.op_id);
+    }
+
+    #[tokio::test]
+    async fn qq_multiple_archive_paths_do_not_create_or_move() {
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "qq-ambiguous");
+        let mut config = db.get_account(&account).unwrap().unwrap();
+        config.server_config.imap_host = "imap.qq.com".into();
+        db.insert_account(&config).unwrap();
+        sync_two_messages(&db, &account, ["", ""], || {}).await;
+        let thread = db.list_threads(Some(&account), "inbox", None, false, false, 50, None).unwrap().remove(0);
+        let op = db.mutate_threads(&crate::models::ThreadMutationRequest {
+            thread_ids: vec![thread.id], action: "archive".into(), target_folder_id: None, snooze_until: None,
+        }).unwrap().remove(0);
+        let (mut session, server) = folder_session(|command| match command {
+            "LIST \"\" *" => ("* LIST () \"/\" INBOX\r\n* LIST () \"/\" \"My Folders/Archive\"\r\n* LIST () \"/\" \"Other Folders/Archive\"\r\n".into(), "OK"),
+            _ => (String::new(), "NO"),
+        }).await;
+        let payload = serde_json::from_str(&op.payload_json).unwrap();
+        let result = apply_imap_action(&mut session, &db, &account, &op.op_id, &payload, None,
+            &mut ImapMoveContext::default(), &mut false).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert_eq!(commands, ["LIST \"\" *"]);
+        assert_eq!(result.unwrap_err(), MOVE_TARGET_UNCLEAR);
+    }
+
+    #[tokio::test]
+    async fn qq_archive_status_uses_only_the_accounts_listed_namespace() {
+        let db = Database::open_in_memory().unwrap();
+        for (id, root, separator) in [("first", "我的文件夹", "."), ("second", "其它文件夹", "/")] {
+            let account = crate::perf_tests::add_account(&db, id);
+            let mut config = db.get_account(&account).unwrap().unwrap();
+            config.server_config.imap_host = "imap.qq.com".into();
+            db.insert_account(&config).unwrap();
+            let prefix = format!("{}{separator}", encode_mutf7(root));
+            let expected = format!("{prefix}Archive");
+            let target = expected.clone();
+            let (mut session, server) = folder_session(move |command| match command {
+                "LIST \"\" *" => (format!("* LIST () \"{separator}\" \"{prefix}Test\"\r\n* LIST () \"/\" Projects/Test\r\n"), "OK"),
+                _ if command.starts_with("STATUS ") && command.contains(&target) =>
+                    (format!("* STATUS \"{target}\" (UIDVALIDITY 9)\r\n"), "OK"),
+                _ => (String::new(), "NO"),
+            }).await;
+            let folders = account_folders(&mut session, &db, &account).await.unwrap();
+            drop(session);
+            let commands = server.await.unwrap();
+            assert!(!commands.iter().any(|command| command.contains("Projects/Archive")));
+            let archives = folders.iter().filter(|f| f.role == "archive").map(|f| &f.remote_name).collect::<Vec<_>>();
+            assert_eq!(archives, [&expected], "{commands:?}");
+            assert_eq!(db.get_sync_cursor(&account, CREATED_ARCHIVE_SCOPE).unwrap(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn qq_archive_missing_from_list_is_read_and_written_through_one_confirmed_path() {
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "qq-status");
+        let mut config = db.get_account(&account).unwrap().unwrap();
+        config.server_config.imap_host = "imap.qq.com".into();
+        db.insert_account(&config).unwrap();
+        sync_two_messages(&db, &account, ["", ""], || {}).await;
+        let thread = db.list_threads(Some(&account), "inbox", None, false, false, 50, None)
+            .unwrap().into_iter().find(|t| t.subject == "s1").unwrap().id;
+        let op = db.mutate_threads(&crate::models::ThreadMutationRequest {
+            thread_ids: vec![thread], action: "archive".into(), target_folder_id: None, snooze_until: None,
+        }).unwrap().remove(0);
+        let path = "&UXZO1mWHTvZZOQ-/Archive";
+        let mut archive = false;
+        let (mut session, server) = folder_session(move |command| {
+            let data = match command {
+                "LIST \"\" *" => "* LIST () \"/\" INBOX\r\n* LIST () \"/\" \"&UXZO1mWHTvZZOQ-/Test\"\r\n".into(),
+                "CAPABILITY" => "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n".into(),
+                _ if command.starts_with("STATUS ") && command.contains(path) =>
+                    format!("* STATUS \"{path}\" (UIDVALIDITY 9)\r\n"),
+                _ if command.starts_with("STATUS ") || command.starts_with("CREATE ") => return (String::new(), "NO"),
+                _ if command.starts_with("SELECT ") => "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n".into(),
+                _ if command.starts_with("EXAMINE ") => {
+                    archive = command.contains(path);
+                    let (count, epoch) = if archive { (2, 9) } else if command.contains("INBOX") { (1, 7) } else { (0, 8) };
+                    format!("* {count} EXISTS\r\n* OK [UIDVALIDITY {epoch}] epoch\r\n* OK [UIDNEXT 4] next\r\n")
+                }
+                _ if command.contains("BODY.PEEK") => {
+                    let mut rows = String::new();
+                    for uid in command.split_whitespace().nth(2).unwrap().split(',') {
+                        let body = format!("From: a <a@example.invalid>\r\nSubject: s{uid}\r\nMessage-ID: <queued-{uid}@example.invalid>\r\n\r\nBody {uid}\r\n");
+                        rows += &format!("* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n{body})\r\n", body.len());
+                    }
+                    rows
+                }
+                _ if command.starts_with("UID FETCH") && archive => "* 1 FETCH (UID 1 FLAGS ())\r\n* 2 FETCH (UID 3 FLAGS ())\r\n".into(),
+                _ if command.starts_with("UID FETCH") => "* 1 FETCH (UID 2 FLAGS ())\r\n".into(),
+                "LOGOUT" => "* BYE bye\r\n".into(),
+                _ => String::new(),
+            };
+            (data, "OK")
+        }).await;
+        let payload = serde_json::from_str(&op.payload_json).unwrap();
+        apply_imap_action(&mut session, &db, &account, &op.op_id, &payload, None,
+            &mut ImapMoveContext::default(), &mut false).await.unwrap();
+        db.complete_pending_op(&op.op_id).unwrap();
+        sync_session(session, &db, &account, "self@example.invalid", Path::new("."), false,
+            || async { Err("unexpected reconnect".into()) }, |_| {}).await.unwrap();
+        let commands = server.await.unwrap();
+        assert!(!commands.iter().any(|c| c.starts_with("CREATE ")));
+        assert!(commands.contains(&format!("UID MOVE 1 \"{path}\"")));
+        assert!(commands.contains(&format!("EXAMINE \"{path}\"")));
+        let rows = db.list_threads(Some(&account), "archive", None, false, false, 50, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|t| t.subject == "s3"));
+        assert!(rows.iter().any(|t| t.subject == "s1"));
+    }
+
+    #[tokio::test]
+    async fn custom_imap_folder_keeps_replies_when_the_latest_message_is_in_inbox() {
+        let db = Database::open_in_memory().unwrap();
+        db.seed_demo_if_empty().unwrap();
+        let account = db.list_accounts().unwrap().remove(0);
+        let mut inbox = false;
+        let mut count = 0;
+        let (session, server) = folder_session(move |command| {
+            let mut response = String::new();
+            if command.starts_with("LIST ") {
+                response += "* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"测试\"\r\n";
+            } else if let Some(name) = command.strip_prefix("EXAMINE ") {
+                inbox = name.trim_matches('"') == "INBOX";
+                count = if inbox { 1 } else { 4 };
+                response += &format!("* {count} EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT {}] next\r\n", count + 1);
+            } else if command.starts_with("UID FETCH") && command.contains("BODY.PEEK") {
+                for uid in command.split_whitespace().nth(2).unwrap().split(',') {
+                    let uid: u32 = uid.parse().unwrap();
+                    let id = if inbox { 5 } else { uid };
+                    let refs = if id <= 2 || inbox { "References: <topic@example.invalid>\r\n" } else { "" };
+                    let body = format!("From: Sender <sender@example.invalid>\r\nSubject: Test {id}\r\nDate: 0{id} Jan 2025 10:00:00 +0000\r\nMessage-ID: <test-{id}@example.invalid>\r\n{refs}\r\nBody {id}\r\n");
+                    response += &format!("* {uid} FETCH (UID {uid} FLAGS () BODY[] {{{}}}\r\n{body})\r\n", body.len());
+                }
+            } else if command.starts_with("UID FETCH") {
+                for uid in 1..=count {
+                    response += &format!("* {uid} FETCH (UID {uid} FLAGS ())\r\n");
+                }
+            } else if command == "LOGOUT" {
+                response += "* BYE done\r\n";
+            }
+            (response, "OK")
+        }).await;
+        let stored = sync_session(session, &db, &account.id, "self@example.invalid", Path::new("."), false,
+            || async { Err("unexpected reconnect".into()) }, |_| {}).await.unwrap();
+        server.await.unwrap();
+        let folder = db.list_folders(Some(&account.id)).unwrap().into_iter()
+            .find(|folder| folder.remote_name == "测试").unwrap();
+        let rows = db.list_threads(Some(&account.id), "label", Some(&folder.id), false, false, 50, None).unwrap();
+        assert_eq!(stored, 5);
+        assert_eq!(db.imap_message_count(&folder.id, 7).unwrap(), 4);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(folder.total_count, 3);
+        let split = rows.iter().find(|thread| thread.in_inbox).unwrap();
+        assert_eq!(split.message_count, 3);
     }
 
     #[test]

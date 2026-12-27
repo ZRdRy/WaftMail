@@ -939,13 +939,13 @@ impl WaftApp {
             ThreadAction::Spam => Some(ThreadChange::Spam),
             _ => None,
         };
+        let mut report = waftmail_core::RestoreReport::default();
         let undo = if let Some(change) = queued.filter(|_| self.can_queue_move()) {
             let Some(token) = self.queue_move(&ids, change, self.removes_from_list(action), cx) else { return };
             (action != ThreadAction::Spam).then_some(MenuAction::CancelMoves(vec![token]))
         } else {
-            if !self.apply_quietly(ids.clone(), action, cx) {
-                return;
-            }
+            let Some(result) = self.apply_reporting(ids.clone(), action, cx) else { return };
+            report = result;
             action.undo().map(|undo| MenuAction::Undo(ids, undo))
         };
         let lang = self.lang;
@@ -957,28 +957,56 @@ impl WaftApp {
                     None => lang.t("已设稍后提醒"),
                 }
             }
-            _ => lang.t(action.toast_label()),
+            _ => self.restore_title(&report).unwrap_or_else(|| lang.t(action.toast_label())),
         };
         let undo = undo.map(|action| (lang.t("撤销"), action));
         self.toast(toast::ToastKind::Success, title, undo, cx);
     }
 
+    fn restore_title(&self, report: &waftmail_core::RestoreReport) -> Option<String> {
+        let mut lines = Vec::new();
+        for (keys, text) in [
+            (&report.restored, "已恢复原位置「{0}」"),
+            (&report.fallback, "无法确定邮件原位置，已移至「{0}」"),
+        ] {
+            let mut names: Vec<_> = keys.iter().map(|key| {
+                if let Some((_, label, _)) = SYSTEM_FOLDERS.iter().find(|(role, ..)| *role == key) {
+                    return self.lang.t(label);
+                }
+                self.mailbox.folders.iter().find(|f| f.id == *key).map(|f| {
+                    let gmail = self.mailbox.account(&f.account_id).is_some_and(|a| a.gmail_labels);
+                    crate::move_targets::folder_segments(f, gmail).join(" › ")
+                }).unwrap_or_else(|| self.lang.t("文件夹"))
+            }).collect();
+            if !names.is_empty() {
+                names.sort();
+                names.dedup();
+                let separator = if self.lang.is_cjk() { "、" } else { ", " };
+                lines.push(self.lang.tf(text, &[&names.join(separator)]));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// The action without a toast of its own; false (with an error toast) when it failed.
     fn apply_quietly(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> bool {
+        self.apply_reporting(ids, action, cx).is_some()
+    }
+
+    fn apply_reporting(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> Option<waftmail_core::RestoreReport> {
         // `mutateThreads` clears the ticked conversations as it applies (`resetRange`).
         self.clear_selection();
         let before = self.visible_ids();
         let current = self.selected.clone();
         let removing = self.removes_from_list(action);
-        if let Err(e) = self.mailbox.apply(&ids, action, self.folder) {
-            // `toast.error(uiText("操作未完成：{0}", String(error)))`; nothing changed.
+        let result = self.mailbox.apply_with_report(&ids, action, self.folder);
+        let report = result.map_err(|e| {
             let title = self.lang.tf("操作未完成：{0}", &[&e]);
             self.toast(toast::ToastKind::Error, title, None, cx);
-            return false;
-        }
+        }).ok()?;
         self.list_changed(&ids, removing, &before, current, cx);
         cx.notify();
-        true
+        Some(report)
     }
 
     /// The conversations an action from the keyboard or toolbar applies to (`targetIds`): the

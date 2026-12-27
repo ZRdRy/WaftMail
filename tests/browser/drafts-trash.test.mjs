@@ -139,7 +139,7 @@ for (const engine of availableEngines()) {
       await press(`${reader} [data-restore-thread]`);
       await shows("listed", []);
       assert.deepEqual(await read("qa.state().mutations"), [{ threadIds: ["deleted"], action: "restore" }]);
-      await until("qa.state().toast.includes('已恢复到原来的位置')");
+      await until("qa.state().toast.includes('已恢复原位置「收件箱」')");
       await quiet();
       await act('qa.open("inbox")');
       await shows("listed", ["question", "deleted"]);

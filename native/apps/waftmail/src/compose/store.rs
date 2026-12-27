@@ -161,11 +161,14 @@ impl DraftStore {
     }
 
     /// `save_draft`: the id the draft is stored under.
-    pub fn save(&self, req: ComposeRequest) -> LocalBoxFuture<'static, Result<String, String>> {
+    pub fn save(&self, req: ComposeRequest, autosave: bool) -> LocalBoxFuture<'static, Result<String, String>> {
         match self {
             DraftStore::Core(core) => {
                 let core = core.clone();
-                answer(WRITES.run(move || core.save_draft(req).map_err(|e| e.message().to_owned())))
+                answer(WRITES.run(move || {
+                    let result = if autosave { core.autosave_draft(req) } else { core.save_draft(req) };
+                    result.map_err(|e| e.message().to_owned())
+                }))
             }
             DraftStore::Memory(memory) => {
                 let id = memory_id(&req);
@@ -186,7 +189,7 @@ impl DraftStore {
                     .run_blocking(move || core.save_draft(req).map_err(|e| e.message().to_owned()), wait)
                     .unwrap_or_else(|| Err("草稿保存超时".to_owned()))
             }
-            DraftStore::Memory(_) => futures::executor::block_on(self.save(req)),
+            DraftStore::Memory(_) => futures::executor::block_on(self.save(req, false)),
         }
     }
 
@@ -379,9 +382,9 @@ mod tests {
             draft_id: Some("draft:one".into()),
             attachments: Vec::new(),
         };
-        assert_eq!(futures::executor::block_on(store.save(req.clone())).unwrap(), "draft:one");
+        assert_eq!(futures::executor::block_on(store.save(req.clone(), true)).unwrap(), "draft:one");
         let again = ComposeRequest { subject: "B".into(), ..req };
-        assert_eq!(futures::executor::block_on(store.save(again)).unwrap(), "draft:one");
+        assert_eq!(futures::executor::block_on(store.save(again, false)).unwrap(), "draft:one");
         let DraftStore::Memory(memory) = &store else { unreachable!() };
         assert_eq!(memory.borrow().drafts.len(), 1);
         assert_eq!(memory.borrow().drafts["draft:one"].subject, "B");
