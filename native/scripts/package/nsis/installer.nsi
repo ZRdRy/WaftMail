@@ -406,6 +406,11 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   !endif
+
+  ; #153: an install folder this user cannot write (Program Files, after the folder was changed
+  ; on the first setup) cannot be replaced by a currentUser installer; ask for elevation and
+  ; start over as administrator instead of failing on the first copied file.
+  Call EnsureInstallDirWritable
 FunctionEnd
 
 ; Sections run in the order they are declared,
@@ -736,6 +741,61 @@ Function RestorePreviousInstallLocation
   ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
   StrCmp $PreviousInstallDir "" +2 0
     StrCpy $INSTDIR $PreviousInstallDir
+FunctionEnd
+
+; #153: Windows does not let a standard user replace files in Program Files, and a currentUser
+; installer (asInvoker) never asks for elevation itself: its first File would stop with "could
+; not open file to write". When the target folder (or the folder above a new one) cannot be
+; written here and this process is not elevated, start this installer again as administrator
+; with the same command line, and quit this copy. If the UAC prompt is refused, stop with a
+; clear message.
+Function EnsureInstallDirWritable
+  Push $0
+  Push $1
+
+  ; Already elevated: nothing more to ask for.
+  System::Call 'shell32::IsUserAnAdmin() i .r0'
+  IntCmp $0 1 writable_ok
+
+  ; Does the install folder exist already?
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0'
+  IntCmp $0 -1 dir_missing
+
+  ; Exists: can this user create a file in it?
+  ClearErrors
+  FileOpen $1 "$INSTDIR\.waft-write-test" w
+  IfErrors need_elevation
+  FileClose $1
+  Delete "$INSTDIR\.waft-write-test"
+  Goto writable_ok
+
+dir_missing:
+  ; New folder: the parent has to accept it.
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  IfErrors need_elevation
+  RMDir "$INSTDIR"
+  Goto writable_ok
+
+need_elevation:
+  ; Restart this installer as administrator with its own command line (UAC).
+  System::Call 'shell32::ShellExecuteW(i 0, w "runas", w "$EXEPATH", w "$CMDLINE", w "", i 1) i .r0'
+  IntCmp $0 32 need_elevation_failed need_elevation_failed elevated
+
+elevated:
+  ; The elevated copy takes over from here; this one is done.
+  Pop $1
+  Pop $0
+  Quit
+
+need_elevation_failed:
+  ; The UAC prompt was refused (or the elevated copy could not be started).
+  MessageBox MB_ICONSTOP|MB_OK "Administrator rights are needed to write to $INSTDIR.$\nRun the installer as an administrator." /SD IDOK
+  Abort
+
+writable_ok:
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Function Skip
