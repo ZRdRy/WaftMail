@@ -931,7 +931,8 @@ pub fn is_exe(bytes: &[u8]) -> bool {
 impl Update {
     /// The plugin's Windows install for an NSIS installer: written to a temporary folder of its
     /// own (`Waft-<version>-updater-…\Waft-<version>-installer.exe`), then started through the
-    /// shell (which asks for elevation when the installer needs it) with [`nsis_parameters`].
+    /// shell with [`nsis_parameters`] — asking for elevation when this copy's folder cannot be
+    /// written (an install in Program Files, #153).
     fn install_nsis(&self, bytes: &[u8]) -> Result<()> {
         use std::io::Write;
         let io = |e: std::io::Error| Error::from(e.to_string());
@@ -959,17 +960,41 @@ impl Update {
         if let Some(log) = test::launch_log() {
             return std::fs::write(log, format!("{}\n{parameters}\n", path.display())).map_err(io);
         }
-        shell_open(&path, &parameters).map_err(io)
+        let verb = installer_verb(install_dir_writable());
+        shell_open(&path, &parameters, verb).map_err(io)
     }
 }
 
+/// The verb the shell starts the installer with: `open`, or `runas` to have Windows (UAC) ask
+/// for elevation. A currentUser NSIS installer has no elevation manifest, so `open` never asks;
+/// an install whose folder this user cannot write (Program Files, after the folder was changed
+/// on the first setup) then fails on its first file copy (#153).
+#[cfg(any(target_os = "windows", test))]
+fn installer_verb(install_dir_writable: bool) -> &'static str {
+    if install_dir_writable { "open" } else { "runas" }
+}
+
+/// Whether this user can create a file beside the running executable, the folder the installer
+/// has to replace. False for `C:\Program Files\Waft` when the user is not an administrator.
+#[cfg(any(target_os = "windows", test))]
+fn install_dir_writable() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    let probe = dir.join(format!(".waft-update-write-test-{}", std::process::id()));
+    let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+    if created {
+        let _ = std::fs::remove_file(&probe);
+    }
+    created
+}
+
 #[cfg(target_os = "windows")]
-fn shell_open(file: &Path, parameters: &str) -> std::io::Result<()> {
+fn shell_open(file: &Path, parameters: &str, verb: &str) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let verb = wide(std::ffi::OsStr::new("open"));
+    let verb = wide(std::ffi::OsStr::new(verb));
     let file = wide(file.as_os_str());
     let parameters = wide(std::ffi::OsStr::new(parameters));
     // SAFETY: every pointer is a NUL-terminated UTF-16 string that outlives the call.
@@ -1426,6 +1451,14 @@ mod tests {
         assert_eq!(escape_nsis_arg(r"C:\dir\ x\"), r#""C:\dir\ x\\""#);
         assert_eq!(escape_nsis_arg(r#"a\"b"#), r#"a\\\"b"#);
         assert!(is_exe(b"MZ\x90\0") && !is_exe(b"\x1f\x8b") && !is_exe(b"M"));
+    }
+
+    /// #153: an install in a folder this user cannot write (Program Files) is started with
+    /// `runas`, so Windows asks for elevation before the installer's first file copy.
+    #[test]
+    fn an_installer_for_a_folder_this_user_cannot_write_asks_for_elevation() {
+        assert_eq!(installer_verb(true), "open");
+        assert_eq!(installer_verb(false), "runas");
     }
 
     /// A throwaway bundle in a folder of its own under the system's temporary folder (never
