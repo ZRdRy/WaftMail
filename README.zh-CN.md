@@ -4,17 +4,41 @@
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
-<p align="center">把多个邮箱放在一个桌面客户端里，查邮件、读会话、回信都顺手。</p>
+<p align="center">把几个邮箱放进同一个收件箱。在电脑上翻旧信，出门用手机回邮件。</p>
 
-<p align="center">Waft 是用 Rust 编写的原生应用，收件箱、阅读器、写信窗口和设置都由 <a href="https://www.gpui.rs/">GPUI</a> 绘制，不使用 WebView。</p>
+<p align="center">各端共用一套 Rust 邮件核心。桌面版用 <a href="https://www.gpui.rs/">GPUI</a> 绘制界面，iPhone 和 iPad 版用 SwiftUI，Android 版用 Jetpack Compose。</p>
 
 <p align="center">
   <a href="#下载与登录"><strong>下载与登录</strong></a> ·
+  <a href="#手机与平板">手机与平板演示</a> ·
   <a href="#从源码运行">从源码运行</a> ·
   <a href="#参与贡献">参与贡献</a>
 </p>
 
 ![Waft 主窗口，显示示例邮箱：左侧文件夹、中间邮件列表和右侧打开的邮件（英文界面）](docs/assets/waftmail-screenshot-en.png)
+
+## 手机与平板
+
+[在网页上试用手机版](https://waftmail.app/#phone) · [iPhone 和 iPad 加入 TestFlight 公测](https://testflight.apple.com/join/9FqReZdN) · [Android 下载 APK](https://waftmail.app/#download)
+
+在 **iPhone** 上滑一下归档，在 **iPad** 上把附件拖进回信，展开 **iPhone Duo** 就能左右对照原文和译文。三段录屏用的都是示例邮件。
+
+<table>
+<tr>
+  <td width="38%" align="center">
+
+https://github.com/user-attachments/assets/61014d80-dc69-4734-bc3d-ba5b4dc3687b
+
+  </td>
+  <td width="62%" align="center">
+
+https://github.com/user-attachments/assets/ff42a7c4-caaf-4982-9e38-c3fc5dfd78d1
+
+https://github.com/user-attachments/assets/878fa34f-b68c-4588-9070-b715fcf35961
+
+  </td>
+</tr>
+</table>
 
 ## 日常邮件
 
@@ -26,7 +50,7 @@
 
 ## 下载与登录
 
-可从 [GitHub Releases](https://github.com/peng2132/WaftMail/releases) 下载安装包，也可[从源码运行](#从源码运行)。安装后的应用名为 **Waft**。
+桌面版安装包在 [GitHub Releases](https://github.com/peng2132/WaftMail/releases)，也可以[从源码运行](#从源码运行)。
 
 | 平台 | 安装包 |
 | --- | --- |
@@ -34,6 +58,8 @@
 | Intel 芯片 Mac | 下载 `*_x64.dmg`，打开后将 Waft 拖入「应用程序」。 |
 | Windows x64 | 下载 `*_x64-setup.exe`。发布说明会标明签名状态。 |
 | Linux x64 | Ubuntu 或 Debian 用户可安装 `.deb`，也可为 `.AppImage` 添加执行权限后运行。 |
+| iPhone 和 iPad | [加入 TestFlight 公测](https://testflight.apple.com/join/9FqReZdN)，支持 iOS 26、iPadOS 26 及以上版本。 |
+| Android | [官网下载 APK](https://waftmail.app/#download)，支持 Android 10 及以上版本的 64 位 ARM 手机、折叠屏和平板。 |
 
 - **Gmail**。在 Waft 里选择「添加邮箱 → Gmail」。先[开启 Google 两步验证](https://myaccount.google.com/signinoptions/two-step-verification)，再[创建应用专用密码](https://myaccount.google.com/apppasswords)，应用名称填 `Waft`。回到 Waft，填入邮箱地址和生成的 16 位密码。部分工作或学校账号，以及启用了高级保护的账号，可能无法创建应用专用密码。 [Google 应用专用密码帮助](https://support.google.com/accounts/answer/185833?hl=zh-Hans)
 - **Outlook**。选择「Outlook → 继续使用 Microsoft 登录」，在浏览器完成授权。工作或学校账号可能需要管理员批准。
@@ -46,6 +72,8 @@ Linux 登录需要桌面会话提供可用的 Secret Service，例如 GNOME Keyr
 邮件索引和草稿保存在本机数据库，邮箱凭据与服务密钥由系统加密保护。邮件同步直连对应邮箱服务商。开启翻译或 AI 功能时，相关请求会交给你配置的服务处理。
 
 ## 从源码运行
+
+手机和平板的编译步骤见 [iPhone 和 iPad 版](mobile/ios/README.md)与 [Android 版](mobile/android/README.md)。
 
 桌面应用的代码在 [`native/`](native) 目录。先安装 [rustup](https://rustup.rs/)，Rust 版本由 [`native/rust-toolchain.toml`](native/rust-toolchain.toml) 指定。
 
