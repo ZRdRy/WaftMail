@@ -25,17 +25,13 @@ const MATCH: Record<AssetKey, RegExp> = {
   appimage: /_amd64\.AppImage$/i,
 };
 
-/** On a phone WeChat opens pages but downloads no apps. The page behind the QR code (/app/) shows the way out of it. */
-export const inWeChat = /Android.*MicroMessenger/i.test(navigator.userAgent);
+/** On a phone WeChat opens pages but installs no apps. The page behind the QR code (/app/) shows the way out of it. */
+export const inWeChat = /(iPhone|iPad|Android).*MicroMessenger/i.test(navigator.userAgent);
 
-/**
- * Where the phone apps can be had. The iPhone app stays empty until Apple has approved it: then paste
- * its address in the App Store here, and every "in review" on the page becomes a link to it. The
- * Android package is on this website (scripts/publish.mjs).
- */
+/** Where the phone apps can be had: the iPhone's from Apple, the Android package from this website (scripts/publish.mjs). */
 export const PHONE_APPS: Record<"ios" | "android", string> = {
-  ios: "",
-  android: inWeChat ? "/app/" : `/android/${import.meta.env.VITE_ANDROID_FILE}`,
+  ios: import.meta.env.VITE_IPHONE_APP,
+  android: `/android/${import.meta.env.VITE_ANDROID_FILE}`,
 };
 
 /** macOS and Linux visitors choose their installer in the download list. */
@@ -73,11 +69,9 @@ function paint(release: Release, os: Os) {
 function paintPrimary(os: Os, release?: Release) {
   const key = PRIMARY[os];
   document.querySelectorAll<HTMLAnchorElement>("a[data-download]").forEach((a) => {
-    // A desktop installer is no use on a phone. Until its app is out the button leads to the phone section.
+    // A desktop installer is no use on a phone.
     if (isPhone(os)) {
-      const store = PHONE_APPS[os];
-      a.setAttribute("href", store || "#phone");
-      if (!store) a.querySelector("path")?.setAttribute("d", "M8 3v10M4 9l4 4 4-4");
+      a.href = inWeChat ? "/app/" : PHONE_APPS[os];
       return;
     }
     if (!key) {
@@ -105,28 +99,13 @@ function fromApi(data: unknown): Release | null {
   return { tag: d.tag_name, date: (d.published_at ?? "").slice(0, 10), assets };
 }
 
-/** The iPhone app keeps its place on the page either way; its address turns "in review" into a download. */
-function paintPhoneApps() {
-  if (inWeChat) document.querySelectorAll<HTMLAnchorElement>('a[data-app="android"]').forEach((a) => (a.href = PHONE_APPS.android));
-  if (!PHONE_APPS.ios) return;
-  document.querySelectorAll<HTMLAnchorElement>('a[data-app="ios"]').forEach((a) => {
-    a.href = PHONE_APPS.ios;
-    a.rel = "noopener";
-    a.querySelector("[data-app-review]")?.remove();
-    const note = a.querySelector<HTMLElement>("[data-app-note]");
-    if (!note) return;
-    note.dataset.i18n = "app.ios.note";
-    note.textContent = t(note.dataset.i18n);
-  });
-}
-
 /**
  * At a computer a phone app is for the phone in the visitor's other hand: pointing at the button brings up the
  * QR code. A click puts nothing on the computer either; there is a line below the code for that.
  */
 function offerScan() {
-  document.querySelectorAll<HTMLAnchorElement>("a[data-app][href]").forEach((a) => {
-    const here = a.dataset.app === "ios" ? "scan.store" : "scan.file";
+  document.querySelectorAll<HTMLAnchorElement>("a[data-app]").forEach((a) => {
+    const here = `scan.${a.dataset.app}`;
     const spot = document.createElement("span");
     spot.className = "by-phone";
     a.replaceWith(spot);
@@ -159,13 +138,13 @@ export function initDownloads(os: Os) {
   const mine = document.querySelector(`.platforms [data-os="${os}"]`);
   mine?.classList.add("yours");
   mine?.parentElement?.prepend(mine);
-  // To a phone the letter brings the app, or word that it is on its way, not an installer.
+  // To a phone the letter brings the app, not an installer.
   const postscript = document.querySelector<HTMLElement>('[data-i18n="letter.ps"]');
   if (postscript && isPhone(os)) {
-    postscript.dataset.i18n = PHONE_APPS[os] ? "letter.ps.app" : "letter.ps.review";
+    postscript.dataset.i18n = `letter.ps.${os}`;
     postscript.textContent = t(postscript.dataset.i18n);
   }
-  paintPhoneApps();
+  if (inWeChat) document.querySelectorAll<HTMLAnchorElement>("a[data-app]").forEach((a) => (a.href = "/app/"));
   if (!isPhone(os) && window.matchMedia("(hover: hover) and (pointer: fine)").matches) offerScan();
   paintPrimary(os);
 

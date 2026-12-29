@@ -154,7 +154,7 @@
                 <div>
                   <p class="ticket-lead" data-i18n="phone.get">下载手机版</p>
                   <div class="stores">
-                    <a class="store" data-app="ios"><b lang="en">App Store</b><small data-app-note data-i18n="app.review">Apple 审核中</small></a>
+                    <a class="store" data-app="ios" href="%VITE_IPHONE_APP%"><b lang="en">TestFlight</b><small data-i18n="app.ios.note">iPhone、iPad 内测</small></a>
                     <a class="store" data-app="android" href="/android/%VITE_ANDROID_FILE%"><b lang="en">Android</b><small data-i18n="app.android.note">手机、平板</small></a>
                   </div>
                 </div>
@@ -269,9 +269,9 @@
             <span class="os"><span data-i18n="app.ios">iPhone、iPad</span><em data-i18n="dl.yours">你的系统</em></span>
             <span class="arch" data-i18n="app.ios.needs">iOS 26 起</span>
             <span class="gets">
-              <a class="get" data-app="ios">
-                <span class="ext" lang="en">App Store</span>
-                <span class="size" data-app-review data-i18n="app.review.short">审核中</span>
+              <a class="get" data-app="ios" href="%VITE_IPHONE_APP%" aria-label="在 TestFlight 加入 iPhone 版内测" data-i18n-attr="aria-label:dl.get.ios">
+                <span class="ext" lang="en">TestFlight</span>
+                <span class="size" data-i18n="app.beta">内测</span>
                 <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 2.5v8.5m0 0L4.4 7.5M8 11l3.6-3.5M3 13.5h10" /></svg>
               </a>
             </span>

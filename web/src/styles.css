@@ -1038,22 +1038,12 @@ html:lang(en) .tries b {
   color: rgba(255, 255, 255, 0.9);
 }
 
-/* No address yet: the place is there, only quieter. */
-.store:not([href]) {
-  background: rgba(10, 79, 230, 0.09);
-  color: var(--ink);
-}
-
-.store:not([href]) small {
-  color: var(--ink-2);
-}
-
-.store[href]:active {
+.store:active {
   transform: scale(0.96);
 }
 
 @media (hover: hover) {
-  .store[href]:hover {
+  .store:hover {
     background: #0843c8;
   }
 }
@@ -1440,29 +1430,7 @@ html.letter-out .nav {
   color: rgba(20, 60, 156, 0.62);
 }
 
-/* Not out yet: the same place on the grid, plainly not a button. */
-.get:not([href]) {
-  padding-right: 20px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
-  color: var(--on-sky-2);
-}
-
-.get:not([href]) .size,
-.platforms li.yours .get:not([href]) .size {
-  color: var(--on-sky-2);
-}
-
-.get:not([href]) svg {
-  display: none;
-}
-
-.platforms li.yours .get:not([href]) {
-  background: rgba(255, 255, 255, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
-  color: var(--on-sky);
-}
-
-.get[href]:active {
+.get:active {
   transform: scale(0.96);
 }
 
@@ -1471,16 +1439,16 @@ html.letter-out .nav {
     color: #fff;
   }
 
-  .get[href]:hover {
+  .get:hover {
     background: rgba(255, 255, 255, 0.13);
   }
 
-  .platforms li.yours .get[href]:hover {
+  .platforms li.yours .get:hover {
     background: #fff;
     transform: translateY(-2px);
   }
 
-  .platforms li.yours .get[href]:hover:active {
+  .platforms li.yours .get:hover:active {
     transform: scale(0.96);
   }
 
@@ -2263,6 +2231,13 @@ html:lang(en) .letter-lines .letter-from {
   .letter-ps {
     margin-top: 18px;
     padding: 16px var(--side) 26px;
+  }
+}
+
+/* The narrowest phones have no room for two side by side. */
+@media (max-width: 359px) {
+  .stores {
+    grid-template-columns: 1fr;
   }
 }
 
