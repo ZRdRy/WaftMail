@@ -4,17 +4,41 @@
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">Bring your accounts into one desktop app. Find a message, follow the conversation, and get back to writing.</p>
+<p align="center">One inbox for all your accounts, on your computer, phone, or tablet.</p>
 
-<p align="center">Waft is a native app written in Rust. Its inbox, reader, compose window, and settings are drawn with <a href="https://www.gpui.rs/">GPUI</a>, without a WebView.</p>
+<p align="center">All apps share a Rust mail engine. Waft uses <a href="https://www.gpui.rs/">GPUI</a> on desktop, SwiftUI on iPhone and iPad, and Jetpack Compose on Android.</p>
 
 <p align="center">
   <a href="#download-and-connect"><strong>Download and connect</strong></a> ·
+  <a href="#phones-and-tablets">Mobile demos</a> ·
   <a href="#run-from-source">Run from source</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
 ![Waft's main window showing a sample mailbox: the folder sidebar, the message list, and an open message](docs/assets/waftmail-screenshot-en.png)
+
+## Phones and tablets
+
+[Try the interactive demo](https://waftmail.app/#phone) with sample mail, [join the iPhone and iPad beta](https://testflight.apple.com/join/9FqReZdN), or [get the Android APK](https://waftmail.app/#download).
+
+Swipe to archive on **iPhone**, drag an attachment into a reply on **iPad**, or compare a translation with the original on **iPhone Duo**. The recordings use the Chinese interface and sample messages.
+
+<table>
+<tr>
+  <td width="38%" align="center">
+
+https://github.com/user-attachments/assets/61014d80-dc69-4734-bc3d-ba5b4dc3687b
+
+  </td>
+  <td width="62%" align="center">
+
+https://github.com/user-attachments/assets/ff42a7c4-caaf-4982-9e38-c3fc5dfd78d1
+
+https://github.com/user-attachments/assets/878fa34f-b68c-4588-9070-b715fcf35961
+
+  </td>
+</tr>
+</table>
 
 ## Everyday email
 
@@ -26,7 +50,7 @@
 
 ## Download and connect
 
-Download an installer from [GitHub Releases](https://github.com/peng2132/WaftMail/releases) or [run from source](#run-from-source). The installed app appears as **Waft**.
+Desktop installers are available on [GitHub Releases](https://github.com/peng2132/WaftMail/releases). You can also [run Waft from source](#run-from-source).
 
 | Platform | Installer |
 | --- | --- |
@@ -34,6 +58,8 @@ Download an installer from [GitHub Releases](https://github.com/peng2132/WaftMai
 | Intel Mac | Download `*_x64.dmg`, open it, and drag Waft to Applications. |
 | Windows x64 | Download `*_x64-setup.exe`. See the release notes for its signing status. |
 | Linux x64 | Install the `.deb` on compatible Ubuntu or Debian systems, or make the `.AppImage` executable and run it. |
+| iPhone and iPad | [Join the TestFlight beta](https://testflight.apple.com/join/9FqReZdN). Requires iOS 26 or iPadOS 26 or later. |
+| Android | [Download the APK](https://waftmail.app/#download) for 64-bit ARM phones, foldables, and tablets running Android 10 or later. |
 
 - **Gmail**. In Waft, choose **Add account → Gmail**. [Turn on Google 2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification), then [create an app password](https://myaccount.google.com/apppasswords) named `Waft`. Enter your Gmail address and the generated 16-character password. Some work or school accounts and accounts with Advanced Protection may not offer app passwords. [Google app password help](https://support.google.com/accounts/answer/185833)
 - **Outlook**. Choose **Outlook → Continue with Microsoft** to authorize Waft in your browser. Work or school accounts may require administrator approval.
@@ -46,6 +72,8 @@ Signing in on Linux requires a desktop Secret Service such as GNOME Keyring.
 Waftmail stores its mail index and drafts in a local database. The operating system protects account credentials and service keys. Mail sync connects directly to your email provider. When you enable translation or AI features, those requests go to the service you configured.
 
 ## Run from source
+
+For mobile builds, see the [iPhone and iPad guide](mobile/ios/README.md) or the [Android guide](mobile/android/README.md). Both guides are in Chinese.
 
 The desktop app lives in [`native/`](native). Install [rustup](https://rustup.rs/). [`native/rust-toolchain.toml`](native/rust-toolchain.toml) pins the Rust version.
 
