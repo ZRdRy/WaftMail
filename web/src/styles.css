@@ -1371,10 +1371,15 @@ html.letter-out .nav {
 /* Every button is the same width and sits on the same two-column grid, so the
    buttons line up down the page. A row with one file uses the right-hand column. */
 .gets {
-  --get-w: clamp(168px, 15.5vw, 204px);
+  --get-w: 208px;
   display: grid;
   grid-template-columns: repeat(2, var(--get-w));
   gap: 10px;
+}
+
+/* "Apple silicon" is the longest of them. */
+html:lang(en) .gets {
+  --get-w: 232px;
 }
 
 .gets > :only-child {
@@ -2164,7 +2169,8 @@ html:lang(en) .letter-lines .letter-from {
 
   /* Two to a row leaves no room for the file size. */
   .get {
-    padding: 0 14px 0 16px;
+    gap: 6px;
+    padding: 0 12px 0 14px;
   }
 
   .gets > .get:not(:only-child) [data-size] {
@@ -2236,7 +2242,8 @@ html:lang(en) .letter-lines .letter-from {
 
 /* The narrowest phones have no room for two side by side. */
 @media (max-width: 359px) {
-  .stores {
+  .stores,
+  .gets {
     grid-template-columns: 1fr;
   }
 }
