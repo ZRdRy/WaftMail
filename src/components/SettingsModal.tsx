@@ -76,6 +76,7 @@ import { cn } from "@/lib/cn";
 import { mailboxGroups, mailboxName } from "@/lib/mailboxOrganization";
 import type {
   Account,
+  AiProviderConfig,
   AiTestResult,
   SaveAiConfigRequest,
   SaveTranslationConfigRequest,
@@ -999,6 +1000,16 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [aiBaseUrl, setAiBaseUrl] = useState("https://api.deepseek.com/v1");
   const [aiModel, setAiModel] = useState("deepseek-flash");
   const [aiAutoPhishing, setAiAutoPhishing] = useState(false);
+  const aiProviders = useRef<Record<string, AiProviderConfig>>({});
+  const aiWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const aiProbe = useRef(0);
+  const lastTestedKey = useRef("");
+  const invalidateProbe = () => {
+    aiProbe.current++;
+    lastTestedKey.current = "";
+    setAiTesting(false);
+    setAiTestResult(null);
+  };
   const [aiKeyInput, setAiKeyInput] = useState("");
   const [aiSaving, setAiSaving] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
@@ -1009,18 +1020,25 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     setTab(normalizeTab(settingsTab));
     if (settingsTab === "ai" || settingsTab === "aiReply" || settingsTab === "aiTodos") setAiPane("assistant");
     setAiDetail(settingsTab === "aiReply" ? "reply" : settingsTab === "aiTodos" ? "todos" : null);
-    setAiTestResult(null);
+    invalidateProbe();
     setAiKeyInput("");
     void api.listAllowedImageSenders().then(setAllowedSenders);
     void api.getCacheStats().then(setCacheStats);
-    void api.getAiConfig().then((cfg) => {
+    let active = true;
+    void aiWrites.current.then(() => api.getAiConfig()).then((cfg) => {
+      if (!active) return;
       setAiConfig(cfg);
       setAiEnabled(cfg.enabled);
       setAiPreset(cfg.providerPreset || "deepseek");
       setAiBaseUrl(cfg.baseUrl);
       setAiModel(cfg.model);
       setAiAutoPhishing(cfg.autoAnalyzePhishing);
+      aiProviders.current = { ...cfg.providerConfigs };
     });
+    return () => {
+      active = false;
+      aiProbe.current++;
+    };
   }, [settingsOpen, settingsTab, setAiConfig]);
 
   useEffect(() => {
@@ -1056,9 +1074,14 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   });
 
   const saveAi = async (patch: Partial<SaveAiConfigRequest> = {}, done?: string) => {
+    const request = aiRequest(patch);
+    if (request.providerPreset === "custom" && !request.baseUrl) return false;
+    const pending = aiWrites.current.then(() => api.saveAiConfig(request));
+    const settled = pending.catch(() => undefined);
+    aiWrites.current = settled;
     setAiSaving(true);
     try {
-      const saved = await api.saveAiConfig(aiRequest(patch));
+      const saved = await pending;
       setAiConfig(saved);
       if (done) toast.success(done);
       return true;
@@ -1066,7 +1089,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
       toast.error(uiDiagnostic(e));
       return false;
     } finally {
-      setAiSaving(false);
+      if (aiWrites.current === settled) setAiSaving(false);
     }
   };
 
@@ -1074,22 +1097,24 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     if (await saveAi({ apiKey: "" }, uiText("已清除 API Key"))) setAiKeyInput("");
   };
 
-  const lastTestedKey = useRef("");
   const testAi = async (key = aiKeyInput.trim()) => {
+    const probe = ++aiProbe.current;
     setAiTesting(true);
     setAiTestResult(null);
     lastTestedKey.current = key;
     try {
       const res = await api.testAiConnection(aiRequest({ enabled: true, apiKey: key || null }));
+      if (probe !== aiProbe.current) return;
       setAiTestResult(res);
       if (res.ok && key && (await saveAi({ enabled: true, apiKey: key }, uiText("AI 已可用")))) {
+        if (probe !== aiProbe.current) return;
         setAiEnabled(true);
         setAiKeyInput("");
       }
     } catch (e) {
-      setAiTestResult({ ok: false, message: String(e), latencyMs: 0 });
+      if (probe === aiProbe.current) setAiTestResult({ ok: false, message: String(e), latencyMs: 0 });
     } finally {
-      setAiTesting(false);
+      if (probe === aiProbe.current) setAiTesting(false);
     }
   };
 
@@ -1654,13 +1679,18 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             title={uiText("服务商预设")}
                             value={aiPreset}
                             onChange={(id) => {
+                              aiProviders.current[aiPreset] = {
+                                baseUrl: aiBaseUrl.trim(), model: aiModel.trim(),
+                              };
                               const preset = AI_PRESETS.find((p) => p.id === id);
-                              const baseUrl = preset?.baseUrl || aiBaseUrl;
-                              const model = preset?.model || aiModel;
+                              const remembered = aiProviders.current[id];
+                              const baseUrl = remembered?.baseUrl ?? preset?.baseUrl ?? "";
+                              const model = remembered?.model ?? preset?.model ?? "";
                               setAiPreset(id);
                               setAiBaseUrl(baseUrl);
                               setAiModel(model);
-                              setAiTestResult(null);
+                              setAiKeyInput("");
+                              invalidateProbe();
                               void saveAi({ providerPreset: id, baseUrl: baseUrl.trim(), model: model.trim() });
                             }}
                             options={AI_PRESETS.map((p) => ({
@@ -1678,7 +1708,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                 id="assistant-api-address"
                                 aria-describedby={aiPreset === "custom" || aiPreset === "ollama" ? "assistant-api-address-hint" : undefined}
                                 value={aiBaseUrl}
-                                onChange={(e) => setAiBaseUrl(e.target.value)}
+                                onChange={(e) => { invalidateProbe(); setAiBaseUrl(e.target.value); }}
                                 onBlur={() => {
                                   if (aiBaseUrl.trim() !== (aiConfig?.baseUrl ?? "")) void saveAi();
                                 }}
@@ -1699,7 +1729,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                 </label>
                                 <input {...MACHINE_TEXT}
                                   value={aiModel}
-                                  onChange={(e) => setAiModel(e.target.value)}
+                                  onChange={(e) => { invalidateProbe(); setAiModel(e.target.value); }}
                                   onBlur={() => {
                                     if (aiModel.trim() !== (aiConfig?.model ?? "")) void saveAi();
                                   }}
@@ -1713,7 +1743,7 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                   <label className="text-[11.5px] text-[var(--waftmail-ink-3)]">
                                     {uiText("API 密钥")}
                                   </label>
-                                  {aiConfig?.hasApiKey && (
+                                  {aiConfig?.hasApiKey && aiConfig.providerPreset === aiPreset && aiConfig.baseUrl === aiBaseUrl.trim() && (
                                     <button
                                       type="button"
                                       onClick={() => void clearAiKey()}
@@ -1727,9 +1757,10 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                   ref={aiKeyField}
                                   type="password"
                                   value={aiKeyInput}
-                                  onChange={(e) =>
-                                    setAiKeyInput(e.target.value)
-                                  }
+                                  onChange={(e) => {
+                                    invalidateProbe();
+                                    setAiKeyInput(e.target.value);
+                                  }}
                                   onPaste={(e) => {
                                     const pasted = e.clipboardData.getData("text").trim();
                                     if (!pasted) return;

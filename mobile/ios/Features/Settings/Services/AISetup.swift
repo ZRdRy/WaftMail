@@ -49,8 +49,7 @@ struct AIService: Identifiable {
     var model = ""
     var address = ""
     private var saved: AiConfig?
-    /// What was typed for a service of the user's own, while others are looked at.
-    @ObservationIgnored private var own = (address: "", model: "")
+    @ObservationIgnored private var profiles: [String: AiProviderConfig] = [:]
 
     override func read() async throws -> () -> Void {
         let config = try await app.core.aiConfig()
@@ -59,7 +58,8 @@ struct AIService: Identifiable {
             service = .with(config.providerPreset)
             address = config.baseUrl
             model = config.model
-            if service.address.isEmpty { own = (address, model) }
+            profiles = config.providerConfigs ?? [:]
+            profiles[service.id] = AiProviderConfig(baseUrl: address, model: model)
             revert()
         }
     }
@@ -124,10 +124,12 @@ struct AIService: Identifiable {
 
     func choose(_ id: String) {
         guard id != service.id else { return }
-        if service.address.isEmpty { own = (address, model) }
+        profiles[service.id] = AiProviderConfig(baseUrl: address, model: model)
         forgetTries()
         service = .with(id)
-        (address, model) = service.address.isEmpty ? own : (service.address, service.model)
+        let profile = profiles[service.id]
+        address = profile?.baseUrl ?? service.address
+        model = profile?.model ?? service.model
         if canSave { storeSwitch() }
     }
 }

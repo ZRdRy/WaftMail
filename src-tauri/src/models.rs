@@ -896,6 +896,13 @@ pub struct SecurityAnalysis {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AiProviderConfig {
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AiConfig {
     pub enabled: bool,
     pub provider_preset: String,
@@ -903,6 +910,17 @@ pub struct AiConfig {
     pub model: String,
     pub auto_analyze_phishing: bool,
     pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_configs: std::collections::BTreeMap<String, AiProviderConfig>,
+}
+
+impl AiConfig {
+    pub fn provider_config(&self) -> AiProviderConfig {
+        AiProviderConfig {
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+        }
+    }
 }
 
 impl Default for AiConfig {
@@ -914,6 +932,7 @@ impl Default for AiConfig {
             model: "deepseek-flash".to_string(),
             auto_analyze_phishing: false,
             has_api_key: false,
+            provider_configs: Default::default(),
         }
     }
 }

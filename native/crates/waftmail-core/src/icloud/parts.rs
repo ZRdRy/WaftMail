@@ -750,6 +750,8 @@ struct Setup {
 fn without_has_key(mut config: Value) -> Value {
     if let Some(config) = config.as_object_mut() {
         config.remove(HAS_KEY);
+        // Inactive AI profiles may contain addresses and options specific to this device.
+        config.remove("providerConfigs");
     }
     config
 }

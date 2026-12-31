@@ -1311,6 +1311,7 @@ pub fn save_ai_config(
         model: req.model,
         auto_analyze_phishing: req.auto_analyze_phishing,
         has_api_key,
+        provider_configs: Default::default(),
     };
     state.db.save_ai_config(&cfg)?;
     crate::todos::wake_auto_scan();

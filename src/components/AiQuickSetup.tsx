@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { KeyPageLink } from "@/components/KeyPageLink";
 import { PressButton } from "@/components/motion/PressButton";
-import type { AiConfig, AiTestResult, SaveAiConfigRequest } from "@/types/mail";
+import type { AiConfig, AiProviderConfig, AiTestResult, SaveAiConfigRequest } from "@/types/mail";
 import { MACHINE_TEXT } from "@/lib/machineText";
 
 const FIELD =
@@ -31,6 +31,7 @@ export function AiQuickSetup({
   const [presetId, setPresetId] = useState(() => aiConfig?.providerPreset || "deepseek");
   const [baseUrl, setBaseUrl] = useState(() => aiConfig?.baseUrl || aiPreset("deepseek")!.baseUrl);
   const [model, setModel] = useState(() => aiConfig?.model || aiPreset("deepseek")!.model);
+  const providers = useRef<Record<string, AiProviderConfig>>({ ...aiConfig?.providerConfigs });
   const [key, setKey] = useState("");
   const [more, setMore] = useState(presetId === "custom");
   const [busy, setBusy] = useState(false);
@@ -50,12 +51,14 @@ export function AiQuickSetup({
   const canConnect = !busy && !!baseUrl.trim() && !!model.trim() && (!needsKey || !!key.trim());
 
   const choose = (id: string) => {
+    providers.current[presetId] = { baseUrl, model };
     const preset = aiPreset(id);
+    const remembered = providers.current[id];
     setPresetId(id);
-    if (preset && preset.id !== "custom") {
-      setBaseUrl(preset.baseUrl);
-      setModel(preset.model);
-    }
+    setBaseUrl(remembered?.baseUrl ?? preset?.baseUrl ?? "");
+    setModel(remembered?.model ?? preset?.model ?? "");
+    setKey("");
+    lastTried.current = "";
     if (id === "custom") setMore(true);
     setResult(null);
     window.requestAnimationFrame(() => keyField.current?.focus());
@@ -101,6 +104,7 @@ export function AiQuickSetup({
       <div className="relative">
         <select
           aria-label={uiText("AI 服务")}
+          disabled={busy}
           value={presetId}
           onChange={(e) => choose(e.target.value)}
           className="h-7 w-full appearance-none rounded-[7px] bg-[var(--waftmail-settings-control)] hover:bg-[var(--waftmail-settings-control-hover)] pl-2.5 pr-7 text-[12px] text-[var(--waftmail-ink)] cursor-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--waftmail-accent)]"

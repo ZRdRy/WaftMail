@@ -15,10 +15,10 @@
 //!
 //! Keyboard navigation follows a feature onto its Back button and returns to the same row.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gpui::{prelude::*, AsyncApp, Context, Entity, Focusable, Subscription, Task, WeakEntity, Window};
-use waftmail_core::models::{AiConfig, AiTestResult, SaveAiConfigRequest};
+use waftmail_core::models::{AiConfig, AiProviderConfig, AiTestResult, SaveAiConfigRequest};
 
 use super::field::{Field, FieldEvent};
 use crate::app::toast::ToastKind;
@@ -35,6 +35,14 @@ pub const AI_PRESETS: [(&str, &str, &str, &str); 8] = [
     ("ollama", "本地 Ollama", "http://localhost:11434/v1", "qwen3.5:9b"),
     ("custom", "自定义", "", ""),
 ];
+
+pub(crate) fn provider_settings(id: &str, profiles: &BTreeMap<String, AiProviderConfig>) -> AiProviderConfig {
+    if let Some(saved) = profiles.get(id) {
+        return saved.clone();
+    }
+    let (_, _, address, model) = AI_PRESETS.iter().find(|p| p.0 == id).copied().unwrap_or_default();
+    AiProviderConfig { base_url: address.into(), model: model.into() }
+}
 
 /// `KEY_PAGES` (src/lib/keyPages.ts) for the AI presets: who issues the key (source text) and
 /// where.
@@ -102,12 +110,14 @@ pub struct AiPage {
     pub enabled: bool,
     pub preset: String,
     pub auto_phishing: bool,
+    provider_configs: BTreeMap<String, AiProviderConfig>,
     pub base_url: Entity<Field>,
     pub model: Entity<Field>,
     pub key: Entity<Field>,
     /// Saves not yet answered (`aiSaving`).
     pub saving: usize,
     pub testing: bool,
+    probe_id: u64,
     pub test_result: Option<AiTestResult>,
     /// The tab pill's left edge and width, moving with `SlidingTabs`' spring.
     pub pill: std::cell::Cell<Option<(crate::motion::Spring, crate::motion::Spring)>>,
@@ -133,6 +143,13 @@ pub(super) fn instant_key(since: std::time::Instant) -> u64 {
 }
 
 impl AiPage {
+    fn invalidate_probe(&mut self) {
+        self.probe_id += 1;
+        self.test_result = None;
+        self.testing = false;
+        self.last_tested_key.clear();
+    }
+
     /// Keep the field consistent with the completed save before the next paint.
     /// A different address or preset must not inherit the saved-key hint.
     pub(super) fn sync_key_placeholder(&self, saved: &AiConfig, lang: crate::i18n::Lang, cx: &mut Context<WaftApp>) {
@@ -231,6 +248,8 @@ impl WaftApp {
             }
         }
         let cfg = self.ai_config();
+        let mut provider_configs = cfg.provider_configs.clone();
+        provider_configs.insert(cfg.provider_preset.clone(), cfg.provider_config());
         let style = super::view::field_style(self.theme());
         let mut field = |text: &str, placeholder: &str, secure: bool| {
             cx.new(|cx| {
@@ -248,6 +267,11 @@ impl WaftApp {
         let key = field("", "sk-...", true);
         let subscriptions = vec![
             cx.subscribe(&base_url, |app, f, event: &FieldEvent, cx| {
+                if *event == FieldEvent::Changed {
+                    if let Some(page) = app.settings.ai.page.as_mut() {
+                        page.invalidate_probe();
+                    }
+                }
                 if *event == FieldEvent::Blurred {
                     let typed = f.read(cx).text().trim().to_owned();
                     if typed != app.ai_config().base_url {
@@ -257,6 +281,11 @@ impl WaftApp {
                 cx.notify();
             }),
             cx.subscribe(&model, |app, f, event: &FieldEvent, cx| {
+                if *event == FieldEvent::Changed {
+                    if let Some(page) = app.settings.ai.page.as_mut() {
+                        page.invalidate_probe();
+                    }
+                }
                 if *event == FieldEvent::Blurred {
                     let typed = f.read(cx).text().trim().to_owned();
                     if typed != app.ai_config().model {
@@ -300,11 +329,13 @@ impl WaftApp {
             enabled: cfg.enabled,
             preset: if cfg.provider_preset.is_empty() { "deepseek".into() } else { cfg.provider_preset.clone() },
             auto_phishing: cfg.auto_analyze_phishing,
+            provider_configs,
             base_url,
             model,
             key,
             saving: 0,
             testing: false,
+            probe_id: 0,
             test_result: None,
             pill: Default::default(),
             last_tested_key: String::new(),
@@ -347,17 +378,20 @@ impl WaftApp {
         cx.notify();
     }
 
-    /// 服务商预设: its address and model (a preset without them keeps what is typed), saved.
+    /// Keep unsaved edits on this page while switching between providers.
     pub(super) fn choose_ai_preset(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(page) = self.settings.ai.page.as_mut() else { return };
-        let preset = AI_PRESETS.iter().find(|p| p.0 == id);
-        let base = preset.map(|p| p.2).filter(|b| !b.is_empty()).map(str::to_owned).unwrap_or_else(|| page.base_url.read(cx).text().to_owned());
-        let model = preset.map(|p| p.3).filter(|m| !m.is_empty()).map(str::to_owned).unwrap_or_else(|| page.model.read(cx).text().to_owned());
+        if page.preset == id { return; }
+        page.provider_configs.insert(page.preset.clone(), AiProviderConfig {
+            base_url: page.base_url.read(cx).text().trim().to_owned(),
+            model: page.model.read(cx).text().trim().to_owned(),
+        });
+        let profile = provider_settings(&id, &page.provider_configs);
         page.preset = id;
-        page.test_result = None;
-        let (base_field, model_field) = (page.base_url.clone(), page.model.clone());
-        base_field.update(cx, |f, cx| f.set_text(&base, cx));
-        model_field.update(cx, |f, cx| f.set_text(&model, cx));
+        page.invalidate_probe();
+        page.key.update(cx, |f, cx| f.set_text("", cx));
+        page.base_url.update(cx, |f, cx| f.set_text(&profile.base_url, cx));
+        page.model.update(cx, |f, cx| f.set_text(&profile.model, cx));
         self.save_ai(|_| {}, None, After::Nothing, cx);
         cx.notify();
     }
@@ -451,8 +485,10 @@ impl WaftApp {
         let Some(mut req) = self.ai_request(cx) else { return };
         let Some(page) = self.settings.ai.page.as_mut() else { return };
         let key = key.unwrap_or_else(|| page.key.read(cx).text().trim().to_owned());
+        page.invalidate_probe();
+        let probe_id = page.probe_id;
+        let field_id = page.key.entity_id();
         page.testing = true;
-        page.test_result = None;
         page.last_tested_key = key.clone();
         req.enabled = true;
         req.api_key = (!key.is_empty()).then(|| key.clone());
@@ -462,10 +498,16 @@ impl WaftApp {
             let result = test.await.unwrap_or_else(|e| AiTestResult { ok: false, message: e, detail: String::new(), latency_ms: 0 });
             let ok = result.ok;
             let _ = this.update(cx, |app, cx| {
-                if let Some(page) = app.settings.ai.page.as_mut() {
-                    page.test_result = Some(result);
-                    page.testing = false;
+                let Some(page) = app.settings.ai.page.as_mut() else { return };
+                if page.key.entity_id() != field_id || page.probe_id != probe_id {
+                    return;
                 }
+                page.testing = false;
+                if page.key.read(cx).text().trim() != key {
+                    cx.notify();
+                    return;
+                }
+                page.test_result = Some(result);
                 if ok && !key.is_empty() {
                     let key = key.clone();
                     app.save_ai(
@@ -489,6 +531,9 @@ impl WaftApp {
     fn save_ai(&mut self, patch: impl FnOnce(&mut SaveAiConfigRequest), done: Option<String>, after: After, cx: &mut Context<Self>) {
         let Some(mut req) = self.ai_request(cx) else { return };
         patch(&mut req);
+        if req.provider_preset == "custom" && req.base_url.is_empty() {
+            return;
+        }
         if let Some(page) = self.settings.ai.page.as_mut() {
             page.saving += 1;
         }
@@ -529,6 +574,7 @@ impl WaftApp {
                     base_url: req.base_url,
                     model: req.model,
                     auto_analyze_phishing: req.auto_analyze_phishing,
+                    provider_configs: Default::default(),
                 }))
             }
         }
@@ -710,7 +756,9 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, req: SaveAiConfi
     let result = save.await;
     let _ = this.update(cx, |app, cx| {
         let lang = app.lang;
-        let ok = result.is_ok();
+        let current = result.as_ref().is_ok_and(|cfg| app.settings.ai.page.as_ref().is_some_and(|page| {
+            page.preset == cfg.provider_preset && page.base_url.read(cx).text().trim() == cfg.base_url
+        }));
         match result {
             Ok(cfg) => {
                 if let Some(page) = &app.settings.ai.page {
@@ -725,7 +773,7 @@ async fn run_save(this: WeakEntity<WaftApp>, cx: &mut AsyncApp, req: SaveAiConfi
         }
         if let Some(page) = app.settings.ai.page.as_mut() {
             page.saving = page.saving.saturating_sub(1);
-            if ok {
+            if current {
                 match after {
                     After::Nothing => {}
                     After::ClearKeyField => {

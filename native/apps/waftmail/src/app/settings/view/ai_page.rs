@@ -312,7 +312,7 @@ impl WaftApp {
             .items_center()
             .justify_between()
             .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("API 密钥")))
-            .when(saved.has_api_key, |d| {
+            .when(saved.has_api_key && saved.provider_preset == preset && saved.base_url == page.base_url.read(cx).text().trim(), |d| {
                 d.child(
                     div()
                         .id("ai-clear-key")

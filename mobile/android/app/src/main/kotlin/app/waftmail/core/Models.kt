@@ -567,6 +567,12 @@ data class LinkPreview(val host: String, val site: String, val via: String? = nu
 // AI and translation
 
 @Serializable
+data class AiProviderConfig(
+    val baseUrl: String,
+    val model: String,
+)
+
+@Serializable
 data class AiConfig(
     val enabled: Boolean,
     val providerPreset: String,
@@ -574,6 +580,7 @@ data class AiConfig(
     val model: String,
     val autoAnalyzePhishing: Boolean,
     val hasApiKey: Boolean,
+    val providerConfigs: Map<String, AiProviderConfig> = emptyMap(),
 )
 
 @Serializable

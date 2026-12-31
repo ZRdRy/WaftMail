@@ -569,6 +569,11 @@ nonisolated struct LinkPreview: Codable, Hashable, Sendable {
 
 // MARK: - AI and translation
 
+nonisolated struct AiProviderConfig: Codable, Hashable, Sendable {
+    var baseUrl: String
+    var model: String
+}
+
 nonisolated struct AiConfig: Codable, Hashable, Sendable {
     var enabled: Bool
     var providerPreset: String
@@ -576,6 +581,7 @@ nonisolated struct AiConfig: Codable, Hashable, Sendable {
     var model: String
     var autoAnalyzePhishing: Bool
     var hasApiKey: Bool
+    var providerConfigs: [String: AiProviderConfig]? = nil
 }
 
 nonisolated struct SaveAiConfigRequest: Codable, Hashable, Sendable {

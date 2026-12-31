@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.waftmail.R
 import app.waftmail.core.AiConfig
+import app.waftmail.core.AiProviderConfig
 import app.waftmail.core.AiTestResult
 import app.waftmail.core.CoreText
 import app.waftmail.core.SaveAiConfigRequest
@@ -61,8 +62,7 @@ class AiSetup(
     var address by mutableStateOf("")
     private var saved by mutableStateOf<AiConfig?>(null)
 
-    /** The address and the model typed for a service of the user's own, while others are looked at. */
-    private var own = "" to ""
+    private val profiles = mutableMapOf<String, AiProviderConfig>()
 
     override suspend fun read() {
         val config = load()
@@ -70,7 +70,9 @@ class AiSetup(
         service = AiService.of(config.providerPreset)
         address = config.baseUrl
         model = config.model
-        if (service.address.isEmpty()) own = address to model
+        profiles.clear()
+        profiles.putAll(config.providerConfigs)
+        profiles[service.id] = AiProviderConfig(address, model)
         revert()
     }
 
@@ -120,11 +122,12 @@ class AiSetup(
 
     fun choose(id: String) {
         if (id == service.id) return
-        if (service.address.isEmpty()) own = address to model
+        profiles[service.id] = AiProviderConfig(address, model)
         forgetTries()
         service = AiService.of(id)
-        address = service.address.ifEmpty { own.first }
-        model = service.model.ifEmpty { own.second }
+        val profile = profiles[service.id]
+        address = profile?.baseUrl ?: service.address
+        model = profile?.model ?: service.model
         if (canSave) storeSwitch()
     }
 }

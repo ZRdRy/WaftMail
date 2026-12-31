@@ -581,6 +581,11 @@ export interface SecurityAnalysis {
   analyzedAt: number;
 }
 
+export interface AiProviderConfig {
+  baseUrl: string;
+  model: string;
+}
+
 export interface AiConfig {
   enabled: boolean;
   providerPreset: string;
@@ -588,6 +593,7 @@ export interface AiConfig {
   model: string;
   autoAnalyzePhishing: boolean;
   hasApiKey: boolean;
+  providerConfigs?: Record<string, AiProviderConfig>;
 }
 
 /** The optional decision model: a separate service from the AI model, with its own switch. */

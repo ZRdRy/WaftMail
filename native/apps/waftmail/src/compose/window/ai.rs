@@ -1582,6 +1582,7 @@ impl ComposeWindow {
                 model: "deepseek-flash".into(),
                 auto_analyze_phishing: false,
                 has_api_key: true,
+                ..Default::default()
             };
             self.host_ai_saved(cfg, cx);
         }

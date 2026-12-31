@@ -255,3 +255,33 @@ fn settings_saved_with_a_retired_deepseek_model_open_on_the_current_one() {
     db.save_ai_config(&custom).unwrap();
     assert_eq!(db.read_ai_config().unwrap().model, "deepseek-chat");
 }
+
+#[test]
+fn provider_models_survive_switching_and_reopening_a_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.sqlite");
+    let db = crate::db::Database::open(&path).unwrap();
+    let silicon = AiConfig {
+        provider_preset: "siliconflow".into(),
+        base_url: "https://api.siliconflow.cn/v1".into(),
+        model: "Qwen/Qwen3.5-27B".into(),
+        ..Default::default()
+    };
+    db.save_ai_config(&silicon).unwrap();
+    let gateway = AiConfig {
+        provider_preset: "custom".into(),
+        base_url: "https://gateway.example/v1".into(),
+        model: "gateway-model".into(),
+        ..Default::default()
+    };
+    db.save_ai_config(&gateway).unwrap();
+    drop(db);
+    let db = crate::db::Database::open(&path).unwrap();
+    let current = db.read_ai_config().unwrap();
+    let saved = &current.provider_configs["siliconflow"];
+    assert_eq!((&saved.base_url, &saved.model), (&silicon.base_url, &silicon.model));
+    db.save_ai_config(&silicon).unwrap();
+    let current = db.read_ai_config().unwrap();
+    assert_eq!(current.provider_configs["custom"].model, gateway.model);
+    assert!(!current.provider_configs.contains_key("siliconflow"));
+}

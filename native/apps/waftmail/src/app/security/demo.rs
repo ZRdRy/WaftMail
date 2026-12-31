@@ -87,6 +87,7 @@ pub(crate) fn demo_ai() -> AiConfig {
         model: "deepseek-flash".into(),
         auto_analyze_phishing: false,
         has_api_key: true,
+        ..Default::default()
     }
 }
 
