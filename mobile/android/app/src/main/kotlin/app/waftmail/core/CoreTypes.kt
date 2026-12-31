@@ -75,6 +75,8 @@ data class PreparedMail(
     val html: String,
     /** The colours of its own `<body>`, which is not part of the HTML. */
     val pageStyle: String = "",
+    /** It is a page of the kind that is laid out by the standard. */
+    val isStandard: Boolean = false,
     /** Remote images it wants to load; while they are blocked, none of them can. */
     val remoteImages: Int,
     val trackers: Int,

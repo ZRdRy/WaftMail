@@ -101,6 +101,7 @@ class MailBody(message: MessageDetail) {
     /** The paragraphs in another language, as text with numbered marks. */
     private var foreign: List<String> = emptyList()
     private var inlinePictures: Deferred<Map<String, String>>? = null
+    @Volatile private var blocksTrackers = true
 
     /** What the mail is drawn in. While pages change places there may be two for a moment: the newer one counts. */
     private val stages = ArrayList<MailWebView>(1)
@@ -111,6 +112,7 @@ class MailBody(message: MessageDetail) {
         it.phase = phase
         it.content = content
         it.showsPictures = showsPictures
+        it.blocksTrackers = blocksTrackers
         it.isDarkened = isDarkened
         it.openQuotes = openQuotes
         it.isBeside = true
@@ -123,7 +125,7 @@ class MailBody(message: MessageDetail) {
         if (phase == Phase.Ready) return
         phase = Phase.Loading
         try {
-            val blocksTrackers = app.settings.blockTrackers
+            blocksTrackers = app.settings.blockTrackers
             val key = key(message) + if (blocksTrackers) "" else "+trackers"
             content = known[key] ?: prepared(blocksTrackers).also { known.put(key, it) }
             if (content.remotePictures > 0) showsPictures = mayShowPictures()
@@ -168,6 +170,13 @@ class MailBody(message: MessageDetail) {
         val verdict = message.securityAnalysis ?: runCatching { app.core.analyzeSecurity(message.id) }.getOrNull()
         return verdict?.riskLevel == "safe" || verdict?.riskLevel == "caution"
     }
+
+    /**
+     * Whether a picture from the network may come. The trackers among those in the mail are gone already, but
+     * its styles may ask for others.
+     */
+    suspend fun mayLoad(address: String): Boolean =
+        showsPictures && !(blocksTrackers && runCatching { app.core.isTracker(address) }.getOrDefault(false))
 
     fun showPictures() {
         if (showsPictures) return

@@ -65,6 +65,8 @@ class CoreClient {
         call("load_inline_images", "messageId" to arg(messageId), "bodyVersion" to arg(version), "attachmentIds" to arg(attachmentIds))
     suspend fun prepareHtml(html: String, showRemoteImages: Boolean, blockTrackers: Boolean): PreparedMail =
         call("prepare_mail_html", "html" to arg(html), "showRemoteImages" to arg(showRemoteImages), "blockTrackers" to arg(blockTrackers))
+    /** Whether a picture at this address is known to only tell its sender that the mail was read. */
+    suspend fun isTracker(url: String): Boolean = call("is_tracker", "url" to arg(url))
     /** Why to ask before opening a link of this message, or `null` to open it. */
     suspend fun linkWarning(messageId: String, url: String, display: String): String? =
         call("link_warning", "messageId" to arg(messageId), "url" to arg(url), "display" to arg(display))

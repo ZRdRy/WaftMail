@@ -14,6 +14,12 @@ const isBreak = (node) => isElement(node) && node.tagName === "BR";
 const display = (element) => getComputedStyle(element).display;
 const isInline = (node) => !isElement(node) || isBreak(node) || /^(inline|none|contents)/.test(display(node));
 
+/** Much mail has its tables, or even all of it, in an element for words within a line. Those are no part of
+    a paragraph: there are paragraphs in them. */
+const holdsBlocks = (node) =>
+  isElement(node) &&
+  Array.from(node.querySelectorAll("table, div, p, ul, ol, li, blockquote, center, section, article, h1, h2, h3, h4, h5, h6")).some((one) => !isInline(one));
+
 /** Two line breaks in a row separate paragraphs. */
 function splitAtBlankLines(run) {
   const parts = [[]];
@@ -42,7 +48,7 @@ function paragraphRuns(withSkipped = false) {
     for (const node of container.childNodes) {
       if (isElement(node) && display(node) === "none") {
         finish();
-      } else if (isInline(node)) {
+      } else if (isInline(node) && !(holdsBlocks(node) && !node.matches(SKIPPED))) {
         run.push(node);
       } else {
         finish();

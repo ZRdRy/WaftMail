@@ -46,6 +46,7 @@ final class MailBody {
     @ObservationIgnored private var stages: [Stage] = []
     @ObservationIgnored private var inlinePictures: Task<[String: String], Never>?
     @ObservationIgnored private var core = CoreClient()
+    @ObservationIgnored private var blocksTrackers = true
 
     /// What the mail is drawn in. While a display is folded or turned there are two for a moment:
     /// the newer one counts, the other is about to go.
@@ -63,6 +64,7 @@ final class MailBody {
         let page = MailBody(message)
         (page.phase, page.content, page.core) = (phase, content, core)
         (page.showsPictures, page.isDarkened, page.openQuotes, page.isBeside) = (showsPictures, isDarkened, openQuotes, true)
+        page.blocksTrackers = blocksTrackers
         page.height = 0
         return page
     }
@@ -72,13 +74,14 @@ final class MailBody {
     func load(_ app: AppModel) async {
         guard phase != .ready else { return }
         core = app.core
+        blocksTrackers = app.settings.blockTrackers
         if phase != .loading { phase = .loading }
         do {
-            let key = Self.key(message) + (app.settings.blockTrackers ? "" : "+trackers")
+            let key = Self.key(message) + (blocksTrackers ? "" : "+trackers")
             if let known = Self.known.object(forKey: key as NSString) {
                 content = known.content
             } else {
-                content = try await prepared(blockTrackers: app.settings.blockTrackers)
+                content = try await prepared(blockTrackers: blocksTrackers)
                 Self.known.setObject(Known(content), forKey: key as NSString, cost: content.html.utf8.count)
             }
             if content.remotePictures > 0 { showsPictures = await mayShowPictures(app) }
@@ -127,6 +130,14 @@ final class MailBody {
         var verdict = message.securityAnalysis
         if verdict == nil { verdict = try? await core.analyzeSecurity(message.id) }
         return ["safe", "caution"].contains(verdict?.riskLevel)
+    }
+
+    /// Whether a picture from the network may come. The trackers among those in the mail are gone already, but
+    /// its styles may ask for others.
+    func mayLoad(_ address: String) async -> Bool {
+        guard showsPictures else { return false }
+        guard blocksTrackers else { return true }
+        return (try? await core.isTracker(address)) != true
     }
 
     func showPictures() {
@@ -267,6 +278,8 @@ nonisolated struct MailContent: Sendable {
     var html = ""
     /// The colours of the page it was written on.
     var pageStyle = ""
+    /// That page is of the kind that is laid out by the standard.
+    var isStandard = false
     var text = ""
     var remotePictures = 0
     var trackers = 0
@@ -288,6 +301,7 @@ nonisolated struct MailContent: Sendable {
     init(_ mail: PreparedMail, text: String, previews: [String: String]) {
         html = mail.html
         pageStyle = mail.pageStyle
+        isStandard = mail.isStandard
         self.text = text
         remotePictures = mail.remoteImages
         trackers = mail.trackers

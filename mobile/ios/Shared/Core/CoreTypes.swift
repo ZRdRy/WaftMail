@@ -74,6 +74,8 @@ nonisolated struct PreparedMail: Codable, Hashable, Sendable {
     var html: String
     /// The colours of its own `<body>`, which is not part of the HTML.
     var pageStyle = ""
+    /// It is a page of the kind that is laid out by the standard.
+    var isStandard = false
     /// Remote images it wants to load; while they are blocked, none of them can.
     var remoteImages: Int
     var trackers: Int

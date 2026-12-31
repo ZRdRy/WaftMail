@@ -48,7 +48,8 @@
     return { text: letters.join(""), nodes, offsets };
   }
 
-  let hits = [];
+  /** What is looked for, where it is, and which one of these places is the current one. */
+  let [wanted, hits, current] = ["", [], -1];
 
   function mark(name, ranges) {
     // Emptying a highlight repaints what it marked; only taking it away would leave that on the screen.
@@ -56,9 +57,7 @@
     if (ranges.length) CSS.highlights.set(name, new Highlight(...ranges));
   }
 
-  /** Marks every place with these words, and returns how many there are. */
-  app.find = (words) => {
-    const wanted = [...words.replace(/\s+/g, " ").trim()].map(plain).join("");
+  function search() {
     hits = [];
     if (wanted) {
       const { text, nodes, offsets } = read();
@@ -71,18 +70,29 @@
       }
     }
     mark("waft-found", hits);
-    mark("waft-current", []);
+    mark("waft-current", hits[current] ? [hits[current]] : []);
+  }
+
+  /** Marks every place with these words, and returns how many there are. */
+  app.find = (words) => {
+    wanted = [...words.replace(/\s+/g, " ").trim()].map(plain).join("");
+    current = -1;
+    search();
     return hits.length;
   };
 
+  /** A page that was laid out anew has them elsewhere. */
+  app.findAgain = () => wanted && search();
+
   /** Marks one of them as the current one, or none, and returns where it stands. */
   app.goTo = (n) => {
+    current = n;
+    const quote = hits[n]?.startContainer.parentElement.closest(`${QUOTE}:not(.waft-open)`);
+    if (quote) openQuote(quote, true);
     const hit = hits[n];
     mark("waft-current", hit ? [hit] : []);
     if (!hit) return null;
     const element = hit.startContainer.parentElement;
-    const quote = element.closest(`${QUOTE}:not(.waft-open)`);
-    if (quote) openQuote(quote, true);
     // The page itself never scrolls, only a table too wide for it.
     const frame = element.closest(".waft-table, .waft-wide");
     if (frame) {

@@ -21,8 +21,9 @@ enum MailPrinter {
 /// A mail laid out for paper, out of sight.
 final class PrintedMail {
     private static let margin: CGFloat = 40
-    /// A4 between its margins; other papers are laid out again by the printer.
-    private static let width = 595 - margin * 2
+    /// A4 between its margins; other papers are laid out again by the printer. A page is wider by a quarter
+    /// than what it is printed on, and drawn smaller by as much.
+    private static let width = (595 - margin * 2) * 1.25
 
     let web: MailWebView
 

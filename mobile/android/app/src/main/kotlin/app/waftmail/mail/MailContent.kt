@@ -10,6 +10,8 @@ class MailContent(
     val html: String = "",
     /** The colours of the page it was written on. */
     val pageStyle: String = "",
+    /** That page is of the kind that is laid out by the standard. */
+    val isStandard: Boolean = false,
     val text: String = "",
     val remotePictures: Int = 0,
     val trackers: Int = 0,
@@ -29,7 +31,7 @@ class MailContent(
         }
 
         fun of(mail: PreparedMail, text: String, previews: Map<String, String>) = MailContent(
-            mail.html, mail.pageStyle, text, mail.remoteImages, mail.trackers,
+            mail.html, mail.pageStyle, mail.isStandard, text, mail.remoteImages, mail.trackers,
             pictures = ATTACHED.findAll(mail.html).mapTo(HashSet()) { pictureName(it.groupValues[1]) },
             previews = previews,
         )

@@ -32,7 +32,7 @@ final class MailPictures: NSObject, WKURLSchemeHandler {
             guard let data = await mail.attachedPicture(name) else { return nil }
             return await Picture.read(data)
         }
-        guard mail.showsPictures, let address = URL(string: name) else { return nil }
+        guard let address = URL(string: name), await mail.mayLoad(name) else { return nil }
         return await RemotePictures.shared.picture(at: address)
     }
 }

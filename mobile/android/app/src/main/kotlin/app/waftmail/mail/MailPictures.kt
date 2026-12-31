@@ -40,7 +40,7 @@ class MailPictures {
         val mail = mail ?: return null
         val name = Uri.decode(address.encodedQuery ?: return null)
         if (address.path?.trim('/') == MailPage.ATTACHED) return mail.attachedPicture(name)?.let { Picture.read(it) }
-        return if (mail.showsPictures) RemotePictures.picture(name) else null
+        return if (mail.mayLoad(name)) RemotePictures.picture(name) else null
     }
 
     /** Finds out what is in it once somebody reads it, on the thread that does. */

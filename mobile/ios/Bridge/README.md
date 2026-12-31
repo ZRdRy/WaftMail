@@ -12,7 +12,7 @@ here.
 | `src/bridge.rs` | opening the mailbox, running a call, answering it |
 | `src/methods.rs`, `src/methods/` | every method Swift can call, one file per area |
 | `src/params.rs`, `src/events.rs` | parameters, answers and errors; events |
-| `src/mail_html.rs` | a mail body made safe for a web view |
+| `src/mail_html.rs`, `src/head_style.rs` | a mail body made safe for a web view, with the style sheets of its head |
 | `src/demo.rs`, `src/demo/` | the fictional mailbox of Debug builds |
 
 ## Starting
@@ -62,9 +62,10 @@ queue_delivery  {"req": {"accountId": "…", "to": ["ana@example.com"], "subject
 - **Files** cross as paths (`stage_attachment`, `save_attachment_to_downloads`), small pictures
   in base64.
 
-Two methods exist only here: `prepare_mail_html`, which makes a mail body safe for the reader's
+Three methods exist only here: `prepare_mail_html`, which makes a mail body safe for the reader's
 web view and counts the pictures and trackers it kept out (its rules are described in
-`src/mail_html.rs`), and `mail_text`, the plain text of a body.
+`src/mail_html.rs`), `is_tracker`, which knows the address of a tracker where the style sheet of a
+mail asks for one, and `mail_text`, the plain text of a body.
 
 ## Events
 

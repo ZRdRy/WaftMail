@@ -25,8 +25,8 @@ import kotlinx.coroutines.delay
 
 /** Prints a message, or keeps it as a PDF. On paper a mail is always light, with who wrote it, to whom and when above it. */
 object MailPrinter {
-    /** A4 between its margins, in points. */
-    private const val WIDTH = 640
+    /** What the web view lays out a page for that goes on A4, between its margins. */
+    private const val WIDTH = 690
 
     fun print(mail: MailBody) {
         app.attempt {

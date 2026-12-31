@@ -93,6 +93,8 @@ nonisolated struct CoreClient: Sendable {
     func prepareHTML(_ html: String, showRemoteImages: Bool, blockTrackers: Bool) async throws -> PreparedMail {
         try await call("prepare_mail_html", ["html": html, "showRemoteImages": showRemoteImages, "blockTrackers": blockTrackers])
     }
+    /// Whether a picture at this address is known to only tell its sender that the mail was read.
+    func isTracker(_ url: String) async throws -> Bool { try await call("is_tracker", ["url": url]) }
     /// Why to ask before opening a link of this message, or `nil` to open it.
     func linkWarning(messageId: String, url: String, display: String) async throws -> String? {
         try await call("link_warning", ["messageId": messageId, "url": url, "display": display])
