@@ -399,6 +399,7 @@
     <string name="get_started">开始使用</string>
     <string name="getting_the_original">正在取原文…</string>
     <string name="global_or_your_region">全局填 global</string>
+    <string name="go_on_with_read_mail">继续看已读的</string>
     <string name="go_to">去这里</string>
     <string name="go_to_inbox">进入收件箱</string>
     <string name="goes_to">会发给</string>
@@ -710,6 +711,7 @@
     <string name="no_tracking_pixels_in_this_message">这封邮件里没有追踪像素</string>
     <string name="no_unread_mail">没有未读邮件</string>
     <string name="no_unread_mail_2">没有未读</string>
+    <string name="no_unread_mail_in_the_inbox">收件箱里没有未读邮件</string>
     <string name="none">没有</string>
     <string name="none_2">无</string>
     <string name="none_3">不提醒</string>
@@ -1286,6 +1288,7 @@
     <plurals name="to_and_others">
         <item quantity="other">发给%1$s 等 %2$d 人</item>
     </plurals>
+    <string name="to_archive">移到归档</string>
     <string name="to_be_skipped_duplicate_invalid">另有 %1$d 位重复、%2$d 项无效，会自动跳过。</string>
     <string name="to_do_extraction">待办提取</string>
     <string name="to_do_removed">已移除待办</string>
@@ -1304,6 +1307,7 @@
     <string name="todays_date">今天的日期</string>
     <string name="tomorrow">明天</string>
     <string name="tomorrow_2">明天早上</string>
+    <string name="tomorrow_9_am">明早 9 点</string>
     <string name="tomorrow_night">明晚</string>
     <string name="tone">语气</string>
     <string name="tonight">今晚</string>

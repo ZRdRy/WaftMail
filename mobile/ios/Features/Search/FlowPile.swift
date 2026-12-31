@@ -48,7 +48,8 @@ enum FlowOutcome {
     func canBeAnswered(in app: AppModel) -> Bool { app.aiEnabled && thread.needsReply }
 }
 
-/// The inbox as a pile of cards, unread ones first, then the newest.
+/// The unread mail of the inbox as a pile of cards, the newest first. What was read before only
+/// follows when the reader asks for it at the end.
 ///
 /// A card leaves the moment it is thrown and the mail follows through `MailActions`. After every
 /// change of mail the pile looks where its conversations really are: one that is back in the
@@ -64,14 +65,22 @@ enum FlowOutcome {
     /// The room the cards move in.
     @ObservationIgnored var room = CGSize(width: 402, height: 874)
 
-    /// What to load next; `nil` once the whole inbox is known.
+    /// Read mail is gone through as well.
+    private(set) var includesRead = false
+    /// Read mail is left in the inbox when the unread is done.
+    private(set) var hasRead = false
+
+    /// What to load next; `nil` once everything it is about is known.
     private var next: ThreadQuery?
     /// How many at once.
     private let step: Int
-    /// Conversations in the inbox when the page opened.
+    /// Conversations there were to go through when they began to load.
     private var total = 0
 
-    init(step: Int = 50) { self.step = step }
+    init(step: Int = 50, includesRead: Bool = false) {
+        self.step = step
+        self.includesRead = includesRead
+    }
 
     var top: FlowCard? { queue.first }
     var remaining: Int { next == nil ? queue.count : max(queue.count, total - done.count) }
@@ -92,17 +101,44 @@ enum FlowOutcome {
             if isLoaded {
                 try await follow(in: app)
             } else {
-                next = ThreadQuery(accountId: app.scope, folderRole: FolderRole.inbox.rawValue, onlyUnread: true, limit: step)
-                total = app.folders.filter { $0.role == FolderRole.inbox.rawValue && (app.scope == nil || $0.accountId == app.scope) }
-                    .reduce(0) { $0 + $1.totalCount }
+                next = inbox(app, onlyUnread: true, limit: step)
+                total = inboxes(app).reduce(0) { $0 + (includesRead ? $1.totalCount : $1.unreadCount) }
             }
             try await loadMore(in: app)
+            if next == nil, !includesRead {
+                let finds = try await findsRead(in: app)
+                // The reader may have asked for it meanwhile.
+                hasRead = finds && !includesRead
+            }
             failure = nil
             isLoaded = true
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
         prepare(in: app)
+    }
+
+    /// Goes on with what was read before, once the unread is done.
+    func goOn(in app: AppModel) async {
+        guard isFinished, hasRead else { return }
+        (includesRead, hasRead) = (true, false)
+        next = inbox(app, onlyUnread: true, limit: step)
+        total = done.count + inboxes(app).reduce(0) { $0 + $1.totalCount }
+        await update(in: app)
+    }
+
+    private func inboxes(_ app: AppModel) -> [Folder] {
+        app.folders.filter { $0.role == FolderRole.inbox.rawValue && (app.scope == nil || $0.accountId == app.scope) }
+    }
+
+    private func inbox(_ app: AppModel, onlyUnread: Bool = false, limit: Int) -> ThreadQuery {
+        ThreadQuery(accountId: app.scope, folderRole: FolderRole.inbox.rawValue, onlyUnread: onlyUnread, limit: limit)
+    }
+
+    /// Whether there is anything in the inbox that is not on the pile.
+    private func findsRead(in app: AppModel) async throws -> Bool {
+        let known = Set((queue + done).map(\.id))
+        return try await app.core.threads(inbox(app, limit: known.count + 1)).contains { !known.contains($0.id) }
     }
 
     /// Shows more of what comes next than the few cards that are always there.
@@ -115,8 +151,8 @@ enum FlowOutcome {
             add(page)
             if page.count == query.limit, let last = page.last {
                 next = query.after(last)
-            } else if query.onlyUnread {
-                next = ThreadQuery(accountId: query.accountId, folderRole: query.folderRole, limit: query.limit)
+            } else if query.onlyUnread, includesRead {
+                next = inbox(app, limit: query.limit)
             } else {
                 next = nil
             }
@@ -153,7 +189,7 @@ enum FlowOutcome {
         known.threadIds = cards.map(\.id)
         known.limit = max(1, cards.count)
         let here = Dictionary(try await app.core.threads(known).map { ($0.id, $0) }) { $1 }
-        let latest = next == nil ? try await app.core.threads(inbox) : []
+        let latest = next == nil ? try await app.core.threads(self.inbox(app, onlyUnread: !includesRead, limit: 20)) : []
         try Task.checkCancellation()
         var gone: [FlowCard] = []
         for card in cards {

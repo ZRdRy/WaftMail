@@ -1,5 +1,8 @@
 package app.waftmail.features.search
 
+import app.waftmail.core.FolderRole
+import app.waftmail.core.ThreadChange
+import app.waftmail.core.ThreadQuery
 import app.waftmail.stores.Route
 import app.waftmail.stores.SheetRoute
 import app.waftmail.stores.app
@@ -16,6 +19,12 @@ object SearchScenes {
             "results" -> router.push(Route.Search("发票"))
             "todo" -> router.push(Route.Todos)
             "flow" -> router.present(SheetRoute.Flow)
+            "flowread" -> {
+                // Everything was read before.
+                app.core.change(app.core.threads(ThreadQuery(folderRole = FolderRole.Inbox, onlyUnread = true)).map { it.id }, ThreadChange.Read)
+                app.mailChanged()
+                router.present(SheetRoute.Flow)
+            }
             else -> return false
         }
         return true

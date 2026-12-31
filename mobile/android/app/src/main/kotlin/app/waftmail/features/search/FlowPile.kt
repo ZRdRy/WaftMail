@@ -38,10 +38,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Where a card goes when it leaves the pile. */
-enum class FlowOutcome(@param:StringRes val title: Int, @param:DrawableRes val icon: Int, private val action: SwipeAction) {
-    Archive(R.string.done, R.drawable.ic_check, SwipeAction.Archive),
-    Snooze(R.string.later, R.drawable.ic_schedule, SwipeAction.Snooze),
+/** Where a card goes when it leaves the pile. [place]: that in words, unless the [title] says it. */
+enum class FlowOutcome(@param:StringRes val title: Int, @param:DrawableRes val icon: Int, private val action: SwipeAction, @param:StringRes val place: Int? = null) {
+    Archive(R.string.done, R.drawable.ic_check, SwipeAction.Archive, R.string.to_archive),
+    Snooze(R.string.later, R.drawable.ic_schedule, SwipeAction.Snooze, R.string.tomorrow_9_am),
     Trash(R.string.delete, R.drawable.ic_delete, SwipeAction.Trash);
 
     val tint get() = action.tint
@@ -98,7 +98,8 @@ class FlowCard internal constructor(thread: ThreadSummary) {
 }
 
 /**
- * The inbox as a pile of cards, unread ones first, then the newest.
+ * The unread mail of the inbox as a pile of cards, the newest first. What was read before only follows when
+ * the reader asks for it at the end, see [FlowMail].
  *
  * A card leaves the moment it is thrown, and the mail follows through [app.waftmail.stores.MailActions].
  * After every change of mail the pile looks where its conversations really are: one that is back in the
@@ -122,16 +123,22 @@ class FlowPile {
     /** The room the cards move in, in pixels. */
     var room = Size(1080f, 2400f)
 
-    /** What to load next; `null` once the whole inbox is known. */
-    private var next by mutableStateOf<ThreadQuery?>(null)
+    private val inbox = ThreadQuery(app.scoped, FolderRole.Inbox, limit = 50)
+    private val mail = FlowMail(inbox, app.core::threads)
 
-    /** Conversations in the inbox when the page opened. */
+    /** Read mail is gone through as well. */
+    val includesRead get() = mail.includesRead
+
+    /** Read mail is left in the inbox when the unread is done. */
+    val hasRead get() = mail.hasRead
+
+    /** Conversations there were to go through when they began to load. */
     private var total = 0
 
     val top get() = queue.firstOrNull()
-    val remaining get() = if (next == null) queue.size else maxOf(queue.size, total - done.size)
+    val remaining get() = if (mail.isKnown) queue.size else maxOf(queue.size, total - done.size)
     val progress get() = done.size / maxOf(1f, (done.size + remaining).toFloat())
-    val isFinished get() = isLoaded && queue.isEmpty() && next == null
+    val isFinished get() = isLoaded && queue.isEmpty() && mail.isKnown
 
     /** Three cards of the pile, those in the air, and the last one that left, ready to come back. */
     val drawn get() = done.filter { it.isFlying || it === done.last() } + queue.take(3)
@@ -146,13 +153,9 @@ class FlowPile {
     /** Loads the pile the first time, and looks where its conversations are from then on. */
     suspend fun update() {
         try {
-            if (isLoaded) {
-                follow()
-            } else {
-                next = ThreadQuery(app.scoped, FolderRole.Inbox, onlyUnread = true, limit = 50)
-                total = app.foldersOf(FolderRole.Inbox).sumOf { it.totalCount }
-            }
+            if (isLoaded) follow() else total = app.foldersOf(FolderRole.Inbox).sumOf { it.unreadCount }
             loadMore()
+            mail.lookForRead(ids)
             failure = null
             isLoaded = true
         } catch (error: CancellationException) {
@@ -163,26 +166,27 @@ class FlowPile {
         prepare()
     }
 
+    /** Goes on with what was read before, once the unread is done. */
+    suspend fun goOn() {
+        if (!isFinished || !hasRead) return
+        mail.goOn()
+        total = done.size + app.foldersOf(FolderRole.Inbox).sumOf { it.totalCount }
+        update()
+    }
+
     /** Shows more of what comes next than the few cards that are always there. */
     suspend fun readOn() {
         runCatching { loadMore(queue.size + 1) }
     }
 
     private suspend fun loadMore(count: Int = 8) {
-        while (queue.size < count) {
-            val query = next ?: return
-            val page = app.core.threads(query)
-            add(page)
-            next = when {
-                page.size == query.limit -> query.after(page.last())
-                query.onlyUnread -> query.copy(onlyUnread = false, before = null)
-                else -> null
-            }
-        }
+        while (queue.size < count && !mail.isKnown) add(mail.more())
     }
 
+    private val ids get() = (queue + done).mapTo(HashSet()) { it.id }
+
     private fun add(threads: List<ThreadSummary>) {
-        val known = (queue + done).mapTo(HashSet()) { it.id }
+        val known = ids
         queue = queue + threads.filter { it.id !in known }.map(::FlowCard)
     }
 
@@ -205,10 +209,9 @@ class FlowPile {
     // Following the mail
 
     private suspend fun follow() {
-        val inbox = ThreadQuery(app.scoped, FolderRole.Inbox, limit = 20)
         val cards = queue + done
         val here = app.core.threads(inbox.copy(limit = maxOf(1, cards.size), threadIds = cards.map { it.id })).associateBy { it.id }
-        val latest = if (next == null) app.core.threads(inbox) else emptyList()
+        val latest = mail.latest()
         val gone = ArrayList<FlowCard>()
         for (card in cards) {
             val thread = here[card.id]

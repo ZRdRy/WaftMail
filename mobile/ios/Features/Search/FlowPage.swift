@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// 逐封处理: the inbox one conversation at a time. Right is done, left is later, and the buttons
+/// 逐封处理: the unread mail of the inbox one conversation at a time. Right is done, left is later, and the buttons
 /// do the same. Where the cards and the buttons lie depends on the display; what can be done
 /// with them does not.
 struct FlowPage: View {
     @Environment(AppModel.self) private var app
     @Environment(\.presentedId) private var id
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var pile = FlowPile()
     @State private var grabbed: Grab?
     @State private var retries = 0
@@ -43,7 +44,7 @@ struct FlowPage: View {
                     Text(pile.isFinished ? "刚才处理的" : "接下来")
                         .font(16, .bold)
                         .lineLimit(1)
-                        .opacity(pile.isLoaded ? 1 : 0)
+                        .opacity(pile.isLoaded && !(pile.isFinished && pile.done.isEmpty) ? 1 : 0)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         .flowPart(.heading)
@@ -175,10 +176,10 @@ struct FlowPage: View {
         }
         return GlassEffectContainer(spacing: 12) {
             FlowKeys(columns: columns, widest: shape == .column ? 92 : .infinity) {
-                button("稍后", icon: "clock", in: shape) { pile.finish(.snooze, in: app) }.shortcut(.snooze)
+                button("稍后", detail: "明早 9 点", icon: "clock", in: shape) { pile.finish(.snooze, in: app) }.shortcut(.snooze)
                 button("删除", icon: "trash", in: shape) { pile.finish(.trash, in: app) }.shortcut(.trash)
                 button("回复", icon: "arrowshape.turn.up.left", in: shape) { pile.reply(in: app) }.shortcut(.reply)
-                button("完成", icon: "checkmark", isProminent: true, in: shape) { pile.finish(.archive, in: app) }.shortcut(.archive)
+                button("完成", detail: "移到归档", icon: "checkmark", isProminent: true, in: shape) { pile.finish(.archive, in: app) }.shortcut(.archive)
             }
         }
         .padding(.bottom, 4)
@@ -189,20 +190,26 @@ struct FlowPage: View {
     }
 
     private func button(
-        _ title: LocalizedStringKey, icon: String, isProminent: Bool = false, in shape: FlowPlan.Shape, action: @escaping () -> Void
+        _ title: LocalizedStringKey, detail: LocalizedStringKey? = nil, icon: String, isProminent: Bool = false, in shape: FlowPlan.Shape, action: @escaping () -> Void
     ) -> some View {
         // Where there is room for it, a button is as large as the finger that has the whole page to rest on.
         let (height, size): (CGFloat, CGFloat) = switch shape {
-        case .column: (62, 20)
+        case .column: (70, 20)
         case .side: (56, 20)
-        case .pages: (70, 23)
+        case .pages: (78, 23)
         case .laptop: (92, 26)
         }
+        // Where the mail goes. Beside large letters, buttons below each other have no room for it.
+        let place = shape == .side && typeSize.isAccessibilitySize ? nil : detail
         return Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon).font(.system(size: size, weight: .medium)).frame(height: size + 4)
-                Text(title).font(size * 0.625, .medium).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(size * 0.625, .medium).lineLimit(1).minimumScaleFactor(0.4)
+                // It stands where the corners begin.
+                if let place { Text(place).font(size * 0.5).opacity(0.72).lineLimit(1).minimumScaleFactor(0.3).padding(.horizontal, 4) }
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, place == nil ? 0 : 5)
             .foregroundStyle(isProminent ? .white : .ink)
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: .infinity)
             .contentShape(.rect)
@@ -231,21 +238,50 @@ struct FlowPage: View {
             .accessibilityHidden(true)
     }
 
+    /// The picture makes way for the words and the buttons where there is little height. If that is still not enough, they scroll.
     private var ending: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 0) {
+                Envelope(width: 150, drift: .floating)
+                words(isSmall: false).padding(.top, 26)
+            }
+            VStack(spacing: 0) {
+                Envelope(width: 84, drift: .floating)
+                words(isSmall: true).padding(.top, 12)
+            }
+            words(isSmall: true)
+            ScrollView { words(isSmall: true).frame(maxWidth: .infinity) }
+        }
+    }
+
+    private func words(isSmall: Bool) -> some View {
         VStack(spacing: 0) {
-            Envelope(width: 150, drift: .floating)
-            Text("待处理已清空").font(26, .bold).balanced().padding(.top, 26)
+            Text("待处理已清空").font(isSmall ? 20 : 26, .bold).balanced()
             Text(verbatim: summary).font(16).foregroundStyle(.ink2).lineSpacing(2).balanced().padding(.top, 6)
-            Button("回到收件箱") { app.router.dismiss() }
-                .font(17, .semibold)
-                .foregroundStyle(.brandText)
-                .padding(.horizontal, 26)
-                .frame(minHeight: 50)
-                .background(.card, in: .capsule)
-                .buttonStyle(.pressable)
-                .padding(.top, 30)
+            // Beside each other where there is little height.
+            ViewThatFits(in: .horizontal) {
+                if isSmall { HStack(spacing: 12) { ways(isSmall) } }
+                VStack(spacing: 12) { ways(isSmall) }
+            }
+            .padding(.top, isSmall ? 14 : 30)
         }
         .padding(.horizontal, 24)
+    }
+
+    @ViewBuilder private func ways(_ isSmall: Bool) -> some View {
+        way("回到收件箱", isSmall) { app.router.dismiss() }
+        if pile.hasRead { way("继续看已读的", isSmall) { Task { await pile.goOn(in: app) } } }
+    }
+
+    private func way(_ title: LocalizedStringKey, _ isSmall: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(17, .semibold)
+            .foregroundStyle(.brandText)
+            .lineLimit(1)
+            .padding(.horizontal, 26)
+            .frame(minHeight: isSmall ? 44 : 50)
+            .background(.card, in: .capsule)
+            .buttonStyle(.pressable)
     }
 
     /// What was done, for the end.
@@ -255,6 +291,7 @@ struct FlowPage: View {
             (pile.count(.snooze), String(localized: "稍后 \(pile.count(.snooze)) 封")),
             (pile.count(.trash), String(localized: "删除 \(pile.count(.trash)) 封")),
         ].filter { $0.0 > 0 }.map(\.1)
-        return parts.isEmpty ? String(localized: "收件箱里没有待处理的邮件") : parts.formatted(.list(type: .and, width: .narrow))
+        guard parts.isEmpty else { return parts.formatted(.list(type: .and, width: .narrow)) }
+        return pile.includesRead ? String(localized: "收件箱里没有待处理的邮件") : String(localized: "收件箱里没有未读邮件")
     }
 }

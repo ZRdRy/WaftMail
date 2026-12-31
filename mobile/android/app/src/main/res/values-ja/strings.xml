@@ -399,6 +399,7 @@
     <string name="get_started">はじめる</string>
     <string name="getting_the_original">元のメールを取得中…</string>
     <string name="global_or_your_region">グローバルの場合は global</string>
+    <string name="go_on_with_read_mail">既読メールも続けて見る</string>
     <string name="go_to">ページと操作</string>
     <string name="go_to_inbox">受信トレイを開く</string>
     <string name="goes_to">送信先</string>
@@ -710,6 +711,7 @@
     <string name="no_tracking_pixels_in_this_message">このメールに追跡ピクセルはありません</string>
     <string name="no_unread_mail">未読メールはありません</string>
     <string name="no_unread_mail_2">未読なし</string>
+    <string name="no_unread_mail_in_the_inbox">受信トレイに未読のメールはありません</string>
     <string name="none">なし</string>
     <string name="none_2">なし</string>
     <string name="none_3">通知しない</string>
@@ -1286,6 +1288,7 @@
     <plurals name="to_and_others">
         <item quantity="other">宛先：%1$s ほか（計 %2$d 人）</item>
     </plurals>
+    <string name="to_archive">アーカイブへ</string>
     <string name="to_be_skipped_duplicate_invalid">重複する %1$d 件と無効な %2$d 件は自動でスキップします。</string>
     <string name="to_do_extraction">ToDo の抽出</string>
     <string name="to_do_removed">やることを削除しました</string>
@@ -1304,6 +1307,7 @@
     <string name="todays_date">今日の日付</string>
     <string name="tomorrow">明日</string>
     <string name="tomorrow_2">明日の朝</string>
+    <string name="tomorrow_9_am">明日の朝9時</string>
     <string name="tomorrow_night">明日の夜</string>
     <string name="tone">トーン</string>
     <string name="tonight">今夜</string>

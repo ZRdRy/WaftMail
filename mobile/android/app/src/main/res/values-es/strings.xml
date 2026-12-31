@@ -410,6 +410,7 @@
     <string name="get_started">Empezar</string>
     <string name="getting_the_original">Cargando el mensaje original…</string>
     <string name="global_or_your_region">global, o tu región</string>
+    <string name="go_on_with_read_mail">Seguir con los leídos</string>
     <string name="go_to">Ir a</string>
     <string name="go_to_inbox">Ir a la bandeja de entrada</string>
     <string name="goes_to">Se enviará a</string>
@@ -748,6 +749,7 @@
     <string name="no_tracking_pixels_in_this_message">No hay píxeles de seguimiento en este mensaje</string>
     <string name="no_unread_mail">No hay correo sin leer</string>
     <string name="no_unread_mail_2">Todo leído</string>
+    <string name="no_unread_mail_in_the_inbox">No hay correos sin leer en la bandeja de entrada</string>
     <string name="none">Nada</string>
     <string name="none_2">Vacío</string>
     <string name="none_3">Ninguna</string>
@@ -1340,6 +1342,7 @@
         <item quantity="one">Para: %1$s… (%2$d persona)</item>
         <item quantity="other">Para: %1$s… (%2$d personas)</item>
     </plurals>
+    <string name="to_archive">Al archivo</string>
     <string name="to_be_skipped_duplicate_invalid">Se omitirán: duplicados (%1$d), entradas no válidas (%2$d).</string>
     <string name="to_do_extraction">Extracción de tareas</string>
     <string name="to_do_removed">Tarea eliminada</string>
@@ -1360,6 +1363,7 @@
     <string name="todays_date">Fecha de hoy</string>
     <string name="tomorrow">Mañana</string>
     <string name="tomorrow_2">Mañana temprano</string>
+    <string name="tomorrow_9_am">Mañana, 9:00</string>
     <string name="tomorrow_night">Mañana noche</string>
     <string name="tone">Tono</string>
     <string name="tonight">Esta noche</string>

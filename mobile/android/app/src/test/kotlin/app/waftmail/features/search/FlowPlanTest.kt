@@ -124,7 +124,7 @@ class FlowPlanTest {
 
     @Test fun `the buttons are as large as there is room`() {
         fun keys(name: String) = displays.first { it.name == name }.plan.keys
-        assertEquals(4 to 62.dp, keys("a phone").run { columns to height })
+        assertEquals("Three lines have room", 4 to 70.dp, keys("a phone").run { columns to height })
         assertEquals(3 to 60.dp, keys("a flip, closed").run { columns to height })
         assertEquals(4 to 92.dp, keys("a flip, half open").run { columns to height })
         assertEquals(2 to 70.dp, keys("a fold, a book").run { columns to height })

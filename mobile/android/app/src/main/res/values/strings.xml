@@ -407,6 +407,7 @@
     <string name="get_started">Get started</string>
     <string name="getting_the_original">Getting the original…</string>
     <string name="global_or_your_region">global, or your region</string>
+    <string name="go_on_with_read_mail">Go On with Read Mail</string>
     <string name="go_to">Go to</string>
     <string name="go_to_inbox">Go to Inbox</string>
     <string name="goes_to">Goes to</string>
@@ -740,6 +741,7 @@
     <string name="no_tracking_pixels_in_this_message">No tracking pixels in this message</string>
     <string name="no_unread_mail">No unread mail</string>
     <string name="no_unread_mail_2">No unread mail</string>
+    <string name="no_unread_mail_in_the_inbox">No unread mail in the Inbox</string>
     <string name="none">None</string>
     <string name="none_2">None</string>
     <string name="none_3">None</string>
@@ -1327,6 +1329,7 @@
     <plurals name="to_and_others">
         <item quantity="other">To %1$s and others (%2$d)</item>
     </plurals>
+    <string name="to_archive">To Archive</string>
     <string name="to_be_skipped_duplicate_invalid">To be skipped: %1$d duplicate, %2$d invalid.</string>
     <string name="to_do_extraction">To-do extraction</string>
     <string name="to_do_removed">To-do removed</string>
@@ -1347,6 +1350,7 @@
     <string name="todays_date">Today’s date</string>
     <string name="tomorrow">Tomorrow</string>
     <string name="tomorrow_2">Tomorrow</string>
+    <string name="tomorrow_9_am">Tomorrow 9 AM</string>
     <string name="tomorrow_night">Tomorrow night</string>
     <string name="tone">Tone</string>
     <string name="tonight">Tonight</string>

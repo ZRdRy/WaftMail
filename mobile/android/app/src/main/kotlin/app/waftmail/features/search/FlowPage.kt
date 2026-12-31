@@ -15,14 +15,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +49,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
@@ -57,7 +63,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.sp
@@ -96,13 +105,16 @@ import app.waftmail.ui.outOfReach
 import app.waftmail.ui.plural
 import app.waftmail.ui.pressable
 import app.waftmail.ui.scrollKeys
+import app.waftmail.ui.shrinksToFit
 import app.waftmail.ui.str
 import app.waftmail.ui.text
 import app.waftmail.ui.title
+import kotlinx.coroutines.launch
 
 /**
- * 逐封处理: the inbox one conversation at a time. Right is done, left is later, and the buttons do the
- * same. Where the cards and the buttons lie depends on the window; what can be done with them does not.
+ * 逐封处理: the unread mail of the inbox one conversation at a time. Right is done, left is later, and the
+ * buttons do the same. Where the cards and the buttons lie depends on the window; what can be done with them
+ * does not.
  */
 @Composable
 fun FlowPage() {
@@ -130,7 +142,8 @@ fun FlowPage() {
             Deck(pile, plan, Modifier.layoutId(FlowPart.Cards), { tries += 1 }, ::open)
             Buttons(pile, plan, Modifier.layoutId(FlowPart.Buttons))
             if (plan.shape == FlowPlan.Shape.Pages) {
-                Box(Modifier.layoutId(FlowPart.Heading).alpha(if (pile.isLoaded) 1f else 0f), Alignment.CenterStart) {
+                val isEmpty = pile.isFinished && pile.done.isEmpty()
+                Box(Modifier.layoutId(FlowPart.Heading).alpha(if (pile.isLoaded && !isEmpty) 1f else 0f), Alignment.CenterStart) {
                     Text(if (pile.isFinished) str(R.string.just_handled) else str(R.string.up_next), Modifier.semantics { heading() }, 16.sp, Bold, lines = 1)
                 }
                 FlowNext(pile, Modifier.layoutId(FlowPart.Next).holdsNotes())
@@ -220,26 +233,57 @@ private fun Ending(pile: FlowPile, isSmall: Boolean) {
     val parts = listOfNotNull(
         if (done > 0) plural(R.plurals.done_3, done, done) else null, if (later > 0) plural(R.plurals.snoozed, later, later) else null, if (gone > 0) plural(R.plurals.deleted, gone, gone) else null,
     )
-    Column(
+    BelowPicture(
+        { Envelope(width = if (isSmall) 84.dp else 150.dp, drift = Drift.Floating) },
         Modifier.graphicsLayer {
             alpha = shown.value
             translationY = 24.dp.toPx() * (1 - shown.value)
-        }.padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        },
     ) {
-        Envelope(width = if (isSmall) 84.dp else 150.dp, drift = Drift.Floating)
         Text(str(R.string.all_caught_up_2), Modifier.padding(top = if (isSmall) 12.dp else 26.dp).semantics { heading() }, if (isSmall) 20.sp else 26.sp, Bold, align = TextAlign.Center, isBalanced = true)
+        val nothing = if (pile.includesRead) str(R.string.no_mail_waiting_in_the_inbox) else str(R.string.no_unread_mail_in_the_inbox)
         Text(
-            if (parts.isEmpty()) str(R.string.no_mail_waiting_in_the_inbox) else parts.listed, Modifier.padding(top = 6.dp), 16.sp, color = colors.ink2, lineSpacing = 2f,
+            if (parts.isEmpty()) nothing else parts.listed, Modifier.padding(top = 6.dp), 16.sp, color = colors.ink2, lineSpacing = 2f,
             align = TextAlign.Center, isBalanced = true,
         )
-        Box(
-            Modifier.padding(top = if (isSmall) 14.dp else 30.dp).pressable(corner = 25.dp) { sheet?.close() }.background(colors.card, CircleShape)
-                .heightIn(min = if (isSmall) 44.dp else 50.dp).padding(horizontal = 26.dp),
-            Alignment.Center,
-        ) { Text(str(R.string.back_to_inbox), weight = Semibold, color = colors.brandText, lines = 1) }
+        // Beside each other where there is little height.
+        FlowRow(
+            Modifier.padding(top = if (isSmall) 14.dp else 30.dp), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(12.dp),
+            maxItemsInEachRow = if (isSmall) 2 else 1,
+        ) {
+            Way(str(R.string.back_to_inbox), isSmall) { sheet?.close() }
+            if (pile.hasRead) Way(str(R.string.go_on_with_read_mail), isSmall) { app.scope.launch { pile.goOn() } }
+        }
     }
 }
+
+/** Words and buttons in the middle below a [picture], which makes way for them where there is little height. If that is still not enough, they scroll. */
+@Composable
+private fun BelowPicture(picture: @Composable () -> Unit, modifier: Modifier, words: @Composable ColumnScope.() -> Unit) = Layout(
+    {
+        picture()
+        Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, content = words)
+    },
+    modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+) { views, constraints ->
+    val all = views.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+    val parts = if (all.sumOf { it.height } <= constraints.minHeight) all else all.drop(1)
+    val height = parts.sumOf { it.height }
+    layout(constraints.maxWidth, maxOf(height, constraints.minHeight)) {
+        var y = maxOf(0, constraints.minHeight - height) / 2
+        for (part in parts) {
+            part.place((constraints.maxWidth - part.width) / 2, y)
+            y += part.height
+        }
+    }
+}
+
+/** Where to go on from the end. */
+@Composable
+private fun Way(title: String, isSmall: Boolean, onClick: () -> Unit) = Box(
+    Modifier.pressable(corner = 25.dp, onClick = onClick).background(colors.card, CircleShape).heightIn(min = if (isSmall) 44.dp else 50.dp).padding(horizontal = 26.dp),
+    Alignment.Center,
+) { Text(title, weight = Semibold, color = colors.brandText, lines = 1) }
 
 // Buttons
 
@@ -258,22 +302,53 @@ private fun Buttons(pile: FlowPile, plan: FlowPlan, modifier: Modifier) {
         }.padding(bottom = maxOf(6.dp, 20.dp - bottom)),
     ) {
         val isEnabled = pile.top != null
-        for (outcome in listOf(FlowOutcome.Snooze, FlowOutcome.Trash)) Key(str(outcome.title), outcome.icon, keys, isEnabled) { pile.finish(outcome) }
+        @Composable
+        fun OutcomeKey(outcome: FlowOutcome) {
+            // In a small window the card needs that room more.
+            val place = outcome.place?.takeIf { plan.shape != FlowPlan.Shape.Cover }
+            Key(str(outcome.title), outcome.icon, keys, isEnabled, outcome == FlowOutcome.Archive, place?.let { str(it) }) { pile.finish(outcome) }
+        }
+        OutcomeKey(FlowOutcome.Snooze)
+        OutcomeKey(FlowOutcome.Trash)
         if (plan.shape != FlowPlan.Shape.Cover) Key(str(R.string.reply), R.drawable.ic_reply, keys, isEnabled, onClick = pile::reply)
-        Key(str(R.string.done), R.drawable.ic_check, keys, isEnabled, isProminent = true) { pile.finish(FlowOutcome.Archive) }
+        OutcomeKey(FlowOutcome.Archive)
     }
 }
 
+/** [place]: where the mail goes. */
 @Composable
-private fun Key(title: String, @DrawableRes icon: Int, keys: FlowPlan.Keys, isEnabled: Boolean, isProminent: Boolean = false, onClick: () -> Unit) {
+private fun Key(
+    title: String, @DrawableRes icon: Int, keys: FlowPlan.Keys, isEnabled: Boolean, isProminent: Boolean = false, place: String? = null, onClick: () -> Unit,
+) {
     val ink = if (isProminent) Color.White else colors.ink
-    Column(
+    KeyColumn(
         Modifier.pressable(isEnabled, corner = 26.dp, onClick = onClick).floating(RoundedCornerShape(26.dp), if (isProminent) colors.brand else colors.raised)
             .heightIn(min = keys.height).padding(horizontal = 4.dp),
-        Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
         Icon(icon, size = keys.icon + 4.dp, tint = ink)
         Text(title, size = (keys.icon.value * 0.625f).sp, weight = Medium, color = ink, lines = 1)
+        // It stands where the corners begin.
+        if (place != null) Text(place, Modifier.padding(horizontal = 4.dp).shrinksToFit(), (keys.icon.value * 0.5f).sp, color = ink.copy(alpha = 0.72f), lines = 1, align = TextAlign.Center)
+    }
+}
+
+/** What is on a button, below each other: a symbol, a word, and maybe a line close to that. In a low one the line is left out first, then the symbol. */
+@Composable
+private fun KeyColumn(modifier: Modifier, content: @Composable () -> Unit) = Layout(content, modifier) { views, constraints ->
+    val gap = 3.dp.roundToPx()
+    val all = views.map { it.measure(Constraints(maxWidth = constraints.maxWidth)) }
+    fun height(parts: List<Placeable>) = parts.sumOf { it.height } + if (parts.size > 1) gap else 0
+    // Three lines keep away from the edges.
+    fun room(parts: List<Placeable>) = height(parts) + if (parts.size > 2) 8.dp.roundToPx() else 0
+    val parts = listOf(all, all.take(2)).firstOrNull { room(it) <= constraints.maxHeight } ?: listOf(all[1])
+    val width = constraints.constrainWidth(all.maxOf { it.width })
+    val height = constraints.constrainHeight(room(parts))
+    layout(width, height) {
+        var y = (height - height(parts)) / 2
+        for (part in parts) {
+            part.place((width - part.width) / 2, y)
+            y += part.height + if (part === parts[0]) gap else 0
+        }
     }
 }
 
