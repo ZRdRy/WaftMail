@@ -446,7 +446,7 @@ impl Computer {
             model: model.into(),
             auto_analyze_phishing: false,
             has_api_key: key.is_some(),
-            provider_configs: Default::default(),
+            ..Default::default()
         };
         self.db.save_ai_config(&config).unwrap();
     }

@@ -584,6 +584,8 @@ export interface SecurityAnalysis {
 export interface AiProviderConfig {
   baseUrl: string;
   model: string;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
 }
 
 export interface AiConfig {
@@ -593,6 +595,8 @@ export interface AiConfig {
   model: string;
   autoAnalyzePhishing: boolean;
   hasApiKey: boolean;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
   providerConfigs?: Record<string, AiProviderConfig>;
 }
 
@@ -643,6 +647,8 @@ export interface SaveAiConfigRequest {
   model: string;
   autoAnalyzePhishing: boolean;
   apiKey?: string | null;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean | null;
 }
 
 export interface AiReplyRequest {

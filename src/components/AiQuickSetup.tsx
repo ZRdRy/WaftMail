@@ -32,6 +32,8 @@ export function AiQuickSetup({
   const [baseUrl, setBaseUrl] = useState(() => aiConfig?.baseUrl || aiPreset("deepseek")!.baseUrl);
   const [model, setModel] = useState(() => aiConfig?.model || aiPreset("deepseek")!.model);
   const providers = useRef<Record<string, AiProviderConfig>>({ ...aiConfig?.providerConfigs });
+  const [extraBody, setExtraBody] = useState(aiConfig?.extraBody ?? null);
+  const [thinkingEnabled, setThinkingEnabled] = useState(aiConfig?.thinkingEnabled ?? false);
   const [key, setKey] = useState("");
   const [more, setMore] = useState(presetId === "custom");
   const [busy, setBusy] = useState(false);
@@ -51,12 +53,14 @@ export function AiQuickSetup({
   const canConnect = !busy && !!baseUrl.trim() && !!model.trim() && (!needsKey || !!key.trim());
 
   const choose = (id: string) => {
-    providers.current[presetId] = { baseUrl, model };
+    providers.current[presetId] = { baseUrl, model, extraBody, thinkingEnabled };
     const preset = aiPreset(id);
     const remembered = providers.current[id];
     setPresetId(id);
     setBaseUrl(remembered?.baseUrl ?? preset?.baseUrl ?? "");
     setModel(remembered?.model ?? preset?.model ?? "");
+    setExtraBody(remembered?.extraBody ?? null);
+    setThinkingEnabled(remembered?.thinkingEnabled ?? false);
     setKey("");
     lastTried.current = "";
     if (id === "custom") setMore(true);
@@ -75,6 +79,8 @@ export function AiQuickSetup({
       autoAnalyzePhishing: aiConfig?.autoAnalyzePhishing ?? false,
       // Empty would delete a saved key; null keeps it.
       apiKey: typed || null,
+      extraBody,
+      thinkingEnabled,
     };
     setBusy(true);
     setResult(null);

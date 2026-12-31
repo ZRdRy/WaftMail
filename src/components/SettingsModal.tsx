@@ -1000,6 +1000,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
   const [aiBaseUrl, setAiBaseUrl] = useState("https://api.deepseek.com/v1");
   const [aiModel, setAiModel] = useState("deepseek-flash");
   const [aiAutoPhishing, setAiAutoPhishing] = useState(false);
+  const [aiExtraBody, setAiExtraBody] = useState("");
+  const [aiThinking, setAiThinking] = useState(false);
   const aiProviders = useRef<Record<string, AiProviderConfig>>({});
   const aiWrites = useRef<Promise<unknown>>(Promise.resolve());
   const aiProbe = useRef(0);
@@ -1033,6 +1035,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
       setAiBaseUrl(cfg.baseUrl);
       setAiModel(cfg.model);
       setAiAutoPhishing(cfg.autoAnalyzePhishing);
+      setAiExtraBody(cfg.extraBody ?? "");
+      setAiThinking(cfg.thinkingEnabled ?? false);
       aiProviders.current = { ...cfg.providerConfigs };
     });
     return () => {
@@ -1070,6 +1074,8 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
     model: aiModel.trim(),
     autoAnalyzePhishing: aiAutoPhishing,
     apiKey: null,
+    extraBody: aiExtraBody.trim() || null,
+    thinkingEnabled: aiThinking,
     ...patch,
   });
 
@@ -1681,22 +1687,38 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                             onChange={(id) => {
                               aiProviders.current[aiPreset] = {
                                 baseUrl: aiBaseUrl.trim(), model: aiModel.trim(),
+                                extraBody: aiExtraBody.trim() || null, thinkingEnabled: aiThinking,
                               };
                               const preset = AI_PRESETS.find((p) => p.id === id);
                               const remembered = aiProviders.current[id];
                               const baseUrl = remembered?.baseUrl ?? preset?.baseUrl ?? "";
                               const model = remembered?.model ?? preset?.model ?? "";
+                              const extraBody = remembered?.extraBody ?? null;
+                              const thinkingEnabled = remembered?.thinkingEnabled ?? false;
                               setAiPreset(id);
                               setAiBaseUrl(baseUrl);
                               setAiModel(model);
+                              setAiExtraBody(extraBody ?? "");
+                              setAiThinking(thinkingEnabled);
                               setAiKeyInput("");
                               invalidateProbe();
-                              void saveAi({ providerPreset: id, baseUrl: baseUrl.trim(), model: model.trim() });
+                              void saveAi({ providerPreset: id, baseUrl: baseUrl.trim(), model: model.trim(), extraBody, thinkingEnabled });
                             }}
                             options={AI_PRESETS.map((p) => ({
                               value: p.id,
                               label: uiText(p.label),
                             }))}
+                          />
+
+                          <SettingsToggleRow
+                            title={uiText("开启思考模式")}
+                            description={uiText("为当前服务商单独保存。关闭时会请求模型关闭或减少思考。")}
+                            checked={aiThinking}
+                            onChange={(thinkingEnabled) => {
+                              invalidateProbe();
+                              setAiThinking(thinkingEnabled);
+                              void saveAi({ thinkingEnabled });
+                            }}
                           />
 
                           <div className="px-4 py-3.5 space-y-3">
@@ -1789,6 +1811,28 @@ export function SettingsModal({ updater }: { updater: DesktopUpdater }) {
                                 <KeyPageLink service={aiPreset} />
                               </div>
                             </div>
+
+                            {(aiPreset === "custom" || aiPreset === "ollama" || aiPreset === "anthropic" || aiExtraBody.trim() !== "") && (
+                              <div className="space-y-1">
+                                <label htmlFor="assistant-extra-body" className="text-[11.5px] text-[var(--waftmail-ink-3)]">
+                                  {uiText("额外请求参数（JSON，可选）")}
+                                </label>
+                                <input {...MACHINE_TEXT}
+                                  id="assistant-extra-body"
+                                  aria-describedby="assistant-extra-body-hint"
+                                  value={aiExtraBody}
+                                  onChange={(e) => { invalidateProbe(); setAiExtraBody(e.target.value); }}
+                                  onBlur={() => {
+                                    if (aiExtraBody.trim() !== (aiConfig?.extraBody ?? "").trim()) void saveAi();
+                                  }}
+                                  placeholder='{"enable_thinking": false}'
+                                  className="w-full h-8 rounded-[8px] border border-[var(--waftmail-border)] bg-[var(--waftmail-settings-bg)] px-2.5 text-[12.5px] text-[var(--waftmail-ink)] outline-none focus:border-[var(--waftmail-accent)]"
+                                />
+                                <p id="assistant-extra-body-hint" className="text-[11px] leading-snug text-[var(--waftmail-ink-3)]">
+                                  {uiText("填写渠道支持的思考字段，开关会自动切换其值。")}
+                                </p>
+                              </div>
+                            )}
 
                             {aiTestResult && (
                               <div

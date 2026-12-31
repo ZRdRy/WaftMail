@@ -72,7 +72,7 @@ class AiSetup(
         model = config.model
         profiles.clear()
         profiles.putAll(config.providerConfigs)
-        profiles[service.id] = AiProviderConfig(address, model)
+        profiles[service.id] = AiProviderConfig(address, model, config.extraBody, config.thinkingEnabled)
         revert()
     }
 
@@ -86,12 +86,19 @@ class AiSetup(
         model = model.trim().ifEmpty { service.model }
     }
 
-    private fun request(key: String?) = SaveAiConfigRequest(isOn, service.id, address, model, reviewsMail, key)
+    private fun request(key: String?) = SaveAiConfigRequest(
+        isOn, service.id, address, model, reviewsMail, key,
+        extraBody = profiles[service.id]?.extraBody,
+        thinkingEnabled = profiles[service.id]?.thinkingEnabled ?: false,
+    )
 
     override fun save(key: String?): suspend () -> Unit {
         // Until the address of the new service is filled in, the one kept so far stays.
         val stays = if (canSave) null else saved
-        val request = request(key).let { if (stays == null) it else it.copy(providerPreset = stays.providerPreset, baseUrl = stays.baseUrl, model = stays.model) }
+        val request = if (stays == null) request(key) else request(key).copy(
+            providerPreset = stays.providerPreset, baseUrl = stays.baseUrl, model = stays.model,
+            extraBody = stays.extraBody, thinkingEnabled = stays.thinkingEnabled,
+        )
         return { saved = keep(request) }
     }
 
@@ -122,7 +129,8 @@ class AiSetup(
 
     fun choose(id: String) {
         if (id == service.id) return
-        profiles[service.id] = AiProviderConfig(address, model)
+        val current = profiles[service.id]
+        profiles[service.id] = AiProviderConfig(address, model, current?.extraBody, current?.thinkingEnabled)
         forgetTries()
         service = AiService.of(id)
         val profile = profiles[service.id]

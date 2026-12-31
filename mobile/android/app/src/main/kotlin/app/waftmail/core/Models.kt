@@ -570,6 +570,8 @@ data class LinkPreview(val host: String, val site: String, val via: String? = nu
 data class AiProviderConfig(
     val baseUrl: String,
     val model: String,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -580,6 +582,8 @@ data class AiConfig(
     val model: String,
     val autoAnalyzePhishing: Boolean,
     val hasApiKey: Boolean,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
     val providerConfigs: Map<String, AiProviderConfig> = emptyMap(),
 )
 
@@ -591,6 +595,8 @@ data class SaveAiConfigRequest(
     val model: String,
     val autoAnalyzePhishing: Boolean,
     val apiKey: String? = null,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
 )
 
 @Serializable

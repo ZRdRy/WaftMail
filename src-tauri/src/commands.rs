@@ -1295,6 +1295,7 @@ pub fn save_ai_config(
     req: SaveAiConfigRequest,
 ) -> Result<AiConfig, String> {
     crate::credentials::ai_endpoint(&req.base_url)?;
+    let extra_body = ai::normalize_extra_body(req.extra_body.as_deref())?;
     if let Some(key) = req.api_key {
         let trimmed = key.trim();
         if trimmed.is_empty() {
@@ -1311,9 +1312,12 @@ pub fn save_ai_config(
         model: req.model,
         auto_analyze_phishing: req.auto_analyze_phishing,
         has_api_key,
+        extra_body,
+        thinking_enabled: req.thinking_enabled.unwrap_or(false),
         provider_configs: Default::default(),
     };
     state.db.save_ai_config(&cfg)?;
+    let cfg = state.db.get_ai_config()?;
     crate::todos::wake_auto_scan();
     // A compose window set up from its own AI button tells the main window, and the reverse.
     let _ = app.emit("waftmail://ai-config-changed", &cfg);
@@ -1326,7 +1330,14 @@ pub async fn test_ai_connection(req: SaveAiConfigRequest) -> AiTestResult {
         Some(k) if !k.trim().is_empty() => Some(k),
         _ => load_ai_api_key(&req.provider_preset, &req.base_url),
     };
-    ai::test_connection(&req.base_url, key.as_deref(), &req.model).await
+    ai::test_connection(
+        &req.base_url,
+        key.as_deref(),
+        &req.model,
+        req.extra_body.as_deref(),
+        req.thinking_enabled.unwrap_or(false),
+    )
+    .await
 }
 
 /// Sends what the model writes to the window as it arrives. A window that has gone away

@@ -372,6 +372,8 @@ pub struct QuickSetup<H: 'static = WaftApp> {
     pub base_url: Entity<Field>,
     pub model: Entity<Field>,
     provider_configs: BTreeMap<String, AiProviderConfig>,
+    extra_body: Option<String>,
+    thinking_enabled: bool,
     pub key: Entity<Field>,
     pub more: bool,
     pub busy: bool,
@@ -456,6 +458,8 @@ pub trait QuickSetupHost: AiHost {
             model,
             key,
             provider_configs,
+            extra_body: cfg.extra_body,
+            thinking_enabled: cfg.thinking_enabled,
             busy: false,
             result: None,
             last_tried: String::new(),
@@ -490,10 +494,14 @@ pub trait QuickSetupHost: AiHost {
         setup.provider_configs.insert(setup.preset.clone(), AiProviderConfig {
             base_url: setup.base_url.read(cx).text().trim().to_owned(),
             model: setup.model.read(cx).text().trim().to_owned(),
+            extra_body: setup.extra_body.clone(),
+            thinking_enabled: setup.thinking_enabled,
         });
         let profile = provider_settings(&id, &setup.provider_configs);
         setup.base_url.update(cx, |f, cx| f.set_text(&profile.base_url, cx));
         setup.model.update(cx, |f, cx| f.set_text(&profile.model, cx));
+        setup.extra_body = profile.extra_body;
+        setup.thinking_enabled = profile.thinking_enabled;
         setup.last_tried.clear();
         setup.key.update(cx, |f, cx| f.set_text("", cx));
         if id == "custom" {
@@ -524,6 +532,8 @@ pub trait QuickSetupHost: AiHost {
             auto_analyze_phishing: auto,
             // Empty would delete a saved key; none keeps it.
             api_key: (!typed.is_empty()).then_some(typed),
+            extra_body: setup.extra_body.clone(),
+            thinking_enabled: Some(setup.thinking_enabled),
         };
         setup.busy = true;
         setup.result = None;

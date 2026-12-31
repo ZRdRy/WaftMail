@@ -41,7 +41,7 @@ pub(crate) fn provider_settings(id: &str, profiles: &BTreeMap<String, AiProvider
         return saved.clone();
     }
     let (_, _, address, model) = AI_PRESETS.iter().find(|p| p.0 == id).copied().unwrap_or_default();
-    AiProviderConfig { base_url: address.into(), model: model.into() }
+    AiProviderConfig { base_url: address.into(), model: model.into(), extra_body: None, thinking_enabled: false }
 }
 
 /// `KEY_PAGES` (src/lib/keyPages.ts) for the AI presets: who issues the key (source text) and
@@ -110,10 +110,12 @@ pub struct AiPage {
     pub enabled: bool,
     pub preset: String,
     pub auto_phishing: bool,
+    pub thinking_enabled: bool,
     provider_configs: BTreeMap<String, AiProviderConfig>,
     pub base_url: Entity<Field>,
     pub model: Entity<Field>,
     pub key: Entity<Field>,
+    pub extra_body: Entity<Field>,
     /// Saves not yet answered (`aiSaving`).
     pub saving: usize,
     pub testing: bool,
@@ -265,6 +267,7 @@ impl WaftApp {
         let base_url = field(&cfg.base_url, "https://api.deepseek.com/v1", false);
         let model = field(&cfg.model, "deepseek-flash / gpt-6-luna", false);
         let key = field("", "sk-...", true);
+        let extra_body = field(cfg.extra_body.as_deref().unwrap_or(""), r#"{"enable_thinking": false}"#, false);
         let subscriptions = vec![
             cx.subscribe(&base_url, |app, f, event: &FieldEvent, cx| {
                 if *event == FieldEvent::Changed {
@@ -289,6 +292,21 @@ impl WaftApp {
                 if *event == FieldEvent::Blurred {
                     let typed = f.read(cx).text().trim().to_owned();
                     if typed != app.ai_config().model {
+                        app.save_ai(|_| {}, None, After::Nothing, cx);
+                    }
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&extra_body, |app, f, event: &FieldEvent, cx| {
+                if *event == FieldEvent::Changed {
+                    if let Some(page) = app.settings.ai.page.as_mut() {
+                        page.invalidate_probe();
+                    }
+                }
+                if *event == FieldEvent::Blurred {
+                    let typed = f.read(cx).text().trim().to_owned();
+                    let saved = app.ai_config().extra_body.unwrap_or_default();
+                    if typed != saved.trim() {
                         app.save_ai(|_| {}, None, After::Nothing, cx);
                     }
                 }
@@ -329,10 +347,12 @@ impl WaftApp {
             enabled: cfg.enabled,
             preset: if cfg.provider_preset.is_empty() { "deepseek".into() } else { cfg.provider_preset.clone() },
             auto_phishing: cfg.auto_analyze_phishing,
-            provider_configs,
             base_url,
             model,
             key,
+            extra_body,
+            thinking_enabled: cfg.thinking_enabled,
+            provider_configs,
             saving: 0,
             testing: false,
             probe_id: 0,
@@ -352,6 +372,7 @@ impl WaftApp {
     /// `aiRequest(patch)`: what the page shows, trimmed, with no key.
     fn ai_request(&self, cx: &Context<Self>) -> Option<SaveAiConfigRequest> {
         let page = self.settings.ai.page.as_ref()?;
+        let extra = page.extra_body.read(cx).text().trim().to_owned();
         Some(SaveAiConfigRequest {
             enabled: page.enabled,
             provider_preset: page.preset.clone(),
@@ -359,6 +380,8 @@ impl WaftApp {
             model: page.model.read(cx).text().trim().to_owned(),
             auto_analyze_phishing: page.auto_phishing,
             api_key: None,
+            extra_body: (!extra.is_empty()).then_some(extra),
+            thinking_enabled: Some(page.thinking_enabled),
         })
     }
 
@@ -385,14 +408,26 @@ impl WaftApp {
         page.provider_configs.insert(page.preset.clone(), AiProviderConfig {
             base_url: page.base_url.read(cx).text().trim().to_owned(),
             model: page.model.read(cx).text().trim().to_owned(),
+            extra_body: Some(page.extra_body.read(cx).text().trim().to_owned()).filter(|s| !s.is_empty()),
+            thinking_enabled: page.thinking_enabled,
         });
         let profile = provider_settings(&id, &page.provider_configs);
         page.preset = id;
+        page.thinking_enabled = profile.thinking_enabled;
         page.invalidate_probe();
         page.key.update(cx, |f, cx| f.set_text("", cx));
         page.base_url.update(cx, |f, cx| f.set_text(&profile.base_url, cx));
         page.model.update(cx, |f, cx| f.set_text(&profile.model, cx));
+        page.extra_body.update(cx, |f, cx| f.set_text(profile.extra_body.as_deref().unwrap_or_default(), cx));
         self.save_ai(|_| {}, None, After::Nothing, cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_ai_thinking(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.settings.ai.page.as_mut() else { return };
+        page.thinking_enabled = on;
+        page.invalidate_probe();
+        self.save_ai(|r| r.thinking_enabled = Some(on), None, After::Nothing, cx);
         cx.notify();
     }
 
@@ -567,15 +602,20 @@ impl WaftApp {
                     }
                     None => {}
                 }
-                Task::ready(Ok(AiConfig {
+                let extra_body = req.extra_body.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                let mut config = AiConfig {
                     enabled: req.enabled,
                     has_api_key: keys.contains_key(&id),
                     provider_preset: req.provider_preset,
                     base_url: req.base_url,
                     model: req.model,
                     auto_analyze_phishing: req.auto_analyze_phishing,
-                    provider_configs: Default::default(),
-                }))
+                    extra_body,
+                    thinking_enabled: req.thinking_enabled.unwrap_or(false),
+                    provider_configs: self.settings.ai.config.as_ref().map(|cfg| cfg.provider_configs.clone()).unwrap_or_default(),
+                };
+                config.provider_configs.insert(config.provider_preset.clone(), config.provider_config());
+                Task::ready(Ok(config))
             }
         }
     }
@@ -644,6 +684,8 @@ impl WaftApp {
         self.choose_setting("ai-preset", "custom".into(), window, cx);
         let Some(page) = self.settings.ai.page.as_ref() else { return };
         let (base, model, key) = (page.base_url.clone(), page.model.clone(), page.key.clone());
+        let extra = page.extra_body.clone();
+        extra.update(cx, |f, cx| f.set_text(r#"{"enable_thinking":false}"#, cx));
         base.update(cx, |f, cx| f.set_text(&url, cx));
         base.update(cx, |_, cx| cx.emit(FieldEvent::Blurred));
         model.update(cx, |f, cx| f.set_text("mock-chat", cx));
@@ -668,6 +710,7 @@ impl WaftApp {
             executor.timer(step(1500)).await;
             let _ = this.update_in(cx, |app, window, cx| {
                 report(app, "a key the model accepts, pasted", window, cx);
+                app.set_ai_thinking(true, cx);
                 app.test_ai(None, cx);
             });
             executor.timer(step(1500)).await;
@@ -743,6 +786,34 @@ impl WaftApp {
             executor.timer(step(800)).await;
             let _ = this.update_in(cx, |app, window, cx| {
                 report(app, "AI off", window, cx);
+                app.choose_setting("ai-preset", "siliconflow".into(), window, cx);
+                let page = app.settings.ai.page.as_ref().unwrap();
+                assert!(!page.thinking_enabled && page.extra_body.read(cx).text().is_empty());
+                let model = page.model.clone();
+                model.update(cx, |f, cx| f.set_text("Qwen/Qwen3.5-27B", cx));
+                model.update(cx, |_, cx| cx.emit(FieldEvent::Blurred));
+                app.set_ai_thinking(true, cx);
+            });
+            executor.timer(step(800)).await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.choose_setting("ai-preset", "custom".into(), window, cx);
+                let page = app.settings.ai.page.as_ref().unwrap();
+                assert_eq!(page.model.read(cx).text(), "mock-chat");
+                assert_eq!(page.extra_body.read(cx).text(), r#"{"enable_thinking":false}"#);
+                assert!(page.thinking_enabled);
+            });
+            executor.timer(step(800)).await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.unmount_ai_page();
+                app.mount_ai_page(window, cx);
+                app.choose_setting("ai-preset", "siliconflow".into(), window, cx);
+            });
+            executor.timer(step(800)).await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                let page = app.settings.ai.page.as_ref().unwrap();
+                assert!(page.thinking_enabled && page.extra_body.read(cx).text().is_empty());
+                assert_eq!(page.model.read(cx).text(), "Qwen/Qwen3.5-27B");
+                report(app, "siliconflow restored", window, cx);
                 println!("settings-ai-e2e: done");
                 cx.quit();
             });

@@ -575,6 +575,8 @@ fn custom_and_assistant_models_get_the_desktop_prompt_and_must_answer_every_segm
             model: "assistant-model".into(),
             auto_analyze_phishing: false,
             api_key: Some("sk-assistant".into()),
+            extra_body: Some(r#"{"enable_thinking":false}"#.into()),
+            thinking_enabled: Some(true),
         })
         .unwrap();
     r.core.save_translation_config(config("ai")).unwrap();
@@ -600,6 +602,8 @@ fn custom_and_assistant_models_get_the_desktop_prompt_and_must_answer_every_segm
     let assistant = &seen[2];
     assert_eq!(assistant.header("authorization"), "Bearer sk-assistant");
     assert_eq!(assistant.json()["model"], "assistant-model");
+    assert_eq!(assistant.json()["enable_thinking"], true);
+    assert!(custom.json().get("enable_thinking").is_none());
     assert!(assistant.json()["messages"][0]["content"].as_str().unwrap().contains("日本語 (Japanese)"));
 }
 

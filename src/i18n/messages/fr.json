@@ -1696,5 +1696,16 @@
   "这个版本的 Waft 不能使用 iCloud": "Cette version de Waft ne peut pas utiliser iCloud",
   "无法使用 iCloud 钥匙串（{0}）": "Impossible d’utiliser le trousseau iCloud ({0})",
   "无法生成 iCloud 加密密钥": "Impossible de créer la clé de chiffrement pour iCloud",
-  "无法加密要放进 iCloud 的内容": "Impossible de chiffrer le contenu destiné à iCloud"
+  "无法加密要放进 iCloud 的内容": "Impossible de chiffrer le contenu destiné à iCloud",
+  "额外请求参数（JSON，可选）": "Paramètres de requête supplémentaires (JSON, facultatif)",
+  "开启思考模式": "Activer le raisonnement",
+  "为当前服务商单独保存。关闭时会请求模型关闭或减少思考。": "Réglage propre à chaque fournisseur. Si désactivé, Waft demande de limiter ou de désactiver le raisonnement.",
+  "填写渠道支持的思考字段，开关会自动切换其值。": "Saisissez le champ de raisonnement pris en charge. Le bouton en modifie la valeur.",
+  "此渠道需要在额外参数中指定思考协议": "Indiquez le champ de raisonnement dans les paramètres supplémentaires.",
+  "thinking 必须是 JSON 对象": "thinking doit être un objet JSON",
+  "reasoning 必须是 JSON 对象": "reasoning doit être un objet JSON",
+  "连接成功，模型拒绝了思考参数，已使用服务默认设置": "Connexion réussie. Le modèle a refusé le réglage et utilise sa valeur par défaut.",
+  "额外请求参数不是有效的 JSON": "Les paramètres supplémentaires ne sont pas du JSON valide",
+  "额外请求参数必须是 JSON 对象": "Les paramètres supplémentaires doivent être un objet JSON",
+  "额外请求参数不能覆盖保留字段「{0}」": "Les paramètres supplémentaires ne peuvent pas remplacer le champ réservé « {0} »"
 }

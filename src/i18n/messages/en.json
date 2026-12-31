@@ -1696,5 +1696,16 @@
   "这个版本的 Waft 不能使用 iCloud": "This version of Waft can’t use iCloud",
   "无法使用 iCloud 钥匙串（{0}）": "Can’t use iCloud Keychain ({0})",
   "无法生成 iCloud 加密密钥": "Can’t create the encryption key for iCloud",
-  "无法加密要放进 iCloud 的内容": "Can’t encrypt what goes to iCloud"
+  "无法加密要放进 iCloud 的内容": "Can’t encrypt what goes to iCloud",
+  "额外请求参数（JSON，可选）": "Extra request parameters (JSON, optional)",
+  "开启思考模式": "Enable thinking",
+  "为当前服务商单独保存。关闭时会请求模型关闭或减少思考。": "Saved per provider. When off, the app asks the model to skip or reduce reasoning.",
+  "填写渠道支持的思考字段，开关会自动切换其值。": "Enter a thinking field supported by your provider. The switch controls its value.",
+  "此渠道需要在额外参数中指定思考协议": "Specify a thinking field in the extra parameters for this provider.",
+  "thinking 必须是 JSON 对象": "thinking must be a JSON object",
+  "reasoning 必须是 JSON 对象": "reasoning must be a JSON object",
+  "连接成功，模型拒绝了思考参数，已使用服务默认设置": "Connected. The model rejected the thinking setting and used its default.",
+  "额外请求参数不是有效的 JSON": "Extra request parameters are not valid JSON",
+  "额外请求参数必须是 JSON 对象": "Extra request parameters must be a JSON object",
+  "额外请求参数不能覆盖保留字段「{0}」": "Extra request parameters cannot override the reserved field “{0}”"
 }

@@ -59,7 +59,9 @@ struct AIService: Identifiable {
             address = config.baseUrl
             model = config.model
             profiles = config.providerConfigs ?? [:]
-            profiles[service.id] = AiProviderConfig(baseUrl: address, model: model)
+            profiles[service.id] = AiProviderConfig(
+                baseUrl: address, model: model, extraBody: config.extraBody, thinkingEnabled: config.thinkingEnabled
+            )
             revert()
         }
     }
@@ -84,7 +86,9 @@ struct AIService: Identifiable {
 
     private func request(key: String?) -> SaveAiConfigRequest {
         SaveAiConfigRequest(
-            enabled: isOn, providerPreset: service.id, baseUrl: address, model: model, autoAnalyzePhishing: reviewsMail, apiKey: key
+            enabled: isOn, providerPreset: service.id, baseUrl: address, model: model, autoAnalyzePhishing: reviewsMail, apiKey: key,
+            extraBody: profiles[service.id]?.extraBody,
+            thinkingEnabled: profiles[service.id]?.thinkingEnabled ?? false
         )
     }
 
@@ -93,6 +97,8 @@ struct AIService: Identifiable {
         // Until the address of the new service is filled in, the one kept so far stays.
         if !canSave, let saved {
             (request.providerPreset, request.baseUrl, request.model) = (saved.providerPreset, saved.baseUrl, saved.model)
+            request.extraBody = saved.extraBody
+            request.thinkingEnabled = saved.thinkingEnabled
         }
         return { [app] in self.saved = try await app.core.saveAIConfig(request) }
     }
@@ -124,7 +130,10 @@ struct AIService: Identifiable {
 
     func choose(_ id: String) {
         guard id != service.id else { return }
-        profiles[service.id] = AiProviderConfig(baseUrl: address, model: model)
+        let current = profiles[service.id]
+        profiles[service.id] = AiProviderConfig(
+            baseUrl: address, model: model, extraBody: current?.extraBody, thinkingEnabled: current?.thinkingEnabled
+        )
         forgetTries()
         service = .with(id)
         let profile = profiles[service.id]
