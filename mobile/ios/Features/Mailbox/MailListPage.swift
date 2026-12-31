@@ -45,6 +45,7 @@ private struct MailListScreen: View {
             .toolbar { ListToolbar(page: page, scroll: scroll, pull: pull) }
             .background { ListUpdates(page: page) }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { page.width = $0; page.isNarrow = $0 < 330 }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { scroll.top = $0 }
             .task { start() }
             .onDisappear { page.menuRow = nil }
     }
@@ -102,9 +103,18 @@ struct ListSky: View {
     let scroll: ListScroll
     var height: CGFloat
     @Environment(\.barEdge) private var barEdge
+    @ScaledMetric private var unit: CGFloat = 1
+    /// How much lower than its own place it hangs.
+    private static let drop: CGFloat = 24
 
     // Without a bar at the top the mail begins that much further up.
-    var body: some View { Sky(height: barEdge == nil ? height : height - 90, scrolled: scroll.offset - 24) }
+    var body: some View { Sky(height: min(barEdge == nil ? height : height - 90, clear), scrolled: scroll.offset - Self.drop) }
+
+    /// The rows are paper and would cut it off: it has faded out where the first one begins, below its day.
+    private var clear: CGFloat {
+        guard scroll.titleHeight > 0 else { return .infinity }
+        return max(120, scroll.top + scroll.titleHeight + DayHeading.height(unit) - Self.drop)
+    }
 }
 
 // MARK: - The list
@@ -118,6 +128,7 @@ private struct MailRows: View {
         ScrollViewReader { proxy in
             List(selection: $page.picked) {
                 ListHeader(page: page, pull: pull)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.titleHeight = $0 }
                     .id("top")
                     .plainRow()
                 Lines(page: page)

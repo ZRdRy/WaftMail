@@ -84,7 +84,9 @@ fun MailListPage(list: MailList) {
     OnBack(page.isPicking) { page.stopPicking() }
     // Without the large title the mail begins that much further up.
     val sky = (if (page.role == FolderRole.Inbox) 276.dp else 202.dp) + room.top - 24.dp - if (room.isShort) 76.dp else 0.dp
-    Box(Modifier.fillMaxSize().background(colors.paper).sky(sky) { page.scrolled }) {
+    val bar = with(density) { room.barBottom.toPx() }
+    // The blue has faded out where the first mail begins. The wind blows behind the buttons and the title.
+    Box(Modifier.fillMaxSize().background(colors.paper).sky(sky, room.top - 36.dp, { bar + page.mailBegins }) { page.scrolled }) {
         PullEnvelope(page.pull, Modifier.padding(top = room.top))
         Rows(page)
         Box(Modifier.align(Alignment.BottomCenter)) {
@@ -154,9 +156,6 @@ private fun Rows(page: ListPage) {
         item("end", "end") { ListEnd(store) }
     }
 }
-
-/** Rows that need other parts are made anew instead of being changed into each other. */
-private val ListLine.kind get() = if (this is ListLine.Mail) if (row.chips.isEmpty()) "mail" else "chips" else "day"
 
 /**
  * When mail goes or comes the others glide; other mail altogether is simply there. The list has to follow

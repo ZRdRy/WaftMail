@@ -9,6 +9,9 @@ import UIKit
     private(set) var offset: CGFloat = 0
     /// The large title is under the bar.
     private(set) var isPastTitle = false
+    /// Where the page begins under the bar, and how high its title is with what belongs to it.
+    var top: CGFloat = 0
+    var titleHeight: CGFloat = 0
 
     func moved(to offset: CGFloat) {
         let offset = min(offset, 420)

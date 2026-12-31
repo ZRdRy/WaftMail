@@ -58,24 +58,24 @@ fun Logo(size: Dp, modifier: Modifier = Modifier) {
 
 /**
  * Waft's sky with a few strokes of wind, behind the large titles. [height]: how far below the top of
- * the page the blue has faded out. It scrolls with the page, and there is more of it above for a page
+ * the page the blue has faded out, unless that is to be further up, at [end] in pixels. [wind]: where
+ * the space of the strokes begins. It scrolls with the page, and there is more of it above for a page
  * that is pulled down.
  */
 @Composable
-fun Modifier.sky(height: Dp, scrolled: () -> Float): Modifier {
+fun Modifier.sky(height: Dp, wind: Dp = height - 352.dp, end: () -> Float = { Float.MAX_VALUE }, scrolled: () -> Float): Modifier {
     val palette = colors
-    return drawWithCache { sky(palette, height.toPx(), scrolled) }
+    return drawWithCache { sky(palette, minOf(height.toPx(), end()), wind.toPx(), scrolled) }
 }
 
 private const val ABOVE = 420
 
-private fun CacheDrawScope.sky(palette: Palette, height: Float, scrolled: () -> Float): DrawResult {
+private fun CacheDrawScope.sky(palette: Palette, height: Float, lift: Float, scrolled: () -> Float): DrawResult {
     val above = ABOVE.dp.toPx()
     val blue = Brush.verticalGradient(
         0.58f to palette.skyTop, 0.82f to palette.skyBottom, 1f to palette.skyBottom.copy(alpha = 0f), startY = -above, endY = height,
     )
     val wind = breeze(size.width / 402, density)
-    val lift = height - 352.dp.toPx()
     val stroke = Stroke(1.4.dp.toPx(), cap = StrokeCap.Round)
     return onDrawBehind {
         val offset = scrolled()

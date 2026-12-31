@@ -53,6 +53,15 @@ class ListPage(list: MailList) {
     /** How high the title and what belongs to it are. */
     private var header = 0
 
+    /** Where the first mail begins while the page is at its top, in pixels: below the title and the name of the day. Far down until it was there. */
+    val mailBegins by derivedStateOf {
+        val shown = scroll.layoutInfo.visibleItemsInfo
+        val mail = shown.firstOrNull { it.contentType in ListLine.MAIL }
+        if (mail != null && shown[0].index == 0) beginning = mail.offset - shown[0].offset
+        beginning
+    }
+    private var beginning = Int.MAX_VALUE
+
     /** The width of the page, for the card that rises from a row. */
     var width = 360.dp
 
