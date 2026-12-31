@@ -106,6 +106,9 @@ html[lang="en"] .ai-opts button {
   font-size: 15px;
   white-space: nowrap;
 }
+html[lang="en"] .flow footer small {
+  font-size: min(10px, 11.2cqi);
+}
 
 /* The line under a title stays one line. */
 .sub > * {
