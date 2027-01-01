@@ -79,6 +79,8 @@ final class ComposeModel {
     /// There is a draft with the message's id, and this is in it.
     @ObservationIgnored var hasDraft = false
     @ObservationIgnored var kept: ComposeRequest?
+    /// It was kept in a pause while typing: the mail server gets it later, or when its page closes.
+    @ObservationIgnored var isHeldBack = false
     /// It came with a text that is nowhere else, such as an answer the AI wrote.
     @ObservationIgnored var cameWithText = false
     /// A draft on the server that this message takes the place of.

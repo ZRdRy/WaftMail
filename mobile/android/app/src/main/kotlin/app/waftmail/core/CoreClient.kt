@@ -123,8 +123,12 @@ class CoreClient {
 
     // Writing and sending
 
-    /** Returns the id of the draft. */
-    suspend fun saveDraft(req: ComposeRequest): String = call("save_draft", "req" to arg(req))
+    /**
+     * Returns the id of the draft. `isTyping`: the message is still being written, and the mail server need not get
+     * every pause of it.
+     */
+    suspend fun saveDraft(req: ComposeRequest, isTyping: Boolean = false): String =
+        call("save_draft", "req" to arg(req), "typing" to arg(isTyping))
     /**
      * A draft with its attachments ready to edit. `confirmUncertain`: the reader knows an earlier attempt to send it
      * may have gone through.

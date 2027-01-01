@@ -129,6 +129,7 @@ suspend fun ComposeModel.deliver() {
     id = queued.deliveryId
     hasDraft = true
     kept = message
+    isHeldBack = false
     failure = null
     dropReplacedDraft()
     archiveAnswered()

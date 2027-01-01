@@ -153,8 +153,11 @@ nonisolated struct CoreClient: Sendable {
 
     // MARK: Writing and sending
 
-    /// Returns the id of the draft.
-    func saveDraft(_ req: ComposeRequest) async throws -> String { try await call("save_draft", ["req": req]) }
+    /// Returns the id of the draft. `isTyping`: the message is still being written, and the mail
+    /// server need not get every pause of it.
+    func saveDraft(_ req: ComposeRequest, isTyping: Bool = false) async throws -> String {
+        try await call("save_draft", ["req": req, "typing": isTyping])
+    }
     /// A draft with its attachments ready to edit. `confirmUncertain`: the reader knows an
     /// earlier attempt to send it may have gone through.
     func editDraft(_ messageId: String, confirmUncertain: Bool = false) async throws -> ComposeRequest? {

@@ -46,6 +46,9 @@ fn a_draft_is_kept_changed_and_thrown_away() {
     assert_eq!(opened["attachments"][0]["stagedId"], draft["attachments"][0]["stagedId"]);
 
     draft["draftId"] = id.clone();
+    draft["textBody"] = json!("改到一半");
+    assert_eq!(call("save_draft", json!({ "req": draft, "typing": true })), id);
+    assert_eq!(thread("drafts", REVIEW)["snippet"], "改到一半");
     draft["textBody"] = json!("改过了");
     assert_eq!(call("save_draft", json!({ "req": draft })), id);
     assert_eq!((drafts_about_the_review(), &thread("drafts", REVIEW)["snippet"]), (1, &json!("改过了")));

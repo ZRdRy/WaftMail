@@ -103,7 +103,7 @@ extension ComposeModel {
         let delay = app.settings.sendDelaySeconds
         do {
             let queued = try await lane.run { [core, request] in try await core.queueSend(request, delay: delay) }
-            (hasDraft, kept, failure) = (true, request, nil)
+            (hasDraft, kept, isHeldBack, failure) = (true, request, false, nil)
             await dropReplacedDraft()
             await archiveAnswered()
             ComposeDesk.shared.didSend(self, queued)

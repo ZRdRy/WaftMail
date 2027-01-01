@@ -22,17 +22,20 @@ fun ComposeModel.saveSoon(after: Long = 600) {
     pause = app.scope.launch {
         delay(after)
         // Once it has begun, the next change does not break it off.
-        withContext(NonCancellable) { save() }
+        withContext(NonCancellable) { save(isTyping = true) }
     }
 }
 
-/** Keeps what is new in the message. Returns whether everything is safe now. */
-suspend fun ComposeModel.save(): Boolean {
+/**
+ * Keeps what is new in the message. Returns whether everything is safe now. The mail server gets it at once, unless
+ * it [isTyping].
+ */
+suspend fun ComposeModel.save(isTyping: Boolean = false): Boolean {
     pause?.cancel()
     if (phase != Phase.Ready || isLeaving || isDiscarded) return true
     val request = request
     val before = changes
-    if (request == kept && hasDraft) {
+    if (request == kept && hasDraft && (isTyping || !isHeldBack)) {
         isSaved = true
         return true
     }
@@ -40,9 +43,10 @@ suspend fun ComposeModel.save(): Boolean {
     // written meanwhile and taken back must not stay in it.
     if (isUntouched && !(kind == Kind.Draft && hasDraft && !isEmpty)) return true
     return try {
-        id = lane.withLock { app.core.saveDraft(request) }
+        id = lane.withLock { app.core.saveDraft(request, isTyping) }
         hasDraft = true
         kept = request
+        isHeldBack = isTyping
         saveProblem = null
         if (changes == before) isSaved = true
         dropReplacedDraft()
