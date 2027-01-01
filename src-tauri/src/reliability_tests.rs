@@ -897,7 +897,7 @@ fn draft_sync_isolates_account_switch_and_identical_saves() {
     assert!(db.draft_upload_ids(&a).unwrap().is_empty());
     q.account_id = b.id.clone();
     persist_draft(&db, q.clone(), None).unwrap();
-    assert_eq!(db.draft_cleanup(&a).unwrap(), vec![original]);
+    assert_eq!(db.draft_cleanup(&a).unwrap(), vec![crate::db::OldDraft { remote: original, original: false }]);
     let second = db.claim_draft(&b.id, &id).unwrap().unwrap();
     assert!(second.previous.is_none());
     let updated = crate::db::DraftRemote::Imap { folder: "DRAFTS".into(), epoch: 2, uid: 10 };
@@ -1588,13 +1588,14 @@ fn draft_sync_upgrade_reconciles_legacy_ids_and_remote_deletion() {
 }
 
 #[tokio::test]
-async fn draft_sync_invalid_recipient_does_not_block_another_upload_or_cleanup() {
+async fn draft_sync_refused_draft_does_not_block_another_upload_or_cleanup() {
     use crate::mail::drafts::sync_api_at;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let db = Database::open_in_memory().unwrap();
     let a = own_account(&db, "gmail", ProviderKind::Gmail, AuthMethod::Oauth);
-    let mut invalid = req(&a.id);
-    invalid.to = vec!["incomplete".into()];
-    let bad = persist_draft(&db, invalid.clone(), None).unwrap();
+    let mut refused = req(&a.id);
+    refused.subject = "too large".into();
+    let bad = persist_draft(&db, refused.clone(), None).unwrap();
     let mut valid = req(&a.id);
     valid.draft_id = Some("draft:second".into());
     let good = persist_draft(&db, valid.clone(), None).unwrap();
@@ -1606,9 +1607,17 @@ async fn draft_sync_invalid_recipient_does_not_block_another_upload_or_cleanup()
     .unwrap();
     valid.subject = "next".into();
     persist_draft(&db, valid, None).unwrap();
-    let (base, server) = provider_server(Some("Bearer fixture"), |method, path, _, _| {
+    let (base, server) = provider_server(Some("Bearer fixture"), |method, path, body, _| {
         match (method, path) {
-            ("POST", "/drafts") => (201, json!({"message":{"id":"new"}})),
+            ("POST", "/drafts") => {
+                let draft: Value = serde_json::from_slice(body).unwrap();
+                let raw = URL_SAFE_NO_PAD.decode(draft["message"]["raw"].as_str().unwrap()).unwrap();
+                let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+                if message.subject() == Some("too large") {
+                    return (413, json!({}));
+                }
+                (201, json!({"message":{"id":"new"}}))
+            }
             ("POST", "/messages/old/trash") => (404, json!({})),
             _ => panic!("unexpected {method} {path}"),
         }
@@ -1621,17 +1630,17 @@ async fn draft_sync_invalid_recipient_does_not_block_another_upload_or_cleanup()
         .remote_ids_since(&a.id, None, "gmail", None)
         .unwrap()
         .contains("new"));
-    db.draft_failure(&a.id, &bad, None, false).unwrap();
+    db.draft_failure(&a.id, &bad, None, crate::db::DraftFailure::Refused).unwrap();
     assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
-    db.draft_failure(&a.id, &bad, None, false).unwrap();
+    db.draft_failure(&a.id, &bad, None, crate::db::DraftFailure::Refused).unwrap();
     let review = db.sync_review_items().unwrap().remove(0);
     assert_eq!(db.review_summary(&a.id).unwrap(), Some((1, review.reason)));
     db.dismiss_review_op(&review.id).unwrap();
     assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
     assert_eq!(db.sync_pending_count(&a.id).unwrap(), 0);
     assert!(db.draft_request(&bad).unwrap().is_some());
-    invalid.to = vec!["fixed@example.invalid".into()];
-    persist_draft(&db, invalid, None).unwrap();
+    refused.subject = "smaller".into();
+    persist_draft(&db, refused, None).unwrap();
     assert_eq!(db.draft_upload_ids(&a.id).unwrap(), [bad]);
     server.abort();
 }
@@ -3165,8 +3174,8 @@ fn folder_counts_match_independent_per_folder_queries() {
             "inbox" => "in_inbox AND NOT is_trash AND NOT is_spam AND snooze_until IS NULL",
             "starred" => "is_starred AND NOT is_trash AND NOT is_spam",
             "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash AND NOT is_spam",
-            "sent" => "is_sent AND NOT is_archived AND NOT is_trash AND NOT is_spam",
-            "drafts" => "is_draft AND NOT is_archived AND NOT is_trash AND NOT is_spam",
+            "sent" => "is_sent AND NOT is_trash AND NOT is_spam",
+            "drafts" => "is_draft AND NOT is_trash AND NOT is_spam",
             "archive" => "is_archived AND NOT is_trash AND NOT is_spam",
             "spam" => "is_spam AND NOT is_trash",
             "trash" => "is_trash",
@@ -4248,11 +4257,7 @@ fn archive_round_trip_uses_the_current_imap_row_and_keeps_it_visible() {
         mail.is_spam = role == "spam";
         mail.is_trash = role == "trash";
         let before = db.upsert_message(mail.clone()).unwrap();
-        let pending = act(&db, &before, "archive");
-        if matches!(role, "sent" | "drafts") {
-            assert!(listed(&db, &a, role, None).is_empty(), "still listed in {role} before sync");
-        }
-        for op in pending {
+        for op in act(&db, &before, "archive") {
             db.complete_pending_op(&op.op_id).unwrap();
         }
         db.finish_imap_folder(&original, 10, 8, &[7], &[], &[]).unwrap();
@@ -4260,6 +4265,9 @@ fn archive_round_trip_uses_the_current_imap_row_and_keeps_it_visible() {
         archived.in_inbox = false;
         let current = db.upsert_message(archived).unwrap();
         assert_eq!(listed(&db, &a, "archive", None), [current.clone()]);
+        if role != "archive" {
+            assert!(listed(&db, &a, role, Some(&original)).is_empty(), "the server moved it out of {role}");
+        }
         let ops = act(&db, &current, "unarchive");
         assert_eq!(ops.len(), 1);
         assert_eq!(payload_of(&ops[0]).target_folder_id.as_ref(), Some(&original), "{role}");
@@ -4300,8 +4308,16 @@ fn nested_moves_keep_the_archived_draft_editable() {
     assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
 }
 
+/// A conversation is listed where it lies. Sent mail and drafts are also found in their own
+/// lists while the conversation is archived.
 fn assert_mailbox(db: &Database, a: &str, thread: &str, expected: &str, label: Option<&str>, step: &str) {
     let counts = db.list_folders(Some(a)).unwrap();
+    let messages = db.get_thread_detail(thread).unwrap().unwrap().messages;
+    let kept = |role: &str| expected == "archive" && messages.iter().any(|m| match role {
+        "sent" => m.is_sent,
+        "drafts" => m.is_draft,
+        _ => false,
+    });
     for role in ["inbox", "sent", "drafts", "archive", "spam", "trash", "label"] {
         let folder = if role == "label" {
             let Some(id) = label else { continue };
@@ -4310,7 +4326,7 @@ fn assert_mailbox(db: &Database, a: &str, thread: &str, expected: &str, label: O
             counts.iter().find(|f| f.role == role).unwrap()
         };
         let rows = listed(db, a, role, Some(&folder.id));
-        assert_eq!(rows.iter().any(|id| id == thread), role == expected, "{step}: expected {expected}, checking {role}");
+        assert_eq!(rows.iter().any(|id| id == thread), role == expected || kept(role), "{step}: expected {expected}, checking {role}");
         assert_eq!(folder.total_count as usize, rows.len(), "{step}: {role} sidebar count");
     }
 }
@@ -4444,21 +4460,78 @@ fn sidebar_moves_keep_the_source_when_a_reminder_ends() {
         mail.is_draft = start == "drafts";
         mail.is_starred = true;
         let thread = db.upsert_message(mail).unwrap();
-        for manual in [true, false] {
-            db.mutate_threads(&ThreadMutationRequest {
-                thread_ids: vec![thread.clone()], action: "snooze".into(), target_folder_id: None,
-                snooze_until: Some(if manual { i64::MAX } else { 1 }),
-            }).unwrap();
-            assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
-            if manual {
-                act(&db, &thread, "unsnooze");
-            } else {
-                assert_eq!(db.release_due_snoozes().unwrap(), 1);
-            }
-            assert!(listed(&db, &a, "snoozed", None).is_empty());
-            assert_eq!(listed(&db, &a, "starred", None), [thread.clone()]);
-            assert_mailbox(&db, &a, &thread, start, Some(&label), "reminder ended");
+        snooze(&db, &thread, i64::MAX);
+        assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
+        act(&db, &thread, "unsnooze");
+        assert!(listed(&db, &a, "snoozed", None).is_empty());
+        assert_eq!(listed(&db, &a, "starred", None), [thread.clone()]);
+        assert_mailbox(&db, &a, &thread, start, Some(&label), "reminder called off");
+    }
+}
+
+fn snooze(db: &Database, thread: &str, until: i64) {
+    db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![thread.to_owned()], action: "snooze".into(), target_folder_id: None, snooze_until: Some(until),
+    }).unwrap();
+}
+
+/// The app says 将于 … 回到收件箱 wherever a letter is put off, and the letter must not slip out
+/// of the Inbox again with the next change to it.
+#[test]
+fn a_due_reminder_brings_mail_to_the_inbox_and_keeps_it_there() {
+    for start in ["inbox", "sent", "drafts", "archive", "label"] {
+        let dir = scratch();
+        let path = dir.join("reminders.sqlite");
+        let db = Database::open(&path).unwrap();
+        let a = account(&db);
+        let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let folder = if start == "label" { label.clone() } else { format!("{a}:{start}") };
+        let mut mail = source(&a, &folder, 10, start);
+        mail.in_inbox = start == "inbox";
+        mail.is_sent = start == "sent";
+        mail.is_draft = start == "drafts";
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        let in_inbox = |db: &Database, step: &str| {
+            assert_eq!(listed(db, &a, "inbox", None), [thread.clone()], "{start}: {step}");
+            assert_eq!(listed(db, &a, start, Some(&folder)), [thread.clone()], "{start}: {step}, in its own folder");
+            assert!(listed(db, &a, "snoozed", None).is_empty(), "{start}: {step}");
+            let counts = db.list_folders(Some(&a)).unwrap();
+            assert_eq!(counts.iter().find(|f| f.role == "inbox").unwrap().total_count, 1, "{start}: {step}");
+        };
+        snooze(&db, &thread, 1);
+        assert!(listed(&db, &a, "inbox", None).is_empty());
+        assert_eq!(db.release_due_snoozes().unwrap(), 1);
+        in_inbox(&db, "due");
+        for action in ["read", "star", "unstar", "unread"] {
+            act(&db, &thread, action);
+            in_inbox(&db, action);
         }
+        mail.is_starred = true;
+        db.upsert_message(mail).unwrap();
+        in_inbox(&db, "read from the server again");
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        in_inbox(&db, "started again");
+        // Put off once more and called off: back to the Inbox it was put off from.
+        snooze(&db, &thread, i64::MAX);
+        assert!(listed(&db, &a, "inbox", None).is_empty());
+        act(&db, &thread, "unsnooze");
+        in_inbox(&db, "put off again and called off");
+        // Every way out of the Inbox takes it away, and undoing that brings it back.
+        for (action, target) in [("archive", None), ("trash", None), ("spam", None), ("move", Some(label.clone()))] {
+            let request = ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: target, snooze_until: None,
+            };
+            let token = db.move_with_undo(&request, false).unwrap();
+            assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: {action}");
+            assert!(db.undo_moves(&[token]).unwrap().is_some(), "{start}: undo {action}");
+            in_inbox(&db, &format!("{action} undone"));
+        }
+        act(&db, &thread, "archive");
+        assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: archived");
+        act(&db, &thread, "star");
+        assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: archived for good");
+        assert_eq!(listed(&db, &a, "archive", None), [thread.clone()], "{start}");
     }
 }
 
@@ -4717,8 +4790,8 @@ fn archive_round_trip_of_local_sent_mail_never_adds_it_to_inbox() {
         db.complete_pending_op(&op.op_id).unwrap();
     }
     assert_eq!(listed(&db, &a.id, "archive", None), [thread.clone()]);
-    assert!(listed(&db, &a.id, "sent", None).is_empty());
-    assert_eq!(db.list_folders(Some(&a.id)).unwrap().iter().find(|f| f.role == "sent").unwrap().total_count, 0);
+    assert_eq!(listed(&db, &a.id, "sent", None), [thread.clone()], "sent mail stays in Sent");
+    assert_eq!(db.list_folders(Some(&a.id)).unwrap().iter().find(|f| f.role == "sent").unwrap().total_count, 1);
     act(&db, &thread, "unarchive");
     assert_eq!(listed(&db, &a.id, "sent", None), [thread]);
     assert!(listed(&db, &a.id, "inbox", None).is_empty());
@@ -4751,7 +4824,8 @@ fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origi
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(listed(&db, a, "archive", None), [thread.clone()]);
-        assert!(listed(&db, a, "sent", None).is_empty());
+        // Gmail keeps its label for sent mail. Outlook moves the message to another folder.
+        assert_eq!(listed(&db, a, "sent", None).is_empty(), account.provider == ProviderKind::Outlook);
         let ops = act(&db, &thread, "unarchive");
         assert_eq!(ops.len(), 1);
         assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
@@ -4767,7 +4841,7 @@ fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origi
 }
 
 #[test]
-fn archived_draft_leaves_drafts_until_unarchived() {
+fn a_draft_stays_in_drafts_while_its_conversation_is_archived() {
     let db = Database::open_in_memory().unwrap();
     let a = account(&db);
     let draft = persist_draft(&db, req(&a), None).unwrap();
@@ -4776,8 +4850,8 @@ fn archived_draft_leaves_drafts_until_unarchived() {
         .find(|folder| folder.role == "drafts").unwrap().total_count;
     act(&db, &thread, "archive");
     assert_eq!(listed(&db, &a, "archive", None), [thread.clone()]);
-    assert!(listed(&db, &a, "drafts", None).is_empty());
-    assert_eq!(count(), 0);
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(count(), 1);
     act(&db, &thread, "unarchive");
     assert_eq!(listed(&db, &a, "drafts", None), [thread]);
     assert_eq!(count(), 1);
@@ -10862,5 +10936,1023 @@ fn gmail_and_outlook_syncs_keep_read_and_star_changes_that_still_wait_to_be_sent
         db.complete_pending_op(&op.op_id).unwrap();
         sync((false, false), (false, true));
         assert_eq!(state(&first), (false, false), "{provider:?}");
+    }
+}
+
+/// Whole sync rounds against a small IMAP server in memory. Like a real one it keeps folders,
+/// numbers and flags. It can keep mail the way Gmail does, and it can lose the connection at any
+/// command.
+mod imap_rounds {
+    use super::*;
+    use crate::mail::imap::{BoxedStream, ImapSession};
+    use mail_parser::MessageParser;
+    use std::collections::{BTreeMap, BTreeSet};
+    use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
+
+    const ALL_MAIL: &str = "[Gmail]/All Mail";
+    const GMAIL_DRAFTS: &str = "[Gmail]/Drafts";
+    const GMAIL_SENT: &str = "[Gmail]/Sent Mail";
+    const GMAIL_SPAM: &str = "[Gmail]/Spam";
+    const GMAIL_TRASH: &str = "[Gmail]/Trash";
+
+    #[derive(Clone)]
+    struct Letter {
+        /// The same for every listing of one Gmail message.
+        id: u64,
+        uid: u32,
+        flags: BTreeSet<String>,
+        raw: Vec<u8>,
+    }
+
+    #[derive(Clone)]
+    struct Folder {
+        attr: &'static str,
+        epoch: u32,
+        next: u32,
+        mail: Vec<Letter>,
+    }
+
+    fn folder(attr: &'static str, epoch: u32) -> Folder {
+        Folder { attr, epoch, next: 1, mail: Vec::new() }
+    }
+
+    /// The connection goes before the server did what it was told, or with the answer only.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cut {
+        Before,
+        After,
+    }
+
+    struct Server {
+        folders: BTreeMap<String, Folder>,
+        gmail: bool,
+        can: &'static str,
+        last_id: u64,
+        /// What becomes of a message that is stored here.
+        rewrite: fn(Vec<u8>) -> Vec<u8>,
+        cut: Option<(&'static str, Cut)>,
+        refuse: Option<&'static str>,
+        log: Vec<String>,
+        /// Bytes of whole messages that were read.
+        read: usize,
+    }
+
+    type Shared = Arc<Mutex<Server>>;
+
+    fn server(gmail: bool) -> Shared {
+        let folders = if gmail {
+            vec![
+                ("INBOX", folder("", 1)),
+                (ALL_MAIL, folder("\\All", 2)),
+                (GMAIL_DRAFTS, folder("\\Drafts", 3)),
+                (GMAIL_SENT, folder("\\Sent", 4)),
+                (GMAIL_SPAM, folder("\\Junk", 5)),
+                (GMAIL_TRASH, folder("\\Trash", 6)),
+                ("Projects", folder("", 7)),
+            ]
+        } else {
+            vec![
+                ("INBOX", folder("", 10)),
+                ("Sent", folder("\\Sent", 20)),
+                ("Drafts", folder("\\Drafts", 30)),
+                ("Archive", folder("\\Archive", 40)),
+                ("Trash", folder("\\Trash", 50)),
+                ("Junk", folder("\\Junk", 60)),
+                ("Projects", folder("", 70)),
+            ]
+        };
+        Arc::new(Mutex::new(Server {
+            folders: folders.into_iter().map(|(name, folder)| (name.to_owned(), folder)).collect(),
+            gmail,
+            can: if gmail { "IMAP4rev1 X-GM-EXT-1 UIDPLUS MOVE" } else { "IMAP4rev1 UIDPLUS MOVE" },
+            last_id: 0,
+            rewrite: |raw| raw,
+            cut: None,
+            refuse: None,
+            log: Vec::new(),
+            read: 0,
+        }))
+    }
+
+    fn letter(id: &str, from: &str, subject: &str, answers: Option<&str>) -> Vec<u8> {
+        let reply = answers.map(|id| format!("In-Reply-To: <{id}>\r\nReferences: <{id}>\r\n")).unwrap_or_default();
+        format!(
+            "Message-ID: <{id}>\r\nFrom: {from}\r\nTo: you@example.invalid\r\nSubject: {subject}\r\n\
+             Date: Thu, 01 Jan 2026 10:00:00 +0000\r\n{reply}\r\nbody of {subject}\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn message_id(raw: &[u8]) -> String {
+        MessageParser::default().parse(raw).and_then(|m| m.message_id().map(str::to_owned)).unwrap_or_default()
+    }
+
+    fn subject(raw: &[u8]) -> String {
+        MessageParser::default().parse(raw).and_then(|m| m.subject().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// The name in quotes, or the first word.
+    fn named(text: &str) -> String {
+        text.split('"').nth(1).or_else(|| text.split_whitespace().next()).unwrap_or_default().to_owned()
+    }
+
+    /// The flags in `STORE` and `APPEND`.
+    fn flags(text: &str) -> BTreeSet<String> {
+        let list = text.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map_or("", |(list, _)| list);
+        list.split_whitespace().map(str::to_owned).collect()
+    }
+
+    impl Folder {
+        fn uids(&self, set: &str) -> BTreeSet<u32> {
+            let wanted = |uid: u32| {
+                set.split(',').any(|part| match part.split_once(':') {
+                    Some((low, "*")) => uid >= low.parse().unwrap(),
+                    Some((low, high)) => (low.parse().unwrap()..=high.parse().unwrap()).contains(&uid),
+                    None => uid == part.parse::<u32>().unwrap(),
+                })
+            };
+            self.mail.iter().map(|letter| letter.uid).filter(|uid| wanted(*uid)).collect()
+        }
+    }
+
+    impl Server {
+        fn put(&mut self, folder: &str, raw: Vec<u8>, flags: &[&str]) -> u32 {
+            self.last_id += 1;
+            let flags = flags.iter().map(|flag| flag.to_string()).collect();
+            let letter = Letter { id: self.last_id, uid: 0, flags, raw };
+            if self.gmail && ![GMAIL_TRASH, GMAIL_SPAM].contains(&folder) {
+                self.list(ALL_MAIL, &letter);
+            }
+            self.list(folder, &letter)
+        }
+
+        /// Shows a message in a folder, once.
+        fn list(&mut self, folder: &str, letter: &Letter) -> u32 {
+            let folder = self.folders.get_mut(folder).unwrap();
+            if let Some(there) = folder.mail.iter().find(|other| other.id == letter.id) {
+                return there.uid;
+            }
+            let uid = folder.next;
+            folder.next += 1;
+            folder.mail.push(Letter { uid, ..letter.clone() });
+            uid
+        }
+
+        fn unlist(&mut self, from: Option<&str>, id: u64) {
+            for (name, folder) in &mut self.folders {
+                if from.is_none_or(|from| from == name) {
+                    folder.mail.retain(|letter| letter.id != id);
+                }
+            }
+        }
+
+        fn subjects(&self, folder: &str) -> Vec<String> {
+            self.folders[folder].mail.iter().map(|letter| subject(&letter.raw)).collect()
+        }
+
+        fn sent(&self, command: &str) -> usize {
+            self.log.iter().filter(|line| line.starts_with(command)).count()
+        }
+
+        /// The folders in which each message is listed.
+        fn places(&self) -> BTreeSet<(String, Vec<String>)> {
+            let mut places = BTreeMap::<u64, (String, Vec<String>)>::new();
+            for (name, folder) in &self.folders {
+                for letter in &folder.mail {
+                    let place = places.entry(letter.id).or_insert_with(|| (subject(&letter.raw), Vec::new()));
+                    place.1.push(name.clone());
+                }
+            }
+            places.into_values().collect()
+        }
+
+        /// What `\Deleted` does in Gmail: an ordinary folder only loses its label, a draft goes to
+        /// the trash, and from the trash a message is gone.
+        fn gmail_delete(&mut self, folder: &str, letter: &Letter) {
+            match folder {
+                GMAIL_TRASH | GMAIL_SPAM => self.unlist(None, letter.id),
+                GMAIL_DRAFTS | ALL_MAIL => {
+                    self.unlist(None, letter.id);
+                    self.list(GMAIL_TRASH, letter);
+                }
+                _ => self.unlist(Some(folder), letter.id),
+            }
+        }
+
+        fn store(&mut self, folder: &str, set: &str, change: &str) {
+            let uids = self.folders[folder].uids(set);
+            let letters: Vec<_> = self.folders[folder].mail.iter().filter(|l| uids.contains(&l.uid)).cloned().collect();
+            for letter in letters {
+                for flag in flags(change) {
+                    if self.gmail && flag == "\\Deleted" {
+                        self.gmail_delete(folder, &letter);
+                        continue;
+                    }
+                    for same in self.folders.values_mut().flat_map(|f| &mut f.mail).filter(|l| l.id == letter.id) {
+                        if change.starts_with('+') {
+                            same.flags.insert(flag.clone());
+                        } else {
+                            same.flags.remove(&flag);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// `COPY` or `MOVE`. Returns the old and the new numbers.
+        fn transfer(&mut self, from: &str, set: &str, to: &str, moves: bool) -> Vec<(u32, u32)> {
+            let uids = self.folders[from].uids(set);
+            let letters: Vec<_> = self.folders[from].mail.iter().filter(|l| uids.contains(&l.uid)).cloned().collect();
+            let hidden = [GMAIL_TRASH, GMAIL_SPAM];
+            letters
+                .into_iter()
+                .map(|letter| {
+                    if !self.gmail {
+                        self.last_id += 1;
+                        let new = self.list(to, &Letter { id: self.last_id, ..letter.clone() });
+                        if moves {
+                            self.unlist(Some(from), letter.id);
+                        }
+                        return (letter.uid, new);
+                    }
+                    if hidden.contains(&to) {
+                        self.unlist(None, letter.id);
+                    } else if hidden.contains(&from) {
+                        self.unlist(Some(from), letter.id);
+                        self.list(ALL_MAIL, &letter);
+                    } else if moves && from != ALL_MAIL {
+                        self.unlist(Some(from), letter.id);
+                    }
+                    (letter.uid, self.list(to, &letter))
+                })
+                .collect()
+        }
+
+        fn fetch(&mut self, folder: &str, set: &str, items: &str) -> Vec<u8> {
+            let uids = self.folders[folder].uids(set);
+            let mut out = Vec::new();
+            for (n, letter) in self.folders[folder].mail.iter().enumerate().filter(|(_, l)| uids.contains(&l.uid)) {
+                let flags = letter.flags.iter().cloned().collect::<Vec<_>>().join(" ");
+                let mut row = format!("* {} FETCH (UID {} FLAGS ({flags})", n + 1, letter.uid);
+                if items.contains("X-GM-MSGID") {
+                    row += &format!(" X-GM-MSGID {}", letter.id);
+                }
+                row += " INTERNALDATE \"01-Jan-2026 10:00:00 +0000\"";
+                out.extend(row.bytes());
+                if let Some((_, fields)) = items.split_once("HEADER.FIELDS (") {
+                    let fields = fields.split_once(')').unwrap().0;
+                    let text = String::from_utf8_lossy(&letter.raw).into_owned();
+                    let (mut header, mut wanted) = (String::new(), false);
+                    for line in text.split("\r\n").take_while(|line| !line.is_empty()) {
+                        if !line.starts_with([' ', '\t']) {
+                            let name = line.split(':').next().unwrap();
+                            wanted = fields.split(' ').any(|field| field.eq_ignore_ascii_case(name));
+                        }
+                        if wanted {
+                            header += line;
+                            header += "\r\n";
+                        }
+                    }
+                    header += "\r\n";
+                    out.extend(format!(" BODY[HEADER.FIELDS ({fields})] {{{}}}\r\n{header}", header.len()).bytes());
+                } else if items.contains("BODY.PEEK[]") {
+                    self.read += letter.raw.len();
+                    out.extend(format!(" BODY[] {{{}}}\r\n", letter.raw.len()).bytes());
+                    out.extend(&letter.raw);
+                }
+                out.extend(b")\r\n");
+            }
+            out
+        }
+
+        fn search(&self, folder: &str, criteria: &str) -> Vec<u32> {
+            let mail = &self.folders[folder].mail;
+            if let Some(id) = criteria.strip_prefix("HEADER Message-ID ") {
+                let id = named(id);
+                let id = id.trim_matches(['<', '>']);
+                return mail.iter().filter(|letter| message_id(&letter.raw) == id).map(|letter| letter.uid).collect();
+            }
+            if let Some(set) = criteria.strip_prefix("UID ") {
+                return self.folders[folder].uids(set).into_iter().collect();
+            }
+            let wanted = |letter: &&Letter| match criteria {
+                "ALL" => true,
+                "DELETED" => letter.flags.contains("\\Deleted"),
+                _ => panic!("SEARCH {criteria}"),
+            };
+            mail.iter().filter(wanted).map(|letter| letter.uid).collect()
+        }
+
+        /// Returns what to answer, or `None` when the connection is lost.
+        fn run(&mut self, tag: &str, command: &str, body: Vec<u8>, selected: &mut String) -> Option<Vec<u8>> {
+            self.log.push(command.to_owned());
+            let cut = self.cut.take_if(|(start, _)| command.starts_with(*start)).map(|(_, when)| when);
+            if cut == Some(Cut::Before) {
+                return None;
+            }
+            if self.refuse.is_some_and(|start| command.starts_with(start)) {
+                return Some(format!("{tag} NO refused\r\n").into_bytes());
+            }
+            let (command, by_uid) = command.strip_prefix("UID ").map_or((command, false), |rest| (rest, true));
+            let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+            let (set, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+            let mut done = "OK done".to_owned();
+            let mut out = Vec::new();
+            match verb {
+                "CAPABILITY" => out.extend(format!("* CAPABILITY {}\r\n", self.can).bytes()),
+                "LIST" => {
+                    for (name, folder) in &self.folders {
+                        out.extend(format!("* LIST ({}) \"/\" \"{name}\"\r\n", folder.attr).bytes());
+                    }
+                }
+                "SELECT" | "EXAMINE" | "STATUS" => match self.folders.get(&named(rest)) {
+                    Some(folder) => {
+                        let Folder { epoch, next, mail, .. } = folder;
+                        out.extend(if verb == "STATUS" {
+                            format!("* STATUS \"{}\" (UIDVALIDITY {epoch} UIDNEXT {next})\r\n", named(rest)).into_bytes()
+                        } else {
+                            *selected = named(rest);
+                            let count = mail.len();
+                            format!("* {count} EXISTS\r\n* OK [UIDVALIDITY {epoch}] v\r\n* OK [UIDNEXT {next}] n\r\n")
+                                .into_bytes()
+                        });
+                    }
+                    None => done = "NO no such mailbox".into(),
+                },
+                "APPEND" => {
+                    let flags = flags(rest);
+                    let raw = (self.rewrite)(body);
+                    self.put(&named(rest), raw, &flags.iter().map(String::as_str).collect::<Vec<_>>());
+                }
+                "SEARCH" => {
+                    let hits: String = self.search(selected, rest).iter().map(|uid| format!(" {uid}")).collect();
+                    out.extend(format!("* SEARCH{hits}\r\n").bytes());
+                }
+                "FETCH" => out = self.fetch(selected, set, tail),
+                "STORE" => self.store(selected, set, tail),
+                "EXPUNGE" => {
+                    let folder = self.folders.get_mut(selected.as_str()).unwrap();
+                    let uids = folder.uids(if by_uid { rest } else { "1:*" });
+                    folder.mail.retain(|l| !(uids.contains(&l.uid) && l.flags.contains("\\Deleted")));
+                }
+                "MOVE" | "COPY" if !self.folders.contains_key(&named(tail)) => done = "NO [TRYCREATE] none".into(),
+                "MOVE" | "COPY" => {
+                    let to = named(tail);
+                    let pairs = self.transfer(&selected.clone(), set, &to, verb == "MOVE");
+                    if !pairs.is_empty() && self.can.contains("UIDPLUS") {
+                        let (old, new): (Vec<_>, Vec<_>) =
+                            pairs.iter().map(|(old, new)| (old.to_string(), new.to_string())).unzip();
+                        let epoch = self.folders[&to].epoch;
+                        done = format!("OK [COPYUID {epoch} {} {}] done", old.join(","), new.join(","));
+                    }
+                }
+                _ => {}
+            }
+            if cut == Some(Cut::After) {
+                return None;
+            }
+            out.extend(format!("{tag} {done}\r\n").bytes());
+            Some(out)
+        }
+    }
+
+    async fn serve(server: Shared, wire: DuplexStream) -> std::io::Result<()> {
+        let (read, mut write) = tokio::io::split(wire);
+        let mut read = BufReader::new(read);
+        let mut selected = String::new();
+        loop {
+            let mut line = String::new();
+            if read.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            let (tag, command) = line.trim_end().split_once(' ').unwrap();
+            let mut body = Vec::new();
+            if command.starts_with("APPEND ") {
+                let size: usize = command.rsplit_once('{').unwrap().1.trim_end_matches('}').parse().unwrap();
+                write.write_all(b"+ go\r\n").await?;
+                body = vec![0; size + 2];
+                read.read_exact(&mut body).await?;
+                body.truncate(size);
+            }
+            let answer = server.lock().unwrap().run(tag, command, body, &mut selected);
+            let Some(answer) = answer else { return Ok(()) };
+            write.write_all(&answer).await?;
+        }
+    }
+
+    async fn connect(server: &Shared) -> ImapSession {
+        let (client, wire) = tokio::io::duplex(1 << 22);
+        tokio::spawn(serve(server.clone(), wire));
+        let client = async_imap::Client::new(Box::new(client) as BoxedStream);
+        client.login("me", "fixture").await.map_err(|(error, _)| error).unwrap()
+    }
+
+    /// An account on this computer and its mailbox on the server.
+    struct Mailbox {
+        path: PathBuf,
+        db: Database,
+        a: Account,
+        server: Shared,
+    }
+
+    impl Mailbox {
+        fn new() -> Self {
+            let path = scratch().join("mail.sqlite");
+            let db = Database::open(&path).unwrap();
+            let a = own_account(&db, "rounds", ProviderKind::CustomImap, AuthMethod::Password);
+            Self { path, db, a, server: server(false) }
+        }
+
+        /// A Gmail mailbox that is read over IMAP, with an app password.
+        fn gmail() -> Self {
+            let path = scratch().join("mail.sqlite");
+            let db = Database::open(&path).unwrap();
+            // Port 1: nothing here may reach the real server.
+            let server_config = ServerConfig { imap_host: "imap.gmail.com".into(), imap_port: 1, ..Default::default() };
+            let other = own_account(&db, "other", ProviderKind::Gmail, AuthMethod::Password);
+            let a = Account { id: "rounds".into(), email: "rounds@example.invalid".into(), server_config, ..other };
+            db.delete_account("other").unwrap();
+            db.insert_account(&a).unwrap();
+            db.ensure_default_folders(&a.id).unwrap();
+            Self { path, db, a, server: server(true) }
+        }
+
+        /// One round: what waits here is sent first, then every folder is read.
+        async fn round(&self) -> Result<usize, String> {
+            let (db, a) = (&self.db, &self.a);
+            let mut session = Some(connect(&self.server).await);
+            let sent = crate::mail::sync::drain_pending_ops(db, a, &password_secret(), &mut session, |_| {}).await;
+            let session = match session {
+                Some(session) => session,
+                None => connect(&self.server).await,
+            };
+            let (dir, config) = (std::env::temp_dir(), &a.server_config);
+            let sync = crate::mail::imap::sync_imap_account;
+            let read = sync(Some(session), db, &a.id, &a.email, config, "fixture", false, &dir, |_| {}).await;
+            sent.and(read)
+        }
+
+        /// Skips the wait before the next attempt.
+        fn wait(&self) {
+            let conn = rusqlite::Connection::open(&self.path).unwrap();
+            conn.execute("UPDATE draft_sync_state SET retry_at=0", []).unwrap();
+            conn.execute("UPDATE pending_ops SET next_attempt_at=0 WHERE state IN ('pending','failed')", []).unwrap();
+        }
+
+        async fn settle(&self) {
+            for _ in 0..8 {
+                let _ = self.round().await;
+                self.wait();
+            }
+        }
+
+        fn put(&self, folder: &str, raw: Vec<u8>, flags: &[&str]) -> u32 {
+            self.server.lock().unwrap().put(folder, raw, flags)
+        }
+
+        /// The subjects in a folder of the server.
+        fn there(&self, folder: &str) -> Vec<String> {
+            self.server.lock().unwrap().subjects(folder)
+        }
+
+        fn label(&self) -> String {
+            self.db.list_folders(Some(&self.a.id)).unwrap().into_iter().find(|f| f.name == "Projects").unwrap().id
+        }
+
+        fn rows(&self, role: &str) -> Vec<ThreadSummary> {
+            let label = (role == "label").then(|| self.label());
+            self.db.list_threads(Some(&self.a.id), role, label.as_deref(), false, false, 50, None).unwrap()
+        }
+
+        /// What a list here shows.
+        fn here(&self, role: &str) -> Vec<String> {
+            self.rows(role).into_iter().map(|thread| thread.subject).collect()
+        }
+
+        fn count(&self, role: &str) -> i64 {
+            self.db.list_folders(Some(&self.a.id)).unwrap().into_iter().find(|f| f.role == role).unwrap().total_count
+        }
+
+        /// The drafts here with their message ids.
+        fn drafts(&self) -> Vec<(String, String)> {
+            let details = self.rows("drafts").into_iter().map(|t| self.db.get_thread_detail(&t.id).unwrap().unwrap());
+            details.flat_map(|t| t.messages).filter(|m| m.is_draft).map(|m| (m.subject, m.id)).collect()
+        }
+
+        fn letter(&self, subject: &str) -> ComposeRequest {
+            ComposeRequest { subject: subject.into(), draft_id: None, attachments: Vec::new(), ..req(&self.a.id) }
+        }
+
+        /// Saves what the compose window holds.
+        fn save(&self, draft: &mut ComposeRequest, subject: &str) {
+            draft.subject = subject.into();
+            draft.draft_id = Some(persist_draft(&self.db, draft.clone(), None).unwrap());
+        }
+
+        /// Opens a draft in the compose window.
+        fn open(&self, id: &str) -> Result<ComposeRequest, String> {
+            if let Some(draft) = self.db.edit_draft(id, false)? {
+                return Ok(draft);
+            }
+            let message = self.db.get_message_for_security(id)?.ok_or("gone")?;
+            let (edit, ..) = self.db.draft_edit_info(&self.a.id, id)?;
+            Ok(ComposeRequest { draft_id: Some(edit), thread_id: Some(message.thread_id), ..self.letter(&message.subject) })
+        }
+
+        fn change(&self, thread: &str, action: &str, folder: Option<String>) {
+            let request = ThreadMutationRequest {
+                thread_ids: vec![thread.into()],
+                action: action.into(),
+                target_folder_id: folder,
+                snooze_until: None,
+            };
+            self.db.mutate_threads(&request).unwrap();
+        }
+
+        /// Nothing waits for the server, and nothing asks the user.
+        fn assert_settled(&self, what: &str) {
+            assert_eq!(self.db.sync_pending_count(&self.a.id).unwrap(), 0, "{what}");
+            let review: Vec<_> = self.db.sync_review_items().unwrap().into_iter().map(|item| item.reason).collect();
+            assert!(review.is_empty(), "{what}: {review:?}");
+        }
+    }
+
+    // ---- Drafts ----
+
+    #[tokio::test]
+    async fn a_draft_that_was_cut_off_on_its_way_arrives_once() {
+        for cut in [Cut::Before, Cut::After] {
+            let mailbox = Mailbox::new();
+            mailbox.save(&mut mailbox.letter(""), "report");
+            mailbox.server.lock().unwrap().cut = Some(("APPEND", cut));
+            for _ in 0..4 {
+                mailbox.round().await.expect("a lost draft keeps no mail away");
+                mailbox.wait();
+            }
+            assert_eq!(mailbox.there("Drafts"), ["report"], "{cut:?}");
+            assert_eq!(mailbox.here("drafts"), ["report"], "{cut:?}");
+            mailbox.assert_settled("cut off");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_edit_replaces_a_draft_that_was_cut_off() {
+        for cut in [Cut::Before, Cut::After] {
+            let mailbox = Mailbox::new();
+            let mut draft = mailbox.letter("");
+            mailbox.save(&mut draft, "first");
+            mailbox.server.lock().unwrap().cut = Some(("APPEND", cut));
+            mailbox.round().await.unwrap();
+            mailbox.save(&mut draft, "second");
+            mailbox.settle().await;
+            assert_eq!(mailbox.there("Drafts"), ["second"], "{cut:?}");
+            assert_eq!(mailbox.here("drafts"), ["second"], "{cut:?}");
+            // Sent: the server's draft goes too.
+            assert!(mailbox.db.finish_immediate_draft(&draft).unwrap());
+            mailbox.settle().await;
+            assert!(mailbox.there("Drafts").is_empty() && mailbox.here("drafts").is_empty(), "{cut:?}");
+            mailbox.assert_settled("edited and sent");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_changes_what_it_stores_keeps_one_version() {
+        fn with_line_break(mut raw: Vec<u8>) -> Vec<u8> {
+            raw.extend(b"\r\n");
+            raw
+        }
+        fn with_its_own_id(raw: Vec<u8>) -> Vec<u8> {
+            let id = format!("Message-ID: <{}@example.invalid>", uuid::Uuid::new_v4());
+            let text = String::from_utf8(raw).unwrap();
+            let line = text.lines().find(|line| line.starts_with("Message-ID: ")).unwrap();
+            text.replacen(line, &id, 1).into_bytes()
+        }
+        for (what, rewrite) in [("line break", with_line_break as fn(Vec<u8>) -> Vec<u8>), ("id", with_its_own_id)] {
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().rewrite = rewrite;
+            let mut draft = mailbox.letter("");
+            for version in ["one", "two", "three"] {
+                mailbox.save(&mut draft, version);
+                mailbox.round().await.unwrap();
+                assert_eq!(mailbox.there("Drafts"), [version], "{what}");
+                assert_eq!(mailbox.here("drafts"), [version], "{what}");
+            }
+            mailbox.assert_settled(what);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_not_read_back_from_the_server() {
+        let mailbox = Mailbox::new();
+        let read = || mailbox.server.lock().unwrap().read;
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+        }
+        assert_eq!(read(), 0, "saving");
+        // Cut off for a while, and paused after that.
+        mailbox.save(&mut draft, "four");
+        mailbox.server.lock().unwrap().refuse = Some("APPEND");
+        mailbox.settle().await;
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+        assert_eq!((mailbox.there("Drafts"), mailbox.here("drafts")), (vec!["three".into()], vec!["four".into()]));
+        assert_eq!(read(), 0, "paused");
+        // Waiting to go out tomorrow.
+        mailbox.server.lock().unwrap().refuse = None;
+        mailbox.save(&mut draft, "five");
+        mailbox.round().await.unwrap();
+        persist_draft(&mailbox.db, draft, Some(i64::MAX / 2)).unwrap();
+        mailbox.settle().await;
+        assert_eq!(mailbox.there("Drafts"), ["five"]);
+        assert_eq!(read(), 0, "scheduled");
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft_keeps_no_new_mail_away_and_is_reported() {
+        let mailbox = Mailbox::new();
+        let mut draft = mailbox.letter("");
+        mailbox.save(&mut draft, "too large");
+        mailbox.server.lock().unwrap().refuse = Some("APPEND");
+        for n in 1..=8 {
+            mailbox.put("INBOX", letter(&format!("{n}@example.invalid"), "lin@example.invalid", "news", None), &[]);
+            assert_eq!(mailbox.round().await, Ok(1), "round {n}");
+            mailbox.wait();
+        }
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+        assert!(mailbox.server.lock().unwrap().sent("APPEND") <= 3, "it is not sent for ever");
+        // Saved again, it gets another chance.
+        mailbox.server.lock().unwrap().refuse = None;
+        mailbox.save(&mut draft, "smaller");
+        mailbox.round().await.unwrap();
+        assert_eq!(mailbox.there("Drafts"), ["smaller"]);
+        mailbox.assert_settled("saved again");
+    }
+
+    #[tokio::test]
+    async fn a_half_typed_address_stays_here_and_the_draft_goes_up() {
+        let mailbox = Mailbox::new();
+        let mut draft = mailbox.letter("");
+        draft.to = vec!["lin@example.invalid".into(), "ali".into()];
+        mailbox.save(&mut draft, "report");
+        mailbox.round().await.unwrap();
+        mailbox.assert_settled("half typed");
+        let raw = mailbox.server.lock().unwrap().folders["Drafts"].mail[0].raw.clone();
+        let message = MessageParser::default().parse(&raw).unwrap();
+        let to: Vec<_> = message.to().unwrap().iter().map(|one| one.address().unwrap()).collect();
+        assert_eq!(to, ["lin@example.invalid"]);
+        let kept = mailbox.open(draft.draft_id.as_ref().unwrap()).unwrap();
+        assert_eq!(kept.to, ["lin@example.invalid", "ali"]);
+        // A letter that is sent needs every address.
+        assert!(smtp::build_rfc5322_message("me", "me@example.invalid", &kept).is_err());
+    }
+
+    #[tokio::test]
+    async fn drafts_stay_here_when_the_server_has_no_clear_folder_for_them() {
+        let mailbox = Mailbox::new();
+        {
+            let mut server = mailbox.server.lock().unwrap();
+            server.folders.get_mut("Drafts").unwrap().attr = "";
+            server.folders.insert("Draft".into(), folder("", 31));
+        }
+        mailbox.save(&mut mailbox.letter(""), "report");
+        mailbox.put("INBOX", letter("n@example.invalid", "lin@example.invalid", "news", None), &[]);
+        for new in [1, 0, 0, 0] {
+            assert_eq!(mailbox.round().await, Ok(new));
+            mailbox.assert_settled("no folder for drafts");
+        }
+        assert_eq!(mailbox.here("drafts"), ["report"]);
+        assert!(mailbox.there("Drafts").is_empty() && mailbox.there("Draft").is_empty());
+    }
+
+    #[tokio::test]
+    async fn old_versions_leave_a_server_that_cannot_erase_single_messages() {
+        let mailbox = Mailbox::new();
+        mailbox.server.lock().unwrap().can = "IMAP4rev1";
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.there("Drafts"), [version]);
+        }
+        mailbox.assert_settled("plain EXPUNGE");
+        // Another program marked a draft and did not erase it yet. That is its own business.
+        mailbox.put("Drafts", letter("m@example.invalid", "me@example.invalid", "marked", None), &["\\Deleted"]);
+        mailbox.save(&mut draft, "four");
+        mailbox.settle().await;
+        assert_eq!(mailbox.there("Drafts"), ["three", "marked", "four"]);
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_draft_begun_elsewhere_is_kept_in_the_trash() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1", "gmail"] {
+            let gmail = can == "gmail";
+            let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+            let (drafts, trash) = if gmail { (GMAIL_DRAFTS, GMAIL_TRASH) } else { ("Drafts", "Trash") };
+            if !gmail {
+                mailbox.server.lock().unwrap().can = can;
+            }
+            let raw = letter("web@example.invalid", "me@example.invalid", "on the web", None);
+            mailbox.put(drafts, raw, &["\\Seen", "\\Draft"]);
+            mailbox.round().await.unwrap();
+            let (_, id) = mailbox.drafts().remove(0);
+            let mut draft = mailbox.open(&id).unwrap();
+            mailbox.save(&mut draft, "changed here");
+            mailbox.settle().await;
+            assert_eq!((mailbox.there(drafts), mailbox.there(trash)), (vec!["changed here".into()], vec!["on the web".into()]), "{can}");
+            assert_eq!((mailbox.here("drafts"), mailbox.here("trash")), (vec!["changed here".into()], vec!["on the web".into()]), "{can}");
+            // The versions after it are Waft's own.
+            mailbox.save(&mut draft, "changed again");
+            mailbox.settle().await;
+            assert_eq!((mailbox.there(drafts), mailbox.there(trash)), (vec!["changed again".into()], vec!["on the web".into()]), "{can}");
+            mailbox.assert_settled(can);
+        }
+    }
+
+    #[tokio::test]
+    async fn writing_a_letter_in_gmail_leaves_nothing_in_the_trash() {
+        let mailbox = Mailbox::gmail();
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.here("drafts"), [version]);
+        }
+        assert_eq!(mailbox.there(ALL_MAIL), ["three"]);
+        assert!(mailbox.there(GMAIL_TRASH).is_empty());
+        assert!(mailbox.db.finish_immediate_draft(&draft).unwrap());
+        mailbox.settle().await;
+        assert!(mailbox.server.lock().unwrap().places().is_empty());
+        mailbox.assert_settled("sent");
+    }
+
+    /// Small, fast and always the same for one seed.
+    struct Dice(u64);
+
+    impl Dice {
+        fn new(seed: u64) -> Self {
+            let mut dice = Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            (0..5).for_each(|_| drop(dice.roll(7)));
+            dice
+        }
+
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+
+        fn pick<T: Clone>(&mut self, of: &[T]) -> T {
+            of[self.roll(of.len())].clone()
+        }
+    }
+
+    /// Drafts are begun, changed, opened, sent and thrown away here while others are changed and
+    /// deleted on the web. In the end both sides hold the newest texts and nothing else. With a
+    /// connection that breaks an old version may stay, but no text is lost.
+    #[tokio::test]
+    async fn drafts_written_here_and_on_the_web_end_up_the_same_on_both_sides() {
+        for seed in 1..=60 {
+            let breaks = seed % 2 == 0;
+            let mut dice = Dice::new(seed);
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().can = dice.pick(&["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1"]);
+            mailbox.put("Drafts", letter("w0@example.invalid", "me@example.invalid", "web 0", None), &["\\Draft"]);
+            mailbox.round().await.unwrap();
+            let mut newest = BTreeSet::from(["web 0".to_owned()]);
+            let mut windows: Vec<ComposeRequest> = Vec::new();
+            for step in 1..=14 {
+                match dice.roll(9) {
+                    0 => {
+                        let mut draft = mailbox.letter("");
+                        mailbox.save(&mut draft, &format!("here {step}"));
+                        newest.insert(draft.subject.clone());
+                        windows.push(draft);
+                    }
+                    1 | 2 if !windows.is_empty() => {
+                        let n = dice.roll(windows.len());
+                        let text = format!("here {step}");
+                        let draft = ComposeRequest { subject: text.clone(), ..windows[n].clone() };
+                        if let Ok(id) = persist_draft(&mailbox.db, draft.clone(), None) {
+                            newest.remove(&windows[n].subject);
+                            newest.insert(text);
+                            windows[n] = ComposeRequest { draft_id: Some(id), ..draft };
+                        }
+                    }
+                    3 if !mailbox.drafts().is_empty() => {
+                        let (_, id) = dice.pick(&mailbox.drafts());
+                        if let Ok(draft) = mailbox.open(&id) {
+                            windows.retain(|open| open.draft_id != draft.draft_id);
+                            windows.push(draft);
+                        }
+                    }
+                    4 | 5 => {
+                        let mut server = mailbox.server.lock().unwrap();
+                        let drafts = &mut server.folders.get_mut("Drafts").unwrap().mail;
+                        drafts.retain(|letter| !letter.flags.contains("\\Deleted"));
+                        if drafts.is_empty() {
+                            continue;
+                        }
+                        let old = drafts.remove(dice.roll(drafts.len()));
+                        newest.remove(&subject(&old.raw));
+                        if dice.roll(3) > 0 {
+                            let id = dice.pick(&[message_id(&old.raw), format!("w{step}@example.invalid")]);
+                            let text = format!("web {step}");
+                            server.put("Drafts", letter(&id, "me@example.invalid", &text, None), &["\\Draft"]);
+                            newest.insert(text);
+                        }
+                    }
+                    6 if !windows.is_empty() => {
+                        let draft = windows.remove(dice.roll(windows.len()));
+                        if mailbox.db.check_immediate_draft(&draft).is_ok() {
+                            mailbox.db.finish_immediate_draft(&draft).unwrap();
+                            newest.remove(&draft.subject);
+                        }
+                    }
+                    _ => {
+                        if breaks && dice.roll(2) == 0 {
+                            let command = dice.pick(&["APPEND", "UID STORE", "UID EXPUNGE", "UID SEARCH", "SELECT"]);
+                            mailbox.server.lock().unwrap().cut = Some((command, dice.pick(&[Cut::Before, Cut::After])));
+                        }
+                        let _ = mailbox.round().await;
+                        mailbox.wait();
+                    }
+                }
+            }
+            mailbox.server.lock().unwrap().cut = None;
+            mailbox.settle().await;
+            let here: Vec<_> = mailbox.drafts().into_iter().map(|(text, _)| text).collect();
+            for side in [mailbox.there("Drafts"), here] {
+                let texts: BTreeSet<_> = side.iter().cloned().collect();
+                assert_eq!(texts.len(), side.len(), "seed {seed}: twice in {side:?}");
+                assert!(texts.is_superset(&newest), "seed {seed}: {side:?} lacks some of {newest:?}");
+                assert!(breaks || texts == newest, "seed {seed}: {side:?} has more than {newest:?}");
+            }
+            if !breaks {
+                mailbox.assert_settled(&format!("seed {seed}"));
+            }
+        }
+    }
+
+    // ---- Mail that is put away ----
+
+    /// The phones' way back after a move, in the same words as the apps.
+    fn way_back(action: &str, was: &ThreadSummary) -> (&'static str, Option<String>) {
+        match action {
+            "archive" => ("unarchive", None),
+            "trash" => ("restore", None),
+            "spam" => ("notSpam", None),
+            _ if was.in_inbox => ("unarchive", None),
+            _ if was.is_archived => ("archive", None),
+            _ => ("move", Some(was.folder_id.clone())),
+        }
+    }
+
+    #[tokio::test]
+    async fn gmail_mail_that_is_taken_back_is_where_it_was() {
+        for (labels, role) in [(&["INBOX"][..], "inbox"), (&["INBOX", "Projects"], "inbox"), (&["Projects"], "label"), (&[], "archive")] {
+            for action in ["archive", "trash", "spam", "move"] {
+                // Nothing to do, or a way back that says nothing about the label.
+                let label_is_lost = match role {
+                    "label" => action == "move",
+                    "archive" => matches!(action, "archive" | "move"),
+                    _ => action == "move" && labels.len() == 2,
+                };
+                if label_is_lost {
+                    continue;
+                }
+                for when in ["at once", "after the move was sent", "after the folders were read"] {
+                    let mailbox = Mailbox::gmail();
+                    {
+                        let mut server = mailbox.server.lock().unwrap();
+                        server.put(ALL_MAIL, letter("g@example.invalid", "lin@example.invalid", "letter", None), &["\\Seen"]);
+                        let listed = server.folders[ALL_MAIL].mail[0].clone();
+                        labels.iter().for_each(|label| drop(server.list(label, &listed)));
+                    }
+                    mailbox.round().await.unwrap();
+                    let was = mailbox.server.lock().unwrap().places();
+                    let thread = mailbox.rows(role).remove(0);
+                    let label = (action == "move").then(|| mailbox.label());
+                    mailbox.change(&thread.id, action, label);
+                    assert!(mailbox.here(role).is_empty());
+                    match when {
+                        "at once" => {}
+                        "after the move was sent" => {
+                            let mut session = Some(connect(&mailbox.server).await);
+                            let drain = crate::mail::sync::drain_pending_ops;
+                            drain(&mailbox.db, &mailbox.a, &password_secret(), &mut session, |_| {}).await.unwrap();
+                        }
+                        _ => drop(mailbox.round().await),
+                    }
+                    let (back, folder) = way_back(action, &thread);
+                    mailbox.change(&thread.id, back, folder);
+                    mailbox.settle().await;
+                    let what = format!("{labels:?}, {action}, taken back {when}");
+                    assert_eq!(mailbox.server.lock().unwrap().places(), was, "{what}");
+                    assert_eq!(mailbox.here(role), ["letter"], "{what}");
+                    mailbox.assert_settled(&what);
+                }
+            }
+        }
+    }
+
+    /// Letters are put away, taken out again and taken back, with and without a round in between.
+    #[tokio::test]
+    async fn mail_that_is_moved_about_is_listed_where_the_server_has_it() {
+        const VIEWS: [(&str, &str); 5] =
+            [("INBOX", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Junk", "spam"), ("Projects", "label")];
+        for seed in 1..=40 {
+            let mut dice = Dice::new(seed);
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().can = dice.pick(&["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS"]);
+            for (n, folder) in ["INBOX", "INBOX", "INBOX", "Archive", "Archive", "Projects", "Trash", "Junk"].iter().enumerate() {
+                let id = format!("{n}@example.invalid");
+                mailbox.put(folder, letter(&id, &id, &format!("letter {n}"), None), &["\\Seen"]);
+            }
+            mailbox.round().await.unwrap();
+            let mut wanted = BTreeMap::new();
+            for _ in 0..6 {
+                let (folder, role) = dice.pick(&VIEWS);
+                let rows = mailbox.rows(role);
+                if rows.is_empty() {
+                    continue;
+                }
+                let thread = dice.pick(&rows);
+                let (action, to) = match role {
+                    "trash" => ("restore", None),
+                    "spam" => dice.pick(&[("notSpam", None), ("trash", Some("Trash"))]),
+                    "archive" => dice.pick(&[("unarchive", None), ("trash", Some("Trash")), ("spam", Some("Junk")), ("move", Some("Projects"))]),
+                    "label" => dice.pick(&[("archive", Some("Archive")), ("trash", Some("Trash")), ("spam", Some("Junk"))]),
+                    _ => dice.pick(&[("archive", Some("Archive")), ("trash", Some("Trash")), ("spam", Some("Junk")), ("move", Some("Projects"))]),
+                };
+                mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+                wanted.insert(thread.subject.clone(), to);
+                for _ in 0..dice.roll(3) {
+                    let _ = mailbox.round().await;
+                }
+                if role == "inbox" && dice.roll(2) == 0 {
+                    let (back, folder_id) = way_back(action, &thread);
+                    mailbox.change(&thread.id, back, folder_id);
+                    wanted.insert(thread.subject, Some(folder));
+                }
+            }
+            mailbox.settle().await;
+            for (folder, role) in VIEWS {
+                let (mut here, mut there) = (mailbox.here(role), mailbox.there(folder));
+                here.sort();
+                there.sort();
+                assert_eq!(here, there, "seed {seed}: {folder}");
+                for (subject, _) in wanted.iter().filter(|(_, to)| **to == Some(folder)) {
+                    assert!(there.contains(subject), "seed {seed}: {subject} is not in {folder}");
+                }
+            }
+            mailbox.assert_settled(&format!("seed {seed}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn sent_mail_and_drafts_are_listed_when_their_conversation_is_archived() {
+        for gmail in [false, true] {
+            let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+            let (archive, sent, drafts) =
+                if gmail { (ALL_MAIL, GMAIL_SENT, GMAIL_DRAFTS) } else { ("Archive", "Sent", "Drafts") };
+            mailbox.put(archive, letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+            let answer = letter("a@example.invalid", &mailbox.a.email, "Re: question", Some("q@example.invalid"));
+            mailbox.put(sent, answer, &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            assert_eq!((mailbox.here("sent").len(), mailbox.count("sent")), (1, 1), "gmail {gmail}");
+            assert_eq!(mailbox.here("archive").len(), 1, "gmail {gmail}");
+            let thread = mailbox.rows("archive").remove(0).id;
+            reply_draft(&mailbox.db, &mailbox.a.id, &thread, "<q@example.invalid>");
+            assert_eq!((mailbox.here("drafts").len(), mailbox.count("drafts")), (1, 1), "gmail {gmail}");
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.there(drafts), ["report"], "gmail {gmail}");
+            mailbox.assert_settled("answered");
+        }
+    }
+
+    /// 稍后 promises the Inbox. On the server the letter never left its folder, and archiving it
+    /// again changes nothing there.
+    #[tokio::test]
+    async fn mail_put_off_anywhere_comes_back_to_the_inbox_and_can_be_archived_again() {
+        for (folder, role) in [("INBOX", "inbox"), ("Archive", "archive"), ("Projects", "label")] {
+            let mailbox = Mailbox::new();
+            mailbox.put(folder, letter("l@example.invalid", "lin@example.invalid", "later", None), &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            let thread = mailbox.rows(role).remove(0).id;
+            snooze(&mailbox.db, &thread, chrono::Utc::now().timestamp_millis() - 1);
+            assert_eq!(mailbox.db.release_due_snoozes().unwrap(), 1);
+            mailbox.settle().await;
+            assert_eq!(mailbox.here("inbox"), ["later"], "{folder}");
+            assert_eq!(mailbox.there(folder), ["later"]);
+            mailbox.change(&thread, "archive", None);
+            mailbox.settle().await;
+            assert!(mailbox.here("inbox").is_empty(), "{folder}");
+            assert_eq!(mailbox.here("archive"), ["later"], "{folder}");
+            assert_eq!(mailbox.there("Archive"), ["later"], "{folder}");
+            mailbox.assert_settled(folder);
+        }
     }
 }
