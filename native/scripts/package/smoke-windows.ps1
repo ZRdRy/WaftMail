@@ -11,8 +11,9 @@
 # current installer replaces a lower-version test installation with the native updater's arguments
 # (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
 # one uninstall entry and both data directories as they were, and start the app again; then the
-# uninstaller runs and everything it registered must be gone. Before all that, the same update of
-# a copy in Program Files, started without administrator rights. Screenshots go to OUT.
+# uninstaller runs and everything it registered must be gone. Before all that, another account
+# installs and updates a copy in Program Files without administrator rights, which the installer
+# has to ask for. Screenshots go to OUT.
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$OutputDirectory
@@ -148,67 +149,78 @@ function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
     return $setup.ExitCode
 }
 
-# Starts a program as Explorer does for an administrator: with the rights of a standard user
-# until UAC gives more (which a runner does without asking).
-function Start-Unelevated([string]$File, [string]$Arguments) {
-    $name = "waft-smoke-$([guid]::NewGuid().ToString('N'))"
-    $action = @{ Execute = $File }
-    if ($Arguments) { $action.Argument = $Arguments }
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    [void](Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction @action) -Principal $principal)
-    try {
-        Start-ScheduledTask -TaskName $name
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            Start-Sleep -Milliseconds 300
-            $state = (Get-ScheduledTask -TaskName $name).State
-            $last = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
-        } while (($state -eq 'Running' -or $last -eq 267011) -and $timer.Elapsed.TotalMinutes -lt 3)  # 267011: not run yet
-        if ($state -eq 'Running') { throw "$File is still running after 3 minutes." }
-        Step "unelevated: $File $Arguments (result $last)"
-    } finally {
-        Unregister-ScheduledTask -TaskName $name -Confirm:$false
-    }
+# Another administrator of this runner. Programs of the runner's own account, the built-in
+# administrator, have all rights from the start. Those of any other have a standard user's until
+# they ask, as on a computer at home, and a hosted runner then gives them without a prompt.
+function New-Administrator {
+    $name = "waft-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid().ToString('N'))" -AsPlainText -Force
+    $user = New-LocalUser -Name $name -Password $password
+    Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $name
+    $account = @{ Name = $name; Sid = $user.SID.Value; Credential = [pscredential]::new("$env:COMPUTERNAME\$name", $password) }
+    # Its part of the registry can be read while a program of it runs.
+    $account.Session = Start-As $account "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -WindowStyle Hidden -Command Start-Sleep 1200'
+    return $account
 }
 
-# A copy in Program Files, updated from an account whose programs have no right to change it
-# (#153). The installer has to ask for that right, keep its options, and replace that copy.
+function Start-As([hashtable]$Account, [string]$File, [string]$Arguments) {
+    Step "as $($Account.Name): $File $Arguments"
+    Start-Process -Credential $Account.Credential -LoadUserProfile -WorkingDirectory $env:PUBLIC -FilePath $File -ArgumentList $Arguments -PassThru
+}
+
+# A copy in Program Files, installed and updated by programs that have no right to change that
+# folder (#153). The installer has to ask for it once, keep its options, and replace that copy.
 function Confirm-ProtectedFolder([string]$OldInstaller) {
-    $folder = Join-Path $env:ProgramFiles "WaftNative-smoke-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $folder = Join-Path $env:ProgramFiles "WaftNative-smoke-$id"
     $exe = Join-Path $folder 'waftmail-native.exe'
-    $setups = { Get-Process | Where-Object { $_.Path -and $_.Path -eq $Installer } }
-    $publisher = $null
-    $restart = Join-Path ([IO.Path]::GetTempPath()) "waft-native-protected-$([guid]::NewGuid().ToString('N'))"
+    $restart = Join-Path ([IO.Path]::GetTempPath()) "waft-native-protected-$id"
+    # The other account may not read the runner's own folders.
+    $shared = Join-Path $env:PUBLIC "waft-smoke-$id"
+    $setups = { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$shared\", [StringComparison]::OrdinalIgnoreCase) } }
+    $account = $null
     try {
-        $code = Invoke-Setup 'install in Program Files' $OldInstaller "/S /D=$folder"
-        if ($code -ne 0 -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Installation into $folder failed (exit code $code)." }
-        $publisher = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher
+        New-Item -ItemType Directory -Path $shared | Out-Null
+        & icacls.exe $shared /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
+        $old = Join-Path $shared 'old-setup.exe'
+        $new = Join-Path $shared 'new-setup.exe'
+        Copy-Item -LiteralPath $OldInstaller -Destination $old
+        Copy-Item -LiteralPath $Installer -Destination $new
+        $account = New-Administrator
+        $entry = "Registry::HKEY_USERS\$($account.Sid)\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+        $registered = { if (Test-Path -LiteralPath $entry) { Get-ItemPropertyValue -LiteralPath $entry -Name DisplayVersion } }
+        # The installer that is started ends at once; the copy it starts with the rights goes on.
+        $finish = {
+            param([string]$Expected)
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do { Start-Sleep -Milliseconds 500 } while (((& $registered) -ne $Expected -or (& $setups)) -and $timer.Elapsed.TotalMinutes -lt 3)
+            if ((& $registered) -ne $Expected -or (& $setups)) { throw "$Expected was not installed in $folder (registered: $(& $registered))." }
+        }
+
+        [void](Start-As $account $old "/S /D=$folder")
+        & $finish $previous
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "The installer left nothing in $folder." }
         $before = (Get-FileHash -LiteralPath $exe).Hash
 
-        $denied = Join-Path $work 'denied.txt'
-        Start-Unelevated "$env:SystemRoot\System32\cmd.exe" "/c (echo x > `"$folder\probe.txt`") 2>nul || echo denied > `"$denied`""
-        if (!(Test-Path -LiteralPath $denied) -or (Test-Path -LiteralPath (Join-Path $folder 'probe.txt'))) {
+        $denied = Join-Path $shared 'denied.txt'
+        $try = Start-As $account "$env:SystemRoot\System32\cmd.exe" "/c (echo x > `"$folder\probe.txt`") 2>nul || echo denied > `"$denied`""
+        if (!$try.WaitForExit(60000) -or !(Test-Path -LiteralPath $denied) -or (Test-Path -LiteralPath (Join-Path $folder 'probe.txt'))) {
             throw 'The account this test updates from can change Program Files.'
         }
 
         # As the copy started for the rights, and still without them: it stops, and starts no other.
-        Start-Unelevated $Installer "/S /UPDATE /ELEVATED=1033 /D=$folder"
+        $refused = Start-As $account $new "/S /UPDATE /ELEVATED=1033 /D=$folder"
+        if (!$refused.WaitForExit(60000)) { throw 'Without the rights the installer did not stop.' }
         Start-Sleep -Seconds 3
         if ((& $setups) -or (Get-FileHash -LiteralPath $exe).Hash -ne $before) {
             throw 'Without the rights the installer went on, or started itself again.'
         }
 
-        Start-Unelevated $Installer "/P /UPDATE /R /ARGS --data-dir `"$restart`""
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            Start-Sleep -Milliseconds 500
-            $installed = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
-        } while (($installed -ne $version -or (& $setups)) -and $timer.Elapsed.TotalMinutes -lt 3)
-        if ($installed -ne $version -or (Get-FileHash -LiteralPath $exe).Hash -eq $before) {
-            throw "The copy in $folder was not updated (registered version $installed)."
-        }
-        $elsewhere = Join-Path $env:LOCALAPPDATA "$product\waftmail-native.exe"
+        [void](Start-As $account $new "/P /UPDATE /R /ARGS --data-dir `"$restart`"")
+        & $finish $version
+        if ((Get-FileHash -LiteralPath $exe).Hash -eq $before) { throw "The copy in $folder was not replaced." }
+        $accountHome = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.Sid)" -Name ProfileImagePath
+        $elsewhere = Join-Path $accountHome "AppData\Local\$product\waftmail-native.exe"
         if (Test-Path -LiteralPath $elsewhere) { throw "The update installed a second copy at $elsewhere." }
         $restarted = $null
         for ($i = 0; $i -lt 60 -and !$restarted; $i++) {
@@ -218,15 +230,17 @@ function Confirm-ProtectedFolder([string]$OldInstaller) {
         if (!$restarted) { throw 'The update in Program Files did not start the app again.' }
         Confirm-Window 'protected' $restarted ''
         if (!(Test-Path -LiteralPath (Join-Path $restart 'waftmail.sqlite') -PathType Leaf)) { throw 'The app did not get its /ARGS after the elevation.' }
-        Write-Host 'Verified the update of a copy in Program Files started without administrator rights.'
+        Write-Host 'Verified the installation and update of a copy in Program Files, both started without administrator rights.'
     } finally {
         & $setups | Stop-Process -Force -ErrorAction SilentlyContinue
         Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force -ErrorAction SilentlyContinue
         $remove = Join-Path $folder 'uninstall.exe'
         if (Test-Path -LiteralPath $remove -PathType Leaf) { [void](Invoke-Setup 'uninstall from Program Files' $remove "/S _?=$folder") }
-        Remove-Item -LiteralPath $folder, $restart -Recurse -Force -ErrorAction SilentlyContinue
-        # The next installation starts without this one's folder and language.
-        if ($publisher) { Remove-Item -LiteralPath "HKCU:\Software\$publisher\$product" -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($account) {
+            Stop-Process -Id $account.Session.Id -Force -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $account.Name -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $folder, $shared, $restart -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
