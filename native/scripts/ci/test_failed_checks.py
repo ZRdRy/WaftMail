@@ -74,7 +74,7 @@ class MailTapTest(unittest.TestCase):
 
     def test_reject_intervening_revision_or_different_failure(self):
         source = dict(event="push", path=".github/workflows/native.yml", status="completed",
-                      conclusion="failure", head_branch="codex/gpui-acceptance-20261214",
+                      conclusion="failure", head_branch="gpui-acceptance",
                       head_sha=SHA, run_attempt=1, id=123)
         row = job(APPLE, "other") | {
             "name": "Failed checks · Chromium mail interactions (Apple silicon)"}
@@ -155,7 +155,7 @@ class RetryPlanTest(unittest.TestCase):
             event, output, summary = (Path(directory) / name for name in ("event", "output", "summary"))
             message = f"Fix\n\nGPUI-Retry: 123 {request}\n" if request else "Update retry selector"
             event.write_text(json.dumps({"head_commit": {"message": message}}))
-            env = dict(GITHUB_SHA=FIX, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME="codex/gpui-acceptance-20261214",
+            env = dict(GITHUB_SHA=FIX, GITHUB_REPOSITORY=REPO, GITHUB_REF_NAME="gpui-acceptance",
                        GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
             with (
                 patch.object(selector, "os", SimpleNamespace(environ=env)),

@@ -39,7 +39,7 @@ $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).ver
 if ($installers[0].Name -cne "Waft_${version}_x64-setup.exe") { throw 'Unexpected production installer name.' }
 $signed = Test-Path ($installers[0].FullName + '.sig')
 if ($Inspection) {
-    if ($signed -or $env:GITHUB_REF -ne 'refs/heads/codex/gpui-acceptance-20261214' -or $env:GITHUB_WORKFLOW -ne 'Native client') {
+    if ($signed -or $env:GITHUB_REF -ne 'refs/heads/gpui-acceptance' -or $env:GITHUB_WORKFLOW -ne 'Native client') {
         throw 'Only the isolated GPUI inspection job may install an unsigned candidate.'
     }
 } elseif (!$signed) {

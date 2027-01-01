@@ -7,7 +7,7 @@ name: Native client
 
 on:
   push:
-    branches: [codex/gpui-native-rewrite, codex/gpui-acceptance-20261214]
+    branches: [gpui-acceptance]
     paths:
       - "native/**"
       # waftmail-core compiles the desktop app's own sources in place, and the desktop job
@@ -37,13 +37,13 @@ permissions:
 
 concurrency:
   # Keep the original run alive until its last evidence is published.
-  group: native-${{ github.ref }}${{ inputs.pr_probe && '-probe' || '' }}${{ github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
+  group: native-${{ github.ref }}${{ inputs.pr_probe && '-probe' || '' }}${{ github.ref == 'refs/heads/gpui-acceptance' && github.event_name == 'push' && format('-retry-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   select:
     name: Identify previously failed checks
-    if: inputs.pr_probe || (github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && github.event_name == 'push')
+    if: inputs.pr_probe || (github.ref == 'refs/heads/gpui-acceptance' && github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -435,7 +435,7 @@ jobs:
           retention-days: 7
 
   native:
-    if: &full-native "!inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')"
+    if: &full-native "!inputs.pr_probe && (github.ref != 'refs/heads/gpui-acceptance' || github.event_name != 'push')"
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout || 150 }}
@@ -703,7 +703,7 @@ jobs:
       # Report either failure as soon as both references are available. Later
       # diagnostics explicitly run on failure too.
       - name: Require both WebKit layout comparisons for GPUI acceptance
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/codex/gpui-acceptance-20261214' && (success() || failure()) && steps.build.outcome == 'success'
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/gpui-acceptance' && (success() || failure()) && steps.build.outcome == 'success'
         env:
           LIVE_OUTCOME: ${{ steps.webkit_boxes.outcome }}
         run: |
@@ -865,7 +865,7 @@ jobs:
   # Run the reader on a separate Mac alongside the native window tests. Both
   # sides of each comparison still render on this same runner.
   reader-compare:
-    if: "!inputs.fast && !inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')"
+    if: "!inputs.fast && !inputs.pr_probe && (github.ref != 'refs/heads/gpui-acceptance' || github.event_name != 'push')"
     name: &reader-name Reader comparison (Apple silicon)
     runs-on: macos-26
     timeout-minutes: 150
@@ -1495,7 +1495,7 @@ jobs:
   summary:
     name: All jobs
     needs: [native, desktop, package, reader-compare]
-    if: always() && !inputs.pr_probe && (github.ref != 'refs/heads/codex/gpui-acceptance-20261214' || github.event_name != 'push')
+    if: always() && !inputs.pr_probe && (github.ref != 'refs/heads/gpui-acceptance' || github.event_name != 'push')
     outputs:
       checked: ${{ steps.coverage.outputs.checked }}
     runs-on: ubuntu-24.04

@@ -17,7 +17,7 @@ if ($env:WAFT_CANDIDATE_UI -eq '1') {
         $env:GITHUB_WORKFLOW_SHA -ne $env:GITHUB_SHA -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or
         (Split-Path -Leaf $env:RUNNER_TEMP) -ne 'saved-by-ui-windows' -or
         $env:FAULTS -ne '0' -or $env:WAFT_OFFLINE_UPDATE -ne '0') { throw 'Wrong candidate source' }
-} elseif ($env:GITHUB_REF -ne 'refs/heads/codex/gpui-acceptance-20261214') { throw 'Wrong inspection source' }
+} elseif ($env:GITHUB_REF -ne 'refs/heads/gpui-acceptance') { throw 'Wrong inspection source' }
 $guest = Join-Path $env:RUNNER_TEMP 'Waft Install'
 if (Test-Path -LiteralPath $guest) { throw 'Dirty install location' }
 $apps = @(

@@ -13,7 +13,7 @@ import tempfile
 import yaml
 
 REPO = "peng2132/WaftMail"
-BRANCH = "codex/gpui-acceptance-20261214"
+BRANCH = "gpui-acceptance"
 # The last release built with Tauri, whose UI saves the accounts a candidate takes over.
 LAST_TAURI = "0.4.8"
 WORKFLOW = ".github/workflows/gpui-candidate.yml"
