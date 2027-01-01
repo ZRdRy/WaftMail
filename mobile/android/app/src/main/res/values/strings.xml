@@ -622,6 +622,10 @@
         <item quantity="other">%1$d messages moved to Trash</item>
     </plurals>
     <string name="messages_on_this_phone">Messages on this phone</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="one">%1$d message removed from Spam</item>
+        <item quantity="other">%1$d messages removed from Spam</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="one">%1$d message waiting to be sent will not go out.</item>
         <item quantity="other">%1$d messages waiting to be sent will not go out.</item>
@@ -949,6 +953,7 @@
     <string name="remove_this_mailbox">Remove this mailbox</string>
     <string name="removed">Removed %1$s</string>
     <string name="removed_from_needs_reply">Removed from Needs reply</string>
+    <string name="removed_from_spam">Removed from Spam</string>
     <string name="removed_on_this_device_choose_this">Removed on this device. Choose this to stop syncing it.</string>
     <string name="removes_this_filter">Removes this filter</string>
     <string name="removing">Removing…</string>
@@ -1407,6 +1412,7 @@
     <string name="turn_on_the_third_party_client">Turn on the third-party client password, then choose Generate new password</string>
     <string name="two_step_verification_off_enter_your">Two-step verification off: enter your account password</string>
     <string name="two_step_verification_on_generate_an">Two-step verification on: generate an app password and paste it here</string>
+    <string name="unarchive">Unarchive</string>
     <string name="under_connected_apps_api_tokens_create">Under “Connected apps &amp; API tokens”, create an app password</string>
     <string name="under_external_connections_create_an_app">Under “External connections”, create an app password named Waft</string>
     <string name="underline">Underline</string>

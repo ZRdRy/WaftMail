@@ -597,6 +597,9 @@
         <item quantity="other">%1$d 通をゴミ箱に移動</item>
     </plurals>
     <string name="messages_on_this_phone">このスマートフォンのメール</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="other">%1$d 通を迷惑メールから移動</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="other">送信待ちのメール %1$d 通は送信されません。</item>
     </plurals>
@@ -915,6 +918,7 @@
     <string name="remove_this_mailbox">このアカウントを削除</string>
     <string name="removed">%1$s を削除しました</string>
     <string name="removed_from_needs_reply">「要返信」から外しました</string>
+    <string name="removed_from_spam">迷惑メールから移動しました</string>
     <string name="removed_on_this_device_choose_this">このデバイスからは削除済みです。これを選ぶと同期しなくなります。</string>
     <string name="removes_this_filter">この絞り込みを解除</string>
     <string name="removing">削除中…</string>
@@ -1361,6 +1365,7 @@
     <string name="turn_on_the_third_party_client">「外部クライアント用パスワード」（三方客户端安全密码）をオンにし、「新しいパスワードを生成」（生成新密码）をタップ</string>
     <string name="two_step_verification_off_enter_your">2 段階認証がオフの場合：アカウントのパスワードを入力</string>
     <string name="two_step_verification_on_generate_an">2 段階認証がオンの場合：アプリ パスワードを生成し、ここに貼り付け</string>
+    <string name="unarchive">アーカイブを解除</string>
     <string name="under_connected_apps_api_tokens_create">「Connected apps &amp; API tokens」で App password を新規作成</string>
     <string name="under_external_connections_create_an_app">「External connections」で App password を作成し、名前に Waft と入力</string>
     <string name="underline">下線</string>

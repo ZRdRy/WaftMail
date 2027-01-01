@@ -39,7 +39,9 @@ nonisolated struct ThreadQuery: Codable, Hashable, Sendable {
 
 /// A change to whole conversations (`mutate_threads`).
 nonisolated enum ThreadChange: Encodable, Hashable, Sendable {
-    case archive, unarchive, trash, restore, spam, notSpam, read, unread, star, unstar, unsnooze
+    /// `unarchive`, `restore` and `notSpam` bring each message back to the folder it was in, which
+    /// is not always the inbox.
+    case archive, unarchive, moveToInbox, trash, restore, spam, notSpam, read, unread, star, unstar, unsnooze
     case snooze(until: Int)
     case move(folderId: String)
 
@@ -50,6 +52,7 @@ nonisolated enum ThreadChange: Encodable, Hashable, Sendable {
         switch self {
         case .archive: try box.encode("archive", forKey: .action)
         case .unarchive: try box.encode("unarchive", forKey: .action)
+        case .moveToInbox: try box.encode("moveToInbox", forKey: .action)
         case .trash: try box.encode("trash", forKey: .action)
         case .restore: try box.encode("restore", forKey: .action)
         case .spam: try box.encode("spam", forKey: .action)

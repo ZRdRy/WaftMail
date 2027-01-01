@@ -124,7 +124,7 @@ extension ComposeModel {
     /// Takes the message back before it goes out. Returns false when it was too late.
     func takeBack(_ deliveryId: String) async throws -> Bool {
         guard try await lane.run({ [core] in try await core.undoSend(deliveryId) }) != nil else { return false }
-        if let archived { app.mail.moveToInbox([archived], quiet: true) }
+        if let archived { app.mail.takeBack(.archive, from: archived) }
         archived = nil
         return true
     }

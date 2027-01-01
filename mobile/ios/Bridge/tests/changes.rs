@@ -66,6 +66,15 @@ fn conversations_are_changed_and_changed_back() {
     assert_eq!(thread("snoozed", "周末去爬山吗")["snoozeUntil"], until);
     change(json!({ "action": "unsnooze" }));
     assert_eq!(threads("inbox").len(), before);
+    // Put off in the archive: waking it leaves it there, and only the other one is a move.
+    change(json!({ "action": "archive" }));
+    change(json!({ "action": "snooze", "until": until }));
+    change(json!({ "action": "unsnooze" }));
+    assert!(subjects("archive").contains(&text(&hike["subject"])) && !subjects("inbox").contains(&text(&hike["subject"])));
+    change(json!({ "action": "snooze", "until": until }));
+    change(json!({ "action": "moveToInbox" }));
+    assert!(subjects("inbox").contains(&text(&hike["subject"])) && !subjects("snoozed").contains(&text(&hike["subject"])));
+    assert_eq!(threads("inbox").len(), before);
     // Everything made it to the server, which there is none of.
     assert_eq!(call("count_pending_ops", json!({})), 0);
 }

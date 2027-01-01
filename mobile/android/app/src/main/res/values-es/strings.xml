@@ -628,6 +628,10 @@
         <item quantity="other">%1$d mensajes a la papelera</item>
     </plurals>
     <string name="messages_on_this_phone">Mensajes en este teléfono</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="one">%1$d sacado de Correo no deseado</item>
+        <item quantity="other">%1$d sacados de Correo no deseado</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="one">%1$d mensaje pendiente de envío no se enviará.</item>
         <item quantity="other">%1$d mensajes pendientes de envío no se enviarán.</item>
@@ -959,6 +963,7 @@
     <string name="remove_this_mailbox">Quitar esta cuenta</string>
     <string name="removed">Se quitó %1$s</string>
     <string name="removed_from_needs_reply">Quitado de Por responder</string>
+    <string name="removed_from_spam">Sacado del correo no deseado</string>
     <string name="removed_on_this_device_choose_this">Se ha quitado de este dispositivo. Si eliges esta opción, dejará de sincronizarse.</string>
     <string name="removes_this_filter">Quita este filtro</string>
     <string name="removing">Quitando…</string>
@@ -1420,6 +1425,7 @@
     <string name="turn_on_the_third_party_client">Activa la contraseña para clientes de terceros y genera una nueva</string>
     <string name="two_step_verification_off_enter_your">Sin verificación en dos pasos: escribe la contraseña de la cuenta</string>
     <string name="two_step_verification_on_generate_an">Con verificación en dos pasos: crea una contraseña de aplicación y pégala aquí</string>
+    <string name="unarchive">Desarchivar</string>
     <string name="under_connected_apps_api_tokens_create">En «Connected apps &amp; API tokens», crea un «App password»</string>
     <string name="under_external_connections_create_an_app">En «External connections», crea un «App password» con el nombre Waft</string>
     <string name="underline">Subrayado</string>

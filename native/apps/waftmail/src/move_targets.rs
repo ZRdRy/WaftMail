@@ -396,7 +396,7 @@ pub fn return_trip(t: &Target) -> Vec<ReturnStep> {
         return vec![ReturnStep::Spam];
     }
     if let Some(until) = t.snooze_until.filter(|&u| u != 0) {
-        return vec![ReturnStep::Unarchive, ReturnStep::Snooze(until)];
+        return vec![if t.is_archived { ReturnStep::Archive } else { ReturnStep::Unarchive }, ReturnStep::Snooze(until)];
     }
     if t.in_inbox {
         return vec![ReturnStep::Unarchive];
@@ -777,6 +777,8 @@ mod tests {
         snoozed.in_inbox = false;
         snoozed.snooze_until = Some(1_800_000_000_000);
         assert_eq!(return_trip(&snoozed), [ReturnStep::Unarchive, ReturnStep::Snooze(1_800_000_000_000)]);
+        snoozed.is_archived = true;
+        assert_eq!(return_trip(&snoozed), [ReturnStep::Archive, ReturnStep::Snooze(1_800_000_000_000)]);
         let mut archived = inbox.clone();
         archived.in_inbox = false;
         archived.is_archived = true;

@@ -597,6 +597,9 @@
         <item quantity="other">已移到废纸篓 %1$d 封</item>
     </plurals>
     <string name="messages_on_this_phone">本机邮件</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="other">已移出垃圾邮件 %1$d 封</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="other">%1$d 封待发送的邮件不会再发出。</item>
     </plurals>
@@ -915,6 +918,7 @@
     <string name="remove_this_mailbox">移除这个邮箱</string>
     <string name="removed">已移除 %1$s</string>
     <string name="removed_from_needs_reply">已移出待回复</string>
+    <string name="removed_from_spam">已移出垃圾邮件</string>
     <string name="removed_on_this_device_choose_this">这台手机上已经移除了它，选这个就不再同步。</string>
     <string name="removes_this_filter">移除这个筛选</string>
     <string name="removing">正在移除…</string>
@@ -1361,6 +1365,7 @@
     <string name="turn_on_the_third_party_client">开启“三方客户端安全密码”，再点“生成新密码”</string>
     <string name="two_step_verification_off_enter_your">没有开启两步验证：填账号的密码</string>
     <string name="two_step_verification_on_generate_an">开启了两步验证：生成一个应用专用密码，粘贴到这里</string>
+    <string name="unarchive">取消归档</string>
     <string name="under_connected_apps_api_tokens_create">在“Connected apps &amp; API tokens”里新建一个 App password</string>
     <string name="under_external_connections_create_an_app">在“External connections”下创建一个 App password，名称填 Waft</string>
     <string name="underline">下划线</string>

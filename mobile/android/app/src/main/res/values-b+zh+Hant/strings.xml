@@ -597,6 +597,9 @@
         <item quantity="other">已將 %1$d 封移至垃圾桶</item>
     </plurals>
     <string name="messages_on_this_phone">這支手機上的郵件</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="other">已將 %1$d 封移出垃圾郵件</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="other">%1$d 封等待傳送的郵件不會再寄出。</item>
     </plurals>
@@ -915,6 +918,7 @@
     <string name="remove_this_mailbox">移除這個信箱</string>
     <string name="removed">已移除 %1$s</string>
     <string name="removed_from_needs_reply">已移出待回覆</string>
+    <string name="removed_from_spam">已移出垃圾郵件</string>
     <string name="removed_on_this_device_choose_this">這支手機上已經移除了它，選這個就不再同步。</string>
     <string name="removes_this_filter">移除這個篩選</string>
     <string name="removing">正在移除…</string>
@@ -1361,6 +1365,7 @@
     <string name="turn_on_the_third_party_client">開啟「第三方用戶端安全密碼」（三方客户端安全密码），再點「產生新密碼」（生成新密码）</string>
     <string name="two_step_verification_off_enter_your">沒有開啟兩步驟驗證：填帳號的密碼</string>
     <string name="two_step_verification_on_generate_an">已開啟兩步驟驗證：產生一組應用程式密碼，貼到這裡</string>
+    <string name="unarchive">取消歸檔</string>
     <string name="under_connected_apps_api_tokens_create">在「Connected apps &amp; API tokens」裡建立一組 App password</string>
     <string name="under_external_connections_create_an_app">在「External connections」下建立一組 App password，名稱填 Waft</string>
     <string name="underline">下划線</string>

@@ -68,7 +68,8 @@ fun MenuBuilder.mailMenu(page: ListPage, thread: ThreadSummary) {
     if (page.role != FolderRole.Spam && page.role != FolderRole.Trash) filingMenu(thread, sorts = thread.isInInbox)
     item(text(R.string.move_to), R.drawable.ic_folder) { router.present(SheetRoute.Move(one)) }
     if (page.canPutBack(thread)) {
-        item(text(R.string.move_back_to_inbox), R.drawable.ic_inbox) { page.putBack(one) }
+        val name = if (thread.isSpam && !thread.isTrash) R.string.not_spam else R.string.move_back_to_inbox
+        item(text(name), R.drawable.ic_inbox) { page.putBack(one) }
     } else if (page.canArchive(thread)) {
         item(text(R.string.archive_2), R.drawable.ic_archive) { page.archive(one) }
     }

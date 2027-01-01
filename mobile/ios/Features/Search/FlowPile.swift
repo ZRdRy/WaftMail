@@ -265,12 +265,15 @@ enum FlowOutcome {
         guard let card = done.last else { return }
         // The note about it has nothing to offer any more.
         if card.outcome == .snooze, app.toasts.current?.isCountdown == false { app.toasts.finish() }
-        var thread = card.thread
-        // Waking it is another change than taking it out of the archive.
-        if card.outcome == .snooze { thread.snoozeUntil = Self.tomorrow.ms }
+        let thread = card.thread
+        let change: ThreadChange = switch card.outcome {
+        case .trash: .trash
+        case .snooze: .snooze(until: Self.tomorrow.ms)
+        default: .archive
+        }
         putBack(card)
-        send(card, toInbox: true, in: app) { [thread] in
-            app.mail.moveToInbox([thread], quiet: true)
+        send(card, toInbox: true, in: app) {
+            app.mail.takeBack(change, from: thread)
             if card.wasUnread { app.mail.setRead([thread], false, quiet: true) }
         }
         prepare(in: app)

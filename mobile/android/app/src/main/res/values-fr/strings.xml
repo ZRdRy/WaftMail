@@ -628,6 +628,10 @@
         <item quantity="other">%1$d messages à la corbeille</item>
     </plurals>
     <string name="messages_on_this_phone">Messages sur ce téléphone</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="one">%1$d retiré des indésirables</item>
+        <item quantity="other">%1$d retirés des indésirables</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="one">%1$d message en attente d’envoi ne partira pas.</item>
         <item quantity="other">%1$d messages en attente d’envoi ne partiront pas.</item>
@@ -959,6 +963,7 @@
     <string name="remove_this_mailbox">Retirer ce compte</string>
     <string name="removed">%1$s retiré</string>
     <string name="removed_from_needs_reply">Retiré de « À répondre »</string>
+    <string name="removed_from_spam">Retiré des indésirables</string>
     <string name="removed_on_this_device_choose_this">Elle a été retirée de cet appareil. Avec ce choix, elle ne sera plus synchronisée.</string>
     <string name="removes_this_filter">Retire ce filtre</string>
     <string name="removing">Suppression…</string>
@@ -1420,6 +1425,7 @@
     <string name="turn_on_the_third_party_client">Activez le mot de passe pour client tiers, puis créez-en un nouveau</string>
     <string name="two_step_verification_off_enter_your">Sans validation en deux étapes : saisissez le mot de passe du compte</string>
     <string name="two_step_verification_on_generate_an">Avec la validation en deux étapes : créez un mot de passe d’application et collez-le ici</string>
+    <string name="unarchive">Désarchiver</string>
     <string name="under_connected_apps_api_tokens_create">Dans « Connected apps &amp; API tokens », créez un « App password »</string>
     <string name="under_external_connections_create_an_app">Sous « External connections », créez un « App password » nommé Waft</string>
     <string name="underline">Souligné</string>

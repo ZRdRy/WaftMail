@@ -21,14 +21,9 @@ final class MailActions {
         relocate(threads, .archive, "已归档", many: "已归档 \(threads.count) 封", icon: "archivebox", quiet: quiet)
     }
 
-    func moveToInbox(_ threads: [ThreadSummary], quiet: Bool = false) {
-        // Only waking a snoozed conversation takes it off that list.
-        func change(_ thread: ThreadSummary) -> ThreadChange {
-            thread.snoozeUntil != nil && !thread.isTrash && !thread.isSpam ? .unsnooze : .unarchive
-        }
-        perform(threads, quiet ? nil : threads.count > 1 ? "已移回收件箱 \(threads.count) 封" : "已移回收件箱", icon: "tray") {
-            [change($0)]
-        } undo: { MoveTargets.undo(change($0), of: $0) }
+    /// From wherever they are. What was put off for later is there at once.
+    func moveToInbox(_ threads: [ThreadSummary]) {
+        relocate(threads, .moveToInbox, "已移回收件箱", many: "已移回收件箱 \(threads.count) 封", icon: "tray")
     }
 
     /// `asked`: the user already confirmed.
@@ -63,18 +58,15 @@ final class MailActions {
         }
     }
 
+    /// Back to the folder it was in, which is not always the inbox.
     func notSpam(_ threads: [ThreadSummary]) {
-        relocate(threads, .notSpam, "已移回收件箱", many: "已移回收件箱 \(threads.count) 封", icon: "tray")
+        relocate(threads, .notSpam, "已移出垃圾邮件", many: "已移出垃圾邮件 \(threads.count) 封", icon: "tray")
     }
 
     /// `onUndo` runs once it was taken back, for a page that offers something else then.
     func snooze(_ threads: [ThreadSummary], until date: Date, undoTitle: LocalizedStringResource = "撤销", onUndo: (() -> Void)? = nil) {
         relocate(threads, .snooze(until: date.ms), "\(DateText.future(date)) 回到收件箱", icon: "clock", undoTitle: undoTitle, onUndo: onUndo)
         app.attempt { try await self.app.core.setValue("snooze.last", String(date.ms)) }
-    }
-
-    func unsnooze(_ threads: [ThreadSummary]) {
-        relocate(threads, .unsnooze, "已移回收件箱", icon: "tray")
     }
 
     func move(_ threads: [ThreadSummary], to option: MoveOption) {
@@ -226,6 +218,15 @@ final class MailActions {
         } undo: { MoveTargets.undo(change, of: $0) }
     }
 
+    /// Takes `change` back from a conversation that was like `thread` before it. Without a note,
+    /// for a page that has its own way back.
+    func takeBack(_ change: ThreadChange, from thread: ThreadSummary) {
+        Haptic.tap()
+        app.attempt {
+            try await self.apply([thread], spam: { self.isSpam($0.isSpam, after: [change]) }) { MoveTargets.undo(change, of: $0) }
+        }
+    }
+
     /// Applies `change` to each conversation, and `undo` when the user takes it back.
     private func perform(
         _ threads: [ThreadSummary], _ text: LocalizedStringResource?, icon: String,
@@ -264,7 +265,7 @@ final class MailActions {
         changes.reduce(spam) { spam, change in
             switch change {
             case .spam: true
-            case .notSpam, .unarchive, .trash: false
+            case .notSpam, .unarchive, .moveToInbox, .trash: false
             default: spam
             }
         }

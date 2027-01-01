@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import app.waftmail.R
 import app.waftmail.core.FolderRole
 import app.waftmail.core.Participant
+import app.waftmail.core.ThreadChange
 import app.waftmail.core.ThreadQuery
 import app.waftmail.core.ThreadSummary
 import app.waftmail.mail.MailBody
@@ -283,11 +284,15 @@ class FlowPile {
         val wasSnoozed = card.outcome == FlowOutcome.Snooze
         // The note about it has nothing to offer any more.
         if (wasSnoozed && app.toasts.current?.isCountdown == false) app.toasts.finish()
-        // Waking it is another change than taking it out of the archive.
-        val thread = if (wasSnoozed) card.thread.copy(snoozeUntil = tomorrow()) else card.thread
+        val thread = card.thread
+        val change = when (card.outcome) {
+            FlowOutcome.Trash -> ThreadChange.Trash
+            FlowOutcome.Snooze -> ThreadChange.snooze(tomorrow())
+            else -> ThreadChange.Archive
+        }
         putBack(card)
         send(card, toInbox = true) {
-            app.mail.moveToInbox(listOf(thread), quiet = true)
+            app.mail.takeBack(change, thread)
             if (card.wasUnread) app.mail.setRead(listOf(thread), false, quiet = true)
         }
         prepare()

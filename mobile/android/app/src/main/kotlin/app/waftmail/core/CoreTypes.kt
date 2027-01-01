@@ -48,12 +48,16 @@ data class ThreadQuery(
     }
 }
 
-/** A change to whole conversations (`mutate_threads`). */
+/**
+ * A change to whole conversations (`mutate_threads`). [Unarchive], [Restore] and [NotSpam] bring each message back to
+ * the folder it was in, which is not always the inbox.
+ */
 @Serializable
 data class ThreadChange(val action: String, val until: Long? = null, val folderId: String? = null) {
     companion object {
         val Archive = ThreadChange("archive")
         val Unarchive = ThreadChange("unarchive")
+        val MoveToInbox = ThreadChange("moveToInbox")
         val Trash = ThreadChange("trash")
         val Restore = ThreadChange("restore")
         val Spam = ThreadChange("spam")

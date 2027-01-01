@@ -22,7 +22,7 @@ extension ListPage {
         if !filing.isEmpty { places.append(UIMenu(title: String(localized: "分类与标签"), image: UIImage(systemName: "tag"), children: filing)) }
         places.append(entry("移动到…", icon: "folder") { router.present(.move([thread])) })
         if canPutBack(thread) {
-            places.append(entry("移回收件箱", icon: "tray") { self.putBack([thread]) })
+            places.append(entry(thread.isSpam && !thread.isTrash ? "不是垃圾邮件" : "移回收件箱", icon: "tray") { self.putBack([thread]) })
         } else if canArchive(thread) {
             places.append(entry("归档", icon: "archivebox") { self.archive([thread]) })
         }

@@ -77,15 +77,17 @@ nonisolated enum MoveTargets {
 
     /// The changes that take `change` back from a conversation that was like `thread` before it.
     static func undo(_ change: ThreadChange, of thread: ThreadSummary) -> [ThreadChange] {
+        let reminder: [ThreadChange] = thread.snoozeUntil.map { [.snooze(until: $0)] } ?? []
+        // The mail code noted the folder each message was in, which is not always the inbox.
         switch change {
+        case .archive where !thread.isArchived && !thread.isTrash && !thread.isSpam:
+            return [.unarchive] + reminder
         case .trash where !thread.isTrash:
-            // Back to the folder it was in, which the mail code noted: not always the inbox.
-            if thread.isSpam { return [.restore, .spam] }
-            return [.restore] + (thread.snoozeUntil.map { [.snooze(until: $0)] } ?? [])
-        case .snooze, .unsnooze:
-            return [thread.snoozeUntil.map { .snooze(until: $0) } ?? .unsnooze]
+            return [.restore] + (thread.isSpam ? [.spam] : reminder)
         case .spam where !thread.isSpam:
-            return [.notSpam] + (thread.inInbox ? [] : returnTrip(thread))
+            return [.notSpam] + (thread.isTrash ? [.trash] : reminder)
+        case .snooze, .unsnooze:
+            return reminder.isEmpty ? [.unsnooze] : reminder
         default:
             return returnTrip(thread)
         }
@@ -95,7 +97,7 @@ nonisolated enum MoveTargets {
     static func returnTrip(_ thread: ThreadSummary) -> [ThreadChange] {
         if thread.isTrash { return [.trash] }
         if thread.isSpam { return [.spam] }
-        if let until = thread.snoozeUntil { return [.unarchive, .snooze(until: until)] }
+        if let until = thread.snoozeUntil { return [thread.isArchived ? .archive : .unarchive, .snooze(until: until)] }
         if thread.inInbox { return [.unarchive] }
         if thread.isArchived || thread.folderId.isEmpty { return [.archive] }
         return [.move(folderId: thread.folderId)]
