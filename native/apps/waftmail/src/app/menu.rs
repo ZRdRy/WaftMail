@@ -296,9 +296,17 @@ impl WaftApp {
         cx.notify();
     }
 
+    fn press_beside_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        // The layer pressed would take the keys back, and it is going.
+        window.prevent_default();
+    }
+
     pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
-            window.focus(&self.focus, cx);
+            // The keys go back to the account popover or Settings when it was opened over one.
+            let settings = self.settings.focus.as_ref().filter(|_| self.settings.open);
+            window.focus(self.sidebar.account_menu_focus().or(settings).unwrap_or(&self.focus), cx);
             cx.notify();
         }
     }
@@ -499,23 +507,27 @@ impl WaftApp {
             )
         });
 
+        // Opened from a row of the account popover or of Settings, it is drawn over that, and a
+        // press beside it is for the menu alone.
+        let nested = self.sidebar.account_menu_open() || self.settings.open;
         Some(
             gpui::deferred(
                 div()
                     .id("menu-layer")
                     .absolute()
                     .size_full()
+                    .when(nested, |d| d.occlude())
                     .key_context("Menu")
                     .track_focus(&menu.focus)
                     .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.menu_key_down(e, window, cx)))
                     // A click anywhere outside the panels closes the menu without reaching what
                     // is under it, as Radix's modal context menu does.
-                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.close_menu(window, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|app, _, window, cx| app.close_menu(window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.press_beside_menu(window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|app, _, window, cx| app.press_beside_menu(window, cx)))
                     .child(div().absolute().left(px(x)).top(px(y)).child(main))
                     .children(sub),
             )
-            .with_priority(2),
+            .with_priority(if nested { 4 } else { 2 }),
         )
     }
 

@@ -179,19 +179,22 @@ pub struct ComposeAccount {
     pub signature: String,
     /// 仅收信 (`serverConfig.receiveOnly`): the account has no outgoing server, so it can't send.
     pub receive_only: bool,
+    /// When it was added here (`createdAt`).
+    pub created_at: i64,
 }
 
 /// The account a new mail is written from when nothing names one: the mailbox shown, else the
-/// first of the user's own, else the first there is. A 仅收信 mailbox is passed over while
-/// another one can send.
+/// user's own that was added first, else the first sample. Putting the mailboxes in another order
+/// doesn't change it. A 仅收信 mailbox is passed over while another one can send.
 fn default_sender<'a>(accounts: &'a [ComposeAccount], active_account: Option<&'a str>) -> Option<&'a str> {
     let own = |a: &&ComposeAccount| a.provider != "demo";
     let sends = |id: &str| accounts.iter().any(|a| a.id == id && !a.receive_only);
+    let added = |a: &&ComposeAccount| a.created_at;
     active_account
         .filter(|id| sends(id))
-        .or_else(|| accounts.iter().filter(own).find(|a| !a.receive_only).map(|a| a.id.as_str()))
+        .or_else(|| accounts.iter().filter(own).filter(|a| !a.receive_only).min_by_key(added).map(|a| a.id.as_str()))
         .or(active_account)
-        .or_else(|| accounts.iter().find(own).or(accounts.first()).map(|a| a.id.as_str()))
+        .or_else(|| accounts.iter().filter(own).min_by_key(added).or(accounts.iter().min_by_key(added)).map(|a| a.id.as_str()))
 }
 
 /// `openCompose(partial)`: the draft a new compose window gets.

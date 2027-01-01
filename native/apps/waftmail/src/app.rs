@@ -53,6 +53,9 @@ mod list_perf;
 // `--demo bench:<scenario>`: the benchmark driver (scripts/bench/PROTOCOL.md).
 mod bench;
 mod mail;
+// Dragging the mailboxes into another order, and 上移 / 下移 (app/mailbox_order.rs).
+mod mailbox_order;
+mod mailbox_order_e2e;
 mod menu;
 mod move_picker;
 pub(crate) mod reader;
@@ -147,6 +150,8 @@ pub(crate) enum MenuAction {
     Sidebar(sidebar::SidebarAction),
     /// Sync, sign-in and 撤销发送 (`app/mail.rs`).
     Mail(mail::MailAction),
+    /// 上移, or 下移 when true: a mailbox one place up or down its list (`app/mailbox_order.rs`).
+    MoveMailbox(mailbox_order::OrderList, String, bool),
     /// The settings dialog at a tab (a translation error's 翻译设置).
     OpenSettings(&'static str),
     /// 全部已读's 撤销 (`app/list_view.rs`).
@@ -254,6 +259,8 @@ pub struct WaftApp {
     reader: reader::ReaderState,
     /// The mailbox shown, the open label, the label tree and dragging (`app/sidebar.rs`).
     sidebar: sidebar::SidebarState,
+    /// The mailboxes as they are put in another order (`app/mailbox_order.rs`).
+    order: mailbox_order::MailboxOrder,
     /// Sync statuses, refreshes after the mail code's changes, sends (`app/mail.rs`).
     mail: mail::MailState,
     /// The open conversation's messages, read in the background (`app/detail.rs`).
@@ -379,6 +386,7 @@ impl WaftApp {
             toaster: Default::default(),
             reader: reader::ReaderState::new(cx),
             sidebar: sidebar::SidebarState::new(),
+            order: Default::default(),
             mail: mail::MailState::new(cx),
             detail: detail::DetailState::new(cx),
             flow: Default::default(),
@@ -744,6 +752,8 @@ impl WaftApp {
                 // The divider, the sidebar's fold, its pill, footer and popover keys, the drag
                 // regions, and what the next run opens on (app/columns_e2e.rs).
                 demo if demo.starts_with("layout-e2e") => app.layout_demo(demo, window, cx),
+                // A mailbox dragged into another place, and `mailbox-order-e2e` (app/mailbox_order_e2e.rs).
+                demo if demo.starts_with("mailbox-order") => app.mailbox_order_demo(demo, window, cx),
                 demo @ ("multiselect" | "multiselect-all" | "multiselect-trash" | "row-focus" | "resized") => app.multiselect_shot_demo(demo, cx),
                 "motion-list" => app.list_motion_demo(window, cx),
                 demo @ ("motion-settings-nav" | "motion-search-pill") => app.pointer_motion_demo(demo, window, cx),
@@ -1099,6 +1109,7 @@ impl WaftApp {
             MenuAction::ToggleDarken => self.toggle_darken(cx),
             MenuAction::Sidebar(action) => self.run_sidebar_action(action, window, cx),
             MenuAction::Mail(action) => self.run_mail_action(action, window, cx),
+            MenuAction::MoveMailbox(list, id, down) => self.step_mailbox(list, &id, down, cx),
             MenuAction::OpenSettings(tab) => self.open_settings(Some(tab), window, cx),
             MenuAction::List(action) => self.run_list_action(action, cx),
             MenuAction::Security(action) => self.run_security_action(action, window, cx),
@@ -1935,6 +1946,8 @@ impl WaftApp {
         self.prepare_security(cx);
         // 待办事项's fields and list as the view comes and goes (app/todos.rs).
         self.prepare_todos(window, cx);
+        // The mailboxes making room for the one dragged (app/mailbox_order.rs).
+        self.follow_mailbox_drag(window);
         let t = self.theme();
         let menu = self.render_menu(window, cx);
         let text_menu = self.render_text_menu(window, cx);
@@ -1970,7 +1983,7 @@ impl WaftApp {
             .track_focus(&self.focus)
             // Escape ends a drag before anything else sees it.
             .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && app.cancel_drag(cx) {
+                if e.keystroke.key == "escape" && (app.cancel_drag(cx) || app.cancel_mailbox_drag(cx)) {
                     cx.stop_propagation();
                 }
             }))

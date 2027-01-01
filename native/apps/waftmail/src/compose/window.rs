@@ -1942,6 +1942,7 @@ mod from_picker_tests {
             color: String::new(),
             signature: String::new(),
             receive_only,
+            created_at: 0,
         }
     }
 

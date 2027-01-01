@@ -474,7 +474,8 @@ impl WaftApp {
     /// `list_accounts` for the account dialogs; in sample mode, the sample mailboxes as the
     /// reference window serves them (synced a minute ago from example.test's servers).
     pub(crate) fn load_account_details(&mut self) {
-        self.mail.details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
+        let details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
+        self.mail.details = self.in_mailbox_order(details);
         self.mail.outlook_addresses = self.mailbox.core.as_ref().and_then(|core| core.outlook_addresses().ok()).unwrap_or_default();
     }
 
@@ -492,7 +493,7 @@ impl WaftApp {
                     app.mail.outlook_addresses = addresses;
                     let senders = |app: &Self| app.mail.details.iter().filter(|a| !a.receive_only).map(|a| a.id.clone()).collect::<HashSet<_>>();
                     let before = senders(app);
-                    app.mail.details = list.into_iter().map(details_of).collect();
+                    app.mail.details = app.in_mailbox_order(list.into_iter().map(details_of).collect());
                     // Sending was turned on or off, here or by account sync.
                     if senders(app) != before {
                         app.refresh_compose_accounts(cx);

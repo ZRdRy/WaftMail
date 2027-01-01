@@ -167,3 +167,20 @@ fn a_new_mail_is_written_from_a_mailbox_that_can_send() {
     let kept = ComposePartial { account_id: Some("only".into()), ..ComposePartial::default() };
     assert_eq!(open_compose_draft(kept, &accounts(&mixed), Some("works")).account_id, "only");
 }
+
+#[test]
+fn putting_the_mailboxes_in_another_order_keeps_the_sender() {
+    use super::{open_compose_draft, ComposeAccount, ComposePartial};
+    let account = |id: &str, created_at| ComposeAccount { id: id.into(), provider: "gmail".into(), created_at, ..ComposeAccount::default() };
+    let (first, second, third) = (account("first", 10), account("second", 20), account("third", 30));
+    let from = |accounts: &[ComposeAccount], active: Option<&str>| open_compose_draft(ComposePartial::default(), accounts, active).account_id;
+    for order in [[&first, &second, &third], [&third, &second, &first], [&second, &third, &first]] {
+        let order = order.map(Clone::clone);
+        assert_eq!(from(&order, None), "first");
+        // The mailbox shown still comes before it.
+        assert_eq!(from(&order, Some("third")), "third");
+    }
+    // The first one added only receives: the next one added that can send.
+    let receives = ComposeAccount { receive_only: true, ..first.clone() };
+    assert_eq!(from(&[third, second, receives], None), "second");
+}

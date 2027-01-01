@@ -126,6 +126,7 @@ impl WaftApp {
                     color: a.color,
                     signature: a.signature,
                     receive_only: a.server_config.receive_only,
+                    created_at: a.created_at,
                 })
                 .collect(),
             None => self
@@ -140,6 +141,7 @@ impl WaftApp {
                     color: a.color.clone(),
                     signature: String::new(),
                     receive_only: self.mail.sample_servers.receive_only.contains(&a.id),
+                    created_at: 0,
                 })
                 .collect(),
         };

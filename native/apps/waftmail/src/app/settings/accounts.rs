@@ -10,18 +10,22 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, CursorStyle, Div, Entity, Focusable, FontWeight, MouseButton, MouseDownEvent, Rgba, SharedString,
+    Subscription, Window,
+};
 use waftmail_core::models::SyncReviewItem;
 use waftmail_core::{LocalStorageInfo, MailboxProfile};
 
 use super::field::{Field, FieldEvent, FieldStyle};
 use super::values::format_bytes;
-use super::view::card;
+use super::view::{card, hairline};
 use super::WaftApp;
 use crate::app::mail::controls::{icon_button, press_button, Reveal, Size, Variant};
 use crate::app::mail::password_form::FormPlace;
 use crate::app::mail::probe::probe;
 use crate::app::mail::{AccountDetails, MailAction};
+use crate::app::mailbox_order::OrderList;
 use crate::app::toast::ToastKind;
 use crate::app::MenuAction;
 use crate::i18n::Lang;
@@ -704,11 +708,29 @@ impl WaftApp {
         let t = self.theme();
         let p = self.settings_palette();
         let lang = self.lang;
-        let rows: Vec<Option<AnyElement>> =
-            self.mail.details.iter().map(|account| Some(self.account_row(account, measuring, window, cx))).collect();
+        let rows: Vec<AnyElement> = self
+            .mail
+            .details
+            .iter()
+            .enumerate()
+            .flat_map(|(ix, account)| {
+                // A row takes the line above it along as it makes room for another.
+                let list = OrderList::Settings;
+                let line = (ix > 0).then(|| {
+                    div()
+                        .relative()
+                        .top(px(self.order.shift(list, &account.id)))
+                        .when(self.order.lift(list, &account.id).is_some(), |d| d.opacity(0.))
+                        .child(hairline(t))
+                        .into_any_element()
+                });
+                let row = self.account_row(account, measuring, window, cx);
+                line.into_iter().chain([self.movable_mailbox(list, &account.id, p.card, 10., row)])
+            })
+            .collect();
         let mut cards = Vec::new();
         if !rows.is_empty() {
-            cards.push(card(t, p, rows));
+            cards.push(card(t, p, vec![Some(div().flex().flex_col().children(rows).into_any_element())]));
         }
         cards.push(
             div().flex().child(
@@ -866,11 +888,44 @@ impl WaftApp {
                     .on_click(cx.listener(move |app, _, _, cx| app.ask_remove_account(id.clone(), cx))),
             );
         }
+        // The name's side of the row is what it is dragged by, with a grip in the margin; the
+        // buttons keep their presses (app/mailbox_order.rs).
+        let group_name = ids("mailbox-row");
+        let grip = (self.mail.details.len() > 1).then(|| {
+            let (held, asked, ink) = (id.clone(), id.clone(), t.ink_2);
+            div()
+                .id(ids("mailbox-grip"))
+                .absolute()
+                .left(px(-16.))
+                .top_0()
+                .bottom_0()
+                .w(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::OpenHand)
+                .child(icon("grip-vertical", 12., Rgba { a: t.ink_3.a * 0.6, ..t.ink_3 }).group_hover(group_name.clone(), move |s| s.text_color(ink)))
+                .children(probe(format!("mailbox-grip-{id}")))
+                .tooltip(crate::compose::tooltip::tip(lang.t("拖动排序"), t, t.dark))
+                .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |app, e, _, cx| app.press_mailbox(OrderList::Settings, &held, e, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                    app.open_mailbox_menu(OrderList::Settings, &asked, e.position, window, cx)
+                }))
+        });
+        let (held, asked) = (id.clone(), id.clone());
         let header = div()
+            .relative()
+            .group(group_name)
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
+            .children(grip)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |app, e, _, cx| app.press_mailbox(OrderList::Settings, &held, e, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                app.open_mailbox_menu(OrderList::Settings, &asked, e.position, window, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -910,7 +965,7 @@ impl WaftApp {
                                     )
                                     .children(group)
                                     .children(receive_only)
-                                    .children(self.enable_sending_link(account, cx))
+                                    .children(self.enable_sending_link(account, cx).map(|link| div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(link)))
                                     .children(reauth),
                             )
                             .child(
@@ -923,7 +978,7 @@ impl WaftApp {
                             ),
                     ),
             )
-            .child(buttons);
+            .child(buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
         let box_ = || div().rounded(px(8.)).border_1().border_color(t.border_subtle).p(px(12.)).text_size(px(14.)).line_height(px(20.));
         let reviews = page.review.iter().filter(|op| op.account_id == account.id).map(|op| {
             let retry = op.retryable.then(|| {

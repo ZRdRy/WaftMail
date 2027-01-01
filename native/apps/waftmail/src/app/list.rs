@@ -1229,6 +1229,7 @@ impl WaftApp {
 
     /// `refreshAccounts`, with `forgetAccounts` for those removed meanwhile.
     fn accounts_read(&mut self, accounts: Vec<Account>, _version: u64, cx: &mut Context<Self>) {
+        let accounts = self.order.as_kept(accounts);
         let key = |a: &Account| (a.id.clone(), a.email.clone(), a.display_name.clone(), a.color.clone());
         let before: Vec<_> = self.mailbox.accounts.iter().map(key).collect();
         let after: Vec<_> = accounts.iter().map(key).collect();

@@ -13,9 +13,9 @@ const out = path.join(here, "../apps/waftmail/assets/icons");
 mkdirSync(out, { recursive: true });
 
 // docs/native-rewrite/02-design-tokens.md §7.1
-const NAMES = `AlertCircle AlertOctagon AlertTriangle Archive ArrowDownToLine ArrowLeft Ban BellOff Bold Calendar
+const NAMES = `AlertCircle AlertOctagon AlertTriangle Archive ArrowDown ArrowDownToLine ArrowLeft ArrowUp Ban BellOff Bold Calendar
 CalendarDays Check CheckCheck CheckCircle2 ChevronDown ChevronLeft ChevronRight ChevronsUpDown Clock Cloud Compass Copy
-Download ExternalLink Eye EyeOff FileCode2 FileDown FileText FolderInput Forward ImageOff Inbox Info Italic KeyRound
+Download ExternalLink Eye EyeOff FileCode2 FileDown FileText FolderInput Forward GripVertical ImageOff Inbox Info Italic KeyRound
 Keyboard Languages Laptop Layers LayoutList List ListOrdered ListTodo Loader2 LoaderCircle Lock Mail MailOpen Monitor Moon
 MoreHorizontal MoveHorizontal PanelLeft Paperclip PenLine Pencil Plus Printer RefreshCw Reply ReplyAll RotateCcw
 RotateCw Rows3 Save Search Send Server Settings Settings2 Shield ShieldAlert ShieldCheck Sliders Smartphone Sparkles Square SquarePen

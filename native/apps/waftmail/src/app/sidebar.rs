@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use super::confirm::ConfirmState;
+use super::mailbox_order::OrderList;
 use super::{settings, toast, MenuAction, ThemeChoice, WaftApp, SYSTEM_FOLDERS};
 use crate::compose::input::{InputEvent, InputStyle, TextInput};
 use crate::model::{Account, Folder, ThreadAction};
@@ -41,7 +42,7 @@ const COLLAPSED_KEY: &str = "collapsedLabels";
 const LABEL_COLORS: [&str; 6] = ["#0088FF", "#16A34A", "#F59E0B", "#8E4EC6", "#E5484D", "#0D9488"];
 
 /// A press on a list row becomes a drag once the pointer has moved this far (`THRESHOLD`).
-const DRAG_THRESHOLD: f32 = 5.;
+pub(super) const DRAG_THRESHOLD: f32 = 5.;
 /// After a drag the row's click is ignored for this long (`suppressClickUntil`).
 const CLICK_GRACE: Duration = Duration::from_millis(350);
 
@@ -178,6 +179,8 @@ pub(crate) struct SidebarState {
     over: Option<DropTarget>,
     drag_ended: Option<Instant>,
     scroll: ScrollHandle,
+    /// The account popover's, when it is taller than the window.
+    pub(super) menu_scroll: ScrollHandle,
     /// Screenshots: popovers appear at once rather than popping in.
     still: bool,
     /// The account popover's focused item (Radix focuses the first as it opens): its index
@@ -321,6 +324,10 @@ impl SidebarState {
         self.account_menu.is_some()
     }
 
+    pub(super) fn account_menu_focus(&self) -> Option<&FocusHandle> {
+        self.account_menu.as_ref()
+    }
+
     /// A label menu colour's size now (1 to 1.1).
     pub(crate) fn swatch_scale(&self, ix: usize) -> f32 {
         1. + 0.1 * self.swatches.get()[ix].sample(Instant::now()).0
@@ -345,6 +352,7 @@ impl SidebarState {
             over: None,
             drag_ended: None,
             scroll: ScrollHandle::new(),
+            menu_scroll: ScrollHandle::new(),
             still: false,
             menu_focus: None,
             pill: Default::default(),
@@ -489,8 +497,8 @@ fn parse_collapsed(saved: &str) -> Vec<String> {
     }
 }
 
-/// `--waftmail-shadow-md`, under the dragged conversation.
-fn shadow_md(t: &Theme) -> [Shadow; 2] {
+/// `--waftmail-shadow-md`, under the dragged conversation or mailbox.
+pub(super) fn shadow_md(t: &Theme) -> [Shadow; 2] {
     if t.dark {
         [
             Shadow(0., 10., 28., 0., Rgba { r: 0., g: 0., b: 0., a: 0.40 }, false),
@@ -957,10 +965,11 @@ impl WaftApp {
         cx.notify();
     }
 
-    fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.sidebar.account_menu = Some(focus);
+        self.sidebar.menu_scroll = ScrollHandle::new();
         // Radix focuses the first button as the popover opens (no ring after a click).
         self.sidebar.menu_focus = Some(0);
         cx.notify();
@@ -1014,9 +1023,9 @@ impl WaftApp {
     }
 
     /// A press outside the popover closes it and goes on to what it was on (a non-modal
-    /// Radix popover).
+    /// Radix popover). One in a mailbox's own menu is the menu's (app/mailbox_order.rs).
     fn dismiss_account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.account_menu.take().is_some() {
+        if self.menu.is_none() && self.sidebar.account_menu.take().is_some() {
             self.sidebar.dismissed_at = Some(at);
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1036,6 +1045,10 @@ impl WaftApp {
         self.sidebar.drag = Some(Drag { ids: self.row_targets(id), from: event.position, at: event.position, active: false });
         self.sidebar.over = None;
         cx.notify();
+    }
+
+    pub(super) fn note_drag_ended(&mut self) {
+        self.sidebar.drag_ended = Some(Instant::now());
     }
 
     /// `dragJustEnded`: a row's click right after a drag is not a click.
@@ -1841,9 +1854,8 @@ impl WaftApp {
     pub(super) fn render_sidebar_layers(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme();
         let mut layers = Vec::new();
-        if let Some(listeners) = self.drag_listeners() {
-            layers.push(listeners);
-        }
+        layers.extend(self.drag_listeners());
+        layers.extend(self.mailbox_drag_listeners());
         layers.extend(self.render_account_menu(t, window, cx));
         layers.extend(self.render_label_menu(t, window, cx));
         layers.extend(self.render_rename(t, window, cx));
@@ -1971,6 +1983,7 @@ impl WaftApp {
             for account in members {
                 let active = self.sidebar.active_account.as_deref() == Some(account.id.as_str());
                 let id = account.id.clone();
+                let (pressed, asked) = (id.clone(), id.clone());
                 rows.push(
                     div()
                         .id(SharedString::from(format!("account-{}", account.id)))
@@ -1981,7 +1994,7 @@ impl WaftApp {
                         .px(px(10.))
                         .py(px(6.))
                         .when(active, |d| d.bg(t.wash))
-                        .hover(|s| s.bg(t.wash))
+                        .when(!self.dragging_mailbox(), |d| d.hover(|s| s.bg(t.wash)))
                         .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 16., t))
                         .child(
                             div()
@@ -2011,8 +2024,17 @@ impl WaftApp {
                                     .child(self.mail.visible_address(&account.id, &account.email).to_owned())),
                         )
                         .when(active, |d| d.child(icon("check", 14., t.accent)))
-                        .on_click(cx.listener(move |app, _, window, cx| app.select_account(Some(id.clone()), window, cx)))
-                        .into_any_element(),
+                        // Dragging it, and its right-click menu, put it elsewhere (app/mailbox_order.rs).
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, e, _, cx| app.press_mailbox(OrderList::Popover, &pressed, e, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                            app.open_mailbox_menu(OrderList::Popover, &asked, e.position, window, cx)
+                        }))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if !app.drag_just_ended() {
+                                app.select_account(Some(id.clone()), window, cx);
+                            }
+                        }))
+                        .map(|row| self.movable_mailbox(OrderList::Popover, &account.id, t.surface_elevated, 8., row.into_any_element())),
                 );
             }
         }
@@ -2049,6 +2071,7 @@ impl WaftApp {
             .w(px(POPOVER_W))
             .max_h(px((vh - y).max(0.)))
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar.menu_scroll)
             .rounded(px(12.))
             .border_1()
             .border_color(t.border_strong)

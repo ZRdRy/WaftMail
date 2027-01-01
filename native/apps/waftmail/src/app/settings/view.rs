@@ -216,7 +216,7 @@ fn select_width(window: &Window, labels: &[String]) -> f32 {
 }
 
 /// The 0.5px line between a card's rows (`mx-4 h-[0.5px] bg-border`).
-fn hairline(t: &Theme) -> Div {
+pub(super) fn hairline(t: &Theme) -> Div {
     div().mx(px(16.)).bg(t.border).child(exact_box(0., 0.5))
 }
 
