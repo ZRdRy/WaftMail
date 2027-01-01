@@ -31,7 +31,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;

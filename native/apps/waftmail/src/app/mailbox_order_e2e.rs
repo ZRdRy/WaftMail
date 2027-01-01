@@ -168,6 +168,21 @@ async fn open_popover(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -
     still(cx).await
 }
 
+/// Puts these mailboxes in the group 工作, beside those in it.
+async fn group(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, ids: &[String]) -> Step<()> {
+    this.update(cx, |app, cx| -> Step<()> {
+        for id in ids {
+            app.settings.values.account_organization.entry(id.clone()).or_default().group = "工作".into();
+        }
+        let core = app.mailbox.core.clone().ok_or("no mailbox")?;
+        core.save_settings(&app.settings.values).map_err(|e| e.message().to_owned())?;
+        app.refresh_all(None, cx);
+        Ok(())
+    })
+    .map_err(gone)??;
+    wait_until(this, cx, "the group", |app| app.mailbox.accounts.iter().all(|account| !account.group.is_empty() || !ids.contains(&account.id))).await
+}
+
 /// What has just opened or been let go comes to rest.
 async fn still(cx: &mut AsyncWindowContext) -> Step<()> {
     for _ in 0..25 {
@@ -267,17 +282,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     say!("menu: 上移 and 下移 as far as each row can go; chosen with the keys, the popover stayed");
 
     // ---------------------------------------------------------------- groups: now b, c, a
-    this.update(cx, |app, cx| -> Step<()> {
-        for id in [b, a] {
-            app.settings.values.account_organization.entry(id.clone()).or_default().group = "工作".into();
-        }
-        let core = app.mailbox.core.clone().ok_or("no mailbox")?;
-        core.save_settings(&app.settings.values).map_err(|e| e.message().to_owned())?;
-        app.refresh_all(None, cx);
-        Ok(())
-    })
-    .map_err(gone)??;
-    wait_until(this, cx, "the groups", |app| app.mailbox.accounts.iter().filter(|account| !account.group.is_empty()).count() == 2).await?;
+    group(this, cx, &[b.clone(), a.clone()]).await?;
     open_popover(this, cx).await?;
     // Far above its group, and far below it: it stays in it.
     let at = carry(cx, a, c, -300.).await?;
@@ -370,7 +375,7 @@ async fn run(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()
     Ok(())
 }
 
-/// The next run, in a window too low for the popover.
+/// The next run, with more mailboxes than the popover shows at once.
 async fn reopened(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> Step<()> {
     if !super::list::list_settles(this, cx, Duration::from_secs(20)).await {
         return Err("the list did not settle".into());
@@ -378,7 +383,8 @@ async fn reopened(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> St
     let [listed, _, kept] = this.update(cx, |app, _| order(app)).map_err(gone)?;
     expect("the lists follow the database", listed.clone(), kept)?;
     say!("reopened: {}", listed.join(" "));
-    let [b, a] = &listed[1..] else { return Err(format!("three mailboxes needed: {listed:?}")) };
+    let [alone, b, rest @ ..] = listed.as_slice() else { return Err(format!("three mailboxes needed: {listed:?}")) };
+    group(this, cx, rest).await?;
 
     // The group's first mailbox, held at the lower edge: the popover scrolls and it lands last.
     open_popover(this, cx).await?;
@@ -394,7 +400,7 @@ async fn reopened(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> St
     frame(cx)?;
     mouse(cx, move_to(edge, Some(MouseButton::Left)))?;
     wait_until(this, cx, "the popover to scroll to its end", |app| -f32::from(app.sidebar.menu_scroll.offset().y) > max - 1.).await?;
-    let moved = [listed[0].clone(), a.clone(), b.clone()];
+    let moved = [&[alone.clone()], rest, &[b.clone()]].concat();
     mouse(cx, up(edge, 1))?;
     ordered(this, cx, "the group's first mailbox behind its last", &moved).await?;
     say!("popover: scrolled {max:.0}px under a row held at its edge");
@@ -406,11 +412,11 @@ async fn reopened(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> St
     probe::key(cx, "escape").await?;
     this.update_in(cx, |app, window, cx| app.open_settings(Some("accounts"), window, cx)).map_err(gone)?;
     still(cx).await?;
-    let at = carry(cx, &moved[0], &moved[1], 4.).await?;
+    let at = carry(cx, alone, &rest[0], 4.).await?;
     mouse(cx, up(at, 1))?;
     frame(cx)?;
     let shown = this.update(cx, |app, _| order(app)).map_err(gone)?;
-    expect("shown in the new order at once", shown[0].clone(), vec![moved[1].clone(), moved[0].clone(), moved[2].clone()])?;
+    expect("shown in the new order at once", shown[0].clone(), [&[rest[0].clone(), alone.clone()], &moved[2..]].concat())?;
     ordered(this, cx, "back to the order the database has", &moved).await?;
     let said = this.update(cx, |app, _| app.toast_titles()).map_err(gone)?;
     expect("the window says so", said, vec!["无法保存设置，请稍后重试".to_owned()])?;

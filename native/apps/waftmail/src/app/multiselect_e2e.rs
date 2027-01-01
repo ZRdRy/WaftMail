@@ -615,11 +615,14 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, cx: &mut AsyncWindowContext
     choose(this, cx, purge).await?;
     expect("the menu asks with Cancel focused", this.update(cx, |app, _| app.confirm.as_ref().map(|s| s.focused)).map_err(gone)?, Some(0))?;
     keys(this, cx, &["escape"]).await?;
+    // A click lands on what was drawn last, which on a slow machine can still be the dialog.
+    super::columns_e2e::frame(cx)?;
     let at = bar_button(this, cx, "batch-purge").await?;
     click(this, cx, at, Modifiers::default()).await?;
     let prompt = this.update(cx, |app, _| app.confirm.as_ref().map(|dialog| dialog.title.clone())).map_err(gone)?;
     expect("permanent deletion always asks", prompt.as_deref(), Some("彻底舍弃？"))?;
     keys(this, cx, &["escape"]).await?;
+    super::columns_e2e::frame(cx)?;
     expect("cancelling retains both", stored(&core, cx, &trashed).await?, after)?;
     let at = bar_button(this, cx, "batch-restore").await?;
     let trash_drawn = this.update(cx, |app, _| app.multi.bar.buttons.borrow().contains_key("batch-trash")).map_err(gone)?;
