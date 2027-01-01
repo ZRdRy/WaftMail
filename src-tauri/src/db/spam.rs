@@ -382,7 +382,7 @@ pub(super) fn remember(conn: &Connection, thread: &str, only: Option<&str>) -> R
     )
     .map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT OR REPLACE INTO spam_origins
+        &format!("INSERT OR REPLACE INTO spam_origins
          (account_id,message_id,thread_id,rfc_message_id,folder_id,role,was_draft,was_sent,snooze_until,moved_at)
          SELECT m.account_id,m.id,m.thread_id,m.rfc_message_id,m.folder_id,
             CASE WHEN m.is_draft THEN 'drafts'
@@ -393,9 +393,9 @@ pub(super) fn remember(conn: &Connection, thread: &str, only: Option<&str>) -> R
                  ELSE 'inbox' END,
             m.is_draft,m.is_sent,t.snooze_until,?3
          FROM messages m JOIN threads t ON t.id=m.thread_id LEFT JOIN folders f ON f.id=m.folder_id
-         WHERE m.thread_id=?1 AND m.is_spam=0 AND NOT m.is_trash AND NOT t.is_archived
+         WHERE m.thread_id=?1 AND m.is_spam=0 AND NOT m.is_trash AND (NOT t.is_archived OR {labelled})
            AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='spam')
-           AND ((?2 IS NULL AND m.is_trash=t.is_trash) OR m.id=?2)",
+           AND ((?2 IS NULL AND m.is_trash=t.is_trash) OR m.id=?2)", labelled = super::LABELLED_COPY),
         params![thread, only, now],
     ).map_err(|e| e.to_string())?;
     Ok(())

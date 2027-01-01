@@ -1575,6 +1575,23 @@ impl Database {
         Ok(res.unwrap_or((0, 0)))
     }
 
+    pub(crate) fn folder_name_for_role(&self, account: &str, role: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let Some(id) = folder_for_role(&conn, account, role)? else { return Ok(None) };
+        conn.query_row("SELECT remote_name FROM folders WHERE id=?1", [id], |row| row.get(0))
+            .optional().map_err(|e| e.to_string())
+    }
+
+    /// Whether a folder can list a message before it is moved there, as Gmail's do.
+    pub(crate) fn lists_moved_mail_already(&self, account: &str, name: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let role: Option<String> = conn
+            .prepare_cached("SELECT role FROM folders WHERE account_id=?1 AND remote_name=?2")
+            .and_then(|mut stmt| stmt.query_row(params![account, name], |row| row.get(0)).optional())
+            .map_err(|e| e.to_string())?;
+        keeps_moved_mail_listed(&conn, account, role.as_deref().unwrap_or("label"))
+    }
+
     pub(crate) fn imap_search_boundary(&self, account: &str, name: &str) -> Result<(i64, i64), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         Ok(imap_move_boundary(&conn, account, Some(name), None, None)?
@@ -3688,9 +3705,12 @@ impl Database {
     pub fn release_due_snoozes(&self) -> Result<usize, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
+        // The reminder promised the Inbox. Mail that was put off in the archive or in a folder
+        // stays there on the server, so the conversation keeps a mark of its own.
         let changed = conn
             .execute(
-                &format!("{END_SNOOZE} WHERE snooze_until IS NOT NULL AND snooze_until <= ?1"),
+                &format!("UPDATE threads SET snooze_until=NULL, in_inbox=NOT (is_trash OR is_spam), is_archived=0,
+                    reminded=(reminded OR NOT {IN_INBOX}) WHERE snooze_until IS NOT NULL AND snooze_until <= ?1"),
                 params![now],
             )
             .map_err(|e| e.to_string())?;
@@ -5198,9 +5218,10 @@ fn rejoin_reply_drafts(conn: &Connection, thread: &str) -> Result<(), String> {
     Ok(())
 }
 
-// Snoozing hides the thread, leaving the messages' actual locations intact.
-const END_SNOOZE: &str = "UPDATE threads SET snooze_until=NULL, in_inbox=EXISTS(
-    SELECT 1 FROM messages WHERE thread_id=threads.id AND in_inbox=1 AND is_spam=0 AND is_trash=0 AND is_draft=0)";
+/// Whether mail of the conversation lies in the Inbox. Snoozing hides the conversation and
+/// leaves its mail where it is.
+const IN_INBOX: &str = "EXISTS(SELECT 1 FROM messages
+    WHERE thread_id=threads.id AND in_inbox=1 AND is_spam=0 AND is_trash=0 AND is_draft=0)";
 
 /// Applies one thread action inside the caller's transaction and queues it for the server.
 fn mutate_threads_in(
@@ -5362,7 +5383,7 @@ fn mutate_threads_in(
         match action {
             "archive" => {
                 conn.execute(
-                    "UPDATE threads SET in_inbox = 0, is_archived = 1, snooze_until = NULL WHERE id = ?1",
+                    "UPDATE threads SET in_inbox = 0, is_archived = 1, snooze_until = NULL, reminded = 0 WHERE id = ?1",
                     params![tid],
                 )
                 .map_err(|e| e.to_string())?;
@@ -5375,6 +5396,9 @@ fn mutate_threads_in(
                 )
                 .map_err(|e| e.to_string())?;
                 if action == "moveToInbox" {
+                    // Asked for the Inbox now, so nothing is left to remind of.
+                    conn.execute("UPDATE threads SET snooze_until = NULL, reminded = 0 WHERE id = ?1", params![tid])
+                        .map_err(|e| e.to_string())?;
                     update_messages("in_inbox = NOT is_draft, is_trash = 0, is_spam = 0")?;
                 } else {
                     update_messages("in_inbox = NOT (is_draft OR is_sent), is_trash = 0, is_spam = 0")?;
@@ -5437,7 +5461,7 @@ fn mutate_threads_in(
             }
             "unsnooze" => {
                 conn.execute(
-                    &format!("{END_SNOOZE} WHERE id=?1"),
+                    &format!("UPDATE threads SET snooze_until=NULL, in_inbox=(reminded OR {IN_INBOX}) WHERE id=?1"),
                     params![tid],
                 )
                 .map_err(|e| e.to_string())?;
@@ -5468,6 +5492,7 @@ fn mutate_threads_in(
                     )
                     .map_err(|e| e.to_string())?;
                     update_messages("in_inbox = 0, is_trash = 0, is_spam = 0")?;
+                    conn.execute("UPDATE threads SET reminded = 0 WHERE id = ?1", params![tid]).map_err(|e| e.to_string())?;
                     recompute_thread_aggregates(conn, tid, &[])?;
                     conn.execute(
                         "UPDATE threads SET folder_id=?1, is_archived=0, snooze_until=NULL WHERE id=?2",
@@ -5766,17 +5791,34 @@ fn remember_trash_origins(
     // The same mail can sit in several folders: a message sent to oneself is in Sent and in
     // the Inbox, and Gmail over IMAP keeps a copy under each label. Each copy has its own note.
     conn.execute(
-        "INSERT OR REPLACE INTO trash_origins
+        &format!("INSERT OR REPLACE INTO trash_origins
             (account_id, rfc_message_id, thread_id, folder_id, in_inbox, was_archived, trashed_at)
          SELECT m.account_id, m.rfc_message_id, m.thread_id, m.folder_id, m.in_inbox, 0, ?3
          FROM messages m JOIN threads t ON t.id=m.thread_id
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND m.is_trash=0 AND m.is_spam=0 AND NOT t.is_archived
+         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND m.is_trash=0 AND m.is_spam=0
+           AND (NOT t.is_archived OR {LABELLED_COPY})
            AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='trash')
-           AND (?4 IS NULL OR m.is_spam=?4) AND m.folder_id IS NOT NULL AND trim(m.rfc_message_id)<>''",
+           AND (?4 IS NULL OR m.is_spam=?4) AND m.folder_id IS NOT NULL AND trim(m.rfc_message_id)<>''"),
         params![thread_id, message_id, now, spam],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// A Gmail message under one of the user's labels. Its conversation counts as archived, since
+/// All Mail lists everything, yet this row has a folder of its own to go back to. Only while
+/// an archiving waits to take the label away it does not.
+const LABELLED_COPY: &str = "(instr(COALESCE(m.provider_msg_id,''),'gmail-imap:')=1
+    AND EXISTS(SELECT 1 FROM folders own WHERE own.id=m.folder_id AND own.role='label')
+    AND NOT EXISTS(SELECT 1 FROM archive_origins leaving WHERE leaving.account_id=m.account_id
+        AND leaving.folder_id=m.folder_id AND leaving.remote_uid=m.remote_uid AND leaving.uid_validity=m.uid_validity))";
+
+/// A row of All Mail whose message is listed under a label or in the Inbox too. That other row
+/// says where the message is.
+const LISTED_ELSEWHERE: &str = "(instr(COALESCE(m.provider_msg_id,''),'gmail-imap:')=1
+    AND EXISTS(SELECT 1 FROM folders own WHERE own.id=m.folder_id AND own.role='archive')
+    AND EXISTS(SELECT 1 FROM messages other JOIN folders place ON place.id=other.folder_id
+        WHERE other.thread_id=m.thread_id AND other.provider_msg_id=m.provider_msg_id AND place.role<>'archive'
+          AND NOT other.is_spam AND NOT other.is_trash))";
 
 // Keep COPYUID and the pre-MOVE boundary beyond the lifetime of the source
 // placeholder. Without an exact UID the eligible copy must also be unique.
@@ -5836,12 +5878,13 @@ fn restore_from_trash(
     only: &[String],
     report: &mut RestoreReport,
 ) -> Result<Vec<PendingOp>, String> {
-    let trashed: Vec<(String, String, bool, bool, Option<String>)> = {
+    let trashed: Vec<(String, String, bool, bool, Option<String>, bool)> = {
         let mut stmt = conn.prepare_cached(
-            "SELECT id, rfc_message_id, is_draft, is_sent, folder_id FROM messages
+            "SELECT id, rfc_message_id, is_draft, is_sent, folder_id, instr(COALESCE(provider_msg_id,''),?2)=1 FROM messages
              WHERE thread_id=?1 AND is_trash=1 ORDER BY date, rowid",
         ).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+        let rows = stmt.query_map(params![thread_id, GMAIL_IMAP_PREFIX],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
             .into_iter()
@@ -5861,7 +5904,7 @@ fn restore_from_trash(
     let mut taken: Vec<(&str, String)> = Vec::new();
     let mut consumed = BTreeSet::new();
     let mut snooze = None;
-    for (id, rfc_message_id, is_draft, is_sent, own_folder) in &trashed {
+    for (id, rfc_message_id, is_draft, is_sent, own_folder, gmail) in &trashed {
         // The Inbox first, then a folder of the user's, then the archive.
         let noted: Vec<(String, bool, bool, String)> = {
             let mut stmt = conn.prepare_cached(&format!(
@@ -5880,7 +5923,11 @@ fn restore_from_trash(
         let free = |folder: &String| !taken.iter().any(|(message, used)| *message == rfc_message_id.as_str() && used == folder);
         // A copy that has not been read again since it was trashed still names the folder it
         // was in. After a MOVE, only a matching receipt can claim a bound origin.
-        let step = mailbox_returns::pop(conn, id, "trash")?;
+        // Gmail's one copy in the Trash stands for the label the message had and for All Mail,
+        // which lists everything. The label says more.
+        let labelled = *gmail && noted.iter().any(|(folder, .., role)| role == "label" && free(folder))
+            && trashed.iter().filter(|(_, rfc, ..)| rfc == rfc_message_id).count() == 1;
+        let step = mailbox_returns::pop(conn, id, "trash")?.filter(|step| !labelled || step.role != "archive");
         let origin = if let Some(step) = step {
             snooze = snooze.max(step.snooze);
             (!step.fallback).then_some((step.folder, step.role == "inbox", step.role == "archive", step.role))
@@ -6045,12 +6092,13 @@ fn thread_scope_filter(
         "snoozed" => {
             conditions.push("t.snooze_until IS NOT NULL AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
-        // Sent and draft flags describe the messages even while the conversation is archived.
+        // An answer stays in Sent, and one still being written in Drafts, when the conversation
+        // is archived. In Gmail nearly every conversation counts as archived.
         "sent" => {
-            conditions.push("t.is_sent = 1 AND t.is_archived = 0 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+            conditions.push("t.is_sent = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
         "drafts" => {
-            conditions.push("t.is_draft = 1 AND t.is_archived = 0 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
+            conditions.push("t.is_draft = 1 AND t.is_trash = 0 AND t.is_spam = 0".to_string());
         }
         "archive" => {
             conditions.push(format!("(t.is_archived=1 OR t.id IN (SELECT thread_id FROM ({EXTRA_ARCHIVE_THREADS})))
@@ -6384,7 +6432,7 @@ fn imap_move_boundary(
 ) -> Result<Option<(String, i64, i64)>, String> {
     conn.prepare_cached(
         "WITH target AS (
-            SELECT f.id,f.remote_name,f.uid_validity,f.uid_next FROM folders f
+            SELECT f.id,f.remote_name,f.uid_validity,f.uid_next,f.role FROM folders f
             WHERE f.account_id=?1 AND CASE WHEN ?2 IS NOT NULL THEN f.remote_name=?2
                 WHEN ?3 IS NOT NULL THEN f.id=?3 ELSE f.role=?4 AND f.is_present IS NOT 0 END
               AND (f.uid_validity>0 OR EXISTS (SELECT 1 FROM messages m WHERE m.folder_id=f.id AND m.remote_uid>0))
@@ -6395,9 +6443,31 @@ fn imap_move_boundary(
                 FROM messages m WHERE m.folder_id=f.id AND m.remote_uid>0)) AS epoch FROM target f
          )
          SELECT f.remote_name,f.epoch,MAX(f.uid_next,COALESCE((SELECT MAX(m.remote_uid)+1
-             FROM messages m WHERE m.folder_id=f.id AND m.uid_validity=f.epoch),0)) FROM versioned f",
+             FROM messages m WHERE m.folder_id=f.id AND m.uid_validity=f.epoch),0)),f.role FROM versioned f",
     ).and_then(|mut stmt| stmt.query_row(params![account, name, id, role],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()).map_err(|e| e.to_string())
+        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))).optional())
+        .map_err(|e| e.to_string())?
+        .map(|(name, epoch, floor, role)| {
+            let floor = if keeps_moved_mail_listed(conn, account, &role)? { floor.min(1) } else { floor };
+            Ok((name, epoch, floor))
+        })
+        .transpose()
+}
+
+/// Gmail stores a message once and lists it under each of its labels and in All Mail. A move
+/// can therefore end at a listing that was there before, under the number it always had, and
+/// a higher number never appears. Only Spam and the Trash list nothing that is elsewhere too.
+fn keeps_moved_mail_listed(conn: &Connection, account: &str, role: &str) -> Result<bool, String> {
+    if matches!(role, "spam" | "trash") {
+        return Ok(false);
+    }
+    let config: Option<String> = conn
+        .prepare_cached("SELECT server_config_json FROM accounts WHERE id=?1")
+        .and_then(|mut stmt| stmt.query_row([account], |row| row.get(0)).optional())
+        .map_err(|e| e.to_string())?;
+    Ok(config
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .is_some_and(|config| crate::mail::imap::is_gmail_host(&config)))
 }
 
 fn queue_mutation(
@@ -6473,8 +6543,8 @@ pub(crate) const COUNTS_BY_ROLE: &str = "SELECT account_id,
           count(*) FILTER (WHERE in_inbox = 1 AND is_trash = 0 AND is_spam = 0 AND snooze_until IS NULL AND is_unread=1), count(*) FILTER (WHERE in_inbox = 1 AND is_trash = 0 AND is_spam = 0 AND snooze_until IS NULL),
           count(*) FILTER (WHERE is_starred = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_starred = 1 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE snooze_until IS NOT NULL AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE snooze_until IS NOT NULL AND is_trash = 0 AND is_spam = 0),
-          count(*) FILTER (WHERE is_sent = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_sent = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0),
-          count(*) FILTER (WHERE is_draft = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_draft = 1 AND is_archived = 0 AND is_trash = 0 AND is_spam = 0),
+          count(*) FILTER (WHERE is_sent = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_sent = 1 AND is_trash = 0 AND is_spam = 0),
+          count(*) FILTER (WHERE is_draft = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_draft = 1 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE is_archived = 1 AND is_trash = 0 AND is_spam = 0 AND is_unread=1), count(*) FILTER (WHERE is_archived = 1 AND is_trash = 0 AND is_spam = 0),
           count(*) FILTER (WHERE is_spam = 1 AND is_trash = 0 AND is_unread=1), count(*) FILTER (WHERE is_spam = 1 AND is_trash = 0),
           count(*) FILTER (WHERE is_trash = 1 AND is_unread=1), count(*) FILTER (WHERE is_trash = 1)
@@ -6878,7 +6948,7 @@ fn recompute_thread_aggregates(
             message_count = ?5,
             is_unread = ?6,
             is_starred = ?7,
-            in_inbox = ?8,
+            in_inbox = ?8 OR (reminded AND NOT ?9 AND NOT ?10),
             is_trash = ?9,
             is_spam = ?10,
             is_sent = ?11,
@@ -6888,7 +6958,7 @@ fn recompute_thread_aggregates(
             otp_code = ?15,
             labels_json = ?16,
             folder_id = ?17,
-            is_archived = CASE WHEN ?8 OR ?9 OR ?10 THEN 0
+            is_archived = CASE WHEN ?8 OR ?9 OR ?10 OR reminded THEN 0
                 WHEN EXISTS(SELECT 1 FROM folders f WHERE f.id=?17 AND f.role='archive') THEN 1
                 WHEN ?23 THEN 0
                 WHEN ?22 IS NOT NULL AND EXISTS(SELECT 1 FROM folders f WHERE f.id=?22 AND f.role='archive') THEN 1

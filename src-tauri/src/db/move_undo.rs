@@ -30,6 +30,7 @@ struct Position {
     inbox: bool,
     archived: bool,
     snooze: Option<i64>,
+    reminded: bool,
     messages: Vec<MessagePosition>,
     history: Option<MoveHistory>,
 }
@@ -117,7 +118,7 @@ impl Position {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         conn.prepare_cached(
-            "SELECT folder_id,in_inbox,is_archived,snooze_until FROM threads WHERE id=?1",
+            "SELECT folder_id,in_inbox,is_archived,snooze_until,reminded FROM threads WHERE id=?1",
         )?
         .query_row([thread], |r| {
             Ok(Self {
@@ -126,6 +127,7 @@ impl Position {
                 inbox: r.get(1)?,
                 archived: r.get(2)?,
                 snooze: r.get(3)?,
+                reminded: r.get(4)?,
                 messages,
                 history: filing.then(|| MoveHistory::read(conn, thread)).transpose()?,
             })
@@ -161,8 +163,8 @@ impl Position {
         }
         recompute_thread_aggregates(conn, &self.thread, &[])?;
         // A pending folder move updates the conversation before its individual IMAP copies.
-        conn.execute("UPDATE threads SET folder_id=?2,in_inbox=?3,is_archived=?4,snooze_until=?5 WHERE id=?1",
-            params![self.thread, self.folder, self.inbox, self.archived, self.snooze]).map_err(|e| e.to_string())?;
+        conn.execute("UPDATE threads SET folder_id=?2,in_inbox=?3,is_archived=?4,snooze_until=?5,reminded=?6 WHERE id=?1",
+            params![self.thread, self.folder, self.inbox, self.archived, self.snooze, self.reminded]).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -247,6 +249,16 @@ pub(super) fn remember_confirmed_move(
         "move" | "unarchive" | "notSpam" | "restore" => target,
         _ => return Ok(()),
     };
+    // Gmail's All Mail goes on listing a message that got another label, so its row there
+    // stays true and has nothing to wait for.
+    let stays_listed = match &destination {
+        Some(id) => {
+            let role: Option<String> = conn.prepare_cached("SELECT role FROM folders WHERE id=?1")
+                .and_then(|mut stmt| stmt.query_row([id], |r| r.get(0)).optional()).map_err(|e| e.to_string())?;
+            super::keeps_moved_mail_listed(conn, &account, role.as_deref().unwrap_or("label"))?
+        }
+        None => false,
+    };
     // Capture the pre-move UID boundary once. The next pull advances the
     // folder checkpoint, even if the moved copy is not searchable yet.
     conn.prepare_cached(
@@ -264,9 +276,10 @@ pub(super) fn remember_confirmed_move(
            AND (d.id!=s.id OR EXISTS(SELECT 1 FROM imap_folder_moves h
                     WHERE h.message_id=m.id AND h.target_folder_id!=d.id)
                 OR (p.state='review' AND json_extract(p.payload_json,'$.action') IN ('notSpam','restore','unarchive')))
+           AND NOT (?5 AND s.role='archive')
            AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id AND h.target_folder_id=d.id)",
     )
-    .and_then(|mut stmt| stmt.execute(params![op_id, destination, receipt.epoch, receipt.next]))
+    .and_then(|mut stmt| stmt.execute(params![op_id, destination, receipt.epoch, receipt.next, stays_listed]))
     .map_err(|e| e.to_string())?;
     for ((source, uid), (epoch, target_uid)) in &receipt.mapped {
         // A UID below the pre-MOVE boundary cannot be the new copy in that
@@ -608,13 +621,14 @@ impl Database {
              JOIN folders d ON d.id=h.target_folder_id AND d.account_id=m.account_id
              WHERE s.account_id=?1 AND s.remote_name=?2 AND m.uid_validity=?3 AND m.remote_uid=?4",
         ).map_err(|e| e.to_string())?;
+        let shared = super::keeps_moved_mail_listed(&conn, account, "label")?;
         // A flag write may combine several queue entries into a single batch.
         let mut moved = MovedSources::new();
         for (folder, uid) in &payload.remote_uids {
             let Some(epoch) = payload.uid_validities.get(folder).filter(|epoch| **epoch > 0) else { continue };
             let target = stmt.query_row(params![account, folder, epoch, uid], |r| Ok((r.get(0)?, crate::mail::imap::MovedCopy {
                 id: r.get(1)?, epoch: r.get(2)?, min_uid: r.get(3)?, uid: r.get(4)?,
-                handoff: Some((r.get(5)?, r.get(6)?)), ambiguous: r.get(7)?,
+                handoff: Some((r.get(5)?, r.get(6)?)), ambiguous: r.get(7)?, shared,
             })))
                 .optional().map_err(|e| e.to_string())?;
             if let Some(target) = target {

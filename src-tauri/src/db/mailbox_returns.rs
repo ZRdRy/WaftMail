@@ -15,7 +15,7 @@ pub(super) fn push(
     destination: &str,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO mailbox_returns(account_id,message_id,rfc_message_id,thread_id,source,source_folder,destination,snooze_until)
+        &format!("INSERT INTO mailbox_returns(account_id,message_id,rfc_message_id,thread_id,source,source_folder,destination,snooze_until)
          SELECT m.account_id,m.id,CASE WHEN m.remote_uid IS NOT NULL THEN NULLIF(m.rfc_message_id,'') END,
                 m.thread_id,CASE WHEN m.is_spam THEN 'spam' WHEN m.is_trash THEN 'trash'
                                  WHEN t.is_archived THEN 'archive' ELSE moved.role END,
@@ -39,10 +39,10 @@ pub(super) fn push(
                    AND json_extract(p.payload_json,'$.action') IN ('move','restore','unarchive','notSpam')
                  ORDER BY p.seq DESC LIMIT 1), h.target_folder_id)
          WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)
-           AND (m.is_spam OR m.is_trash OR t.is_archived OR moved.id IS NOT NULL)
+           AND (m.is_spam OR m.is_trash OR (t.is_archived AND NOT {labelled}) OR moved.id IS NOT NULL)
            AND CASE ?4 WHEN 'spam' THEN NOT m.is_spam AND (?2 IS NOT NULL OR m.is_trash=t.is_trash)
                         WHEN 'trash' THEN NOT m.is_trash
-                        WHEN 'archive' THEN m.is_spam OR m.is_trash OR moved.id IS NOT NULL END",
+                        WHEN 'archive' THEN m.is_spam OR m.is_trash OR moved.id IS NOT NULL END", labelled = super::LABELLED_COPY),
         params![thread, only, spam, destination],
     ).map_err(|e| e.to_string())?;
     Ok(())
@@ -312,17 +312,19 @@ pub(super) fn unarchive_without_origin(
     report: &mut super::RestoreReport,
     handled: &[String],
 ) -> Result<Vec<PendingOp>, String> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "WITH archived AS (
             SELECT m.id FROM messages m JOIN folders f ON f.id=m.folder_id
             WHERE m.thread_id=?1 AND m.remote_uid IS NOT NULL AND f.role='archive'
               AND NOT m.in_inbox AND NOT m.is_spam AND NOT m.is_trash
               AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id)
+              AND NOT {elsewhere}
          )
          SELECT id, CASE WHEN is_draft THEN 'drafts' WHEN is_sent THEN 'sent' ELSE 'inbox' END
          FROM messages WHERE thread_id=?1 AND NOT is_spam AND NOT is_trash
            AND ((?2 AND NOT EXISTS(SELECT 1 FROM archived)) OR id IN (SELECT id FROM archived))",
-    ).map_err(|e| e.to_string())?;
+        elsewhere = super::LISTED_ELSEWHERE,
+    )).map_err(|e| e.to_string())?;
     let mut groups = BTreeMap::<String, Vec<String>>::new();
     let excluded = excluded_copies(conn, thread, "archive")?;
     let rows = stmt.query_map(params![thread, handled.is_empty()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))

@@ -405,6 +405,13 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_spam_origins_thread ON spam_origins(thread_id);")?;
+    // Set while an ended reminder keeps a conversation in the Inbox whose mail lies elsewhere.
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='reminded')",
+        [], |r| r.get::<_, bool>(0),
+    )? {
+        conn.execute_batch("ALTER TABLE threads ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0;")?;
+    }
     if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(

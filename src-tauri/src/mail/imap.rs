@@ -1043,6 +1043,9 @@ pub(crate) struct MovedCopy {
     pub uid: u32,
     pub handoff: Option<(String, String)>,
     pub ambiguous: bool,
+    /// Gmail lists one message in several folders. Once it was moved, all those rows lead to
+    /// the same number.
+    pub shared: bool,
 }
 
 fn quoted_mailbox(name: &str) -> Result<String, String> {
@@ -1052,7 +1055,11 @@ fn quoted_mailbox(name: &str) -> Result<String, String> {
     Ok(format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
-async fn destination_boundary(session: &mut ImapSession, destination: &str) -> Result<MoveReceipt, String> {
+/// The first number a message moved there can get. Where the message may be listed already
+/// (see `Database::lists_moved_mail_already`) that is any number.
+async fn destination_boundary(
+    session: &mut ImapSession, db: &Database, account: &str, destination: &str,
+) -> Result<MoveReceipt, String> {
     let mut receipt = MoveReceipt::default();
     let query = format!("STATUS {} (UIDVALIDITY UIDNEXT)", quoted_mailbox(destination)?);
     let ok = checked_mail_command(session, &query, |response| {
@@ -1068,7 +1075,13 @@ async fn destination_boundary(session: &mut ImapSession, destination: &str) -> R
             }
         }
     }).await?;
-    if ok && receipt.epoch > 0 && receipt.next > 0 { Ok(receipt) } else { Ok(MoveReceipt::default()) }
+    if !ok || receipt.epoch == 0 || receipt.next == 0 {
+        return Ok(MoveReceipt::default());
+    }
+    if db.lists_moved_mail_already(account, destination)? {
+        receipt.next = 1;
+    }
+    Ok(receipt)
 }
 
 // COPYUID can be tagged (COPY) or untagged (MOVE). Bound range expansion by
@@ -1268,10 +1281,10 @@ pub(crate) async fn apply_imap_action(
     let moved = db.moved_imap_sources(account_id, payload)?;
     let mut relocated = std::collections::BTreeMap::<String, Vec<_>>::new();
     let mut originals = std::collections::HashMap::new();
-    let mut by_folder: std::collections::BTreeMap<&str, Vec<i64>> = std::collections::BTreeMap::new();
+    let mut by_folder = std::collections::BTreeMap::<String, Vec<i64>>::new();
     for key @ (folder, uid) in &payload.remote_uids {
         if !moved.contains_key(key) {
-            by_folder.entry(folder.as_str()).or_default().push(*uid);
+            by_folder.entry(folder.clone()).or_default().push(*uid);
         }
     }
     for (original, (source, copy)) in moved {
@@ -1302,12 +1315,22 @@ pub(crate) async fn apply_imap_action(
         } else {
             None
         };
-        let (epoch, found) = locate_moved_uids(session, db, source, &lookups, original_epoch).await?;
+        let mut source = source.clone();
+        let (epoch, found) = match locate_moved_uids(session, db, &source, &lookups, original_epoch).await {
+            // Gmail takes a message out of Spam or the Trash for all its labels at once. The
+            // other labels are put back from All Mail then.
+            Err(error) if error == MOVED_UID_PENDING => {
+                let (name, epoch, found) = find_in_all_mail(session, db, account_id, &source, &lookups).await?.ok_or(error)?;
+                source = name;
+                (epoch, found)
+            }
+            located => located?,
+        };
         moves.selected = Some((source.clone(), epoch));
-        resolved_epochs.insert(source.as_str(), epoch);
+        resolved_epochs.insert(source.clone(), epoch);
         for ((original, _), uid) in copies.iter().zip(found) {
             originals.insert((source.clone(), i64::from(uid)), original.clone());
-            by_folder.entry(source).or_default().push(i64::from(uid));
+            by_folder.entry(source.clone()).or_default().push(i64::from(uid));
         }
     }
     // Mail restored before a sync has read it in the Trash (or taken back out of the archive
@@ -1319,15 +1342,15 @@ pub(crate) async fn apply_imap_action(
         // usually all in the same folder. The folder selected for the previous flag change
         // is still selected, with the version it reported then, so it is not selected again.
         // A relocated UID has just been looked up on a fresh SELECT.
-        let expected = resolved_epochs.get(folder).or_else(|| payload.uid_validities.get(folder))
+        let expected = resolved_epochs.get(&folder).or_else(|| payload.uid_validities.get(&folder))
             .copied().filter(|epoch| *epoch > 0).ok_or(CHANGED_FOLDER)?;
         let validity = match &moves.selected {
-            Some((name, validity)) if name == folder && (flags.is_some() || resolved_epochs.contains_key(folder)) => *validity,
+            Some((name, validity)) if *name == folder && (flags.is_some() || resolved_epochs.contains_key(&folder)) => *validity,
             _ => {
                 moves.selected = None;
                 let required = flags.is_none().then_some(expected);
-                let validity = i64::from(select_move_folder(session, folder, required).await?);
-                moves.selected = Some((folder.to_owned(), validity));
+                let validity = i64::from(select_move_folder(session, &folder, required).await?);
+                moves.selected = Some((folder.clone(), validity));
                 validity
             }
         };
@@ -1340,8 +1363,12 @@ pub(crate) async fn apply_imap_action(
             uids.dedup();
             store_flags(session, &uids, flags).await?;
         } else if let (Some(destination), Some(mode)) = (destination, mode) {
+            // A moved row and the row read for its new place can name the same message.
+            let mut uids = uids;
+            uids.sort_unstable();
+            uids.dedup();
             let uid_set = uids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            if same_mailbox(destination, folder) {
+            if same_mailbox(destination, &folder) {
                 // A confirmed trash MOVE is already resolved through moved_imap_sources.
                 // If the source still names the destination, a header-only search
                 // in Trash could pick up an unrelated, older copy.
@@ -1362,14 +1389,14 @@ pub(crate) async fn apply_imap_action(
             }
             // A disconnect or restart after the first write cannot safely be replayed.
             if !*move_started {
-                moves.receipt = destination_boundary(session, destination).await?;
+                moves.receipt = destination_boundary(session, db, account_id, destination).await?;
                 if !db.claim_imap_move(account_id, op_id, destination, &moves.receipt)? {
                     return Ok(());
                 }
             }
             *move_started = true;
             for (uid, mapped) in move_uids(session, &uid_set, destination, mode).await? {
-                let key = (folder.to_owned(), i64::from(uid));
+                let key = (folder.clone(), i64::from(uid));
                 moves.receipt.mapped.insert(originals.remove(&key).unwrap_or(key), mapped);
             }
         }
@@ -1435,8 +1462,9 @@ async fn restore_by_message_id(
         return Err(CHANGED_FOLDER.into());
     }
     let min_uid = u32::try_from(next).map_err(|_| CHANGED_FOLDER)?;
+    let shared = db.lists_moved_mail_already(account_id, destination)?;
     let copies = payload.rfc_message_ids.iter().map(|id| MovedCopy {
-        id: id.clone(), epoch, min_uid, uid: 0, handoff: None, ambiguous: false,
+        id: id.clone(), epoch, min_uid, uid: 0, handoff: None, ambiguous: false, shared,
     }).collect::<Vec<_>>();
     let found = find_moved_uids(session, db, &copies.iter().collect::<Vec<_>>(), epoch, missing).await?;
     if found.is_empty() {
@@ -1444,13 +1472,14 @@ async fn restore_by_message_id(
         return if role == "trash" { Ok(()) } else { Err(missing.into()) };
     }
     if !*move_started {
-        moves.receipt = destination_boundary(session, destination).await?;
+        moves.receipt = destination_boundary(session, db, account_id, destination).await?;
         if !db.claim_imap_move(account_id, op_id, destination, &moves.receipt)? {
             return Ok(());
         }
     }
     *move_started = true;
-    let uid_set = found.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let uid_set = found.iter().collect::<std::collections::BTreeSet<_>>().into_iter()
+        .map(u32::to_string).collect::<Vec<_>>().join(",");
     let mapped = move_uids(session, &uid_set, destination, mode).await?;
     for (original, uid) in payload.remote_uids.iter().zip(found) {
         if let Some(target) = mapped.get(&uid) {
@@ -1507,6 +1536,23 @@ async fn locate_moved_uids(
     Err(MOVED_UID_PENDING.into())
 }
 
+/// Looks in Gmail's All Mail for mail that has left Spam or the Trash again. Nothing else holds
+/// a message that was there before, and All Mail never lists what is still in either of them.
+async fn find_in_all_mail(
+    session: &mut ImapSession, db: &Database, account: &str, left: &str, copies: &[&MovedCopy],
+) -> Result<Option<(String, i64, Vec<u32>)>, String> {
+    if !copies.iter().all(|copy| copy.shared) || db.lists_moved_mail_already(account, left)? {
+        return Ok(None);
+    }
+    let Some(all_mail) = db.folder_name_for_role(account, "archive")? else { return Ok(None) };
+    let copies = copies.iter().map(|copy| MovedCopy {
+        id: copy.id.clone(), epoch: 0, min_uid: 1, uid: 0, handoff: None, ambiguous: false, shared: true,
+    }).collect::<Vec<_>>();
+    let epoch = select_move_folder(session, &all_mail, None).await?;
+    let found = find_moved_uids(session, db, &copies.iter().collect::<Vec<_>>(), epoch, MOVED_UID_PENDING).await?;
+    Ok((found.len() == copies.len()).then(|| (all_mail, i64::from(epoch), found)))
+}
+
 // IMAP HEADER searches are case-insensitive substring matches. Verify the
 // actual header without setting Seen before using a search hit for a write.
 async fn matches_message_id(session: &mut ImapSession, uid: u32, id: &str) -> Result<bool, String> {
@@ -1532,18 +1578,29 @@ async fn find_moved_uids(
     session: &mut ImapSession, db: &Database, copies: &[&MovedCopy], epoch: u32, missing: &str,
 ) -> Result<Vec<u32>, String> {
     let mut found = Vec::with_capacity(copies.len());
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::new();
+    // Two rows may only end at one number when they are listings of the same message.
+    let mut taken = |uid: u32, copy: &MovedCopy, id: &str| {
+        let other = seen.insert(uid, id.to_owned());
+        other.is_some_and(|other| !copy.shared || id.is_empty() || other != id)
+    };
     for copy in copies {
         if copy.epoch != 0 && copy.epoch != epoch { return Err(CHANGED_FOLDER.into()); }
         if copy.ambiguous { return Err(MOVED_UID_PENDING.into()); }
+        let id = copy.id.trim();
         if copy.uid > 0 {
             // A retained STATUS boundary means COPYUID was inconsistent.
             if copy.min_uid > 0 { return Err(MOVED_UID_PENDING.into()); }
-            if !seen.insert(copy.uid) { return Err(MOVED_UID_PENDING.into()); }
+            if taken(copy.uid, copy, id) { return Err(MOVED_UID_PENDING.into()); }
+            // Another of its rows may have taken the message out of this folder since. A MOVE
+            // of a number that is gone succeeds without moving anything.
+            if copy.shared && !checked_uid_search(session, &format!("UID {}", copy.uid)).await?
+                .is_some_and(|here| here.contains(&copy.uid)) {
+                return Ok(Vec::new());
+            }
             found.push(copy.uid);
             continue;
         }
-        let id = copy.id.trim();
         // Anything that could end the quoted string early is not a Message-ID a server
         // would have stored.
         if id.is_empty() || id.contains(['"', '\\', '\r', '\n']) {
@@ -1560,7 +1617,7 @@ async fn find_moved_uids(
             }
             return Err(MOVED_UID_PENDING.into());
         }
-        if !seen.insert(uid) || !matches_message_id(session, uid, id).await? {
+        if taken(uid, copy, id) || !matches_message_id(session, uid, id).await? {
             return Err(MOVED_UID_PENDING.into());
         }
         found.push(uid);
