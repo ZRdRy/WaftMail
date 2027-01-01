@@ -23,6 +23,8 @@ class CoreClient {
     // Accounts and folders
 
     suspend fun accounts(): List<Account> = call("list_accounts")
+    /** Mailboxes left out of [ids] come after them, as they stood. */
+    suspend fun reorderAccounts(ids: List<String>) = run("reorder_accounts", "accountIds" to arg(ids))
     suspend fun folders(accountId: String? = null): List<Folder> = call("list_folders", "accountId" to arg(accountId))
     suspend fun updateFolder(id: String, color: String?, pinned: Boolean? = null) =
         run("update_folder_meta", "folderId" to arg(id), "color" to arg(color), "isPinned" to arg(pinned))

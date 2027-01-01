@@ -305,6 +305,7 @@
         <item quantity="other">已舍弃 %1$d 封草稿</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">用于起草回复、润色、提取待办和复核可疑邮件。</string>
+    <string name="drag_a_handle_to_reorder_or">拖动右边的把手来排序，也可以在“邮箱”页按住图标直接拖。列出邮箱的地方都按这个顺序显示。</string>
     <string name="drop_to_attach">松开添加为附件</string>
     <string name="dsm_username">DSM 的用户名</string>
     <plurals name="duplicates_will_be_skipped">
@@ -536,6 +537,7 @@
     <string name="mail_provider">邮箱服务商：%1$s</string>
     <string name="mail_to_keep">保留多久的邮件</string>
     <string name="mailbox_connected">邮箱已连接</string>
+    <string name="mailbox_order">邮箱顺序</string>
     <string name="mailbox_type">邮箱类型</string>
     <string name="mailboxes">邮箱</string>
     <plurals name="mailboxes_2">

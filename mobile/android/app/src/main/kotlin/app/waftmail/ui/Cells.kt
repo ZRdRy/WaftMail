@@ -229,10 +229,10 @@ fun Switch(isOn: Boolean, modifier: Modifier = Modifier) {
 
 /** The same card drawn row by row, for lists that can be long. */
 @Composable
-fun Modifier.cardRow(isFirst: Boolean, isLast: Boolean, inset: Dp = 58.dp, margin: Dp = 16.dp): Modifier {
+fun Modifier.cardRow(isFirst: Boolean, isLast: Boolean, inset: Dp = 58.dp, margin: Dp = 16.dp, color: Color = cardColor): Modifier {
     val line = colors.hairline
     val shape = RoundedCornerShape(if (isFirst) 24.dp else 0.dp, if (isFirst) 24.dp else 0.dp, if (isLast) 24.dp else 0.dp, if (isLast) 24.dp else 0.dp)
-    return padding(horizontal = margin).clip(shape).background(cardColor).drawWithContent {
+    return padding(horizontal = margin).clip(shape).background(color).drawWithContent {
         drawContent()
         if (!isFirst) drawLine(line, Offset(inset.toPx(), 0f), Offset(size.width - 16.dp.toPx(), 0f), 0.5.dp.toPx())
     }

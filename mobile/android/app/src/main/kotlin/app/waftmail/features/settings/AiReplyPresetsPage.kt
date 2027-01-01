@@ -12,6 +12,7 @@ import app.waftmail.ui.CellGroup
 import app.waftmail.ui.CellList
 import app.waftmail.ui.colors
 import app.waftmail.ui.gliding
+import app.waftmail.ui.rememberReordering
 import app.waftmail.ui.str
 import app.waftmail.ui.text
 import java.util.UUID

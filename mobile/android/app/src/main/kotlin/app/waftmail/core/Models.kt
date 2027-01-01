@@ -117,6 +117,9 @@ data class Account(
     val createdAt: Long,
 )
 
+/** In the order of [ids]. Mailboxes that are not among them come last, as they stood. */
+fun List<Account>.arranged(ids: List<String>): List<Account> = sortedBy { account -> ids.indexOf(account.id).takeIf { it >= 0 } ?: ids.size }
+
 @Serializable
 data class Folder(
     val id: String,

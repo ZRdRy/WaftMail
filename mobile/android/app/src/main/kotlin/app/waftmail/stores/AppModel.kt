@@ -24,6 +24,7 @@ import app.waftmail.core.SyncStatusPayload
 import app.waftmail.core.ThreadQuery
 import app.waftmail.core.ThreadSummary
 import app.waftmail.core.TriageCounts
+import app.waftmail.core.arranged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -127,6 +128,10 @@ class AppModel {
     /** The conversations of the latest changes, the newest last; `null` when it may be any. */
     private val changes = ArrayDeque<Set<String>?>()
     private var isSavingSettings = false
+    private var isSavingOrder = false
+
+    /** Goes up when the mailboxes are put into another order here, and again when that has been saved. */
+    private var orders = 0
     private var pendingChange: Job? = null
     private var pendingThreads: Set<String>? = emptySet()
     private val listeners = mutableListOf<(CoreEvent) -> Unit>()
@@ -216,18 +221,48 @@ class AppModel {
     /** The server turned the saved password or login down: nothing comes until the user helps. */
     fun isLockedOut(account: Account): Boolean = account.needsReauth || syncStatuses[account.id]?.needsReauth == true
 
+    /** Puts the mailboxes into another order: at once on screen, then with the mail. */
+    fun arrangeAccounts(ids: List<String>) {
+        val arranged = accounts.arranged(ids)
+        if (arranged == accounts) return
+        accounts = arranged
+        orders += 1
+        if (isSavingOrder) return
+        isSavingOrder = true
+        attempt {
+            try {
+                var saved = emptyList<String>()
+                // Each save replaces the whole order, so an earlier one must not come last.
+                while (accounts.map { it.id } != saved) {
+                    saved = accounts.map { it.id }
+                    core.reorderAccounts(saved)
+                }
+            } finally {
+                isSavingOrder = false
+                orders += 1
+                // In the order that is kept now, also if this one could not be.
+                scope.launch { loadAccounts() }
+            }
+        }
+    }
+
+    /** What was asked for before the mailboxes were put into another order here may still come in the old one. It doesn't bring that back. */
+    private suspend fun loadAccounts() {
+        val asked = orders
+        val latest = runCatching { core.accounts() }.getOrNull() ?: return
+        accounts = if (isSavingOrder || asked != orders) latest.arranged(accounts.map { it.id }) else latest
+    }
+
     /** Everything the pages share, again from the mail code. */
     suspend fun reload() = coroutineScope {
-        val accounts = async { runCatching { core.accounts() }.getOrNull() }
+        val loading = launch { loadAccounts() }
         val folders = async { runCatching { core.folders() }.getOrNull() }
         val statuses = async { runCatching { core.syncStatuses() }.getOrNull() }
         val ai = async { runCatching { core.aiConfig() }.getOrNull() }
         val saved = async { runCatching { core.settings() }.getOrNull() }
         val counts = async { reloadCounts() }
-        accounts.await()?.let {
-            this@AppModel.accounts = it
-            SiteIcons.load(it)
-        }
+        loading.join()
+        SiteIcons.load(accounts)
         folders.await()?.let { this@AppModel.folders = it }
         statuses.await()?.let { all ->
             syncStatuses.keys.retainAll(all.mapTo(HashSet()) { it.accountId })
@@ -324,7 +359,7 @@ class AppModel {
         mailRevision += 1
         scope.launch {
             val counts = launch { reloadCounts() }
-            runCatching { core.accounts() }.onSuccess { accounts = it }
+            loadAccounts()
             runCatching { core.folders() }.onSuccess { folders = it }
             counts.join()
         }

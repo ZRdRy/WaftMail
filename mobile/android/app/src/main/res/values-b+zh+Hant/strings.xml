@@ -305,6 +305,7 @@
         <item quantity="other">已捨棄 %1$d 封草稿</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">用於起草回覆、潤飾、擷取待辦和複核可疑郵件。</string>
+    <string name="drag_a_handle_to_reorder_or">拖曳右邊的把手來排序，也可以在「信箱」頁按住圖示直接拖曳。列出信箱的地方都會照這個順序顯示。</string>
     <string name="drop_to_attach">放開即可加為附件</string>
     <string name="dsm_username">DSM 的使用者名稱</string>
     <plurals name="duplicates_will_be_skipped">
@@ -536,6 +537,7 @@
     <string name="mail_provider">信箱服務供應商：%1$s</string>
     <string name="mail_to_keep">保留多久的郵件</string>
     <string name="mailbox_connected">信箱已連線</string>
+    <string name="mailbox_order">信箱順序</string>
     <string name="mailbox_type">信箱類型</string>
     <string name="mailboxes">信箱</string>
     <plurals name="mailboxes_2">

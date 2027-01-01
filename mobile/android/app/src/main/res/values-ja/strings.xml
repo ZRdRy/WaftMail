@@ -305,6 +305,7 @@
         <item quantity="other">下書きを %1$d 件破棄しました</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">返信の下書き、推敲、ToDo の抽出、不審なメールの確認に使います。</string>
+    <string name="drag_a_handle_to_reorder_or">ハンドルをドラッグして並べ替えます。「メールボックス」画面でアイコンを長押ししてドラッグすることもできます。メールボックスの一覧は、すべてこの順に表示されます。</string>
     <string name="drop_to_attach">ドロップして添付</string>
     <string name="dsm_username">DSM のユーザー名</string>
     <plurals name="duplicates_will_be_skipped">
@@ -536,6 +537,7 @@
     <string name="mail_provider">プロバイダー：%1$s</string>
     <string name="mail_to_keep">メールの保存期間</string>
     <string name="mailbox_connected">アカウントに接続しました</string>
+    <string name="mailbox_order">メールボックスの並び順</string>
     <string name="mailbox_type">アカウントの種類</string>
     <string name="mailboxes">メールボックス</string>
     <plurals name="mailboxes_2">

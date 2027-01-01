@@ -314,6 +314,7 @@
         <item quantity="other">%1$d brouillons supprimés</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">Pour rédiger des réponses, affiner vos textes, extraire les tâches et analyser les messages suspects.</string>
+    <string name="drag_a_handle_to_reorder_or">Faites glisser une poignée pour changer l’ordre, ou maintenez le doigt sur une boîte mail de la page « Boîtes mail » et faites-la glisser. Toutes les listes de boîtes mail suivent cet ordre.</string>
     <string name="drop_to_attach">Déposez pour joindre</string>
     <string name="dsm_username">Nom d’utilisateur DSM</string>
     <plurals name="duplicates_will_be_skipped">
@@ -556,6 +557,7 @@
     <string name="mail_provider">Fournisseur : %1$s</string>
     <string name="mail_to_keep">Messages à conserver</string>
     <string name="mailbox_connected">Compte connecté</string>
+    <string name="mailbox_order">Ordre des boîtes mail</string>
     <string name="mailbox_type">Type de compte</string>
     <string name="mailboxes">Boîtes mail</string>
     <plurals name="mailboxes_2">

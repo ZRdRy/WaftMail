@@ -311,6 +311,7 @@
         <item quantity="other">%1$d drafts discarded</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">Drafts replies, polishes text, extracts to-dos and reviews suspicious mail.</string>
+    <string name="drag_a_handle_to_reorder_or">Drag a handle to reorder, or touch and hold a mailbox on the Mailboxes page and drag it. Every list of mailboxes follows this order.</string>
     <string name="drop_to_attach">Drop to attach</string>
     <string name="dsm_username">DSM username</string>
     <plurals name="duplicates_will_be_skipped">
@@ -550,6 +551,7 @@
     <string name="mail_provider">Mail provider: %1$s</string>
     <string name="mail_to_keep">Mail to keep</string>
     <string name="mailbox_connected">Mailbox connected</string>
+    <string name="mailbox_order">Mailbox order</string>
     <string name="mailbox_type">Mailbox type</string>
     <string name="mailboxes">Mailboxes</string>
     <plurals name="mailboxes_2">

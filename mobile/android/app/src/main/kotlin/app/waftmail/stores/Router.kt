@@ -43,7 +43,7 @@ data class ThreadRef(
 }
 
 enum class SettingsPage {
-    Root, General, Notifications, Swipes, Lock, Reading, ImageSenders, Writing, Translation, Ai, AiReply, Todos, Contacts, Backup, Shortcuts, About,
+    Root, General, Notifications, Swipes, Lock, Reading, ImageSenders, Writing, Translation, Ai, AiReply, Todos, Contacts, Backup, Shortcuts, About, AccountOrder,
 }
 
 /** A page on top of the mailboxes page. */

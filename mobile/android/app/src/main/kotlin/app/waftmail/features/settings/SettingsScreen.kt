@@ -21,5 +21,6 @@ fun SettingsScreen(page: SettingsPage) = when (page) {
     SettingsPage.Contacts -> ContactsPage()
     SettingsPage.Shortcuts -> ShortcutsPage()
     SettingsPage.About -> AboutPage()
+    SettingsPage.AccountOrder -> AccountOrderPage()
     SettingsPage.Backup -> Unit
 }

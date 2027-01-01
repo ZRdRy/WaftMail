@@ -314,6 +314,7 @@
         <item quantity="other">%1$d borradores descartados</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">Para redactar respuestas, pulir textos, extraer tareas y revisar los mensajes sospechosos.</string>
+    <string name="drag_a_handle_to_reorder_or">Arrastra un control para cambiar el orden, o mantén pulsado un buzón en la página «Buzones» y arrástralo. Todas las listas de buzones siguen este orden.</string>
     <string name="drop_to_attach">Suelta para adjuntar</string>
     <string name="dsm_username">Usuario de DSM</string>
     <plurals name="duplicates_will_be_skipped">
@@ -556,6 +557,7 @@
     <string name="mail_provider">Proveedor: %1$s</string>
     <string name="mail_to_keep">Mensajes que conservar</string>
     <string name="mailbox_connected">Cuenta conectada</string>
+    <string name="mailbox_order">Orden de los buzones</string>
     <string name="mailbox_type">Tipo de cuenta</string>
     <string name="mailboxes">Buzones</string>
     <plurals name="mailboxes_2">
