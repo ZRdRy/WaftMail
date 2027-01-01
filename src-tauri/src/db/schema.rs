@@ -164,18 +164,22 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
             message_id TEXT NOT NULL, revision TEXT NOT NULL, attempt TEXT, previous TEXT,
             appended INTEGER NOT NULL DEFAULT 0,
+            -- `previous` is a letter begun elsewhere. Only the trash may take it.
+            original INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(account_id,message_id)
         );
         CREATE TABLE IF NOT EXISTS draft_cleanup (
             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-            remote TEXT NOT NULL, PRIMARY KEY(account_id,remote)
+            remote TEXT NOT NULL, original INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id,remote)
         );
         -- Per-item retry state. A persisted digest marks the point after which
         -- a lost acknowledgement must be reconciled before another write.
+        -- `refused` counts only what the server turned down, `failures` also lost connections.
         CREATE TABLE IF NOT EXISTS draft_sync_state (
             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
             kind TEXT NOT NULL, target TEXT NOT NULL, digest BLOB,
-            failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+            failures INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0,
+            retry_at INTEGER NOT NULL DEFAULT 0,
             review_id TEXT UNIQUE, dismissed INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(account_id,kind,target)
         );
@@ -402,6 +406,15 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             [column], |r| r.get::<_, bool>(0),
         )? {
             conn.execute_batch(&format!("ALTER TABLE imap_folder_moves ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
+        }
+    }
+    // Builds made while drafts learned to sync have these tables without the newer columns.
+    for (table, column) in [("draft_uploads", "original"), ("draft_cleanup", "original"), ("draft_sync_state", "refused")] {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column], |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_spam_origins_thread ON spam_origins(thread_id);")?;

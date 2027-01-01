@@ -4,10 +4,10 @@ use super::*;
 // other than discard must never turn an unsaved edit into a remote delete.
 pub(super) const DUE: &str = "FROM draft_uploads u
     LEFT JOIN messages m ON m.account_id=u.account_id AND m.id=u.message_id
-    LEFT JOIN threads t ON t.id=m.thread_id LEFT JOIN draft_payloads d ON d.message_id=m.id
+    LEFT JOIN draft_payloads d ON d.message_id=m.id
     LEFT JOIN draft_sync_state s ON s.account_id=u.account_id AND s.kind='upload' AND s.target=u.message_id
     WHERE u.account_id=?1 AND s.dismissed IS NOT 1 AND (m.id IS NULL OR (d.state IN ('draft','failed') AND
-        (m.is_trash=1 OR (m.is_draft=1 AND m.is_spam=0 AND t.is_archived=0
+        (m.is_trash=1 OR (m.is_draft=1 AND m.is_spam=0
             AND NOT EXISTS(SELECT 1 FROM draft_quiet q WHERE q.message_id=u.message_id)))))";
 
 /// Gmail changes message IDs on edit. Graph changes the ETag instead.
@@ -33,9 +33,30 @@ pub(crate) struct DraftJob {
     pub token: String,
     pub retry: bool,
     pub appended: bool,
+    pub failures: i64,
     pub digest: Option<Vec<u8>>,
     pub request: Option<ComposeRequest>,
     pub previous: Option<DraftRemote>,
+    original: bool,
+}
+
+/// A version the server no longer needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OldDraft {
+    pub remote: DraftRemote,
+    /// Begun elsewhere. It goes to the trash, the versions Waft stored itself are erased.
+    pub original: bool,
+}
+
+/// What a failed attempt means for the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftFailure {
+    /// The server holds another text under this name. Only the user can settle that.
+    Conflict,
+    /// The server said no. It is asked again, but not for ever.
+    Refused,
+    /// The connection broke or the answer is missing. Nothing is wrong with the draft itself.
+    Lost,
 }
 
 fn encode(remote: &DraftRemote) -> Result<String, String> {
@@ -143,9 +164,16 @@ pub(super) fn resume_edited(
 
 /// Detach before upsert so a server deletion cannot cascade into an unsaved edit.
 pub(super) fn queue(conn: &Connection, account: &str, id: &str) -> Result<(), String> {
-    let (owner, mut previous) = if let Some((source, owner, version)) = edit_source(conn, id)? {
+    let (owner, mut previous, original) = if let Some((source, owner, version)) = edit_source(conn, id)? {
+        // In the trash it is a letter of its own, not an older part of this conversation.
+        conn.execute(
+            "DELETE FROM message_references WHERE account_id=?1
+             AND reference_id=(SELECT trim(rfc_message_id,'<>') FROM messages WHERE id=?2)",
+            params![owner, source],
+        )
+        .map_err(|e| e.to_string())?;
         remove_row(conn, &source)?;
-        (owner, Some(version))
+        (owner, Some(version), true)
     } else {
         let owner = conn
             .query_row(
@@ -160,7 +188,7 @@ pub(super) fn queue(conn: &Connection, account: &str, id: &str) -> Result<(), St
         if let Some(version) = &version {
             check_source(conn, &owner, id, version)?;
         }
-        (owner, version)
+        (owner, version, false)
     };
     conn.execute("DELETE FROM draft_sync_state WHERE account_id=?1 AND kind='upload' AND target=?2 AND digest IS NULL AND review_id IS NULL",
         params![account,id]).map_err(|e|e.to_string())?;
@@ -168,11 +196,7 @@ pub(super) fn queue(conn: &Connection, account: &str, id: &str) -> Result<(), St
     // identifier is meaningful only under the original account's credentials.
     if owner != account {
         if let Some(remote) = previous.take() {
-            conn.execute(
-                "INSERT OR IGNORE INTO draft_cleanup VALUES (?1,?2)",
-                params![owner, remote],
-            )
-            .map_err(|e| e.to_string())?;
+            discard_version(conn, &owner, &remote, original)?;
         }
     }
     conn.execute(
@@ -183,11 +207,21 @@ pub(super) fn queue(conn: &Connection, account: &str, id: &str) -> Result<(), St
         .map_err(|e| e.to_string())?;
     conn.execute(
         &format!(
-            "INSERT INTO draft_uploads(account_id,message_id,revision,previous)
-        SELECT a.id,?2,?3,?4 FROM accounts a WHERE a.id=?1 AND NOT {LOCAL_ONLY_ACCOUNT}
+            "INSERT INTO draft_uploads(account_id,message_id,revision,previous,original)
+        SELECT a.id,?2,?3,?4,?5 FROM accounts a WHERE a.id=?1 AND NOT {LOCAL_ONLY_ACCOUNT}
         ON CONFLICT(account_id,message_id) DO UPDATE SET revision=excluded.revision"
         ),
-        params![account, id, Uuid::new_v4().to_string(), previous],
+        params![account, id, Uuid::new_v4().to_string(), previous, original],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The next round takes this version off the server.
+fn discard_version(conn: &Connection, account: &str, remote: &str, original: bool) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO draft_cleanup(account_id,remote,original) VALUES (?1,?2,?3)",
+        params![account, remote, original],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -337,7 +371,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let changed=conn.execute("INSERT INTO draft_sync_state(account_id,kind,target,digest)
             SELECT account_id,'upload',message_id,?4 FROM draft_uploads WHERE account_id=?1 AND message_id=?2 AND attempt=?3 AND revision=?3
-            ON CONFLICT(account_id,kind,target) DO UPDATE SET digest=excluded.digest WHERE digest IS NULL",
+            ON CONFLICT(account_id,kind,target) DO UPDATE SET digest=excluded.digest",
             params![job.account,job.id,job.token,digest]).map_err(|e|e.to_string())?;
         if changed == 0 {
             return Err("草稿已变更，请刷新后重试".into());
@@ -350,7 +384,7 @@ impl Database {
         account: &str,
         id: &str,
         remote: Option<&DraftRemote>,
-        conflict: bool,
+        failure: DraftFailure,
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -359,11 +393,16 @@ impl Database {
             None => ("upload", id.to_owned()),
         };
         let now = Utc::now().timestamp_millis();
-        tx.execute("INSERT INTO draft_sync_state(account_id,kind,target,failures,review_id) VALUES(?1,?2,?3,1,CASE WHEN ?4 THEN ?5 END)
-            ON CONFLICT(account_id,kind,target) DO UPDATE SET failures=failures+1,
-            retry_at=?6+CASE WHEN failures=0 THEN 0 ELSE 60000 END,
-            review_id=CASE WHEN ?4 OR failures>=2 THEN ?5 END",
-            params![account,kind,target,conflict,Uuid::new_v4().to_string(),now]).map_err(|e|e.to_string())?;
+        let conflict = failure == DraftFailure::Conflict;
+        // The next round tries at once, later ones leave the server more and more rest. Each
+        // try can carry all attachments again, so even broken connections end it some day.
+        tx.execute("INSERT INTO draft_sync_state(account_id,kind,target,failures,refused,review_id)
+            VALUES(?1,?2,?3,1,?7,CASE WHEN ?4 THEN ?5 END)
+            ON CONFLICT(account_id,kind,target) DO UPDATE SET failures=failures+1,refused=refused+excluded.refused,
+            retry_at=?6+CASE failures WHEN 0 THEN 0 WHEN 1 THEN 60000 WHEN 2 THEN 300000 ELSE 1800000 END,
+            review_id=CASE WHEN ?4 OR refused+excluded.refused>=3 OR failures>=7 THEN ?5 END",
+            params![account,kind,target,conflict,Uuid::new_v4().to_string(),now,failure == DraftFailure::Refused])
+            .map_err(|e|e.to_string())?;
         // A newer edit may have arrived while the previous upload was in flight.
         // Never retry an unverified write from an autosave timer.
         if remote.is_none() {
@@ -457,8 +496,8 @@ impl Database {
         // Include local drafts saved by releases predating the upload queue.
         conn.execute(&format!("INSERT OR IGNORE INTO draft_uploads(account_id,message_id,revision)
             SELECT a.id,m.id,lower(hex(randomblob(16))) FROM accounts a JOIN draft_payloads d JOIN messages m ON m.id=d.message_id AND m.account_id=a.id
-            JOIN threads t ON t.id=m.thread_id WHERE a.id=?1 AND NOT {LOCAL_ONLY_ACCOUNT} AND d.state='draft' AND m.is_draft=1
-            AND m.is_trash=0 AND m.is_spam=0 AND t.is_archived=0 AND m.remote_uid IS NULL AND (m.provider_msg_id=m.id OR m.provider_msg_id IS NULL)
+            WHERE a.id=?1 AND NOT {LOCAL_ONLY_ACCOUNT} AND d.state='draft' AND m.is_draft=1
+            AND m.is_trash=0 AND m.is_spam=0 AND m.remote_uid IS NULL AND (m.provider_msg_id=m.id OR m.provider_msg_id IS NULL)
             AND (m.id LIKE 'draft:%' OR instr(m.id,m.account_id||':draft:')=1)"),[account]).map_err(|e|e.to_string())?;
         // Nothing was ever uploaded for a new message sent before autosave.
         conn.execute("DELETE FROM draft_uploads WHERE account_id=?1 AND previous IS NULL AND attempt IS NULL
@@ -486,7 +525,8 @@ impl Database {
             .query_row(
                 &format!(
                     "SELECT u.revision,u.attempt,u.previous,u.appended,
-                CASE WHEN m.is_trash=0 THEN d.request END,s.digest {DUE} AND u.message_id=?2 AND s.review_id IS NULL"
+                CASE WHEN m.is_trash=0 THEN d.request END,s.digest,COALESCE(s.failures,0),u.original
+                {DUE} AND u.message_id=?2 AND s.review_id IS NULL"
                 ),
                 params![account, id],
                 |r| {
@@ -497,12 +537,14 @@ impl Database {
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<Vec<u8>>>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, bool>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((revision, attempt, previous, appended, request, digest)) = row else {
+        let Some((revision, attempt, previous, appended, request, digest, failures, original)) = row else {
             return Ok(None);
         };
         let retry = attempt.is_some();
@@ -528,9 +570,11 @@ impl Database {
             token,
             retry,
             appended,
+            failures,
             digest,
             request,
             previous,
+            original,
         }))
     }
 
@@ -561,17 +605,9 @@ impl Database {
                 |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )
             .map_err(|e| e.to_string())?;
-        let cleanup = |remote: &DraftRemote| -> Result<(), String> {
-            tx.execute(
-                "INSERT OR IGNORE INTO draft_cleanup VALUES (?1,?2)",
-                params![job.account, encode(remote)?],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
-        };
         if (new.is_some() || (current && !active)) && job.previous.as_ref() != new {
             if let Some(old) = &job.previous {
-                cleanup(old)?;
+                discard_version(&tx, &job.account, &encode(old)?, job.original)?;
             }
         }
         if !current || (active && new.is_none()) {
@@ -582,15 +618,15 @@ impl Database {
             .map_err(|e| e.to_string())?;
             let previous = new.or(job.previous.as_ref()).map(encode).transpose()?;
             tx.execute(
-                "UPDATE draft_uploads SET previous=?3,attempt=NULL,appended=0 WHERE account_id=?1 AND message_id=?2",
-                params![job.account, job.id, previous],
+                "UPDATE draft_uploads SET previous=?3,original=?4,attempt=NULL,appended=0 WHERE account_id=?1 AND message_id=?2",
+                params![job.account, job.id, previous, job.original && new.is_none()],
             ).map_err(|e| e.to_string())?;
         } else {
             if let Some(remote) = new {
                 if active {
                     bind(&tx, job, remote)?;
                 } else {
-                    cleanup(remote)?;
+                    discard_version(&tx, &job.account, &encode(remote)?, false)?;
                 }
             }
             tx.execute(
@@ -602,11 +638,11 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    pub(crate) fn draft_cleanup(&self, account: &str) -> Result<Vec<DraftRemote>, String> {
+    pub(crate) fn draft_cleanup(&self, account: &str) -> Result<Vec<OldDraft>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT c.remote FROM draft_cleanup c LEFT JOIN draft_sync_state s
+                "SELECT c.remote,c.original FROM draft_cleanup c LEFT JOIN draft_sync_state s
                 ON s.account_id=c.account_id AND s.kind='cleanup' AND s.target=c.remote
                 WHERE c.account_id=?1 AND s.review_id IS NULL AND COALESCE(s.retry_at,0)<=?2
                 ORDER BY COALESCE(s.failures,0),c.rowid",
@@ -614,14 +650,14 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![account, Utc::now().timestamp_millis()], |r| {
-                r.get::<_, String>(0)
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
             })
             .map_err(|e| e.to_string())?;
         let mut due = Vec::new();
         for row in rows {
-            let remote = row.map_err(|e| e.to_string())?;
+            let (remote, original) = row.map_err(|e| e.to_string())?;
             match serde_json::from_str(&remote) {
-                Ok(version) => due.push(version),
+                Ok(remote) => due.push(OldDraft { remote, original }),
                 Err(_) => {
                     conn.execute(
                         "INSERT OR IGNORE INTO draft_sync_state(account_id,kind,target,review_id)
@@ -634,6 +670,51 @@ impl Database {
         }
         Ok(due)
     }
+
+    /// A second copy of a version Waft uploaded, after a lost answer.
+    pub(crate) fn discard_draft_copy(&self, account: &str, remote: &DraftRemote) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        discard_version(&conn, account, &encode(remote)?, false)
+    }
+
+    /// The server offers no folder that is clearly the one for drafts. They live on this
+    /// computer then, and nothing waits for the server.
+    pub(crate) fn keep_drafts_here(&self, account: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM draft_uploads WHERE account_id=?1 AND previous IS NULL AND attempt IS NULL",
+            [account],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Messages in a folder for drafts that a round must leave alone: their text is here, in a
+    /// letter that waits to go out or to be stored again, or they are about to be removed.
+    pub(crate) fn held_drafts(&self, account: &str, folder: &str, epoch: i64) -> Result<std::collections::HashSet<u32>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT previous FROM draft_uploads WHERE account_id=?1 AND previous IS NOT NULL
+                 UNION ALL SELECT c.remote FROM draft_cleanup c WHERE c.account_id=?1
+                     AND NOT EXISTS(SELECT 1 FROM draft_sync_state s WHERE s.account_id=?1 AND s.kind='cleanup'
+                         AND s.target=c.remote AND s.review_id IS NOT NULL)",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([account], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        let mut held = std::collections::HashSet::new();
+        for row in rows {
+            if let Ok(DraftRemote::Imap { folder: name, epoch: of, uid }) =
+                serde_json::from_str(&row.map_err(|e| e.to_string())?)
+            {
+                if name == folder && of == epoch {
+                    held.insert(uid);
+                }
+            }
+        }
+        Ok(held)
+    }
+
     pub(crate) fn cleaned_draft(&self, account: &str, remote: &DraftRemote) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(

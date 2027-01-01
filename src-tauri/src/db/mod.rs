@@ -3,7 +3,7 @@ mod account_order;
 mod account_sync;
 mod contacts;
 mod drafts;
-pub(crate) use drafts::{DraftJob, DraftRemote};
+pub(crate) use drafts::{DraftFailure, DraftJob, DraftRemote, OldDraft};
 pub(crate) use contacts::ContactImportSummary;
 mod folders;
 mod mailbox_returns;

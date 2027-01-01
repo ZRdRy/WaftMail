@@ -52,8 +52,9 @@ pub(crate) fn build_mime_with_identity(
 
     // A draft may have no recipients. The envelope is only needed by lettre's
     // builder and never appears in the MIME uploaded to the draft folder.
+    let draft = identity.is_some_and(|(id, _)| id.starts_with("<draft-"));
     let mut builder = Message::builder().subject(&req.subject);
-    if identity.is_some_and(|(id, _)| id.starts_with("<draft-")) {
+    if draft {
         let envelope = lettre::address::Envelope::new(None, vec![from_mbox.email.clone()])
             .map_err(|err| err.to_string())?;
         builder = builder.envelope(envelope);
@@ -63,26 +64,20 @@ pub(crate) fn build_mime_with_identity(
     if keep_bcc {
         builder = builder.keep_bcc();
     }
-    for addr in &req.to {
-        let mb = addr
-            .trim()
-            .parse::<Mailbox>()
-            .map_err(|_| format!("收件地址格式错误: {addr}"))?;
-        builder = builder.to(mb);
-    }
-    for addr in &req.cc {
-        let mb = addr
-            .trim()
-            .parse::<Mailbox>()
-            .map_err(|_| format!("收件地址格式错误: {addr}"))?;
-        builder = builder.cc(mb);
-    }
-    for addr in &req.bcc {
-        let mb = addr
-            .trim()
-            .parse::<Mailbox>()
-            .map_err(|_| format!("收件地址格式错误: {addr}"))?;
-        builder = builder.bcc(mb);
+    let add: [(_, fn(_, Mailbox) -> _); 3] = [
+        (&req.to, lettre::message::MessageBuilder::to),
+        (&req.cc, lettre::message::MessageBuilder::cc),
+        (&req.bcc, lettre::message::MessageBuilder::bcc),
+    ];
+    for (people, add) in add {
+        for addr in people {
+            match addr.trim().parse::<Mailbox>() {
+                Ok(mailbox) => builder = add(builder, mailbox),
+                // Somebody is still typing it. The draft on this computer keeps it.
+                Err(_) if draft => {}
+                Err(_) => return Err(format!("收件地址格式错误: {addr}")),
+            }
+        }
     }
     if let Some(ref reply_to) = req.in_reply_to {
         if !reply_to.is_empty() {

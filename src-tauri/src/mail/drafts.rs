@@ -1,85 +1,84 @@
 //! Draft writes share the account lock with mailbox pulls. Never send MIME via SMTP.
+use super::imap::DraftError;
 use super::{gmail, graph, imap, smtp, sync};
-use crate::db::{Database, DraftJob, DraftRemote};
+use crate::db::{Database, DraftFailure, DraftJob, DraftRemote, OldDraft};
 use crate::models::{Account, AuthMethod, ProviderKind};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
+use mail_parser::{MessageParser, MimeHeaders, PartType};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const MISSING_UID: &str = "服务器尚未返回新草稿的编号";
+const TOO_SLOW: &str = "草稿同步超时，稍后重试";
 
-// Only a transport failure makes the rest of this IMAP connection unsafe.
-enum UploadError {
-    Conflict,
-    Item(String),
-    Connection(String),
-}
-
-impl From<String> for UploadError {
-    fn from(error: String) -> Self {
-        Self::Item(error)
-    }
-}
-
-// Mail stores may prepend Received/X-* fields or reorder the outer headers.
-// Keep every occurrence of the author, recipient, reply and MIME fields, and
-// the complete MIME body (including all attachment bytes) in the comparison.
-fn draft_digest(raw: &[u8]) -> Option<[u8; 32]> {
-    let message = mail_parser::MessageParser::default().parse_headers(raw)?;
-    let body_start = raw.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
-    let mut headers = Vec::new();
-    for header in message.headers() {
-        let name = header.name.as_str().to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "message-id"
-                | "from"
-                | "sender"
-                | "to"
-                | "cc"
-                | "bcc"
-                | "subject"
-                | "reply-to"
-                | "in-reply-to"
-                | "references"
-                | "mime-version"
-        ) || (name.starts_with("content-") && name != "content-length")
-            || name.starts_with("resent-")
-        {
-            let value = raw.get(header.offset_start as usize..header.offset_end as usize)?;
-            headers.push((name, value.trim_ascii()));
+impl DraftError {
+    /// How the queue counts it, and what it says.
+    fn outcome(self) -> (DraftFailure, String) {
+        match self {
+            Self::Conflict => (DraftFailure::Conflict, "服务器上的草稿已有其他改动".into()),
+            Self::Refused(text) => (DraftFailure::Refused, text),
+            Self::Unclear(text) | Self::Connection(text) => (DraftFailure::Lost, text),
         }
     }
-    if !headers.iter().any(|(name, _)| name == "message-id") {
-        return None;
-    }
-    headers.sort_by(|a, b| a.0.cmp(&b.0));
+}
+
+/// What a draft says: who it is for, its subject, its text and its files. A server may add
+/// headers, end lines in its own way or encode the text anew, and it is still the same draft.
+/// Another word, recipient or file makes it a different one.
+fn draft_digest(raw: &[u8]) -> Option<[u8; 32]> {
+    let message = MessageParser::default().parse(raw)?;
     let mut hash = Sha256::new();
-    hash.update(b"WaftMail draft MIME v1");
-    for (name, value) in headers {
-        hash.update(name.as_bytes());
-        hash.update(b":");
-        hash.update((value.len() as u64).to_be_bytes());
-        hash.update(value);
+    let mut add = |part: &[u8]| {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    };
+    add(message.message_id()?.as_bytes());
+    for from in message.from().into_iter().flat_map(|from| from.iter()) {
+        add(from.address().unwrap_or_default().as_bytes());
     }
-    hash.update(b"\0");
-    hash.update(&raw[body_start..]);
+    for people in [message.to(), message.cc(), message.bcc(), message.reply_to()] {
+        let people = people.into_iter().flat_map(|people| people.iter());
+        let people: Vec<_> = people
+            .map(|one| format!("{} <{}>", one.name().unwrap_or_default(), one.address().unwrap_or_default()))
+            .collect();
+        add(people.join("\n").as_bytes());
+    }
+    add(message.subject().unwrap_or_default().as_bytes());
+    for answered in [message.in_reply_to(), message.references()] {
+        add(answered.as_text_list().unwrap_or_default().join("\n").as_bytes());
+    }
+    for part in &message.parts {
+        let name = part.attachment_name().unwrap_or_default();
+        match &part.body {
+            PartType::Multipart(_) => continue,
+            PartType::Text(text) | PartType::Html(text) => {
+                add(name.as_bytes());
+                add(text.replace("\r\n", "\n").trim_end().as_bytes());
+            }
+            PartType::Binary(bytes) | PartType::InlineBinary(bytes) => {
+                add(name.as_bytes());
+                add(bytes);
+            }
+            PartType::Message(inner) => {
+                add(name.as_bytes());
+                add(inner.raw_message());
+            }
+        }
+    }
     Some(hash.finalize().into())
 }
 
 fn matches_upload(job: &DraftJob, raw: &[u8]) -> bool {
-    let Some(expected) = job.digest.as_deref() else {
-        return false;
-    };
-    // Older attempts used the digest of the complete, unmodified message.
-    draft_digest(raw).is_some_and(|digest| digest == expected)
-        || expected == &Sha256::digest(raw)[..]
+    job.digest.as_deref().is_some_and(|expected| draft_digest(raw).is_some_and(|digest| digest == expected))
 }
 
+/// Brings the drafts of this computer to the server and removes the versions they replace.
+/// Fails only when the server cannot be reached at all: a draft that cannot go up waits for
+/// its next turn and never keeps new mail away.
 pub(super) async fn drain(
     db: &Database,
     account: &Account,
@@ -98,26 +97,41 @@ pub(super) async fn drain(
         (ProviderKind::Outlook, AuthMethod::Oauth) => Some(graph::GRAPH_BASE),
         _ => None,
     };
-    let mut backend = if let Some(base) = api {
-        Backend::Api(Api {
-            base,
-            client: crate::http::mail_api(crate::net_proxy::via(&account.id))?,
-            token: secret.access_token.as_deref().ok_or("需要重新登录邮箱")?,
-            gmail: account.provider == ProviderKind::Gmail,
-        })
-    } else {
-        if session.is_none() {
-            *session = Some(sync::connect_for_sync(db, account, secret).await?);
-        }
-        let session = session.as_mut().ok_or("无法连接草稿箱")?;
-        let (folder, epoch) = imap::draft_folder(session, db, &account.id).await?;
-        Backend::Imap {
-            session,
-            folder,
-            epoch,
-        }
+    if api.is_none() && session.is_none() {
+        *session = Some(sync::connect_for_sync(db, account, secret).await?);
+    }
+    let token = match api {
+        Some(_) => secret.access_token.as_deref().ok_or("需要重新登录邮箱")?,
+        None => "",
     };
-    flush(db, account, ids, &mut backend).await
+    let work = async {
+        let mut backend = if let Some(base) = api {
+            Backend::Api(Api {
+                base,
+                client: crate::http::mail_api(crate::net_proxy::via(&account.id))?,
+                token,
+                gmail: account.provider == ProviderKind::Gmail,
+            })
+        } else {
+            let session = session.as_mut().ok_or("无法连接草稿箱")?;
+            let Some(drafts) = imap::drafts_folder(session, db, &account.id).await? else {
+                db.keep_drafts_here(&account.id)?;
+                return Ok(None);
+            };
+            Backend::Imap { session, drafts }
+        };
+        flush(db, account, ids, &mut backend).await
+    };
+    match tokio::time::timeout(Duration::from_secs(180), work).await.unwrap_or_else(|_| Err(TOO_SLOW.into())) {
+        Ok(None) => {}
+        Ok(Some(error)) => tracing::warn!("草稿同步未完成: {error}"),
+        Err(error) => {
+            // A timeout or interrupted literal leaves the IMAP command stream ambiguous.
+            session.take();
+            tracing::warn!("草稿同步中断: {error}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -133,15 +147,17 @@ pub(crate) async fn sync_api_at(
         client: crate::http::mail_api(crate::net_proxy::via(&account.id))?,
         gmail: account.provider == ProviderKind::Gmail,
     });
-    flush(db, account, db.draft_upload_ids(&account.id)?, &mut api).await
+    flush(db, account, db.draft_upload_ids(&account.id)?, &mut api).await?.map_or(Ok(()), Err)
 }
 
+/// `Err` when the connection is not to be used any more, otherwise the first thing that went
+/// wrong with a single draft.
 async fn flush(
     db: &Database,
     account: &Account,
     ids: Vec<String>,
     backend: &mut Backend<'_>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut first_error = None;
     for id in ids {
         // A recovered attempt may be older than the newest local revision.
@@ -150,194 +166,163 @@ async fn flush(
                 Ok(Some(job)) => job,
                 Ok(None) => break,
                 Err(_) => {
-                    db.draft_failure(&account.id, &id, None, true)?;
+                    db.draft_failure(&account.id, &id, None, DraftFailure::Conflict)?;
                     break;
                 }
             };
-            let result = if job.request.is_none() && !job.retry {
-                Ok(None)
-            } else {
-                tokio::time::timeout(Duration::from_secs(100), backend.upload(db, account, &job))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(UploadError::Connection("草稿同步超时，稍后重试".into()))
-                    })
+            let uploaded = tokio::time::timeout(Duration::from_secs(100), backend.upload(db, account, &job))
+                .await
+                .unwrap_or_else(|_| Err(DraftError::Connection(TOO_SLOW.into())));
+            let error = match uploaded {
+                Ok(new) => match db.accept_draft(&job, new.as_ref()) {
+                    Ok(()) => continue,
+                    Err(error) => DraftError::Refused(error),
+                },
+                Err(error) => error,
             };
-            match result {
-                Ok(new) => {
-                    if let Err(error) = db.accept_draft(&job, new.as_ref()) {
-                        db.draft_failure(&account.id, &id, None, false)?;
-                        first_error.get_or_insert(error);
-                        break;
-                    }
-                }
-                Err(UploadError::Conflict) => {
-                    db.draft_failure(&account.id, &id, None, true)?;
-                    break;
-                }
-                Err(UploadError::Connection(error)) => {
-                    db.draft_failure(&account.id, &id, None, false)?;
-                    return Err(error);
-                }
-                Err(UploadError::Item(error)) => {
-                    db.draft_failure(&account.id, &id, None, false)?;
-                    first_error.get_or_insert(error);
-                    break;
-                }
+            let broken = matches!(error, DraftError::Connection(_));
+            let (failure, error) = error.outcome();
+            db.draft_failure(&account.id, &id, None, failure)?;
+            if broken {
+                return Err(error);
             }
-        }
-    }
-    for remote in db.draft_cleanup(&account.id)? {
-        let result = tokio::time::timeout(Duration::from_secs(60), backend.cleanup(&remote))
-            .await
-            .unwrap_or_else(|_| Err("草稿同步超时，稍后重试".into()));
-        match result {
-            Ok(()) => db.cleaned_draft(&account.id, &remote)?,
-            Err(error) => {
-                db.draft_failure(&account.id, "", Some(&remote), false)?;
-                if matches!(backend, Backend::Imap { .. }) {
-                    return Err(error);
-                }
+            // A conflict is listed for the user instead.
+            if failure != DraftFailure::Conflict {
                 first_error.get_or_insert(error);
             }
+            break;
         }
     }
-    first_error.map_or(Ok(()), Err)
+    for old in db.draft_cleanup(&account.id)? {
+        let removed = tokio::time::timeout(Duration::from_secs(60), backend.cleanup(&old))
+            .await
+            .unwrap_or_else(|_| Err(DraftError::Connection(TOO_SLOW.into())));
+        let Err(error) = removed else {
+            db.cleaned_draft(&account.id, &old.remote)?;
+            continue;
+        };
+        let broken = matches!(error, DraftError::Connection(_));
+        let (failure, error) = error.outcome();
+        db.draft_failure(&account.id, "", Some(&old.remote), failure)?;
+        if broken {
+            return Err(error);
+        }
+        first_error.get_or_insert(error);
+    }
+    Ok(first_error)
 }
 
 enum Backend<'a> {
     Imap {
         session: &'a mut imap::ImapSession,
-        folder: String,
-        epoch: i64,
+        drafts: imap::DraftsFolder,
     },
     Api(Api<'a>),
 }
 
 impl Backend<'_> {
+    /// Returns where the server keeps this version now, or `None` when there is nothing to
+    /// store: the draft is gone here, or a newer edit goes up in its place.
     async fn upload(
         &mut self,
         db: &Database,
         account: &Account,
         job: &DraftJob,
-    ) -> Result<Option<DraftRemote>, UploadError> {
-        uuid::Uuid::parse_str(&job.token).map_err(|_| "草稿版本号无效".to_owned())?;
+    ) -> Result<Option<DraftRemote>, DraftError> {
+        let refused = DraftError::Refused;
+        uuid::Uuid::parse_str(&job.token).map_err(|_| refused("草稿版本号无效".into()))?;
         let id = format!("<draft-{}@waftmail.local>", job.token);
-        let prepare = || -> Result<(Vec<u8>, [u8; 32]), String> {
-            let request = job.request.as_ref().ok_or("草稿已取消")?;
-            if request.account_id != account.id {
-                return Err("草稿账号已变化".into());
+        // The digest is written right before the server is asked to store this version.
+        if job.retry && (job.digest.is_some() || job.appended) {
+            if let Some(found) = self.recover(db, account, job, &id).await? {
+                return Ok(Some(found));
             }
-            let mime = smtp::build_mime_with_identity(
-                &account.display_name,
-                &account.email,
-                request,
-                true,
-                Some((&id, chrono::Utc::now().timestamp_millis())),
-            )?;
-            let raw = mime.formatted();
-            let digest = draft_digest(&raw).ok_or("无法核对草稿内容")?;
-            db.begin_draft_write(job, &digest)?;
-            Ok((raw, digest))
-        };
-        match self {
-            Self::Imap {
-                session,
-                folder,
-                epoch,
-            } => {
-                let digest = if job.retry && (job.digest.is_some() || job.appended) {
-                    None
-                } else if job.retry {
-                    // A pre-upgrade attempt has no stored bytes to compare.
-                    return Err(UploadError::Conflict);
-                } else if job.request.is_some() {
-                    let (bytes, digest) = prepare()?;
-                    session
-                        .append(folder.as_str(), Some(r"(\Seen \Draft)"), None, bytes)
-                        .await
-                        .map_err(|error| match error {
-                            async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_) => {
-                                UploadError::Item(error.to_string())
-                            }
-                            _ => UploadError::Connection(error.to_string()),
-                        })?;
-                    db.confirm_imap_append(job)?;
-                    Some(digest)
-                } else {
-                    return Ok(None);
-                };
-                for delay in [0, 200, 800] {
-                    if delay > 0 {
-                        if digest.is_none() {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(delay)).await;
-                    }
-                    if let Some(uid) = imap::draft_uid(session, &id)
-                        .await
-                        .map_err(UploadError::Connection)?
-                    {
-                        let stored = imap::draft_bytes(session, uid)
-                            .await
-                            .map_err(UploadError::Connection)?;
-                        let verified = match digest {
-                            Some(expected) => draft_digest(&stored) == Some(expected),
-                            None => matches_upload(job, &stored),
-                        };
-                        if !verified {
-                            return Err(UploadError::Conflict);
-                        }
-                        return Ok(Some(DraftRemote::Imap {
-                            folder: folder.clone(),
-                            epoch: *epoch,
-                            uid,
-                        }));
-                    }
-                }
-                Err(MISSING_UID.to_owned().into())
+            // The server confirmed it, and somebody took it away since.
+            if job.appended && job.request.is_some() {
+                return Err(refused(MISSING_UID.into()));
             }
-            Self::Api(api) => {
-                if job.retry {
-                    if let Some(found) = api.find(&id).await? {
-                        if !api.verify(job, &found).await? {
-                            return Err(UploadError::Conflict);
-                        }
-                        return Ok(Some(found));
-                    }
-                    if job.digest.is_some() {
-                        return Err(MISSING_UID.to_owned().into());
-                    }
-                    return Err(UploadError::Conflict);
-                }
-                let (raw, _) = prepare()?;
-                Ok(Some(api.create(raw).await?))
+            // A server may still be busy with an upload whose answer was lost. What it does not
+            // show in the next round and a minute later never arrived.
+            if job.failures < 2 {
+                return Err(DraftError::Unclear(MISSING_UID.into()));
             }
         }
+        let Some(request) = &job.request else { return Ok(None) };
+        if request.account_id != account.id {
+            return Err(refused("草稿账号已变化".into()));
+        }
+        let mime = smtp::build_mime_with_identity(
+            &account.display_name,
+            &account.email,
+            request,
+            true,
+            Some((&id, chrono::Utc::now().timestamp_millis())),
+        )
+        .map_err(refused)?;
+        let raw = mime.formatted();
+        let digest = draft_digest(&raw).ok_or_else(|| refused("无法核对草稿内容".into()))?;
+        db.begin_draft_write(job, &digest).map_err(refused)?;
+        match self {
+            Self::Imap { session, drafts } => {
+                let stored = imap::store_draft(session, drafts, &id, &raw, || db.confirm_imap_append(job)).await?;
+                let uid = stored.ok_or_else(|| refused(MISSING_UID.into()))?;
+                Ok(Some(DraftRemote::Imap { folder: drafts.name.clone(), epoch: drafts.epoch, uid }))
+            }
+            Self::Api(api) => api.create(raw).await.map(Some),
+        }
     }
-    async fn cleanup(&mut self, remote: &DraftRemote) -> Result<(), String> {
-        match (self, remote) {
-            (
-                Self::Imap {
-                    session,
-                    folder,
-                    epoch,
-                },
-                DraftRemote::Imap {
-                    folder: old,
-                    epoch: old_epoch,
-                    uid,
-                },
-            ) => {
+
+    /// Looks for an upload whose answer was lost. Message-ID survives edits in some web
+    /// clients, so only the same content establishes that a message is this version.
+    async fn recover(
+        &mut self,
+        db: &Database,
+        account: &Account,
+        job: &DraftJob,
+        id: &str,
+    ) -> Result<Option<DraftRemote>, DraftError> {
+        let mut ours = Vec::new();
+        let found = match self {
+            Self::Imap { session, drafts } => {
+                let found = imap::draft_uids(session, id).await?;
+                for uid in &found {
+                    if matches_upload(job, &imap::draft_bytes(session, *uid).await?) {
+                        ours.push(DraftRemote::Imap { folder: drafts.name.clone(), epoch: drafts.epoch, uid: *uid });
+                    }
+                }
+                found.len()
+            }
+            Self::Api(api) => {
+                let found = api.find(id).await?;
+                for remote in &found {
+                    if api.verify(job, remote).await? {
+                        ours.push(remote.clone());
+                    }
+                }
+                found.len()
+            }
+        };
+        let Some(newest) = ours.pop() else {
+            return if found == 0 { Ok(None) } else { Err(DraftError::Conflict) };
+        };
+        for copy in &ours {
+            db.discard_draft_copy(&account.id, copy).map_err(DraftError::Refused)?;
+        }
+        Ok(Some(newest))
+    }
+
+    async fn cleanup(&mut self, old: &OldDraft) -> Result<(), DraftError> {
+        match (self, &old.remote) {
+            (Self::Imap { session, drafts }, DraftRemote::Imap { folder, epoch, uid }) => {
                 // A changed epoch invalidates the old UID, including when a
                 // replacement folder happens to reuse the same number.
-                if folder == old && epoch == old_epoch && *uid > 0 {
-                    imap::remove_draft_uid(session, *uid).await?;
+                if *folder == drafts.name && *epoch == drafts.epoch && *uid > 0 {
+                    imap::remove_draft(session, drafts, *uid, old.original).await?;
                 }
                 Ok(())
             }
-            (Self::Api(api), _) => api.remove(remote).await,
-            _ => Err("草稿同步方式已改变".into()),
+            (Self::Api(api), remote) => api.remove(remote, old.original).await,
+            _ => Err(DraftError::Refused("草稿同步方式已改变".into())),
         }
     }
 }
@@ -349,11 +334,22 @@ struct Api<'a> {
     gmail: bool,
 }
 
-fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, DraftError> {
     v.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "服务器未返回草稿版本信息".to_string())
+        .ok_or_else(|| DraftError::Unclear("服务器未返回草稿版本信息".into()))
+}
+
+/// A sign-in that ran out, a busy server and a broken connection say nothing about the draft.
+impl From<reqwest::Error> for DraftError {
+    fn from(error: reqwest::Error) -> Self {
+        let refused = error.status().is_some_and(|status| {
+            status.is_client_error() && !matches!(status.as_u16(), 401 | 403 | 408 | 429)
+        });
+        let text = error.without_url().to_string();
+        if refused { Self::Refused(text) } else { Self::Unclear(text) }
+    }
 }
 
 impl Api<'_> {
@@ -367,26 +363,19 @@ impl Api<'_> {
             request.header("Prefer", r#"IdType="ImmutableId""#)
         }
     }
-    async fn json(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
-        self.authorize(request)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| e.without_url().to_string())?
-            .json()
-            .await
-            .map_err(|e| e.without_url().to_string())
+    async fn json(&self, request: reqwest::RequestBuilder) -> Result<Value, DraftError> {
+        Ok(self.authorize(request).send().await?.error_for_status()?.json().await?)
     }
-    fn graph_version(message: &Value) -> Result<DraftRemote, String> {
+    fn graph_version(message: &Value) -> Result<DraftRemote, DraftError> {
         if message["isDraft"] != true {
-            return Err("服务器未确认 Outlook 草稿".into());
+            return Err(DraftError::Unclear("服务器未确认 Outlook 草稿".into()));
         }
         Ok(DraftRemote::Graph {
             id: field(message, "id")?.into(),
             etag: field(message, "@odata.etag")?.into(),
         })
     }
-    async fn create(&self, raw: Vec<u8>) -> Result<DraftRemote, String> {
+    async fn create(&self, raw: Vec<u8>) -> Result<DraftRemote, DraftError> {
         if self.gmail {
             let draft = self
                 .json(
@@ -410,7 +399,8 @@ impl Api<'_> {
             Self::graph_version(&draft)
         }
     }
-    async fn find(&self, id: &str) -> Result<Option<DraftRemote>, String> {
+    /// The drafts with this Message-ID.
+    async fn find(&self, id: &str) -> Result<Vec<DraftRemote>, DraftError> {
         let (url, key) = if self.gmail {
             (format!("{}/drafts", self.base), "drafts")
         } else {
@@ -430,25 +420,19 @@ impl Api<'_> {
         };
         let result = self.json(query).await?;
         if result["nextPageToken"].is_string() || result["@odata.nextLink"].is_string() {
-            return Err("服务器存在多份相同版本的草稿".into());
+            return Err(DraftError::Refused("服务器存在多份相同版本的草稿".into()));
         }
-        let items = result[key]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        match items {
-            [] => Ok(None),
-            [item] if self.gmail => Ok(Some(DraftRemote::Gmail {
-                id: field(&item["message"], "id")?.into(),
-            })),
-            [item] => Self::graph_version(item).map(Some),
-            _ => Err("服务器存在多份相同版本的草稿".into()),
-        }
+        let items = result[key].as_array().map(Vec::as_slice).unwrap_or_default();
+        items
+            .iter()
+            .map(|item| match self.gmail {
+                true => Ok(DraftRemote::Gmail { id: field(&item["message"], "id")?.into() }),
+                false => Self::graph_version(item),
+            })
+            .collect()
     }
 
-    // Message-ID survives edits in some web clients. Only the MIME bytes of
-    // this exact attempt may establish ownership of a recovered version.
-    async fn verify(&self, job: &DraftJob, remote: &DraftRemote) -> Result<bool, String> {
+    async fn verify(&self, job: &DraftJob, remote: &DraftRemote) -> Result<bool, DraftError> {
         if job.digest.is_none() {
             return Ok(false);
         }
@@ -467,85 +451,75 @@ impl Api<'_> {
             DraftRemote::Graph { id, etag } => {
                 let mut url = self.message_url(id)?;
                 url.path_segments_mut()
-                    .map_err(|_| "无效的草稿路径")?
+                    .map_err(|_| DraftError::Refused("无效的草稿路径".into()))?
                     .push("$value");
                 let response = self
                     .authorize(self.client.get(url).header("If-Match", etag))
                     .send()
-                    .await
-                    .map_err(|e| e.without_url().to_string())?;
+                    .await?;
                 if matches!(response.status().as_u16(), 404 | 412) {
                     return Ok(false);
                 }
-                let bytes = response
-                    .error_for_status()
-                    .map_err(|e| e.without_url().to_string())?
-                    .bytes()
-                    .await
-                    .map_err(|e| e.without_url().to_string())?;
-                if !matches_upload(job, &bytes) {
-                    return Ok(false);
-                }
-                let current = self
-                    .json(
-                        self.client
-                            .get(self.message_url(id)?)
-                            .query(&[("$select", "id,isDraft,changeKey")]),
-                    )
-                    .await?;
-                Ok(Self::graph_version(&current).as_ref() == Ok(remote))
+                let bytes = response.error_for_status()?.bytes().await?;
+                Ok(matches_upload(job, &bytes) && self.is_current(id, remote).await?)
             }
             _ => Ok(false),
         }
     }
 
-    fn message_url(&self, id: &str) -> Result<url::Url, String> {
+    /// Whether nobody changed the Outlook draft since it got this ETag.
+    async fn is_current(&self, id: &str, remote: &DraftRemote) -> Result<bool, DraftError> {
+        let url = self.message_url(id)?;
+        let current = self.json(self.client.get(url).query(&[("$select", "id,isDraft,changeKey")])).await?;
+        Ok(Self::graph_version(&current)? == *remote)
+    }
+
+    fn message_url(&self, id: &str) -> Result<url::Url, DraftError> {
         let path = if self.gmail {
             "messages"
         } else {
             "me/mailFolders/drafts/messages"
         };
-        let mut url =
-            url::Url::parse(&format!("{}/{path}", self.base)).map_err(|e| e.to_string())?;
+        let mut url = url::Url::parse(&format!("{}/{path}", self.base))
+            .map_err(|e| DraftError::Refused(e.to_string()))?;
         url.path_segments_mut()
-            .map_err(|_| "无效的草稿路径")?
+            .map_err(|_| DraftError::Refused("无效的草稿路径".into()))?
             .push(id);
         Ok(url)
     }
 
-    async fn remove(&self, remote: &DraftRemote) -> Result<(), String> {
+    async fn remove(&self, remote: &DraftRemote, original: bool) -> Result<(), DraftError> {
+        let bad_path = || DraftError::Refused("无效的草稿路径".into());
         let delete = match remote {
             DraftRemote::Gmail { id } if self.gmail => {
                 // A web save reuses the draft envelope but replaces its message.
                 // Target only the immutable old message, even if a save races us.
                 let mut url = self.message_url(id)?;
-                url.path_segments_mut()
-                    .map_err(|_| "无效的草稿路径")?
-                    .push("trash");
+                url.path_segments_mut().map_err(|_| bad_path())?.push("trash");
                 self.client.post(url).header("Content-Length", 0)
             }
-            DraftRemote::Graph { id, etag } if !self.gmail => {
-                if etag.is_empty() {
-                    return Ok(());
+            DraftRemote::Graph { etag, .. } if !self.gmail && etag.is_empty() => return Ok(()),
+            DraftRemote::Graph { id, .. } if !self.gmail && original => {
+                // Outlook erases what is deleted. Moving does not look at the ETag.
+                match self.is_current(id, remote).await {
+                    Ok(true) => {}
+                    Ok(false) | Err(DraftError::Refused(_)) => return Ok(()),
+                    Err(error) => return Err(error),
                 }
-                self.client
-                    .delete(self.message_url(id)?)
-                    .header("If-Match", etag)
+                let mut url = self.message_url(id)?;
+                url.path_segments_mut().map_err(|_| bad_path())?.push("move");
+                self.client.post(url).json(&json!({"destinationId": "deleteditems"}))
             }
-            _ => return Err("草稿同步方式已改变".into()),
+            DraftRemote::Graph { id, etag } if !self.gmail => {
+                self.client.delete(self.message_url(id)?).header("If-Match", etag)
+            }
+            _ => return Err(DraftError::Refused("草稿同步方式已改变".into())),
         };
-        let result = self
-            .authorize(delete)
-            .send()
-            .await
-            .map_err(|e| e.without_url().to_string())?;
-        if matches!(result.status().as_u16(), 404 | 410 | 412) {
-            return Ok(());
+        let result = self.authorize(delete).send().await?;
+        if !matches!(result.status().as_u16(), 404 | 410 | 412) {
+            result.error_for_status()?;
         }
-        result
-            .error_for_status()
-            .map(|_| ())
-            .map_err(|e| e.without_url().to_string())
+        Ok(())
     }
 }
 

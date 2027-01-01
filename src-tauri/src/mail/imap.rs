@@ -669,6 +669,10 @@ async fn sync_folder(
             }
         }
     }
+    if folder.role == "drafts" {
+        // Otherwise every round downloads them again, and the queue turns them away again.
+        outside.extend(db.held_drafts(account_id, &folder.remote_name, epoch)?);
+    }
     let missing: Vec<u32> = present.iter().rev().copied()
         .filter(|id| legacy.contains(id) || (!known.contains_key(id) && !outside.contains(id))).collect();
     let mut stored = 0;
@@ -1897,7 +1901,45 @@ fn encode_mutf7(name: &str) -> String {
     encoded
 }
 
-pub(super) async fn draft_folder(session: &mut ImapSession, db: &Database, account: &str) -> Result<(String, i64), String> {
+/// Why a draft or an old version of one stays in the queue.
+pub(super) enum DraftError {
+    /// The server keeps another text under the name of this version.
+    Conflict,
+    /// The server said no.
+    Refused(String),
+    /// It may have arrived. Only a later look at the folder can tell.
+    Unclear(String),
+    /// A transport failure makes the rest of this IMAP connection unsafe.
+    Connection(String),
+}
+
+impl From<async_imap::error::Error> for DraftError {
+    fn from(error: async_imap::error::Error) -> Self {
+        use async_imap::error::Error::{Bad, No};
+        let text = error.to_string();
+        if matches!(error, No(_) | Bad(_)) { Self::Refused(text) } else { Self::Connection(text) }
+    }
+}
+
+/// Errors of the reading commands come as text. Reading again costs little, so they count as
+/// a broken connection.
+impl From<String> for DraftError {
+    fn from(error: String) -> Self {
+        Self::Connection(error)
+    }
+}
+
+/// The one folder of the server that holds drafts, selected.
+pub(super) struct DraftsFolder {
+    pub name: String,
+    pub epoch: i64,
+    /// Every message stored from now on gets this number or a higher one.
+    next: Option<u32>,
+    trash: Option<String>,
+}
+
+/// `None` when the server lists no folder for drafts, or several of which none is marked.
+pub(super) async fn drafts_folder(session: &mut ImapSession, db: &Database, account: &str) -> Result<Option<DraftsFolder>, String> {
     let mut folders = list_remote_folders(session).await?;
     if !folders.iter().any(|f| f.role == "drafts" || infer_folder_role(&f.decoded_name, &[]) == "drafts") {
         // New IMAP mailboxes may contain only INBOX. Re-list even if a second
@@ -1905,48 +1947,92 @@ pub(super) async fn draft_folder(session: &mut ImapSession, db: &Database, accou
         let _ = session.create("Drafts").await;
         folders = list_remote_folders(session).await?;
     }
-    let mut drafts = folders.iter().filter(|f| f.role == "drafts");
-    let folder = drafts.next().ok_or("服务器未列出草稿箱，草稿已保存在本机")?;
-    if drafts.next().is_some() {
-        return Err("无法确认唯一的服务器草稿箱，草稿已保存在本机".into());
-    }
+    let only = |role: &str| {
+        let mut all = folders.iter().filter(|f| f.role == role);
+        all.next().filter(|_| all.next().is_none())
+    };
+    let Some(folder) = only("drafts") else { return Ok(None) };
     let selected = session.select(&folder.remote_name).await.map_err(|e| e.to_string())?;
     let epoch = selected.uid_validity.filter(|v| *v > 0).ok_or(CHANGED_FOLDER)?;
     db.upsert_folder(account, &folder.display_name(), &folder.remote_name, "drafts", None, 5)?;
-    Ok((folder.remote_name.clone(), i64::from(epoch)))
+    Ok(Some(DraftsFolder {
+        name: folder.remote_name.clone(),
+        epoch: i64::from(epoch),
+        next: selected.uid_next,
+        trash: only("trash").map(|f| f.remote_name.clone()),
+    }))
 }
 
-pub(super) async fn draft_uid(session: &mut ImapSession, id: &str) -> Result<Option<u32>, String> {
-    let query = format!(r#"HEADER Message-ID "{id}""#);
-    let matches = checked_uid_search(session, &query).await?.unwrap_or_default();
-    let mut found = None;
-    for uid in matches {
-        if matches_message_id(session, uid, id).await? && found.replace(uid).is_some() {
-            return Err("服务器存在多份相同版本的草稿".into());
-        }
-    }
-    if found.is_some() { return Ok(found); }
-    // Some servers do not index newly appended drafts immediately, or do
-    // not implement HEADER search. Read headers without setting Seen.
-    let mut duplicate = false;
-    let query = "UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])";
-    let ok = checked_mail_command(session, query, |response| {
+/// What the header of a message says: its Message-ID, its subject and its date.
+type DraftLabel = (Option<String>, Option<String>, Option<String>);
+
+fn draft_label(raw: &[u8]) -> DraftLabel {
+    let Some(message) = MessageParser::default().parse_headers(raw) else { return Default::default() };
+    let date = message.date().map(|date| date.to_rfc3339());
+    (message.message_id().map(str::to_owned), message.subject().map(str::to_owned), date)
+}
+
+/// The labels of the messages from `first` on, read without setting Seen.
+async fn draft_labels(session: &mut ImapSession, first: u32) -> Result<Vec<(u32, DraftLabel)>, String> {
+    let mut labels = Vec::new();
+    let query = format!("UID FETCH {first}:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT DATE)])");
+    let ok = checked_mail_command(session, &query, |response| {
         let Response::Fetch(_, attrs) = response else { return };
         let uid = attrs.iter().find_map(|a| match a {
-            AttributeValue::Uid(uid) if *uid > 0 => Some(*uid),
+            // `*` is the last message, even when its number is lower.
+            AttributeValue::Uid(uid) if *uid >= first => Some(*uid),
             _ => None,
         });
         let Some(uid) = uid else { return };
         for attr in attrs {
-            if let AttributeValue::BodySection { data: Some(body), .. } = attr {
-                if MessageParser::default().parse(body.as_ref()).is_some_and(|m| m.message_id() == Some(id.trim_matches(['<','>']))) {
-                    duplicate |= found.replace(uid).is_some_and(|other| other != uid);
-                }
+            if let AttributeValue::BodySection { data: Some(header), .. } = attr {
+                labels.push((uid, draft_label(header)));
             }
         }
     }).await?;
-    if !ok || duplicate { return Err("无法核对唯一的服务器草稿".into()); }
+    if !ok { return Err("服务器拒绝读取草稿箱".into()); }
+    Ok(labels)
+}
+
+/// The messages of the selected folder with this Message-ID, oldest first.
+pub(super) async fn draft_uids(session: &mut ImapSession, id: &str) -> Result<Vec<u32>, String> {
+    let query = format!(r#"HEADER Message-ID "{id}""#);
+    let mut found = Vec::new();
+    for uid in checked_uid_search(session, &query).await?.unwrap_or_default() {
+        if matches_message_id(session, uid, id).await? { found.push(uid); }
+    }
+    if found.is_empty() {
+        // Some servers do not index newly appended drafts immediately, or do
+        // not implement HEADER search.
+        let id = id.trim_matches(['<', '>']);
+        found.extend(draft_labels(session, 1).await?.into_iter().filter(|(_, (of, ..))| of.as_deref() == Some(id)).map(|(uid, _)| uid));
+    }
+    found.sort_unstable();
+    found.dedup();
     Ok(found)
+}
+
+/// Stores a draft and returns its number, or `None` when the server does not show it.
+pub(super) async fn store_draft(
+    session: &mut ImapSession, drafts: &mut DraftsFolder, id: &str, raw: &[u8], stored: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<u32>, DraftError> {
+    session.append(drafts.name.as_str(), Some(r"(\Seen \Draft)"), None, raw).await?;
+    stored().map_err(DraftError::Refused)?;
+    for delay in [0, 200, 800] {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        let mut found = draft_uids(session, id).await?;
+        if let (Some(next), []) = (drafts.next, found.as_slice()) {
+            // Some servers give every message they store a Message-ID of their own.
+            let (_, subject, date) = draft_label(raw);
+            found = draft_labels(session, next).await?.into_iter()
+                .filter(|(_, label)| (&label.1, &label.2) == (&subject, &date)).map(|(uid, _)| uid).collect();
+        }
+        if let [uid] = found[..] {
+            drafts.next = uid.checked_add(1);
+            return Ok(Some(uid));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) async fn draft_bytes(session: &mut ImapSession, uid: u32) -> Result<Vec<u8>,String> {
@@ -1964,20 +2050,60 @@ pub(super) async fn draft_bytes(session: &mut ImapSession, uid: u32) -> Result<V
     raw.ok_or_else(|| "服务器尚未返回新草稿的编号".into())
 }
 
-pub(super) async fn remove_draft_uid(session: &mut ImapSession, uid: u32) -> Result<(),String> {
-    let caps = session.capabilities().await.map_err(|e| e.to_string())?;
-    if !(caps.has_str("UIDPLUS") || caps.has_str("IMAP4rev2")) {
-        if caps.has_str("MOVE") {
-            let folders = list_remote_folders(session).await?;
-            let trash: Vec<_> = folders.iter().filter(|f| f.role == "trash").collect();
-            if let [folder] = trash.as_slice() {
-                let cmd = format!("UID MOVE {uid} {}", quoted_mailbox(&folder.remote_name)?);
-                return session.run_command_and_check_ok(&cmd).await.map_err(|e| e.to_string());
-            }
+/// Takes an old version of a draft off the server. One that was begun elsewhere (`original`)
+/// stays in the trash, a version that Waft stored itself is erased.
+pub(super) async fn remove_draft(
+    session: &mut ImapSession, drafts: &mut DraftsFolder, uid: u32, original: bool,
+) -> Result<(), DraftError> {
+    let caps = session.capabilities().await?;
+    let has = |name: &str| caps.has_str(name) || caps.has_str("IMAP4rev2");
+    let (moves, uidplus) = (has("MOVE"), has("UIDPLUS"));
+    // Gmail files what is deleted from its Drafts in the trash or in All Mail, one copy for
+    // every version. Only what is deleted from the trash is gone.
+    let through_trash = caps.has_str("X-GM-EXT-1") && (moves || uidplus);
+    if original || through_trash {
+        let Some(trash) = drafts.trash.clone() else {
+            // Without a trash there is no safe place for it. Two drafts are better than none.
+            return if original { Ok(()) } else { erase_draft(session, uid, uidplus).await };
+        };
+        let set = uid.to_string();
+        if checked_uid_search(session, &format!("UID {set}")).await?.is_some_and(|here| here.is_empty()) {
+            return Ok(());
         }
-        return Err("服务器不支持单独清理旧草稿，请在网页邮箱核对".into());
+        if !moves && !uidplus {
+            session.run_command_and_check_ok(&format!("UID COPY {uid} {}", quoted_mailbox(&trash)?)).await?;
+            return erase_draft(session, uid, false).await;
+        }
+        let mode = if moves { MoveMode::Native } else { MoveMode::CopyWithUidPlus };
+        let copies = move_uids(session, &set, &trash, mode).await?;
+        if let Some((epoch, copy)) = copies.get(&uid).copied().filter(|_| !original) {
+            let selected = session.select(&trash).await?;
+            if selected.uid_validity == Some(epoch) {
+                erase_draft(session, copy, uidplus).await?;
+            }
+            let selected = session.select(&drafts.name).await?;
+            if selected.uid_validity.map(i64::from) != Some(drafts.epoch) {
+                return Err(DraftError::Connection(CHANGED_FOLDER.into()));
+            }
+            drafts.next = selected.uid_next;
+        }
+        return Ok(());
     }
-    expunge_one(session, uid).await
+    erase_draft(session, uid, uidplus).await
+}
+
+async fn erase_draft(session: &mut ImapSession, uid: u32, uidplus: bool) -> Result<(), DraftError> {
+    session.run_command_and_check_ok(&format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)")).await?;
+    if uidplus {
+        return Ok(session.run_command_and_check_ok(&format!("UID EXPUNGE {uid}")).await?);
+    }
+    // A plain EXPUNGE also removes what another client flagged.
+    let flagged = checked_uid_search(session, "DELETED").await?
+        .ok_or_else(|| DraftError::Refused("服务器拒绝核对待清理的草稿".into()))?;
+    if flagged.iter().any(|other| *other != uid) {
+        return Err(DraftError::Refused("服务器不支持单独清理旧草稿，请在网页邮箱核对".into()));
+    }
+    Ok(session.run_command_and_check_ok("EXPUNGE").await?)
 }
 
 pub(crate) async fn purge_uid(session: &mut ImapSession, remote: &str, validity: i64, uid: u32) -> Result<(), String> {

@@ -544,15 +544,23 @@ async fn a_watcher_that_ends_by_itself_is_not_started_again() {
     assert_eq!(starts.into_inner(), 1);
 }
 
+/// How long typing has to rest before a draft goes up. Every upload carries all files again,
+/// so a letter with heavy ones waits longer.
+fn upload_pause(req: &ComposeRequest) -> Duration {
+    let size = |file: &crate::models::ComposeAttachment| file.size.unwrap_or(0).max(file.data_base64.len() as i64);
+    let heavy = req.attachments.iter().map(size).sum::<i64>() / 100_000;
+    Duration::from_secs(15 + heavy.clamp(0, 285) as u64)
+}
+
 /// Keep keystrokes durable locally. Only the latest pause in this editor
 /// may release the upload, even if an unrelated sync runs in the meantime.
 pub(crate) fn autosave_draft(app: &AppHandle, db: &Database, req: ComposeRequest) -> Result<String, String> {
-    let account = req.account_id.clone();
+    let (account, pause) = (req.account_id.clone(), upload_pause(&req));
     let token = uuid::Uuid::new_v4();
     let id = crate::commands::persist_draft_checked(db, req, None, DraftWrite::Autosave(token))?;
     let (app, db, draft) = (app.clone(), db.clone(), id.clone());
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(pause).await;
         match db.release_autosave(&draft, token) {
             Ok(true) => schedule_follow_up(&app, &db, &account, false),
             Ok(false) => (),
@@ -909,14 +917,7 @@ pub(crate) async fn drain_pending_ops(
         // on this session before pulling the intermediate folder contents.
         drain_batch(db, account, secret, session, &mut moves, ops, &mut progress).await?;
     }
-    match tokio::time::timeout(Duration::from_secs(180), super::drafts::drain(db, account, secret, session)).await {
-        Ok(Ok(())) => Ok(()),
-        result => {
-            // A timeout or interrupted literal leaves the IMAP command stream ambiguous.
-            session.take();
-            result.unwrap_or_else(|_| Err("草稿同步超时，稍后重试".into()))
-        }
-    }
+    super::drafts::drain(db, account, secret, session).await
 }
 
 fn merge_flag_write(batch: &mut MutationOpPayload, next: MutationOpPayload) -> bool {
