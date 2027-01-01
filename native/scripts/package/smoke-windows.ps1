@@ -11,9 +11,10 @@
 # current installer replaces a lower-version test installation with the native updater's arguments
 # (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
 # one uninstall entry and both data directories as they were, and start the app again; then the
-# uninstaller runs and everything it registered must be gone. Before all that, another account
-# installs and updates a copy in Program Files without administrator rights, which the installer
-# has to ask for. Screenshots go to OUT.
+# uninstaller runs and everything it registered must be gone. The app runs when the update starts
+# and another program reads its file: the installer must end the app and leave the other one alone.
+# Before all that, another account installs and updates a copy in Program Files without
+# administrator rights, which the installer has to ask for. Screenshots go to OUT.
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$OutputDirectory
@@ -177,7 +178,8 @@ function Confirm-ProtectedFolder([string]$OldInstaller) {
     $restart = Join-Path ([IO.Path]::GetTempPath()) "waft-native-protected-$id"
     # The other account may not read the runner's own folders.
     $shared = Join-Path $env:PUBLIC "waft-smoke-$id"
-    $setups = { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$shared\", [StringComparison]::OrdinalIgnoreCase) } }
+    # A process that ends while it is looked at has no path any more.
+    $setups = { Get-Process | Where-Object { "$($_.Path)".StartsWith("$shared\", [StringComparison]::OrdinalIgnoreCase) } }
     $account = $null
     try {
         New-Item -ItemType Directory -Path $shared | Out-Null
@@ -216,8 +218,13 @@ function Confirm-ProtectedFolder([string]$OldInstaller) {
             throw 'Without the rights the installer went on, or started itself again.'
         }
 
+        $running = Start-As $account $exe "--data-dir `"$shared\running`""
+        $null = $running.Handle
+        Start-Sleep -Seconds 5
+        if ($running.HasExited) { throw 'The app in Program Files ended before its update.' }
         [void](Start-As $account $new "/P /UPDATE /R /ARGS --data-dir `"$restart`"")
         & $finish $version
+        if (!$running.HasExited) { throw 'The update in Program Files left the old copy running.' }
         if ((Get-FileHash -LiteralPath $exe).Hash -eq $before) { throw "The copy in $folder was not replaced." }
         $accountHome = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.Sid)" -Name ProfileImagePath
         $elsewhere = Join-Path $accountHome "AppData\Local\$product\waftmail-native.exe"
@@ -250,6 +257,18 @@ function Wait-Window([string]$Shot, [string[]]$Arguments) {
     $launch = @{ FilePath = $binary; PassThru = $true; RedirectStandardOutput = $log; RedirectStandardError = $errorLog }
     if ($Arguments.Count -gt 0) { $launch.ArgumentList = $Arguments }
     Confirm-Window $Shot (Start-Process @launch) $errorLog
+}
+
+# A program that only reads the given file, as a virus scanner may: nobody can write the file for
+# ten seconds, then it lets go and stays.
+function Start-Reader([string]$File) {
+    $opened = Join-Path $work 'reader-opened'
+    $read = "`$f = [IO.File]::Open('$File', 'Open', 'Read', 'Read'); Set-Content '$opened' 1; Start-Sleep 10; `$f.Dispose(); Start-Sleep 1200"
+    $reader = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', "`"$read`"" -WindowStyle Hidden -PassThru
+    $null = $reader.Handle
+    for ($i = 0; $i -lt 120 -and !(Test-Path -LiteralPath $opened); $i++) { Start-Sleep -Milliseconds 250 }
+    if (!(Test-Path -LiteralPath $opened)) { throw "Nobody reads $File." }
+    return $reader
 }
 
 # Waits for the process's window, takes a screenshot of it, then stops the process.
@@ -362,6 +381,8 @@ function Confirm-Window([string]$Shot, [Diagnostics.Process]$process, [string]$e
 
 $data = Join-Path ([IO.Path]::GetTempPath()) "waft-native-data-$([guid]::NewGuid().ToString('N'))"
 $restartData = $null
+$runningData = $null
+$reader = $null
 $updaterDir = $null
 $work = Join-Path $env:RUNNER_TEMP "wu-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 try {
@@ -460,9 +481,18 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $downloaded -PathType Leaf)) {
         throw 'The updater test did not stage and verify the NSIS installer.'
     }
+    $runningData = Join-Path ([IO.Path]::GetTempPath()) "waft-native-running-$([guid]::NewGuid().ToString('N'))"
+    $running = Start-Process -FilePath $binary -ArgumentList '--data-dir', ('"{0}"' -f $runningData) -PassThru
+    $null = $running.Handle
+    for ($i = 0; $i -lt 180 -and !$running.HasExited -and $running.MainWindowTitle -ne 'Waft'; $i++) { Start-Sleep -Milliseconds 500; $running.Refresh() }
+    if ($running.HasExited -or $running.MainWindowTitle -ne 'Waft') { throw 'The app to be updated did not show its window.' }
+    $reader = Start-Reader $binary
     # Only the installer is waited for (not Start-Process -Wait, which also waits for the app it starts).
     $code = Invoke-Setup 'update' $downloaded "/P /UPDATE /R /ARGS --data-dir `"$restartData`""
     if ($code -ne 0) { throw "The update failed (exit code $code)." }
+    if (!$running.HasExited) { throw 'The update left the old copy running.' }
+    if ($reader.HasExited) { throw 'The update ended a program that only read the app''s file.' }
+    Write-Host 'Verified that the update ends the app and leaves a program that reads its file alone.'
     if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         throw "The update did not leave waftmail-native.exe and uninstall.exe in $installDir."
     }
@@ -510,6 +540,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     Write-Host 'Verified the update over the installation: one uninstall entry, data untouched, started again with its arguments and on the same data.'
 } finally {
     try {
+        if ($reader -and !$reader.HasExited) { $reader.Kill(); [void]$reader.WaitForExit(10000) }
         # Whatever still runs from the installation (the copy the update started, on a failure):
         # only processes of exactly the installed binary's path.
         Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | ForEach-Object {
@@ -528,6 +559,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     } finally {
         Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
         if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($runningData) { Remove-Item -LiteralPath $runningData -Recurse -Force -ErrorAction SilentlyContinue }
         if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }

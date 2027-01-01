@@ -4,6 +4,7 @@
 ; Local change: .onInit must never show the language chooser on an update.
 ; Keep the interactive selector and all other stock pages when updating this file.
 ; Local change: EnsureInstallDirWritable asks for elevation when the install folder needs it (#153).
+; Local change: an update closes the app alone, not every program that has its file open.
 
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -137,6 +138,92 @@ Var VersionCompareResult
 
 ; Functions built on top of the macros above
 !include "shortcuts.nsh"
+
+; CheckIfAppIsRunning (process.nsh) hands the app's file to Restart Manager with this macro, and
+; Restart Manager then ends every program that has the file open. That may be one that only reads
+; it at that moment: a virus scanner, a backup, or the agent without which a hosted CI machine is
+; lost (docs/native-rewrite/06-platform-ci.md). One it may not end makes it give up the update.
+; This version hands over the programs that run from the file instead.
+!if ${NSIS_PTR_SIZE} <> 4
+  !error "The structures below are those of a 32-bit installer."
+!endif
+!macroundef RestartManager_RegisterFile
+!macro RestartManager_RegisterFile handle path
+  Push $1 ; a session that is only asked who has the file open
+  Push $2 ; how many programs do
+  Push $3 ; their entries: room for 64 RM_PROCESS_INFO of 668 bytes, each beginning with the id
+  Push $4 ; a snapshot of all processes
+  Push $5 ; one of them, a PROCESSENTRY32W of 556 bytes
+  Push $6 ; its id
+  Push $7 ; its file name, then the entry of $3 that is compared with it
+  Push $8 ; counts those entries
+
+  StrCpy $2 0
+  System::Alloc 42752
+  Pop $3
+  !insertmacro RestartManager_StartSession $1
+  ${If} $1 != ""
+    System::Call 'RSTRTMGR::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)' "${path}"
+    System::Call 'RSTRTMGR::RmGetList(i r1, *i .r4, *i 64 r2, p r3, *i .r4) i .r0'
+    ${IfThen} $0 <> 0 ${|} StrCpy $2 0 ${|}
+    !insertmacro RestartManager_EndSession $1
+  ${EndIf}
+
+  System::Alloc 556
+  Pop $5
+  System::Call '*$5(i 556)'
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p .r4'
+  System::Call 'kernel32::Process32FirstW(p r4, p r5) i .r0'
+  ${DoWhile} $0 <> 0
+    System::Call '*$5(i, i, i .r6, p, i, i, i, i, i, &w260 .r7)'
+    ${If} $7 == "${MAINBINARYNAME}.exe"
+      StrCpy $7 $3
+      ${For} $8 1 $2
+        System::Call '*$7(i .r0)'
+        ${If} $0 = $6
+          System::Call 'RSTRTMGR::RmRegisterResources(i ${handle}, i 0, p 0, i 1, p r7, i 0, p 0)'
+        ${EndIf}
+        IntOp $7 $7 + 668
+      ${Next}
+    ${EndIf}
+    System::Call 'kernel32::Process32NextW(p r4, p r5) i .r0'
+  ${Loop}
+  System::Call 'kernel32::CloseHandle(p r4)'
+  System::Free $5
+  System::Free $3
+
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  StrCpy $0 0
+!macroend
+
+; A program that reads the app's file is soon done with it. Waits for that, at most 20 seconds,
+; before the file is replaced or deleted.
+!macro WaitForAppFile path
+  Push $0
+  Push $1
+  ${For} $1 1 100
+    ${IfNot} ${FileExists} "${path}"
+      ${ExitFor}
+    ${EndIf}
+    ClearErrors
+    FileOpen $0 "${path}" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ${ExitFor}
+    ${EndIf}
+    Sleep 200
+  ${Next}
+  ClearErrors
+  Pop $1
+  Pop $0
+!macroend
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -444,6 +531,7 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro WaitForAppFile "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -598,6 +686,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro WaitForAppFile "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
