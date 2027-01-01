@@ -128,6 +128,8 @@ pub(crate) struct DetailState {
     /// The conversation just opened by the user, to mark read once it is read
     /// (`markReadOnOpen`; not one opened by a refresh or in place of one moved away).
     pub mark_on_open: Option<String>,
+    /// It was marked read, and the unread counts haven't been read since.
+    marked: bool,
     /// For `--demo list-reader-loading`: no read ever comes back (the fixture's
     /// `get_thread_detail` that never resolves), whatever asks again.
     hold: bool,
@@ -200,6 +202,7 @@ impl DetailState {
             delay: None,
             delayed_reply: None,
             mark_on_open: None,
+            marked: false,
             hold: false,
         }
     }
@@ -304,8 +307,17 @@ impl WaftApp {
             return;
         }
         self.note_marked_read(id);
-        if let Err(e) = self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
-            eprintln!("[waftmail-native] could not mark {id} read: {e}");
+        match self.mailbox.apply(&[id.to_owned()], ThreadAction::Read, self.folder) {
+            Ok(()) => self.detail.marked = true,
+            Err(e) => eprintln!("[waftmail-native] could not mark {id} read: {e}"),
+        }
+    }
+
+    /// Opening a mail that was unread changes the numbers of every label it is under, and only
+    /// the database knows which those are.
+    pub(super) fn recount_marked(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.detail.marked) {
+            self.read_mailbox_lists(true, true, cx);
         }
     }
 
@@ -329,6 +341,7 @@ impl WaftApp {
             Ok(Some(detail)) => {
                 self.opened(&detail);
                 self.mark_opened(&read.thread_id, Some(detail.summary.is_unread));
+                self.recount_marked(cx);
                 if cacheable {
                     self.detail.cache.put(detail.clone());
                     self.prefetch_neighbours(&read.thread_id, read.spam, cx);

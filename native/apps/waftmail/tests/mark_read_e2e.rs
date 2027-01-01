@@ -1,9 +1,10 @@
 //! 全部已读 end to end against two loopback IMAP servers: the app is started on a new data
 //! directory with `--demo mark-read-e2e` (src/app/mark_read_e2e.rs), which adds an account on
 //! each and presses 全部已读 in one scope after another (A's Inbox, its 撤销, A's label
-//! "Projects", the Inbox of both, then again with nothing left). After each step it waits until
-//! the change has been sent and asks this test, which checks the \Seen flag of every message
-//! on both servers: exactly that scope changed, nothing else.
+//! "Projects", the Inbox of both, then again with nothing left). At last it opens the mail of
+//! B's label one by one and watches the number beside it. After each step it waits until the
+//! change has been sent and asks this test, which checks the \Seen flag of every message on both
+//! servers: exactly that scope changed, nothing else.
 //!
 //! Nothing leaves the machine: the servers listen on 127.0.0.1 with a certificate authority
 //! made for this run, which only this test build trusts (`SSL_CERT_FILE`); the passwords stay in
@@ -75,10 +76,10 @@ fn expected(step: &str, tag: &str) -> BTreeMap<String, bool> {
     let a = tag == "A";
     let inbox_read = match step {
         "account-inbox" => a,
-        "unified" | "nothing" => true,
+        "unified" | "nothing" | "opened" => true,
         _ => false,
     };
-    let projects_read = a && matches!(step, "label" | "unified" | "nothing");
+    let projects_read = step == "opened" || (a && matches!(step, "label" | "unified" | "nothing"));
     let mut out = BTreeMap::new();
     for n in 1..=3 {
         out.insert(format!("INBOX/{tag} inbox {n}"), inbox_read);
@@ -183,7 +184,7 @@ fn mark_all_read_reaches_the_servers_for_exactly_its_scope() {
         panic!("{e}\n{log:#?}");
     }
     assert!(status.success(), "{status}: {log:#?}");
-    assert_eq!(checked, ["start", "account-inbox", "undo", "label", "unified", "nothing"]);
+    assert_eq!(checked, ["start", "account-inbox", "undo", "label", "unified", "nothing", "opened"]);
     for toast in ["已将 3 个会话标为已读", "已将 2 个会话标为已读", "已将 6 个会话标为已读", "没有未读邮件"] {
         assert!(log.iter().any(|l| l == &format!("[mark-read-e2e] toast: {toast}")), "{toast}: {log:#?}");
     }
