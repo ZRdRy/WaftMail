@@ -49,8 +49,7 @@ struct AIService: Identifiable {
     var model = ""
     var address = ""
     private var saved: AiConfig?
-    /// What was typed for a service of the user's own, while others are looked at.
-    @ObservationIgnored private var own = (address: "", model: "")
+    @ObservationIgnored private var profiles: [String: AiProviderConfig] = [:]
 
     override func read() async throws -> () -> Void {
         let config = try await app.core.aiConfig()
@@ -59,7 +58,10 @@ struct AIService: Identifiable {
             service = .with(config.providerPreset)
             address = config.baseUrl
             model = config.model
-            if service.address.isEmpty { own = (address, model) }
+            profiles = config.providerConfigs ?? [:]
+            profiles[service.id] = AiProviderConfig(
+                baseUrl: address, model: model, extraBody: config.extraBody, thinkingEnabled: config.thinkingEnabled
+            )
             revert()
         }
     }
@@ -84,7 +86,9 @@ struct AIService: Identifiable {
 
     private func request(key: String?) -> SaveAiConfigRequest {
         SaveAiConfigRequest(
-            enabled: isOn, providerPreset: service.id, baseUrl: address, model: model, autoAnalyzePhishing: reviewsMail, apiKey: key
+            enabled: isOn, providerPreset: service.id, baseUrl: address, model: model, autoAnalyzePhishing: reviewsMail, apiKey: key,
+            extraBody: profiles[service.id]?.extraBody,
+            thinkingEnabled: profiles[service.id]?.thinkingEnabled ?? false
         )
     }
 
@@ -93,6 +97,8 @@ struct AIService: Identifiable {
         // Until the address of the new service is filled in, the one kept so far stays.
         if !canSave, let saved {
             (request.providerPreset, request.baseUrl, request.model) = (saved.providerPreset, saved.baseUrl, saved.model)
+            request.extraBody = saved.extraBody
+            request.thinkingEnabled = saved.thinkingEnabled
         }
         return { [app] in self.saved = try await app.core.saveAIConfig(request) }
     }
@@ -124,10 +130,15 @@ struct AIService: Identifiable {
 
     func choose(_ id: String) {
         guard id != service.id else { return }
-        if service.address.isEmpty { own = (address, model) }
+        let current = profiles[service.id]
+        profiles[service.id] = AiProviderConfig(
+            baseUrl: address, model: model, extraBody: current?.extraBody, thinkingEnabled: current?.thinkingEnabled
+        )
         forgetTries()
         service = .with(id)
-        (address, model) = service.address.isEmpty ? own : (service.address, service.model)
+        let profile = profiles[service.id]
+        address = profile?.baseUrl ?? service.address
+        model = profile?.model ?? service.model
         if canSave { storeSwitch() }
     }
 }

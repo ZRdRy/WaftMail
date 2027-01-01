@@ -93,6 +93,7 @@ impl WaftApp {
             model: "deepseek-flash".into(),
             auto_analyze_phishing: false,
             has_api_key: ready,
+            ..Default::default()
         });
         if ready {
             self.change_setting(Change::AutoExtractTodos(true), cx);

@@ -369,6 +369,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, imap: u16, s
                     model: "review-model".into(),
                     auto_analyze_phishing: false,
                     api_key: Some(REVIEW_KEY.into()),
+                    extra_body: None,
+                    thinking_enabled: Some(false),
                 },
                 cx,
             )

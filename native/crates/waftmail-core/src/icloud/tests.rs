@@ -446,6 +446,7 @@ impl Computer {
             model: model.into(),
             auto_analyze_phishing: false,
             has_api_key: key.is_some(),
+            ..Default::default()
         };
         self.db.save_ai_config(&config).unwrap();
     }
@@ -1038,6 +1039,23 @@ fn templates_keep_their_order_and_a_list_that_cannot_be_read_is_not_a_removal() 
     assert_eq!(mac.sync().contents.long_templates, ["Poster"]);
     phone.sync();
     assert_eq!((mac.templates().len(), phone.templates().len()), (2, 1));
+    assert_settled(&icloud, &[&mac, &phone]);
+}
+
+#[test]
+fn an_inactive_ai_profile_stays_on_its_device() {
+    let icloud = Dir::new();
+    let (mac, phone) = (Computer::new("mac", &icloud), Computer::new("iphone", &icloud));
+    mac.use_assistant("http://localhost:11434/v1", "local-model", None);
+    mac.use_assistant(DEEPSEEK, "deepseek-flash", Some("sk-1"));
+    mac.join();
+    phone.join();
+    assert_eq!(mac.db.read_ai_config().unwrap().provider_configs["custom"].model, "local-model");
+    let shared = phone.db.read_ai_config().unwrap();
+    assert_eq!(shared.model, "deepseek-flash");
+    assert!(shared.provider_configs.is_empty());
+    let shelf = icloud.shelf("ai");
+    assert!(shelf["assistant"].value.as_ref().unwrap()["config"].get("providerConfigs").is_none());
     assert_settled(&icloud, &[&mac, &phone]);
 }
 

@@ -4125,19 +4125,39 @@ impl Database {
             .and_then(|stored| serde_json::from_str(&stored).ok())
             .unwrap_or_default();
         cfg.model = crate::ai::current_model(&cfg.base_url, &cfg.model).to_string();
+        for profile in cfg.provider_configs.values_mut() {
+            profile.model = crate::ai::current_model(&profile.base_url, &profile.model).to_string();
+        }
         Ok(cfg)
     }
 
     pub fn save_ai_config(&self, config: &AiConfig) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let json = serde_json::to_string(config).map_err(|e| e.to_string())?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let previous: Option<String> = tx
+            .query_row("SELECT value_json FROM kv_settings WHERE key = 'ai_config'", [], |row| row.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        // Only the active provider is shared between devices. Keep the other local
+        // profiles in this transaction, including the first switch from a legacy record.
+        let mut saved = config.clone();
+        saved.provider_configs.clear();
+        if let Some(mut previous) = previous.and_then(|raw| serde_json::from_str::<AiConfig>(&raw).ok()) {
+            if previous.provider_preset != saved.provider_preset {
+                let profile = previous.provider_config();
+                previous.provider_configs.insert(previous.provider_preset, profile);
+            }
+            previous.provider_configs.remove(&saved.provider_preset);
+            saved.provider_configs = previous.provider_configs;
+        }
+        let json = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+        tx.execute(
             "INSERT INTO kv_settings (key, value_json) VALUES ('ai_config', ?1)
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             params![json],
         )
         .map_err(|e| e.to_string())?;
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn get_translation_config(&self) -> Result<TranslationConfig, String> {

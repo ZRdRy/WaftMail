@@ -581,6 +581,13 @@ export interface SecurityAnalysis {
   analyzedAt: number;
 }
 
+export interface AiProviderConfig {
+  baseUrl: string;
+  model: string;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
+}
+
 export interface AiConfig {
   enabled: boolean;
   providerPreset: string;
@@ -588,6 +595,9 @@ export interface AiConfig {
   model: string;
   autoAnalyzePhishing: boolean;
   hasApiKey: boolean;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
+  providerConfigs?: Record<string, AiProviderConfig>;
 }
 
 /** The optional decision model: a separate service from the AI model, with its own switch. */
@@ -637,6 +647,8 @@ export interface SaveAiConfigRequest {
   model: string;
   autoAnalyzePhishing: boolean;
   apiKey?: string | null;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean | null;
 }
 
 export interface AiReplyRequest {

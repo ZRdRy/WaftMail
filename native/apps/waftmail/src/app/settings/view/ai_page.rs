@@ -312,7 +312,7 @@ impl WaftApp {
             .items_center()
             .justify_between()
             .child(div().text_size(px(12.)).line_height(px(18.)).text_color(t.ink_3).child(lang.t("API 密钥")))
-            .when(saved.has_api_key, |d| {
+            .when(saved.has_api_key && saved.provider_preset == preset && saved.base_url == page.base_url.read(cx).text().trim(), |d| {
                 d.child(
                     div()
                         .id("ai-clear-key")
@@ -348,6 +348,22 @@ impl WaftApp {
         let key = div().flex().flex_col().gap(px(4.)).child(key_label).child(input(&page.key, cx)).children(key_link);
         // `grid sm:grid-cols-2 gap-3`: the window is always wider than `sm`.
         let pair = div().flex().items_start().gap(px(12.)).child(model.flex_1().min_w_0()).child(key.flex_1().min_w_0());
+        let show_extra = matches!(preset, "custom" | "ollama" | "anthropic") || !page.extra_body.read(cx).text().trim().is_empty();
+        let extra_body = show_extra.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(plain_label(lang.t("额外请求参数（JSON，可选）")))
+                .child(input(&page.extra_body, cx))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.5))
+                        .text_color(t.ink_3)
+                        .child(lang.t("填写渠道支持的思考字段，开关会自动切换其值。")),
+                )
+        });
 
         let typed_key = !page.key.read(cx).text().trim().is_empty();
         let test_result = page.test_result.as_ref().map(|r| {
@@ -424,10 +440,19 @@ impl WaftApp {
             .gap(px(12.))
             .child(address)
             .child(pair)
+            .children(extra_body)
             .children(test_result)
             .child(footer)
             .into_any_element();
-        let service = card(t, p, vec![Some(preset_row), Some(body)]);
+        let thinking = self.toggle_row(
+            "ai-thinking",
+            "开启思考模式",
+            Some("为当前服务商单独保存。关闭时会请求模型关闭或减少思考。"),
+            page.thinking_enabled,
+            |app, on, cx| app.set_ai_thinking(on, cx),
+            cx,
+        );
+        let service = card(t, p, vec![Some(preset_row), Some(thinking), Some(body)]);
 
         let nav_row = |id: &'static str, detail: AiDetail, title: String, summary: String, cx: &mut Context<Self>| -> AnyElement {
             let button = page.button(Some(detail));

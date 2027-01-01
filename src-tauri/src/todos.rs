@@ -193,9 +193,16 @@ async fn extract_sources(
         .map(|(index, source)| json!({"index":index, "subject":source.subject, "body":source.text}))
         .collect::<Vec<_>>();
     let payload = json!({"language":language,"sources":inputs}).to_string();
-    let raw =
-        crate::ai::chat_completion(&cfg.base_url, api_key, &cfg.model, &extraction_prompt(rules), &payload, true)
-            .await?;
+    let raw = crate::ai::chat_completion_with_options(
+        &cfg.base_url,
+        api_key,
+        &cfg.model,
+        &extraction_prompt(rules),
+        &payload,
+        true,
+        cfg.into(),
+    )
+    .await?;
     let scanned = sources.len();
     let items = parse_todos(&raw, scanned)?;
     let added = db.save_todo_scans(sources.into_iter().map(|source| source.id).zip(items))?;
@@ -237,6 +244,8 @@ pub(crate) async fn scan_automatic_todos(db: &Database) -> Result<ExtractionSumm
         || current_cfg.base_url != cfg.base_url
         || current_cfg.provider_preset != cfg.provider_preset
         || current_cfg.model != cfg.model
+        || current_cfg.thinking_enabled != cfg.thinking_enabled
+        || current_cfg.extra_body != cfg.extra_body
     {
         return Ok(ExtractionSummary::default());
     }

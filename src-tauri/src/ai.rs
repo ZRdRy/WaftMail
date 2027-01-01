@@ -81,27 +81,129 @@ pub(crate) fn current_model<'a>(base_url: &str, model: &'a str) -> &'a str {
     }
 }
 
-fn chat_body(host: &str, model: &str, system: &str, user: &str, json_object: bool, stream: bool) -> Value {
-    let mut body = json!({
-        "model": model,
-        "temperature": if json_object { 0.2 } else { 0.5 },
-        "messages": [
-            ChatMessage { role: "system", content: system },
-            ChatMessage { role: "user", content: user },
-        ],
-    });
+/// Top-level request fields that custom extra JSON must not override.
+const RESERVED_EXTRA_BODY_KEYS: &[&str] = &[
+    "model",
+    "messages",
+    "stream",
+    "temperature",
+    "response_format",
+];
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChatOptions<'a> {
+    pub extra_body: Option<&'a str>,
+    pub thinking_enabled: bool,
+}
+
+impl<'a> From<&'a AiConfig> for ChatOptions<'a> {
+    fn from(cfg: &'a AiConfig) -> Self {
+        Self { extra_body: cfg.extra_body.as_deref(), thinking_enabled: cfg.thinking_enabled }
+    }
+}
+
+/// Use the endpoint's protocol unless the user supplied a gateway-specific field.
+fn thinking_field(host: &str) -> Option<&'static str> {
+    match host {
+        "api.deepseek.com" => Some("thinking"),
+        "api.openai.com" | "generativelanguage.googleapis.com" => Some("reasoning_effort"),
+        "openrouter.ai" => Some("reasoning"),
+        "api.siliconflow.cn" | "api.siliconflow.com" => Some("enable_thinking"),
+        _ => None,
+    }
+}
+
+/// Parses and validates optional custom top-level JSON parameters for chat completions.
+pub(crate) fn parse_extra_body(
+    raw: Option<&str>,
+) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let value: Value =
+        serde_json::from_str(text).map_err(|_| "额外请求参数不是有效的 JSON".to_string())?;
+    let Value::Object(map) = value else {
+        return Err("额外请求参数必须是 JSON 对象".to_string());
+    };
+    for key in RESERVED_EXTRA_BODY_KEYS {
+        if map.contains_key(*key) {
+            return Err(format!("额外请求参数不能覆盖保留字段「{key}」"));
+        }
+    }
+    Ok((!map.is_empty()).then_some(map))
+}
+
+/// Validates and trims optional custom extra JSON, returning `None` when empty.
+pub(crate) fn normalize_extra_body(raw: Option<&str>) -> Result<Option<String>, String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let parsed = parse_extra_body(trimmed)?;
+    Ok(parsed.and_then(|_| trimmed.map(str::to_owned)))
+}
+
+/// Only the default reduction may be dropped for an incompatible model. A requested
+/// opt-in and user-supplied parameters must either be accepted or report the error.
+struct ChatBody {
+    json: Value,
+    optional_thinking: Option<&'static str>,
+}
+
+fn chat_body(
+    host: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    json_object: bool,
+    stream: bool,
+    options: ChatOptions<'_>,
+) -> Result<ChatBody, String> {
+    let mut fields = parse_extra_body(options.extra_body)?.unwrap_or_default();
+    let explicit = ["enable_thinking", "thinking", "reasoning", "reasoning_effort"]
+        .into_iter()
+        .find(|key| fields.contains_key(*key));
+    let enabled = options.thinking_enabled;
+    let key = explicit.or_else(|| thinking_field(host));
+    match key {
+        Some("enable_thinking") => { fields.insert("enable_thinking".into(), json!(enabled)); }
+        Some("thinking") => {
+            let thinking = fields.entry("thinking").or_insert_with(|| json!({}));
+            if !thinking.is_object() {
+                return Err("thinking 必须是 JSON 对象".into());
+            }
+            thinking["type"] = json!(if enabled { "enabled" } else { "disabled" });
+        }
+        Some("reasoning") => {
+            let reasoning = fields.entry("reasoning").or_insert_with(|| json!({}));
+            if !reasoning.is_object() {
+                return Err("reasoning 必须是 JSON 对象".into());
+            }
+            reasoning["enabled"] = json!(enabled);
+        }
+        Some("reasoning_effort") => {
+            let effort = match (enabled, host) {
+                (true, _) => fields.get("reasoning_effort").and_then(Value::as_str)
+                    .filter(|value| *value != "none").unwrap_or("medium"),
+                (false, "generativelanguage.googleapis.com") => "low",
+                (false, _) => "none",
+            };
+            fields.insert("reasoning_effort".into(), json!(effort));
+        }
+        _ if enabled => return Err("此渠道需要在额外参数中指定思考协议".into()),
+        _ => {}
+    }
+    let mut body = Value::Object(fields);
+    body["model"] = json!(model);
+    body["temperature"] = json!(if json_object { 0.2 } else { 0.5 });
+    body["messages"] = json!([
+        ChatMessage { role: "system", content: system },
+        ChatMessage { role: "user", content: user },
+    ]);
     if json_object {
         body["response_format"] = json!({ "type": "json_object" });
     }
     if stream {
         body["stream"] = json!(true);
     }
-    // DeepSeek's current model thinks at length before answering unless told not to. Mail
-    // tasks gain little from it and the reader would wait much longer.
-    if is_deepseek(host) {
-        body["thinking"] = json!({ "type": "disabled" });
-    }
-    body
+    Ok(ChatBody { json: body, optional_thinking: key.filter(|_| !enabled && explicit.is_none()) })
 }
 
 enum Attempt {
@@ -110,8 +212,42 @@ enum Attempt {
     Failed(AiFailure),
 }
 
+impl ChatBody {
+    fn retry_without_rejected_option(&mut self, status: u16, text: &str, kind: AiFailureKind) -> bool {
+        if !matches!(status, 400 | 422) || !matches!(kind, AiFailureKind::Rejected | AiFailureKind::Setup) {
+            return false;
+        }
+        let lower = text.to_lowercase();
+        let format_error = lower.contains("response_format") || lower.contains("json_object");
+        let fields = self.json.as_object_mut().expect("chat body is an object");
+        if !format_error {
+            let mentions_extra = fields.keys().any(|key| {
+                !RESERVED_EXTRA_BODY_KEYS.contains(&key.as_str())
+                    && Some(key.as_str()) != self.optional_thinking
+                    && lower.contains(&key.to_lowercase())
+            });
+            if mentions_extra {
+                return false;
+            }
+            if let Some(key) = self.optional_thinking.take() {
+                fields.remove(key);
+                return true;
+            }
+            if lower.contains("thinking") || lower.contains("reasoning") {
+                return false;
+            }
+        }
+        if fields.remove("response_format").is_some() {
+            fields.insert("temperature".into(), json!(0.5));
+            return true;
+        }
+        false
+    }
+}
+
 /// One request to an OpenAI-compatible chat service. With `live`, the answer is streamed to
 /// the reader as it is written and Stop ends the request.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn chat(
     base_url: &str,
     api_key: Option<&str>,
@@ -119,8 +255,25 @@ pub(crate) async fn chat(
     system_prompt: &str,
     user_prompt: &str,
     json_mode: bool,
-    mut live: Option<Live<'_>>,
+    options: ChatOptions<'_>,
+    live: Option<Live<'_>>,
 ) -> Result<String, AiFailure> {
+    let (answer, _) = run_chat(base_url, api_key, model, system_prompt, user_prompt, json_mode, options, live).await?;
+    Ok(answer)
+}
+
+/// The connection probe also tells the user if the model refused the automatic reduction.
+#[allow(clippy::too_many_arguments)]
+async fn run_chat(
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+    options: ChatOptions<'_>,
+    live: Option<Live<'_>>,
+) -> Result<(String, bool), AiFailure> {
     crate::credentials::ai_endpoint(base_url).map_err(|e| AiFailure::new(AiFailureKind::Setup, e))?;
     let clean_base = base_url.trim().trim_end_matches('/');
     if clean_base.is_empty() {
@@ -136,22 +289,30 @@ pub(crate) async fn chat(
     };
     let host = endpoint_host(&endpoint);
     let model = current_model(clean_base, model.trim());
-    let mut json_object = json_mode && accepts_json_object(&host);
+    let body = chat_body(
+        &host, model, system_prompt, user_prompt,
+        json_mode && accepts_json_object(&host), live.is_some(), options,
+    ).map_err(|e| AiFailure::new(AiFailureKind::Setup, e))?;
+    send_chat(&endpoint, api_key, model, body, live).await
+}
+
+async fn send_chat(
+    endpoint: &str,
+    api_key: Option<&str>,
+    model: &str,
+    mut body: ChatBody,
+    mut live: Option<Live<'_>>,
+) -> Result<(String, bool), AiFailure> {
+    let automatic = body.optional_thinking.is_some();
     loop {
-        let body = chat_body(&host, &model, system_prompt, user_prompt, json_object, live.is_some());
-        match attempt(&endpoint, api_key, &model, &body, &mut live).await {
-            Attempt::Answered(content) => return Ok(content),
+        match attempt(endpoint, api_key, model, &body.json, &mut live).await {
+            Attempt::Answered(content) => return Ok((content, automatic && body.optional_thinking.is_none())),
             Attempt::Failed(failure) => return Err(failure),
             Attempt::Refused(status, text) => {
-                let failure = failure::classify(status, &text, &model);
-                // A service that does not take response_format refuses the request; ask
-                // again without it, once.
-                let maybe_format = matches!(failure.kind, AiFailureKind::Rejected | AiFailureKind::Setup);
-                if json_object && matches!(status, 400 | 422) && maybe_format {
-                    json_object = false;
-                    continue;
+                let failure = failure::classify(status, &text, model);
+                if !body.retry_without_rejected_option(status, &text, failure.kind) {
+                    return Err(failure);
                 }
-                return Err(failure);
             }
         }
     }
@@ -289,7 +450,20 @@ pub async fn chat_completion(
     user_prompt: &str,
     json_mode: bool,
 ) -> Result<String, String> {
-    chat(base_url, api_key, model, system_prompt, user_prompt, json_mode, None)
+    chat_completion_with_options(base_url, api_key, model, system_prompt, user_prompt, json_mode, ChatOptions::default()).await
+}
+
+/// The whole answer at once with optional custom top-level request parameters.
+pub(crate) async fn chat_completion_with_options(
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_mode: bool,
+    options: ChatOptions<'_>,
+) -> Result<String, String> {
+    chat(base_url, api_key, model, system_prompt, user_prompt, json_mode, options, None)
         .await
         .map_err(String::from)
 }
@@ -351,22 +525,29 @@ pub async fn test_connection(
     base_url: &str,
     api_key: Option<&str>,
     model: &str,
+    extra_body: Option<&str>,
+    thinking_enabled: bool,
 ) -> AiTestResult {
     let started = Instant::now();
-    match chat(
+    match run_chat(
         base_url,
         api_key,
         model,
         "You are a connectivity probe. Reply with 'ok'.",
         "ping",
         false,
+        ChatOptions { extra_body, thinking_enabled },
         None,
     )
     .await
     {
-        Ok(_) => AiTestResult {
+        Ok((_, fell_back)) => AiTestResult {
             ok: true,
-            message: format!("连接成功（模型：{}）", current_model(base_url, model.trim())),
+            message: if fell_back {
+                "连接成功，模型拒绝了思考参数，已使用服务默认设置".into()
+            } else {
+                format!("连接成功（模型：{}）", current_model(base_url, model.trim()))
+            },
             detail: String::new(),
             latency_ms: started.elapsed().as_millis() as u64,
         },
@@ -401,12 +582,18 @@ fn strip_benign_preheader_invisibles(input: &str) -> String {
 }
 
 pub(crate) fn security_review_key(cfg: &AiConfig, language: &str) -> String {
-    let context = [
+    let mut context = vec![
         cfg.provider_preset.trim(),
         cfg.base_url.trim().trim_end_matches('/'),
         cfg.model.trim(),
         language,
     ];
+    if cfg.thinking_enabled {
+        context.push("thinking-enabled");
+    }
+    if let Some(extra) = cfg.extra_body.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        context.push(extra);
+    }
     format!("{:x}", Sha256::digest(context.join("\0").as_bytes()))
 }
 
@@ -484,13 +671,14 @@ pub async fn review_email_security(
     }
     let evidence = security_review_evidence(msg, verdict);
     let system_prompt = security_review_prompt(language);
-    let raw = chat_completion(
+    let raw = chat_completion_with_options(
         &cfg.base_url,
         api_key.as_deref(),
         &cfg.model,
         &system_prompt,
         &evidence.to_string(),
         true,
+        cfg.into(),
     )
     .await?;
     parse_security_review(&raw, security_review_key(cfg, language), language)
@@ -663,6 +851,7 @@ pub(crate) async fn ask_mail_selection(
         &system,
         &prompt.to_string(),
         false,
+        cfg.into(),
         live,
     )
     .await
@@ -851,6 +1040,7 @@ pub(crate) async fn generate_reply(
         &cfg.model,
         system_prompt,
         &serde_json::to_string(&payload).unwrap_or_default(),
+        cfg.into(),
         live,
     )
     .await?;
@@ -923,6 +1113,7 @@ pub(crate) async fn polish_draft(
         &cfg.model,
         &system_prompt,
         &serde_json::to_string(&payload).unwrap_or_default(),
+        cfg.into(),
         live,
     )
     .await?;
@@ -981,10 +1172,11 @@ async fn chat_showing(
     model: &str,
     system_prompt: &str,
     user_prompt: &str,
+    options: ChatOptions<'_>,
     live: Option<Live<'_>>,
 ) -> Result<String, AiFailure> {
     let Some(Live { on_text, stop }) = live else {
-        return chat(base_url, api_key, model, system_prompt, user_prompt, true, None).await;
+        return chat(base_url, api_key, model, system_prompt, user_prompt, true, options, None).await;
     };
     let mut visible = VisibleField::new(field);
     let mut show = move |delta: &str| {
@@ -994,7 +1186,7 @@ async fn chat_showing(
         }
     };
     let live = Live { on_text: &mut show, stop };
-    chat(base_url, api_key, model, system_prompt, user_prompt, true, Some(live)).await
+    chat(base_url, api_key, model, system_prompt, user_prompt, true, options, Some(live)).await
 }
 
 /// The JSON object of an answer. A model that answered in plain text instead has written
