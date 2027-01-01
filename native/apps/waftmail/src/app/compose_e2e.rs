@@ -753,10 +753,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         }
         pause(cx, 50).await;
     }
+    // The notice of the forward discarded above can still be up, because notices wait while the
+    // window is covered. This discard has one of its own.
+    let earlier = this.update(cx, |app, _| app.success_toast_times("已舍弃草稿").map(|(id, ..)| id)).map_err(gone)?;
     with(cx, w, |view, window, cx| view.press_discard(window, cx))?;
     wait_until(cx, "舍弃 closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
     wait_until(cx, "已舍弃草稿 with 撤销 is shown", 10, |cx| {
-        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已舍弃草稿")).map_err(gone)
+        this.update(cx, |app, _| app.success_toast_times("已舍弃草稿").is_some_and(|(id, ..)| Some(id) != earlier)).map_err(gone)
     })
     .await?;
     // A conversation that is only this draft goes to the Trash whole (`discard_drafts`), so
