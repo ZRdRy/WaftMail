@@ -960,26 +960,32 @@ impl Update {
         if let Some(log) = test::launch_log() {
             return std::fs::write(log, format!("{}\n{parameters}\n", path.display())).map_err(io);
         }
-        let verb = installer_verb(install_dir_writable());
+        let exe = std::env::current_exe().map_err(io)?;
+        let dir = exe.parent().unwrap_or(&exe);
+        let (verb, parameters) = installer_start(dir, dir_writable(dir), parameters);
         shell_open(&path, &parameters, verb).map_err(io)
     }
 }
 
-/// The verb the shell starts the installer with: `open`, or `runas` to have Windows (UAC) ask
-/// for elevation. A currentUser NSIS installer has no elevation manifest, so `open` never asks;
-/// an install whose folder this user cannot write (Program Files, after the folder was changed
-/// on the first setup) then fails on its first file copy (#153).
+/// How the shell starts the installer for the copy in `dir`: `open`, or `runas` to have Windows
+/// (UAC) ask for elevation. A currentUser NSIS installer has no elevation manifest, so `open`
+/// never asks; an install whose folder this user cannot write (Program Files, after the folder
+/// was changed on the first setup) then fails on its first file copy (#153). Elevated with the
+/// password of another account, the installer reads that account's registry, which knows nothing
+/// of this copy, so it is told the folder: last and unquoted, as NSIS reads `/D=`.
 #[cfg(any(target_os = "windows", test))]
-fn installer_verb(install_dir_writable: bool) -> &'static str {
-    if install_dir_writable { "open" } else { "runas" }
+fn installer_start(dir: &Path, writable: bool, parameters: String) -> (&'static str, String) {
+    if writable {
+        ("open", parameters)
+    } else {
+        ("runas", format!("{parameters} /D={}", dir.display()))
+    }
 }
 
-/// Whether this user can create a file beside the running executable, the folder the installer
-/// has to replace. False for `C:\Program Files\Waft` when the user is not an administrator.
+/// Whether this user can create a file in `dir`. False for `C:\Program Files\Waft` when the user
+/// is not an administrator.
 #[cfg(any(target_os = "windows", test))]
-fn install_dir_writable() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let Some(dir) = exe.parent() else { return false };
+fn dir_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".waft-update-write-test-{}", std::process::id()));
     let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
     if created {
@@ -1454,11 +1460,21 @@ mod tests {
     }
 
     /// #153: an install in a folder this user cannot write (Program Files) is started with
-    /// `runas`, so Windows asks for elevation before the installer's first file copy.
+    /// `runas`, so Windows asks for elevation before the installer's first file copy, and with
+    /// that folder, which an administrator's own registry doesn't have.
     #[test]
     fn an_installer_for_a_folder_this_user_cannot_write_asks_for_elevation() {
-        assert_eq!(installer_verb(true), "open");
-        assert_eq!(installer_verb(false), "runas");
+        let start = |writable| installer_start(Path::new(r"C:\Program Files\Waft"), writable, "/P /UPDATE /R /ARGS".into());
+        assert_eq!(start(true), ("open", "/P /UPDATE /R /ARGS".to_owned()));
+        assert_eq!(start(false), ("runas", r"/P /UPDATE /R /ARGS /D=C:\Program Files\Waft".to_owned()));
+    }
+
+    #[test]
+    fn a_folder_that_takes_a_file_is_writable_and_stays_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(dir_writable(dir.path()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(!dir_writable(&dir.path().join("missing")));
     }
 
     /// A throwaway bundle in a folder of its own under the system's temporary folder (never

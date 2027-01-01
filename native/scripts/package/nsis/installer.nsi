@@ -3,6 +3,7 @@
 ; Original SHA-256: c9de2fe1eb581c8a0b23efb1d9eae010a1b8f5b559db19c93de1abd802b6a551
 ; Local change: .onInit must never show the language chooser on an update.
 ; Keep the interactive selector and all other stock pages when updating this file.
+; Local change: EnsureInstallDirWritable asks for elevation when the install folder needs it (#153).
 
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -97,6 +98,7 @@ ${StrLoc}
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
 Var NoShortcutMode ; /NS
+Var ElevatedLanguage ; /ELEVATED=
 
 ; Start menu folder picked in the start menu page,
 ; also used by the uninstaller to find the shortcut to delete
@@ -312,6 +314,12 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+LangString administratorNeeded ${LANG_ENGLISH} "Changing $INSTDIR takes administrator rights.$\n$\nStart the installer again and allow it, or right-click it and choose Run as administrator."
+LangString administratorNeeded ${LANG_SIMPCHINESE} "更改 $INSTDIR 需要管理员权限。$\n$\n请重新打开安装程序并选择允许，或右键点击安装程序，选择“以管理员身份运行”。"
+LangString administratorNeeded ${LANG_TRADCHINESE} "變更 $INSTDIR 需要系統管理員權限。$\n$\n請重新開啟安裝程式並選擇允許，或在安裝程式上按一下滑鼠右鍵，選擇「以系統管理員身分執行」。"
+LangString administratorNeeded ${LANG_JAPANESE} "$INSTDIR を変更するには管理者権限が必要です。$\n$\nインストーラーをもう一度開いて許可するか、右クリックして「管理者として実行」を選んでください。"
+LangString administratorNeeded ${LANG_FRENCH} "La modification de $INSTDIR demande des droits d’administrateur.$\n$\nRelancez l’installateur et acceptez la demande, ou faites un clic droit dessus et choisissez « Exécuter en tant qu’administrateur »."
+LangString administratorNeeded ${LANG_SPANISH} "Para cambiar $INSTDIR se necesitan permisos de administrador.$\n$\nAbra de nuevo el instalador y acepte la petición, o haga clic derecho en él y elija «Ejecutar como administrador»."
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -329,10 +337,15 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; The copy EnsureInstallDirWritable started as administrator, in the language of the first
+  ${GetOptions} $CMDLINE "/ELEVATED=" $ElevatedLanguage
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     ; The shipped 0.4.8 silent installer can leave no MUI language.
     ; In that case the stock macro prompts even in a passive update.
-    ${If} $PassiveMode = 1
+    ${If} $ElevatedLanguage != ""
+      StrCpy $LANGUAGE $ElevatedLanguage
+    ${ElseIf} $PassiveMode = 1
     ${OrIf} $UpdateMode = 1
     ${OrIf} ${Silent}
       Push $0
@@ -747,8 +760,8 @@ FunctionEnd
 ; installer (asInvoker) never asks for elevation itself: its first File would stop with "could
 ; not open file to write". When the target folder (or the folder above a new one) cannot be
 ; written here and this process is not elevated, start this installer again as administrator
-; with the same command line, and quit this copy. If the UAC prompt is refused, stop with a
-; clear message.
+; with the same options, and quit this copy. If the UAC prompt is refused, stop with a clear
+; message.
 Function EnsureInstallDirWritable
   Push $0
   Push $1
@@ -758,8 +771,7 @@ Function EnsureInstallDirWritable
   IntCmp $0 1 writable_ok
 
   ; Does the install folder exist already?
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0'
-  IntCmp $0 -1 dir_missing
+  IfFileExists "$INSTDIR\*.*" 0 dir_missing
 
   ; Exists: can this user create a file in it?
   ClearErrors
@@ -778,11 +790,18 @@ dir_missing:
   Goto writable_ok
 
 need_elevation:
-  ; Restart this installer as administrator with its own command line (UAC).
-  System::Call 'shell32::ShellExecuteW(i 0, w "runas", w "$EXEPATH", w "$CMDLINE", w "", i 1) i .r0'
-  IntCmp $0 32 need_elevation_failed need_elevation_failed elevated
+  ; This is the copy started for that already, and Windows gave it no more rights (UAC is off
+  ; for a standard user): another one would fare no better, and start the next.
+  StrCmp $ElevatedLanguage "" 0 need_elevation_failed
 
-elevated:
+  ; ExecShell, not ShellExecuteW through System::Call, whose own quotes end at the quotes of a
+  ; command line. `/D=` comes last and unquoted, as NSIS reads it: with the password of another
+  ; account the new copy sees that account's registry, which knows nothing of this folder.
+  ${GetParameters} $0
+  ClearErrors
+  ExecShell "runas" "$EXEPATH" "$0 /ELEVATED=$LANGUAGE /D=$INSTDIR"
+  IfErrors need_elevation_failed
+
   ; The elevated copy takes over from here; this one is done.
   Pop $1
   Pop $0
@@ -790,7 +809,7 @@ elevated:
 
 need_elevation_failed:
   ; The UAC prompt was refused (or the elevated copy could not be started).
-  MessageBox MB_ICONSTOP|MB_OK "Administrator rights are needed to write to $INSTDIR.$\nRun the installer as an administrator." /SD IDOK
+  MessageBox MB_ICONSTOP|MB_OK "$(administratorNeeded)" /SD IDOK
   Abort
 
 writable_ok:

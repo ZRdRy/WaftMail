@@ -11,7 +11,8 @@
 # current installer replaces a lower-version test installation with the native updater's arguments
 # (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
 # one uninstall entry and both data directories as they were, and start the app again; then the
-# uninstaller runs and everything it registered must be gone. Screenshots go to OUT.
+# uninstaller runs and everything it registered must be gone. Before all that, the same update of
+# a copy in Program Files, started without administrator rights. Screenshots go to OUT.
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$OutputDirectory
@@ -147,6 +148,88 @@ function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
     return $setup.ExitCode
 }
 
+# Starts a program as Explorer does for an administrator: with the rights of a standard user
+# until UAC gives more (which a runner does without asking).
+function Start-Unelevated([string]$File, [string]$Arguments) {
+    $name = "waft-smoke-$([guid]::NewGuid().ToString('N'))"
+    $action = @{ Execute = $File }
+    if ($Arguments) { $action.Argument = $Arguments }
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    [void](Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction @action) -Principal $principal)
+    try {
+        Start-ScheduledTask -TaskName $name
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 300
+            $state = (Get-ScheduledTask -TaskName $name).State
+            $last = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+        } while (($state -eq 'Running' -or $last -eq 267011) -and $timer.Elapsed.TotalMinutes -lt 3)  # 267011: not run yet
+        if ($state -eq 'Running') { throw "$File is still running after 3 minutes." }
+        Step "unelevated: $File $Arguments (result $last)"
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    }
+}
+
+# A copy in Program Files, updated from an account whose programs have no right to change it
+# (#153). The installer has to ask for that right, keep its options, and replace that copy.
+function Confirm-ProtectedFolder([string]$OldInstaller) {
+    $folder = Join-Path $env:ProgramFiles "WaftNative-smoke-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $exe = Join-Path $folder 'waftmail-native.exe'
+    $setups = { Get-Process | Where-Object { $_.Path -and $_.Path -eq $Installer } }
+    $publisher = $null
+    $restart = Join-Path ([IO.Path]::GetTempPath()) "waft-native-protected-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $code = Invoke-Setup 'install in Program Files' $OldInstaller "/S /D=$folder"
+        if ($code -ne 0 -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Installation into $folder failed (exit code $code)." }
+        $publisher = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher
+        $before = (Get-FileHash -LiteralPath $exe).Hash
+
+        $denied = Join-Path $work 'denied.txt'
+        Start-Unelevated "$env:SystemRoot\System32\cmd.exe" "/c (echo x > `"$folder\probe.txt`") 2>nul || echo denied > `"$denied`""
+        if (!(Test-Path -LiteralPath $denied) -or (Test-Path -LiteralPath (Join-Path $folder 'probe.txt'))) {
+            throw 'The account this test updates from can change Program Files.'
+        }
+
+        # As the copy started for the rights, and still without them: it stops, and starts no other.
+        Start-Unelevated $Installer "/S /UPDATE /ELEVATED=1033 /D=$folder"
+        Start-Sleep -Seconds 3
+        if ((& $setups) -or (Get-FileHash -LiteralPath $exe).Hash -ne $before) {
+            throw 'Without the rights the installer went on, or started itself again.'
+        }
+
+        Start-Unelevated $Installer "/P /UPDATE /R /ARGS --data-dir `"$restart`""
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 500
+            $installed = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
+        } while (($installed -ne $version -or (& $setups)) -and $timer.Elapsed.TotalMinutes -lt 3)
+        if ($installed -ne $version -or (Get-FileHash -LiteralPath $exe).Hash -eq $before) {
+            throw "The copy in $folder was not updated (registered version $installed)."
+        }
+        $elsewhere = Join-Path $env:LOCALAPPDATA "$product\waftmail-native.exe"
+        if (Test-Path -LiteralPath $elsewhere) { throw "The update installed a second copy at $elsewhere." }
+        $restarted = $null
+        for ($i = 0; $i -lt 60 -and !$restarted; $i++) {
+            Start-Sleep -Seconds 1
+            $restarted = Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Select-Object -First 1
+        }
+        if (!$restarted) { throw 'The update in Program Files did not start the app again.' }
+        Confirm-Window 'protected' $restarted ''
+        if (!(Test-Path -LiteralPath (Join-Path $restart 'waftmail.sqlite') -PathType Leaf)) { throw 'The app did not get its /ARGS after the elevation.' }
+        Write-Host 'Verified the update of a copy in Program Files started without administrator rights.'
+    } finally {
+        & $setups | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force -ErrorAction SilentlyContinue
+        $remove = Join-Path $folder 'uninstall.exe'
+        if (Test-Path -LiteralPath $remove -PathType Leaf) { [void](Invoke-Setup 'uninstall from Program Files' $remove "/S _?=$folder") }
+        Remove-Item -LiteralPath $folder, $restart -Recurse -Force -ErrorAction SilentlyContinue
+        # The next installation starts without this one's folder and language.
+        if ($publisher) { Remove-Item -LiteralPath "HKCU:\Software\$publisher\$product" -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Wait-Window([string]$Shot, [string[]]$Arguments) {
     $log = Join-Path $work "$Shot.log"
     $errorLog = Join-Path $work "$Shot.stderr.log"
@@ -275,6 +358,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build previous test installer.' }
     $oldInstaller = Join-Path $work "previous\Waft Native_${previous}_x64-setup.exe"
     if (!(Test-Path -LiteralPath $oldInstaller -PathType Leaf)) { throw "No installer at $oldInstaller" }
+    Confirm-ProtectedFolder $oldInstaller
     # NSIS wants /D= last, unquoted.
     $code = Invoke-Setup 'install' $oldInstaller "/S /D=$installDir"
     if ($code -ne 0) { throw "Installation failed (exit code $code)." }
