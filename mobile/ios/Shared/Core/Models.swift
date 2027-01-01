@@ -109,6 +109,14 @@ nonisolated struct Account: Codable, Hashable, Sendable, Identifiable {
     var createdAt: Int
 }
 
+nonisolated extension [Account] {
+    /// In the order of `ids`. Mailboxes that are not among them come last, as they stood.
+    func arranged(by ids: [String]) -> [Account] {
+        let places = Dictionary(ids.enumerated().map { ($1, $0) }) { first, _ in first }
+        return sorted { (places[$0.id] ?? ids.count) < (places[$1.id] ?? ids.count) }
+    }
+}
+
 nonisolated struct Folder: Codable, Hashable, Sendable, Identifiable {
     var id: String
     var accountId: String

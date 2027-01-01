@@ -46,6 +46,9 @@ import Observation
     /// The conversations of the latest changes, the newest last; `nil` when it may be any.
     @ObservationIgnored private var changes: [Set<String>?] = []
     @ObservationIgnored private var isSavingSettings = false
+    @ObservationIgnored private var isSavingOrder = false
+    /// Goes up when the mailboxes are put into another order here, and again when that has been saved.
+    @ObservationIgnored private var orders = 0
     @ObservationIgnored private var savingTemplates: Task<Void, Never>?
     @ObservationIgnored private var pendingChange: Task<Void, Never>?
     @ObservationIgnored private var pendingThreads: Set<String>? = []
@@ -113,18 +116,48 @@ import Observation
         accounts.filter { accountId == nil || $0.id == accountId }.reduce(0) { $0 + $1.unreadCount }
     }
 
+    /// Puts the mailboxes into another order: at once on screen, then with the mail.
+    func arrangeAccounts(_ ids: [String]) {
+        let arranged = accounts.arranged(by: ids)
+        guard arranged != accounts else { return }
+        accounts = arranged
+        orders += 1
+        guard !isSavingOrder else { return }
+        isSavingOrder = true
+        attempt {
+            defer {
+                self.isSavingOrder = false
+                self.orders += 1
+                // In the order that is kept now, also if this one could not be.
+                Task { await self.loadAccounts() }
+            }
+            var saved: [String] = []
+            // Each save replaces the whole order, so an earlier one must not come last.
+            while self.accounts.map(\.id) != saved {
+                saved = self.accounts.map(\.id)
+                try await self.core.reorderAccounts(saved)
+            }
+        }
+    }
+
+    /// What was asked for before the mailboxes were put into another order here may still come in the
+    /// old one. It doesn't bring that back.
+    private func loadAccounts() async {
+        let asked = orders
+        guard let latest = try? await core.accounts() else { return }
+        accounts = isSavingOrder || asked != orders ? latest.arranged(by: accounts.map(\.id)) : latest
+    }
+
     /// Everything the pages share, again from the mail code.
     func reload() async {
         let shown = settings
-        async let accounts = core.accounts()
+        async let accounts: Void = loadAccounts()
         async let folders = core.folders()
         async let statuses = core.syncStatuses()
         async let ai = core.aiConfig()
         async let saved = core.settings()
-        if let accounts = try? await accounts {
-            self.accounts = accounts
-            SiteIcons.shared.load(for: accounts, from: core)
-        }
+        await accounts
+        SiteIcons.shared.load(for: self.accounts, from: core)
         if let folders = try? await folders { self.folders = folders }
         if let statuses = try? await statuses { syncStatuses = Dictionary(statuses.map { ($0.accountId, $0) }) { $1 } }
         if let ai = try? await ai { aiEnabled = ai.enabled && ai.hasApiKey }
@@ -217,7 +250,7 @@ import Observation
         mailRevision += 1
         changes = changes.suffix(31) + [threads]
         Task {
-            if let accounts = try? await core.accounts() { self.accounts = accounts }
+            await loadAccounts()
             if let folders = try? await core.folders() { self.folders = folders }
             await reloadCounts()
         }

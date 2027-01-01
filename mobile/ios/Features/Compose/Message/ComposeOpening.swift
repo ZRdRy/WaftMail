@@ -60,10 +60,12 @@ extension ComposeModel {
     }
 
     /// The mailbox a new message goes out from: the wanted one, else the one chosen in the
-    /// settings, else the one on screen. One that only receives is passed over if another sends.
+    /// settings, else the one on screen, else the one that was added first, wherever it stands
+    /// among the others. One that only receives is passed over if another sends.
     private func sender(_ wanted: String?) -> String {
         let choices = [wanted, app.prefs.defaultFrom, app.scope].compactMap(app.account)
-        let working = app.accounts.filter { !$0.needsReauth } + app.accounts
+        let oldest = app.accounts.sorted { $0.createdAt < $1.createdAt }
+        let working = oldest.filter { !$0.needsReauth } + oldest
         return (choices.first(where: \.canSend) ?? working.first(where: \.canSend) ?? choices.first ?? working.first)?.id ?? ""
     }
 

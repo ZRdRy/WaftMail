@@ -31823,6 +31823,86 @@
         }
       }
     },
+    "拖动右边的把手来排序。列出邮箱的地方都按这个顺序显示。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag a handle to reorder. Every list of mailboxes follows this order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrastra un control para cambiar el orden. Todas las listas de buzones siguen este orden."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser une poignée pour changer l’ordre. Toutes les listes de boîtes mail suivent cet ordre."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ハンドルをドラッグして並べ替えます。メールボックスの一覧は、すべてこの順に表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动右边的把手来排序。列出邮箱的地方都按这个顺序显示。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖曳右邊的把手來排序。列出信箱的地方都會照這個順序顯示。"
+          }
+        }
+      }
+    },
+    "拖动右边的把手来排序，也可以在“邮箱”页按住图标直接拖。列出邮箱的地方都按这个顺序显示。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag a handle to reorder, or touch and hold a mailbox on the Mailboxes page and drag it. Every list of mailboxes follows this order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrastra un control para cambiar el orden, o mantén pulsado un buzón en la página «Buzones» y arrástralo. Todas las listas de buzones siguen este orden."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser une poignée pour changer l’ordre, ou maintenez le doigt sur une boîte mail de la page « Boîtes mail » et faites-la glisser. Toutes les listes de boîtes mail suivent cet ordre."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ハンドルをドラッグして並べ替えます。「メールボックス」画面でアイコンを長押ししてドラッグすることもできます。メールボックスの一覧は、すべてこの順に表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动右边的把手来排序，也可以在“邮箱”页按住图标直接拖。列出邮箱的地方都按这个顺序显示。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖曳右邊的把手來排序，也可以在「信箱」頁按住圖示直接拖曳。列出信箱的地方都會照這個順序顯示。"
+          }
+        }
+      }
+    },
     "拷贝" : {
       "localizations" : {
         "en" : {
@@ -58723,6 +58803,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "信箱類型"
+          }
+        }
+      }
+    },
+    "邮箱顺序" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mailbox order"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orden de los buzones"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordre des boîtes mail"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メールボックスの並び順"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邮箱顺序"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信箱順序"
           }
         }
       }

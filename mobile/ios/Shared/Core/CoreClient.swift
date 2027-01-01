@@ -36,6 +36,8 @@ nonisolated struct CoreClient: Sendable {
     // MARK: Accounts and folders
 
     func accounts() async throws -> [Account] { try await call("list_accounts") }
+    /// Mailboxes left out of `ids` come after them, as they stood.
+    func reorderAccounts(_ ids: [String]) async throws { try await run("reorder_accounts", ["accountIds": ids]) }
     func folders(accountId: String? = nil) async throws -> [Folder] { try await call("list_folders", ["accountId": accountId]) }
     func updateFolder(_ id: String, color: String?, pinned: Bool? = nil) async throws {
         try await run("update_folder_meta", ["folderId": id, "color": color, "isPinned": pinned])
