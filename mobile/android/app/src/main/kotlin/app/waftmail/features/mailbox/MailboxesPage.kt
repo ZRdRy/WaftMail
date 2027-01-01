@@ -1,8 +1,8 @@
 package app.waftmail.features.mailbox
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
@@ -34,6 +36,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import app.waftmail.R
 import app.waftmail.core.Account
 import app.waftmail.core.AuthMethod
@@ -58,15 +62,19 @@ import app.waftmail.ui.Cell
 import app.waftmail.ui.CellGroup
 import app.waftmail.ui.CellIcon
 import app.waftmail.ui.CellValue
+import app.waftmail.ui.Grip
 import app.waftmail.ui.Haptic
 import app.waftmail.ui.Icon
 import app.waftmail.ui.LocalRoom
+import app.waftmail.ui.Motion
 import app.waftmail.ui.PageBar
 import app.waftmail.ui.ProviderIcon
+import app.waftmail.ui.Reordering
 import app.waftmail.ui.RoundButton
 import app.waftmail.ui.Semibold
 import app.waftmail.ui.Text
 import app.waftmail.ui.colors
+import app.waftmail.ui.gliding
 import app.waftmail.ui.icon
 import app.waftmail.ui.marked
 import app.waftmail.ui.plural
@@ -74,6 +82,7 @@ import app.waftmail.ui.pluralText
 import app.waftmail.ui.pressable
 import app.waftmail.ui.rememberMenu
 import app.waftmail.ui.rememberMinute
+import app.waftmail.ui.rememberReordering
 import app.waftmail.ui.scrolled
 import app.waftmail.ui.sky
 import app.waftmail.ui.str
@@ -187,41 +196,63 @@ private fun PageTail() {
 
 // The mailboxes
 
-/** The mailboxes side by side: a tap shows only that one everywhere; held, it fetches its mail or opens its settings. */
+/**
+ * The mailboxes side by side: a tap shows only that one everywhere; held, it fetches its mail or opens its
+ * settings. Held and moved, one goes to another place.
+ */
 @Composable
 private fun AccountStrip() {
-    fun show(id: String?) {
-        Haptic.tick()
-        app.scoped = id
-    }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 10.dp), Arrangement.spacedBy(4.dp),
-    ) {
-        AccountTile(str(R.string.all), app.unread(null), app.scoped == null, onClick = { show(null) }) {
-            Box(Modifier.size(54.dp).background(colors.card, TileShape).border(0.5.dp, colors.hairline, TileShape), Alignment.Center) {
-                Icon(R.drawable.ic_stacks, size = 27.dp, tint = colors.brand)
-            }
-        }
-        for (account in app.accounts) {
-            val menu = rememberMenu {
-                if (app.isLockedOut(account)) {
-                    item(if (account.authMethod == AuthMethod.Oauth) text(R.string.sign_in_again) else text(R.string.update_password), R.drawable.ic_key) { app.router.present(SheetRoute.FixAccount(account.id)) }
+    val list = rememberLazyListState()
+    val reordering = rememberReordering(list)
+    LazyRow(Modifier.fillMaxWidth(), list, PaddingValues(12.dp, 16.dp, 12.dp, 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        item(key = "strip/all") {
+            AccountTile(str(R.string.all), app.unread(null), app.scoped == null, onClick = { show(null) }) {
+                Box(Modifier.size(54.dp).background(colors.card, TileShape).border(0.5.dp, colors.hairline, TileShape), Alignment.Center) {
+                    Icon(R.drawable.ic_stacks, size = 27.dp, tint = colors.brand)
                 }
-                item(text(R.string.check_mail_now), R.drawable.ic_refresh) { fetch(account) }
-                item(text(R.string.account_settings), R.drawable.ic_tune) { app.router.push(Route.Account(account.id)) }
             }
-            AccountTile(
-                app.name(account), account.unreadCount, app.scoped == account.id, menu.anchor, app.isLockedOut(account), menu::open, { show(account.id) },
-            ) { ProviderIcon(account.provider, email = account.email, size = 54.dp, radius = 19.dp) }
         }
-        val add = str(R.string.add_account_2)
-        Column(
-            Modifier.pressable(scale = 0.94f) { app.router.present(SheetRoute.AddMailbox(AddMailboxStart.Providers)) }.width(72.dp).clearAndSetSemantics { contentDescription = add },
-            Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally,
-        ) {
-            Box(Modifier.size(54.dp).border(1.dp, colors.hairline, TileShape), Alignment.Center) { Icon(R.drawable.ic_add, size = 26.dp, tint = colors.ink3) }
-            Text(str(R.string.add), size = 13.sp, color = colors.ink2, lines = 1)
+        items(reordering.arranged(app.accounts) { it.id }, { it.id }) { MovableTile(it, reordering) }
+        item(key = "strip/add") {
+            val add = str(R.string.add_account_2)
+            Column(
+                Modifier.pressable(scale = 0.94f) { app.router.present(SheetRoute.AddMailbox(AddMailboxStart.Providers)) }.width(72.dp).clearAndSetSemantics { contentDescription = add },
+                Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.size(54.dp).border(1.dp, colors.hairline, TileShape), Alignment.Center) { Icon(R.drawable.ic_add, size = 26.dp, tint = colors.ink3) }
+                Text(str(R.string.add), size = 13.sp, color = colors.ink2, lines = 1)
+            }
         }
+    }
+}
+
+private fun show(id: String?) {
+    Haptic.tick()
+    app.scoped = id
+}
+
+@Composable
+private fun LazyItemScope.MovableTile(account: Account, reordering: Reordering) {
+    val menu = rememberMenu {
+        if (app.isLockedOut(account)) {
+            item(if (account.authMethod == AuthMethod.Oauth) text(R.string.sign_in_again) else text(R.string.update_password), R.drawable.ic_key) { app.router.present(SheetRoute.FixAccount(account.id)) }
+        }
+        item(text(R.string.check_mail_now), R.drawable.ic_refresh) { fetch(account) }
+        item(text(R.string.account_settings), R.drawable.ic_tune) { app.router.push(Route.Account(account.id)) }
+        if (app.accounts.size > 1) item(text(R.string.mailbox_order), R.drawable.ic_swap_vert) { app.router.push(Route.Settings(SettingsPage.AccountOrder)) }
+    }
+    val isMoving = reordering.isMoving(account.id)
+    val rise by animateFloatAsState(if (reordering.isInHand(account.id)) 1f else 0f, Motion.quick())
+    Box(gliding(!isMoving).zIndex(if (isMoving) 1f else 0f).then(reordering.handle(account.id, app.accounts.map { it.id }, Grip.HoldAndMove, app::arrangeAccounts))) {
+        AccountTile(
+            app.name(account), account.unreadCount, app.scoped == account.id,
+            menu.anchor.graphicsLayer {
+                translationX = reordering.shift(account.id)
+                scaleX = 1 + 0.08f * rise
+                scaleY = 1 + 0.08f * rise
+            },
+            app.isLockedOut(account), menu::open, { show(account.id) },
+        ) { ProviderIcon(account.provider, email = account.email, size = 54.dp, radius = 19.dp) }
     }
 }
 

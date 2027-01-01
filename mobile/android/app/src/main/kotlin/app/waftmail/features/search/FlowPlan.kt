@@ -74,7 +74,7 @@ data class FlowPlan(
 
     val keys
         get() = when (shape) {
-            Shape.Column -> Keys(4, 62.dp, 20.dp, 92.dp)
+            Shape.Column -> Keys(4, 70.dp, 20.dp, 92.dp)
             Shape.Side -> Keys(1, 44.dp, 20.dp)
             // Where there is room for it, a button is as large as the finger that has the whole page to rest on.
             Shape.Pages -> if (isLow) Keys(4, 56.dp, 20.dp) else Keys(2, 70.dp, 23.dp)

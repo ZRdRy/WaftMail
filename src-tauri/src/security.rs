@@ -13,7 +13,7 @@ use url::Url;
 mod phrases;
 
 /// Bump whenever scoring rules change so cached verdicts from older rules are discarded.
-pub const SECURITY_RULESET_VERSION: u32 = 7;
+pub const SECURITY_RULESET_VERSION: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct BrandEntry {
@@ -498,6 +498,12 @@ fn matches_any_official(domain: &str, brand: &BrandEntry) -> bool {
         .official_domains
         .iter()
         .any(|off| domain_matches_official(domain, off))
+}
+
+/// Government sites, under a suffix that only authorities can register. Companies send people
+/// there as a matter of course: to file a website, to pay a tax.
+fn is_government_site(host: &str) -> bool {
+    domain_matches_official(host.trim_end_matches('.'), "gov.cn")
 }
 
 fn brand_owning_domain(domain: &str) -> Option<&'static BrandEntry> {
@@ -1323,7 +1329,8 @@ pub fn brand_action_warning(
     if gateway(target) {
         return Some("敏感操作通过中转链接打开，最终网站尚未确认。");
     }
-    (!matches_any_official(target.host_str()?, &brand))
+    let host = target.host_str()?;
+    (!matches_any_official(host, &brand) && !is_government_site(host))
         .then_some("这个登录或付款操作的目标网站与邮件所示品牌不同。")
 }
 
@@ -2688,6 +2695,29 @@ pub(crate) mod tests {
             failures.len(),
             failures.join("\n")
         );
+    }
+
+    /// Aliyun's notice that a website filing was handed to the authorities (addresses and names
+    /// replaced) leads to the ministry, where the filing is confirmed.
+    #[test]
+    fn a_brand_may_send_people_to_an_authority_but_not_to_its_imitation() {
+        let filed = |site: &str| {
+            let html = format!(
+                "<p>您的备案申请已提交通管局审核。</p><p><a href=\"{site}\">登录工信部备案系统查询进度</a></p>"
+            );
+            run("阿里云", "system@notice.aliyun.com", "阿里云备案《已经提交通管局》通知", &html, "")
+        };
+        for site in ["https://beian.miit.gov.cn/", "https://BEIAN.MIIT.GOV.CN./#/Integrated/index"] {
+            let verdict = filed(site);
+            assert_eq!((verdict.risk_level.as_str(), verdict.score), ("safe", 0), "{site}: {:?}", verdict.findings);
+        }
+        for site in [
+            "https://beian-miit-gov.cn/", "https://beian.miit.gov.cn.example.invalid/", "https://miitgov.cn/",
+            "https://example.invalid/beian.miit.gov.cn", "https://beian.miit.gov.cn@example.invalid/",
+        ] {
+            let verdict = filed(site);
+            assert!(verdict.findings.iter().any(|f| f.id == "brand-action-target"), "{site}: {:?}", verdict.findings);
+        }
     }
 
     #[test]

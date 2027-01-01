@@ -403,6 +403,12 @@ impl WaftApp {
                 // `setSyncStatus`.
                 // A sync round's timing for WAFT_PERF_TRACE (src/perf_trace.rs).
                 crate::perf_trace::sync_status(&status.account_id, &status.state);
+                if self.settings.open && self.settings.page == super::settings::values::Page::Accounts
+                    && matches!(status.state.as_str(), "idle" | "error" | "retrying")
+                    && (status.needs_review || self.mail.accounts_page.review.iter().any(|op| op.account_id == status.account_id))
+                {
+                    self.refresh_account_reviews();
+                }
                 match self.mail.statuses.iter_mut().find(|s| s.account_id == status.account_id) {
                     Some(slot) => *slot = status,
                     None => self.mail.statuses.push(status),
@@ -474,7 +480,8 @@ impl WaftApp {
     /// `list_accounts` for the account dialogs; in sample mode, the sample mailboxes as the
     /// reference window serves them (synced a minute ago from example.test's servers).
     pub(crate) fn load_account_details(&mut self) {
-        self.mail.details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
+        let details = account_details(&self.mailbox, &self.settings.sample_profiles, &self.mail.sample_servers);
+        self.mail.details = self.in_mailbox_order(details);
         self.mail.outlook_addresses = self.mailbox.core.as_ref().and_then(|core| core.outlook_addresses().ok()).unwrap_or_default();
     }
 
@@ -492,7 +499,7 @@ impl WaftApp {
                     app.mail.outlook_addresses = addresses;
                     let senders = |app: &Self| app.mail.details.iter().filter(|a| !a.receive_only).map(|a| a.id.clone()).collect::<HashSet<_>>();
                     let before = senders(app);
-                    app.mail.details = list.into_iter().map(details_of).collect();
+                    app.mail.details = app.in_mailbox_order(list.into_iter().map(details_of).collect());
                     // Sending was turned on or off, here or by account sync.
                     if senders(app) != before {
                         app.refresh_compose_accounts(cx);
@@ -1318,12 +1325,22 @@ async fn run_e2e(
     })
     .await?;
 
+    // Create in the chosen mailbox through the same dialog as the sidebar's plus button.
+    update(cx, &mut |app, window, cx| {
+        let target = super::sidebar::FolderTarget::Create { account: account_id.clone(), parent: None };
+        app.open_folder_dialog(target, "  Receipts  ", window, cx);
+    })?;
+    update(cx, &mut |app, window, cx| app.submit_rename(window, cx))?;
+    wait_for(this, cx, "the folder was created", 30, |app| {
+        app.mailbox.folders.iter().any(|f| f.account_id == account_id && f.name == "Receipts")
+    }).await?;
+
     // Rename and delete a folder on the server (the sidebar's label dialogs).
     let projects = this
         .update(cx, |app, _| app.mailbox.folders.iter().find(|f| f.name == "Projects").map(|f| f.id.clone()))
         .map_err(|_| "the window closed")?
         .ok_or("no Projects folder")?;
-    update(cx, &mut |app, window, cx| app.rename_label(projects.clone(), "Projects 2026".into(), window, cx))?;
+    update(cx, &mut |app, window, cx| app.save_folder(super::sidebar::FolderTarget::Rename { folder: projects.clone() }, "Projects 2026".into(), window, cx))?;
     wait_for(this, cx, "the folder was renamed", 30, |app| app.mailbox.folders.iter().any(|f| f.name == "Projects 2026")).await?;
     let renamed = this
         .update(cx, |app, _| app.mailbox.folders.iter().find(|f| f.name == "Projects 2026").map(|f| f.id.clone()))

@@ -11,7 +11,10 @@
 # current installer replaces a lower-version test installation with the native updater's arguments
 # (waftmail-core's nsis_parameters: /P /UPDATE /R /ARGS …), which must update it in place, leave
 # one uninstall entry and both data directories as they were, and start the app again; then the
-# uninstaller runs and everything it registered must be gone. Screenshots go to OUT.
+# uninstaller runs and everything it registered must be gone. The app runs when the update starts
+# and another program reads its file: the installer must end the app and leave the other one alone.
+# Before all that, another account installs and updates a copy in Program Files without
+# administrator rights, which the installer has to ask for. Screenshots go to OUT.
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$OutputDirectory
@@ -147,12 +150,125 @@ function Invoke-Setup([string]$Label, [string]$File, [string]$Arguments) {
     return $setup.ExitCode
 }
 
+# Another administrator of this runner. Programs of the runner's own account, the built-in
+# administrator, have all rights from the start. Those of any other have a standard user's until
+# they ask, as on a computer at home, and a hosted runner then gives them without a prompt.
+function New-Administrator {
+    $name = "waft-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid().ToString('N'))" -AsPlainText -Force
+    $user = New-LocalUser -Name $name -Password $password
+    Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $name
+    $account = @{ Name = $name; Sid = $user.SID.Value; Credential = [pscredential]::new("$env:COMPUTERNAME\$name", $password) }
+    # Its part of the registry can be read while a program of it runs.
+    $account.Session = Start-As $account "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -WindowStyle Hidden -Command Start-Sleep 1200'
+    return $account
+}
+
+function Start-As([hashtable]$Account, [string]$File, [string]$Arguments) {
+    Step "as $($Account.Name): $File $Arguments"
+    Start-Process -Credential $Account.Credential -LoadUserProfile -WorkingDirectory $env:PUBLIC -FilePath $File -ArgumentList $Arguments -PassThru
+}
+
+# A copy in Program Files, installed and updated by programs that have no right to change that
+# folder (#153). The installer has to ask for it once, keep its options, and replace that copy.
+function Confirm-ProtectedFolder([string]$OldInstaller) {
+    $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $folder = Join-Path $env:ProgramFiles "WaftNative-smoke-$id"
+    $exe = Join-Path $folder 'waftmail-native.exe'
+    $restart = Join-Path ([IO.Path]::GetTempPath()) "waft-native-protected-$id"
+    # The other account may not read the runner's own folders.
+    $shared = Join-Path $env:PUBLIC "waft-smoke-$id"
+    # A process that ends while it is looked at has no path any more.
+    $setups = { Get-Process | Where-Object { "$($_.Path)".StartsWith("$shared\", [StringComparison]::OrdinalIgnoreCase) } }
+    $account = $null
+    try {
+        New-Item -ItemType Directory -Path $shared | Out-Null
+        & icacls.exe $shared /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
+        $old = Join-Path $shared 'old-setup.exe'
+        $new = Join-Path $shared 'new-setup.exe'
+        Copy-Item -LiteralPath $OldInstaller -Destination $old
+        Copy-Item -LiteralPath $Installer -Destination $new
+        $account = New-Administrator
+        $entry = "Registry::HKEY_USERS\$($account.Sid)\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+        $registered = { if (Test-Path -LiteralPath $entry) { Get-ItemPropertyValue -LiteralPath $entry -Name DisplayVersion } }
+        # The installer that is started ends at once; the copy it starts with the rights goes on.
+        $finish = {
+            param([string]$Expected)
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do { Start-Sleep -Milliseconds 500 } while (((& $registered) -ne $Expected -or (& $setups)) -and $timer.Elapsed.TotalMinutes -lt 3)
+            if ((& $registered) -ne $Expected -or (& $setups)) { throw "$Expected was not installed in $folder (registered: $(& $registered))." }
+        }
+
+        [void](Start-As $account $old "/S /D=$folder")
+        & $finish $previous
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "The installer left nothing in $folder." }
+        $before = (Get-FileHash -LiteralPath $exe).Hash
+
+        $denied = Join-Path $shared 'denied.txt'
+        $try = Start-As $account "$env:SystemRoot\System32\cmd.exe" "/c (echo x > `"$folder\probe.txt`") 2>nul || echo denied > `"$denied`""
+        if (!$try.WaitForExit(60000) -or !(Test-Path -LiteralPath $denied) -or (Test-Path -LiteralPath (Join-Path $folder 'probe.txt'))) {
+            throw 'The account this test updates from can change Program Files.'
+        }
+
+        # As the copy started for the rights, and still without them: it stops, and starts no other.
+        $refused = Start-As $account $new "/S /UPDATE /ELEVATED=1033 /D=$folder"
+        if (!$refused.WaitForExit(60000)) { throw 'Without the rights the installer did not stop.' }
+        Start-Sleep -Seconds 3
+        if ((& $setups) -or (Get-FileHash -LiteralPath $exe).Hash -ne $before) {
+            throw 'Without the rights the installer went on, or started itself again.'
+        }
+
+        $running = Start-As $account $exe "--data-dir `"$shared\running`""
+        $null = $running.Handle
+        Start-Sleep -Seconds 5
+        if ($running.HasExited) { throw 'The app in Program Files ended before its update.' }
+        [void](Start-As $account $new "/P /UPDATE /R /ARGS --data-dir `"$restart`"")
+        & $finish $version
+        if (!$running.HasExited) { throw 'The update in Program Files left the old copy running.' }
+        if ((Get-FileHash -LiteralPath $exe).Hash -eq $before) { throw "The copy in $folder was not replaced." }
+        $accountHome = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.Sid)" -Name ProfileImagePath
+        $elsewhere = Join-Path $accountHome "AppData\Local\$product\waftmail-native.exe"
+        if (Test-Path -LiteralPath $elsewhere) { throw "The update installed a second copy at $elsewhere." }
+        $restarted = $null
+        for ($i = 0; $i -lt 60 -and !$restarted; $i++) {
+            Start-Sleep -Seconds 1
+            $restarted = Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Select-Object -First 1
+        }
+        if (!$restarted) { throw 'The update in Program Files did not start the app again.' }
+        Confirm-Window 'protected' $restarted ''
+        if (!(Test-Path -LiteralPath (Join-Path $restart 'waftmail.sqlite') -PathType Leaf)) { throw 'The app did not get its /ARGS after the elevation.' }
+        Write-Host 'Verified the installation and update of a copy in Program Files, both started without administrator rights.'
+    } finally {
+        & $setups | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force -ErrorAction SilentlyContinue
+        $remove = Join-Path $folder 'uninstall.exe'
+        if (Test-Path -LiteralPath $remove -PathType Leaf) { [void](Invoke-Setup 'uninstall from Program Files' $remove "/S _?=$folder") }
+        if ($account) {
+            Stop-Process -Id $account.Session.Id -Force -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $account.Name -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $folder, $shared, $restart -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Wait-Window([string]$Shot, [string[]]$Arguments) {
     $log = Join-Path $work "$Shot.log"
     $errorLog = Join-Path $work "$Shot.stderr.log"
     $launch = @{ FilePath = $binary; PassThru = $true; RedirectStandardOutput = $log; RedirectStandardError = $errorLog }
     if ($Arguments.Count -gt 0) { $launch.ArgumentList = $Arguments }
     Confirm-Window $Shot (Start-Process @launch) $errorLog
+}
+
+# A program that only reads the given file, as a virus scanner may: nobody can write the file for
+# ten seconds, then it lets go and stays.
+function Start-Reader([string]$File) {
+    $opened = Join-Path $work 'reader-opened'
+    $read = "`$f = [IO.File]::Open('$File', 'Open', 'Read', 'Read'); Set-Content '$opened' 1; Start-Sleep 10; `$f.Dispose(); Start-Sleep 1200"
+    $reader = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', "`"$read`"" -WindowStyle Hidden -PassThru
+    $null = $reader.Handle
+    for ($i = 0; $i -lt 120 -and !(Test-Path -LiteralPath $opened); $i++) { Start-Sleep -Milliseconds 250 }
+    if (!(Test-Path -LiteralPath $opened)) { throw "Nobody reads $File." }
+    return $reader
 }
 
 # Waits for the process's window, takes a screenshot of it, then stops the process.
@@ -265,6 +381,8 @@ function Confirm-Window([string]$Shot, [Diagnostics.Process]$process, [string]$e
 
 $data = Join-Path ([IO.Path]::GetTempPath()) "waft-native-data-$([guid]::NewGuid().ToString('N'))"
 $restartData = $null
+$runningData = $null
+$reader = $null
 $updaterDir = $null
 $work = Join-Path $env:RUNNER_TEMP "wu-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 try {
@@ -275,6 +393,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build previous test installer.' }
     $oldInstaller = Join-Path $work "previous\Waft Native_${previous}_x64-setup.exe"
     if (!(Test-Path -LiteralPath $oldInstaller -PathType Leaf)) { throw "No installer at $oldInstaller" }
+    Confirm-ProtectedFolder $oldInstaller
     # NSIS wants /D= last, unquoted.
     $code = Invoke-Setup 'install' $oldInstaller "/S /D=$installDir"
     if ($code -ne 0) { throw "Installation failed (exit code $code)." }
@@ -362,9 +481,18 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $downloaded -PathType Leaf)) {
         throw 'The updater test did not stage and verify the NSIS installer.'
     }
+    $runningData = Join-Path ([IO.Path]::GetTempPath()) "waft-native-running-$([guid]::NewGuid().ToString('N'))"
+    $running = Start-Process -FilePath $binary -ArgumentList '--data-dir', ('"{0}"' -f $runningData) -PassThru
+    $null = $running.Handle
+    for ($i = 0; $i -lt 180 -and !$running.HasExited -and $running.MainWindowTitle -ne 'Waft'; $i++) { Start-Sleep -Milliseconds 500; $running.Refresh() }
+    if ($running.HasExited -or $running.MainWindowTitle -ne 'Waft') { throw 'The app to be updated did not show its window.' }
+    $reader = Start-Reader $binary
     # Only the installer is waited for (not Start-Process -Wait, which also waits for the app it starts).
     $code = Invoke-Setup 'update' $downloaded "/P /UPDATE /R /ARGS --data-dir `"$restartData`""
     if ($code -ne 0) { throw "The update failed (exit code $code)." }
+    if (!$running.HasExited) { throw 'The update left the old copy running.' }
+    if ($reader.HasExited) { throw 'The update ended a program that only read the app''s file.' }
+    Write-Host 'Verified that the update ends the app and leaves a program that reads its file alone.'
     if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
         throw "The update did not leave waftmail-native.exe and uninstall.exe in $installDir."
     }
@@ -412,6 +540,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     Write-Host 'Verified the update over the installation: one uninstall entry, data untouched, started again with its arguments and on the same data.'
 } finally {
     try {
+        if ($reader -and !$reader.HasExited) { $reader.Kill(); [void]$reader.WaitForExit(10000) }
         # Whatever still runs from the installation (the copy the update started, on a failure):
         # only processes of exactly the installed binary's path.
         Get-Process -Name 'waftmail-native' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | ForEach-Object {
@@ -430,6 +559,7 @@ with sqlite3.connect(db.as_uri() + '?mode=rw', uri=True) as conn:
     } finally {
         Remove-Item -LiteralPath $data, $defaultData, $installDir -Recurse -Force -ErrorAction SilentlyContinue
         if ($restartData) { Remove-Item -LiteralPath $restartData -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($runningData) { Remove-Item -LiteralPath $runningData -Recurse -Force -ErrorAction SilentlyContinue }
         if ($updaterDir) { Remove-Item -LiteralPath $updaterDir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }

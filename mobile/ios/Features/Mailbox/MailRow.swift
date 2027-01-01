@@ -189,13 +189,17 @@ private struct RowChipView: View {
 struct DayHeading: View {
     var title: String
     @ScaledMetric private var unit: CGFloat = 1
+    private static let (above, below) = (CGFloat(14), CGFloat(5))
+
+    /// `unit`: how large text is, compared with its usual size.
+    static func height(_ unit: CGFloat) -> CGFloat { above + 18 * unit + below }
 
     var body: some View {
         Text(verbatim: title)
             .font(13, .semibold)
             .foregroundStyle(.ink2)
             .frame(maxWidth: .infinity, minHeight: 18 * unit, alignment: .leading)
-            .padding(EdgeInsets(top: 14, leading: 20, bottom: 5, trailing: 20))
+            .padding(EdgeInsets(top: Self.above, leading: 20, bottom: Self.below, trailing: 20))
             .accessibilityAddTraits(.isHeader)
     }
 }

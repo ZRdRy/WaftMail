@@ -4,31 +4,31 @@
 
 :root {
   /* What the app lays behind the page. */
-  --ground: #ffffff;
-  --ink: #18181c;
-  --ink-2: #585963;
-  --ink-3: #7f808a;
-  --line: rgba(15, 18, 28, 0.16);
-  --wash: rgba(15, 18, 28, 0.09);
-  --link: #1d4ed8;
+  --waft-ground: #ffffff;
+  --waft-ink: #18181c;
+  --waft-ink-2: #585963;
+  --waft-ink-3: #7f808a;
+  --waft-line: rgba(15, 18, 28, 0.16);
+  --waft-wash: rgba(15, 18, 28, 0.09);
+  --waft-link: #1d4ed8;
 }
 :root.dark {
-  --ground: #121316;
-  --ink: #eceef2;
-  --ink-2: #a3a6b1;
-  --ink-3: #80838f;
-  --line: rgba(255, 255, 255, 0.18);
-  --wash: rgba(255, 255, 255, 0.12);
-  --link: #7cb3ff;
+  --waft-ground: #121316;
+  --waft-ink: #eceef2;
+  --waft-ink-2: #a3a6b1;
+  --waft-ink-3: #80838f;
+  --waft-line: rgba(255, 255, 255, 0.18);
+  --waft-wash: rgba(255, 255, 255, 0.12);
+  --waft-link: #7cb3ff;
 }
 :root.sheet {
-  --ink: #1e2330;
-  --link: #1d5fd8;
+  --waft-ink: #1e2330;
+  --waft-link: #1d5fd8;
 }
 :root.sheet.dark {
-  --ground: #181818;
-  --ink: #c7cbd5;
-  --link: #6da2ff;
+  --waft-ground: #181818;
+  --waft-ink: #c7cbd5;
+  --waft-link: #6da2ff;
 }
 
 html,
@@ -39,7 +39,7 @@ body {
   min-height: 0 !important;
 }
 body {
-  color: var(--ink);
+  color: var(--waft-ink);
   font: 400 17px/1.62 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   overflow-wrap: break-word;
   -webkit-tap-highlight-color: rgba(127, 128, 138, 0.25);
@@ -48,30 +48,35 @@ body {
 }
 .sheet body {
   font-size: 16px;
-  line-height: 1.5;
+  line-height: normal;
 }
-/* Holds the margins of what is inside, so the page is as tall as it looks. */
+/* Holds the margins of what is inside, so the page is as tall as it looks. What has its place by numbers
+   counts from here. */
 #mail {
   display: flow-root;
+  position: relative;
 }
 /* Nothing in the mail changes its look by itself, or it would fade from its colours to ours. */
 #mail * {
   transition: none !important;
 }
 /* What cannot be drawn small enough to fit scrolls by itself. */
-#mail.waft-wide,
-.waft-table {
+#mail.waft-wide {
   overflow-x: auto;
 }
-.waft-table {
-  contain: inline-size;
+/* Ours, whatever the mail wants for boxes like it. */
+#mail .waft-table {
+  all: unset !important;
+  display: block !important;
+  overflow-x: auto !important;
+  contain: inline-size !important;
 }
 
 /* Who wrote the mail and when, on paper. */
 body > header {
   margin-bottom: 18px;
   padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--waft-line);
   color: #18181c;
   font-size: 13px;
   line-height: 20px;
@@ -93,16 +98,36 @@ body > header b {
 }
 
 a[href] {
-  color: var(--link);
+  color: var(--waft-link);
+}
+.letter a[href] {
   text-decoration: none;
 }
-img {
-  max-width: 100%;
+/* What a mail says in its own style sheet counts more. */
+.sheet font[data-size="1"] {
+  font-size: 10px;
 }
-img:not([height]) {
-  height: auto;
+.sheet font[data-size="2"] {
+  font-size: 13px;
 }
-table {
+.sheet font[data-size="3"] {
+  font-size: 16px;
+}
+.sheet font[data-size="4"] {
+  font-size: 18px;
+}
+.sheet font[data-size="5"] {
+  font-size: 24px;
+}
+.sheet font[data-size="6"] {
+  font-size: 32px;
+}
+.sheet font[data-size="7"] {
+  font-size: 48px;
+}
+/* A designed mail is as wide as it is until mail-fit.js knows by how much that is too wide. */
+.letter img,
+.letter table {
   max-width: 100%;
 }
 pre {
@@ -145,35 +170,38 @@ div.MsoNormal {
   height: 1px;
   margin: 1em 0;
   border: 0;
-  background: var(--line);
+  background: var(--waft-line);
 }
 .letter img {
   border-radius: 6px;
 }
-.letter .text {
+/* Mail without any style (PlainMail.swift). Others may have parts by the same name in them. */
+.letter #mail > .text {
   white-space: pre-wrap;
   unicode-bidi: plaintext;
 }
-.letter blockquote {
+/* What a mail program quotes has no margins of its own, and those of a browser take a fifth of a phone. */
+.letter blockquote,
+.sheet blockquote[type="cite"] {
   margin: 0.95em 0;
-  padding-left: 13px;
-  border-left: 2.5px solid var(--line);
-  color: var(--ink-2);
+  padding-inline-start: 13px;
+  border-inline-start: 2.5px solid var(--waft-line);
+}
+.letter blockquote {
+  color: var(--waft-ink-2);
 }
 
 /* Quoted history, behind its "···" button until it is asked for. */
-.waftmail-quote-block {
-  display: none;
-}
-.waftmail-quote-block.waft-open {
-  display: block;
+#mail .waftmail-quote-block:not(.waft-open) {
+  display: none !important;
 }
 .letter .waftmail-quote-block {
   margin: 12px 0 0 !important;
-  padding: 0 0 0 13px !important;
+  padding: 0 !important;
+  padding-inline-start: 13px !important;
   border: 0 !important;
-  border-left: 2.5px solid var(--line) !important;
-  color: var(--ink-2);
+  border-inline-start: 2.5px solid var(--waft-line) !important;
+  color: var(--waft-ink-2);
   font-size: 15px;
   line-height: 23px;
 }
@@ -186,44 +214,43 @@ div.MsoNormal {
   margin: 9px 0;
 }
 .gmail_attr {
-  color: var(--ink-3);
+  color: var(--waft-ink-3);
   font-size: 13px;
 }
-.waft-more {
-  position: relative;
-  display: block;
-  width: 44px;
-  height: 26px;
-  margin: 14px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 13px;
-  background: var(--wash);
-  color: var(--ink-2);
-  font: 700 17px/22px -apple-system, sans-serif;
-  text-align: center;
-  -webkit-text-size-adjust: 100%;
-  -webkit-user-select: none;
+/* Ours, whatever the mail wants for its own buttons. */
+#mail .waft-more {
+  all: unset !important;
+  position: relative !important;
+  display: block !important;
+  width: 44px !important;
+  height: 26px !important;
+  margin: 14px 0 0 !important;
+  border-radius: 13px !important;
+  background: var(--waft-wash) !important;
+  color: var(--waft-ink-2) !important;
+  font: 700 17px/22px -apple-system, sans-serif !important;
+  text-align: center !important;
+  -webkit-user-select: none !important;
 }
-.waft-more::after {
+#mail .waft-more::after {
   content: "";
   position: absolute;
   inset: -9px -12px;
 }
-.waft-more[aria-expanded="true"] {
-  color: var(--link);
+#mail .waft-more[aria-expanded="true"] {
+  color: var(--waft-link) !important;
 }
 
 /* Translation, paragraph by paragraph. */
-.waft-tr {
+#mail .waft-tr {
   font: inherit;
   color: inherit;
 }
 .waft-tr.waiting {
-  animation: waiting 1s ease-in-out infinite;
+  animation: waft-waiting 1s ease-in-out infinite;
 }
 .waft-tr.arrived {
-  animation: arriving 280ms ease-out;
+  animation: waft-arriving 280ms ease-out;
 }
 /* On a page of its own beside the mail, a translation that is not there yet is only the shape of
    its lines, and history that is folded away does not matter. */
@@ -231,21 +258,21 @@ div.MsoNormal {
   -webkit-text-fill-color: transparent;
   text-decoration-color: transparent;
   border-radius: 5px;
-  background: var(--wash);
+  background: var(--waft-wash);
   -webkit-box-decoration-break: clone;
 }
 .beside .waft-tr.waiting img {
   visibility: hidden;
 }
-.beside .waft-more {
-  display: none;
+.beside #mail .waft-more {
+  display: none !important;
 }
-@keyframes waiting {
+@keyframes waft-waiting {
   50% {
     opacity: 0.35;
   }
 }
-@keyframes arriving {
+@keyframes waft-arriving {
   from {
     opacity: 0.1;
   }

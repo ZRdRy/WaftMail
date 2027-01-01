@@ -518,7 +518,7 @@ fn leaves_list(action: ThreadAction, folder: &str, label_open: bool) -> bool {
         ThreadAction::Spam => Some("spam"),
         ThreadAction::Snooze(_) => Some("snoozed"),
         ThreadAction::Restore => None,
-        ThreadAction::Unarchive | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
+        ThreadAction::Unarchive | ThreadAction::MoveToInbox | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
             return action.removes_from(folder) && folder != "starred";
         }
         ThreadAction::Unstar => return folder == "starred",
@@ -1098,6 +1098,7 @@ impl WaftApp {
         }
         self.reader.open_at = Some(item.message_id.clone());
         self.select_thread(&item.thread_id);
+        self.recount_marked(cx);
         // Opened from a search: it stays open across refreshes, whatever the list holds.
         self.list.detached = Some((item.thread_id.clone(), None));
         if scope_changed {
@@ -1154,25 +1155,7 @@ impl WaftApp {
         let threads = visible
             .as_ref()
             .is_none_or(|v| v.iter().any(|c| has_changed_threads(c) || (c.folders_changed && self.open_label().is_some())));
-        if let (Some(core), true) = (self.mailbox.core.clone(), accounts || folders) {
-            if accounts {
-                self.list.accounts_version += 1;
-            }
-            if folders {
-                self.list.folders_version += 1;
-            }
-            let versions = (accounts.then_some(self.list.accounts_version), folders.then_some(self.list.folders_version));
-            let task = cx.background_spawn(async move {
-                let accounts = versions.0.map(|v| (v, read_accounts(&core)));
-                let folders = versions.1.map(|v| (v, read_folders(&core)));
-                (accounts, folders)
-            });
-            cx.spawn(async move |this, cx| {
-                let (accounts, folders) = task.await;
-                let _ = this.update(cx, |app, cx| app.mailbox_lists_read(accounts, folders, cx));
-            })
-            .detach();
-        }
+        self.read_mailbox_lists(accounts, folders, cx);
         if threads {
             self.refresh_threads(changes, cx);
         } else if let (Some(changes), Some(id)) = (changes, self.selected.clone()) {
@@ -1183,6 +1166,29 @@ impl WaftApp {
                 cx.notify();
             }
         }
+    }
+
+    /// `refreshAccounts` / `refreshFolders`: the accounts, and the folders, with their unread
+    /// counts, read off the UI thread.
+    pub(super) fn read_mailbox_lists(&mut self, accounts: bool, folders: bool, cx: &mut Context<Self>) {
+        let (Some(core), true) = (self.mailbox.core.clone(), accounts || folders) else { return };
+        if accounts {
+            self.list.accounts_version += 1;
+        }
+        if folders {
+            self.list.folders_version += 1;
+        }
+        let versions = (accounts.then_some(self.list.accounts_version), folders.then_some(self.list.folders_version));
+        let task = cx.background_spawn(async move {
+            let accounts = versions.0.map(|v| (v, read_accounts(&core)));
+            let folders = versions.1.map(|v| (v, read_folders(&core)));
+            (accounts, folders)
+        });
+        cx.spawn(async move |this, cx| {
+            let (accounts, folders) = task.await;
+            let _ = this.update(cx, |app, cx| app.mailbox_lists_read(accounts, folders, cx));
+        })
+        .detach();
     }
 
     /// `bootstrap`'s `refreshFolders`: the folders and their counts, read off the UI thread
@@ -1229,6 +1235,7 @@ impl WaftApp {
 
     /// `refreshAccounts`, with `forgetAccounts` for those removed meanwhile.
     fn accounts_read(&mut self, accounts: Vec<Account>, _version: u64, cx: &mut Context<Self>) {
+        let accounts = self.order.as_kept(accounts);
         let key = |a: &Account| (a.id.clone(), a.email.clone(), a.display_name.clone(), a.color.clone());
         let before: Vec<_> = self.mailbox.accounts.iter().map(key).collect();
         let after: Vec<_> = accounts.iter().map(key).collect();

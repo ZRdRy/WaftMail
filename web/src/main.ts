@@ -7,7 +7,7 @@ import "@fontsource/fragment-mono/latin-400.css";
 import "./styles.css";
 
 import { createDeskStage } from "./desk-stage";
-import { PHONE_APPS, detectOs, initDownloads, isPhone } from "./download";
+import { detectOs, initDownloads, isPhone } from "./download";
 import { initI18n, lang, onLang, t } from "./i18n";
 import { createLetterReader } from "./letter";
 import { createPhoneStage } from "./phone-stage";
@@ -21,10 +21,7 @@ initI18n();
 // ---- Download: one press starts the right installer -------------------------
 const os = detectOs();
 const paintDownloadLabels = () => {
-  const store = isPhone(os) && !!PHONE_APPS[os];
-  document.querySelectorAll<HTMLElement>("[data-download-label]").forEach((el) => {
-    el.textContent = t(`dl.${store ? "store" : "cta"}.${os}`);
-  });
+  document.querySelectorAll<HTMLElement>("[data-download-label]").forEach((el) => (el.textContent = t(`dl.cta.${os}`)));
 };
 paintDownloadLabels();
 initDownloads(os);

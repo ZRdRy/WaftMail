@@ -368,6 +368,143 @@ async fn field_clipboard_steps(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowC
             say(field.read(cx).text() == expected.repeat(2), "field paste at caret", "inserted twice".into())
         })?;
     }
+    let password = this.update_in(cx, |app, window, cx| {
+        app.accounts_demo("accounts-password", window, cx);
+        app.mail.settings_password.as_ref().unwrap().input.clone()
+    })?;
+    ok &= edit_shortcuts("update password", password, crate::compose::input::TextInput::text, cx).await?;
+    let host = this.update_in(cx, |app, window, cx| {
+        app.accounts_demo("accounts-servers", window, cx);
+        app.mail.accounts_page.servers.as_ref().unwrap().host.clone()
+    })?;
+    ok &= edit_shortcuts("server host", host, super::Field::text, cx).await?;
+    let alias = this.update_in(cx, |app, window, cx| {
+        app.accounts_demo("accounts-edit", window, cx);
+        app.mail.accounts_page.editor.as_ref().unwrap().alias.clone()
+    })?;
+    ok &= edit_shortcuts("account alias", alias.clone(), super::Field::text, cx).await?;
+    let original = cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("邮".repeat(61)));
+        alias.read(cx).text().to_owned()
+    })?;
+    press(select, cx)?;
+    press(paste, cx)?;
+    let limited = cx.update(|_, cx| alias.read(cx).text() == "邮".repeat(60))?;
+    press(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" }, cx)?;
+    let restored = cx.update(|_, cx| alias.read(cx).text() == original)?;
+    ok &= say(limited && restored, "alias limit", format!("truncated {limited}, undo {restored}"));
+    let username = this.update_in(cx, |app, window, cx| {
+        app.webdav_demo("webdav-form", window, cx);
+        app.settings.webdav.form.as_ref().unwrap().username.clone()
+    })?;
+    ok &= edit_shortcuts("WebDAV username", username.clone(), crate::compose::input::TextInput::text, cx).await?;
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("邮".repeat(257))))?;
+    press(paste, cx)?;
+    let limited = cx.update(|_, cx| username.read(cx).text() == "邮".repeat(256))?;
+    press(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" }, cx)?;
+    let restored = cx.update(|_, cx| username.read(cx).text().is_empty())?;
+    ok &= say(limited && restored, "WebDAV limit", format!("truncated {limited}, undo {restored}"));
+    let (model, key) = this.update_in(cx, |app, window, cx| {
+        app.select_settings_page(Page::Ai, window, cx);
+        let page = app.settings.ai.page.as_ref().unwrap();
+        (page.model.clone(), page.key.clone())
+    })?;
+    ok &= edit_shortcuts("AI model", model, super::Field::text, cx).await?;
+    ok &= edit_shortcuts("AI key", key, super::Field::text, cx).await?;
+    ok &= ai_feature_shortcuts(this, cx).await?;
+
+    // Exercise a regular single-line input outside Settings with the mail shortcuts active.
+    this.update_in(cx, |app, window, cx| {
+        app.close_settings(window, cx);
+        app.open_palette(window, cx);
+    })?;
+    wait(cx, 300).await;
+    let search = cx.update(|window, cx| crate::compose::input::focused(window, cx))?
+        .ok_or_else(|| anyhow::anyhow!("search field has no focus"))?;
+    ok &= edit_shortcuts("mail search", search, crate::compose::input::TextInput::text, cx).await?;
+    this.update_in(cx, |app, window, cx| {
+        app.close_palette(window, cx);
+        app.open_move_picker(app.targets(), window, cx);
+    })?;
+    wait(cx, 300).await;
+    let filter = cx.update(|window, cx| crate::compose::input::focused(window, cx))?
+        .ok_or_else(|| anyhow::anyhow!("folder filter has no focus"))?;
+    ok &= edit_shortcuts("folder filter", filter, crate::compose::input::TextInput::text, cx).await?;
+    this.update_in(cx, |app, window, cx| app.close_move_picker(window, cx))?;
     cx.update(|_, cx| cx.write_to_clipboard(clipboard.unwrap_or_else(|| ClipboardItem::new_string(String::new()))))?;
     Ok(ok)
+}
+
+async fn ai_feature_shortcuts(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext) -> anyhow::Result<bool> {
+    use super::ai::AiDetail;
+    use super::ai_reply_page::PresetList;
+
+    this.update_in(cx, |app, window, cx| app.show_ai_detail(Some(AiDetail::Reply), false, window, cx))?;
+    wait(cx, 500).await;
+    let mut ok = true;
+    for (list, id, name) in [
+        (PresetList::QuickReplies, "confirm", "quick reply"),
+        (PresetList::Tones, "professional", "tone"),
+    ] {
+        let (label, prompt) = this.update_in(cx, |app, window, cx| {
+            app.edit_ai_reply_preset(Some((list, id.into())), window, cx);
+            app.ai_reply_page_fields().and_then(|(_, editing)| editing)
+        })?.ok_or_else(|| anyhow::anyhow!("missing {name} fields"))?;
+        ok &= edit_shortcuts(&format!("{name} name"), label, super::Field::text, cx).await?;
+        ok &= edit_shortcuts(&format!("{name} prompt"), prompt, super::Field::text, cx).await?;
+    }
+    let guidance = this.update(cx, |app, _| app.ai_reply_page_fields().unwrap().0)?;
+    ok &= edit_shortcuts("reply guidance", guidance, super::Field::text, cx).await?;
+
+    this.update_in(cx, |app, window, cx| app.show_ai_detail(Some(AiDetail::Todos), false, window, cx))?;
+    wait(cx, 500).await;
+    let rules = this.update(cx, |app, _| app.settings.decision.todos.as_ref().unwrap().rules.clone())?;
+    ok &= edit_shortcuts("todo rules", rules, super::Field::text, cx).await?;
+    Ok(ok)
+}
+
+async fn edit_shortcuts<T: Focusable + 'static>(
+    label: &str,
+    field: gpui::Entity<T>,
+    text: fn(&T) -> &str,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<bool> {
+    let (select, copy, cut, paste, undo) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c", "cmd-x", "cmd-v", "cmd-z")
+    } else {
+        ("ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "ctrl-z")
+    };
+    let original = cx.update(|window, cx| {
+        window.focus(&field.focus_handle(cx), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        text(field.read(cx)).to_owned()
+    })?;
+    wait(cx, 200).await;
+    press(select, cx)?;
+    press("t", cx)?;
+    press(select, cx)?;
+    press(copy, cx)?;
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("t"))?;
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())))?;
+    press(cut, cx)?;
+    let removed = cx.update(|_, cx| {
+        text(field.read(cx)).is_empty() && cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("t")
+    })?;
+    press(undo, cx)?;
+    let restored = cx.update(|_, cx| text(field.read(cx)) == "t")?;
+    // Whitespace never starts a connection test in the API key field.
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("  ".into())))?;
+    press(paste, cx)?;
+    let replaced = cx.update(|_, cx| text(field.read(cx)) == "  ")?;
+    // Let the AI feature pages' 400 ms autosave run before undoing the paste.
+    wait(cx, 600).await;
+    press(undo, cx)?;
+    let paste_undone = cx.update(|_, cx| text(field.read(cx)) == "t")?;
+    press(undo, cx)?;
+    let reset = cx.update(|_, cx| text(field.read(cx)) == original)?;
+    Ok(say(
+        copied && removed && restored && replaced && paste_undone && reset,
+        label,
+        format!("copy {copied}, cut {removed}, undo {restored}, replace selection {replaced}, undo paste {paste_undone}, multi-undo {reset}"),
+    ))
 }

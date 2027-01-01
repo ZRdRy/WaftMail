@@ -49,7 +49,7 @@ struct MailingList {
                 guard thread.inInbox, !thread.isTrash else { return app.toasts.show("已退订 \(message.from.displayName)", icon: "bell.slash") }
                 actions.leave { app.mail.archive([thread], quiet: true) }
                 app.toasts.show("已退订 \(message.from.displayName)，邮件已归档", icon: "bell.slash", seconds: 6) {
-                    app.mail.moveToInbox([thread], quiet: true)
+                    app.mail.takeBack(.archive, from: thread)
                 }
             case .openPage(let url, let oneClickFailed):
                 if oneClickFailed { app.toasts.show("未能直接退订，请在网页上完成", icon: "exclamationmark.circle", seconds: 6) }

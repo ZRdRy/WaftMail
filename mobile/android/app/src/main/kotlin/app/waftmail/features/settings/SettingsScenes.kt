@@ -17,7 +17,7 @@ object SettingsScenes {
         "swipeset" to SettingsPage.Swipes, "lock" to SettingsPage.Lock, "reading" to SettingsPage.Reading, "senders" to SettingsPage.ImageSenders,
         "writing" to SettingsPage.Writing, "trans" to SettingsPage.Translation, "aiset" to SettingsPage.Ai, "ai-reply" to SettingsPage.AiReply,
         "todoset" to SettingsPage.Todos, "contacts" to SettingsPage.Contacts, "shortcuts" to SettingsPage.Shortcuts, "about" to SettingsPage.About,
-        "notes" to SettingsPage.About,
+        "notes" to SettingsPage.About, "order" to SettingsPage.AccountOrder,
     )
 
     suspend fun show(name: String): Boolean {

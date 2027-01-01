@@ -9,6 +9,8 @@
 //! dev-dependencies in Cargo.toml). The desktop's mail code keeps process-wide state, so
 //! everything runs in this one test, in this one process.
 
+#[path = "support/draft_revision.rs"]
+mod draft_revision;
 #[path = "support/mock_servers.rs"]
 mod mock_servers;
 
@@ -169,12 +171,178 @@ fn mail_end_to_end_against_loopback_servers() {
     });
     assert!(core.sync_statuses().iter().any(|s| s.account_id == account.id));
 
+    // A lost APPEND acknowledgement must not duplicate a recipient-less draft.
+    let drafts = ThreadQuery::role("drafts").account(account.id.clone());
+    let remote_drafts = || imap.state.lock().unwrap().folder("Drafts").unwrap().messages.clone();
+    let mut note = ComposeRequest {
+        account_id: account.id.clone(), subject: "Draft sync".into(),
+        to: vec![], cc: vec![], bcc: vec![], attachments: vec![],
+        text_body: "first".into(), html_body: "<p>first</p>".into(),
+        draft_id: None, thread_id: None, references: None, in_reply_to: None,
+    };
+    imap.state.lock().unwrap().stamp_drafts = true;
+    note.subject = "ce's".into();
+    let local_id = core.autosave_draft(note.clone()).unwrap();
+    note.draft_id = Some(local_id.clone());
+    // Separate the two deadlines so an upload on the first timer is observable.
+    std::thread::sleep(Duration::from_secs(2));
+    note.subject = "Draft sync".into();
+    let last_edit = Instant::now();
+    assert_eq!(core.autosave_draft(note.clone()).unwrap(), local_id);
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(remote_drafts().is_empty(), "background sync during typing must not upload partial drafts");
+    assert_eq!(core.draft_request(&local_id).unwrap().unwrap().subject, "Draft sync");
+    imap.state.lock().unwrap().lose_next_append_reply = true;
+    wait_for("idle autosave to reach IMAP", || (remote_drafts().len() == 1).then_some(()));
+    let idle = Duration::from_secs(15);
+    let first_append = imap.state.lock().unwrap().draft_appends[0];
+    assert!(first_append >= last_edit + idle, "editing must restart the full idle period");
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let first_copy = remote_drafts();
+    assert_eq!(first_copy.len(), 1);
+    assert!(first_copy[0].flags.contains(r"\Draft"));
+    let first = MessageParser::default().parse(&first_copy[0].raw).unwrap();
+    assert!(first.to().is_none());
+    assert_eq!(first.subject(), Some("Draft sync"));
+    assert_eq!(first.body_text(0).unwrap().trim_end_matches(['\r', '\n']), "first");
+    assert_eq!(first.body_html(0).unwrap().trim_end_matches(['\r', '\n']), "<p>first</p>");
+
+    // Hold the second automatic upload after IMAP has stored it, before the client
+    // can acknowledge it locally. A new edit must survive that acknowledgement.
+    let (resume, hold) = tokio::sync::oneshot::channel();
+    imap.state.lock().unwrap().hold_draft_reply = Some(hold);
+    let staged = core.stage_attachment(&draft_revision::bytes(2)).unwrap();
+    let second = ComposeRequest {
+        to: vec!["to-2@example.test".into()],
+        cc: vec!["cc-2@example.test".into()],
+        bcc: vec!["bcc-2@example.test".into()],
+        subject: "Draft lifecycle 2".into(),
+        text_body: "Revision 2. 草稿 ✉ & <ok>".into(),
+        html_body: "<p>Revision 2. 草稿 ✉ &amp; &lt;ok&gt;</p>".into(),
+        attachments: vec![ComposeAttachment {
+            filename: "revision-2.bin".into(), mime_type: "application/octet-stream".into(),
+            staged_id: Some(staged.staged_id), size: Some(staged.size), data_base64: String::new(),
+        }],
+        ..note.clone()
+    };
+    let second_edit = Instant::now();
+    assert_eq!(core.autosave_draft(second).unwrap(), local_id);
+    wait_for("second autosave awaiting its IMAP reply", || {
+        imap.state.lock().unwrap().hold_draft_reply.is_none().then_some(())
+    });
+    // Clear all recipients, the subject and the attachment while the reply is outstanding.
+    note.subject.clear();
+    note.text_body = "third".into();
+    note.html_body = "<p>third</p>".into();
+    let third_edit = Instant::now();
+    assert_eq!(core.autosave_draft(note.clone()).unwrap(), local_id);
+    let check_local = || {
+        let saved = core.draft_request(&local_id).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(&note).unwrap());
+    };
+    check_local();
+    resume.send(()).expect("second upload still awaiting its reply");
+
+    let only_replacement = |old_uid| {
+        let copies = remote_drafts();
+        let [copy] = copies.as_slice() else { return None };
+        (copy.uid != old_uid).then(|| copy.clone())
+    };
+    let second_copy = wait_for("second autosave to replace the first", || only_replacement(first_copy[0].uid));
+    draft_revision::check(&second_copy.raw, USER, 2, false).unwrap();
+    check_local();
+    let third_copy = wait_for("third autosave to replace the second", || only_replacement(second_copy.uid));
+    let third = MessageParser::default().parse(&third_copy.raw).unwrap();
+    assert!(third.subject().unwrap_or_default().is_empty());
+    assert!(third.to().is_none() && third.cc().is_none() && third.bcc().is_none());
+    assert_eq!(third.attachment_count(), 0);
+    assert_eq!(third.body_text(0).unwrap().trim_end_matches(['\r', '\n']), "third");
+    assert_eq!(third.body_html(0).unwrap().trim_end_matches(['\r', '\n']), "<p>third</p>");
+    let appends = imap.state.lock().unwrap().draft_appends.clone();
+    assert_eq!(appends.len(), 3, "one APPEND per idle period, including the lost reply");
+    assert!(appends[1] >= second_edit + idle, "second upload bypassed the idle period");
+    assert!(appends[2] >= third_edit + idle, "late reply bypassed the idle period");
+    assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
+    check_local();
+
+    note.subject = "Draft sync".into();
+    note.text_body = "new text".into();
+    note.html_body = "<p>new text</p>".into();
+    core.autosave_draft(note.clone()).unwrap();
+    core.save_draft(note).unwrap();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let latest = remote_drafts();
+    assert_eq!(latest.len(), 1);
+    assert_ne!(third_copy.uid, latest[0].uid);
+    assert!(MessageParser::default().parse(&latest[0].raw).unwrap().body_text(0).unwrap().contains("new text"));
+    assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
+    assert!(core.draft_request(&local_id).unwrap().is_some());
+    // An IMAP draft from another editor references a PNG by Content-ID.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let web_draft = format!(
+        "From: {USER}\r\nTo: alice@example.test\r\nSubject: From web\r\nDate: {}\r\n\
+         Message-ID: <web@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=web\r\n\r\n\
+         --web\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>remote<img src=\"cid:logo@example.test\"></p>\r\n\
+         --web\r\nContent-Type: image/png\r\nContent-ID: <logo@example.test>\r\nContent-Disposition: inline; filename=logo.png\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--web--\r\n", chrono::Utc::now().to_rfc2822(),
+    );
+    {
+        let mut state = imap.state.lock().unwrap();
+        let folder = state.folder_mut("Drafts").unwrap();
+        folder.messages.clear();
+        folder.add(web_draft.into_bytes(), &[r"\Draft"]);
+    }
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(core.draft_request(&local_id).unwrap().is_none());
+    let web = core.list_threads(&drafts).unwrap();
+    assert_eq!(web.len(), 1);
+    assert_eq!(web[0].subject,"From web");
+    let detail = core.get_thread_detail(&web[0].id, false).unwrap().unwrap();
+    let received = &detail.messages[0];
+    let body = block_on(core.load_message_body(&received.id, received.body_version.unwrap())).unwrap().unwrap();
+    assert!(body.html_body.contains("cid:logo@example.test"));
+    let [image] = received.attachments.as_slice() else { panic!("expected one inline image") };
+    assert!(image.is_inline);
+    assert_eq!(image.content_id.as_deref(), Some("logo@example.test"));
+    assert_eq!(body.inline_previews[&image.id], format!("data:image/png;base64,{PNG}"));
+    let mut edited = block_on(core.edit_draft_with_attachments(&received.id, false)).unwrap().unwrap();
+    assert_eq!(edited.attachments.len(), 1);
+    assert_eq!(edited.attachments[0].filename, "logo.png");
+    assert!(edited.html_body.contains("cid:logo@example.test"));
+    edited.attachments.clear();
+    edited.html_body = "<p>remote</p>".into();
+    edited.text_body = "remote".into();
+    edited.subject = "Edited here".into();
+    core.save_draft(edited).unwrap();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert_eq!(remote_drafts().len(), 1);
+    assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
+    let updated = remote_drafts();
+    let updated = MessageParser::default().parse(&updated[0].raw).unwrap();
+    assert_eq!(updated.subject(), Some("Edited here"));
+    assert_eq!(updated.attachment_count(), 0);
+    assert_eq!(updated.body_html(0).unwrap().trim_end_matches(['\r', '\n']), "<p>remote</p>");
+    let draft_thread = core.list_threads(&drafts).unwrap().remove(0);
+    let discarded = core.discard_drafts(&[draft_thread.id], None).unwrap();
+    assert_eq!(discarded.trashed_threads.len(), 1);
+    wait_for("discard to leave IMAP Drafts", || remote_drafts().is_empty().then_some(()));
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let trash = ThreadQuery::role("trash").account(account.id.clone());
+    let discarded = core.list_threads(&trash).unwrap().into_iter().find(|t| t.subject == "Edited here").unwrap();
+    core.mutate_threads(&[discarded.id], ThreadChange::Restore, false).unwrap();
+    wait_for("restore to return to IMAP Drafts", || (remote_drafts().len() == 1).then_some(()));
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert_eq!(core.list_threads(&drafts).unwrap().len(), 1);
+    imap.state.lock().unwrap().folder_mut("Drafts").unwrap().messages.clear();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(core.list_threads(&drafts).unwrap().is_empty());
+    assert!(smtp.state.lock().unwrap().messages.is_empty());
+
     // Send a reply through the outbox: To, Cc, Bcc, an attachment, reply headers. The
     // server's confirmation of the Sent copy (APPEND) is lost the first time.
-    imap.state.lock().unwrap().lose_next_append_reply = true;
     let attachment: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
     let staged = core.stage_attachment(&attachment).unwrap();
-    let reply = ComposeRequest {
+    let mut reply = ComposeRequest {
         account_id: account.id.clone(),
         to: vec!["alice@example.test".into()],
         cc: vec!["carol@example.test".into()],
@@ -194,6 +362,17 @@ fn mail_end_to_end_against_loopback_servers() {
             size: Some(staged.size),
         }],
     };
+    reply.draft_id = Some(core.save_draft(reply.clone()).unwrap());
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let copies = remote_drafts();
+    assert_eq!(copies.len(), 1);
+    let draft = MessageParser::default().parse(&copies[0].raw).unwrap();
+    assert_eq!(header(&draft, "In-Reply-To").as_deref(), Some("<m1@example.test>"));
+    assert_eq!(header(&draft, "References").as_deref(), Some("<m1@example.test>"));
+    assert!(draft.bcc().is_some());
+    assert_eq!(draft.attachment(0).unwrap().contents(), attachment.as_slice());
+    let draft_appends = imap.state.lock().unwrap().count("APPEND");
+    imap.state.lock().unwrap().lose_next_append_reply = true;
     let queued = core.queue_delivery(reply, 0).unwrap();
     assert!(!queued.delivery_id.is_empty());
     wait_for("the reply to be sent", || {
@@ -227,12 +406,13 @@ fn mail_end_to_end_against_loopback_servers() {
 
     // The Sent copy reached the server once, although its first confirmation was lost: the
     // retry finds it by Message-ID instead of storing it again.
-    wait_for("the Sent copy to be stored", || (imap.state.lock().unwrap().count("APPEND") == 1).then_some(()));
+    wait_for("the Sent copy to be stored", || (imap.state.lock().unwrap().count("APPEND") == draft_appends + 1).then_some(()));
     block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(remote_drafts().is_empty(), "sent drafts must leave the server Drafts folder");
     {
         let state = imap.state.lock().unwrap();
         assert!(!state.lose_next_append_reply, "the first confirmation was lost");
-        assert_eq!(state.count("APPEND"), 1, "the Sent copy was not stored twice");
+        assert_eq!(state.count("APPEND"), draft_appends + 1, "the Sent copy was not stored twice");
         assert!(state.count("UID SEARCH HEADER Message-ID") >= 2, "checked before the APPEND and again on the retry");
         let copies: Vec<_> =
             state.folder("Sent").unwrap().messages.iter().filter(|m| String::from_utf8_lossy(&m.raw).contains(&message_id)).collect();
@@ -264,13 +444,25 @@ fn mail_end_to_end_against_loopback_servers() {
         draft_id: None,
         attachments: vec![],
     };
-    let unsure_queued = core.queue_delivery(unsure.clone(), 0).unwrap();
+    let uploaded = core.save_draft(unsure.clone()).unwrap();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert_eq!(remote_drafts().len(), 1);
+    let unsure_queued = core.queue_delivery(ComposeRequest {
+        draft_id: Some(uploaded.clone()), ..unsure.clone()
+    }, 0).unwrap();
     wait_for("the unknown outcome", || {
         (seen(&|e| matches!(e, MailEvent::Delivery(r) if r.outcome == SendOutcome::Uncertain)) == 1).then_some(())
     });
     let again = ComposeRequest { draft_id: Some(unsure_queued.delivery_id.clone()), ..unsure.clone() };
     assert!(core.queue_delivery(again.clone(), 0).is_err(), "queueing it again is refused");
+    assert!(block_on(core.send_message(again.clone())).is_err(), "immediate resend requires confirmation too");
     assert!(core.save_draft(again).is_err(), "saving over it is refused");
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let locked = core.list_threads(&drafts).unwrap();
+    assert_eq!(locked.len(), 1);
+    let detail = core.get_thread_detail(&locked[0].id, false).unwrap().unwrap();
+    assert_eq!(detail.messages.len(), 1, "a pull must not create a second editable draft");
+    assert_eq!(detail.messages[0].id, uploaded);
     assert!(core.edit_local_draft(&unsure_queued.delivery_id, false).is_err(), "editing needs confirmation");
     std::thread::sleep(Duration::from_secs(4));
     {
@@ -295,16 +487,22 @@ fn mail_end_to_end_against_loopback_servers() {
     let contract = smtp.state.lock().unwrap().messages.iter().filter(|m| String::from_utf8_lossy(&m.data).contains("Subject: Contract")).count();
     assert_eq!(contract, 2);
 
-    // An immediate send (no outbox) goes out exactly once.
+    // Open a server-only draft and send immediately, without an intervening save.
+    wait_for("confirmed resend cleans the original draft", || remote_drafts().is_empty().then_some(()));
+    imap.state.lock().unwrap().folder_mut("Drafts").unwrap().add(
+        mail("web-send@example.test", USER, "erin@example.test", "Quick note", "draft"), &[r"\Draft"],
+    );
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let thread = core.list_threads(&drafts).unwrap().remove(0);
+    let detail = core.get_thread_detail(&thread.id, false).unwrap().unwrap();
+    let immediate = block_on(core.edit_draft_with_attachments(&detail.messages[0].id, false)).unwrap().unwrap();
     let before = smtp.state.lock().unwrap().messages.len();
-    let now = block_on(core.send_message(ComposeRequest {
-        subject: "Quick note".into(),
-        to: vec!["erin@example.test".into()],
-        ..unsure.clone()
-    }))
-    .unwrap();
+    let now = block_on(core.send_message(immediate)).unwrap();
     assert_eq!(now.outcome, SendOutcome::Sent, "{}", now.detail);
     assert_eq!(smtp.state.lock().unwrap().messages.len(), before + 1);
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(remote_drafts().is_empty());
+    assert!(core.list_threads(&drafts).unwrap().is_empty());
 
     // Read, star, archive and delete are pushed to the server.
     let flags_of = |subject: &str| {
@@ -327,6 +525,39 @@ fn mail_end_to_end_against_loopback_servers() {
     }
     wait_for("the inbox to be empty locally", || core.list_threads(&inbox).unwrap().is_empty().then_some(()));
 
+    // Only a message synced under its current Trash UID can be expunged.
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let trash = ThreadQuery::role("trash").account(account.id.clone());
+    let trash_plan = core.list_threads(&trash).unwrap().into_iter().find(|t| t.subject == "Quarterly plan").unwrap();
+    let items = core.trash_items(&[trash_plan.id], None).unwrap();
+    block_on(core.purge_trash(items)).unwrap();
+    assert!(flags_of("Quarterly plan").is_none());
+    assert!(flags_of("Lunch on Friday").is_some());
+    assert!(imap.state.lock().unwrap().log.iter().any(|c| c.starts_with("UID EXPUNGE ")));
+    assert!(!core.list_threads(&trash).unwrap().iter().any(|t| t.subject == "Quarterly plan"));
+
+    block_on(core.create_folder(&account.id, "  项目 & 工作  ")).unwrap();
+    assert!(block_on(core.create_folder(&account.id, "项目 & 工作")).is_err());
+    assert!(block_on(core.create_folder(&account.id, "  ")).is_err());
+    assert!(block_on(core.create_folder(&account.id, "Bad/Name")).is_err());
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    let folders = core.list_folders(Some(&account.id)).unwrap();
+    let roots: Vec<_> = folders.iter().filter(|f| f.name == "项目 & 工作").collect();
+    assert_eq!(roots.len(), 1);
+    let create_child = |parent: &str, name: &str| block_on(core.create_folder_under(&account.id, Some(parent), name));
+    let wrong_account = block_on(core.create_folder_under("other-account", Some(&roots[0].id), "Lost")).unwrap_err();
+    assert_eq!(wrong_account.message(), "该标签已不存在，请刷新");
+    create_child(&roots[0].id, " 报表 ").unwrap();
+    assert!(create_child(&roots[0].id, "报表").is_err());
+    assert!(create_child(&roots[0].id, "Bad/Name").is_err());
+    let child = core.list_folders(Some(&account.id)).unwrap().into_iter().find(|f| f.name == "报表").unwrap();
+    assert_eq!(child.path_segments.unwrap(), ["项目 & 工作", "报表"]);
+    create_child(&child.id, "报表").unwrap();
+    block_on(core.sync_account(Some(&account.id))).unwrap();
+    assert!(core.list_folders(Some(&account.id)).unwrap().iter().any(|f| {
+        f.path_segments.as_ref().is_some_and(|p| p == &["项目 & 工作", "报表", "报表"])
+    }));
+
     // Rename and delete a folder on the server.
     block_on(core.rename_folder(&projects.id, "Clients")).unwrap();
     {
@@ -339,6 +570,8 @@ fn mail_end_to_end_against_loopback_servers() {
     assert_eq!(clients.name, "Clients");
     block_on(core.delete_folder(&clients.id)).unwrap();
     assert!(imap.state.lock().unwrap().folder("Clients").is_none());
+    assert!(create_child(&clients.id, "Lost").is_err());
+    assert!(imap.state.lock().unwrap().folder("Lost").is_none());
     wait_for("the folder to go", || {
         (!core.list_folders(Some(&account.id)).unwrap().iter().any(|f| f.remote_name == "Clients")).then_some(())
     });
@@ -383,19 +616,25 @@ fn mail_end_to_end_against_loopback_servers() {
 
     // 撤销 as soon as the server has moved mail, and again once the app has read it there.
     let in_travel = ThreadQuery::folder(&made);
+    // The conversation can keep its ID through a confirmed move. Verify the
+    // fetched message against the server UID in the expected folder instead.
+    let fetched = |query: &ThreadQuery, uid: u32| {
+        let row = core.list_threads(query).unwrap().into_iter().find(|t| t.subject == "Seen in the window")?;
+        let detail = core.get_thread_detail(&row.id, false).unwrap()?;
+        let [message] = detail.messages.as_slice() else { return None };
+        (message.remote_uid == Some(i64::from(uid)) && message.rfc_message_id == "<m4@example.test>").then_some(row.id)
+    };
     for read_there in [false, true] {
         let id = thread_of("Seen in the window").unwrap();
         core.mutate_threads(&[id.clone()], ThreadChange::Move { folder_id: travel.clone() }, false).unwrap();
-        wait_for("the move", || flags_of("Seen in the window").filter(|(folder, _)| folder == "Travel"));
+        let (_, moved) = wait_for("the move", || flags_of("Seen in the window").filter(|(folder, _)| folder == "Travel"));
         if read_there {
-            wait_for("the app to read it there", || {
-                core.list_threads(&in_travel).unwrap().iter().any(|t| t.subject == "Seen in the window" && t.id != id).then_some(())
-            });
+            wait_for("the app to read it there", || fetched(&in_travel, moved.uid));
         }
         core.mutate_threads(&[id.clone()], ThreadChange::Unarchive, false).unwrap();
         assert!(thread_of("Seen in the window").is_some(), "listed in the Inbox at once");
-        wait_for("the way back", || flags_of("Seen in the window").filter(|(folder, _)| folder == "INBOX"));
-        wait_for("the app to read it in the Inbox", || thread_of("Seen in the window").filter(|now| *now != id));
+        let (_, back) = wait_for("the way back", || flags_of("Seen in the window").filter(|(folder, _)| folder == "INBOX"));
+        wait_for("the app to read it in the Inbox", || fetched(&inbox, back.uid));
         assert!(!core.list_threads(&in_travel).unwrap().iter().any(|t| t.subject == "Seen in the window"));
     }
 

@@ -137,6 +137,11 @@ impl Spring {
         *self = Spring { config: self.config, positional: self.positional, start: now, target, delta: target - value, velocity };
     }
 
+    /// Its value and target `by` further on, moving as it was: what they are measured from moved.
+    pub fn rebase(&mut self, by: f32) {
+        self.target += by;
+    }
+
     /// The value, its speed (units per second) and whether it is at rest, at `now`.
     pub fn sample(&self, now: Instant) -> (f32, f32, bool) {
         if (self.delta == 0. && self.velocity == 0.) || (self.positional && reduced_motion()) {

@@ -98,12 +98,14 @@ let painted = [];
 
 /** Our own colours, as they are by day, with what they are now. */
 const ours = new Map();
-const ourColours = () => ["--ink", "--ink-2", "--ink-3", "--link", "--line", "--wash"].map((name) => parse(getComputedStyle(root).getPropertyValue(name).trim()));
+const ourColours = () =>
+  ["--waft-ink", "--waft-ink-2", "--waft-ink-3", "--waft-link", "--waft-line", "--waft-wash"].map((name) =>
+    parse(getComputedStyle(root).getPropertyValue(name).trim()),
+  );
 const turned = (color) => ours.get(css(color)) ?? turn(color);
 
 /** Whether a style in the mail, wherever it is written, speaks of this. */
-const mentions = (words) =>
-  !!mail.querySelector(`[style*="${words}" i]`) || [...mail.querySelectorAll("style")].some((sheet) => sheet.textContent.toLowerCase().includes(words));
+const mentions = (words) => adopted.textContent.toLowerCase().includes(words) || !!mail.querySelector(`[style*="${words}" i]`);
 
 /** Whether there are pictures behind the words of the mail. */
 const hasGrounds = () => mentions("url(") || !!mail.querySelector("[background]");
@@ -111,18 +113,25 @@ const hasGrounds = () => mentions("url(") || !!mail.querySelector("[background]"
 /** The mail was made for a dark page, and has it. */
 let hasNight = false;
 
-/** The page a mail was written on comes along in the style of ours. A light one is not needed: the
-    reader has a sheet for it. A dark one is, or its light words would stand on nothing. */
+/** The page a mail was written on, by its own style sheet or by what came along in the style of ours. */
+const origin = {};
+
+function readPage() {
+  const [inside, outside] = [mail, document.body].map((one) => getComputedStyle(one));
+  origin.ground = [inside, outside].map((style) => parse(style.backgroundColor)).find((color) => color.a > 0.95);
+  origin.ink = inside.color;
+  document.body.removeAttribute("style");
+  hasNight = !!origin.ground && brightness(origin.ground) < 140;
+}
+
+/** A designed mail has its page. A letter is on ours. */
 function settlePage() {
-  const { body } = document;
-  const { color, backgroundColor } = getComputedStyle(body);
-  const ground = parse(backgroundColor);
-  body.removeAttribute("style");
-  hasNight = ground.a > 0.95 && brightness(ground) < 140;
-  if (!hasNight) return;
+  const { ground, ink } = origin;
+  // Words nobody gave a colour are ours: see inkOn.
+  if (isSheet && ink !== getComputedStyle(document.body).color) set(mail, { color: ink });
+  if (!isSheet || !ground || brightness(ground) > 250) return;
   // On paper, what is above the mail is not on its page.
-  const page = body.firstElementChild === mail ? body : mail;
-  set(page, { "background-color": css(ground), color: css(readable([parse(color), WHITE], ground, 4.5)) });
+  set(document.body.firstElementChild === mail ? document.body : mail, { "background-color": css(ground) });
 }
 
 /** Has to run before the page is in the dark, and before any colour is changed. */
@@ -173,7 +182,7 @@ function readColours() {
 function listed(list) {
   const parts = [""];
   let depth = 0;
-  for (const [piece] of list.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[(),]|[^"(),]+/g)) {
+  for (const [piece] of list.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|\\[^]|[(),]|[^"(),\\]+/g)) {
     if (piece === "(") depth += 1;
     if (piece === ")") depth -= 1;
     if (piece === "," && !depth) parts.push("");
@@ -248,10 +257,11 @@ function look(image) {
 let showsRemote = false;
 
 /** Asks for the pictures behind words, as far as they may load. Each is put in its place once it is
-    known. One in a box that nobody can see would only tell its sender that the mail was read. */
+    known. One in a box that nobody can see would only tell its sender that the mail was read; a box may
+    be seen later, when the pictures in it are there or the quote it is in is open. */
 function fetchGrounds() {
   for (const { element, layers } of painted) {
-    if (!layers.length || (element.offsetWidth < 3 && element.offsetHeight < 3)) continue;
+    if (!layers.length || element.offsetWidth * element.offsetHeight < 9) continue;
     for (const { address, isRemote } of layers) if (address && (showsRemote || !isRemote)) study(address);
   }
 }
@@ -321,10 +331,13 @@ function dress(state, drawing, height) {
 /** Elements that stand for others in a translation, and are painted like them. */
 const copies = new Map();
 
+/** The element itself, or the one that stands for it now. */
+const onPage = (element) => (element.isConnected ? element : (copies.get(element)?.find((copy) => copy.isConnected) ?? element));
+
 /** Gives every element its colours, from what was read and from the pictures that are there. */
 function paint() {
   // Of a mail with a page of its own, the light boxes on it may be missing.
-  const page = { meant: WHITE, ground: parse(getComputedStyle(root).getPropertyValue("--ground").trim()), stays: !isDark, isBare: hasNight };
+  const page = { meant: WHITE, ground: parse(getComputedStyle(root).getPropertyValue("--waft-ground").trim()), stays: !isDark, isBare: hasNight };
   // Asked for in between, sizes would have the page laid out over and over.
   const withPictures = painted.filter((part) => part.layers.some((layer) => layer.address) || part.undressed);
   const boxes = new Map(withPictures.map(({ element }) => [element, [element.offsetWidth || 1, element.offsetHeight || 1]]));
@@ -378,13 +391,14 @@ function paintNow() {
 }
 
 /** Reads the colours of the mail and paints it, in the dark if it should be. */
-function colour(inTheDark) {
-  isDark = inTheDark;
-  if (!isDark && !hasNight && !hasGrounds()) return;
+function colour() {
+  isDark = setup.isDark && (!isSheet || setup.darkens);
+  const isAsWritten = !isDark && !hasNight && !hasGrounds();
+  if (isAsWritten && !isSheet) return;
   readColours();
+  if (isAsWritten) return;
   const byDay = ourColours();
   root.classList.toggle("dark", isDark);
   ourColours().forEach((color, n) => ours.set(css(byDay[n]), color));
   paint();
-  fetchGrounds();
 }

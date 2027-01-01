@@ -149,7 +149,7 @@ impl WaftApp {
             ),
             None => "loading".to_owned(),
         };
-        let drafts: u32 = self.mailbox.folders.iter().filter(|f| f.role == "drafts").map(|f| f.total).sum();
+        let drafts = super::sidebar::sidebar_count(&self.mailbox.folders, "drafts", None);
         let compose = cx.windows().iter().filter(|w| w.downcast::<crate::compose::ComposeWindow>().is_some()).count();
         let list: Vec<String> = self
             .mailbox

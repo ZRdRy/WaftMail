@@ -109,6 +109,14 @@ nonisolated struct Account: Codable, Hashable, Sendable, Identifiable {
     var createdAt: Int
 }
 
+nonisolated extension [Account] {
+    /// In the order of `ids`. Mailboxes that are not among them come last, as they stood.
+    func arranged(by ids: [String]) -> [Account] {
+        let places = Dictionary(ids.enumerated().map { ($1, $0) }) { first, _ in first }
+        return sorted { (places[$0.id] ?? ids.count) < (places[$1.id] ?? ids.count) }
+    }
+}
+
 nonisolated struct Folder: Codable, Hashable, Sendable, Identifiable {
     var id: String
     var accountId: String
@@ -569,6 +577,13 @@ nonisolated struct LinkPreview: Codable, Hashable, Sendable {
 
 // MARK: - AI and translation
 
+nonisolated struct AiProviderConfig: Codable, Hashable, Sendable {
+    var baseUrl: String
+    var model: String
+    var extraBody: String?
+    var thinkingEnabled: Bool?
+}
+
 nonisolated struct AiConfig: Codable, Hashable, Sendable {
     var enabled: Bool
     var providerPreset: String
@@ -576,6 +591,9 @@ nonisolated struct AiConfig: Codable, Hashable, Sendable {
     var model: String
     var autoAnalyzePhishing: Bool
     var hasApiKey: Bool
+    var extraBody: String? = nil
+    var thinkingEnabled: Bool? = nil
+    var providerConfigs: [String: AiProviderConfig]? = nil
 }
 
 nonisolated struct SaveAiConfigRequest: Codable, Hashable, Sendable {
@@ -585,6 +603,8 @@ nonisolated struct SaveAiConfigRequest: Codable, Hashable, Sendable {
     var model: String
     var autoAnalyzePhishing: Bool
     var apiKey: String? = nil
+    var extraBody: String? = nil
+    var thinkingEnabled: Bool? = nil
 }
 
 nonisolated struct AiReplyRequest: Codable, Hashable, Sendable {

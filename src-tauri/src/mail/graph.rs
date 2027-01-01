@@ -21,6 +21,8 @@ struct GraphDeltaResponse {
 #[serde(rename_all = "camelCase")]
 struct GraphMessage {
     id: String,
+    #[serde(rename = "@odata.etag")]
+    etag: Option<String>,
     #[serde(rename = "@removed")]
     removed: Option<serde_json::Value>,
     has_attachments: Option<bool>,
@@ -34,6 +36,7 @@ struct GraphMessage {
     reply_to: Option<Vec<GraphRecipient>>,
     to_recipients: Option<Vec<GraphRecipient>>,
     cc_recipients: Option<Vec<GraphRecipient>>,
+    bcc_recipients: Option<Vec<GraphRecipient>>,
     body: Option<GraphBody>,
     internet_message_id: Option<String>,
     internet_message_headers: Option<Vec<InternetHeader>>,
@@ -201,7 +204,7 @@ async fn list_graph_folders(
     Ok(())
 }
 
-const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+pub(super) const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 const GRAPH_SYSTEM_FOLDERS_SCOPE: &str = "graph_system_folders";
 const GRAPH_SYSTEM_FOLDERS_TTL_MS: i64 = 3600 * 1000;
 
@@ -304,23 +307,6 @@ async fn graph_system_folders(
     Ok(roles)
 }
 
-pub(crate) async fn create_folder(
-    via: Via, db: &Database, account_id: &str, token: &str, name: &str,
-) -> Result<String, String> {
-    create_folder_at(via, db, account_id, token, name, GRAPH_BASE).await
-}
-
-pub(crate) async fn create_folder_at(
-    via: Via, db: &Database, account_id: &str, token: &str, name: &str, base: &str,
-) -> Result<String, String> {
-    let answer = crate::http::mail_api(via)?.post(format!("{base}/me/mailFolders")).bearer_auth(token)
-        .json(&serde_json::json!({ "displayName": name })).send().await;
-    let folder = super::folders::created_folder(answer).await?;
-    let id = folder["id"].as_str().ok_or("文件夹缺少编号")?;
-    let name = folder["displayName"].as_str().ok_or("Outlook 文件夹缺少名称")?;
-    db.add_label(account_id, name, id, Some(&[name.to_owned()]))
-}
-
 pub(crate) async fn edit_folder(via: Via, token: &str, id: &str, name: Option<&str>) -> Result<Option<String>, String> {
     edit_folder_at(via, token, id, name, GRAPH_BASE).await
 }
@@ -349,7 +335,7 @@ pub(crate) async fn edit_folder_at(
 /// Outlook allows four requests at a time per mailbox; three leaves room for an action the
 /// user takes while a page is being read.
 const GRAPH_PARALLEL_LOOKUPS: usize = 3;
-const MESSAGE_FIELDS:&str="id,conversationId,subject,bodyPreview,receivedDateTime,isRead,isDraft,from,replyTo,toRecipients,ccRecipients,body,internetMessageId,internetMessageHeaders,flag,hasAttachments";
+const MESSAGE_FIELDS:&str="id,changeKey,conversationId,subject,bodyPreview,receivedDateTime,isRead,isDraft,from,replyTo,toRecipients,ccRecipients,bccRecipients,body,internetMessageId,internetMessageHeaders,flag,hasAttachments";
 
 fn graph_link(base: &str, link: &str) -> Result<String, String> {
     let root = url::Url::parse(base).map_err(|e| e.to_string())?;
@@ -559,6 +545,7 @@ fn build_graph_upsert_input(
     let reply_to = participants(m.reply_to);
     let to = participants(m.to_recipients);
     let cc = participants(m.cc_recipients);
+    let bcc = participants(m.bcc_recipients);
 
     let (html_body, text_body) = match m.body {
         Some(b)
@@ -617,14 +604,14 @@ fn build_graph_upsert_input(
         provider_thread_id: m.conversation_id,
         rfc_message_id: m.internet_message_id.unwrap_or_default(),
         reply_to,
-        in_reply_to: String::new(),
-        references_header: String::new(),
+        in_reply_to: header("In-Reply-To").unwrap_or_default(),
+        references_header: header("References").unwrap_or_default(),
         subject: m.subject.unwrap_or_else(|| "(无主题)".into()),
         snippet: m.body_preview.unwrap_or_default(),
         from,
         to,
         cc,
-        bcc: vec![],
+        bcc,
         date,
         is_unread: !m.is_read.unwrap_or(false),
         is_starred,
@@ -662,14 +649,14 @@ async fn flush_graph_page_batch(
     tokio::task::spawn_blocking(move || {
         let writes = items
             .into_iter()
-            .map(|(m, attachments)| {
+            .map(|(mut m, attachments)| {
+                let version = m.etag.take();
                 (
                     build_graph_upsert_input(&account_id, &local_folder_id, &role, m, attachments),
-                    None,
+                    None, None, version,
                 )
-            })
-            .collect();
-        db.upsert_received_messages_batch(writes)
+            });
+        db.upsert_versioned_batch(writes)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -783,7 +770,7 @@ pub(crate) async fn apply_graph_action(
         "archive" | "trash" | "spam" | "notSpam" | "unarchive" | "move" | "restore" => Some(
             match action {
                 "move" => target.ok_or("缺少目标文件夹")?,
-                "restore" => target.unwrap_or("inbox"),
+                "restore" | "notSpam" | "unarchive" => target.unwrap_or("inbox"),
                 "archive" => "archive",
                 "trash" => "deleteditems",
                 "spam" => "junkemail",

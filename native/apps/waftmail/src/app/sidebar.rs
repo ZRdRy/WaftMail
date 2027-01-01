@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use super::confirm::ConfirmState;
+use super::mailbox_order::OrderList;
 use super::{settings, toast, MenuAction, ThemeChoice, WaftApp, SYSTEM_FOLDERS};
 use crate::compose::input::{InputEvent, InputStyle, TextInput};
 use crate::model::{Account, Folder, ThreadAction};
@@ -38,10 +39,10 @@ use crate::widgets::{dialog_button, equal_buttons, icon, icon_pill, labels_width
 const COLLAPSED_KEY: &str = "collapsedLabels";
 
 /// `LABEL_COLORS`: the colours a label's menu offers.
-const LABEL_COLORS: [&str; 6] = ["#0088FF", "#16A34A", "#F59E0B", "#8E4EC6", "#E5484D", "#0D9488"];
+const LABEL_COLORS: [&str; 7] = ["#0088FF", "#16A34A", "#F59E0B", "#8E4EC6", "#E5484D", "#0D9488", ""];
 
 /// A press on a list row becomes a drag once the pointer has moved this far (`THRESHOLD`).
-const DRAG_THRESHOLD: f32 = 5.;
+pub(super) const DRAG_THRESHOLD: f32 = 5.;
 /// After a drag the row's click is ignored for this long (`suppressClickUntil`).
 const CLICK_GRACE: Duration = Duration::from_millis(350);
 
@@ -98,6 +99,7 @@ const TREE_FOLDERS: [(&str, u32, u32, Option<&str>, bool, bool); 6] = [
 pub(crate) enum SidebarAction {
     /// `selectAccount`: one mailbox, or all of them.
     SelectAccount(Option<String>),
+    CreateFolder(String),
     /// 删除标签 / 删除文件夹, confirmed.
     DeleteLabel(String),
 }
@@ -130,13 +132,25 @@ struct LabelMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LabelItem {
     Hide,
+    CreateChild,
     Rename,
     Delete,
 }
 
-/// The 重命名 dialog.
+#[derive(Clone)]
+pub(super) struct FolderParent {
+    id: String,
+    path: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) enum FolderTarget {
+    Create { account: String, parent: Option<FolderParent> },
+    Rename { folder: String },
+}
+
 struct Rename {
-    folder: String,
+    target: FolderTarget,
     input: Entity<TextInput>,
     error: Option<String>,
     _events: Subscription,
@@ -178,6 +192,8 @@ pub(crate) struct SidebarState {
     over: Option<DropTarget>,
     drag_ended: Option<Instant>,
     scroll: ScrollHandle,
+    /// The account popover's, when it is taller than the window.
+    pub(super) menu_scroll: ScrollHandle,
     /// Screenshots: popovers appear at once rather than popping in.
     still: bool,
     /// The account popover's focused item (Radix focuses the first as it opens): its index
@@ -194,7 +210,7 @@ pub(crate) struct SidebarState {
     /// draw no frame while it turns).
     theme_turned: Cell<Option<(ThemeChoice, ThemeChoice, Instant)>>,
     /// The label menu's colours growing under the pointer (0 → 1 each).
-    swatches: Cell<[Transition; 6]>,
+    swatches: Cell<[Transition; LABEL_COLORS.len()]>,
 }
 
 /// `<motion.span layoutId="waftmail-folder-pill" transition={SPRING_SNAPPY}>`: the open
@@ -321,6 +337,10 @@ impl SidebarState {
         self.account_menu.is_some()
     }
 
+    pub(super) fn account_menu_focus(&self) -> Option<&FocusHandle> {
+        self.account_menu.as_ref()
+    }
+
     /// A label menu colour's size now (1 to 1.1).
     pub(crate) fn swatch_scale(&self, ix: usize) -> f32 {
         1. + 0.1 * self.swatches.get()[ix].sample(Instant::now()).0
@@ -345,6 +365,7 @@ impl SidebarState {
             over: None,
             drag_ended: None,
             scroll: ScrollHandle::new(),
+            menu_scroll: ScrollHandle::new(),
             still: false,
             menu_focus: None,
             pill: Default::default(),
@@ -352,9 +373,19 @@ impl SidebarState {
             was_collapsed: Cell::new(None),
             theme_icon: Cell::new(None),
             theme_turned: Cell::new(None),
-            swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); 6]),
+            swatches: Cell::new([Transition::at_rest(SWATCH_TWEEN, 0.); LABEL_COLORS.len()]),
         }
     }
+}
+
+/// The default folder and its server counterpart can both carry the same account-wide count.
+pub(super) fn sidebar_count(folders: &[Folder], role: &str, account: Option<&str>) -> u32 {
+    let mut counted = HashSet::new();
+    folders.iter()
+        .filter(|f| f.role == role && account.is_none_or(|id| id == f.account_id))
+        .filter(|f| counted.insert(f.account_id.as_str()))
+        .map(|f| if role == "drafts" { f.total } else { f.unread })
+        .sum()
 }
 
 // ---------------------------------------------------------------------- the tree
@@ -489,8 +520,8 @@ fn parse_collapsed(saved: &str) -> Vec<String> {
     }
 }
 
-/// `--waftmail-shadow-md`, under the dragged conversation.
-fn shadow_md(t: &Theme) -> [Shadow; 2] {
+/// `--waftmail-shadow-md`, under the dragged conversation or mailbox.
+pub(super) fn shadow_md(t: &Theme) -> [Shadow; 2] {
     if t.dark {
         [
             Shadow(0., 10., 28., 0., Rgba { r: 0., g: 0., b: 0., a: 0.40 }, false),
@@ -558,12 +589,12 @@ impl WaftApp {
     /// with labels by its account id.
     pub(super) fn label_summaries(&self) -> Vec<String> {
         let has_labels = |account: &str| self.mailbox.folders.iter().any(|f| f.role == "label" && f.account_id == account);
-        if self.sidebar_collapsed || !self.unified_labels() || !self.mailbox.folders.iter().any(|f| f.role == "label") {
+        if self.sidebar_collapsed || !self.unified_labels() || !self.mailbox.accounts.iter().any(|a| has_labels(&a.id) || self.can_create_folder(a)) {
             return Vec::new();
         }
         let mut keys = vec![String::new()];
         if self.sidebar.folders_open {
-            keys.extend(self.mailbox.accounts.iter().filter(|a| has_labels(&a.id)).map(|a| a.id.clone()));
+            keys.extend(self.mailbox.accounts.iter().filter(|a| has_labels(&a.id) || self.can_create_folder(a)).map(|a| a.id.clone()));
         }
         keys
     }
@@ -658,25 +689,25 @@ impl WaftApp {
     pub(super) fn run_sidebar_action(&mut self, action: SidebarAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             SidebarAction::SelectAccount(id) => self.select_account(id, window, cx),
+            SidebarAction::CreateFolder(account) => self.start_create_folder(account, None, window, cx),
             SidebarAction::DeleteLabel(folder) => self.delete_label_confirmed(folder, window, cx),
         }
     }
 
     // ------------------------------------------------------------------ labels
 
-    /// What a label's menu offers below the colours: 隐藏标签 for a system label; 重命名 and
-    /// 删除 for one the user can edit (not a system label, nor in a demo or POP3 mailbox).
     fn label_items(&self, folder: &Folder) -> Vec<LabelItem> {
-        let mut items = Vec::new();
         if folder.is_system {
-            items.push(LabelItem::Hide);
+            return vec![LabelItem::Hide];
         }
-        let editable = !folder.is_system
-            && self.mailbox.account(&folder.account_id).is_some_and(|a| a.provider != "demo" && !a.pop3);
-        if editable {
-            items.push(LabelItem::Rename);
-            items.push(LabelItem::Delete);
+        let Some(account) = self.mailbox.account(&folder.account_id).filter(|a| a.provider != "demo" && !a.pop3) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        if self.can_create_folder(account) {
+            items.push(LabelItem::CreateChild);
         }
+        items.extend([LabelItem::Rename, LabelItem::Delete]);
         items
     }
 
@@ -684,9 +715,10 @@ impl WaftApp {
         self.sidebar.account_menu = None;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        window.prevent_default();
         self.sidebar.label_menu = Some(LabelMenu { folder: folder.to_owned(), at, highlighted: None, focus });
         // A new menu's colours start at their size.
-        self.sidebar.swatches.set([Transition::at_rest(SWATCH_TWEEN, 0.); 6]);
+        self.sidebar.swatches.set([Transition::at_rest(SWATCH_TWEEN, 0.); LABEL_COLORS.len()]);
         cx.notify();
     }
 
@@ -714,6 +746,13 @@ impl WaftApp {
         self.close_label_menu(window, cx);
         match item {
             LabelItem::Hide => self.set_label_hidden(&folder, true, cx),
+            LabelItem::CreateChild => {
+                let Some(parent) = self.mailbox.folders.iter().find(|f| f.id == folder) else { return };
+                let account = parent.account_id.clone();
+                let gmail = self.mailbox.account(&account).is_some_and(|a| a.gmail_labels);
+                let parent = FolderParent { id: folder, path: folder_segments(parent, gmail) };
+                self.start_create_folder(account, Some(parent), window, cx);
+            }
             LabelItem::Rename => self.start_rename(&folder, window, cx),
             LabelItem::Delete => self.start_delete(&folder, window, cx),
         }
@@ -786,6 +825,17 @@ impl WaftApp {
         } else {
             folder.name.clone()
         };
+        self.open_folder_dialog(FolderTarget::Rename { folder: folder_id.to_owned() }, &name, window, cx);
+    }
+
+    fn start_create_folder(&mut self, account: String, parent: Option<FolderParent>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.busy || !self.mailbox.account(&account).is_some_and(|a| self.can_create_folder(a)) {
+            return;
+        }
+        self.open_folder_dialog(FolderTarget::Create { account, parent }, "", window, cx);
+    }
+
+    pub(super) fn open_folder_dialog(&mut self, target: FolderTarget, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.theme();
         let (selection, selection_inactive) = if t.dark {
             (gpui::rgb(0x3f638b).into(), gpui::rgb(0x464646).into())
@@ -804,14 +854,14 @@ impl WaftApp {
         };
         let input = cx.new(|cx| {
             let mut input = TextInput::new("", style, window, cx);
-            input.set_text(&name, cx);
+            input.set_text(name, cx);
             input
         });
         let events = cx.subscribe_in(&input, window, |app, _, event: &InputEvent, window, cx| app.rename_event(event, window, cx));
         window.focus(&input.read(cx).focus_handle(cx), cx);
         // `onFocus={(event) => event.currentTarget.select()}`.
         input.update(cx, |input, cx| input.select_all(cx));
-        self.sidebar.rename = Some(Rename { folder: folder_id.to_owned(), input, error: None, _events: events });
+        self.sidebar.rename = Some(Rename { target, input, error: None, _events: events });
         cx.notify();
     }
 
@@ -834,35 +884,46 @@ impl WaftApp {
     }
 
     /// `renameLabel`: the new name, trimmed, for the server.
-    fn submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.sidebar.rename.as_mut() else { return };
         let name = rename.input.read(cx).text().trim().to_owned();
         if self.sidebar.busy || name.is_empty() {
             return;
         }
         rename.error = None;
-        let folder = rename.folder.clone();
-        self.rename_label(folder, name, window, cx);
+        let target = rename.target.clone();
+        self.save_folder(target, name, window, cx);
     }
 
-    /// `renameLabel` from the trimmed name on: `rename_folder(folderId, name)` (src-tauri
-    /// commands.rs `edit_folder` → mail::folders::edit_label on the server), then `refreshAll`;
-    /// the dialog closes, or shows why under the field (`labelError`), 保存中… meanwhile
-    /// (`labelBusy`). Without the mail code running (sample mode) nothing is renamed and the
-    /// toast says so.
-    pub(super) fn rename_label(&mut self, folder: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_folder(&mut self, target: FolderTarget, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone().filter(|core| core.mail_started()) else {
             return self.run_menu_action(MenuAction::Pending("rename-label"), window, cx);
         };
         self.sidebar.busy = true;
         cx.notify();
-        let task = core.rename_folder(&folder, &name);
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result = match &target {
+                FolderTarget::Create { account, parent } => {
+                    core.create_folder_under(account, parent.as_ref().map(|p| p.id.as_str()), &name).await
+                }
+                FolderTarget::Rename { folder } => core.rename_folder(folder, &name).await,
+            };
             let _ = this.update_in(cx, |app, window, cx| {
                 app.sidebar.busy = false;
                 match result {
                     Ok(()) => {
+                        if let FolderTarget::Create { account, parent } = target {
+                            app.sidebar.folders_open = true;
+                            app.sidebar.accounts_open.insert(account.clone());
+                            if let Some(parent) = parent {
+                                let mut path = vec![account];
+                                path.extend(parent.path);
+                                let key = serde_json::to_string(&path).unwrap_or_default();
+                                if app.sidebar.collapsed.contains(&key) {
+                                    app.toggle_label_children(&key, cx);
+                                }
+                            }
+                        }
                         if app.sidebar.rename.take().is_some() {
                             window.focus(&app.focus, cx);
                         }
@@ -957,10 +1018,11 @@ impl WaftApp {
         cx.notify();
     }
 
-    fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.sidebar.account_menu = Some(focus);
+        self.sidebar.menu_scroll = ScrollHandle::new();
         // Radix focuses the first button as the popover opens (no ring after a click).
         self.sidebar.menu_focus = Some(0);
         cx.notify();
@@ -1014,9 +1076,9 @@ impl WaftApp {
     }
 
     /// A press outside the popover closes it and goes on to what it was on (a non-modal
-    /// Radix popover).
+    /// Radix popover). One in a mailbox's own menu is the menu's (app/mailbox_order.rs).
     fn dismiss_account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.account_menu.take().is_some() {
+        if self.menu.is_none() && self.sidebar.account_menu.take().is_some() {
             self.sidebar.dismissed_at = Some(at);
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1036,6 +1098,10 @@ impl WaftApp {
         self.sidebar.drag = Some(Drag { ids: self.row_targets(id), from: event.position, at: event.position, active: false });
         self.sidebar.over = None;
         cx.notify();
+    }
+
+    pub(super) fn note_drag_ended(&mut self) {
+        self.sidebar.drag_ended = Some(Instant::now());
     }
 
     /// `dragJustEnded`: a row's click right after a drag is not a click.
@@ -1290,14 +1356,6 @@ impl WaftApp {
         // line's own `my-1.5` and the compose button's `mb-1` win over it, and the line's
         // top margin collapses with the 2px above it: 6px each side of the line.
         let scope = self.sidebar.active_account.clone();
-        let count_for = |role: &str| -> u32 {
-            self.mailbox
-                .folders
-                .iter()
-                .filter(|f| f.role == role && scope.as_ref().is_none_or(|a| &f.account_id == a))
-                .map(|f| if role == "drafts" { f.total } else { f.unread })
-                .sum()
-        };
         let mut items: Vec<AnyElement> = Vec::new();
         if collapsed {
             items.push(
@@ -1323,10 +1381,11 @@ impl WaftApp {
                 items.push(self.nav_row(t, "todos", "待办事项", "list-todo", 0, cx).into_any_element());
                 items.push(div().mt(px(4.)).mb(px(4.)).mx(px(4.)).h(px(1.)).flex_none().bg(t.border_subtle).into_any_element());
             }
-            let count = if matches!(role, "inbox" | "drafts") { count_for(role) } else { 0 };
+            let count = if matches!(role, "inbox" | "drafts") { sidebar_count(&self.mailbox.folders, role, scope.as_deref()) } else { 0 };
             items.push(self.nav_row(t, role, label, icon_name, count, cx).into_any_element());
         }
-        let labels = !collapsed && self.mailbox.folders.iter().any(|f| f.role == "label" && scope.as_ref().is_none_or(|a| &f.account_id == a));
+        let labels = !collapsed && (self.mailbox.folders.iter().any(|f| f.role == "label" && scope.as_ref().is_none_or(|a| &f.account_id == a))
+            || self.mailbox.accounts.iter().any(|a| scope.as_ref().is_none_or(|id| id == &a.id) && self.can_create_folder(a)));
         if labels {
             items.push(self.render_labels(t, cx).into_any_element());
         }
@@ -1566,8 +1625,39 @@ impl WaftApp {
             }))
     }
 
-    /// 文件夹 / 标签 (`pt-3.5`): one tree under its heading, or in the unified view a closed
-    /// 文件夹 / 标签 with a closed tree per mailbox (`ml-3 border-l pl-1`).
+    fn can_create_folder(&self, account: &Account) -> bool {
+        !account.pop3 && account.provider != "demo" && self.mailbox.core.as_ref().is_some_and(|core| core.mail_started())
+    }
+
+    fn open_folder_account_menu(&mut self, account: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.busy || !self.mailbox.account(account).is_some_and(|a| self.can_create_folder(a)) {
+            return;
+        }
+        let action = MenuAction::Sidebar(SidebarAction::CreateFolder(account.to_owned()));
+        let create = super::menu::Entry::item("plus", self.theme().ink_2, self.lang.t("新建文件夹"), None, action);
+        self.open_context_menu(at, vec![create], window, cx);
+    }
+
+    fn create_folder_button(&self, account: &Account, t: &'static Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_create_folder(account) {
+            return None;
+        }
+        let id = account.id.clone();
+        Some(div()
+            .id(SharedString::from(format!("create-folder-{id}")))
+            .flex_none().size(px(21.)).flex().items_center().justify_center().rounded(px(5.))
+            .hover(|s| s.bg(t.wash))
+            .child(icon("plus", 14., t.ink_2))
+            .tooltip(crate::compose::tooltip::tip(self.lang.t("新建文件夹"), t, t.dark))
+            .tooltip_show_delay(crate::compose::tooltip::DELAY)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.start_create_folder(id.clone(), None, window, cx);
+            }))
+            .into_any_element())
+    }
+
+    /// 文件夹 / 标签 has a separate tree for each mailbox in the unified view.
     fn render_labels(&self, t: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
         let lang = self.lang;
         let heading = lang.t("文件夹 / 标签").to_uppercase();
@@ -1587,13 +1677,16 @@ impl WaftApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .letter_spacing(px(0.525))
                         .text_color(t.sidebar_detail(false))
-                        .child(heading),
+                        .flex().items_center()
+                        .child(div().flex_1().min_w_0().truncate().child(heading))
+                        .children(self.current_account().and_then(|a| self.create_folder_button(a, t, cx))),
                 )
                 .child(self.label_list(t, "", &owned(scope), cx));
         }
         let open = self.sidebar.folders_open;
         let summary = div()
             .id("folders-summary")
+            .children(super::mail::probe::probe("folders-summary"))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1617,13 +1710,17 @@ impl WaftApp {
         if open {
             for account in &self.mailbox.accounts {
                 let folders = owned(Some(&account.id));
-                if folders.is_empty() {
+                if folders.is_empty() && !self.can_create_folder(account) {
                     continue;
                 }
                 let open = self.sidebar.accounts_open.contains(&account.id);
                 let id = account.id.clone();
+                let menu_id = id.clone();
+                let ctrl_id = id.clone();
+                let row_id = SharedString::from(format!("folders-of-{}", account.id));
                 let summary = div()
-                    .id(SharedString::from(format!("folders-of-{}", account.id)))
+                    .id(row_id.clone())
+                    .children(super::mail::probe::probe(row_id))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1637,12 +1734,22 @@ impl WaftApp {
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink_2))
                     .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 14., t))
                     .child(div().flex_1().min_w_0().truncate().child(self.mail.visible_name(&account.id, &account.email, account.mailbox_name()).to_owned()))
+                    .children(self.create_folder_button(account, t, cx))
                     .when(self.multi.summary_ring(&account.id), |d| d.shadow(super::multiselect::summary_ring()))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if !app.sidebar.accounts_open.remove(&id) {
-                            app.sidebar.accounts_open.insert(id.clone());
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                        app.open_folder_account_menu(&menu_id, e.position, window, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                        if e.modifiers.control {
+                            cx.stop_propagation();
+                            app.open_folder_account_menu(&ctrl_id, e.position, window, cx);
                         }
-                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+                        if !e.modifiers().control {
+                            app.toggle_summary(&id);
+                            cx.notify();
+                        }
                     }));
                 section = section.child(summary).when(open, |d| {
                     d.child(div().ml(px(12.)).border_l_1().border_color(t.border).pl(px(4.)).child(self.label_list(t, &account.id, &folders, cx)))
@@ -1757,8 +1864,9 @@ impl WaftApp {
         let (ink, ink2) = (t.ink, t.ink_2);
         let me = self.me.clone();
         let (open_id, menu_id, ctrl_id) = (folder.id.clone(), folder.id.clone(), folder.id.clone());
+        let row_id = SharedString::from(format!("label-{}", folder.id));
         let button = div()
-            .id(SharedString::from(format!("label-{}", folder.id)))
+            .id(row_id.clone())
             .relative()
             .h(px(30.))
             .flex()
@@ -1782,6 +1890,7 @@ impl WaftApp {
             // The folder pill (`rounded-[8px]`, no inner line), and the row's place for it.
             .when(active, |d| d.child(self.sidebar.pill.draw(8., t.wash_strong, None)))
             .child(self.sidebar.pill.probe(format!("label-{}", folder.id)))
+            .children(super::mail::probe::probe(row_id))
             .child(icon("tag", 14., tint))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .when(folder.unread > 0, |d| {
@@ -1817,6 +1926,7 @@ impl WaftApp {
             let key = row.key.clone();
             div()
                 .id(SharedString::from(format!("label-fold-{}", row.key)))
+                .children(super::mail::probe::probe(format!("fold-{}", folder.id)))
                 .absolute()
                 .left(px(indent - 4.))
                 .top(px(4.))
@@ -1841,9 +1951,8 @@ impl WaftApp {
     pub(super) fn render_sidebar_layers(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme();
         let mut layers = Vec::new();
-        if let Some(listeners) = self.drag_listeners() {
-            layers.push(listeners);
-        }
+        layers.extend(self.drag_listeners());
+        layers.extend(self.mailbox_drag_listeners());
         layers.extend(self.render_account_menu(t, window, cx));
         layers.extend(self.render_label_menu(t, window, cx));
         layers.extend(self.render_rename(t, window, cx));
@@ -1971,6 +2080,7 @@ impl WaftApp {
             for account in members {
                 let active = self.sidebar.active_account.as_deref() == Some(account.id.as_str());
                 let id = account.id.clone();
+                let (pressed, asked) = (id.clone(), id.clone());
                 rows.push(
                     div()
                         .id(SharedString::from(format!("account-{}", account.id)))
@@ -1981,7 +2091,7 @@ impl WaftApp {
                         .px(px(10.))
                         .py(px(6.))
                         .when(active, |d| d.bg(t.wash))
-                        .hover(|s| s.bg(t.wash))
+                        .when(!self.dragging_mailbox(), |d| d.hover(|s| s.bg(t.wash)))
                         .child(crate::compose::mailbox_icon(&account.provider, &account.email, &account.color, 16., t))
                         .child(
                             div()
@@ -2011,8 +2121,17 @@ impl WaftApp {
                                     .child(self.mail.visible_address(&account.id, &account.email).to_owned())),
                         )
                         .when(active, |d| d.child(icon("check", 14., t.accent)))
-                        .on_click(cx.listener(move |app, _, window, cx| app.select_account(Some(id.clone()), window, cx)))
-                        .into_any_element(),
+                        // Dragging it, and its right-click menu, put it elsewhere (app/mailbox_order.rs).
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, e, _, cx| app.press_mailbox(OrderList::Popover, &pressed, e, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |app, e: &MouseDownEvent, window, cx| {
+                            app.open_mailbox_menu(OrderList::Popover, &asked, e.position, window, cx)
+                        }))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if !app.drag_just_ended() {
+                                app.select_account(Some(id.clone()), window, cx);
+                            }
+                        }))
+                        .map(|row| self.movable_mailbox(OrderList::Popover, &account.id, t.surface_elevated, 8., row.into_any_element())),
                 );
             }
         }
@@ -2049,6 +2168,7 @@ impl WaftApp {
             .w(px(POPOVER_W))
             .max_h(px((vh - y).max(0.)))
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar.menu_scroll)
             .rounded(px(12.))
             .border_1()
             .border_color(t.border_strong)
@@ -2081,8 +2201,8 @@ impl WaftApp {
         self.open_label_menu(folder, at, window, cx);
     }
 
-    /// A label's right-click menu at the pointer: 选择标签颜色 and the six colours, then
-    /// 隐藏标签 or 重命名 and 删除标签 / 删除文件夹 below a line.
+    /// A label's right-click menu at the pointer: 选择标签颜色 and the colours, then
+    /// 隐藏标签 or the actions for a custom folder below a line.
     fn render_label_menu(&self, t: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.sidebar.label_menu.as_ref()?;
         let folder = self.mailbox.folders.iter().find(|f| f.id == menu.folder)?;
@@ -2110,7 +2230,8 @@ impl WaftApp {
             let id = folder.id.clone();
             let size = 16. * (1. + 0.1 * grown[ix].sample(now).0);
             div()
-                .id(c)
+                .id(if c.is_empty() { "default-label-color" } else { c })
+                .when(c.is_empty(), |d| d.tooltip(crate::compose::tooltip::tip(lang.t("默认"), t, t.dark)))
                 .relative()
                 .size(px(16.))
                 .flex_none()
@@ -2124,7 +2245,7 @@ impl WaftApp {
                         .rounded_full()
                         .border_1()
                         .border_color(Rgba { r: 1., g: 1., b: 1., a: 0.2 })
-                        .bg(parse_hex(c).unwrap_or(t.ink_3)),
+                        .bg(parse_hex(c).unwrap_or_else(|| t.sidebar_icon())),
                 )
                 .on_hover(cx.listener(move |app, on: &bool, _, cx| {
                     let mut grown = app.sidebar.swatches.get();
@@ -2154,6 +2275,7 @@ impl WaftApp {
         for (ix, item) in items.into_iter().enumerate() {
             let (icon_name, label, danger) = match item {
                 LabelItem::Hide => ("eye-off", "隐藏标签", false),
+                LabelItem::CreateChild => ("plus", "新建子文件夹", false),
                 LabelItem::Rename => ("pencil", "重命名", false),
                 LabelItem::Delete => ("trash2", if gmail { "删除标签" } else { "删除文件夹" }, true),
             };
@@ -2163,6 +2285,7 @@ impl WaftApp {
             panel = panel.child(
                 div()
                     .id(("label-item", ix))
+                    .when(item == LabelItem::CreateChild, |d| d.children(super::mail::probe::probe("new-subfolder")))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -2225,10 +2348,17 @@ impl WaftApp {
         )
     }
 
-    /// 重命名 (`ModalDialog`): 新名称 and the field, the error under it, 取消 and 保存.
+    /// Folder creation and rename share a name field, validation and save actions.
     fn render_rename(&self, t: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rename = self.sidebar.rename.as_ref()?;
         let lang = self.lang;
+        let (title, field_label, account, parent) = match &rename.target {
+            FolderTarget::Create { account, parent } => {
+                let title = if parent.is_some() { "新建子文件夹" } else { "新建文件夹" };
+                (title, "文件夹名称", self.mailbox.account(account), parent.as_ref())
+            }
+            FolderTarget::Rename { .. } => ("重命名", "新名称", None, None),
+        };
         let vw = f32::from(window.viewport_size().width);
         let width = RENAME_W.min(vw - 32.);
         let busy = self.sidebar.busy;
@@ -2237,7 +2367,7 @@ impl WaftApp {
         // As wide as 保存中… from the start: saving changes no sizes.
         let least = labels_width(window, &[&lang.t("取消"), &lang.t("保存"), &lang.t("保存中…")], 14., FontWeight::MEDIUM) + 26.;
         let button = |id: &'static str, label: String, primary: bool, enabled: bool, cx: &mut Context<Self>| {
-            dialog_button(t, id, label, if primary { DialogButton::Accept } else { DialogButton::Cancel }, false, window)
+            dialog_button(t, id, label, if primary { DialogButton::Main } else { DialogButton::Cancel }, false, window)
                 .min_w(px(least))
                 .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!enabled, |d| d.opacity(0.5))
@@ -2263,8 +2393,19 @@ impl WaftApp {
             .shadow(shadows(&t.modal_shadow))
             .text_color(t.ink)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(lang.t("重命名")))
-            .child(div().mt(px(12.)).mb(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.ink_2).child(lang.t("新名称")))
+            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(lang.t(title)))
+            .children(account.map(|account| {
+                div().mt(px(4.)).truncate().text_size(px(12.)).text_color(t.ink_2)
+                    .children(super::mail::probe::probe(format!("creating-in-{}", account.id)))
+                    .child(account.email.clone())
+            }))
+            .children(parent.map(|parent| {
+                let path = lang.tf("父文件夹：{0}", &[&parent.path.join(" › ")]);
+                div().id("parent-folder").mt(px(4.)).truncate().text_size(px(12.)).text_color(t.ink_2)
+                    .tooltip(crate::compose::tooltip::tip(path.clone(), t, t.dark)).child(path)
+            }))
+            .child(div().mt(px(12.)).mb(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.ink_2)
+                .child(lang.t(field_label)))
             .child(
                 div()
                     .h(px(36.))
@@ -2572,6 +2713,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sidebar_counts_each_mailbox_once_when_server_and_default_folders_share_a_role() {
+        let folders = [
+            Folder { role: "drafts".into(), total: 1, ..label("a", "DRAFTS") },
+            Folder { role: "drafts".into(), total: 1, ..label("a", "Drafts") },
+            Folder { role: "drafts".into(), total: 3, ..label("b", "Drafts") },
+            Folder { role: "inbox".into(), total: 9, unread: 2, ..label("a", "INBOX") },
+        ];
+        assert_eq!(sidebar_count(&folders, "drafts", Some("a")), 1);
+        assert_eq!(sidebar_count(&folders, "drafts", Some("b")), 3);
+        assert_eq!(sidebar_count(&folders, "drafts", None), 4);
+        assert_eq!(sidebar_count(&folders, "inbox", None), 2);
+    }
+
     fn shape(rows: &[LabelRow]) -> Vec<(String, usize, bool, bool)> {
         rows.iter().map(|r| (r.label.clone(), r.depth, r.has_children, r.folder.is_some())).collect()
     }
@@ -2660,6 +2815,8 @@ mod tests {
             account_id: account.into(),
             folder_id: folder.into(),
             in_inbox: inbox,
+            in_sent: false,
+            is_draft: false,
             is_archived: !inbox,
             is_trash: false,
             is_spam: false,

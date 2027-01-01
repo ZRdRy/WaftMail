@@ -204,6 +204,8 @@ pub fn set_up(core: &Core) -> Result<(), Failure> {
         model,
         auto_analyze_phishing: true,
         api_key: Some("sample-key".into()),
+        extra_body: None,
+        thinking_enabled: Some(false),
     })?;
     core.save_sample_decision_config(serde_json::from_value(json!({
         "enabled": true, "provider": "jev", "baseUrl": "", "model": "", "protocol": "",

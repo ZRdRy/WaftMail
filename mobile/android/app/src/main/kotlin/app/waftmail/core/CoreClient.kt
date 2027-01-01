@@ -23,6 +23,8 @@ class CoreClient {
     // Accounts and folders
 
     suspend fun accounts(): List<Account> = call("list_accounts")
+    /** Mailboxes left out of [ids] come after them, as they stood. */
+    suspend fun reorderAccounts(ids: List<String>) = run("reorder_accounts", "accountIds" to arg(ids))
     suspend fun folders(accountId: String? = null): List<Folder> = call("list_folders", "accountId" to arg(accountId))
     suspend fun updateFolder(id: String, color: String?, pinned: Boolean? = null) =
         run("update_folder_meta", "folderId" to arg(id), "color" to arg(color), "isPinned" to arg(pinned))
@@ -65,6 +67,8 @@ class CoreClient {
         call("load_inline_images", "messageId" to arg(messageId), "bodyVersion" to arg(version), "attachmentIds" to arg(attachmentIds))
     suspend fun prepareHtml(html: String, showRemoteImages: Boolean, blockTrackers: Boolean): PreparedMail =
         call("prepare_mail_html", "html" to arg(html), "showRemoteImages" to arg(showRemoteImages), "blockTrackers" to arg(blockTrackers))
+    /** Whether a picture at this address is known to only tell its sender that the mail was read. */
+    suspend fun isTracker(url: String): Boolean = call("is_tracker", "url" to arg(url))
     /** Why to ask before opening a link of this message, or `null` to open it. */
     suspend fun linkWarning(messageId: String, url: String, display: String): String? =
         call("link_warning", "messageId" to arg(messageId), "url" to arg(url), "display" to arg(display))
@@ -119,8 +123,12 @@ class CoreClient {
 
     // Writing and sending
 
-    /** Returns the id of the draft. */
-    suspend fun saveDraft(req: ComposeRequest): String = call("save_draft", "req" to arg(req))
+    /**
+     * Returns the id of the draft. `isTyping`: the message is still being written, and the mail server need not get
+     * every pause of it.
+     */
+    suspend fun saveDraft(req: ComposeRequest, isTyping: Boolean = false): String =
+        call("save_draft", "req" to arg(req), "typing" to arg(isTyping))
     /**
      * A draft with its attachments ready to edit. `confirmUncertain`: the reader knows an earlier attempt to send it
      * may have gone through.

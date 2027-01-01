@@ -1,4 +1,4 @@
-use crate::ai::{chat_completion, parse_json_value};
+use crate::ai::{chat_completion_with_options, parse_json_value};
 use crate::credentials::{ai_endpoint, load_ai_api_key, load_translation_api_key, local_ai};
 use crate::db::Database;
 use crate::models::{
@@ -765,6 +765,7 @@ async fn translate_llm(
     model: &str,
     segments: &[String],
     target_lang: &str,
+    options: crate::ai::ChatOptions<'_>,
 ) -> Result<(Vec<Option<String>>, Option<String>), String> {
     let target_name = target_language_prompt_name(target_lang);
     let system_prompt = format!(
@@ -787,13 +788,14 @@ async fn translate_llm(
         "segments": segments,
     });
 
-    let raw = chat_completion(
+    let raw = chat_completion_with_options(
         base_url,
         api_key,
         model,
         &system_prompt,
         &serde_json::to_string(&payload).unwrap_or_default(),
         true,
+        options,
     )
     .await?;
 
@@ -844,6 +846,7 @@ async fn run_engine(
                 &ai_cfg.model,
                 segments,
                 target_lang,
+                ai_cfg.into(),
             )
             .await
         }
@@ -866,6 +869,7 @@ async fn run_engine(
                 &cfg.custom_model,
                 segments,
                 target_lang,
+                Default::default(),
             )
             .await
         }

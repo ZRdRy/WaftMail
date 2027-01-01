@@ -22,6 +22,7 @@ struct SettingsScreen: View {
         case .contacts: ContactsPage()
         case .shortcuts: ShortcutsPage()
         case .about: AboutPage()
+        case .accountOrder: AccountOrderPage()
         case .account, .backup: EmptyView()
         }
     }

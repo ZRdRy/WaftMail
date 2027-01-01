@@ -8,6 +8,7 @@ use crate::params::{json, Failure, Params};
 pub const METHODS: Methods = &[
     ("prepare_mail_html", Now(|_, p| prepare_mail_html(p))),
     ("mail_text", Now(|_, p| json(mail_html::text(&p.text("html")?)))),
+    ("is_tracker", Now(|_, p| json(mail_html::is_tracker(&p.text("url")?)))),
 ];
 
 /// `inlineImages` may be left out: Content-IDs with the `data:` URLs of their pictures.

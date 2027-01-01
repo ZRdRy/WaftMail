@@ -9,7 +9,8 @@
 //! 2. `undo`: its 撤销: those three unread again, the one read before still read;
 //! 3. `label`: A's label "Projects": its two;
 //! 4. `unified`: the Inbox of all mailboxes: both Inboxes, six;
-//! 5. `nothing`: again: 没有未读邮件, and nothing sent.
+//! 5. `nothing`: again: 没有未读邮件, and nothing sent;
+//! 6. `opened`: B's label "Projects": its two opened one by one, the number beside it with them.
 
 use std::time::{Duration, Instant};
 
@@ -187,7 +188,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
             .map_err(|e| e.message().to_owned())?;
         ids.push(account.id);
     }
-    let (a, _b) = (ids[0].clone(), ids[1].clone());
+    let (a, b) = (ids[0].clone(), ids[1].clone());
     // Both Inboxes listed (four each), and A's label.
     wait_until(this, cx, "both Inboxes listed", |app| app.list_settled() && app.mailbox.threads.len() == 8).await?;
     let label = {
@@ -243,5 +244,29 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
     mark_all(this, cx, "没有未读邮件").await?;
     wait_pushed(&core, cx, "nothing").await?;
     checkpoint(cx, "nothing").await?;
+
+    // 6. B's label, its mail opened one after the other: the number beside it follows at once.
+    let projects = |app: &WaftApp| {
+        let mut labels = app.mailbox.folders.iter().filter(|f| f.account_id == b && f.role == "label" && f.name == "Projects");
+        labels.next().map(|f| (f.id.clone(), f.unread))
+    };
+    let label = this.update(cx, |app, _| projects(app)).map_err(gone)?.map(|(id, _)| id).ok_or("B has no label Projects")?;
+    update(cx, &mut |app, window, cx| app.select_account(Some(b.clone()), window, cx))?;
+    update(cx, &mut |app, _, cx| app.select_folder("label", Some(label.clone()), cx))?;
+    wait_until(this, cx, "B's label", |app| {
+        app.list_settled() && app.mailbox.threads.len() == 2 && projects(app).is_some_and(|(_, unread)| unread == 2)
+    })
+    .await?;
+    for left in [1, 0] {
+        update(cx, &mut |app, _, cx| {
+            let unread = app.mailbox.threads.iter().find(|t| t.unread).map(|t| t.id.clone());
+            app.select_thread(&unread.unwrap_or_default());
+            cx.notify();
+        })?;
+        wait_until(this, cx, &format!("{left} unread beside B's label"), |app| projects(app).is_some_and(|(_, unread)| unread == left))
+            .await?;
+    }
+    wait_pushed(&core, cx, "the mail opened").await?;
+    checkpoint(cx, "opened").await?;
     Ok(())
 }

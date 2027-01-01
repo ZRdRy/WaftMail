@@ -19,14 +19,24 @@ import app.waftmail.ui.title
 sealed interface ListLine {
     val id: String
 
+    /** Rows that need other parts are made anew instead of being changed into each other. */
+    val kind: String
+
     /** The heading of a day. */
     data class Heading(val title: String) : ListLine {
         override val id = "day:$title"
+        override val kind get() = "day"
     }
 
     /** A conversation. [isLast]: the last one under its heading has no line below it. */
     data class Mail(val row: RowModel, val isLast: Boolean = false) : ListLine {
         override val id get() = row.thread.id
+        override val kind get() = if (row.chips.isEmpty()) MAIL[0] else MAIL[1]
+    }
+
+    companion object {
+        /** The kinds of rows with mail. */
+        val MAIL = listOf("mail", "chips")
     }
 }
 

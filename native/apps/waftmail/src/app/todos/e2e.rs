@@ -213,6 +213,8 @@ async fn run(d: &mut Driver, core: waftmail_core::Core, imap: u16, smtp: u16, mo
         model: "mock-chat".into(),
         auto_analyze_phishing: false,
         api_key: Some("sk-e2e-todos".into()),
+        extra_body: None,
+        thinking_enabled: Some(false),
     })
     .map_err(|e| e.to_string())?;
     // Clicked in 更多操作, where React has it: third, after 转发.

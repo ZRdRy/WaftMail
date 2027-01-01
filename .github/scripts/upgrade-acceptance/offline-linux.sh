@@ -18,7 +18,7 @@ if [[ "${WAFT_CANDIDATE_UI:-0}" == 1 ]]; then
   test "${RUNNER_TEMP##*/}" = "saved-by-ui-$DELIVERY"
   test "$FAULTS" = 1
 else
-  test "${GITHUB_REF:-}" = refs/heads/codex/gpui-acceptance-20261214
+  test "${GITHUB_REF:-}" = refs/heads/gpui-acceptance
 fi
 test "${GITHUB_EVENT_NAME:-}" = push
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

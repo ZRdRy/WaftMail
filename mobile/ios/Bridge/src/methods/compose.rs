@@ -9,7 +9,7 @@ use super::{later, Methods};
 use crate::params::{json, Answer, Failure, Params};
 
 pub const METHODS: Methods = &[
-    ("save_draft", Now(|core, p| json(core.save_draft(message(p)?)?))),
+    ("save_draft", Now(save_draft)),
     ("draft_request", Now(|core, p| json(core.draft_request(&p.text("id")?)?))),
     ("edit_local_draft", Now(|core, p| json(core.edit_local_draft(&p.text("id")?, p.flag("confirmUncertain")?)?))),
     (
@@ -35,6 +35,13 @@ pub fn message(p: &Params) -> Result<ComposeRequest, Failure> {
         "to": [], "cc": [], "bcc": [], "subject": "", "htmlBody": "", "textBody": "", "attachments": [],
     });
     p.with_defaults("req", empty)
+}
+
+/// `typing`: kept in a pause while the message is being written. The mail server gets it once
+/// typing has rested for a while, and with the next save without it, as when its page closes.
+fn save_draft(core: &Core, p: &Params) -> Answer {
+    let draft = message(p)?;
+    json(if p.flag("typing")? { core.autosave_draft(draft)? } else { core.save_draft(draft)? })
 }
 
 /// What was discarded, with what is needed to take it back.

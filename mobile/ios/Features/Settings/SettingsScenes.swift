@@ -16,7 +16,7 @@ enum SettingsScenes {
         "settings": .root, "general": .general, "notifications": .notifications, "swipeset": .swipes, "lock": .lock,
         "reading": .reading, "senders": .imageSenders, "writing": .writing, "trans": .translation, "aiset": .ai,
         "ai-reply": .aiReply, "todoset": .todos, "contacts": .contacts, "shortcuts": .shortcuts, "about": .about,
-        "notes": .about, "denied": .notifications,
+        "notes": .about, "denied": .notifications, "order": .accountOrder,
     ]
 
     private static func prepare(_ page: SettingsPage, in app: AppModel) async {

@@ -36,13 +36,13 @@ data class MailPage(
     /** Our own HTML above the mail, for paper. */
     @Transient val heading: String = "",
 ) {
-    /** [style] is that of the page the mail was written on. */
-    fun document(html: String, style: String = ""): String {
+    /** [style] is that of the page the mail was written on, and [isStandard] its kind. */
+    fun document(html: String, style: String = "", isStandard: Boolean = false): String {
         // Nobody can guess it, so nothing in the mail runs, whatever slipped through.
         val key = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
         val policy = "default-src 'none'; script-src 'nonce-$key'; style-src 'unsafe-inline'; img-src data: $PICTURES; form-action 'none'; base-uri 'none'"
         return buildString(html.length + SCRIPT.length + STYLE.length + 2000) {
-            append("<!doctype html><html data-setup=\"").append(escaped(CoreJson.encodeToString(serializer(), this@MailPage)))
+            append(if (isStandard) "<!DOCTYPE html>" else OLDER_KIND).append("<html data-setup=\"").append(escaped(CoreJson.encodeToString(serializer(), this@MailPage)))
             append("\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"").append(policy)
             // The title is what a screen reader calls the page.
             append("\"><meta name=\"referrer\" content=\"no-referrer\"><title>").append(escaped(text(R.string.word_message))).append("</title><style>").append(STYLE)
@@ -60,6 +60,9 @@ data class MailPage(
         const val PICTURES = "https://waft-picture.invalid/"
         const val ATTACHED = "attached"
 
+        /** The kind of page older mail is written for: only in one like this, the pieces of a picture in the cells of a table stand close together. */
+        private const val OLDER_KIND = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">"""
+
         private val random = SecureRandom()
 
         private val STYLE by lazy {
@@ -75,7 +78,7 @@ data class MailPage(
          * word of it. It looks again when something changes: so the mail comes a moment after its page.
          */
         private val SCRIPT by lazy {
-            listOf("mail-old", "mail-page", "mail-fit", "mail-dark", "mail-blocks", "mail-translate", "mail-find").joinToString(
+            listOf("mail-old", "mail-page", "mail-style", "mail-fit", "mail-dark", "mail-blocks", "mail-translate", "mail-find").joinToString(
                 "\n",
                 "document.addEventListener(\"DOMContentLoaded\", () => {\n\"use strict\";\n" +
                     "const webkit = { messageHandlers: { waft: { postMessage: (message) => waftApp.hear(JSON.stringify(message)) } } };\n",

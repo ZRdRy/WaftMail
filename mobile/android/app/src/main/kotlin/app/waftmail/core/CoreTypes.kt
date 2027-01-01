@@ -48,12 +48,16 @@ data class ThreadQuery(
     }
 }
 
-/** A change to whole conversations (`mutate_threads`). */
+/**
+ * A change to whole conversations (`mutate_threads`). [Unarchive], [Restore] and [NotSpam] bring each message back to
+ * the folder it was in, which is not always the inbox.
+ */
 @Serializable
 data class ThreadChange(val action: String, val until: Long? = null, val folderId: String? = null) {
     companion object {
         val Archive = ThreadChange("archive")
         val Unarchive = ThreadChange("unarchive")
+        val MoveToInbox = ThreadChange("moveToInbox")
         val Trash = ThreadChange("trash")
         val Restore = ThreadChange("restore")
         val Spam = ThreadChange("spam")
@@ -75,6 +79,8 @@ data class PreparedMail(
     val html: String,
     /** The colours of its own `<body>`, which is not part of the HTML. */
     val pageStyle: String = "",
+    /** It is a page of the kind that is laid out by the standard. */
+    val isStandard: Boolean = false,
     /** Remote images it wants to load; while they are blocked, none of them can. */
     val remoteImages: Int,
     val trackers: Int,

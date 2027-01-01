@@ -81,6 +81,7 @@ fun SettingsRootPage() {
                 for (account in app.accounts) key(account.id) {
                     PageCell(app.name(account), Route.Account(account.id), detail = account.email, problem = problem(account), icon = { ProviderIcon(account.provider, email = account.email) })
                 }
+                if (app.accounts.size > 1) PageCell(str(R.string.mailbox_order), SettingsPage.AccountOrder) { CellIcon(R.drawable.ic_swap_vert) }
                 Cell(str(R.string.add_account_2), color = colors.brandText, icon = { CellIcon(R.drawable.ic_add) }, onClick = { app.router.present(SheetRoute.AddMailbox(AddMailboxStart.Providers)) })
             }
             Pages(summary)

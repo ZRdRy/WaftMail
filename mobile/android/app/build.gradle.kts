@@ -18,8 +18,8 @@ android {
         applicationId = "app.waftmail.android"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         // The mail code is built for 64-bit phones only.
         ndk { abiFilters += "arm64-v8a" }
         // Whether the fictional mailbox of the mail code is in it.

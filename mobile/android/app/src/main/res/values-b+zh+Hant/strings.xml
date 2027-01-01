@@ -305,6 +305,7 @@
         <item quantity="other">已捨棄 %1$d 封草稿</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">用於起草回覆、潤飾、擷取待辦和複核可疑郵件。</string>
+    <string name="drag_a_handle_to_reorder_or">拖曳右邊的把手來排序，也可以在「信箱」頁按住圖示直接拖曳。列出信箱的地方都會照這個順序顯示。</string>
     <string name="drop_to_attach">放開即可加為附件</string>
     <string name="dsm_username">DSM 的使用者名稱</string>
     <plurals name="duplicates_will_be_skipped">
@@ -399,6 +400,7 @@
     <string name="get_started">開始使用</string>
     <string name="getting_the_original">正在取得原文…</string>
     <string name="global_or_your_region">全球填 global</string>
+    <string name="go_on_with_read_mail">繼續看已讀的</string>
     <string name="go_to">前往</string>
     <string name="go_to_inbox">前往收件匣</string>
     <string name="goes_to">會寄給</string>
@@ -535,6 +537,7 @@
     <string name="mail_provider">信箱服務供應商：%1$s</string>
     <string name="mail_to_keep">保留多久的郵件</string>
     <string name="mailbox_connected">信箱已連線</string>
+    <string name="mailbox_order">信箱順序</string>
     <string name="mailbox_type">信箱類型</string>
     <string name="mailboxes">信箱</string>
     <plurals name="mailboxes_2">
@@ -594,6 +597,9 @@
         <item quantity="other">已將 %1$d 封移至垃圾桶</item>
     </plurals>
     <string name="messages_on_this_phone">這支手機上的郵件</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="other">已將 %1$d 封移出垃圾郵件</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="other">%1$d 封等待傳送的郵件不會再寄出。</item>
     </plurals>
@@ -710,6 +716,7 @@
     <string name="no_tracking_pixels_in_this_message">這封郵件裡沒有追蹤像素</string>
     <string name="no_unread_mail">沒有未讀郵件</string>
     <string name="no_unread_mail_2">沒有未讀</string>
+    <string name="no_unread_mail_in_the_inbox">收件匣裡沒有未讀郵件</string>
     <string name="none">沒有</string>
     <string name="none_2">無</string>
     <string name="none_3">不通知</string>
@@ -911,6 +918,7 @@
     <string name="remove_this_mailbox">移除這個信箱</string>
     <string name="removed">已移除 %1$s</string>
     <string name="removed_from_needs_reply">已移出待回覆</string>
+    <string name="removed_from_spam">已移出垃圾郵件</string>
     <string name="removed_on_this_device_choose_this">這支手機上已經移除了它，選這個就不再同步。</string>
     <string name="removes_this_filter">移除這個篩選</string>
     <string name="removing">正在移除…</string>
@@ -1286,6 +1294,7 @@
     <plurals name="to_and_others">
         <item quantity="other">寄給%1$s 等 %2$d 人</item>
     </plurals>
+    <string name="to_archive">移到封存</string>
     <string name="to_be_skipped_duplicate_invalid">另有 %1$d 位重複、%2$d 項無效，會自動略過。</string>
     <string name="to_do_extraction">待辦提取</string>
     <string name="to_do_removed">已移除待辦</string>
@@ -1304,6 +1313,7 @@
     <string name="todays_date">今天的日期</string>
     <string name="tomorrow">明天</string>
     <string name="tomorrow_2">明天早上</string>
+    <string name="tomorrow_9_am">明早 9 點</string>
     <string name="tomorrow_night">明晚</string>
     <string name="tone">語氣</string>
     <string name="tonight">今晚</string>
@@ -1355,6 +1365,7 @@
     <string name="turn_on_the_third_party_client">開啟「第三方用戶端安全密碼」（三方客户端安全密码），再點「產生新密碼」（生成新密码）</string>
     <string name="two_step_verification_off_enter_your">沒有開啟兩步驟驗證：填帳號的密碼</string>
     <string name="two_step_verification_on_generate_an">已開啟兩步驟驗證：產生一組應用程式密碼，貼到這裡</string>
+    <string name="unarchive">取消歸檔</string>
     <string name="under_connected_apps_api_tokens_create">在「Connected apps &amp; API tokens」裡建立一組 App password</string>
     <string name="under_external_connections_create_an_app">在「External connections」下建立一組 App password，名稱填 Waft</string>
     <string name="underline">下划線</string>

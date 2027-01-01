@@ -48,7 +48,7 @@ impl ComposeAction {
     }
 }
 
-/// The compose windows' shared state: accounts, where drafts go, the language and theme.
+/// The compose windows' shared state: accounts, where drafts go and the language.
 struct ComposeHost {
     env: Rc<ComposeEnv>,
 }
@@ -126,6 +126,7 @@ impl WaftApp {
                     color: a.color,
                     signature: a.signature,
                     receive_only: a.server_config.receive_only,
+                    created_at: a.created_at,
                 })
                 .collect(),
             None => self
@@ -140,6 +141,7 @@ impl WaftApp {
                     color: a.color.clone(),
                     signature: String::new(),
                     receive_only: self.mail.sample_servers.receive_only.contains(&a.id),
+                    created_at: 0,
                 })
                 .collect(),
         };
@@ -150,7 +152,6 @@ impl WaftApp {
         let me = self.me.clone();
         let env = Rc::new(ComposeEnv {
             lang: self.lang,
-            theme: self.theme_choice,
             accounts,
             store,
             on_finished: Rc::new(move |finished, cx: &mut App| {
@@ -756,6 +757,8 @@ impl WaftApp {
         }
         let t = self.theme();
         let lang = self.lang;
+        let in_trash = self.mailbox.thread(&draft.thread_id).is_some_and(|thread| thread.folder == "trash");
+        let thread_id = draft.thread_id.clone();
         let (edit_id, discard_id) = (draft.id.clone(), draft.id.clone());
         let (wash, red) = (t.wash, t.red);
         let offers_discard = draft.is_draft && !matches!(draft.local_state.as_deref(), Some("queued" | "uncertain"));
@@ -801,9 +804,13 @@ impl WaftApp {
                             .text_color(t.ink_2)
                             .hover(move |s| s.bg(wash).text_color(red))
                             .child(icon("trash2", 12., t.ink_2))
-                            .child(lang.t("舍弃"))
+                            .child(lang.t(if in_trash { "彻底舍弃" } else { "舍弃" }))
                             .on_click(cx.listener(move |app, _, window, cx| {
-                                app.run_compose_action(ComposeAction::DiscardDraft(discard_id.clone()), window, cx)
+                                if in_trash {
+                                    app.confirm_purge(std::slice::from_ref(&thread_id), Some(&discard_id), window, cx);
+                                } else {
+                                    app.run_compose_action(ComposeAction::DiscardDraft(discard_id.clone()), window, cx);
+                                }
                             })),
                     )
                 }),

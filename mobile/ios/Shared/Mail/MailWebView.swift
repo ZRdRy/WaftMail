@@ -101,6 +101,8 @@ final class MailWebView: WKWebView {
         scrollView.isScrollEnabled = false
         scrollView.scrollsToTop = false
         scrollView.contentInsetAdjustmentBehavior = .never
+        // The page around it scrolls, and has these. Here they would only blur the first and last lines of a mail.
+        for edge in [scrollView.topEdgeEffect, scrollView.bottomEdgeEffect] { edge.isHidden = true }
         alpha = 0
     }
 
@@ -154,7 +156,8 @@ final class MailWebView: WKWebView {
         let wanted = page.id
         if let rules = await Self.blocker.value { configuration.userContentController.add(rules) }
         guard wanted == page.id, let mail else { return }
-        loadHTMLString(page.document(mail.content.html, style: mail.content.pageStyle), baseURL: nil)
+        let content = mail.content
+        loadHTMLString(page.document(content.html, style: content.pageStyle, isStandard: content.isStandard), baseURL: nil)
     }
 
     func close() {

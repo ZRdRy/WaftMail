@@ -846,6 +846,73 @@ fn receive_only_survives_reopen_and_allows_drafts_but_never_queues_mail() {
 }
 
 #[test]
+fn draft_sync_coalesces_and_survives_restart_and_late_ack() {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let mut q = req(&a);
+    let id = persist_draft(&db, q.clone(), None).unwrap();
+    q.subject = "second".into();
+    persist_draft(&db, q.clone(), None).unwrap();
+    assert_eq!(db.sync_pending_count(&a).unwrap(), 1);
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    let first = db.claim_draft(&a, &id).unwrap().unwrap();
+    assert_eq!(first.request.as_ref().unwrap().subject, "second");
+    q.subject = "third".into();
+    persist_draft(&db, q.clone(), None).unwrap();
+    let remote = crate::db::DraftRemote::Imap { folder: "DRAFTS".into(), epoch: 1, uid: 10 };
+    db.accept_draft(&first, Some(&remote)).unwrap();
+    let last = db.claim_draft(&a, &id).unwrap().unwrap();
+    assert_eq!(last.previous, Some(remote));
+    assert_eq!(last.request.as_ref().unwrap().subject, "third");
+    assert_ne!(first.token, last.token);
+    let updated = crate::db::DraftRemote::Imap { folder: "DRAFTS".into(), epoch: 1, uid: 11 };
+    db.accept_draft(&last, Some(&updated)).unwrap();
+    assert_eq!(db.draft_cleanup(&a).unwrap().len(), 1);
+    assert_eq!(db.edit_draft(&id, false).unwrap().unwrap().subject, "third");
+    persist_draft(&db, q, Some(5)).unwrap();
+    db.claim_delivery(10).unwrap().unwrap();
+    assert!(db.claim_draft(&a, &id).unwrap().is_none());
+    db.finish_delivery(&id, &crate::models::SendResponse {
+        outcome: crate::models::SendOutcome::Sent, message_id: None, detail: String::new(),
+    }).unwrap();
+    let sent = db.claim_draft(&a, &id).unwrap().unwrap();
+    assert!(sent.request.is_none());
+    assert_eq!(sent.previous, Some(updated));
+}
+
+#[test]
+fn draft_sync_isolates_account_switch_and_identical_saves() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let b = own_account(&db, "second", ProviderKind::CustomImap, AuthMethod::Password);
+    let mut q = req(&a);
+    let id = persist_draft(&db, q.clone(), None).unwrap();
+    let first = db.claim_draft(&a, &id).unwrap().unwrap();
+    let original = crate::db::DraftRemote::Imap { folder: "DRAFTS".into(), epoch: 1, uid: 10 };
+    db.accept_draft(&first, Some(&original)).unwrap();
+    persist_draft(&db, q.clone(), None).unwrap();
+    assert!(db.draft_upload_ids(&a).unwrap().is_empty());
+    q.account_id = b.id.clone();
+    persist_draft(&db, q.clone(), None).unwrap();
+    assert_eq!(db.draft_cleanup(&a).unwrap(), vec![crate::db::OldDraft { remote: original, original: false }]);
+    let second = db.claim_draft(&b.id, &id).unwrap().unwrap();
+    assert!(second.previous.is_none());
+    let updated = crate::db::DraftRemote::Imap { folder: "DRAFTS".into(), epoch: 2, uid: 10 };
+    db.accept_draft(&second, Some(&updated)).unwrap();
+    assert!(db.draft_cleanup(&b.id).unwrap().is_empty());
+    let mut stale = q.clone();
+    stale.subject = "older".into();
+    assert!(!db.finish_immediate_draft(&stale).unwrap());
+    assert!(db.finish_immediate_draft(&q).unwrap());
+    let sent = db.claim_draft(&b.id,&id).unwrap().unwrap();
+    assert_eq!(sent.previous, Some(updated));
+    assert!(sent.request.is_none());
+}
+
+#[test]
 fn draft_reopen_undo_and_crash_recovery_preserve_addresses_and_attachments() {
     let dir = scratch();
     let path = dir.join("mail.sqlite");
@@ -1206,7 +1273,9 @@ async fn provider_server(
                     c.read_exact(&mut body[buffered..]).await.unwrap();
                 }
                 let (status, data) = h(method, path, &body[..content_length], &root);
-                let body = data.to_string();
+                let body = if path.ends_with("/$value") && data.is_string() {
+                    data.as_str().unwrap().to_owned()
+                } else { data.to_string() };
                 c.write_all(format!("HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             });
         }
@@ -1314,6 +1383,596 @@ async fn automatic_todos_respect_opt_in_lookback_and_retry_once_per_unscanned_ma
     provider.abort();
 }
 
+#[test]
+fn draft_sync_autosaves_coalesce_until_idle_close_or_restart() {
+    use crate::commands::persist_draft_checked;
+    use crate::db::DraftWrite;
+    let dir = scratch();
+    let path = dir.join("draft.sqlite");
+    let db = Database::open(&path).unwrap();
+    let account = account(&db);
+    let mut request = req(&account);
+    let mut last = None;
+    for subject in ["", "ce's", "ce'shi", "测试草稿箱"] {
+        request.subject = subject.to_string();
+        let token = uuid::Uuid::new_v4();
+        let id =
+            persist_draft_checked(&db, request.clone(), None, DraftWrite::Autosave(token)).unwrap();
+        if let Some(old) = last {
+            assert!(!db.release_autosave(&id, old).unwrap());
+        }
+        last = Some(token);
+        assert_eq!(db.draft_request(&id).unwrap().unwrap().subject, subject);
+        assert_eq!(db.sync_pending_count(&account).unwrap(), 0);
+        assert!(db.draft_upload_ids(&account).unwrap().is_empty());
+        assert!(db.claim_draft(&account, &id).unwrap().is_none());
+    }
+    let id = request.draft_id.clone().unwrap();
+    assert!(db.release_autosave(&id, last.unwrap()).unwrap());
+    assert_eq!(db.draft_upload_ids(&account).unwrap(), [id.clone()]);
+    request.text_body = "final".into();
+    let next = uuid::Uuid::new_v4();
+    persist_draft_checked(&db, request.clone(), None, DraftWrite::Autosave(next)).unwrap();
+    persist_draft(&db, request.clone(), None).unwrap();
+    assert!(!db.release_autosave(&id, next).unwrap());
+    assert_eq!(db.draft_upload_ids(&account).unwrap(), [id.clone()]);
+    request.subject = "edited before crash".into();
+    persist_draft_checked(
+        &db,
+        request,
+        None,
+        DraftWrite::Autosave(uuid::Uuid::new_v4()),
+    )
+    .unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.draft_upload_ids(&account).unwrap(), [id.clone()]);
+    let last = db.claim_draft(&account, &id).unwrap().unwrap();
+    assert_eq!(last.request.unwrap().subject, "edited before crash");
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn draft_sync_delivery_lock_covers_every_imap_preset_and_both_apis() {
+    use crate::db::DraftRemote;
+    use ProviderKind::*;
+    for provider in [
+        Gmail, Outlook, Icloud, Qq, Netease163, Netease126, Fastmail, Yahoo, Zoho, ExmailQq,
+        AliyunQiye, Feishu, CustomImap,
+    ] {
+        for auth in [AuthMethod::Password, AuthMethod::Oauth] {
+            let api = auth == AuthMethod::Oauth;
+            if api && !matches!(provider, Gmail | Outlook) {
+                continue;
+            }
+            let db = Database::open_in_memory().unwrap();
+            let a = own_account(&db, "fixture", provider.clone(), auth);
+            let request = req(&a.id);
+            let id = persist_draft(&db, request.clone(), None).unwrap();
+            let job = db.claim_draft(&a.id, &id).unwrap().unwrap();
+            let folder = format!("{}:drafts", a.id);
+            let mut echo = source(&a.id, &folder, 10, "report");
+            echo.is_draft = true;
+            echo.in_inbox = false;
+            let mut etag = None;
+            let version = if api {
+                echo.remote_uid = None;
+                echo.uid_validity = None;
+                echo.provider_msg_id = Some("server-id".into());
+                if provider == Gmail {
+                    DraftRemote::Gmail {
+                        id: "server-id".into(),
+                    }
+                } else {
+                    etag = Some("version1".to_owned());
+                    DraftRemote::Graph {
+                        id: "server-id".into(),
+                        etag: "version1".into(),
+                    }
+                }
+            } else {
+                DraftRemote::Imap {
+                    folder: "DRAFTS".into(),
+                    epoch: 10,
+                    uid: 7,
+                }
+            };
+            db.accept_draft(&job, Some(&version)).unwrap();
+            persist_draft(&db, request, Some(99)).unwrap();
+            let other = echo.id.clone();
+            db.upsert_versioned_batch(vec![(echo.clone(), None, None, etag.clone())].into_iter())
+                .unwrap();
+            assert!(
+                db.get_message_for_security(&other).unwrap().is_none(),
+                "{provider:?}"
+            );
+            // The same subject in a different immutable version must survive.
+            if !api {
+                echo.uid_validity = Some(20);
+            } else if provider == Gmail {
+                echo.provider_msg_id = Some("replacement".into());
+            } else {
+                etag = Some("version2".into());
+            }
+            db.upsert_versioned_batch(vec![(echo, None, None, etag)].into_iter())
+                .unwrap();
+            assert!(
+                db.get_message_for_security(&other).unwrap().is_some(),
+                "{provider:?}"
+            );
+            assert!(db.draft_request(&id).unwrap().is_some());
+        }
+    }
+}
+
+#[test]
+fn draft_sync_pop3_and_demo_stay_local() {
+    let db = Database::open_in_memory().unwrap();
+    for provider in [ProviderKind::CustomImap, ProviderKind::Demo] {
+        let mut a = own_account(
+            &db,
+            provider.as_str(),
+            provider.clone(),
+            AuthMethod::Password,
+        );
+        if provider != ProviderKind::Demo {
+            a.server_config.pop3 = Some(Pop3Config {
+                host: "localhost".into(),
+                port: 110,
+                security: Pop3Security::StartTls,
+            });
+            db.insert_account(&a).unwrap();
+        }
+        let mut request = req(&a.id);
+        request.draft_id = None;
+        let id = persist_draft(&db, request, None).unwrap();
+        assert!(db.draft_request(&id).unwrap().is_some());
+        assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
+        assert_eq!(db.sync_pending_count(&a.id).unwrap(), 0);
+    }
+}
+
+#[test]
+fn draft_sync_upgrade_reconciles_legacy_ids_and_remote_deletion() {
+    use crate::db::DraftRemote;
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    for gmail in [true, false] {
+        let db = Database::open(&path).unwrap();
+        let (kind, provider) = if gmail {
+            ("gmail", ProviderKind::Gmail)
+        } else {
+            ("graph", ProviderKind::Outlook)
+        };
+        let account = own_account(&db, kind, provider, AuthMethod::Oauth);
+        let id = format!("{kind}:draft:legacy");
+        let mut draft = source(kind, &format!("{kind}:drafts"), 1, "legacy");
+        draft.id = id.clone();
+        draft.is_draft = true;
+        draft.in_inbox = false;
+        draft.remote_uid = None;
+        draft.uid_validity = None;
+        draft.provider_msg_id = gmail.then(|| id.clone());
+        let mut request = req(kind);
+        request.draft_id = Some(id.clone());
+        db.save_local_draft(draft, &request, None).unwrap();
+        drop(db);
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("DROP TABLE draft_uploads; DROP TABLE draft_sync_state;")
+            .unwrap();
+        drop(old);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.draft_upload_ids(kind).unwrap(), [id.clone()]);
+        let job = db.claim_draft(kind, &id).unwrap().unwrap();
+        let remote = if gmail {
+            DraftRemote::Gmail {
+                id: "remote".into(),
+            }
+        } else {
+            DraftRemote::Graph {
+                id: "remote".into(),
+                etag: "v1".into(),
+            }
+        };
+        db.accept_draft(&job, Some(&remote)).unwrap();
+        assert!(db
+            .remote_ids_since(&account.id, None, kind, None)
+            .unwrap()
+            .contains("remote"));
+        db.remove_remote_message(kind, "remote", None).unwrap();
+        assert!(db.draft_request(&id).unwrap().is_none());
+        assert!(db.draft_upload_ids(kind).unwrap().is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn draft_sync_refused_draft_does_not_block_another_upload_or_cleanup() {
+    use crate::mail::drafts::sync_api_at;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "gmail", ProviderKind::Gmail, AuthMethod::Oauth);
+    let mut refused = req(&a.id);
+    refused.subject = "too large".into();
+    let bad = persist_draft(&db, refused.clone(), None).unwrap();
+    let mut valid = req(&a.id);
+    valid.draft_id = Some("draft:second".into());
+    let good = persist_draft(&db, valid.clone(), None).unwrap();
+    let job = db.claim_draft(&a.id, &good).unwrap().unwrap();
+    db.accept_draft(
+        &job,
+        Some(&crate::db::DraftRemote::Gmail { id: "old".into() }),
+    )
+    .unwrap();
+    valid.subject = "next".into();
+    persist_draft(&db, valid, None).unwrap();
+    let (base, server) = provider_server(Some("Bearer fixture"), |method, path, body, _| {
+        match (method, path) {
+            ("POST", "/drafts") => {
+                let draft: Value = serde_json::from_slice(body).unwrap();
+                let raw = URL_SAFE_NO_PAD.decode(draft["message"]["raw"].as_str().unwrap()).unwrap();
+                let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+                if message.subject() == Some("too large") {
+                    return (413, json!({}));
+                }
+                (201, json!({"message":{"id":"new"}}))
+            }
+            ("POST", "/messages/old/trash") => (404, json!({})),
+            _ => panic!("unexpected {method} {path}"),
+        }
+    })
+    .await;
+    assert!(sync_api_at(&db, &a, &base, "fixture").await.is_err());
+    assert!(db.draft_cleanup(&a.id).unwrap().is_empty());
+    assert_eq!(db.draft_upload_ids(&a.id).unwrap(), [bad.clone()]);
+    assert!(db
+        .remote_ids_since(&a.id, None, "gmail", None)
+        .unwrap()
+        .contains("new"));
+    db.draft_failure(&a.id, &bad, None, crate::db::DraftFailure::Refused).unwrap();
+    assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
+    db.draft_failure(&a.id, &bad, None, crate::db::DraftFailure::Refused).unwrap();
+    let review = db.sync_review_items().unwrap().remove(0);
+    assert_eq!(db.review_summary(&a.id).unwrap(), Some((1, review.reason)));
+    db.dismiss_review_op(&review.id).unwrap();
+    assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
+    assert_eq!(db.sync_pending_count(&a.id).unwrap(), 0);
+    assert!(db.draft_request(&bad).unwrap().is_some());
+    refused.subject = "smaller".into();
+    persist_draft(&db, refused, None).unwrap();
+    assert_eq!(db.draft_upload_ids(&a.id).unwrap(), [bad]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_sync_lost_ack_then_web_edit_preserves_both_versions() {
+    use crate::mail::drafts::sync_api_at;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    for gmail in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let provider = if gmail {
+            ProviderKind::Gmail
+        } else {
+            ProviderKind::Outlook
+        };
+        let a = own_account(&db, "lost", provider, AuthMethod::Oauth);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let events = log.clone();
+        let (base, task) = provider_server(Some("Bearer fixture"), move |method, path, _, _| {
+            let mut calls = events.lock().unwrap();
+            calls.push(format!("{method} {path}"));
+            match (method, path) {
+                ("POST", _) if calls.len() == 1 => (503, json!({})),
+                ("GET", "/messages/old?format=raw") => (
+                    200,
+                    json!({"id":"old","raw":URL_SAFE_NO_PAD.encode("edited on web")}),
+                ),
+                ("GET", _) if gmail => (
+                    200,
+                    json!({"drafts":[{"id":"stable","message":{"id":"old"}}]}),
+                ),
+                ("GET", "/me/mailFolders/drafts/messages/old/$value") => {
+                    (200, json!("edited on web"))
+                }
+                ("GET", _) => (
+                    200,
+                    json!({"value":[{"id":"old","@odata.etag":"web-v2","isDraft":true}]}),
+                ),
+                ("POST", "/drafts") => (201, json!({"message":{"id":"new"}})),
+                ("POST", "/me/messages") => {
+                    (201, json!({"id":"new","@odata.etag":"v3","isDraft":true}))
+                }
+                _ => panic!("unexpected {method} {path}"),
+            }
+        })
+        .await;
+        let mut q = req(&a.id);
+        let id = persist_draft(&db, q.clone(), None).unwrap();
+        assert!(sync_api_at(&db, &a, &base, "fixture").await.is_err());
+        let mut incoming = source(&a.id, &format!("{}:drafts", a.id), 1, "edited on web");
+        incoming.id = format!("{}:provider:old", a.id);
+        incoming.remote_uid = None;
+        incoming.uid_validity = None;
+        incoming.provider_msg_id = Some("old".into());
+        incoming.in_inbox = false;
+        incoming.is_draft = true;
+        let job = db.claim_draft(&a.id, &id).unwrap().unwrap();
+        incoming.rfc_message_id = format!("<draft-{}@waftmail.local>", job.token);
+        let web_id = incoming.id.clone();
+        db.upsert_versioned_batch(
+            vec![(incoming, None, None, (!gmail).then(|| "web-v2".to_string()))].into_iter(),
+        )
+        .unwrap();
+        sync_api_at(&db, &a, &base, "fixture").await.unwrap();
+        assert_eq!(db.draft_request(&id).unwrap().unwrap().subject, "report");
+        assert_eq!(db.sync_review_items().unwrap().len(), 1);
+        q.subject = "local revision".into();
+        let pause = uuid::Uuid::new_v4();
+        crate::commands::persist_draft_checked(
+            &db,
+            q.clone(),
+            None,
+            crate::db::DraftWrite::Autosave(pause),
+        )
+        .unwrap();
+        assert!(db.release_autosave(&id, pause).unwrap());
+        // Continued typing must not create a fresh remote copy at each pause.
+        assert!(db.draft_upload_ids(&a.id).unwrap().is_empty());
+        assert_eq!(db.sync_review_items().unwrap().len(), 1);
+        persist_draft(&db, q, None).unwrap();
+        sync_api_at(&db, &a, &base, "fixture").await.unwrap();
+        assert!(db.sync_review_items().unwrap().is_empty());
+        assert_eq!(
+            db.get_message_for_security(&web_id)
+                .unwrap()
+                .unwrap()
+                .subject,
+            "edited on web"
+        );
+        assert_eq!(
+            db.draft_request(&id).unwrap().unwrap().subject,
+            "local revision"
+        );
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|v| !v.starts_with("DELETE") && !v.ends_with("/trash")));
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn draft_sync_imap_lost_uid_does_not_block_following_drafts() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(
+        &db,
+        "imap-lost",
+        ProviderKind::CustomImap,
+        AuthMethod::Password,
+    );
+    let id = persist_draft(&db, req(&a.id), None).unwrap();
+    let job = db.claim_draft(&a.id, &id).unwrap().unwrap();
+    db.confirm_imap_append(&job).unwrap();
+    let mut invalid = req(&a.id);
+    invalid.to = vec!["incomplete".into()];
+    invalid.draft_id = Some("draft:invalid".into());
+    persist_draft(&db, invalid, None).unwrap();
+    let mut q = req(&a.id);
+    q.draft_id = Some("draft:other".into());
+    persist_draft(&db, q, None).unwrap();
+    let mut results = Vec::new();
+    let mut log = Vec::new();
+    for _ in 0..3 {
+        let (client, wire) = tokio::io::duplex(65536);
+        let server = tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(wire);
+            let mut lines = BufReader::new(read).lines();
+            let mut commands = Vec::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let (tag, cmd) = line.split_once(' ').unwrap();
+                commands.push(cmd.to_owned());
+                let response = if cmd.starts_with("LIST ") {
+                    "* LIST (\\Drafts) \"/\" \"Drafts\"\r\n"
+                } else if cmd.starts_with("SELECT ") {
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] epoch\r\n* OK [UIDNEXT 40] next\r\n"
+                } else if cmd.starts_with("UID SEARCH ") {
+                    "* SEARCH\r\n"
+                } else if cmd.starts_with("APPEND ") {
+                    break;
+                } else {
+                    ""
+                };
+                write
+                    .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            commands
+        });
+        let mut session = Some(archive_session(Box::new(client)).await);
+
+        results.push(
+            crate::mail::sync::drain_pending_ops(&db, &a, &password_secret(), &mut session, |_| {})
+                .await,
+        );
+        drop(session);
+        log.extend(server.await.unwrap());
+    }
+    assert!(
+        log.iter().any(|v| v.starts_with("APPEND ")),
+        "{results:?}, commands={log:?}, pending={}, review={}",
+        db.sync_pending_count(&a.id).unwrap(),
+        db.sync_review_items().unwrap().len()
+    );
+}
+
+#[test]
+fn draft_sync_repull_cannot_bypass_delivery_lock() {
+    for state in ["queued", "sending", "uncertain"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let q = req(&a);
+        let id = persist_draft(&db, q.clone(), None).unwrap();
+        let job = db.claim_draft(&a, &id).unwrap().unwrap();
+        let folder = format!("{a}:drafts");
+        db.accept_draft(
+            &job,
+            Some(&crate::db::DraftRemote::Imap {
+                folder: "DRAFTS".into(),
+                epoch: 10,
+                uid: 7,
+            }),
+        )
+        .unwrap();
+        db.finish_imap_folder(&folder, 10, 8, &[], &[], &[])
+            .unwrap();
+        let rfc = db
+            .get_message_for_security(&id)
+            .unwrap()
+            .unwrap()
+            .rfc_message_id;
+        persist_draft(&db, q, Some(1)).unwrap();
+        if state != "queued" {
+            db.claim_delivery(2).unwrap().unwrap();
+        }
+        if state == "uncertain" {
+            db.finish_delivery(
+                &id,
+                &SendResponse {
+                    outcome: SendOutcome::Uncertain,
+                    message_id: None,
+                    detail: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        assert!(db.draft_upload_ids(&a).unwrap().is_empty());
+        assert!(!db.imap_flags(&folder, 10).unwrap().contains_key(&7));
+        let mut echo = source(&a, &folder, 10, "report");
+        echo.id = format!("{folder}:imap:10:7");
+        echo.to = vec![Participant {
+            name: "".into(),
+            email: req(&a).to[0].clone(),
+        }];
+        echo.is_draft = true;
+        echo.in_inbox = false;
+        echo.rfc_message_id = rfc;
+        let other = echo.id.clone();
+        db.upsert_received_messages_batch(vec![(echo, None)])
+            .unwrap();
+        db.finish_imap_folder(&folder, 10, 8, &[], &[], &[])
+            .unwrap();
+        assert!(
+            db.get_message_for_security(&other).unwrap().is_none(),
+            "{state}"
+        );
+        assert!(db.draft_request(&id).unwrap().is_some());
+    }
+}
+
+#[test]
+fn draft_sync_direct_send_cleans_only_the_opened_server_version() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mut server = source(&a, &format!("{a}:drafts"), 10, "server draft");
+    server.is_draft = true;
+    server.in_inbox = false;
+    let source_id = server.id.clone();
+    db.upsert_received_messages_batch(vec![(server, None)])
+        .unwrap();
+    let mut request = req(&a);
+    request.draft_id = Some(db.draft_edit_info(&a, &source_id).unwrap().0);
+    assert!(db.finish_immediate_draft(&request).unwrap());
+    assert!(db.get_message_for_security(&source_id).unwrap().is_none());
+    let job = db
+        .claim_draft(&a, request.draft_id.as_ref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(job.request.is_none());
+    assert_eq!(
+        job.previous,
+        Some(crate::db::DraftRemote::Imap {
+            folder: "DRAFTS".into(),
+            epoch: 10,
+            uid: 7
+        })
+    );
+    db.accept_draft(&job, None).unwrap();
+    assert_eq!(db.draft_cleanup(&a).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn draft_sync_api_retries_without_resending_and_preserves_web_edits() {
+    use crate::mail::drafts::sync_api_at;
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine,
+    };
+    for gmail in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let provider = if gmail {
+            ProviderKind::Gmail
+        } else {
+            ProviderKind::Outlook
+        };
+        let account = own_account(&db, "sync-test", provider, AuthMethod::Oauth);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let original = Mutex::new(Vec::new());
+        let (base, task) = provider_server(Some("Bearer fixture-token"),move |method,path,body,_| {
+            let mut log = recorded.lock().unwrap();
+            log.push(format!("{method} {path}"));
+            match (method,path) {
+                ("POST", "/drafts" | "/me/messages") => {
+                    let mime = if gmail {
+                        let json:Value=serde_json::from_slice(body).unwrap();
+                        URL_SAFE_NO_PAD.decode(json["message"]["raw"].as_str().unwrap()).unwrap()
+                    }else{STANDARD.decode(body).unwrap()};
+                    let message=mail_parser::MessageParser::default().parse(&mime).unwrap();
+                    assert!(message.message_id().unwrap().starts_with("draft-"));
+                    assert!(message.bcc().is_some());
+                    assert_eq!(message.attachment(0).unwrap().contents(),b"hello");
+                    if log.len()==1 {*original.lock().unwrap()=mime;return (503,json!({}))}
+                    if gmail {(201,json!({"message":{"id":"new"}}))}
+                    else {(201,json!({"id":"new","@odata.etag":"v2","isDraft":true}))}
+                }
+                ("GET", path) if path.starts_with("/drafts?q=") => (200,json!({"drafts":[{"message":{"id":"first"}}]})),
+                ("GET", path) if path.starts_with("/me/mailFolders/drafts/messages?") => (200,json!({"value":[{"id":"first","@odata.etag":"v1","isDraft":true}]})),
+                ("GET", "/messages/first?format=raw") => (200,json!({"id":"first","raw":URL_SAFE_NO_PAD.encode(&*original.lock().unwrap())})),
+                ("GET", "/me/mailFolders/drafts/messages/first/$value") => (200,json!(String::from_utf8(original.lock().unwrap().clone()).unwrap())),
+                ("GET", path) if path.starts_with("/me/mailFolders/drafts/messages/first?") => (200,json!({"id":"first","@odata.etag":"v1","isDraft":true})),
+                ("POST", "/messages/first/trash") => (404,json!({})), // web edit replaced the message
+                ("DELETE", "/me/mailFolders/drafts/messages/first") => (412,json!({})),
+                _ => panic!("unexpected request {method} {path}"),
+            }
+        }).await;
+        let mut request = req(&account.id);
+        let id = persist_draft(&db, request.clone(), None).unwrap();
+        assert!(sync_api_at(&db, &account, &base, "fixture-token")
+            .await
+            .is_err());
+        assert_eq!(db.sync_pending_count(&account.id).unwrap(), 1);
+        sync_api_at(&db, &account, &base, "fixture-token")
+            .await
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().len(), if gmail { 3 } else { 4 });
+        request.subject = "later".into();
+        persist_draft(&db, request, None).unwrap();
+        sync_api_at(&db, &account, &base, "fixture-token")
+            .await
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().len(), if gmail { 5 } else { 6 });
+        assert_eq!(db.sync_pending_count(&account.id).unwrap(), 0);
+        assert_eq!(db.draft_request(&id).unwrap().unwrap().subject, "later");
+        db.remove_remote_message(&account.id, "new", None).unwrap();
+        assert!(db.draft_request(&id).unwrap().is_none());
+        task.abort();
+    }
+}
+
 #[tokio::test]
 async fn gmail_labels_use_stable_ids_and_refresh_removes_the_label_without_mail() {
     let listed = Arc::new(Mutex::new(Some("Parent/Old".to_owned())));
@@ -1387,8 +2046,8 @@ async fn new_provider_folders_are_kept_under_the_id_the_server_gave() {
     }).await;
     let db = Database::open_in_memory().unwrap();
     let a = account(&db);
-    let gmail = |name| gmail::create_label_at(Via::General, &db, &a, "fixture-token", name, &base);
-    let graph = |name| graph::create_folder_at(Via::General, &db, &a, "fixture-token", name, &base);
+    let gmail = |name| crate::mail::folders::create_api_folder(&db, &a, "fixture-token", None, name, true, &base);
+    let graph = |name| crate::mail::folders::create_api_folder(&db, &a, "fixture-token", None, name, false, &base);
     let (label, folder) = (gmail("Travel").await.unwrap(), graph("Travel").await.unwrap());
     assert_eq!(gmail("Taken").await.unwrap_err(), "已有同名的文件夹");
     assert_eq!(graph("Taken").await.unwrap_err(), "已有同名的文件夹");
@@ -1400,6 +2059,54 @@ async fn new_provider_folders_are_kept_under_the_id_the_server_gave() {
         (label, "Label_9".to_owned(), "Travel".to_owned()),
         (folder, "folder-9".to_owned(), "Travel".to_owned()),
     ]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn api_folders_and_permanent_discard_are_scoped_to_the_mailbox_and_trash() {
+    use crate::mail::folders::{create_api_folder, purge_api_message};
+    let (base, task) = provider_server(Some("Bearer fixture-token"), |method, path, body, _| match (method, path) {
+        ("POST", "/labels") => {
+            let data = serde_json::from_slice::<Value>(body).unwrap();
+            if data == json!({"name":"Projects"}) {
+                return (200, json!({"id":"Label_77", "name":"Projects"}));
+            }
+            assert_eq!(data, json!({"name":"Current/Projects/2026"}));
+            (200, json!({"id":"Label_78", "name":"Current/Projects/2026"}))
+        }
+        ("GET", "/labels/Label_77") => (200, json!({"type":"user", "name":"Current/Projects"})),
+        ("POST", "/me/mailFolders/folder-2/childFolders") => {
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"displayName":"2026"}));
+            (200, json!({"id":"folder-3", "displayName":"2026"}))
+        }
+        ("POST", "/me/mailFolders") => {
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"displayName":"Budget"}));
+            (200, json!({"id":"folder-2", "displayName":"Budget"}))
+        }
+        ("GET", "/messages/restored?format=minimal") => (200, json!({"labelIds":["INBOX"]})),
+        ("GET", "/messages/gone?format=minimal") => (200, json!({"labelIds":["TRASH"]})),
+        ("DELETE", "/messages/gone") => (200, json!({})),
+        ("GET", path) if path.starts_with("/me/mailFolders/deleteditems/messages/gone?") => (200, json!({"id":"gone"})),
+        ("POST", "/me/messages/gone/permanentDelete") => (200, json!({})),
+        _ => panic!("unexpected request {method} {path}"),
+    }).await;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    for (gmail, name) in [(true, "Projects"), (false, "Budget")] {
+        create_api_folder(&db, &a, "fixture-token", None, name, gmail, &base).await.unwrap();
+        let root = db.list_folders(Some(&a)).unwrap().into_iter().find(|f| f.name == name && f.role == "label").unwrap();
+        let parent = db.label_target(&root.id).unwrap();
+        create_api_folder(&db, &a, "fixture-token", Some(&parent), "2026", gmail, &base).await.unwrap();
+        let folders = db.list_folders(Some(&a)).unwrap();
+        if gmail {
+            assert!(folders.iter().any(|f| f.remote_name == "Label_78" && f.name == "Current/Projects/2026"));
+        } else {
+            let child = folders.iter().find(|f| f.remote_name == "folder-3").unwrap();
+            assert_eq!(child.path_segments.as_ref().unwrap(), &["Budget", "2026"]);
+        }
+        purge_api_message(&a, "fixture-token", "gone", gmail, &base).await.unwrap();
+    }
+    assert!(purge_api_message(&a, "fixture-token", "restored", true, &base).await.is_err());
     task.abort();
 }
 
@@ -2466,13 +3173,20 @@ fn folder_counts_match_independent_per_folder_queries() {
         let predicate = match f.role.as_str() {
             "inbox" => "in_inbox AND NOT is_trash AND NOT is_spam AND snooze_until IS NULL",
             "starred" => "is_starred AND NOT is_trash AND NOT is_spam",
-            "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash",
-            "sent" => "is_sent AND NOT is_trash",
-            "drafts" => "is_draft AND NOT is_trash",
+            "snoozed" => "snooze_until IS NOT NULL AND NOT is_trash AND NOT is_spam",
+            "sent" => "is_sent AND NOT is_trash AND NOT is_spam",
+            "drafts" => "is_draft AND NOT is_trash AND NOT is_spam",
             "archive" => "is_archived AND NOT is_trash AND NOT is_spam",
             "spam" => "is_spam AND NOT is_trash",
             "trash" => "is_trash",
-            _ => "folder_id=:folder AND NOT is_trash",
+            "label" => "NOT is_trash AND NOT is_spam AND (
+                (folder_id=:folder AND NOT is_archived)
+                OR EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=threads.id AND m.folder_id=:folder
+                    AND m.remote_uid IS NOT NULL AND m.in_inbox=0 AND m.is_trash=0 AND m.is_spam=0)
+                OR EXISTS(SELECT 1 FROM folders f JOIN message_labels l ON l.label=f.remote_name
+                    JOIN messages m ON m.id=l.message_id AND m.account_id=f.account_id
+                    WHERE f.id=:folder AND m.thread_id=threads.id AND m.is_trash=0 AND m.is_spam=0))",
+            _ => "folder_id=:folder AND NOT is_archived AND NOT is_trash AND NOT is_spam",
         };
         let sql=format!("SELECT COALESCE(SUM(is_unread),0),COUNT(*) FROM threads WHERE account_id=:account AND {predicate}");
         let mut q = conn.prepare(&sql).unwrap();
@@ -2510,6 +3224,68 @@ fn folder_counts_match_independent_per_folder_queries() {
     drop(conn);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn custom_folder_membership_is_independent_of_archive_reply_order() {
+    for (filed_at, archived_at) in [(1, 2), (2, 1)] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = db.upsert_catalog_folder(&a, "Test", "Test", "label", None, 20, Some(false), None).unwrap();
+        let mut archived = source(&a, &format!("{a}:archive"), 7, "archived");
+        archived.in_inbox = false;
+        archived.date = archived_at;
+        let thread = db.upsert_message(archived).unwrap();
+        let mut filed = source(&a, &folder, 7, "filed");
+        filed.in_inbox = false;
+        filed.date = filed_at;
+        filed.in_reply_to = "<archived@example.invalid>".into();
+        assert_eq!(db.upsert_message(filed).unwrap(), thread);
+        assert_eq!(listed(&db, &a, "label", Some(&folder)), [thread]);
+        let item = db.list_folders(Some(&a)).unwrap().into_iter().find(|item| item.id == folder).unwrap();
+        assert_eq!(item.total_count, 1);
+    }
+}
+
+#[test]
+fn custom_folder_lists_a_split_conversation_once_and_tracks_moves_and_undo() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "测试", "其他文件夹/测试", "label", None, 20, Some(false), None).unwrap();
+    let other = db.upsert_catalog_folder(&a, "Other", "Other", "label", None, 21, Some(false), None).unwrap();
+    let mut latest = source(&a, &format!("{a}:inbox"), 7, "latest");
+    latest.provider_thread_id = Some("discussion".into());
+    let thread = db.upsert_message(latest).unwrap();
+    for uid in [7, 8] {
+        let mut reply = source(&a, &folder, 7, &format!("reply-{uid}"));
+        reply.id = format!("{a}:reply-{uid}");
+        reply.provider_msg_id = Some(reply.id.clone());
+        reply.remote_uid = Some(uid);
+        reply.provider_thread_id = Some("discussion".into());
+        reply.date = uid;
+        reply.in_inbox = false;
+        assert_eq!(db.upsert_message(reply).unwrap(), thread);
+    }
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 3);
+    let check = |id: &str, visible: bool| {
+        let rows = listed(&db, &a, "label", Some(id));
+        assert_eq!(rows.len(), usize::from(visible));
+        assert!(rows.iter().all(|row| row == &thread));
+        let item = db.list_folders(Some(&a)).unwrap().into_iter().find(|item| item.id == id).unwrap();
+        assert_eq!((item.unread_count, item.total_count), (i64::from(visible), i64::from(visible)));
+    };
+    check(&folder, true);
+    for action in ["archive", "move"] {
+        let token = db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: action.into(),
+            target_folder_id: (action == "move").then(|| other.clone()), snooze_until: None,
+        }, false).unwrap();
+        check(&folder, false);
+        check(&other, action == "move");
+        db.undo_moves(&[token]).unwrap().unwrap();
+        check(&folder, true);
+        check(&other, false);
+    }
 }
 
 #[tokio::test]
@@ -3374,12 +4150,22 @@ fn archive_server(
     accept_create: bool,
     exists: bool,
 ) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    archive_server_with_lag(parent, "Archive", accept_create, exists, 0)
+}
+
+fn archive_server_with_lag(
+    parent: Option<&'static str>,
+    archive_name: &'static str,
+    accept_create: bool,
+    exists: bool,
+    mut hidden_lists: usize,
+) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let (client, wire) = tokio::io::duplex(64 * 1024);
     let task = tokio::spawn(async move {
         let (read, mut write) = tokio::io::split(wire);
         let mut lines = BufReader::new(read).lines();
-        let archive = parent.map_or("Archive".to_string(), |p| format!("{p}/Archive"));
+        let archive = parent.map_or(archive_name.to_string(), |p| format!("{p}/{archive_name}"));
         let mut created = exists;
         let mut commands = Vec::new();
         while let Some(line) = lines.next_line().await.unwrap() {
@@ -3396,14 +4182,18 @@ fn archive_server(
                     "Junk",
                     "&UXZO1mWHTvZZOQ-/&bNVfi1tYaGM-",
                 ];
-                for name in names.into_iter().chain(created.then_some(archive.as_str())) {
+                let visible = created && hidden_lists == 0;
+                if created {
+                    hidden_lists = hidden_lists.saturating_sub(1);
+                }
+                for name in names.into_iter().chain(visible.then_some(archive.as_str())) {
                     reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
                 }
             } else if cmd.starts_with("CREATE ") {
                 if accept_create && !created {
                     created = true;
                 } else {
-                    status = "NO [ALREADYEXISTS] not allowed";
+                    status = if created { "NO [ALREADYEXISTS] exists" } else { "NO [NOPERM] not allowed" };
                 }
             } else if cmd == "CAPABILITY" {
                 reply.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n");
@@ -3450,21 +4240,794 @@ fn outlook_verified_label_survives_reload_without_rebinding_the_saved_account() 
 }
 
 #[test]
-fn eyou_smtp_uses_the_server_filed_copy_in_either_sync_order() {
+fn archive_round_trip_uses_the_current_imap_row_and_keeps_it_visible() {
+    for role in ["sent", "drafts", "label", "inbox", "spam", "trash"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let original = if role == "label" {
+            db.upsert_folder(&a, "Projects", "Projects", role, None, 20).unwrap()
+        } else {
+            format!("{a}:{role}")
+        };
+        let archive = format!("{a}:archive");
+        let mut mail = source(&a, &original, 10, "roundtrip");
+        mail.in_inbox = role == "inbox";
+        mail.is_sent = role == "sent";
+        mail.is_draft = role == "drafts";
+        mail.is_spam = role == "spam";
+        mail.is_trash = role == "trash";
+        let before = db.upsert_message(mail.clone()).unwrap();
+        for op in act(&db, &before, "archive") {
+            db.complete_pending_op(&op.op_id).unwrap();
+        }
+        db.finish_imap_folder(&original, 10, 8, &[7], &[], &[]).unwrap();
+        let mut archived = source(&a, &archive, 20, "roundtrip");
+        archived.in_inbox = false;
+        let current = db.upsert_message(archived).unwrap();
+        assert_eq!(listed(&db, &a, "archive", None), [current.clone()]);
+        if role != "archive" {
+            assert!(listed(&db, &a, role, Some(&original)).is_empty(), "the server moved it out of {role}");
+        }
+        let ops = act(&db, &current, "unarchive");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(payload_of(&ops[0]).target_folder_id.as_ref(), Some(&original), "{role}");
+        assert_eq!(payload_of(&ops[0]).remote_uids, [(db.remote_folder(&a, &archive).unwrap().unwrap(), 7)]);
+        let check = || {
+            assert!(listed(&db, &a, "archive", None).is_empty(), "{role}");
+            assert_eq!(listed(&db, &a, role, Some(&original)), [current.clone()], "{role}");
+            assert_eq!(listed(&db, &a, "inbox", None).len(), usize::from(role == "inbox"));
+        };
+        check();
+        db.complete_pending_op(&ops[0].op_id).unwrap();
+        db.finish_imap_folder(&archive, 20, 8, &[7], &[], &[]).unwrap();
+        check();
+        mail.remote_uid = Some(42);
+        mail.id.push_str("-returned");
+        db.upsert_message(mail).unwrap();
+        check();
+        assert_eq!(db.get_thread_detail(&current).unwrap().unwrap().messages.len(), 1);
+    }
+}
+
+#[test]
+fn nested_moves_keep_the_archived_draft_editable() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = listed(&db, &a, "drafts", None).remove(0);
+    for (action, expected) in [
+        ("archive", "archive"), ("spam", "spam"), ("notSpam", "archive"),
+        ("trash", "trash"), ("restore", "archive"), ("unarchive", "drafts"),
+        ("spam", "spam"), ("archive", "archive"), ("unarchive", "spam"), ("notSpam", "drafts"),
+        ("trash", "trash"), ("archive", "archive"), ("unarchive", "trash"), ("restore", "drafts"),
+        ("archive", "archive"), ("unarchive", "drafts"),
+    ] {
+        assert!(act(&db, &thread, action).is_empty(), "local draft: {action}");
+        assert_mailbox(&db, &a, &thread, expected, None, action);
+    }
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
+}
+
+/// A conversation is listed where it lies. Sent mail and drafts are also found in their own
+/// lists while the conversation is archived.
+fn assert_mailbox(db: &Database, a: &str, thread: &str, expected: &str, label: Option<&str>, step: &str) {
+    let counts = db.list_folders(Some(a)).unwrap();
+    let messages = db.get_thread_detail(thread).unwrap().unwrap().messages;
+    let kept = |role: &str| expected == "archive" && messages.iter().any(|m| match role {
+        "sent" => m.is_sent,
+        "drafts" => m.is_draft,
+        _ => false,
+    });
+    for role in ["inbox", "sent", "drafts", "archive", "spam", "trash", "label"] {
+        let folder = if role == "label" {
+            let Some(id) = label else { continue };
+            counts.iter().find(|f| f.id == id).unwrap()
+        } else {
+            counts.iter().find(|f| f.role == role).unwrap()
+        };
+        let rows = listed(db, a, role, Some(&folder.id));
+        assert_eq!(rows.iter().any(|id| id == thread), role == expected || kept(role), "{step}: expected {expected}, checking {role}");
+        assert_eq!(folder.total_count as usize, rows.len(), "{step}: {role} sidebar count");
+    }
+}
+
+#[test]
+fn nested_moves_cancel_in_reverse_order_during_the_undo_window() {
+    for (first, back, second, undo) in [
+        ("archive", "unarchive", "spam", "notSpam"),
+        ("spam", "notSpam", "archive", "unarchive"),
+        ("spam", "notSpam", "trash", "restore"),
+        ("trash", "restore", "spam", "notSpam"),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let mut mail = source(&a, &format!("{a}:sent"), 10, "quick");
+        mail.in_inbox = false;
+        mail.is_sent = true;
+        mail.is_starred = true;
+        let thread = db.upsert_message(mail).unwrap();
+        let request = |action: &str| ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+        };
+        db.move_with_undo(&request(first), false).unwrap();
+        db.move_with_undo(&request(second), first == "spam").unwrap();
+        assert_mailbox(&db, &a, &thread, second, None, second);
+        for (action, from, expected) in [(undo, second, first), (back, first, "sent")] {
+            let (ops, report) = db.mutate_with_report(&request(action), Some(from == "spam"), None).unwrap();
+            assert_eq!(report.restored, [expected.to_string()].into());
+            assert!(report.fallback.is_empty());
+            assert!(ops.is_empty(), "{first} -> {second} -> {action}");
+            assert_mailbox(&db, &a, &thread, expected, None, action);
+        }
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+        assert_eq!(listed(&db, &a, "starred", None), [thread]);
+    }
+}
+
+#[test]
+fn nested_moves_unarchive_before_the_returning_archive_uid_is_known() {
+    for (via, back) in [("spam", "notSpam"), ("trash", "restore")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let sent = format!("{a}:sent");
+        let archive = format!("{a}:archive");
+        let mut mail = source(&a, &sent, 10, "quick-return");
+        mail.in_inbox = false;
+        mail.is_sent = true;
+        let mut thread = db.upsert_message(mail).unwrap();
+        for (from, to) in [(&sent, "archive"), (&archive, via)] {
+            let op = act(&db, &thread, to).remove(0);
+            db.complete_pending_op(&op.op_id).unwrap();
+            db.finish_imap_folder(from, 10, 8, &[7], &[], &[]).unwrap();
+            let mut moved = source(&a, &format!("{a}:{to}"), 10, "quick-return");
+            moved.in_inbox = false;
+            moved.is_spam = to == "spam";
+            moved.is_trash = to == "trash";
+            thread = db.upsert_message(moved).unwrap();
+        }
+        assert_eq!(payload_of(&act(&db, &thread, back)[0]).target_folder_id, Some(archive));
+        assert_mailbox(&db, &a, &thread, "archive", None, back);
+        let op = payload_of(&act(&db, &thread, "unarchive")[0]);
+        assert_eq!(op.target_folder_id, Some(sent));
+        assert_eq!(op.rfc_message_ids, ["<quick-return@example.invalid>"]);
+        assert_mailbox(&db, &a, &thread, "sent", None, "unarchive");
+    }
+}
+
+#[test]
+fn nested_moves_follow_each_new_imap_uid_back_to_the_start() {
+    for start in ["sent", "drafts", "inbox", "label"] {
+        for (first, back) in [("archive", "unarchive"), ("spam", "notSpam"), ("trash", "restore")] {
+            for (second, undo) in [("spam", "notSpam"), ("archive", "unarchive"), ("trash", "restore")] {
+                if first == second { continue; }
+                let db = Database::open_in_memory().unwrap();
+                let a = account(&db);
+                let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+                let folder = |role: &str| if role == "label" { label.clone() } else { format!("{a}:{role}") };
+                let deliver = |role: &str, uid: u32| {
+                    let mut mail = source(&a, &folder(role), 10, "nested");
+                    mail.id = format!("{}:10:{uid}", mail.folder_id);
+                    mail.provider_msg_id = Some(mail.id.clone());
+                    mail.remote_uid = Some(i64::from(uid));
+                    mail.in_inbox = role == "inbox";
+                    mail.is_draft = role == "drafts";
+                    mail.is_sent = role == "sent";
+                    mail.is_spam = role == "spam";
+                    mail.is_trash = role == "trash";
+                    db.upsert_message(mail).unwrap()
+                };
+                let mut uid = 7;
+                let mut thread = deliver(start, uid);
+                let mut current = start;
+                for (action, expected) in [
+                    (first, first), (second, second), (first, first), (second, second),
+                    (undo, first), (back, second), (undo, first), (back, start),
+                ] {
+                    let step = format!("{start} -> {first} -> {second}, {action}");
+                    let ops = db.mutate_thread_scope(&ThreadMutationRequest {
+                        thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+                    }, Some(current == "spam")).unwrap();
+                    assert_eq!(ops.len(), 1, "{step}");
+                    let payload = payload_of(&ops[0]);
+                    assert_eq!(payload.remote_uids[0].1, i64::from(uid), "{step}");
+                    if action == undo || action == back {
+                        let target = payload.target_folder_id.unwrap_or_else(|| folder("inbox"));
+                        assert_eq!(target, folder(expected), "{step}");
+                    }
+                    assert_mailbox(&db, &a, &thread, expected, Some(&label), &step);
+                    db.complete_pending_op(&ops[0].op_id).unwrap();
+                    db.finish_imap_folder(&folder(current), 10, uid.into(), &[uid], &[], &[]).unwrap();
+                    uid += 1;
+                    thread = deliver(expected, uid);
+                    assert_mailbox(&db, &a, &thread, expected, Some(&label), &step);
+                    current = expected;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sidebar_moves_keep_the_source_when_a_reminder_ends() {
+    for start in ["inbox", "sent", "drafts", "archive", "label"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let folder = if start == "label" { label.clone() } else { format!("{a}:{start}") };
+        let mut mail = source(&a, &folder, 10, start);
+        mail.in_inbox = start == "inbox";
+        mail.is_sent = start == "sent";
+        mail.is_draft = start == "drafts";
+        mail.is_starred = true;
+        let thread = db.upsert_message(mail).unwrap();
+        snooze(&db, &thread, i64::MAX);
+        assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
+        act(&db, &thread, "unsnooze");
+        assert!(listed(&db, &a, "snoozed", None).is_empty());
+        assert_eq!(listed(&db, &a, "starred", None), [thread.clone()]);
+        assert_mailbox(&db, &a, &thread, start, Some(&label), "reminder called off");
+    }
+}
+
+fn snooze(db: &Database, thread: &str, until: i64) {
+    db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![thread.to_owned()], action: "snooze".into(), target_folder_id: None, snooze_until: Some(until),
+    }).unwrap();
+}
+
+/// The app says 将于 … 回到收件箱 wherever a letter is put off, and the letter must not slip out
+/// of the Inbox again with the next change to it.
+#[test]
+fn a_due_reminder_brings_mail_to_the_inbox_and_keeps_it_there() {
+    for start in ["inbox", "sent", "drafts", "archive", "label"] {
+        let dir = scratch();
+        let path = dir.join("reminders.sqlite");
+        let db = Database::open(&path).unwrap();
+        let a = account(&db);
+        let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let folder = if start == "label" { label.clone() } else { format!("{a}:{start}") };
+        let mut mail = source(&a, &folder, 10, start);
+        mail.in_inbox = start == "inbox";
+        mail.is_sent = start == "sent";
+        mail.is_draft = start == "drafts";
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        let in_inbox = |db: &Database, step: &str| {
+            assert_eq!(listed(db, &a, "inbox", None), [thread.clone()], "{start}: {step}");
+            assert_eq!(listed(db, &a, start, Some(&folder)), [thread.clone()], "{start}: {step}, in its own folder");
+            assert!(listed(db, &a, "snoozed", None).is_empty(), "{start}: {step}");
+            let counts = db.list_folders(Some(&a)).unwrap();
+            assert_eq!(counts.iter().find(|f| f.role == "inbox").unwrap().total_count, 1, "{start}: {step}");
+        };
+        snooze(&db, &thread, 1);
+        assert!(listed(&db, &a, "inbox", None).is_empty());
+        assert_eq!(db.release_due_snoozes().unwrap(), 1);
+        in_inbox(&db, "due");
+        for action in ["read", "star", "unstar", "unread"] {
+            act(&db, &thread, action);
+            in_inbox(&db, action);
+        }
+        mail.is_starred = true;
+        db.upsert_message(mail).unwrap();
+        in_inbox(&db, "read from the server again");
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        in_inbox(&db, "started again");
+        // Put off once more and called off: back to the Inbox it was put off from.
+        snooze(&db, &thread, i64::MAX);
+        assert!(listed(&db, &a, "inbox", None).is_empty());
+        act(&db, &thread, "unsnooze");
+        in_inbox(&db, "put off again and called off");
+        // Every way out of the Inbox takes it away, and undoing that brings it back.
+        for (action, target) in [("archive", None), ("trash", None), ("spam", None), ("move", Some(label.clone()))] {
+            let request = ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: target, snooze_until: None,
+            };
+            let token = db.move_with_undo(&request, false).unwrap();
+            assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: {action}");
+            assert!(db.undo_moves(&[token]).unwrap().is_some(), "{start}: undo {action}");
+            in_inbox(&db, &format!("{action} undone"));
+        }
+        act(&db, &thread, "archive");
+        assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: archived");
+        act(&db, &thread, "star");
+        assert!(listed(&db, &a, "inbox", None).is_empty(), "{start}: archived for good");
+        assert_eq!(listed(&db, &a, "archive", None), [thread.clone()], "{start}");
+    }
+}
+
+#[test]
+fn restore_reports_distinguish_known_and_fallback_destinations_in_one_selection() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mut mail = source(&a, &label, 10, "known");
+    mail.in_inbox = false;
+    let known = db.upsert_message(mail).unwrap();
+    act(&db, &known, "spam");
+    let mut ids = vec![known];
+    for (uid, role) in [(8, "inbox"), (9, "sent"), (10, "drafts")] {
+        let mut mail = source(&a, &format!("{a}:spam"), 10, role);
+        mail.id = format!("{a}:spam:10:{uid}");
+        mail.remote_uid = Some(uid);
+        mail.provider_msg_id = Some(mail.id.clone());
+        mail.in_inbox = false;
+        mail.is_spam = true;
+        mail.is_sent = role == "sent";
+        mail.is_draft = role == "drafts";
+        ids.push(db.upsert_message(mail).unwrap());
+    }
+    let (_, report) = db.mutate_with_report(&ThreadMutationRequest {
+        thread_ids: ids, action: "notSpam".into(), target_folder_id: None, snooze_until: None,
+    }, Some(true), None).unwrap();
+    assert_eq!(report.restored, [label].into());
+    assert_eq!(report.fallback, ["inbox".into(), "sent".into(), "drafts".into()].into());
+}
+
+#[test]
+fn missing_archive_and_trash_origins_report_the_visible_destination() {
+    for (start, action) in [("archive", "unarchive"), ("trash", "restore")] {
+        for expected in ["inbox", "sent", "drafts"] {
+            let db = Database::open_in_memory().unwrap();
+            let a = account(&db);
+            let mut mail = source(&a, &format!("{a}:{start}"), 10, "legacy");
+            mail.in_inbox = false;
+            mail.is_trash = start == "trash";
+            mail.is_sent = expected == "sent";
+            mail.is_draft = expected == "drafts";
+            let thread = db.upsert_message(mail).unwrap();
+            let (_, report) = db.mutate_with_report(&ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+            }, Some(false), None).unwrap();
+            assert_eq!(report.fallback, [expected.to_string()].into(), "{start} -> {expected}");
+            assert!(report.restored.is_empty());
+            assert_mailbox(&db, &a, &thread, expected, None, action);
+        }
+    }
+}
+
+#[test]
+fn sent_folder_move_reports_restores_and_undo_keeps_the_original_flags() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Sent Items", "Sent Items", "sent", None, 21, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "file me");
+    let request = |action: &str| ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: action.into(),
+        target_folder_id: (action == "move").then(|| folder.clone()), snooze_until: None,
+    };
+    let token = db.move_with_undo(&request("move"), false).unwrap();
+    assert_mailbox(&db, &a, &thread, "sent", None, "move");
+    db.undo_moves(&[token]).unwrap().unwrap();
+    assert_mailbox(&db, &a, &thread, "inbox", None, "undo");
+    let ops = db.mutate_threads(&request("move")).unwrap();
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(folder.clone()));
+    for (action, back) in [("archive", "unarchive"), ("spam", "notSpam"), ("trash", "restore")] {
+        act(&db, &thread, action);
+        let (ops, report) = db.mutate_with_report(&request(back), Some(action == "spam"), None).unwrap();
+        assert_eq!(report.restored, ["sent".into()].into(), "{action}");
+        assert!(report.fallback.is_empty());
+        assert_eq!(payload_of(&ops[0]).target_folder_id, Some(folder.clone()));
+        assert_mailbox(&db, &a, &thread, "sent", None, back);
+    }
+}
+
+#[test]
+fn resetting_label_color_follows_the_theme_and_preserves_pinning() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    db.update_folder_meta(&folder, Some("#0088FF"), Some(true)).unwrap();
+    db.update_folder_meta(&folder, Some(""), None).unwrap();
+    let reset = db.list_folders(Some(&a)).unwrap().into_iter().find(|f| f.id == folder).unwrap();
+    assert!(reset.is_pinned);
+    assert_eq!(reset.color, None);
+}
+
+#[test]
+fn sidebar_moves_return_to_the_selected_folder_before_its_first_fetch() {
+    for (action, back) in [("archive", "unarchive"), ("trash", "restore"), ("spam", "notSpam")] {
+        for confirmed in [true, false] {
+            let db = Database::open_in_memory().unwrap();
+            let a = account(&db);
+            let label = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+            let thread = inbox_message(&db, &a, 7, "quick filing");
+            let op = db.mutate_threads(&ThreadMutationRequest {
+                thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(label.clone()), snooze_until: None,
+            }).unwrap().remove(0);
+            if confirmed { db.complete_pending_op(&op.op_id).unwrap(); }
+            act(&db, &thread, action);
+            assert_mailbox(&db, &a, &thread, action, Some(&label), action);
+            let undo = act(&db, &thread, back);
+            assert_eq!(payload_of(&undo[0]).target_folder_id.as_ref(), Some(&label), "{action} confirmed={confirmed}");
+            assert_mailbox(&db, &a, &thread, "label", Some(&label), back);
+        }
+    }
+}
+
+#[test]
+fn sidebar_moves_retarget_pending_actions_when_fetch_wins_the_race() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let archive = format!("{a}:archive");
+    let mut mail = source(&a, &archive, 10, "between");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    let spam = act(&db, &thread, "spam").remove(0);
+    let second = act(&db, &thread, "archive").remove(0);
+    act(&db, &thread, "star");
+    db.complete_pending_op(&spam.op_id).unwrap();
+    let junk = format!("{a}:spam");
+    let mut next = source(&a, &junk, 15, "between");
+    next.in_inbox = false;
+    next.is_spam = true;
+    next.remote_uid = Some(31);
+    assert_eq!(db.upsert_message(next).unwrap(), thread);
+    assert_mailbox(&db, &a, &thread, "archive", None, "queued archive");
+    assert_eq!(listed(&db, &a, "starred", None), [thread.clone()]);
+    for id in [Some(second.op_id), None] {
+        let ops = db.list_due_pending_ops(&a).unwrap();
+        if let Some(id) = id { assert_eq!(ops[0].op_id, id); }
+        let payload = payload_of(&ops[0]);
+        let remote = db.remote_folder(&a, &junk).unwrap().unwrap();
+        assert_eq!(payload.remote_uids, [(remote.clone(), 31)]);
+        assert_eq!(payload.uid_validities[&remote], 15);
+        db.complete_pending_op(&ops[0].op_id).unwrap();
+    }
+}
+
+#[test]
+fn sidebar_moves_keep_completed_todos_when_the_server_replaces_the_uid() {
+    use crate::db::todos::ProposedTodo;
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let mail = source(&a, &inbox, 10, "todo");
+    let mut thread = db.upsert_message(mail.clone()).unwrap();
+    let item = ProposedTodo { title: "Schedule review".into(), due_on: None };
+    db.save_todo_scans([(mail.id, vec![item])]).unwrap();
+    let tasks = || serde_json::to_value(db.list_mail_todos(Some(&a), None).unwrap()).unwrap();
+    let id = tasks()[0]["id"].as_str().unwrap().to_owned();
+    db.update_mail_todo(&id, Some(true)).unwrap();
+    let mut folder = inbox;
+    let mut uid = 7;
+    for (action, role) in [("archive", "archive"), ("spam", "spam"), ("trash", "trash"),
+                           ("restore", "spam"), ("notSpam", "archive"), ("unarchive", "inbox")] {
+        let op = act(&db, &thread, action).remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        db.finish_imap_folder(&folder, 10, i64::from(uid) + 1, &[uid], &[], &[]).unwrap();
+        folder = format!("{a}:{role}");
+        let mut next = source(&a, &folder, 10, "todo");
+        // Returning to a previously visited folder allocates a fresh UID.
+        uid += 1;
+        next.remote_uid = Some(i64::from(uid));
+        next.id = format!("{folder}:10:{uid}");
+        next.provider_msg_id = Some(next.id.clone());
+        next.in_inbox = role == "inbox";
+        next.is_spam = role == "spam";
+        next.is_trash = role == "trash";
+        thread = db.upsert_message(next.clone()).unwrap();
+        let saved = tasks();
+        assert_eq!(saved.as_array().unwrap().len(), 1, "{action}");
+        assert_eq!(saved[0]["id"], id);
+        assert_eq!(saved[0]["messageId"], next.id);
+        assert_eq!(saved[0]["completed"], true);
+        assert_mailbox(&db, &a, &thread, role, None, action);
+    }
+}
+
+#[test]
+fn repeated_moves_survive_restart_and_keep_a_local_draft_editable() {
+    let dir = scratch();
+    let path = dir.join("draft.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = listed(&db, &a, "drafts", None).remove(0);
+    for action in ["archive", "spam", "archive", "trash", "spam", "trash"] {
+        assert!(act(&db, &thread, action).is_empty());
+        assert_mailbox(&db, &a, &thread, action, None, action);
+    }
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    for (action, expected) in [
+        ("restore", "spam"), ("notSpam", "trash"), ("restore", "archive"),
+        ("unarchive", "spam"), ("notSpam", "archive"), ("unarchive", "drafts"),
+    ] {
+        assert!(act(&db, &thread, action).is_empty());
+        assert_mailbox(&db, &a, &thread, expected, None, action);
+    }
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repeated_moves_undo_only_the_last_archive() {
+    for toast in [false, true] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let sent = format!("{a}:sent");
+        let mut mail = source(&a, &sent, 10, "repeat");
+        mail.in_inbox = false;
+        mail.is_sent = true;
+        let thread = db.upsert_message(mail).unwrap();
+        let request = |action: &str| ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+        };
+        let op = act(&db, &thread, "archive").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        db.move_with_undo(&request("spam"), false).unwrap();
+        let token = db.move_with_undo(&request("archive"), true).unwrap();
+        if toast {
+            assert!(db.undo_moves(&[token]).unwrap().is_some());
+        } else {
+            assert!(act(&db, &thread, "unarchive").is_empty());
+        }
+        assert_mailbox(&db, &a, &thread, "spam", None, "unarchive");
+        assert!(act(&db, &thread, "notSpam").is_empty());
+        assert_mailbox(&db, &a, &thread, "archive", None, "notSpam");
+        let last = act(&db, &thread, "unarchive");
+        assert_eq!(payload_of(&last[0]).target_folder_id, Some(sent));
+        assert_mailbox(&db, &a, &thread, "sent", None, "unarchive");
+    }
+}
+
+#[test]
+fn archive_round_trip_of_local_sent_mail_never_adds_it_to_inbox() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+    let request = req(&a.id);
+    let mut mail = source(&a.id, "sender:sent", 10, &request.subject);
+    mail.is_sent = true;
+    mail.in_inbox = false;
+    mail.id = format!("{}:local-sent:{}", a.id, uuid::Uuid::new_v4());
+    mail.provider_msg_id = Some(mail.id.clone());
+    mail.remote_uid = None;
+    mail.uid_validity = None;
+    db.save_local_draft(mail, &request, None).unwrap();
+    let thread = listed(&db, &a.id, "sent", None).remove(0);
+    for op in act(&db, &thread, "archive") {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    assert_eq!(listed(&db, &a.id, "archive", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a.id, "sent", None), [thread.clone()], "sent mail stays in Sent");
+    assert_eq!(db.list_folders(Some(&a.id)).unwrap().iter().find(|f| f.role == "sent").unwrap().total_count, 1);
+    act(&db, &thread, "unarchive");
+    assert_eq!(listed(&db, &a.id, "sent", None), [thread]);
+    assert!(listed(&db, &a.id, "inbox", None).is_empty());
+    assert!(listed(&db, &a.id, "archive", None).is_empty());
+}
+
+#[test]
+fn archive_positions_survive_restart_and_explicit_inbox_moves_override_the_origin() {
+    let dir = scratch();
+    let path = dir.join("archive.sqlite");
+    for (index, provider) in [ProviderKind::Gmail, ProviderKind::Outlook].into_iter().enumerate() {
+        let db = Database::open(&path).unwrap();
+        let account = own_account(&db, &format!("sender{index}"), provider, AuthMethod::Oauth);
+        let a = &account.id;
+        let sent = format!("{a}:sent");
+        let mut mail = source(a, &sent, 10, "api");
+        mail.is_sent = true;
+        mail.in_inbox = false;
+        mail.remote_uid = None;
+        mail.uid_validity = None;
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        for op in act(&db, &thread, "archive") {
+            db.complete_pending_op(&op.op_id).unwrap();
+        }
+        if account.provider == ProviderKind::Outlook {
+            mail.folder_id = format!("{a}:archive");
+            mail.is_sent = false;
+            db.upsert_message(mail).unwrap();
+        }
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(listed(&db, a, "archive", None), [thread.clone()]);
+        // Gmail keeps its label for sent mail. Outlook moves the message to another folder.
+        assert_eq!(listed(&db, a, "sent", None).is_empty(), account.provider == ProviderKind::Outlook);
+        let ops = act(&db, &thread, "unarchive");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
+        assert_eq!(listed(&db, a, "sent", None), [thread.clone()]);
+        assert!(listed(&db, a, "inbox", None).is_empty());
+        db.complete_pending_op(&ops[0].op_id).unwrap();
+        act(&db, &thread, "archive");
+        let explicit = act(&db, &thread, "moveToInbox");
+        assert_eq!(payload_of(&explicit[0]).target_folder_id, None);
+        assert_eq!(listed(&db, a, "inbox", None), [thread]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_draft_stays_in_drafts_while_its_conversation_is_archived() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = listed(&db, &a, "drafts", None).remove(0);
+    let count = || db.list_folders(Some(&a)).unwrap().into_iter()
+        .find(|folder| folder.role == "drafts").unwrap().total_count;
+    act(&db, &thread, "archive");
+    assert_eq!(listed(&db, &a, "archive", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(count(), 1);
+    act(&db, &thread, "unarchive");
+    assert_eq!(listed(&db, &a, "drafts", None), [thread]);
+    assert_eq!(count(), 1);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
+}
+
+#[test]
+fn qq_sent_copy_has_one_identity_in_both_sync_orders() {
+    for server_first in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+        let request = req(&a.id);
+        let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+        let uuid = uuid::Uuid::new_v4();
+        remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+        remote.is_sent = true;
+        remote.in_inbox = false;
+        let mut local = remote.clone();
+        local.id = format!("{}:local-sent:{uuid}", a.id);
+        local.provider_msg_id = Some(local.id.clone());
+        local.remote_uid = None;
+        local.uid_validity = None;
+        let write = crate::mail::sync::sent_copy_write(&a);
+        assert!(matches!(write, crate::db::DraftWrite::ServerFiledSent));
+        if server_first {
+            db.upsert_message(remote.clone()).unwrap();
+        }
+        db.save_local_draft_checked(local, &request, None, write).unwrap();
+        let thread = db.upsert_message(remote).unwrap();
+        assert_eq!(listed(&db, &a.id, "sent", None), [thread.clone()]);
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 1);
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn sent_copy_keeps_its_submission_id_when_the_server_rewrites_headers() {
+    use crate::mail::imap::submission_id;
+
+    let mut request = req("sender");
+    for with_attachment in [true, false] {
+        if !with_attachment {
+            request.attachments.clear();
+        }
+        let uuid = uuid::Uuid::new_v4();
+        let id = format!("<{uuid}@waftmail.local>");
+        let message = smtp::build_mime_with_identity(
+            "Sender", "sender@example.invalid", &request, false, Some((&id, 1_760_000_000_000)),
+        ).unwrap();
+        let raw = String::from_utf8(message.formatted()).unwrap().replace(&id, "<filed@example.invalid>");
+        let parser = mail_parser::MessageParser::default();
+        let parsed = parser.parse(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.header_raw(smtp::SUBMISSION_HEADER).unwrap().trim(), uuid.to_string());
+        assert_eq!(submission_id(&parsed), Some(uuid));
+        let stripped = raw.split("\r\n")
+            .filter(|line| !line.starts_with(smtp::SUBMISSION_HEADER))
+            .collect::<Vec<_>>().join("\r\n");
+        let parsed = parser.parse(stripped.as_bytes()).unwrap();
+        assert!(parsed.header_raw(smtp::SUBMISSION_HEADER).is_none());
+        assert_eq!(submission_id(&parsed), Some(uuid));
+        assert_eq!(parsed.attachments().count(), request.attachments.len());
+        assert!(parsed.bcc().is_none());
+    }
+}
+
+#[test]
+fn rewritten_sent_copy_matches_each_send_once_in_both_sync_orders() {
+    for server_first in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+        let request = req(&a.id);
+        // Two separate submissions with the same sender, content and timestamp.
+        for uid in [7, 8] {
+            let uuid = uuid::Uuid::new_v4();
+            let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+            remote.id = format!("sender:sent:imap:10:{uid}");
+            remote.provider_msg_id = Some(remote.id.clone());
+            remote.remote_uid = Some(uid);
+            remote.rfc_message_id = format!("<filed-{uid}@example.invalid>");
+            remote.from.email = a.email.clone();
+            remote.is_sent = true;
+            remote.in_inbox = false;
+            let mut local = remote.clone();
+            local.id = format!("{}:local-sent:{uuid}", a.id);
+            local.provider_msg_id = Some(local.id.clone());
+            local.rfc_message_id = format!("<{uuid}@waftmail.local>");
+            local.remote_uid = None;
+            local.uid_validity = None;
+            local.bcc.push(Participant { name: String::new(), email: request.bcc[0].clone() });
+            let local_id = local.id.clone();
+            let sync = || {
+                let batch = std::iter::once((remote.clone(), None, Some(uuid)));
+                db.upsert_received_with_submissions(batch).unwrap();
+            };
+            if server_first {
+                sync();
+            }
+            db.save_local_draft_checked(local, &request, None, crate::mail::sync::sent_copy_write(&a)).unwrap();
+            sync();
+            sync();
+            let stored = db.get_message_for_security(&local_id).unwrap().unwrap();
+            assert_eq!(stored.remote_uid, Some(uid));
+            assert_eq!(stored.rfc_message_id, remote.rfc_message_id);
+            assert_eq!(stored.bcc[0].email, request.bcc[0]);
+        }
+        let threads = listed(&db, &a.id, "sent", None);
+        assert_eq!(threads.len(), 2);
+        for thread in threads {
+            assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 1);
+        }
+        assert_eq!(db.count_pending_ops(Some(&a.id)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn purge_local_sent_copy_only_until_imap_takes_it_over() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "sender", ProviderKind::Qq, AuthMethod::Password);
+    let request = req(&a.id);
+    let mut remote = source(&a.id, "sender:sent", 10, &request.subject);
+    let uuid = uuid::Uuid::new_v4();
+    remote.rfc_message_id = format!("<{uuid}@waftmail.local>");
+    remote.is_sent = true;
+    remote.in_inbox = false;
+    let mut local = remote.clone();
+    let id = format!("{}:local-sent:{uuid}", a.id);
+    local.id = id.clone();
+    local.provider_msg_id = Some(id.clone());
+    local.remote_uid = None;
+    local.uid_validity = None;
+    let save = || {
+        let write = crate::mail::sync::sent_copy_write(&a);
+        db.save_local_draft_checked(local.clone(), &request, None, write).unwrap();
+    };
+    save();
+    let sent = listed(&db, &a.id, "sent", None);
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: sent.clone(), action: "trash".into(), target_folder_id: None, snooze_until: None,
+    }, false).unwrap();
+    let items = db.trash_items(&sent, None).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].is_local(), "an SMTP-only copy has no server Trash UID");
+    db.purge_trash_item(&items[0]).unwrap();
+    assert!(db.draft_request(&id).unwrap().is_none());
+    assert!(listed(&db, &a.id, "trash", None).is_empty());
+    assert!(db.undo_moves(&[token]).unwrap().is_none());
+
+    // IMAP can reuse the local row ID when it finds the matching server copy.
+    save();
+    let thread = db.upsert_message(remote).unwrap();
+    act(&db, &thread, "trash");
+    let synced = db.trash_items(&[thread], Some(&id)).unwrap();
+    assert!(!synced[0].is_local());
+    assert!(db.purge_trash_item(&items[0]).is_err());
+    assert_eq!(db.get_message_for_security(&id).unwrap().unwrap().remote_uid, Some(7));
+}
+
+#[test]
+fn eyou_and_qq_smtp_use_the_server_filed_copy_in_either_sync_order() {
     use crate::db::DraftWrite;
     use crate::mail::sync::sent_copy_write;
 
     let db = Database::open_in_memory().unwrap();
     let mut a = own_account(&db, "eyou", ProviderKind::CustomImap, AuthMethod::Password);
     a.server_config.imap_host = "imap.eyoumail.net".into();
-    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid"] {
+    for host in ["smtp.example.invalid", "noteyoumail.net", "smtp.eyoumail.net.example.invalid", "smtp.qq.com.example.invalid"] {
         a.server_config.smtp_host = host.into();
         assert!(matches!(sent_copy_write(&a), DraftWrite::SentCopy));
     }
 
     let request = req(&a.id);
     let sent = format!("{}:sent", a.id);
-    for (uid, host, server_first) in [(41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true)] {
+    for (uid, host, server_first) in [
+        (41, "SMTP.EyouMail.Net.", false), (42, "eyoumail.net", true),
+        (43, "SMTP.QQ.COM.", false), (44, "smtp.exmail.qq.com", true),
+    ] {
         a.server_config.smtp_host = host.into();
         assert!(matches!(sent_copy_write(&a), DraftWrite::ServerFiledSent));
         let uuid = uuid::Uuid::new_v4();
@@ -3894,7 +5457,7 @@ async fn ninety_nine_gmail_reads_batch_across_labels_and_keep_later_unread_order
     db.mark_op_for_review(&paused.op_id, &format!("{}Fixture", crate::mail::sync::FLAG_RETRIES_EXHAUSTED)).unwrap();
     let later = enqueue(vec![threads[0].clone()], "unread").remove(0);
     assert!(db.list_due_pending_ops(&account.id).unwrap().is_empty());
-    assert_eq!(db.retry_review_flag(&paused.op_id).unwrap().as_deref(), Some(account.id.as_str()));
+    assert_eq!(db.retry_review_op(&paused.op_id).unwrap(), Some((account.id.clone(), false)));
     assert_eq!(db.list_due_pending_ops(&account.id).unwrap().into_iter().map(|op| op.op_id).collect::<Vec<_>>(),
         [paused.op_id, later.op_id]);
 }
@@ -4100,14 +5663,61 @@ fn an_archive_noted_before_an_upgrade_is_still_undone() {
     db.complete_pending_op(&op.op_id).unwrap();
     drop(db);
     let raw = rusqlite::Connection::open(&path).unwrap();
-    raw.execute_batch("ALTER TABLE archive_origins DROP COLUMN moved_to; ALTER TABLE archive_origins DROP COLUMN came_from;").unwrap();
+    raw.execute_batch(
+        "ALTER TABLE archive_origins DROP COLUMN target_folder_id;
+         ALTER TABLE archive_origins DROP COLUMN target_epoch;
+         ALTER TABLE archive_origins DROP COLUMN target_uid;
+         ALTER TABLE archive_origins DROP COLUMN min_uid;"
+    ).unwrap();
     drop(raw);
 
     let db = Database::open(&path).unwrap();
     let back = mutate_inbox_thread(&db, &thread, "unarchive").remove(0);
     let payload: crate::db::MutationOpPayload = serde_json::from_str(&back.payload_json).unwrap();
-    assert_eq!(payload.moved, [("archive".to_owned(), "<digest-7@example.invalid>".to_owned())]);
+    assert_eq!(payload.rfc_message_ids, ["<digest-7@example.invalid>"]);
+    assert_eq!(payload.target_folder_id, Some(format!("{a}:inbox")));
     assert!(db.get_thread_detail(&thread).unwrap().unwrap().summary.in_inbox);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn upgrading_mixed_move_notes_keeps_only_real_archive_origins() {
+    let dir = scratch();
+    let path = dir.join("mixed-moves.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = own_account(&db, "mixed", ProviderKind::CustomImap, AuthMethod::Password).id;
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    let archived = inbox_message(&db, &a, 7, "archive");
+    let other = inbox_message(&db, &a, 8, "other");
+    let (archive, _) = queue_archive(&db, &archived);
+    let (later, _) = queue_archive(&db, &other);
+    drop(db);
+
+    // A previous version kept short-lived notes for all moves in this table.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "ALTER TABLE archive_origins ADD COLUMN moved_to TEXT NOT NULL DEFAULT 'archive';
+         ALTER TABLE archive_origins ADD COLUMN came_from TEXT;
+         UPDATE archive_origins SET moved_to='spam' WHERE remote_uid=8;"
+    ).unwrap();
+    raw.execute(
+        "UPDATE pending_ops SET payload_json=json_set(payload_json,'$.moved',
+         json_array(json_array('spam','<other-8@example.invalid>'))) WHERE op_id=?1", [&later.op_id],
+    ).unwrap();
+    drop(raw);
+
+    let db = Database::open(&path).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let note: String = raw.query_row("SELECT thread_id FROM archive_origins", [], |r| r.get(0)).unwrap();
+    assert_eq!(note, archived);
+    assert_eq!(raw.query_row("SELECT COUNT(*) FROM archive_origins", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert!(db.get_thread_detail(&other).unwrap().is_some());
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].op_id, archive.op_id);
+    assert_eq!(db.sync_review_items().unwrap()[0].id, later.op_id);
+    drop(raw);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -4152,6 +5762,11 @@ fn moving_server_with(
                     None => quoted(query.trim_start_matches("HEADER Message-ID ")) == **id,
                 }).map(|((_, uid), _)| uid.to_string()).collect::<Vec<_>>();
                 reply += &format!("* SEARCH {}\r\n", found.join(" "));
+            } else if let Some(rest) = cmd.strip_prefix("UID FETCH ") {
+                let uid = rest.split_whitespace().next().unwrap();
+                if let Some(id) = mail.get(&(selected.clone(), uid.parse().unwrap())) {
+                    reply += &message_id_fetch(uid, id);
+                }
             } else if let Some(rest) = cmd.strip_prefix("UID MOVE ") {
                 let (uids, target) = rest.split_once(' ').unwrap();
                 for uid in uids.split(',') {
@@ -4233,6 +5848,10 @@ async fn an_archive_the_server_has_done_is_undone_wherever_the_sync_has_got_to()
         ], "{reached}: {commands:?}");
         assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{reached}");
 
+        if reached == "nothing" {
+            db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();
+            assert_eq!(listed(&db, &a, "sent", None), [thread.clone()], "visible until the new Sent UID arrives");
+        }
         // Undone once. Pressed again with nothing left to undo, it says so.
         if reached == "inbox" {
             db.finish_imap_folder(&sent, 10, 8, &[3], &[], &[]).unwrap();
@@ -4255,7 +5874,10 @@ impl MovedMail {
     const ID: &'static str = "<trip@example.invalid>";
 
     fn new(name: &str) -> Self {
-        let db = Database::open_in_memory().unwrap();
+        Self::with_db(name, Database::open_in_memory().unwrap())
+    }
+
+    fn with_db(name: &str, db: Database) -> Self {
         let account = own_account(&db, name, ProviderKind::CustomImap, AuthMethod::Password);
         let a = &account.id;
         db.set_folder_sync_info(a, "INBOX", 10, 8).unwrap();
@@ -4269,9 +5891,10 @@ impl MovedMail {
     /// What a sync stores when it reads the message in `folder`; returns its conversation.
     fn read(&self, folder: &str, uid: i64) -> String {
         let id = &self.folders[folder];
+        self.db.set_folder_sync_info(&self.account.id, folder, 10, uid + 1).unwrap();
         let mut message = source(&self.account.id, id, 10, "trip");
-        message.id = format!("{id}:10:{uid}");
-        message.provider_msg_id = Some(message.id.clone());
+        message.id = format!("{id}:imap:10:{uid}");
+        message.provider_msg_id = Some(format!("{id}:10:{uid}"));
         message.rfc_message_id = Self::ID.into();
         message.remote_uid = Some(uid);
         message.in_inbox = folder == "INBOX";
@@ -4340,10 +5963,11 @@ async fn every_move_is_undone_wherever_the_sync_has_got_to() {
             }
             if matches!(reached, "left" | "arrived") {
                 mail.db.finish_imap_folder(&mail.folders[start], 10, 8, &[7], &[], &[]).unwrap();
-                assert!(mail.db.get_thread_detail(&thread).unwrap().is_none(), "{case}");
+                assert!(!mail.listed_in().contains(&start), "{case}: source no longer listed");
             }
             if reached == "arrived" {
-                assert_ne!(mail.read(went, 41), thread, "{case}: read again as a new conversation");
+                mail.read(went, 41);
+                assert_eq!(mail.listed_in(), [went], "{case}: read in destination");
             }
 
             for step in back {
@@ -4426,8 +6050,8 @@ async fn a_move_made_again_is_undone_again() {
             assert_eq!(mail.listed_in(), [went], "{case}");
             if read_twice {
                 mail.db.finish_imap_folder(&mail.folders[went], 10, 44, &[41], &[], &[]).unwrap();
-                assert_ne!(mail.read(went, 43), second, "{case}");
-                assert!(mail.db.get_thread_detail(&second).unwrap().is_none(), "{case}");
+                mail.read(went, 43);
+                assert_eq!(mail.listed_in(), [went], "{case}: read second move");
             }
             mail.act(&second, back);
             assert_eq!(mail.listed_in(), [start], "{case}: taken back again");
@@ -4442,7 +6066,9 @@ async fn a_move_made_again_is_undone_again() {
 
 #[tokio::test]
 async fn undoing_a_move_reports_mail_another_device_has_taken_elsewhere() {
-    let mail = MovedMail::new("undo-gone");
+    let dir = scratch();
+    let path = dir.join("missing-move.sqlite");
+    let mail = MovedMail::with_db("undo-gone", Database::open(&path).unwrap());
     let thread = mail.read("INBOX", 7);
     for op in mail.act(&thread, "move:Travel") {
         mail.db.complete_pending_op(&op.op_id).unwrap();
@@ -4450,18 +6076,32 @@ async fn undoing_a_move_reports_mail_another_device_has_taken_elsewhere() {
     mail.act(&thread, "unarchive");
     let (stream, server) = moving_server_with(&[("Work", 9, MovedMail::ID)]);
     let mut session = Some(archive_session(stream).await);
-    let sent = crate::mail::sync::drain_pending_ops(&mail.db, &mail.account, &password_secret(), &mut session, |_| {}).await;
-    assert_eq!(sent.unwrap_err(), crate::mail::imap::MOVED_NOT_FOUND);
-    assert_eq!(mail.db.sync_review_items().unwrap()[0].reason, crate::mail::imap::MOVED_NOT_FOUND);
+    use crate::mail::imap;
+    for attempt in 0..3 {
+        let sent = crate::mail::sync::drain_pending_ops(&mail.db, &mail.account, &password_secret(), &mut session, |_| {}).await;
+        if attempt < 2 {
+            assert_eq!(sent.unwrap_err(), imap::MOVED_UID_PENDING);
+            assert!(mail.db.sync_review_items().unwrap().is_empty());
+            rusqlite::Connection::open(&path).unwrap().execute("UPDATE pending_ops SET next_attempt_at=0", []).unwrap();
+        } else {
+            assert_eq!(sent.unwrap_err(), imap::ARCHIVED_NOT_FOUND);
+            assert_eq!(mail.db.sync_review_items().unwrap()[0].reason, imap::ARCHIVED_NOT_FOUND);
+        }
+    }
     drop(session);
-    assert_eq!(server.await.unwrap().last().unwrap(), &format!("ends in Work: {}", MovedMail::ID), "left alone");
+    let commands = server.await.unwrap();
+    assert!(commands.iter().all(|command| !command.starts_with("UID MOVE ")));
+    assert_eq!(commands.last().unwrap(), &format!("ends in Work: {}", MovedMail::ID), "left alone");
+    drop(mail);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn undoing_an_archive_reports_mail_that_left_the_archive_and_leaves_mail_that_never_moved() {
     use crate::mail::imap;
     // Moved elsewhere on another device meanwhile: the user is told where to look.
-    let db = Database::open_in_memory().unwrap();
+    let path = scratch().join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
     let account = own_account(&db, "undo-gone", ProviderKind::CustomImap, AuthMethod::Password);
     let a = account.id.clone();
     db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
@@ -4470,6 +6110,17 @@ async fn undoing_an_archive_reports_mail_that_left_the_archive_and_leaves_mail_t
         db.complete_pending_op(&op.op_id).unwrap();
     }
     assert_eq!(mutate_inbox_thread(&db, &thread, "unarchive").len(), 1);
+    for _ in 0..2 {
+        let (stream, server) = moving_server();
+        let mut session = Some(archive_session(stream).await);
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        assert_eq!(result.unwrap_err(), imap::MOVED_UID_PENDING);
+        assert!(db.sync_review_items().unwrap().is_empty());
+        assert!(server.await.unwrap().iter().all(|cmd| !cmd.starts_with("UID MOVE ")));
+        // Advance the retry deadline without sleeping through the backoff.
+        rusqlite::Connection::open(&path).unwrap().execute("UPDATE pending_ops SET next_attempt_at=0", []).unwrap();
+    }
     let (stream, server) = moving_server();
     let mut session = Some(archive_session(stream).await);
     let drained = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
@@ -4557,6 +6208,376 @@ async fn archiving_without_a_server_archive_folder_creates_one_and_keeps_using_i
 }
 
 #[tokio::test]
+async fn archive_directory_reuses_qq_archive_after_login_and_waits_for_delayed_list() {
+    for (exists, lag) in [(true, 0), (false, 2)] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "qq-archive", ProviderKind::Qq, AuthMethod::Password);
+        let a = &account.id;
+        let thread = inbox_message(&db, a, 7, "archive");
+        queue_archive(&db, &thread);
+        let (stream, server) = archive_server_with_lag(Some("&UXZO1mWHTvZZOQ-"), "Archive", true, exists, lag);
+        let mut session = Some(archive_session(stream).await);
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let cmds = server.await.unwrap();
+        assert!(result.is_ok(), "{result:?} {cmds:?}");
+        assert_eq!(cmds.iter().filter(|c| c.starts_with("CREATE ")).count(), usize::from(!exists));
+        assert_eq!(cmds.iter().filter(|c| c.starts_with("UID MOVE ")).count(), 1);
+        assert!(cmds.contains(&r#"UID MOVE 7 "&UXZO1mWHTvZZOQ-/Archive""#.to_string()));
+        assert!(db.pending_imap_folders(a).unwrap().contains("&UXZO1mWHTvZZOQ-/Archive"));
+        assert!(db.sync_review_items().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn qq_archive_uses_the_unique_existing_archive_path_even_when_localized() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "qq-localized-archive", ProviderKind::Qq, AuthMethod::Password);
+    let a = &account.id;
+    let path = "我的文件夹/归档邮件";
+    let folder = db.upsert_catalog_folder(a, "归档邮件", path, "label", None, 20, Some(false), None).unwrap();
+    let mut old = source(a, &folder, 10, "previously filed");
+    old.in_inbox = false;
+    let cached = db.upsert_message(old).unwrap();
+    assert_eq!(listed(&db, a, "label", Some(&folder)), [cached.clone()]);
+    let thread = inbox_message(&db, a, 7, "localized archive");
+    queue_archive(&db, &thread);
+    let (stream, server) = archive_server_with_lag(Some("我的文件夹"), "归档邮件", false, true, 0);
+    let mut session = Some(archive_session(stream).await);
+    let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(result.is_ok(), "{result:?} {commands:?}");
+    assert!(!commands.iter().any(|command| command.starts_with("CREATE ")));
+    assert!(commands.contains(&format!(r#"UID MOVE 7 "{path}""#)));
+    assert_eq!(db.get_sync_cursor(a, "imap_created_archive").unwrap().as_deref(), Some(path));
+    assert!(listed(&db, a, "archive", None).contains(&cached));
+    assert!(db.sync_review_items().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn qq_archive_only_reuses_a_nonstandard_path_known_to_this_account() {
+    let db = Database::open_in_memory().unwrap();
+    for id in ["qq-known", "qq-unrelated"] {
+        let account = own_account(&db, id, ProviderKind::Qq, AuthMethod::Password);
+        let a = &account.id;
+        if id == "qq-known" {
+            db.upsert_catalog_folder(a, "归档", "Projects/Archive", "archive", None, 6, Some(true), None).unwrap();
+        }
+        queue_archive(&db, &inbox_message(&db, a, 7, "archive"));
+        let (stream, server) = archive_server(Some("Projects"), false, true);
+        let mut session = Some(archive_session(stream).await);
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert_eq!(result.is_ok(), id == "qq-known", "{result:?} {commands:?}");
+        assert_eq!(commands.contains(&r#"UID MOVE 7 "Projects/Archive""#.to_string()), id == "qq-known");
+    }
+}
+
+#[tokio::test]
+async fn archive_directory_lag_across_rounds_blocks_followups_and_avoids_duplicate_create() {
+    use crate::mail::{imap, sync};
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "qq-lag", ProviderKind::Qq, AuthMethod::Password);
+    let a = &account.id;
+    let first = inbox_message(&db, a, 7, "slow");
+    queue_archive(&db, &first);
+    act(&db, &first, "star");
+    queue_archive(&db, &inbox_message(&db, a, 8, "next"));
+    let (stream, server) = archive_server_with_lag(Some("&UXZO1mWHTvZZOQ-"), "Archive", true, false, 6);
+    let mut session = Some(archive_session(stream).await);
+    let error = sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap_err();
+    drop(session);
+    let cmds = server.await.unwrap();
+    assert_eq!(error, imap::ARCHIVE_PENDING);
+    assert_eq!(cmds.iter().filter(|c| c.starts_with("CREATE ")).count(), 1);
+    assert!(!cmds.iter().any(|c| c.starts_with("UID ")));
+    assert!(db.sync_review_items().unwrap().is_empty());
+    assert!(db.list_due_pending_ops(a).unwrap().is_empty());
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 3);
+    let other = own_account(&db, "other-qq", ProviderKind::Qq, AuthMethod::Password);
+    assert!(!db.waiting_for_archive(&other.id).unwrap());
+    db.resume_waiting_archives(&other.id).unwrap();
+    assert!(db.list_due_pending_ops(a).unwrap().is_empty());
+    db.resume_waiting_archives(a).unwrap();
+    assert_eq!(db.list_due_pending_ops(a).unwrap().len(), 3);
+}
+
+#[test]
+fn archive_review_follows_only_a_unique_confirmed_server_copy() {
+    use crate::mail::imap;
+    for case in ["archived", "paused epoch", "still here", "changed epoch", "different id", "unknown", "duplicate", "not listed", "waiting"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let thread = inbox_message(&db, &a, 7, "paused");
+        let (op, _) = queue_archive(&db, &thread);
+        let reason = match case {
+            "unknown" => imap::MOVE_OUTCOME_UNKNOWN,
+            "paused epoch" => imap::CHANGED_FOLDER,
+            _ => imap::ARCHIVE_UNCONFIRMED,
+        };
+        if case == "waiting" {
+            db.fail_pending_op(&op.op_id, imap::MOVED_UID_PENDING).unwrap();
+        } else {
+            db.mark_op_for_review(&op.op_id, reason).unwrap();
+        }
+        let epoch = if case == "changed epoch" { 11 } else { 10 };
+        let vanished: &[u32] = if case == "still here" { &[] } else { &[7] };
+        db.finish_imap_folder(&format!("{a}:inbox"), epoch, 8, vanished, &[], &[]).unwrap();
+        let archive = db.upsert_folder(&a, "归档", "Archive", "archive", None, 6).unwrap();
+        db.set_folder_sync_info(&a, "Archive", 12, 50).unwrap();
+        for uid in 41..=if case == "duplicate" { 42 } else { 41 } {
+            let mut mail = source(&a, &archive, 12, "paused");
+            mail.id = format!("{archive}:imap:12:{uid}");
+            mail.provider_msg_id = Some(mail.id.clone());
+            mail.remote_uid = Some(uid);
+            mail.in_inbox = false;
+            if case != "different id" {
+                mail.rfc_message_id = "<paused-7@example.invalid>".into();
+            }
+            db.upsert_message(mail).unwrap();
+        }
+        let names = if case == "not listed" { ["Other", "Archive"] } else { ["INBOX", "Archive"] };
+        db.reconcile_imap_returns(&a, &names, &["inbox", "archive"]).unwrap();
+        if case == "waiting" {
+            assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 1);
+            continue;
+        }
+        assert_eq!(db.sync_review_items().unwrap().is_empty(), matches!(case, "archived" | "paused epoch"), "{case}");
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn paused_spam_review_requires_the_unique_server_copy_in_junk() {
+    use crate::mail::imap;
+    for case in ["moved", "source present", "duplicate", "changed epoch", "unknown", "unlisted"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let mut original = source(&a, &inbox, 10, "paused");
+        original.id = format!("{inbox}:imap:10:7");
+        let thread = db.upsert_message(original).unwrap();
+        let op = act(&db, &thread, "spam").remove(0);
+        let reason = if case == "unknown" { imap::MOVE_OUTCOME_UNKNOWN } else { imap::CHANGED_FOLDER };
+        db.mark_op_for_review(&op.op_id, reason).unwrap();
+        let vanished: &[u32] = if case == "source present" { &[] } else { &[7] };
+        db.finish_imap_folder(&inbox, if case == "changed epoch" { 11 } else { 10 }, 8, vanished, &[], &[]).unwrap();
+        let junk = db.upsert_catalog_folder(&a, "Junk", "Junk", "spam", None, 22, None, None).unwrap();
+        db.set_folder_sync_info(&a, "Junk", 30, 40).unwrap();
+        for uid in 31..=if case == "duplicate" { 32 } else { 31 } {
+            let mut mail = source(&a, &junk, 30, "paused");
+            mail.id = format!("{junk}:imap:30:{uid}");
+            mail.provider_msg_id = Some(mail.id.clone());
+            mail.remote_uid = Some(uid);
+            mail.in_inbox = false;
+            mail.is_spam = true;
+            db.upsert_message(mail).unwrap();
+        }
+        let names = if case == "unlisted" { ["INBOX", "Other"] } else { ["INBOX", "Junk"] };
+        db.reconcile_imap_returns(&a, &names, &["inbox", "spam"]).unwrap();
+        assert_eq!(db.sync_review_items().unwrap().is_empty(), case == "moved", "{case}");
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn paused_spam_is_superseded_by_a_verified_return_after_uid_changes() {
+    use crate::mail::imap;
+    for case in ["returned", "with identity", "different mail", "duplicate", "older action", "changed epoch", "unknown", "unlisted"] {
+        let dir = scratch();
+        let path = dir.join("review.sqlite");
+        let db = Database::open(&path).unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let copy = |uid| {
+            let mut mail = source(&a, &inbox, 10, "roundtrip");
+            mail.id = format!("{inbox}:imap:10:{uid}");
+            mail.remote_uid = Some(uid);
+            mail.provider_msg_id = Some(format!("{inbox}:10:{uid}"));
+            mail
+        };
+        let thread = db.upsert_message(copy(17)).unwrap();
+        let op = act(&db, &thread, "spam").remove(0);
+        let reason = if case == "unknown" { imap::MOVE_OUTCOME_UNKNOWN } else { imap::CHANGED_FOLDER };
+        db.mark_op_for_review(&op.op_id, reason).unwrap();
+        // Older clients kept only the original UID in the queue. Two moves
+        // on either side of that UID left notes under the old conversation.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        if case == "with identity" {
+            assert_eq!(payload_of(&op).rfc_message_ids, ["<roundtrip@example.invalid>"]);
+        } else {
+            raw.execute("UPDATE pending_ops SET payload_json=json_remove(payload_json,'$.rfc_message_ids') WHERE op_id=?1",
+                [&op.op_id]).unwrap();
+            let earlier = if case == "different mail" { "<other@example.invalid>" } else { "<roundtrip@example.invalid>" };
+            raw.execute("INSERT INTO mailbox_returns(account_id,message_id,thread_id,rfc_message_id,source,destination)
+                SELECT account_id,?1,thread_id,?2,'archive','spam' FROM spam_origins WHERE thread_id=?3",
+                rusqlite::params![copy(7).id, earlier, thread]).unwrap();
+        }
+        raw.execute("UPDATE spam_origins SET message_id=?1,moved_at=?2 WHERE thread_id=?3",
+            rusqlite::params![copy(23).id, op.created_at + if case == "older action" { -1 } else { 1 }, thread]).unwrap();
+        drop(raw);
+        db.finish_imap_folder(&inbox, 10, 40, &[17], &[], &[]).unwrap();
+        let returned = db.upsert_message(copy(31)).unwrap();
+        assert_ne!(returned, thread);
+        if case == "duplicate" { db.upsert_message(copy(32)).unwrap(); }
+        if case == "changed epoch" { db.set_folder_sync_info(&a, "INBOX", 11, 40).unwrap(); }
+        assert_eq!(db.sync_review_items().unwrap()[0].subject, "原邮件已变更");
+        let roles = if case == "unlisted" { ["inbox", "label", "archive"] } else { ["inbox", "spam", "archive"] };
+        db.reconcile_imap_returns(&a, &["INBOX", "Junk", "Archive"], &roles).unwrap();
+        assert_eq!(db.sync_review_items().unwrap().is_empty(), matches!(case, "returned" | "with identity"), "{case}");
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+        assert_eq!(listed(&db, &a, "inbox", None), [returned]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn confirmed_pull_clears_the_earlier_prewrite_review_for_the_same_uid() {
+    use crate::mail::imap;
+    for (away, back, name) in [("spam", "notSpam", "Junk"), ("archive", "unarchive", "Archive")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let thread = inbox_message(&db, &a, 7, "test");
+        let first = act(&db, &thread, away).remove(0);
+        db.mark_op_for_review(&first.op_id, imap::CHANGED_FOLDER).unwrap();
+        let second = act(&db, &thread, back).remove(0);
+        db.fail_pending_op(&second.op_id, imap::MOVED_UID_PENDING).unwrap();
+        db.finish_imap_folder(&format!("{a}:inbox"), 10, 43, &[7], &[], &[]).unwrap();
+        let mut mail = source(&a, &format!("{a}:inbox"), 10, "test-7");
+        mail.remote_uid = Some(41);
+        mail.id = format!("{a}:inbox:10:41");
+        mail.provider_msg_id = Some(mail.id.clone());
+        db.upsert_message(mail).unwrap();
+        db.reconcile_imap_returns(&a, &["INBOX", name], &["inbox", away]).unwrap();
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{away}");
+    }
+}
+
+#[test]
+fn paused_location_review_requires_a_later_success_for_the_same_copy() {
+    use crate::mail::imap;
+    for case in ["spam", "archive", "flag", "different epoch", "unknown"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let thread = inbox_message(&db, &a, 7, "paused");
+        let action = if case == "archive" { "archive" } else { "spam" };
+        let paused = act(&db, &thread, action).remove(0);
+        let reason = if case == "unknown" { imap::MOVE_OUTCOME_UNKNOWN } else { imap::CHANGED_FOLDER };
+        db.mark_op_for_review(&paused.op_id, reason).unwrap();
+        if case == "different epoch" {
+            db.finish_imap_folder(&format!("{a}:inbox"), 11, 8, &[], &[], &[]).unwrap();
+            let mut replacement = source(&a, &format!("{a}:inbox"), 11, "replacement");
+            replacement.remote_uid = Some(7);
+            replacement.rfc_message_id = "<paused-7@example.invalid>".into();
+            let new_thread = db.upsert_message(replacement).unwrap();
+            let next = act(&db, &new_thread, "trash").remove(0);
+            db.complete_pending_op(&next.op_id).unwrap();
+        } else {
+            let next = act(&db, &thread, if case == "flag" { "star" } else { "trash" }).remove(0);
+            assert_eq!(db.sync_review_items().unwrap().len(), 1);
+            db.complete_pending_op(&next.op_id).unwrap();
+        }
+        assert_eq!(db.sync_review_items().unwrap().is_empty(), matches!(case, "spam" | "archive"), "{case}");
+    }
+}
+
+#[test]
+fn archive_view_includes_an_older_imap_reply_even_with_a_newer_inbox_message() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mut archived = source(&a, &format!("{a}:archive"), 7, "archived");
+    archived.in_inbox = false;
+    archived.date = 1;
+    let thread = db.upsert_message(archived).unwrap();
+    let mut reply = source(&a, &format!("{a}:inbox"), 7, "reply");
+    reply.in_reply_to = "<archived@example.invalid>".into();
+    reply.date = 2;
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+    let rows = db.list_threads(Some(&a), "archive", None, false, false, 50, None).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_archived);
+    let folder = db.list_folders(Some(&a)).unwrap().into_iter().find(|f| f.role == "archive").unwrap();
+    assert_eq!(folder.total_count, 1);
+    let ops = act(&db, &thread, "unarchive");
+    assert_eq!(ops.len(), 1);
+    assert_eq!(payload_of(&ops[0]).remote_uids.len(), 1);
+    assert!(listed(&db, &a, "archive", None).is_empty());
+}
+
+#[test]
+fn archive_review_dismissal_restores_the_source_and_respects_later_moves() {
+    for case in ["dismiss", "newer", "completed", "unknown"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let thread = inbox_message(&db, &a, 7, "paused");
+        let (op, _) = queue_archive(&db, &thread);
+        let reason = if case == "unknown" { crate::mail::imap::MOVE_OUTCOME_UNKNOWN }
+            else { crate::mail::imap::ARCHIVE_UNCONFIRMED };
+        db.mark_op_for_review(&op.op_id, reason).unwrap();
+        if matches!(case, "newer" | "completed") {
+            let next = act(&db, &thread, "trash").remove(0);
+            if case == "completed" {
+                db.complete_pending_op(&next.op_id).unwrap();
+                assert!(db.sync_review_items().unwrap().is_empty());
+            }
+        }
+        db.dismiss_review_op(&op.op_id).unwrap();
+        let summary = db.get_thread_detail(&thread).unwrap().unwrap().summary;
+        assert_eq!(summary.in_inbox, case == "dismiss", "{case}");
+        assert_eq!(summary.is_archived, case == "unknown", "{case}");
+        assert_eq!(summary.is_trash, matches!(case, "newer" | "completed"), "{case}");
+    }
+}
+
+#[test]
+fn archive_directory_retry_respects_a_newer_location_choice() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "changed");
+    let (op, _) = queue_archive(&db, &thread);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::ARCHIVE_UNCONFIRMED).unwrap();
+    assert!(db.sync_review_items().unwrap()[0].retryable);
+    act(&db, &thread, "unarchive");
+    let paused = db.sync_review_items().unwrap().remove(0);
+    assert!(!paused.retryable);
+    assert!(!paused.reason.contains("重新提交"));
+    assert_eq!(db.review_summary(&a).unwrap(), Some((1, paused.reason)));
+    assert!(db.retry_review_op(&op.op_id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn archive_directory_retry_only_replays_a_paused_create_before_move() {
+    use crate::mail::imap;
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "qq-retry", ProviderKind::Qq, AuthMethod::Password);
+    let a = &account.id;
+    let (op, _) = queue_archive(&db, &inbox_message(&db, a, 7, "paused"));
+    let (unknown, _) = queue_archive(&db, &inbox_message(&db, a, 8, "uncertain"));
+    db.mark_op_for_review(&op.op_id, imap::ARCHIVE_CREATE_FAILED).unwrap();
+    db.mark_op_for_review(&unknown.op_id, imap::MOVE_OUTCOME_UNKNOWN).unwrap();
+    let review = db.sync_review_items().unwrap();
+    assert!(review[0].retryable);
+    assert!(!review[1].retryable);
+    assert!(db.retry_review_op(&unknown.op_id).unwrap().is_none());
+    assert_eq!(db.retry_review_op(&op.op_id).unwrap(), Some((a.clone(), true)));
+    assert!(db.retry_review_op(&op.op_id).unwrap().is_none());
+    let (stream, server) = archive_server(Some("&UXZO1mWHTvZZOQ-"), false, true);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let cmds = server.await.unwrap();
+    assert!(!cmds.iter().any(|c| c.starts_with("CREATE ")));
+    assert_eq!(cmds.iter().filter(|c| c.starts_with("UID MOVE ")).count(), 1);
+    assert!(cmds.contains(&r#"UID MOVE 7 "&UXZO1mWHTvZZOQ-/Archive""#.to_string()));
+    assert_eq!(db.sync_review_items().unwrap()[0].id, unknown.op_id);
+}
+
+#[tokio::test]
 async fn archive_folder_created_at_the_top_level_is_recognised_by_its_name() {
     use crate::mail::imap;
     let db = Database::open_in_memory().unwrap();
@@ -4592,16 +6613,16 @@ async fn archive_folder_creation_refused_pauses_for_the_user_without_moving_mail
         imap::apply_imap_action(&mut session, &db, &a, &op.op_id, &payload, None, &mut moves, &mut started).await;
     drop(session);
     let commands = server.await.unwrap();
-    assert_eq!(result.unwrap_err(), imap::ARCHIVE_CREATE_FAILED);
+    assert_eq!(result.unwrap_err(), imap::ARCHIVE_UNCONFIRMED);
     assert!(!started);
     assert!(commands.iter().all(|c| !c.contains("MOVE")), "{commands:?}");
 
-    // The window names the paused operation and its reason instead of offering a retry.
+    // The review entry offers a retry only because the MOVE has not been sent.
     db.mark_op_for_review(&op.op_id, imap::ARCHIVE_CREATE_FAILED).unwrap();
     let detail = |error: Option<&str>| {
         crate::mail::sync::problem_detail(&db, &a, error.map(str::to_owned), 1)
     };
-    let paused = (format!("有 1 项邮件操作需要你处理：{}", imap::ARCHIVE_CREATE_FAILED), true);
+    let paused = (format!("有 1 项邮件操作需要你处理：{}", imap::ARCHIVE_UNCONFIRMED), true);
     assert_eq!(detail(None), paused);
     assert_eq!(detail(Some(imap::ARCHIVE_CREATE_FAILED)), paused);
     assert_eq!(detail(Some("网络不可用")), paused);
@@ -5772,6 +7793,244 @@ fn discarding_a_reply_draft_leaves_the_mail_it_answers() {
 }
 
 #[test]
+fn a_draft_moved_out_of_spam_returns_only_to_drafts() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let draft = persist_draft(&db, req(&a), None).unwrap();
+    let thread = db.get_message_for_security(&draft).unwrap().unwrap().thread_id;
+    let count = || db.list_folders(Some(&a)).unwrap().into_iter()
+        .find(|folder| folder.role == "drafts").unwrap().total_count;
+    let change = |action: &str, spam| db.mutate_thread_scope(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+    }, Some(spam)).unwrap();
+
+    assert_eq!(count(), 1);
+    assert!(change("spam", false).is_empty());
+    assert!(listed(&db, &a, "drafts", None).is_empty());
+    assert_eq!(count(), 0);
+    assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+    assert!(db.discard_drafts(std::slice::from_ref(&thread), None).unwrap().trashed_threads.is_empty());
+    assert!(change("notSpam", true).is_empty());
+    assert!(listed(&db, &a, "spam", None).is_empty());
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(count(), 1);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "report");
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
+#[test]
+fn spam_round_trip_preserves_folder_counts_and_secondary_views() {
+    for role in ["inbox", "sent", "archive", "trash", "label", "snoozed", "starred"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = match role {
+            "label" => db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap(),
+            "snoozed" | "starred" => format!("{a}:inbox"),
+            _ => format!("{a}:{role}"),
+        };
+        let mut mail = source(&a, &folder, 10, role);
+        mail.in_inbox = matches!(role, "inbox" | "starred" | "snoozed");
+        mail.is_sent = role == "sent";
+        mail.is_trash = role == "trash";
+        mail.is_starred = role == "starred";
+        let thread = db.upsert_message(mail).unwrap();
+        if role == "snoozed" { act(&db, &thread, "snooze"); }
+        let original = || listed(&db, &a, role, (role == "label").then_some(&folder));
+        let count = |id: &str| db.list_folders(Some(&a)).unwrap().into_iter()
+            .find(|f| f.id == id).unwrap().total_count;
+        let spam = format!("{a}:spam");
+        assert_eq!(original(), [thread.clone()], "before {role}");
+        assert_eq!(act(&db, &thread, "spam").len(), 1);
+        assert!(original().is_empty(), "during {role}");
+        assert_eq!(count(&folder), 0, "during {role}");
+        assert_eq!(count(&spam), 1);
+        assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+        let ops = act(&db, &thread, "notSpam");
+        assert_eq!(ops.len(), 1);
+        let destination = (!matches!(role, "inbox" | "starred" | "snoozed")).then_some(folder.clone());
+        assert_eq!(payload_of(&ops[0]).target_folder_id, destination, "target for {role}");
+        assert_eq!(original(), [thread.clone()], "after {role}");
+        assert_eq!(count(&spam), 0);
+        assert!(act(&db, &thread, "notSpam").is_empty());
+        if !matches!(role, "inbox" | "starred") {
+            assert!(listed(&db, &a, "inbox", None).is_empty(), "unexpected inbox for {role}");
+        }
+    }
+}
+
+#[test]
+fn not_spam_keeps_sent_replies_separate_and_cancels_a_pending_single_move() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let first = source(&a, &format!("{a}:inbox"), 10, "question");
+    let sent = format!("{a}:sent");
+    let mut reply = source(&a, &sent, 10, "answer");
+    reply.in_reply_to = first.rfc_message_id.clone();
+    reply.is_sent = true;
+    reply.in_inbox = false;
+    reply.date += 1;
+    let thread = db.upsert_message(first.clone()).unwrap();
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+
+    db.set_message_spam(&first.id, true).unwrap();
+    assert_eq!(listed(&db, &a, "sent", None), [thread.clone()]);
+    assert!(act(&db, &thread, "notSpam").is_empty());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.folder_id, sent);
+
+    act(&db, &thread, "spam");
+    assert!(listed(&db, &a, "sent", None).is_empty());
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(ops.len(), 2);
+    assert_eq!(payload_of(&ops[0]).target_folder_id, None);
+    assert_eq!(payload_of(&ops[1]).target_folder_id, Some(sent));
+    assert_eq!(listed(&db, &a, "sent", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn spam_round_trip_through_trash_preserves_the_original_restore_destination() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let projects = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mut mail = source(&a, &projects, 10, "project");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "trash");
+    act(&db, &thread, "spam");
+    act(&db, &thread, "notSpam");
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    act(&db, &thread, "restore");
+    assert_eq!(listed(&db, &a, "label", Some(&projects)), [thread]);
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+}
+
+#[test]
+fn sent_mail_returns_to_sent_even_after_an_imap_uid_change() {
+    check_sent_spam_return(false);
+}
+
+#[test]
+fn quick_reverse_resolves_the_row_selected_before_an_imap_uid_change() {
+    check_sent_spam_return(true);
+}
+
+fn check_sent_spam_return(stale_selection: bool) {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let sent = format!("{a}:sent");
+    let mut mail = source(&a, &sent, 10, "reply");
+    mail.in_inbox = false;
+    mail.is_sent = true;
+    let before = db.upsert_message(mail).unwrap();
+    for op in act(&db, &before, "spam") {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    db.finish_imap_folder(&sent, 10, 8, &[7], &[], &[]).unwrap();
+    let spam = format!("{a}:spam");
+    // Let the temporary source expire before the server finally lists the new UID.
+    db.finish_folder_moves(&spam).unwrap();
+    db.finish_folder_moves(&spam).unwrap();
+    let mut moved = source(&a, &spam, 10, "reply");
+    moved.id = format!("{spam}:10:31");
+    moved.provider_msg_id = Some(moved.id.clone());
+    moved.remote_uid = Some(31);
+    moved.is_spam = true;
+    moved.in_inbox = false;
+    let after = db.upsert_message(moved).unwrap();
+    assert_ne!(before, after);
+    let ops = act(&db, if stale_selection { &before } else { &after }, "notSpam");
+    assert_eq!(ops.len(), 1);
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(sent));
+    assert_eq!(payload_of(&ops[0]).remote_uids, [(db.remote_folder(&a, &spam).unwrap().unwrap(), 31)]);
+    assert_eq!(listed(&db, &a, "sent", None), [after]);
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+}
+
+#[test]
+fn clearing_spam_separates_server_drafts_from_received_mail() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "question");
+    let drafts = format!("{a}:drafts");
+    let mut reply = source(&a, &drafts, 10, "answer");
+    reply.in_reply_to = "<question-7@example.invalid>".into();
+    reply.is_draft = true;
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+    act(&db, &thread, "spam");
+    assert!(listed(&db, &a, "drafts", None).is_empty());
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(ops.len(), 2);
+    let received = payload_of(&ops[0]);
+    let draft = payload_of(&ops[1]);
+    assert_eq!(received.target_folder_id, None);
+    assert_eq!(received.remote_uids, [("INBOX".into(), 7)]);
+    assert_eq!(draft.target_folder_id.as_deref(), Some(drafts.as_str()));
+    assert_eq!(draft.remote_uids, [(db.remote_folder(&a, &drafts).unwrap().unwrap(), 7)]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "drafts", None), [thread]);
+}
+
+#[test]
+fn trashing_inbox_mail_keeps_its_reply_editable_and_undo_reunites_it() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "question");
+    let draft = reply_draft(&db, &a, &thread, "<question-7@example.invalid>");
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "trash".into(), target_folder_id: None, snooze_until: None,
+    }, false).unwrap();
+    assert!(listed(&db, &a, "inbox", None).is_empty());
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    assert_eq!(db.trash_items(std::slice::from_ref(&thread), None).unwrap().len(), 1);
+    let mut edited = db.edit_draft(&draft, false).unwrap().unwrap();
+    edited.subject = "new reply".into();
+    assert_eq!(persist_draft(&db, edited, None).unwrap(), draft);
+    let drafts = listed(&db, &a, "drafts", None);
+    assert_eq!(drafts.len(), 1);
+    assert_ne!(drafts[0], thread);
+    assert_eq!(db.get_thread_detail(&drafts[0]).unwrap().unwrap().messages[0].id, draft);
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    assert!(db.undo_moves(&[token]).unwrap().is_some());
+    assert!(listed(&db, &a, "trash", None).is_empty());
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+    assert_eq!(db.edit_draft(&draft, false).unwrap().unwrap().subject, "new reply");
+    let ops = act(&db, &thread, "trash");
+    assert_eq!(payload_of(&ops[0]).remote_uids, [("INBOX".into(), 7)]);
+    act(&db, &thread, "restore");
+    assert_eq!(listed(&db, &a, "drafts", None), [thread.clone()]);
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+}
+
+#[test]
+fn reopening_repairs_legacy_inbox_drafts_and_preserves_received_mail() {
+    let dir = scratch();
+    let path = dir.join("drafts.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let mut standalone = req(&a);
+    standalone.draft_id = Some("draft:standalone".into());
+    let draft = persist_draft(&db, standalone, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "question");
+    reply_draft(&db, &a, &thread, "<question-7@example.invalid>");
+    drop(db);
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "DELETE FROM kv_settings WHERE key='draft_inbox_repaired_v1';
+         UPDATE messages SET in_inbox=1 WHERE is_draft=1;
+         UPDATE threads SET in_inbox=1 WHERE is_draft=1;",
+    ).unwrap();
+    let db = Database::open(&path).unwrap();
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+    assert_eq!(listed(&db, &a, "drafts", None).len(), 2);
+    assert!(db.edit_draft(&draft, false).unwrap().is_some());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_conversation_of_only_drafts_goes_to_the_trash_and_comes_back() {
     let db = Database::open_in_memory().unwrap();
     let a = account(&db);
@@ -5834,6 +8093,2102 @@ fn a_draft_kept_on_the_server_moves_to_its_trash_alone() {
     let detail = db.get_thread_detail(&thread).unwrap().unwrap();
     assert_eq!(detail.messages.len(), 2);
     assert!(detail.summary.is_draft && detail.summary.in_inbox);
+}
+
+#[test]
+fn quick_reverse_cancels_held_moves_even_after_an_automatic_read() {
+    for (forward, back) in [("archive", "unarchive"), ("trash", "restore"), ("move", "unarchive")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let thread = inbox_message(&db, &a, 7, "quick");
+        let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: forward.into(), snooze_until: None,
+            target_folder_id: (forward == "move").then_some(folder),
+        }, false).unwrap();
+        mutate_inbox_thread(&db, &thread, "read");
+        let ops = mutate_inbox_thread(&db, &thread, back);
+        assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()]);
+        assert!(!db.get_thread_detail(&thread).unwrap().unwrap().summary.is_unread);
+        assert!(ops.is_empty(), "{forward} and {back} should cancel");
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 1);
+        assert_eq!(payload_of(&db.list_due_pending_ops(&a).unwrap()[0]).action, "read");
+    }
+}
+
+#[test]
+fn quick_reverse_spam_keeps_the_original_uid_in_each_mailbox() {
+    for role in ["inbox", "sent", "drafts", "trash", "archive", "label"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = if role == "label" {
+            db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap()
+        } else { format!("{a}:{role}") };
+        let mut mail = source(&a, &folder, 10, role);
+        mail.in_inbox = role == "inbox";
+        mail.is_draft = role == "drafts";
+        mail.is_sent = role == "sent";
+        mail.is_trash = role == "trash";
+        let thread = db.upsert_message(mail).unwrap();
+        let request = |action: &str| ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: action.into(), target_folder_id: None, snooze_until: None,
+        };
+        db.move_with_undo(&request("spam"), false).unwrap();
+        assert_eq!(db.sync_pending_count(&a).unwrap(), 0);
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+        assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+        assert!(db.mutate_thread_scope(&request("notSpam"), Some(true)).unwrap().is_empty());
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0, "{role}");
+        assert_eq!(listed(&db, &a, role, (role == "label").then_some(&folder)), [thread]);
+        assert!(listed(&db, &a, "spam", None).is_empty());
+    }
+}
+
+#[test]
+fn quick_reverse_single_message_cancels_its_held_spam_move() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mail = source(&a, &format!("{a}:inbox"), 10, "single");
+    let id = mail.id.clone();
+    let thread = db.upsert_message(mail).unwrap();
+    db.set_message_spam(&id, true).unwrap();
+    assert!(db.set_message_spam(&id, false).unwrap().is_none());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn consecutive_folder_moves_stay_visible_between_source_and_destination_pulls() {
+    for batch in [false, true] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let first = inbox_message(&db, &a, 7, "first");
+        let second = inbox_message(&db, &a, 8, "second");
+        inbox_message(&db, &a, 9, "deleted elsewhere");
+        let file = |ids: Vec<String>| db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: ids, action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+        }, false).unwrap();
+        let tokens = if batch {
+            vec![file(vec![first.clone(), second.clone()])]
+        } else {
+            vec![file(vec![first.clone()]), file(vec![second.clone()])]
+        };
+        let check = |stage: &str| {
+            let visible = listed(&db, &a, "label", Some(&target));
+            assert_eq!(visible.len(), 2, "{stage}, batch={batch}: {visible:?}");
+            assert!(visible.contains(&first) && visible.contains(&second), "{stage}: selection changed");
+        };
+        check("local move");
+        let mut old_uid = 7;
+        for token in tokens {
+            let mut vanished = vec![9];
+            let mut arriving = Vec::new();
+            for op in db.finish_move(&token) {
+                db.complete_pending_op(&op.op_id).unwrap();
+                vanished.push(old_uid);
+                let name = if old_uid == 7 { "first" } else { "second" };
+                let uid = i64::from(old_uid) + 30;
+                let mut moved = source(&a, &target, 20, name);
+                moved.rfc_message_id = format!("<{name}-{old_uid}@example.invalid>");
+                moved.id = format!("{target}:imap:20:{uid}");
+                moved.remote_uid = Some(uid);
+                moved.provider_msg_id = Some(moved.id.clone());
+                moved.in_inbox = false;
+                arriving.push(moved);
+                old_uid += 1;
+            }
+            db.finish_imap_folder(&inbox, 10, 10, &vanished, &[], &[]).unwrap();
+            check("after INBOX, before Projects");
+            assert!(listed(&db, &a, "inbox", None).is_empty());
+            for mail in arriving {
+                let id = db.upsert_message(mail).unwrap();
+                check("downloading Projects");
+                assert_eq!(db.get_thread_detail(&id).unwrap().unwrap().messages.len(), 1);
+            }
+            db.finish_imap_folder(&target, 20, i64::from(old_uid) + 30, &[], &[], &[]).unwrap();
+            check("after Projects");
+        }
+        assert_eq!(db.imap_message_count(&inbox, 10).unwrap(), 0);
+        assert_eq!(db.imap_message_count(&target, 20).unwrap(), 2);
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn consecutive_folder_moves_keep_the_target_when_flags_arrive_after_move_confirmation() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "flag");
+    let op = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap().pop().unwrap();
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_OUTCOME_UNKNOWN).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[(7, (true, true, false, false))], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [thread.clone()]);
+    db.complete_pending_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[], &[(7, (false, true, false, false))], &[]).unwrap();
+    inbox_message(&db, &a, 7, "flag");
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [thread]);
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
+#[test]
+fn consecutive_folder_moves_survive_a_stale_listing_but_reconcile_a_real_deletion() {
+    let dir = scratch();
+    let path = dir.join("folder-moves.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let first = inbox_message(&db, &a, 7, "late");
+    let second = inbox_message(&db, &a, 8, "gone");
+    let other = own_account(&db, "other", ProviderKind::CustomImap, AuthMethod::Password);
+    let untouched = inbox_message(&db, &other.id, 7, "late");
+    drop(db);
+    // Reopen a populated database from before the handoff table existed.
+    rusqlite::Connection::open(&path).unwrap().execute("DROP TABLE imap_folder_moves", []).unwrap();
+    let db = Database::open(&path).unwrap();
+    let ops = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![first.clone(), second.clone()], action: "move".into(),
+        target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap();
+    for op in ops {
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    assert!(db.pending_imap_folders(&a).unwrap().contains("Projects"));
+    db.finish_imap_folder(&inbox, 10, 9, &[7, 8], &[], &[]).unwrap();
+    drop(db);
+    // A previous version can have outstanding moves but no receipt columns.
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "ALTER TABLE imap_folder_moves DROP COLUMN target_epoch;
+         ALTER TABLE imap_folder_moves DROP COLUMN min_uid;
+         ALTER TABLE imap_folder_moves DROP COLUMN target_uid;
+         ALTER TABLE imap_folder_moves DROP COLUMN ambiguous;"
+    ).unwrap();
+    let db = Database::open(&path).unwrap();
+    assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    assert!(db.pending_imap_folders(&other.id).unwrap().is_empty());
+    db.finish_folder_moves(&target).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)).len(), 2);
+    let mut late = source(&a, &target, 20, "late");
+    late.in_inbox = false;
+    late.rfc_message_id = "<late-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(late).unwrap(), first);
+    db.finish_folder_moves(&target).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [first]);
+    assert!(db.get_thread_detail(&second).unwrap().is_none());
+    assert!(db.pending_imap_folders(&a).unwrap().is_empty());
+    assert_eq!(listed(&db, &other.id, "inbox", None), [untouched]);
+}
+
+#[test]
+fn consecutive_folder_moves_match_uid_based_fallback_ids_when_projects_arrives_first() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let inbox = format!("{a}:inbox");
+    let target = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mail = |folder: &str, epoch| {
+        let mut mail = source(&a, folder, epoch, "no-id");
+        mail.in_inbox = folder == inbox;
+        mail.rfc_message_id = format!("<{}@waftmail.local>", mail.id);
+        mail
+    };
+    let original = db.upsert_message(mail(&inbox, 10)).unwrap();
+    let op = db.mutate_threads(&ThreadMutationRequest {
+        thread_ids: vec![original.clone()], action: "move".into(), target_folder_id: Some(target.clone()), snooze_until: None,
+    }).unwrap().pop().unwrap();
+    db.complete_pending_op(&op.op_id).unwrap();
+    assert_eq!(db.upsert_message(mail(&target, 20)).unwrap(), original);
+    db.finish_imap_folder(&inbox, 10, 8, &[7], &[], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "label", Some(&target)), [original]);
+    assert!(db.pending_imap_folders(&a).unwrap().is_empty());
+}
+
+#[test]
+fn quick_reverse_between_custom_folders_can_itself_be_undone() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = |name: &str| db.upsert_catalog_folder(&a, name, name, "label", None, 20, None, None).unwrap();
+    let (first, second) = (folder("Work"), folder("Projects"));
+    let mut mail = source(&a, &first, 10, "filed");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    let file = |target: &str| db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(target.into()), snooze_until: None,
+    }, false).unwrap();
+    file(&second);
+    let back = file(&first);
+    assert_eq!(listed(&db, &a, "label", Some(&first)), [thread.clone()]);
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    let accounts = db.undo_moves(&[back]).unwrap().unwrap();
+    assert_eq!(accounts.get(&a), Some(&true));
+    assert_eq!(listed(&db, &a, "label", Some(&second)), [thread]);
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).target_folder_id, Some(second));
+}
+
+#[test]
+fn quick_reverse_keeps_the_folder_during_intervening_flags() {
+    for origin in ["inbox", "spam", "trash", "archive"] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let mut mail = source(&a, &format!("{a}:{origin}"), 10, origin);
+        mail.is_spam = origin == "spam";
+        mail.is_trash = origin == "trash";
+        mail.in_inbox = origin == "inbox";
+        let thread = db.upsert_message(mail).unwrap();
+        let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+        let token = db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(folder.clone()), snooze_until: None,
+        }, origin == "spam").unwrap();
+        mutate_inbox_thread(&db, &thread, "star");
+        assert_eq!(listed(&db, &a, "label", Some(&folder)), [thread.clone()], "from {origin}");
+        assert!(listed(&db, &a, origin, None).is_empty());
+        assert!(db.undo_moves(&[token]).unwrap().is_some());
+        assert_eq!(listed(&db, &a, origin, None), [thread]);
+    }
+}
+
+#[test]
+fn quick_reverse_upgrades_existing_spam_notes_without_losing_sent_mail() {
+    let dir = scratch();
+    let path = dir.join("spam-upgrade.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let mut mail = source(&a, &format!("{a}:sent"), 10, "saved");
+    mail.in_inbox = false;
+    mail.is_sent = true;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "spam");
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("DROP INDEX idx_spam_origins_thread; ALTER TABLE spam_origins DROP COLUMN thread_id;").unwrap();
+    drop(raw);
+    let db = Database::open(&path).unwrap();
+    let ops = act(&db, &thread, "notSpam");
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(format!("{a}:sent")));
+    assert_eq!(listed(&db, &a, "sent", None), [thread]);
+}
+
+#[test]
+fn quick_reverse_survives_refresh_and_repeated_spam_actions() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let mail = source(&a, &format!("{a}:inbox"), 10, "refresh");
+    let thread = db.upsert_message(mail.clone()).unwrap();
+    let other = inbox_message(&db, &a, 8, "other");
+    for _ in 0..3 {
+        db.move_with_undo(&ThreadMutationRequest {
+            thread_ids: vec![thread.clone(), other.clone()], action: "spam".into(),
+            target_folder_id: None, snooze_until: None,
+        }, false).unwrap();
+        db.upsert_message(mail.clone()).unwrap();
+        assert_eq!(listed(&db, &a, "spam", None).len(), 2);
+        assert!(act(&db, &thread, "notSpam").is_empty());
+        assert_eq!(listed(&db, &a, "spam", None), [other.clone()]);
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 1);
+        assert!(act(&db, &other, "notSpam").is_empty());
+        assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn quick_reverse_preserves_a_returning_message_during_an_older_imap_pull() {
+    for (forward, back) in [("spam", "notSpam"), ("archive", "unarchive"), ("trash", "restore")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let inbox = format!("{a}:inbox");
+        let thread = inbox_message(&db, &a, 7, "roundtrip");
+        inbox_message(&db, &a, 8, "removed");
+        for op in act(&db, &thread, forward) { db.complete_pending_op(&op.op_id).unwrap(); }
+        let inverse = act(&db, &thread, back);
+        // EXAMINE was taken between the two writes. UID 8 really was deleted elsewhere.
+        db.finish_imap_folder(&inbox, 10, 9, &[7, 8], &[], &[]).unwrap();
+        assert_eq!(listed(&db, &a, "inbox", None), [thread.clone()], "during {back}");
+        for op in inverse { db.complete_pending_op(&op.op_id).unwrap(); }
+        let mut returned = source(&a, &inbox, 10, "roundtrip");
+        returned.rfc_message_id = "<roundtrip-7@example.invalid>".into();
+        returned.id = format!("{a}:inbox:10:31");
+        returned.provider_msg_id = Some(returned.id.clone());
+        returned.remote_uid = Some(31);
+        db.upsert_message(returned).unwrap();
+        db.finish_imap_folder(&inbox, 10, 32, &[7], &[], &[]).unwrap();
+        assert_eq!(listed(&db, &a, "inbox", None).len(), 1);
+        assert_eq!(db.imap_message_count(&inbox, 10).unwrap(), 1);
+    }
+}
+
+#[tokio::test]
+async fn quick_reverse_queued_during_a_move_is_written_before_the_pull() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "inverse", ProviderKind::CustomImap, AuthMethod::Password);
+    let thread = inbox_message(&db, &account.id, 7, "question");
+    act(&db, &thread, "spam");
+    let (stream, server) = restore_server();
+    let mut session = Some(archive_session(stream).await);
+    let mut returned = false;
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {
+        if !returned {
+            returned = true;
+            act(&db, &thread, "notSpam");
+        }
+    }).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 0, "{commands:?}");
+    position(&commands, "UID MOVE 31 \"INBOX\"");
+}
+
+fn location_request(thread: &str, action: &str, to: Option<&str>) -> ThreadMutationRequest {
+    ThreadMutationRequest {
+        thread_ids: vec![thread.to_owned()],
+        action: action.to_owned(),
+        target_folder_id: to.map(str::to_owned),
+        snooze_until: None,
+    }
+}
+
+#[test]
+fn handoff_mixed_unarchive() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let work = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let t = inbox_message(&db, &a, 7, "parent");
+    let filed = db.mutate_threads(&location_request(&t, "move", Some(&work))).unwrap().remove(0);
+    db.complete_pending_op(&filed.op_id).unwrap();
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.remote_uid = Some(8);
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.in_reply_to = "<parent-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply).unwrap(), t);
+    let archived = act(&db, &t, "archive").remove(0);
+    assert_eq!(payload_of(&archived).remote_uids.len(), 2);
+    db.complete_pending_op(&archived.op_id).unwrap();
+    let (ops, report) = db.mutate_with_report(&location_request(&t, "unarchive", None), Some(false), None).unwrap();
+    let mut requeued = Vec::new();
+    for op in &ops {
+        let payload = payload_of(op);
+        for (_, uid) in payload.remote_uids {
+            requeued.push((uid, payload.target_folder_id.clone()));
+        }
+    }
+    requeued.sort();
+    assert_eq!(requeued, [(7, Some(work)), (8, Some(format!("{a}:inbox")))], "{report:?}");
+}
+#[test]
+fn handoff_review_superseded() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let t = inbox_message(&db, &a, 7, "test");
+    let archive = act(&db, &t, "archive").remove(0);
+    db.mark_op_for_review(&archive.op_id, crate::mail::imap::MOVE_TARGET_UNCLEAR).unwrap();
+    let trash = act(&db, &t, "trash").remove(0);
+    assert_eq!(db.list_due_pending_ops(&a).unwrap().len(), 1);
+    db.complete_pending_op(&trash.op_id).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    let mut m = source(&a, &format!("{a}:trash"), 10, "test-7");
+    m.is_trash = true;
+    m.in_inbox = false;
+    db.upsert_message(m).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "TRASH", "Archive"], &["inbox", "trash", "archive"]).unwrap();
+    assert_eq!(db.sync_review_items().unwrap().len(), 0);
+}
+fn check_dismiss_action(action: &str, reason: &str) {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let t = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &t, action).remove(0);
+    db.mark_op_for_review(&op.op_id, reason).unwrap();
+    let pull =
+        || db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[], &[(7, (true, false, false, false))], &[]).unwrap();
+    pull();
+    db.dismiss_review_op(&op.op_id).unwrap();
+    pull();
+    let s = db.get_thread_detail(&t).unwrap().unwrap().summary;
+    assert_eq!(
+        listed(&db, &a, "inbox", None),
+        [t],
+        "archive {} spam {} trash {}",
+        s.is_archived,
+        s.is_spam,
+        s.is_trash
+    );
+}
+#[test]
+fn handoff_dismissal_reconciles_physical_membership() {
+    use crate::mail::imap;
+    for action in ["archive", "trash", "spam"] {
+        for reason in [imap::MOVE_TARGET_UNCLEAR, imap::MOVE_UNSUPPORTED, imap::MOVE_OUTCOME_UNKNOWN] {
+            check_dismiss_action(action, reason);
+        }
+    }
+}
+#[test]
+fn handoff_unique_batch_preserves_followups_and_ignores_preexisting_copy() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let archive = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    db.set_folder_sync_info(&a, "Archive", 20, 30).unwrap();
+    let thread = inbox_message(&db, &a, 7, "follow");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    act(&db, &thread, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    for uid in [12, 31] {
+        let mut mail = source(&a, &archive, 20, "follow-7");
+        mail.id = format!("{archive}:imap:20:{uid}");
+        mail.provider_msg_id = Some(mail.id.clone());
+        mail.remote_uid = Some(uid);
+        mail.in_inbox = false;
+        db.upsert_received_messages_batch(vec![(mail, None)]).unwrap();
+        assert_eq!(payload_of(&db.list_due_pending_ops(&a).unwrap()[0]).remote_uids, [("INBOX".into(), 7)]);
+    }
+    db.finish_imap_folder(&archive, 20, 32, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&archive).unwrap();
+    let payload = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    assert_eq!(payload.remote_uids, [("Archive".into(), 31)]);
+    assert_eq!(payload.uid_validities["Archive"], 20);
+    assert_eq!(db.imap_message_count(&format!("{a}:inbox"), 10).unwrap(), 0);
+    assert_eq!(listed(&db, &a, "starred", None), [thread]);
+}
+
+#[test]
+fn handoff_duplicate_message_ids_in_separate_fetches() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    db.set_folder_sync_info(&a, "Archive", 10, 30).unwrap();
+    let t = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    act(&db, &t, "star");
+    for uid in [31, 32] {
+        let mut m = source(&a, &folder, 10, "test-7");
+        m.id = format!("{folder}:imap:10:{uid}");
+        m.remote_uid = Some(uid);
+        m.provider_msg_id = Some(m.id.clone());
+        m.in_inbox = false;
+        db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+    }
+    db.finish_imap_folder(&folder, 10, 33, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    let payload = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    assert_eq!(payload.remote_uids, [("INBOX".to_string(), 7)]);
+}
+
+#[tokio::test]
+async fn handoff_duplicate_batch() {
+    check_duplicate_batch(false).await;
+    check_duplicate_batch(true).await;
+}
+
+async fn check_duplicate_batch(synthetic: bool) {
+    let mut results = Vec::new();
+    for order in [[31, 32], [32, 31]] {
+        let db = Database::open_in_memory().unwrap();
+        let acct = own_account(&db, "dupe", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &acct.id;
+        let mut mail = source(a, &format!("{a}:inbox"), 10, "test-7");
+        if synthetic {
+            mail.rfc_message_id = format!("<{}@waftmail.local>", mail.id);
+        }
+        let t = db.upsert_message(mail).unwrap();
+        act(&db, &t, "archive");
+        let (stream, server) = restore_server_with_receipts(&[], &[], Some(30));
+        let mut session = Some(archive_session(stream).await);
+        crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await.unwrap();
+        drop(session);
+        let log = server.await.unwrap();
+        assert!(log.iter().any(|s| s.starts_with("UID MOVE 7 ")), "{log:?}");
+        let folder = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 6, None, None).unwrap();
+        act(&db, &t, "star");
+        let mut batch = Vec::new();
+        for uid in order {
+            let mut m = source(a, &folder, 10, "test-7");
+            m.id = format!("{folder}:imap:10:{uid}");
+            m.remote_uid = Some(uid);
+            m.provider_msg_id = Some(format!("{folder}:10:{uid}"));
+            m.in_inbox = false;
+            if synthetic {
+                m.rfc_message_id = format!("<{}@waftmail.local>", m.id);
+            }
+            batch.push((m, None));
+        }
+        db.upsert_received_messages_batch(batch).unwrap();
+        db.finish_imap_folder(&folder, 10, 33, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&folder).unwrap();
+        let (stream, server) = restore_server_finding(&["31 32"]);
+        let mut session = Some(archive_session(stream).await);
+        let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        results.push(server.await.unwrap().into_iter().filter(|s| s.starts_with("UID STORE ")).collect::<Vec<_>>());
+    }
+    assert!(results.iter().all(Vec::is_empty), "{results:?}");
+}
+#[tokio::test]
+async fn handoff_older_trash_on_failed_delete() {
+    let db = Database::open_in_memory().unwrap();
+    let acct = own_account(&db, "restore", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &acct.id;
+    let t = inbox_message(&db, a, 7, "test");
+    db.upsert_catalog_folder(a, "Deleted Messages", "Deleted Messages", "trash", None, 6, None, None).unwrap();
+    db.set_folder_sync_info(a, "Deleted Messages", 10, 30).unwrap();
+    let op = act(&db, &t, "trash").remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_TARGET_UNCLEAR).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[], &[(7, (true, false, false, false))], &[]).unwrap();
+    act(&db, &t, "restore");
+    let (stream, server) = restore_server_finding(&["12"]);
+    let mut session = Some(archive_session(stream).await);
+    let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let log = server.await.unwrap();
+    assert!(!log.iter().any(|s| s.starts_with("UID MOVE 12 ")), "{log:?}");
+}
+#[test]
+fn handoff_confirmed_pull_and_star() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 6, None, None).unwrap();
+    db.set_folder_sync_info(&a, "Archive", 10, 30).unwrap();
+    let t = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &t, "archive").remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::CHANGED_FOLDER).unwrap();
+    act(&db, &t, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    let mut m = source(&a, &folder, 10, "test-7");
+    m.id = format!("{folder}:imap:10:31");
+    m.remote_uid = Some(31);
+    m.provider_msg_id = Some(format!("{folder}:10:31"));
+    m.in_inbox = false;
+    db.upsert_message(m).unwrap();
+    db.finish_imap_folder(&folder, 10, 32, &[], &[], &[]).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "Archive"], &["inbox", "archive"]).unwrap();
+    assert_eq!(db.sync_review_items().unwrap().len(), 0);
+    let ops = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(payload_of(&ops[0]).remote_uids, [("Archive".to_owned(), 31)]);
+}
+
+#[test]
+fn handoff_dismiss_reverse_moves() {
+    for (role, action) in [("spam", "notSpam"), ("trash", "restore"), ("archive", "unarchive")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = format!("{a}:{role}");
+        let mut m = source(&a, &folder, 10, "test");
+        m.in_inbox = false;
+        m.is_trash = role == "trash";
+        m.is_spam = role == "spam";
+        let t = db.upsert_message(m).unwrap();
+        let pull = || {
+            db.finish_imap_folder(&folder, 10, 8, &[], &[(7, (true, false, false, false))], &[])
+                .unwrap()
+        };
+        pull();
+        assert_eq!(listed(&db, &a, role, None), [t.clone()]);
+        let op = act(&db, &t, action).remove(0);
+        db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED)
+            .unwrap();
+        db.dismiss_review_op(&op.op_id).unwrap();
+        pull();
+        assert_eq!(
+            listed(&db, &a, role, None),
+            [t],
+            "inbox={:?}",
+            listed(&db, &a, "inbox", None)
+        );
+    }
+}
+
+#[test]
+fn handoff_dismiss_moves() {
+    for sent in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+        let work = db
+            .upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None)
+            .unwrap();
+        let t = inbox_message(&db, &a, 7, "test");
+        let target = if sent { format!("{a}:sent") } else { work.clone() };
+        let op = db
+            .mutate_threads(&location_request(&t, "move", Some(&target)))
+            .unwrap()
+            .remove(0);
+        db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED)
+            .unwrap();
+        db.dismiss_review_op(&op.op_id).unwrap();
+        db.finish_imap_folder(
+            &format!("{a}:inbox"),
+            10,
+            8,
+            &[],
+            &[(7, (true, false, false, false))],
+            &[],
+        )
+        .unwrap();
+        assert!(listed(&db, &a, "sent", None).is_empty());
+        assert_eq!(
+            listed(&db, &a, "inbox", None),
+            [t],
+            "work={:?} archive={:?}",
+            listed(&db, &a, "label", Some(&work)),
+            listed(&db, &a, "archive", None)
+        );
+    }
+}
+
+#[test]
+fn handoff_trash_review_late() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let t = inbox_message(&db, &a, 7, "parent");
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let trash = act(&db, &t, "trash").remove(0);
+    db.mark_op_for_review(&trash.op_id, crate::mail::imap::MOVED_UID_MISSING)
+        .unwrap();
+    act(&db, &t, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7], &[], &[])
+        .unwrap();
+    let mut parent = source(&a, &format!("{a}:archive"), 10, "parent-7");
+    parent.in_inbox = false;
+    parent.remote_uid = Some(41);
+    assert_eq!(db.upsert_message(parent).unwrap(), t);
+    db.finish_imap_folder(&format!("{a}:archive"), 10, 42, &[], &[], &[])
+        .unwrap();
+    db.finish_folder_moves(&format!("{a}:archive")).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE", "TRASH"], &["inbox", "archive", "trash"])
+        .unwrap();
+    let reviews = db.sync_review_items().unwrap();
+    assert!(reviews.is_empty());
+    assert_eq!(db.list_due_pending_ops(&a).unwrap().len(), 2);
+}
+
+#[test]
+fn handoff_multi_review() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let t = inbox_message(&db, &a, 7, "test");
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.remote_uid = Some(8);
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.in_reply_to = "<test-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply).unwrap(), t);
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let back = act(&db, &t, "unarchive").remove(0);
+    assert_eq!(payload_of(&back).remote_uids.len(), 2);
+    db.mark_op_for_review(&back.op_id, crate::mail::imap::ARCHIVED_NOT_FOUND)
+        .unwrap();
+    act(&db, &t, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7, 8], &[], &[])
+        .unwrap();
+    let folder = format!("{a}:archive");
+    for (uid, name) in [(41, "test-7"), (42, "reply")] {
+        let mut m = source(&a, &folder, 10, name);
+        if uid == 42 {
+            m.in_reply_to = "<test-7@example.invalid>".into();
+        }
+        m.in_inbox = false;
+        m.remote_uid = Some(uid);
+        m.id = format!("{folder}:imap:10:{uid}");
+        m.provider_msg_id = Some(format!("{folder}:10:{uid}"));
+        db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+        if uid == 41 {
+            db.finish_imap_folder(&folder, 10, 42, &[], &[], &[]).unwrap();
+            db.finish_folder_moves(&folder).unwrap();
+            assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+            assert_eq!(db.sync_review_items().unwrap().len(), 1);
+        }
+    }
+    db.finish_imap_folder(&folder, 10, 43, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+        .unwrap();
+    let reviews = db.sync_review_items().unwrap();
+    let due = db.list_due_pending_ops(&a).unwrap();
+
+    assert!(reviews.is_empty());
+    assert_eq!(due.len(), 2);
+    for op in due {
+        let mut uids = payload_of(&op).remote_uids;
+        uids.sort();
+        assert_eq!(uids, [("ARCHIVE".into(), 41), ("ARCHIVE".into(), 42)]);
+    }
+    act(&db, &t, "unarchive");
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[0].op_id, back.op_id);
+}
+
+#[test]
+fn handoff_restore_repeatedly() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let work = db
+        .upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None)
+        .unwrap();
+    let mut mail = source(&a, &work, 10, "parent");
+    mail.in_inbox = false;
+    let t = db.upsert_message(mail).unwrap();
+    for action in ["moveToInbox", "trash", "restore", "trash", "restore"] {
+        let op = act(&db, &t, action).remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    assert_eq!(listed(&db, &a, "inbox", None), [t]);
+}
+
+#[test]
+fn handoff_mixed_archive_fallback() {
+    for missing in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let work = db
+            .upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None)
+            .unwrap();
+        let original = if missing { format!("{a}:archive") } else { work.clone() };
+        let mut archived = source(&a, &original, 10, "archived");
+        archived.in_inbox = false;
+        archived.date = 1;
+        let thread = db.upsert_message(archived.clone()).unwrap();
+        let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+        reply.date = 2;
+        reply.in_reply_to = "<archived@example.invalid>".into();
+        assert_eq!(db.upsert_message(reply.clone()).unwrap(), thread);
+        let op = act(&db, &thread, "archive").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[])
+            .unwrap();
+        db.finish_imap_folder(&work, 10, 8, &[7], &[], &[]).unwrap();
+        archived.folder_id = format!("{a}:archive");
+        archived.id = format!("{a}:archive:10:41");
+        archived.provider_msg_id = Some(archived.id.clone());
+        archived.remote_uid = Some(41);
+        let current = if missing {
+            thread.clone()
+        } else {
+            db.upsert_message(archived).unwrap()
+        };
+        reply.folder_id = format!("{a}:archive");
+        reply.id = format!("{a}:archive:10:42");
+        reply.provider_msg_id = Some(reply.id.clone());
+        reply.in_inbox = false;
+        reply.remote_uid = Some(42);
+        assert_eq!(db.upsert_message(reply).unwrap(), current);
+        db.finish_imap_folder(&format!("{a}:archive"), 10, 43, &[], &[], &[])
+            .unwrap();
+        db.finish_folder_moves(&format!("{a}:archive")).unwrap();
+        db.reconcile_imap_folders(&a, &["INBOX", "ARCHIVE"]).unwrap();
+        let (ops, report) = db
+            .mutate_with_report(&location_request(&current, "unarchive", None), Some(false), None)
+            .unwrap();
+        assert!(report.fallback.contains("inbox"));
+        let mut uids: Vec<_> = ops.iter().flat_map(|op| payload_of(op).remote_uids).collect();
+        uids.sort();
+        assert_eq!(uids, [("ARCHIVE".into(), if missing { 7 } else { 41 }), ("ARCHIVE".into(), 42)]);
+        assert_eq!(listed(&db, &a, "inbox", None), [current]);
+        assert!(listed(&db, &a, "archive", None).is_empty());
+    }
+}
+
+#[test]
+fn handoff_review_rejects_historical_copy() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db
+        .upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 6, None, None)
+        .unwrap();
+    db.set_folder_sync_info(&a, "Archive", 10, 30).unwrap();
+    let t = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &t, "archive").remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::CHANGED_FOLDER)
+        .unwrap();
+    act(&db, &t, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[])
+        .unwrap();
+    let mut m = source(&a, &folder, 10, "test-7");
+    m.id = format!("{folder}:imap:10:12");
+    m.remote_uid = Some(12);
+    m.provider_msg_id = Some(format!("{folder}:10:12"));
+    m.in_inbox = false;
+    db.upsert_message(m).unwrap();
+    db.finish_imap_folder(&folder, 10, 32, &[], &[], &[]).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "Archive"], &["inbox", "archive"])
+        .unwrap();
+
+    let ops = db.list_due_pending_ops(&a).unwrap();
+    assert!(ops.is_empty());
+    assert_eq!(db.sync_review_items().unwrap().len(), 1);
+    db.dismiss_review_op(&op.op_id).unwrap();
+    assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    for _ in 0..2 {
+        db.reconcile_imap_returns(&a, &["INBOX", "Archive"], &["inbox", "archive"]).unwrap();
+        assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    }
+    assert_eq!(db.sync_review_items().unwrap()[0].action, "star");
+    // Once the stale copy disappears and a unique new UID is confirmed,
+    // the queued star can run without repeating the dismissed archive.
+    let mut m = source(&a, &folder, 10, "test-7");
+    m.id = format!("{folder}:imap:10:32");
+    m.remote_uid = Some(32);
+    m.provider_msg_id = Some(format!("{folder}:10:32"));
+    m.in_inbox = false;
+    db.upsert_message(m).unwrap();
+    db.finish_imap_folder(&folder, 10, 33, &[12], &[], &[]).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "Archive"], &["inbox", "archive"]).unwrap();
+    assert!(db.sync_review_items().unwrap().is_empty());
+    let ops = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(payload_of(&ops[0]).action, "star");
+    assert_eq!(payload_of(&ops[0]).remote_uids, [("Archive".into(), 32)]);
+}
+
+#[tokio::test]
+async fn handoff_deleted_target_dismiss() {
+    let db = Database::open_in_memory().unwrap();
+    let acct = own_account(&db, "deleted", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &acct.id;
+    db.set_folder_sync_info(a, "INBOX", 10, 8).unwrap();
+    let work = db
+        .upsert_catalog_folder(a, "Work", "Work", "label", None, 20, None, None)
+        .unwrap();
+    let t = inbox_message(&db, a, 7, "parent");
+    let op = db
+        .mutate_threads(&location_request(&t, "move", Some(&work)))
+        .unwrap()
+        .remove(0);
+    db.reconcile_imap_folders(a, &["INBOX"]).unwrap();
+    let (stream, server) = restore_server_finding(&[""]);
+    let mut session = Some(archive_session(stream).await);
+    let err = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let log = server.await.unwrap();
+    assert_eq!(db.sync_review_items().unwrap().len(), 1, "{err:?}");
+    db.dismiss_review_op(&op.op_id).unwrap();
+    db.finish_imap_folder(
+        &format!("{a}:inbox"),
+        10,
+        8,
+        &[],
+        &[(7, (true, false, false, false))],
+        &[],
+    )
+    .unwrap();
+    db.reconcile_imap_returns(a, &["INBOX"], &["inbox"]).unwrap();
+    assert_eq!(listed(&db, a, "inbox", None), [t], "err={err:?} log={log:?}");
+}
+
+#[test]
+fn handoff_first_pull_dismiss_before_checkpoint() {
+    for previous in [0, 9] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let folder = format!("{a}:inbox");
+        if previous != 0 {
+            db.set_folder_sync_info(&a, "INBOX", previous, 10).unwrap();
+            db.upsert_message(source(&a, &folder, previous, "old-mail")).unwrap();
+        }
+        let mut m = source(&a, &folder, 10, "partial");
+        m.id = format!("{folder}:imap:10:7");
+        m.provider_msg_id = Some(m.id.clone());
+        db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+        assert_eq!(db.get_folder_sync_info(&a, "INBOX").unwrap().0, previous);
+        let thread = listed(&db, &a, "inbox", None).into_iter().find(|t| t.ends_with(":imap:10:7")).unwrap();
+        let op = act(&db, &thread, "archive").remove(0);
+        db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+        db.dismiss_review_op(&op.op_id).unwrap();
+        db.reconcile_imap_returns(&a, &["ARCHIVE"], &["archive"]).unwrap();
+        db.finish_imap_folder(&folder, 10, 8, &[], &[(7, (true, false, false, false))], &[]).unwrap();
+        assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+        assert!(listed(&db, &a, "archive", None).is_empty());
+    }
+}
+
+#[test]
+fn handoff_later_single_move_only_protects_that_message() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "parent");
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.remote_uid = Some(8);
+    reply.in_reply_to = "<parent-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply.clone()).unwrap(), thread);
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    let token = db.move_with_undo(&location_request(&thread, "archive", None), false).unwrap();
+    let op = db.finish_move(&token).remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+    db.set_message_spam(&reply.id, true).unwrap().unwrap();
+    db.dismiss_review_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[], &[], &[]).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE", "SPAM"], &["inbox", "archive", "spam"]).unwrap();
+    assert_eq!(listed(&db, &a, "spam", None), [thread.clone()]);
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn handoff_single_moves_together_supersede_a_thread_review() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "parent");
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.remote_uid = Some(8);
+    reply.in_reply_to = "<parent-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply.clone()).unwrap(), thread);
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    let archive = act(&db, &thread, "archive").remove(0);
+    db.mark_op_for_review(&archive.op_id, crate::mail::imap::ARCHIVE_UNCONFIRMED).unwrap();
+    let spam = format!("{a}:spam");
+    db.finish_imap_folder(&spam, 10, 31, &[], &[], &[]).unwrap();
+    for (id, uid) in [(format!("{a}:inbox:10:7"), 31), (reply.id, 32)] {
+        let op = db.set_message_spam(&id, true).unwrap().unwrap();
+        confirm_test_move(&db, &a, &op, &spam, uid);
+        assert_eq!(db.sync_review_items().unwrap().len(), usize::from(uid == 31));
+    }
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7, 8], &[], &[]).unwrap();
+    for (uid, subject) in [(31, "parent-7"), (32, "reply")] {
+        let mut mail = source(&a, &spam, 10, subject);
+        if uid == 32 { mail.in_reply_to = "<parent-7@example.invalid>".into(); }
+        mail.remote_uid = Some(uid);
+        mail.id = format!("{spam}:imap:10:{uid}");
+        mail.provider_msg_id = Some(mail.id.clone());
+        mail.is_spam = true;
+        mail.in_inbox = false;
+        db.upsert_received_messages_batch(vec![(mail, None)]).unwrap();
+    }
+    db.finish_imap_folder(&spam, 10, 33, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&spam).unwrap();
+    let dest = db.remote_folder(&a, &spam).unwrap().unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE", &dest], &["inbox", "archive", "spam"]).unwrap();
+    db.mutate_with_report(&location_request(&thread, "star", None), Some(true), None).unwrap();
+    assert_eq!(db.list_due_pending_ops(&a).unwrap().len(), 1);
+    assert!(db.sync_review_items().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn handoff_disconnect_after_second_move_before_first_fetch() {
+    let db = Database::open_in_memory().unwrap();
+    let acct = own_account(&db, "chain", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &acct.id;
+    let inbox = format!("{a}:inbox");
+    let archive = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 6, None, None).unwrap();
+    let projects = db.upsert_catalog_folder(a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    db.set_folder_sync_info(a, "INBOX", 10, 8).unwrap();
+    db.set_folder_sync_info(a, "Archive", 10, 30).unwrap();
+    db.set_folder_sync_info(a, "Projects", 10, 50).unwrap();
+    let thread = inbox_message(&db, a, 7, "test");
+    act(&db, &thread, "archive");
+    let filed = db.mutate_threads(&location_request(&thread, "move", Some(&projects))).unwrap().remove(0);
+    act(&db, &thread, "star");
+    let (stream, server) = restore_server_with_receipts(&["31"], &["10 7 31", "disconnect"], Some(30));
+    let mut session = Some(archive_session(stream).await);
+    let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let log = server.await.unwrap();
+    assert!(log.iter().any(|s| s == r#"UID MOVE 31 "Projects""#));
+    assert_eq!(db.sync_review_items().unwrap().len(), 1);
+    db.dismiss_review_op(&filed.op_id).unwrap();
+    db.finish_imap_folder(&inbox, 10, 8, &[7], &[], &[]).unwrap();
+    let mut mail = source(a, &projects, 10, "test-7");
+    mail.in_inbox = false;
+    mail.remote_uid = Some(51);
+    mail.id = format!("{projects}:imap:10:51");
+    mail.provider_msg_id = Some(mail.id.clone());
+    db.upsert_received_messages_batch(vec![(mail, None)]).unwrap();
+    for _ in 0..5 {
+        db.finish_imap_folder(&archive, 10, 32, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&archive).unwrap();
+        db.finish_imap_folder(&projects, 10, 52, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&projects).unwrap();
+        db.reconcile_imap_returns(a, &["INBOX", "Archive", "Projects"], &["inbox", "archive", "label"]).unwrap();
+    }
+    assert_eq!(db.imap_message_count(&inbox, 10).unwrap(), 0);
+    assert!(db.sync_review_items().unwrap().is_empty());
+    let due = db.list_due_pending_ops(a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).remote_uids, [("Projects".into(), 51)]);
+}
+
+#[test]
+fn handoff_dismiss_recovers_active_snooze() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "parent");
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    act(&db, &thread, "snooze");
+    assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
+    let token = db.move_with_undo(&location_request(&thread, "trash", None), false).unwrap();
+    let op = db.finish_move(&token).remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+    db.dismiss_review_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[], &[], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
+
+    let first = act(&db, &thread, "trash").remove(0);
+    db.mark_op_for_review(&first.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+    let second = act(&db, &thread, "archive").remove(0);
+    db.mark_op_for_review(&second.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+    db.dismiss_review_op(&first.op_id).unwrap();
+    db.dismiss_review_op(&second.op_id).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE", "TRASH"], &["inbox", "archive", "trash"]).unwrap();
+    assert_eq!(listed(&db, &a, "snoozed", None), [thread.clone()]);
+
+    let op = act(&db, &thread, "archive").remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+    act(&db, &thread, "unsnooze");
+    db.dismiss_review_op(&op.op_id).unwrap();
+    assert!(listed(&db, &a, "snoozed", None).is_empty());
+    assert_eq!(listed(&db, &a, "inbox", None), [thread]);
+}
+
+#[test]
+fn handoff_legacy_trash_origin_survives_schema_upgrade() {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
+    let a = account(&db);
+    let work = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let mut mail = source(&a, &work, 10, "filed");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "trash");
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    for column in ["target_folder_id", "target_epoch", "target_uid", "min_uid"] {
+        raw.execute_batch(&format!("ALTER TABLE trash_origins DROP COLUMN {column}")).unwrap();
+    }
+    drop(raw);
+    let db = Database::open(&path).unwrap();
+    let restored = act(&db, &thread, "restore");
+    assert_eq!(payload_of(&restored[0]).target_folder_id, Some(work));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn handoff_source_epoch_reset_keeps_confirmed_destination() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    db.set_folder_sync_info(&a, "INBOX", 10, 8).unwrap();
+    let thread = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &thread, "archive").remove(0);
+    let mut receipt = crate::mail::imap::MoveReceipt { epoch: 10, next: 30, ..Default::default() };
+    receipt.mapped.insert(("INBOX".into(), 7), (10, 31));
+    assert!(db.claim_imap_move(&a, &op.op_id, "ARCHIVE", &receipt).unwrap());
+    db.complete_with_receipt(&op.op_id, &receipt).unwrap();
+    act(&db, &thread, "star");
+    db.finish_imap_folder(&format!("{a}:inbox"), 11, 1, &[], &[], &[]).unwrap();
+    let folder = format!("{a}:archive");
+    let mut m = source(&a, &folder, 10, "test-7");
+    m.in_inbox = false;
+    m.remote_uid = Some(31);
+    m.id = format!("{folder}:imap:10:31");
+    m.provider_msg_id = Some(m.id.clone());
+    db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+    db.finish_imap_folder(&folder, 10, 32, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    let flag = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    assert_eq!(flag.remote_uids, [("ARCHIVE".into(), 31)]);
+    assert_eq!(flag.uid_validities["ARCHIVE"], 10);
+}
+
+#[tokio::test]
+async fn handoff_trash_identity_excludes_older_mail_after_sync() {
+    for (away, back, nested) in [
+        ("trash", "restore", false), ("trash", "restore", true),
+        ("spam", "notSpam", false), ("spam", "notSpam", true), ("archive", "unarchive", false),
+    ] {
+        check_return_identity(away, back, nested).await;
+    }
+}
+
+async fn check_return_identity(away: &str, back: &str, nested: bool) {
+    // Also exercise the old thread id after the transient source was retired.
+    for (include_new, duplicate, copyuid, missed) in [
+        (false, true, true, 0), (true, true, true, 0), (true, false, true, 0),
+        (false, true, true, 2), (true, true, true, 2), (false, true, false, 2), (true, true, false, 2),
+    ] {
+        if !duplicate && (nested || away != "trash") { continue; }
+        let db = Database::open_in_memory().unwrap();
+        let acct = own_account(&db, "trash-sync", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &acct.id;
+        let destination = format!("{a}:{away}");
+        let origin = if nested {
+            format!("{a}:archive")
+        } else {
+            db.upsert_catalog_folder(a, "Projects", "Projects", "label", None, 20, None, None).unwrap()
+        };
+        let src = db.remote_folder(a, &origin).unwrap().unwrap();
+        let mut filed = source(a, &origin, 10, "filed");
+        filed.in_inbox = false;
+        if !duplicate {
+            filed.in_reply_to = "<old_parent@example.invalid>".into();
+        }
+        let before = db.upsert_message(filed.clone()).unwrap();
+        db.finish_imap_folder(&origin, 10, 8, &[], &[], &[]).unwrap();
+        db.finish_imap_folder(&destination, 10, 30, &[], &[], &[]).unwrap();
+        let token = db.move_with_undo(&location_request(&before, away, None), false).unwrap();
+        let op = db.finish_move(&token).remove(0);
+        let mut receipt = crate::mail::imap::MoveReceipt { epoch: 10, next: 30, ..Default::default() };
+        if copyuid {
+            receipt.mapped.insert((src.clone(), 7), (10, 31));
+        }
+        let name = db.remote_folder(a, &destination).unwrap().unwrap();
+        assert!(db.claim_imap_move(a, &op.op_id, &name, &receipt).unwrap());
+        db.complete_with_receipt(&op.op_id, &receipt).unwrap();
+        db.finish_imap_folder(&origin, 10, 8, &[7], &[], &[]).unwrap();
+        for _ in 0..missed {
+            db.finish_imap_folder(&destination, 10, 30, &[], &[], &[]).unwrap();
+            db.finish_folder_moves(&destination).unwrap();
+        }
+        let older = source(a, &destination, 10, if duplicate { "filed" } else { "old_parent" });
+        for (uid, mut copy) in [(12, older), (31, filed)] {
+            if uid == 31 && !include_new { break; }
+            copy.folder_id = destination.clone();
+            copy.id = format!("{destination}:imap:10:{uid}");
+            copy.provider_msg_id = Some(copy.id.clone());
+            copy.remote_uid = Some(uid);
+            copy.is_trash = away == "trash";
+            copy.is_spam = away == "spam";
+            copy.in_inbox = false;
+            db.upsert_received_messages_batch(vec![(copy, None)]).unwrap();
+        }
+        db.finish_imap_folder(&destination, 10, 32, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&destination).unwrap();
+        db.reconcile_imap_returns(a, &[&src, &name], &[if nested { "archive" } else { "label" }, away]).unwrap();
+        let ops = match db.mutate_with_report(&location_request(&before, back, None), Some(away == "spam"), None) {
+            Ok((ops, _)) => ops,
+            Err(e) if !include_new && (e == crate::mail::imap::MOVED_UID_PENDING || e == "找不到原邮件") => Vec::new(),
+            Err(e) => panic!("{away} nested={nested} include_new={include_new}: {e}"),
+        };
+        assert!(ops.iter().all(|op| payload_of(op).remote_uids.iter().all(|(_, uid)| *uid != 12)),
+            "include_new={include_new}, copyuid={copyuid}, missed={missed}");
+        let (stream, server) = restore_server();
+        let mut session = Some(archive_session(stream).await);
+        let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let log = server.await.unwrap();
+        let moves: Vec<_> = log.iter().filter(|cmd| cmd.starts_with("UID MOVE")).map(String::as_str).collect();
+        let expected = if nested { r#"UID MOVE 31 "Archive""# } else { r#"UID MOVE 31 "Projects""# };
+        if include_new {
+            assert_eq!(moves, [expected], "{away} nested={nested} copyuid={copyuid} missed={missed}");
+        } else {
+            assert!(moves.iter().all(|cmd| *cmd == expected));
+        }
+    }
+}
+
+fn confirm_test_move(db: &Database, account: &str, op: &PendingOp, folder: &str, uid: u32) {
+    let dest = db.remote_folder(account, folder).unwrap().unwrap();
+    let mut receipt = crate::mail::imap::MoveReceipt { epoch: 10, next: uid, ..Default::default() };
+    let sources = payload_of(op).remote_uids;
+    assert_eq!(sources.len(), 1);
+    receipt.mapped.insert(sources[0].clone(), (10, uid));
+    assert!(db.claim_imap_move(account, &op.op_id, &dest, &receipt).unwrap());
+    db.complete_with_receipt(&op.op_id, &receipt).unwrap();
+}
+
+#[test]
+fn handoff_nested_return_refreshes_the_previous_receipt() {
+    for (away, back) in [("archive", "unarchive"), ("spam", "notSpam"), ("trash", "restore")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let work = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+        let mut mail = source(&a, &work, 10, "nested");
+        mail.in_inbox = false;
+        let mut thread = db.upsert_message(mail.clone()).unwrap();
+        db.finish_imap_folder(&work, 10, 8, &[], &[], &[]).unwrap();
+        let (via, undo) = if away == "trash" { ("spam", "notSpam") } else { ("trash", "restore") };
+        for (action, role, uid) in [(away, away, 31), (via, via, 51), (undo, away, 61)] {
+            let folder = format!("{a}:{role}");
+            let op = act(&db, &thread, action).remove(0);
+            assert_eq!(payload_of(&op).remote_uids[0].1, mail.remote_uid.unwrap(), "{away} {action}");
+            confirm_test_move(&db, &a, &op, &folder, uid);
+            db.finish_imap_folder(&mail.folder_id, 10, mail.remote_uid.unwrap() + 1,
+                &[mail.remote_uid.unwrap() as u32], &[], &[]).unwrap();
+            mail.id = format!("{folder}:imap:10:{uid}");
+            mail.folder_id = folder.clone();
+            mail.provider_msg_id = Some(mail.id.clone());
+            mail.remote_uid = Some(uid.into());
+            mail.is_trash = role == "trash";
+            mail.is_spam = role == "spam";
+            thread = db.upsert_message(mail.clone()).unwrap();
+            db.finish_imap_folder(&folder, 10, (uid + 1).into(), &[], &[], &[]).unwrap();
+            db.finish_folder_moves(&folder).unwrap();
+        }
+        let ops = act(&db, &thread, back);
+        assert_eq!(ops.len(), 1, "{away}");
+        let restored = payload_of(&ops[0]);
+        assert_eq!(restored.target_folder_id, Some(work), "{away}");
+        assert_eq!(restored.remote_uids[0].1, 61);
+    }
+}
+
+#[test]
+fn handoff_filing_refused_between_copyuid_and_fetch() {
+    for (role, back) in [("archive", "unarchive"), ("trash", "restore"), ("spam", "notSpam")] {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let work = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+        let projects = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 21, None, None).unwrap();
+        let mut mail = source(&a, &work, 10, "filing");
+        mail.in_inbox = false;
+        let thread = db.upsert_message(mail.clone()).unwrap();
+        db.finish_imap_folder(&work, 10, 8, &[], &[], &[]).unwrap();
+        let dest = format!("{a}:{role}");
+        confirm_test_move(&db, &a, &act(&db, &thread, role)[0], &dest, 41);
+        let filed = db.mutate_threads(&location_request(&thread, "move", Some(&projects))).unwrap().remove(0);
+        db.mark_op_for_review(&filed.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+        db.dismiss_review_op(&filed.op_id).unwrap();
+        mail.id = format!("{dest}:imap:10:41");
+        mail.folder_id = dest.clone();
+        mail.provider_msg_id = Some(mail.id.clone());
+        mail.remote_uid = Some(41);
+        mail.is_trash = role == "trash";
+        mail.is_spam = role == "spam";
+        let current = db.upsert_message(mail).unwrap();
+        db.finish_imap_folder(&dest, 10, 42, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&dest).unwrap();
+        db.finish_imap_folder(&work, 10, 8, &[7], &[], &[]).unwrap();
+        assert_eq!(listed(&db, &a, role, None), [current.clone()]);
+        assert_eq!(payload_of(&act(&db, &current, back)[0]).target_folder_id, Some(work));
+    }
+}
+
+fn handoff_retry_from_work(role: &str, back: &str, explicit_move: bool, reverse: Option<bool>) {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let work = db
+        .upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None)
+        .unwrap();
+    let mut m = source(&a, &work, 10, "parent");
+    m.in_inbox = false;
+    let t = db.upsert_message(m.clone()).unwrap();
+    db.finish_imap_folder(&work, 10, 8, &[], &[], &[]).unwrap();
+    let op = act(&db, &t, role).remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&work, 10, 8, &[7], &[], &[]).unwrap();
+    let folder = format!("{a}:{role}");
+    m.folder_id = folder.clone();
+    m.remote_uid = Some(41);
+    m.id = format!("{folder}:imap:10:41");
+    m.provider_msg_id = Some(m.id.clone());
+    m.is_trash = role == "trash";
+    m.is_spam = role == "spam";
+    let t = db.upsert_message(m).unwrap();
+    db.finish_imap_folder(&folder, 10, 42, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    let first = if explicit_move {
+        let other = db.upsert_catalog_folder(&a, "Other", "Other", "label", None, 21, None, None).unwrap();
+        let token = db.move_with_undo(&location_request(&t, "move", Some(&other)), false).unwrap();
+        db.finish_move(&token).remove(0)
+    } else {
+        let op = act(&db, &t, back).remove(0);
+        assert_eq!(payload_of(&op).target_folder_id.as_deref(), Some(work.as_str()));
+        op
+    };
+    db.mark_op_for_review(&first.op_id, crate::mail::imap::MOVE_UNSUPPORTED)
+        .unwrap();
+    if let Some(reverse) = reverse {
+        let third = db.upsert_catalog_folder(&a, "Third", "Third", "label", None, 22, None, None).unwrap();
+        let token = db.move_with_undo(&location_request(&t, "move", Some(&third)), false).unwrap();
+        let second = db.finish_move(&token).remove(0);
+        db.mark_op_for_review(&second.op_id, crate::mail::imap::MOVE_UNSUPPORTED).unwrap();
+        let order = if reverse { [second, first] } else { [first, second] };
+        for op in order { db.dismiss_review_op(&op.op_id).unwrap(); }
+        db.reconcile_imap_returns(&a, &["Work", "Other", "Third", "ARCHIVE"], &["label", "label", "label", "archive"]).unwrap();
+    } else {
+        db.dismiss_review_op(&first.op_id).unwrap();
+    }
+    assert!(db.sync_review_items().unwrap().is_empty());
+    db.finish_imap_folder(&folder, 10, 42, &[], &[(41, (true, false, false, false))], &[])
+        .unwrap();
+    assert_eq!(listed(&db, &a, role, None), [t.clone()]);
+    let (ops, report) = db
+        .mutate_with_report(&location_request(&t, back, None), Some(role == "spam"), None)
+        .unwrap();
+    assert_eq!(
+        payload_of(&ops[0]).target_folder_id,
+        Some(work),
+        "second target {report:?}"
+    );
+}
+
+#[test]
+fn handoff_retry_work_archive() {
+    handoff_retry_from_work("archive", "unarchive", false, None);
+    handoff_retry_from_work("archive", "unarchive", true, None);
+    handoff_retry_from_work("archive", "unarchive", true, Some(false));
+    handoff_retry_from_work("archive", "unarchive", true, Some(true));
+}
+
+#[test]
+fn handoff_retry_work_trash() {
+    handoff_retry_from_work("trash", "restore", false, None);
+}
+
+#[test]
+fn handoff_retry_work_spam() {
+    handoff_retry_from_work("spam", "notSpam", false, None);
+}
+
+#[tokio::test]
+async fn handoff_return_keeps_star_off_historical_copy() {
+    check_historical_return(false).await;
+    check_historical_return(true).await;
+}
+
+async fn check_historical_return(legacy: bool) {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
+    let acct = own_account(&db, "oldcopy", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = acct.id.clone();
+    db.set_folder_sync_info(&a, "INBOX", 10, 50).unwrap();
+    let t = inbox_message(&db, &a, 7, "test");
+    assert_eq!(db.get_folder_sync_info(&a, "INBOX").unwrap(), (10, 50));
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let back = act(&db, &t, "unarchive").remove(0);
+    db.mark_op_for_review(&back.op_id, crate::mail::imap::ARCHIVED_NOT_FOUND)
+        .unwrap();
+    act(&db, &t, "star");
+    if legacy {
+        rusqlite::Connection::open(&path).unwrap().execute(
+            "UPDATE pending_ops SET payload_json=json_remove(payload_json,'$.move_boundary') WHERE op_id=?1",
+            [&back.op_id],
+        ).unwrap();
+    }
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 50, &[7], &[], &[])
+        .unwrap();
+    let mut old = source(&a, &format!("{a}:inbox"), 10, "test-7");
+    old.remote_uid = Some(12);
+    old.id = format!("{a}:inbox:imap:10:12");
+    old.provider_msg_id = Some(old.id.clone());
+    db.upsert_received_messages_batch(vec![(old, None)]).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 50, &[], &[], &[])
+        .unwrap();
+    db.finish_imap_folder(&format!("{a}:archive"), 10, 31, &[], &[], &[])
+        .unwrap();
+    db.finish_folder_moves(&format!("{a}:archive")).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+        .unwrap();
+    let due = db.list_due_pending_ops(&a).unwrap();
+    let (stream, server) = restore_server_finding(&[""]);
+    let mut session = Some(archive_session(stream).await);
+    let result = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let log = server.await.unwrap();
+    let commands: Vec<_> = log.iter().filter(|s| s.starts_with("UID STORE")).collect();
+    assert!(
+        commands.is_empty(),
+        "legacy={legacy} commands={commands:?} result={result:?} due={}",
+        due.len()
+    );
+    assert_eq!(db.sync_review_items().unwrap().len(), 1);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+async fn handoff_epoch_pair(epoch: i64, split: bool, copyuid: bool) {
+    use crate::mail::{imap, sync::drain_pending_ops};
+    let db = Database::open_in_memory().unwrap();
+    let acct = own_account(&db, "epoch-pair", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = acct.id.clone();
+    let t = inbox_message(&db, &a, 7, "parent");
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.remote_uid = Some(8);
+    reply.in_reply_to = "<parent-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply).unwrap(), t);
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let back = act(&db, &t, "unarchive").remove(0);
+    assert_eq!(payload_of(&back).remote_uids.len(), 2);
+    let mut receipt = crate::mail::imap::MoveReceipt {
+        epoch: epoch as u32,
+        next: 30,
+        ..Default::default()
+    };
+    if copyuid {
+        receipt.mapped.insert(("INBOX".into(), 7), (epoch as u32, 31));
+        receipt.mapped.insert(("INBOX".into(), 8), (epoch as u32, 32));
+        assert!(db.claim_imap_move(&a, &back.op_id, "INBOX", &receipt).unwrap());
+    }
+    db.complete_with_receipt(&back.op_id, &receipt).unwrap();
+    let flag = act(&db, &t, "star").remove(0);
+    assert_eq!(payload_of(&flag).remote_uids.len(), 2);
+    let folder = format!("{a}:inbox");
+    for (uid, subject) in [(31, "parent-7"), (32, "reply")] {
+        let mut m = source(&a, &folder, epoch, subject);
+        if uid == 32 {
+            m.in_reply_to = "<parent-7@example.invalid>".into()
+        }
+        m.id = format!("{folder}:imap:{epoch}:{uid}");
+        m.provider_msg_id = Some(m.id.clone());
+        m.remote_uid = Some(uid);
+        db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+        if split && uid == 31 {
+            db.finish_imap_folder(&folder, epoch, 32, &[], &[], &[]).unwrap();
+            db.finish_folder_moves(&folder).unwrap();
+            let (stream, server) = move_server(&[""], &[], None, &[("INBOX", 11)], &[]);
+            let mut session = Some(archive_session(stream).await);
+            let result = drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+            drop(session);
+            assert_eq!(result.unwrap_err(), imap::MOVED_UID_PENDING);
+            assert!(!server.await.unwrap().iter().any(|cmd| cmd.starts_with("UID STORE")));
+        }
+    }
+    let vanished: &[u32] = if epoch == 10 { &[7, 8] } else { &[] };
+    let flags = [(31, (true, false, false, false))];
+    db.finish_imap_folder(&folder, epoch, 33, vanished, &flags, &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    assert!(db.imap_flags(&folder, epoch).unwrap()[&31].1);
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+        .unwrap();
+    let op = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    let mut uids = op.remote_uids;
+    uids.sort();
+    assert_eq!(
+        uids,
+        [("INBOX".to_string(), 31), ("INBOX".to_string(), 32)],
+        "epoch={:?} count={}",
+        op.uid_validities,
+        db.get_thread_detail(&t).unwrap().unwrap().messages.len()
+    );
+    assert_eq!(op.uid_validities["INBOX"], epoch);
+    assert!(op.rebound_uids.is_empty());
+    let versions: &[(&str, u32)] = if epoch == 11 { &[("INBOX", 11)] } else { &[] };
+    let (stream, server) = move_server(&[""], &[], None, versions, &[]);
+    let mut session = Some(archive_session(stream).await);
+    drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let log = server.await.unwrap();
+    let writes = log.iter().filter(|s| s.starts_with("UID STORE")).map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(writes, [r"UID STORE 31,32 +FLAGS.SILENT (\Flagged)"]);
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn handoff_epoch_new() {
+    handoff_epoch_pair(11, false, false).await;
+    handoff_epoch_pair(11, true, false).await;
+    handoff_epoch_pair(11, true, true).await;
+}
+
+#[tokio::test]
+async fn handoff_epoch_same() {
+    handoff_epoch_pair(10, false, false).await;
+}
+
+fn late_pair(rounds: i32, reverse: Option<(&str, &str)>) {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    db.set_folder_sync_info(&a, "INBOX", 10, 9).unwrap();
+    db.set_folder_sync_info(&a, "ARCHIVE", 10, 35).unwrap();
+    let t = inbox_message(&db, &a, 7, "test");
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.remote_uid = Some(8);
+    reply.id = format!("{a}:inbox:10:8");
+    reply.provider_msg_id = Some(reply.id.clone());
+    reply.in_reply_to = "<test-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply).unwrap(), t);
+    let op = act(&db, &t, "archive").remove(0);
+    assert!(db
+        .claim_imap_move(&a, &op.op_id, "ARCHIVE", &Default::default())
+        .unwrap());
+    let action = reverse.map_or("star", |(action, _)| action);
+    let flag = act(&db, &t, action).remove(0);
+    assert_eq!(payload_of(&flag).remote_uids.len(), 2);
+    db.dismiss_review_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7, 8], &[], &[])
+        .unwrap();
+    let folder = format!("{a}:archive");
+    for _ in 0..rounds {
+        db.finish_imap_folder(&folder, 10, 35, &[], &[], &[]).unwrap();
+        db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+            .unwrap();
+    }
+    assert_eq!(db.sync_review_items().unwrap().len(), usize::from(rounds >= 2));
+    for (uid, name) in [(41, "test-7"), (42, "reply")] {
+        let mut m = source(&a, &folder, 10, name);
+        if uid == 42 {
+            m.in_reply_to = "<test-7@example.invalid>".into();
+        }
+        m.in_inbox = false;
+        m.is_starred = action == "star";
+        m.is_unread = action != "read";
+        m.remote_uid = Some(uid);
+        m.id = format!("{folder}:imap:10:{uid}");
+        m.provider_msg_id = Some(format!("{folder}:10:{uid}"));
+        db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+        if let (41, Some((_, opposite))) = (uid, reverse) {
+            db.finish_imap_folder(&folder, 10, 42, &[], &[], &[]).unwrap();
+            db.finish_folder_moves(&folder).unwrap();
+            if rounds > 0 {
+                db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"]).unwrap();
+            }
+            let current = listed(&db, &a, "archive", None).remove(0);
+            let newer = act(&db, &current, opposite).remove(0);
+            assert_eq!(payload_of(&newer).remote_uids, [("ARCHIVE".into(), 41)]);
+            assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+        }
+    }
+    db.finish_imap_folder(&folder, 10, 43, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+        .unwrap();
+    for _ in 0..3 {
+        db.finish_imap_folder(&folder, 10, 43, &[], &[], &[]).unwrap();
+        db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"])
+            .unwrap();
+    }
+    let reviews = db.sync_review_items().unwrap();
+    let due = db.list_due_pending_ops(&a).unwrap();
+
+    assert!(reviews.is_empty());
+    assert_eq!(due.len(), 1 + usize::from(reverse.is_some()));
+    if let Some((_, opposite)) = reverse {
+        let flags = db.imap_flags(&folder, 10).unwrap();
+        if opposite == "unstar" {
+            assert!(!flags[&41].1);
+        } else {
+            assert!(flags[&41].0);
+        }
+        assert_eq!(payload_of(&due[1]).action, opposite);
+        assert_eq!(due[0].slot_key, due[1].slot_key);
+    }
+    let payload = payload_of(&due[0]);
+    assert_eq!(payload.action, action);
+    assert_eq!(listed(&db, &a, "archive", None), [payload.thread_id]);
+    let mut uids = payload.remote_uids;
+    uids.sort();
+    assert_eq!(uids, [("ARCHIVE".to_owned(), 41), ("ARCHIVE".to_owned(), 42)]);
+}
+
+#[test]
+fn handoff_dismiss_pair_one_round_late() {
+    late_pair(1, None);
+}
+
+#[test]
+fn handoff_dismiss_pair_two_rounds_late() {
+    late_pair(2, None);
+}
+
+#[test]
+fn handoff_partial_pull_preserves_newer_flags() {
+    late_pair(0, Some(("star", "unstar")));
+    late_pair(0, Some(("read", "unread")));
+    late_pair(1, Some(("star", "unstar")));
+    late_pair(2, Some(("read", "unread")));
+}
+
+#[test]
+fn handoff_partial_archive_pull_rejects_cached_copy() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db
+        .upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 6, None, None)
+        .unwrap();
+
+    let t = inbox_message(&db, &a, 7, "test");
+    inbox_message(&db, &a, 25, "parent");
+    let mut old = source(&a, &folder, 10, "test-7");
+    old.id = format!("{folder}:imap:10:12");
+    old.remote_uid = Some(12);
+    old.in_inbox = false;
+    old.provider_msg_id = Some(old.id.clone());
+    old.in_reply_to = "<parent-25@example.invalid>".into();
+    db.upsert_received_messages_batch(vec![(old, None)]).unwrap();
+    let op = act(&db, &t, "archive").remove(0);
+    assert_eq!(payload_of(&op).remote_uids.len(), 1);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::CHANGED_FOLDER)
+        .unwrap();
+    let star = act(&db, &t, "star").remove(0);
+    assert_eq!(payload_of(&star).remote_uids, [("INBOX".to_owned(), 7)]);
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[])
+        .unwrap();
+
+    db.finish_imap_folder(&folder, 10, 32, &[], &[], &[]).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "Archive"], &["inbox", "archive"])
+        .unwrap();
+
+    let ops = db.list_due_pending_ops(&a).unwrap();
+    assert!(ops.is_empty());
+    assert_eq!(db.sync_review_items().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn handoff_reverse_rejects_historical_copy() {
+    for complete in [true, false] {
+        check_reverse_copy(complete).await;
+    }
+}
+
+async fn check_reverse_copy(complete: bool) {
+    for (role, back, folder) in [("archive", "unarchive", "Archive"), ("spam", "notSpam", "Junk")] {
+        let db = Database::open_in_memory().unwrap();
+        let acct = own_account(&db, "restore", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &acct.id;
+        let t = inbox_message(&db, a, 7, "test");
+        let dest = db.upsert_catalog_folder(a, folder, folder, role, None, 6, None, None)
+            .unwrap();
+        if complete {
+            db.set_folder_sync_info(a, folder, 10, 30).unwrap();
+        } else {
+            inbox_message(&db, a, 25, "parent");
+            let mut old = source(a, &dest, 10, "test-7");
+            old.id = format!("{dest}:imap:10:12");
+            old.remote_uid = Some(12);
+            old.in_inbox = false;
+            old.is_spam = role == "spam";
+            old.provider_msg_id = Some(old.id.clone());
+            old.in_reply_to = "<parent-25@example.invalid>".into();
+            db.upsert_received_messages_batch(vec![(old, None)]).unwrap();
+        }
+        let op = act(&db, &t, role).remove(0);
+        db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_TARGET_UNCLEAR)
+            .unwrap();
+        db.finish_imap_folder(
+            &format!("{a}:inbox"),
+            10,
+            8,
+            &[],
+            &[(7, (true, false, false, false))],
+            &[],
+        )
+        .unwrap();
+        act(&db, &t, back);
+        let (stream, server) = restore_server_finding(&["12"]);
+        let mut session = Some(archive_session(stream).await);
+        let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let log = server.await.unwrap();
+        assert!(!log.iter().any(|s| s.starts_with("UID MOVE 12 ")), "{log:?}");
+    }
+}
+
+#[tokio::test]
+async fn handoff_dismiss_unknown_followup() {
+    let dir = scratch();
+    let path = dir.join("mail.sqlite");
+    let db = Database::open(&path).unwrap();
+    let acct = own_account(&db, "unknown", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &acct.id;
+    let folder = db
+        .upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 6, None, None)
+        .unwrap();
+    db.set_folder_sync_info(a, "INBOX", 10, 8).unwrap();
+    let t = inbox_message(&db, a, 7, "test");
+    let op = act(&db, &t, "archive").remove(0);
+    assert!(db.claim_imap_move(a, &op.op_id, "Archive", &Default::default()).unwrap());
+    act(&db, &t, "star");
+    assert!(db.list_due_pending_ops(a).unwrap().is_empty());
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    db.dismiss_review_op(&op.op_id).unwrap();
+    let (stream, server) = restore_server_finding(&["31"]);
+    let mut session = Some(archive_session(stream).await);
+    let _ = crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let commands = server.await.unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[])
+        .unwrap();
+    let mut m = source(a, &folder, 10, "test-7");
+    m.in_inbox = false;
+    m.remote_uid = Some(31);
+    m.id = format!("{folder}:imap:10:31");
+    m.provider_msg_id = Some(format!("{folder}:10:31"));
+    db.upsert_received_messages_batch(vec![(m, None)]).unwrap();
+    db.finish_imap_folder(&folder, 10, 32, &[], &[], &[]).unwrap();
+    db.finish_folder_moves(&folder).unwrap();
+    db.reconcile_imap_returns(a, &["INBOX", "Archive"], &["inbox", "archive"])
+        .unwrap();
+    let due = db.list_due_pending_ops(a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).remote_uids, [("Archive".into(), 31)]);
+    let (stream, server) = restore_server_finding(&["31"]);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &acct, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let writes = server.await.unwrap();
+    assert!(writes.iter().any(|cmd| cmd.starts_with("UID STORE 31 ")), "{writes:?}");
+    assert!(!writes.iter().any(|cmd| cmd.starts_with("UID MOVE ")), "{writes:?}");
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+    assert_eq!(listed(&db, a, "starred", None).len(), 1);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(!commands.iter().any(|s| s.starts_with("UID STORE 7 ")), "{commands:?}");
+}
+
+#[test]
+fn handoff_restore_after_inbox() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let label = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let mut mail = source(&a, &label, 10, "test");
+    mail.in_inbox = false;
+    let t = db.upsert_message(mail).unwrap();
+    let op = act(&db, &t, "moveToInbox").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    act(&db, &t, "trash");
+    let (ops, report) = db.mutate_with_report(&location_request(&t, "restore", None), Some(false), None).unwrap();
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(format!("{a}:inbox")), "{report:?}");
+    assert_eq!(listed(&db, &a, "inbox", None), [t]);
+    let folders = db.list_folders(Some(&a)).unwrap();
+    let total = |role: &str| folders.iter().find(|f| f.id == format!("{a}:{role}")).unwrap().total_count;
+    assert_eq!((total("inbox"), total("trash")), (1, 0));
+}
+#[test]
+fn handoff_late_uid_after_review() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let t = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &t, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let back = act(&db, &t, "unarchive").remove(0);
+    db.mark_op_for_review(&back.op_id, crate::mail::imap::ARCHIVED_NOT_FOUND).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    let mut next = source(&a, &format!("{a}:archive"), 10, "test");
+    next.in_inbox = false;
+    next.remote_uid = Some(41);
+    next.rfc_message_id = "<test-7@example.invalid>".into();
+    let t = db.upsert_message(next).unwrap();
+    db.reconcile_imap_returns(&a, &["INBOX", "ARCHIVE"], &["inbox", "archive"]).unwrap();
+    assert!(db.sync_review_items().unwrap().is_empty());
+    assert_eq!(db.list_due_pending_ops(&a).unwrap().len(), 1);
+    act(&db, &t, "unarchive");
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).remote_uids, [("ARCHIVE".into(), 41)]);
+}
+#[test]
+fn handoff_undo_rejoins_draft_sorted_before_parent() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "11111111-1111-1111-1111-111111111111", ProviderKind::CustomImap, AuthMethod::Password).id;
+    let thread = inbox_message(&db, &a, 7, "test");
+    reply_draft(&db, &a, &thread, "<test-7@example.invalid>");
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+    act(&db, &thread, "archive");
+    let token = db.move_with_undo(&location_request(&thread, "trash", None), false).unwrap();
+    db.undo_moves(&[token]).unwrap().unwrap();
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+}
+
+#[test]
+fn handoff_undo_filing_restores_prior_trash_history() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let label = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "test");
+    act(&db, &thread, "archive");
+    act(&db, &thread, "trash");
+    let token = db.move_with_undo(&location_request(&thread, "move", Some(&label)), false).unwrap();
+    db.undo_moves(&[token]).unwrap().unwrap();
+    assert_eq!(listed(&db, &a, "trash", None), [thread.clone()]);
+    let (_, report) = db.mutate_with_report(&location_request(&thread, "restore", None), Some(false), None).unwrap();
+    assert_eq!(report.restored, ["archive".to_string()].into(), "{report:?}");
+}
+
+#[test]
+fn handoff_removed_label_falls_back() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let label = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "test");
+    let op = db.mutate_threads(&location_request(&thread, "move", Some(&label))).unwrap().remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let trash = act(&db, &thread, "trash").remove(0);
+    db.complete_pending_op(&trash.op_id).unwrap();
+    let mut mail = source(&a, &format!("{a}:trash"), 10, "test");
+    mail.in_inbox = false;
+    mail.is_trash = true;
+    mail.rfc_message_id = "<test-7@example.invalid>".into();
+    let thread = db.upsert_message(mail).unwrap();
+    db.reconcile_imap_folders(&a, &["INBOX", "TRASH"]).unwrap();
+    let (_, report) = db.mutate_with_report(&location_request(&thread, "restore", None), Some(false), None).unwrap();
+    assert!(report.fallback.contains("inbox"));
+}
+
+#[test]
+fn handoff_review_flag_uid() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let archive = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let flag = act(&db, &thread, "star").remove(0);
+    db.mark_op_for_review(
+        &flag.op_id,
+        &format!("{}{}", crate::mail::sync::FLAG_RETRIES_EXHAUSTED, crate::mail::imap::MOVED_UID_MISSING),
+    )
+    .unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    db.finish_folder_moves(&archive).unwrap();
+    db.finish_folder_moves(&archive).unwrap();
+    let mut mail = source(&a, &archive, 10, "test");
+    mail.in_inbox = false;
+    mail.remote_uid = Some(41);
+    mail.rfc_message_id = "<test-7@example.invalid>".into();
+    assert_eq!(db.upsert_message(mail).unwrap(), thread);
+    assert!(db.retry_review_op(&flag.op_id).unwrap().is_some());
+    let payload = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    assert_eq!(payload.remote_uids, [("Archive".to_string(), 41)]);
+}
+
+#[test]
+fn handoff_review_late_return() {
+    for (away, back, name, review) in
+        [("spam", "notSpam", "Junk", false), ("spam", "notSpam", "Junk", true), ("trash", "restore", "TRASH", true)]
+    {
+        let db = Database::open_in_memory().unwrap();
+        let a = account(&db);
+        let thread = inbox_message(&db, &a, 7, "test");
+        let op = act(&db, &thread, away).remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        let back = act(&db, &thread, back).remove(0);
+        act(&db, &thread, "star");
+        if review {
+            db.mark_op_for_review(&back.op_id, crate::mail::imap::MOVED_UID_MISSING).unwrap();
+        } else {
+            db.fail_pending_op(&back.op_id, crate::mail::imap::MOVED_UID_PENDING).unwrap();
+        }
+        db.finish_imap_folder(&format!("{a}:inbox"), 10, 43, &[7], &[], &[]).unwrap();
+        let mut mail = source(&a, &format!("{a}:inbox"), 10, "test");
+        mail.remote_uid = Some(41);
+        mail.rfc_message_id = "<test-7@example.invalid>".into();
+        mail.id = format!("{a}:inbox:10:41");
+        mail.provider_msg_id = Some(mail.id.clone());
+        db.upsert_message(mail).unwrap();
+        db.reconcile_imap_returns(&a, &["INBOX", name], &["inbox", away]).unwrap();
+        assert_eq!(db.list_due_pending_ops(&a).unwrap().len(), 1, "reviews: {}", db.sync_review_items().unwrap().len());
+        assert_eq!(payload_of(&db.list_due_pending_ops(&a).unwrap()[0]).remote_uids, [("INBOX".into(), 41)]);
+    }
+}
+
+#[test]
+fn handoff_dismiss_ambiguous_archive() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.mark_op_for_review(&op.op_id, crate::mail::imap::MOVE_TARGET_UNCLEAR).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[], &[(7, (true, false, false, false))], &[]).unwrap();
+    db.dismiss_review_op(&op.op_id).unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[], &[(7, (true, false, false, false))], &[]).unwrap();
+    assert_eq!(listed(&db, &a, "inbox", None), [thread], "archive count: {}", listed(&db, &a, "archive", None).len());
+}
+
+#[tokio::test]
+async fn handoff_old_copy_when_search_lags() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "duplicate", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    let archive = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    let mut previous = source(a, &archive, 10, "test");
+    previous.in_inbox = false;
+    previous.remote_uid = Some(9);
+    previous.rfc_message_id = "<test-7@example.invalid>".into();
+    db.upsert_message(previous).unwrap();
+    db.set_folder_sync_info(a, "Archive", 10, 30).unwrap();
+    let thread = inbox_message(&db, a, 7, "test");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    act(&db, &thread, "star");
+    let (stream, server) = restore_server_finding(&["9", "9 31"]);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(commands.iter().any(|c| c.starts_with("UID STORE 31 ")), "{commands:?}");
+    assert!(!commands.iter().any(|c| c.starts_with("UID STORE 9 ")), "{commands:?}");
+}
+
+#[test]
+fn handoff_transient_failure_between_move_and_pull() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let archive = db.upsert_catalog_folder(&a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    let thread = inbox_message(&db, &a, 7, "test");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    let flag = act(&db, &thread, "star").remove(0);
+    db.fail_pending_op(&flag.op_id, "connection reset").unwrap();
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    let mut mail = source(&a, &archive, 10, "test");
+    mail.in_inbox = false;
+    mail.remote_uid = Some(41);
+    mail.rfc_message_id = "<test-7@example.invalid>".into();
+    db.upsert_message(mail).unwrap();
+    db.nudge_failed_flags(&a).unwrap();
+    let payload = payload_of(&db.list_due_pending_ops(&a).unwrap()[0]);
+    assert_eq!(payload.remote_uids, [("Archive".to_owned(), 41)]);
+}
+
+#[test]
+fn handoff_one_sibling_already_filed() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Work", "Work", "label", None, 20, None, None).unwrap();
+    let mut parent = source(&a, &folder, 10, "filed");
+    parent.in_inbox = false;
+    parent.date = 1;
+    let thread = db.upsert_message(parent).unwrap();
+    let mut reply = source(&a, &format!("{a}:inbox"), 10, "reply");
+    reply.in_reply_to = "<filed@example.invalid>".into();
+    assert_eq!(db.upsert_message(reply).unwrap(), thread);
+    let filed = db.mutate_threads(&location_request(&thread, "move", Some(&folder))).unwrap().remove(0);
+    db.complete_pending_op(&filed.op_id).unwrap();
+    act(&db, &thread, "trash");
+    let (ops, report) = db.mutate_with_report(&location_request(&thread, "restore", None), Some(false), None).unwrap();
+    assert_eq!(ops.len(), 1, "{report:?}");
+    assert_eq!(payload_of(&ops[0]).target_folder_id, Some(folder));
+}
+
+#[test]
+fn handoff_draft_rejoins_after_undo_trash() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let thread = inbox_message(&db, &a, 7, "test");
+    reply_draft(&db, &a, &thread, "<test-7@example.invalid>");
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+    act(&db, &thread, "archive");
+    let token = db.move_with_undo(&location_request(&thread, "trash", None), false).unwrap();
+    db.undo_moves(&[token]).unwrap().unwrap();
+    assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), 2);
+}
+
+#[tokio::test]
+async fn handoff_restart_uses_only_confirmed_server_uid() {
+    let cases: &[(&[&str], &[&str], bool)] = &[
+        (&["10 7 31"], &["9"], true),
+        (&["11 7 31"], &["31"], false),
+        (&[], &["31 32"], false),
+        (&[], &["33"], false), // HEADER search found a case-insensitive match only.
+        (&[], &["31"], true),
+    ];
+    for &(receipts, hits, expect_store) in cases {
+        let dir = scratch();
+        let path = dir.join("mail.sqlite");
+        let db = Database::open(&path).unwrap();
+        let account = own_account(&db, "restart", ProviderKind::CustomImap, AuthMethod::Password);
+        let thread = inbox_message(&db, &account.id, 7, "test");
+        act(&db, &thread, "archive");
+        let (stream, server) = restore_server_with_receipts(&[], receipts, Some(30));
+        let mut session = Some(archive_session(stream).await);
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        drop(session);
+        assert!(server.await.unwrap().iter().any(|cmd| cmd.starts_with("UID MOVE 7 ")));
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        act(&db, &thread, "star");
+        let (stream, server) = restore_server_finding(hits);
+        let mut session = Some(archive_session(stream).await);
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        let stores = commands.iter().filter(|c| c.starts_with("UID STORE ")).map(String::as_str).collect::<Vec<_>>();
+        if expect_store {
+            result.unwrap();
+            assert_eq!(stores, [r"UID STORE 31 +FLAGS.SILENT (\Flagged)"]);
+        } else {
+            assert!(result.is_err() && stores.is_empty(), "{commands:?}");
+        }
+        if !receipts.is_empty() {
+            assert!(!commands.iter().any(|c| c.starts_with("UID SEARCH HEADER")), "{commands:?}");
+        }
+        if hits == ["31 32"] {
+            // FETCH order must not break the tie that SEARCH could not resolve.
+            drop(db);
+            let db = Database::open(&path).unwrap();
+            let a = &account.id;
+            let archive = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 6, None, None).unwrap();
+            for uid in [32, 31] {
+                let mut mail = source(a, &archive, 10, &format!("candidate-{uid}"));
+                mail.remote_uid = Some(uid);
+                mail.in_inbox = false;
+                mail.rfc_message_id = "<test-7@example.invalid>".into();
+                db.upsert_message(mail).unwrap();
+            }
+            db.nudge_failed_flags(a).unwrap();
+            let op = db.list_due_pending_ops(a).unwrap().remove(0);
+            let payload = payload_of(&op);
+            assert_eq!(payload.remote_uids, [("INBOX".to_owned(), 7)]);
+            let moved = db.moved_imap_sources(a, &payload).unwrap();
+            assert!(moved[&payload.remote_uids[0]].1.ambiguous);
+            db.mark_op_for_review(&op.op_id, crate::mail::sync::FLAG_RETRIES_EXHAUSTED).unwrap();
+            assert!(db.retry_review_op(&op.op_id).unwrap().is_none());
+        } else {
+            drop(db);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn undo_cancels_the_exact_queued_moves_and_preserves_intervening_flags() {
+    let db = Database::open_in_memory().unwrap();
+    let a = account(&db);
+    let folder = db.upsert_catalog_folder(&a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let first = inbox_message(&db, &a, 40, "first");
+    let second = inbox_message(&db, &a, 41, "second");
+    let queue = |id: &str, action: &str| db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![id.into()], action: action.into(), snooze_until: None,
+        target_folder_id: (action == "move").then(|| folder.clone()),
+    }, false).unwrap();
+    let trash = queue(&first, "trash");
+    let filed = queue(&second, "move");
+    assert_eq!(listed(&db, &a, "trash", None), [first.clone()]);
+    assert_eq!(listed(&db, &a, "label", Some(&folder)), [second.clone()]);
+    act(&db, &first, "star");
+    assert!(db.list_due_pending_ops(&a).unwrap().is_empty());
+    assert_eq!(db.sync_pending_count(&a).unwrap(), 0);
+    // An expired token must roll back the whole batch, including earlier deletes.
+    assert!(db.undo_moves(&[trash.clone(), "expired".into()]).unwrap().is_none());
+    assert_eq!(db.count_pending_ops(Some(&a)).unwrap(), 3);
+    let unblocked = db.undo_moves(&[trash.clone(), filed.clone()]).unwrap().unwrap();
+    assert_eq!(unblocked.into_iter().collect::<Vec<_>>(), [(a.clone(), false)]);
+    assert!(db.undo_moves(std::slice::from_ref(&trash)).unwrap().is_none());
+    assert!(db.finish_move(&trash).is_empty() && db.finish_move(&filed).is_empty());
+    assert_eq!(listed(&db, &a, "inbox", None).len(), 2);
+    assert!(db.get_thread_detail(&first).unwrap().unwrap().summary.is_starred);
+    let due = db.list_due_pending_ops(&a).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(payload_of(&due[0]).action, "star");
+    assert_eq!(db.sync_pending_count(&a).unwrap(), 1);
+    let earlier = queue(&second, "archive");
+    let later = queue(&second, "trash");
+    assert!(db.undo_moves(std::slice::from_ref(&earlier)).unwrap().is_none());
+    assert!(db.undo_moves(&[later]).unwrap().is_some());
+    assert!(db.undo_moves(&[earlier]).unwrap().is_some());
+
+    let mut junk = source(&a, &format!("{a}:spam"), 10, "junk");
+    junk.is_spam = true;
+    junk.in_inbox = false;
+    let id = db.upsert_message(junk).unwrap();
+    let token = db.move_with_undo(&ThreadMutationRequest {
+        thread_ids: vec![id.clone()], action: "trash".into(), snooze_until: None, target_folder_id: None,
+    }, true).unwrap();
+    assert!(listed(&db, &a, "spam", None).is_empty());
+    assert!(db.undo_moves(&[token]).unwrap().is_some());
+    assert_eq!(listed(&db, &a, "spam", None), [id]);
 }
 
 #[test]
@@ -5903,6 +10258,24 @@ fn restore_server() -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<
 /// The same server; each search by Message-ID finds the next of `found` (the last one again
 /// once they run out).
 fn restore_server_finding(found: &'static [&'static str]) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    restore_server_with_receipts(found, &[], None)
+}
+
+fn message_id_fetch(uid: &str, id: &str) -> String {
+    let headers = format!("Message-ID: {id}\r\n\r\n");
+    format!("* 1 FETCH (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{headers})\r\n", headers.len())
+}
+
+fn restore_server_with_receipts(
+    found: &'static [&'static str], receipts: &'static [&'static str], next: Option<u32>,
+) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
+    move_server(found, receipts, next, &[], &[])
+}
+
+fn move_server(
+    found: &'static [&'static str], receipts: &'static [&'static str], next: Option<u32>,
+    versions: &'static [(&'static str, u32)], selects: &'static [Option<u32>],
+) -> (crate::mail::imap::BoxedStream, tokio::task::JoinHandle<Vec<String>>) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let (client, wire) = tokio::io::duplex(64 * 1024);
     let task = tokio::spawn(async move {
@@ -5910,20 +10283,55 @@ fn restore_server_finding(found: &'static [&'static str]) -> (crate::mail::imap:
         let mut lines = BufReader::new(read).lines();
         let mut commands = Vec::new();
         let mut searches = 0;
+        let mut receipts = receipts.iter();
+        let mut searched = String::new();
+        let mut selects = selects.iter().copied();
+        let version = |name: &str| versions.iter().find(|(f, _)| *f == name.trim_matches('"')).map_or(10, |v| v.1);
         while let Some(line) = lines.next_line().await.unwrap() {
             let (tag, cmd) = line.split_once(' ').unwrap();
             commands.push(cmd.to_owned());
             let mut reply = String::new();
             if cmd.starts_with("LIST ") {
-                for name in ["INBOX", "Drafts", "Deleted Messages", "Projects"] {
+                for name in ["INBOX", "Drafts", "Deleted Messages", "Projects", "Junk", "Archive"] {
                     reply += &format!("* LIST (\\HasNoChildren) \"/\" \"{name}\"\r\n");
                 }
             } else if cmd == "CAPABILITY" {
                 reply.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n");
-            } else if cmd.starts_with("SELECT ") || cmd.starts_with("EXAMINE ") {
-                reply.push_str("* 1 EXISTS\r\n* OK [UIDVALIDITY 10] epoch\r\n* OK [UIDNEXT 40] next\r\n");
-            } else if cmd.starts_with("UID SEARCH HEADER Message-ID ") {
-                reply += &format!("* SEARCH {}\r\n", found[searches.min(found.len() - 1)]);
+            } else if let Some(name) = cmd.strip_prefix("SELECT ").or_else(|| cmd.strip_prefix("EXAMINE ")) {
+                reply.push_str("* 1 EXISTS\r\n");
+                if let Some(epoch) = selects.next().unwrap_or_else(|| Some(version(name))) {
+                    reply += &format!("* OK [UIDVALIDITY {epoch}] epoch\r\n");
+                }
+                reply.push_str("* OK [UIDNEXT 40] next\r\n");
+            } else if let Some(rest) = cmd.strip_prefix("STATUS ") {
+                if let Some(next) = next {
+                    let (name, _) = rest.split_once(" (UIDVALIDITY").unwrap();
+                    reply += &format!("* STATUS {name} (UIDVALIDITY {} UIDNEXT {next})\r\n", version(name));
+                }
+            } else if cmd.starts_with("UID MOVE ") {
+                if let Some(receipt) = receipts.next() {
+                    if *receipt == "disconnect" { break; }
+                    reply += &format!("* OK [COPYUID {receipt}] moved\r\n");
+                }
+            } else if cmd.starts_with("UID SEARCH UID ") {
+                reply.push_str("* SEARCH\r\n");
+            } else if let Some(rest) = cmd.strip_prefix("UID FETCH ") {
+                let uid = rest.split_whitespace().next().unwrap();
+                let id = if uid == "33" && searched == "<test-7@example.invalid>" {
+                    "<TEST-7@example.invalid>"
+                } else {
+                    &searched
+                };
+                reply += &message_id_fetch(uid, id);
+            } else if let Some(id) = cmd.strip_prefix("UID SEARCH HEADER Message-ID ") {
+                searched = id.trim_matches('"').to_owned();
+                let hits = found[searches.min(found.len() - 1)];
+                reply.push_str("* SEARCH");
+                if !hits.is_empty() {
+                    reply.push(' ');
+                    reply.push_str(hits);
+                }
+                reply.push_str("\r\n");
                 searches += 1;
             } else if cmd.starts_with("LOGOUT") {
                 reply.push_str("* BYE bye\r\n");
@@ -5947,6 +10355,370 @@ fn password_secret() -> crate::credentials::AccountSecret {
 
 fn position(commands: &[String], wanted: &str) -> usize {
     commands.iter().position(|command| command == wanted).unwrap_or_else(|| panic!("{wanted} not in {commands:?}"))
+}
+
+#[tokio::test]
+async fn rapid_qq_archive_junk_return_uses_listed_path_instead_of_placeholder() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "qq-return", ProviderKind::Qq, AuthMethod::Password);
+    let a = &account.id;
+    db.upsert_catalog_folder(a, "Junk", "Junk", "spam", None, 22, None, None).unwrap();
+    let thread = inbox_message(&db, a, 7, "rapid");
+    act(&db, &thread, "archive");
+    act(&db, &thread, "spam");
+    let back = act(&db, &thread, "notSpam").remove(0);
+    assert_eq!(payload_of(&back).target_folder_id, Some(format!("{a}:archive")));
+    let (stream, server) = restore_server_finding(&["31", "32"]);
+    let mut session = Some(archive_session(stream).await);
+    let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(result.is_ok(), "{result:?} {commands:?}");
+    let moves: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID MOVE")).map(String::as_str).collect();
+    assert_eq!(moves, [r#"UID MOVE 7 "Archive""#, r#"UID MOVE 31 "Junk""#, r#"UID MOVE 32 "Archive""#]);
+    assert!(db.pending_imap_folders(a).unwrap().contains("Archive"));
+    assert!(!db.claim_imap_move(a, &back.op_id, "Archive", &Default::default()).unwrap());
+}
+
+#[tokio::test]
+async fn rapid_moves_check_each_mailbox_version_and_recover_transient_selects() {
+    const FOLDERS: &[(&str, u32)] = &[("INBOX", 10), ("Archive", 20), ("Junk", 30)];
+    let scenarios: &[(&str, &[Option<u32>], &[&str])] = &[
+        ("different", &[], &["20 7 31", "10 31 32", "30 32 34", "10 34 35"]),
+        ("missing-inbox", &[None], &[]),
+        ("missing-return", &[Some(10), Some(20), None], &[]),
+        ("stale-return", &[Some(10), Some(20), Some(9)], &[]),
+        ("conflicting-receipt", &[], &["10 7 9"]),
+    ];
+    for &(case, selects, receipts) in scenarios {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, case, ProviderKind::Qq, AuthMethod::Password);
+        let thread = inbox_message(&db, &account.id, 7, "roundtrip");
+        let (stream, server) = move_server(&["9 31", "32", "34"], receipts, Some(30), FOLDERS, selects);
+        let mut session = Some(archive_session(stream).await);
+        act(&db, &thread, "archive");
+        let first = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        assert!(first.is_ok(), "{case}: {first:?}");
+        for action in ["unarchive", "spam", "notSpam"] {
+            act(&db, &thread, action);
+        }
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert!(result.is_ok(), "{case}: {result:?} {commands:?}");
+        let moves: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID MOVE")).map(String::as_str).collect();
+        assert_eq!(moves, [r#"UID MOVE 7 "Archive""#, r#"UID MOVE 31 "INBOX""#,
+            r#"UID MOVE 32 "Junk""#, r#"UID MOVE 34 "INBOX""#], "{case}");
+        assert!(db.sync_review_items().unwrap().is_empty());
+        assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 0);
+        assert_mailbox(&db, &account.id, &thread, "inbox", None, case);
+    }
+}
+
+#[tokio::test]
+async fn rapid_moves_from_drafts_and_sent_keep_their_source_after_a_stale_select() {
+    for (name, role) in [("Drafts", "drafts"), ("Sent", "sent")] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, role, ProviderKind::Qq, AuthMethod::Password);
+        let a = &account.id;
+        let folder = db.upsert_catalog_folder(a, name, name, role, None, 20, None, None).unwrap();
+        let mut mail = source(a, &folder, 10, role);
+        mail.in_inbox = false;
+        mail.is_sent = role == "sent";
+        mail.is_draft = role == "drafts";
+        let thread = db.upsert_message(mail).unwrap();
+        let (stream, server) = move_server(&[""], &["20 7 31", "10 31 32", "30 32 34", "10 34 35"],
+            Some(30), &[("Archive", 20), ("Junk", 30)], &[Some(10), Some(20), Some(9)]);
+        let mut session = Some(archive_session(stream).await);
+        act(&db, &thread, "archive");
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        for action in ["unarchive", "spam", "notSpam"] {
+            act(&db, &thread, action);
+        }
+        assert_mailbox(&db, a, &thread, role, None, "before the server catches up");
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert!(result.is_ok(), "{role}: {result:?} {commands:?}");
+        let moves: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID MOVE")).map(String::as_str).collect();
+        assert_eq!(moves, [r#"UID MOVE 7 "Archive""#, &format!(r#"UID MOVE 31 "{name}""#),
+            r#"UID MOVE 32 "Junk""#, &format!(r#"UID MOVE 34 "{name}""#)], "{role}");
+        assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+        assert_mailbox(&db, a, &thread, role, None, "after the server confirms the moves");
+    }
+}
+
+#[tokio::test]
+async fn rapid_moves_rebind_a_confirmed_return_to_the_new_inbox_version() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "return-version", ProviderKind::Qq, AuthMethod::Password);
+    let thread = inbox_message(&db, &account.id, 7, "roundtrip");
+    let (stream, server) = move_server(&[""], &["20 7 31", "11 31 32", "30 32 34"], Some(30),
+        &[("INBOX", 11), ("Archive", 20), ("Junk", 30)], &[Some(10)]);
+    let mut session = Some(archive_session(stream).await);
+    act(&db, &thread, "archive");
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    act(&db, &thread, "unarchive");
+    act(&db, &thread, "spam");
+    let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(result.is_ok(), "{result:?} {commands:?}");
+    assert_eq!(commands.iter().filter(|cmd| cmd.ends_with(r#" "Junk""#)).map(String::as_str).collect::<Vec<_>>(),
+        [r#"UID MOVE 32 "Junk""#]);
+    assert_eq!(db.count_pending_ops(Some(&account.id)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn rapid_moves_wait_for_fetch_when_the_return_uid_is_unverified() {
+    use crate::mail::{imap, sync::drain_pending_ops};
+    for (case, receipts, epoch) in [("missing", &["20 7 31"][..], 11), ("conflicting", &["20 7 31", "20 31 32"][..], 10)] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, case, ProviderKind::Qq, AuthMethod::Password);
+        let a = &account.id;
+        let thread = inbox_message(&db, a, 7, "roundtrip");
+        let versions: &[(&str, u32)] = if epoch == 11 { &[("INBOX", 11), ("Archive", 20)] } else { &[("Archive", 20)] };
+        let (stream, server) = move_server(&[""], receipts, Some(30), versions, &[Some(10)]);
+        let mut session = Some(archive_session(stream).await);
+        act(&db, &thread, "archive");
+        drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        act(&db, &thread, "unarchive");
+        act(&db, &thread, "spam");
+        let result = drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert_eq!(result.unwrap_err(), imap::MOVED_UID_PENDING, "{case}: {commands:?}");
+        assert_eq!(commands.iter().filter(|c| c.starts_with("UID MOVE")).count(), 2);
+        assert!(db.sync_review_items().unwrap().is_empty());
+        let mut mail = source(a, &format!("{a}:inbox"), epoch, "roundtrip-7");
+        mail.remote_uid = Some(32);
+        mail.id = format!("{a}:inbox:imap:{epoch}:32");
+        mail.provider_msg_id = Some(mail.id.clone());
+        assert_eq!(db.upsert_message(mail).unwrap(), thread);
+        db.finish_imap_folder(&format!("{a}:inbox"), epoch, 33, &[], &[], &[]).unwrap();
+        db.finish_folder_moves(&format!("{a}:inbox")).unwrap();
+        let (stream, server) = move_server(&[""], &[], None, versions, &[]);
+        let mut session = Some(archive_session(stream).await);
+        drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        drop(session);
+        let commands = server.await.unwrap();
+        assert_eq!(commands.iter().filter(|c| c.starts_with("UID MOVE")).collect::<Vec<_>>(), [r#"UID MOVE 32 "Junk""#]);
+        assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn rapid_moves_reject_a_real_directory_reset() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "reset", ProviderKind::Qq, AuthMethod::Password);
+    let thread = inbox_message(&db, &account.id, 7, "reset");
+    let (stream, server) = move_server(&["31"], &["20 7 31"], Some(30), &[("Archive", 20)],
+        &[Some(10), Some(21), Some(21), Some(21)]);
+    let mut session = Some(archive_session(stream).await);
+    act(&db, &thread, "archive");
+    act(&db, &thread, "spam");
+    let error = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap_err();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert_eq!(error, crate::mail::imap::CHANGED_FOLDER);
+    assert_eq!(commands.iter().filter(|c| c.starts_with("UID MOVE")).count(), 1);
+    assert_eq!(db.sync_review_items().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rapid_imap_actions_wait_for_the_new_uid_instead_of_reviewing_the_folder() {
+    for follow in ["read", "spam", "unarchive"] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "delay", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &account.id;
+        db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+        db.upsert_catalog_folder(a, "Junk", "Junk", "spam", None, 22, None, None).unwrap();
+        let thread = inbox_message(&db, a, 7, "fast");
+        let (stream, server) = restore_server_finding(&["", "31", "", "32", "", "33"]);
+        let mut session = Some(archive_session(stream).await);
+        act(&db, &thread, "archive");
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        act(&db, &thread, follow);
+        if follow == "unarchive" {
+            act(&db, &thread, "spam");
+        }
+        if follow != "read" {
+            act(&db, &thread, "notSpam");
+        }
+        let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        let commands = server.await.unwrap();
+        assert!(result.is_ok(), "{follow}: {result:?}, {commands:?}");
+        let writes: Vec<_> = commands.iter().filter(|c| c.starts_with("UID MOVE") || c.starts_with("UID STORE"))
+            .map(String::as_str).collect();
+        let expected = match follow {
+            "unarchive" => vec![r#"UID MOVE 7 "Archive""#, r#"UID MOVE 31 "INBOX""#, r#"UID MOVE 32 "Junk""#, r#"UID MOVE 33 "INBOX""#],
+            "read" => vec![r#"UID MOVE 7 "Archive""#, r"UID STORE 31 +FLAGS.SILENT (\Seen)"],
+            _ => vec![r#"UID MOVE 7 "Archive""#, r#"UID MOVE 31 "Junk""#, r#"UID MOVE 32 "Archive""#],
+        };
+        assert_eq!(writes, expected, "{follow}");
+        assert!(db.sync_review_items().unwrap().is_empty());
+        assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn rapid_imap_actions_rebind_after_a_full_pull_if_search_is_stale() {
+    verify_rebind_after_pull(&[]).await;
+}
+
+#[tokio::test]
+async fn rapid_moves_wait_for_a_pull_when_select_keeps_omitting_the_version() {
+    verify_rebind_after_pull(&[None, None, None]).await;
+}
+
+async fn verify_rebind_after_pull(selects: &'static [Option<u32>]) {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "fetch-lag", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    let archive = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    let thread = inbox_message(&db, a, 7, "later");
+    let op = act(&db, &thread, "archive").remove(0);
+    db.complete_pending_op(&op.op_id).unwrap();
+    act(&db, &thread, "unarchive");
+    act(&db, &thread, "read");
+    let (stream, server) = move_server(&[""], &[], None, &[], selects);
+    let mut session = Some(archive_session(stream).await);
+    let result = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+    assert_eq!(result.unwrap_err(), crate::mail::imap::MOVED_UID_PENDING);
+    drop(session);
+    assert!(server.await.unwrap().iter().all(|cmd| !cmd.starts_with("UID MOVE") && !cmd.starts_with("UID STORE")));
+    assert!(db.sync_review_items().unwrap().is_empty());
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 2);
+    assert!(db.list_due_pending_ops(a).unwrap().is_empty());
+    db.finish_imap_folder(&format!("{a}:inbox"), 10, 8, &[7], &[], &[]).unwrap();
+    db.finish_folder_moves(&archive).unwrap();
+    db.finish_folder_moves(&archive).unwrap();
+    let mut mail = source(a, &archive, 10, "later");
+    mail.in_inbox = false;
+    mail.rfc_message_id = "<later-7@example.invalid>".into();
+    mail.remote_uid = Some(41);
+    mail.id = format!("{archive}:10:41");
+    assert_eq!(db.upsert_message(mail).unwrap(), thread);
+    assert_mailbox(&db, a, &thread, "inbox", None, "during retry");
+    let (stream, server) = restore_server_finding(&["42"]);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    assert!(position(&commands, r#"UID MOVE 41 "INBOX""#) < position(&commands, r"UID STORE 42 +FLAGS.SILENT (\Seen)"));
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn sidebar_moves_apply_batched_stars_and_reads_to_the_new_uids_before_fetch() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "rapid-flags", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    // UIDs 31 and 32 are allocated after these two moves.
+    db.set_folder_sync_info(a, "Archive", 10, 31).unwrap();
+    let first = inbox_message(&db, a, 7, "first");
+    let second = inbox_message(&db, a, 8, "second");
+    for thread in [&first, &second] {
+        let op = act(&db, thread, "archive").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+    }
+    for action in ["star", "read"] {
+        act(&db, &first, action);
+        act(&db, &second, action);
+    }
+    let (stream, server) = restore_server_finding(&["31", "32", "31", "32"]);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    let writes: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID STORE")).map(String::as_str).collect();
+    assert_eq!(writes, [r"UID STORE 31,32 +FLAGS.SILENT (\Flagged)", r"UID STORE 31,32 +FLAGS.SILENT (\Seen)"], "{commands:?}");
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn sidebar_moves_follow_confirmed_server_destinations_before_fetch() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "rapid", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    let junk = db.upsert_catalog_folder(a, "Junk", "Junk", "spam", None, 20, None, None).unwrap();
+    let archive = db.upsert_catalog_folder(a, "Archive", "Archive", "archive", None, 21, None, None).unwrap();
+    db.set_folder_sync_info(a, "Junk", 10, 8).unwrap();
+    db.set_folder_sync_info(a, "Archive", 10, 8).unwrap();
+    let mut mail = source(a, &archive, 10, "repeat");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    for action in ["spam", "archive", "unarchive", "notSpam"] {
+        act(&db, &thread, action);
+    }
+    let (stream, server) = restore_server_finding(&["31", "32", "33"]);
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    let moves: Vec<_> = commands.iter().filter(|cmd| cmd.starts_with("UID MOVE")).map(String::as_str).collect();
+    assert_eq!(moves, [r#"UID MOVE 7 "Junk""#, r#"UID MOVE 31 "Archive""#,
+                       r#"UID MOVE 32 "Junk""#, r#"UID MOVE 33 "Archive""#], "{commands:?}");
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
+    assert!(listed(&db, a, "spam", Some(&junk)).is_empty());
+}
+
+#[tokio::test]
+async fn nested_moves_restore_from_the_intermediate_folder_before_fetch() {
+    for (role, action, name) in [("spam", "notSpam", "Junk"), ("trash", "restore", "Deleted Messages")] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "nested-imap", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &account.id;
+        let folder = db.upsert_catalog_folder(a, name, name, role, None, 20, None, None).unwrap();
+        let mut mail = source(a, &folder, 10, "intermediate");
+        mail.in_inbox = false;
+        mail.is_spam = role == "spam";
+        mail.is_trash = role == "trash";
+        let thread = db.upsert_message(mail).unwrap();
+        let op = act(&db, &thread, "archive").remove(0);
+        db.complete_pending_op(&op.op_id).unwrap();
+        db.finish_imap_folder(&folder, 10, 8, &[7], &[], &[]).unwrap();
+        let mut archived = source(a, &format!("{a}:archive"), 10, "intermediate");
+        archived.in_inbox = false;
+        let current = db.upsert_message(archived).unwrap();
+        act(&db, &current, "unarchive");
+        act(&db, &current, action);
+        assert_mailbox(&db, a, &current, "inbox", None, action);
+        let (stream, server) = restore_server();
+        let mut session = Some(archive_session(stream).await);
+        crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+        drop(session);
+        let commands = server.await.unwrap();
+        let moved = position(&commands, &format!("UID MOVE 7 \"{name}\""));
+        let restored = position(&commands, "UID MOVE 31 \"INBOX\"");
+        assert!(moved < restored, "{commands:?}");
+        assert!(!commands.iter().any(|cmd| cmd == "UID MOVE 7 \"INBOX\""));
+    }
+}
+
+#[tokio::test]
+async fn imap_quick_not_spam_returns_the_new_uid_to_its_original_folder() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "spam-imap", ProviderKind::CustomImap, AuthMethod::Password);
+    let a = &account.id;
+    let projects = db.upsert_catalog_folder(a, "Projects", "Projects", "label", None, 20, None, None).unwrap();
+    let mut mail = source(a, &projects, 10, "filed");
+    mail.in_inbox = false;
+    let thread = db.upsert_message(mail).unwrap();
+    act(&db, &thread, "spam");
+    act(&db, &thread, "notSpam");
+    let (stream, server) = restore_server();
+    let mut session = Some(archive_session(stream).await);
+    crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
+    drop(session);
+    let commands = server.await.unwrap();
+    let moved = position(&commands, "UID MOVE 7 \"Junk\"");
+    let searched = position(&commands, "UID SEARCH HEADER Message-ID \"<filed@example.invalid>\"");
+    let restored = position(&commands, "UID MOVE 31 \"Projects\"");
+    assert!(moved < searched && searched < restored, "{commands:?}");
+    assert_eq!(db.count_pending_ops(Some(a)).unwrap(), 0);
 }
 
 #[tokio::test]
@@ -5998,7 +10770,7 @@ async fn a_message_kept_in_two_folders_goes_back_to_both() {
 
     // The server holds both copies in its Trash under numbers no sync has read. Each restore
     // takes one of them, so neither place ends up with two.
-    let (stream, server) = restore_server_finding(&["30 31", "30"]);
+    let (stream, server) = restore_server_with_receipts(&["30 31", "30"], &["10 7 31", "10 7 30"], None);
     let mut session = Some(archive_session(stream).await);
     crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
     drop(session);
@@ -6024,7 +10796,7 @@ async fn imap_restore_leaves_an_older_copy_in_the_trash() {
     act(&db, &thread, "restore");
 
     // The Trash also holds a copy of the same message that was deleted long before.
-    let (stream, server) = restore_server_finding(&["12 31"]);
+    let (stream, server) = restore_server_with_receipts(&["12 31"], &[], Some(30));
     let mut session = Some(archive_session(stream).await);
     crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await.unwrap();
     drop(session);
@@ -6092,10 +10864,11 @@ fn each_kind_of_mailbox_is_told_where_restored_mail_goes() {
     assert_eq!(destination(&imap, &projects).as_deref(), Some("Work/Projects"));
     assert_eq!(destination(&imap, "a folder that was deleted"), None);
 
-    // Gmail keeps the labels of trashed mail; only the Inbox one has to be given back.
+    // Gmail keeps user labels but removes Inbox and Spam when trashing mail.
     let gmail = own_account(&db, "where-gmail", ProviderKind::Gmail, AuthMethod::Oauth);
     let label = db.upsert_catalog_folder(&gmail.id, "Receipts", "Label_7", "label", None, 20, None, None).unwrap();
     assert_eq!(destination(&gmail, &format!("{}:inbox", gmail.id)).as_deref(), Some("INBOX"));
+    assert_eq!(destination(&gmail, &format!("{}:spam", gmail.id)).as_deref(), Some("SPAM"));
     assert_eq!(destination(&gmail, &label), None);
 
     // Outlook addresses its own folders by well-known names and the user's by identifier.
@@ -6163,5 +10936,1383 @@ fn gmail_and_outlook_syncs_keep_read_and_star_changes_that_still_wait_to_be_sent
         db.complete_pending_op(&op.op_id).unwrap();
         sync((false, false), (false, true));
         assert_eq!(state(&first), (false, false), "{provider:?}");
+    }
+}
+
+/// A server can name fewer letters than it was asked to move, when another program erased one of
+/// them. What contradicts the request proves nothing about where the letters are.
+#[tokio::test]
+async fn a_receipt_may_leave_letters_out_but_not_contradict_the_request() {
+    for (receipt, letters) in [
+        ("10 7:8 31:32", Some(2)),
+        ("10 7 31", Some(1)),
+        ("10 7:8 31", None),
+        ("10 7,9 31,32", None),
+        ("10 7,8 31,31", None),
+        ("10 7,8 31,0", None),
+        ("0 7:8 31:32", None),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "receipt", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &account.id;
+        let thread = inbox_message(&db, a, 7, "question");
+        let mut answer = source(a, &format!("{a}:inbox"), 10, "answer");
+        answer.id = format!("{a}:inbox:10:8");
+        answer.provider_msg_id = Some(answer.id.clone());
+        answer.remote_uid = Some(8);
+        answer.in_reply_to = "<question-7@example.invalid>".into();
+        assert_eq!(db.upsert_message(answer).unwrap(), thread);
+        act(&db, &thread, "archive");
+        let receipts: &'static [&'static str] = Box::leak(Box::new([receipt]));
+        let (stream, server) = restore_server_with_receipts(&[], receipts, Some(30));
+        let mut session = Some(archive_session(stream).await);
+        let _ = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        assert!(server.await.unwrap().iter().any(|command| command.starts_with("UID MOVE 7,8 ")), "{receipt}");
+        let review: Vec<_> = db.sync_review_items().unwrap().into_iter().map(|item| item.reason).collect();
+        let Some(letters) = letters else {
+            assert_eq!(review.len(), 1, "{receipt}: {review:?}");
+            continue;
+        };
+        assert!(review.is_empty(), "{receipt}: {review:?}");
+        // The Inbox is read before the Archive: what was moved is still here, what was erased is not.
+        db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7, 8], &[], &[]).unwrap();
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), letters, "{receipt}");
+    }
+}
+
+/// A letter as the Gmail or Outlook sync stores it: no number, its id on the server instead.
+fn cloud_letter(a: &str, role: &str, name: &str, answers: Option<&str>) -> UpsertMessageInput {
+    let mut letter = source(a, &format!("{a}:{role}"), 0, name);
+    letter.id = format!("{a}:api:{name}");
+    (letter.remote_uid, letter.uid_validity) = (None, None);
+    letter.provider_msg_id = Some(name.into());
+    letter.in_reply_to = answers.map(|name| format!("<{name}@example.invalid>")).unwrap_or_default();
+    (letter.in_inbox, letter.is_draft, letter.is_unread) = (role == "inbox", role == "drafts", role == "inbox");
+    letter
+}
+
+/// Every change to a draft on the server makes another version of it, which the next save does
+/// not know, and a draft that was moved is no longer where it is looked for.
+#[test]
+fn a_change_to_a_conversation_leaves_the_draft_in_it_alone() {
+    for provider in [ProviderKind::Gmail, ProviderKind::Outlook] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "cloud", provider.clone(), AuthMethod::Oauth);
+        let a = &account.id;
+        let projects = db.upsert_folder(a, "Projects", "projects", "label", None, 20).unwrap();
+        let thread = db.upsert_message(cloud_letter(a, "inbox", "question", None)).unwrap();
+        assert_eq!(db.upsert_message(cloud_letter(a, "drafts", "reply", Some("question"))).unwrap(), thread);
+        let named = |ops: Vec<PendingOp>| ops.iter().flat_map(|op| payload_of(op).provider_msg_ids).collect::<Vec<_>>();
+        for action in ["read", "star", "unstar", "archive", "unarchive"] {
+            assert_eq!(named(act(&db, &thread, action)), ["question"], "{provider:?}: {action}");
+        }
+        let moved = ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(projects.clone()), snooze_until: None,
+        };
+        assert_eq!(named(db.mutate_threads(&moved).unwrap()), ["question"], "{provider:?}");
+        assert!(listed(&db, a, "inbox", None).is_empty(), "{provider:?}");
+        assert_eq!(listed(&db, a, "label", Some(&projects)), [thread.clone()], "{provider:?}");
+        assert_eq!(listed(&db, a, "drafts", None), [thread.clone()], "{provider:?}");
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.folder_id, projects, "{provider:?}");
+
+        // Where the draft itself is unread or starred, and where it is all there is, it is meant too.
+        let mut unread = cloud_letter(a, "drafts", "unread", Some("question"));
+        (unread.is_unread, unread.is_starred) = (true, true);
+        assert_eq!(db.upsert_message(unread).unwrap(), thread);
+        for action in ["read", "unstar"] {
+            assert!(named(act(&db, &thread, action)).contains(&"unread".to_owned()), "{provider:?}: {action}");
+        }
+        let alone = db.upsert_message(cloud_letter(a, "drafts", "alone", None)).unwrap();
+        assert_eq!(named(act(&db, &alone, "star")), ["alone"], "{provider:?}");
+    }
+}
+
+/// Gmail keeps every earlier version of a draft in the Trash, where nobody put it.
+#[test]
+fn earlier_versions_of_a_draft_do_not_come_back_with_their_conversation() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "cloud", ProviderKind::Gmail, AuthMethod::Oauth);
+    let a = &account.id;
+    let named = |ops: Vec<PendingOp>| ops.iter().flat_map(|op| payload_of(op).provider_msg_ids).collect::<Vec<_>>();
+    let thread = db.upsert_message(cloud_letter(a, "inbox", "question", None)).unwrap();
+    let mut earlier = cloud_letter(a, "drafts", "earlier", Some("question"));
+    earlier.is_trash = true;
+    assert_eq!(db.upsert_message(earlier).unwrap(), thread);
+    act(&db, &thread, "trash");
+    assert_eq!(named(act(&db, &thread, "restore")), ["question"]);
+    assert_eq!(listed(&db, a, "inbox", None), [thread]);
+    assert!(listed(&db, a, "drafts", None).is_empty());
+
+    // One that was thrown away comes back like any other letter.
+    let alone = db.upsert_message(cloud_letter(a, "drafts", "alone", None)).unwrap();
+    act(&db, &alone, "trash");
+    assert_eq!(named(act(&db, &alone, "restore")), ["alone"]);
+    assert_eq!(listed(&db, a, "drafts", None), [alone]);
+}
+
+/// What is in a folder for drafts is a draft even without a mark, so it matters what a folder is
+/// taken for.
+#[test]
+fn a_folder_is_read_again_when_it_turns_out_to_be_for_drafts() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "named", ProviderKind::CustomImap, AuthMethod::Password).id;
+    let folder = db.upsert_folder(&a, "Entwürfe", "Entw&APw-rfe", "label", None, 12).unwrap();
+    let snapshot = format!("imap_snapshot:{folder}");
+    for (role, kept) in [("label", true), ("drafts", false), ("drafts", true), ("label", false)] {
+        db.set_sync_cursor(&a, &snapshot, "read").unwrap();
+        db.upsert_folder(&a, "Entwürfe", "Entw&APw-rfe", role, None, 12).unwrap();
+        assert_eq!(db.get_sync_cursor(&a, &snapshot).unwrap().is_some(), kept, "{role}");
+    }
+}
+
+/// Whole sync rounds against a small IMAP server in memory. Like a real one it keeps folders,
+/// numbers and flags. It can keep mail the way Gmail does, and it can lose the connection at any
+/// command.
+mod imap_rounds {
+    use super::*;
+    use crate::mail::imap::{BoxedStream, ImapSession};
+    use mail_parser::MessageParser;
+    use std::collections::{BTreeMap, BTreeSet};
+    use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
+
+    const ALL_MAIL: &str = "[Gmail]/All Mail";
+    const GMAIL_DRAFTS: &str = "[Gmail]/Drafts";
+    const GMAIL_SENT: &str = "[Gmail]/Sent Mail";
+    const GMAIL_SPAM: &str = "[Gmail]/Spam";
+    const GMAIL_TRASH: &str = "[Gmail]/Trash";
+
+    #[derive(Clone)]
+    struct Letter {
+        /// The same for every listing of one Gmail message.
+        id: u64,
+        uid: u32,
+        flags: BTreeSet<String>,
+        raw: Vec<u8>,
+    }
+
+    #[derive(Clone)]
+    struct Folder {
+        attr: &'static str,
+        epoch: u32,
+        next: u32,
+        mail: Vec<Letter>,
+    }
+
+    fn folder(attr: &'static str, epoch: u32) -> Folder {
+        Folder { attr, epoch, next: 1, mail: Vec::new() }
+    }
+
+    /// The connection goes before the server did what it was told, or with the answer only.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cut {
+        Before,
+        After,
+    }
+
+    struct Server {
+        folders: BTreeMap<String, Folder>,
+        gmail: bool,
+        can: &'static str,
+        last_id: u64,
+        /// What becomes of a message that is stored here.
+        rewrite: fn(Vec<u8>) -> Vec<u8>,
+        cut: Option<(&'static str, Cut)>,
+        refuse: Option<&'static str>,
+        log: Vec<String>,
+        /// Bytes of whole messages that were read.
+        read: usize,
+    }
+
+    type Shared = Arc<Mutex<Server>>;
+
+    fn server(gmail: bool) -> Shared {
+        let folders = if gmail {
+            vec![
+                ("INBOX", folder("", 1)),
+                (ALL_MAIL, folder("\\All", 2)),
+                (GMAIL_DRAFTS, folder("\\Drafts", 3)),
+                (GMAIL_SENT, folder("\\Sent", 4)),
+                (GMAIL_SPAM, folder("\\Junk", 5)),
+                (GMAIL_TRASH, folder("\\Trash", 6)),
+                ("Projects", folder("", 7)),
+            ]
+        } else {
+            vec![
+                ("INBOX", folder("", 10)),
+                ("Sent", folder("\\Sent", 20)),
+                ("Drafts", folder("\\Drafts", 30)),
+                ("Archive", folder("\\Archive", 40)),
+                ("Trash", folder("\\Trash", 50)),
+                ("Junk", folder("\\Junk", 60)),
+                ("Projects", folder("", 70)),
+            ]
+        };
+        Arc::new(Mutex::new(Server {
+            folders: folders.into_iter().map(|(name, folder)| (name.to_owned(), folder)).collect(),
+            gmail,
+            can: if gmail { "IMAP4rev1 X-GM-EXT-1 UIDPLUS MOVE" } else { "IMAP4rev1 UIDPLUS MOVE" },
+            last_id: 0,
+            rewrite: |raw| raw,
+            cut: None,
+            refuse: None,
+            log: Vec::new(),
+            read: 0,
+        }))
+    }
+
+    fn letter(id: &str, from: &str, subject: &str, answers: Option<&str>) -> Vec<u8> {
+        let reply = answers.map(|id| format!("In-Reply-To: <{id}>\r\nReferences: <{id}>\r\n")).unwrap_or_default();
+        format!(
+            "Message-ID: <{id}>\r\nFrom: {from}\r\nTo: you@example.invalid\r\nSubject: {subject}\r\n\
+             Date: Thu, 01 Jan 2026 10:00:00 +0000\r\n{reply}\r\nbody of {subject}\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn message_id(raw: &[u8]) -> String {
+        MessageParser::default().parse(raw).and_then(|m| m.message_id().map(str::to_owned)).unwrap_or_default()
+    }
+
+    fn subject(raw: &[u8]) -> String {
+        MessageParser::default().parse(raw).and_then(|m| m.subject().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// The name in quotes, or the first word.
+    fn named(text: &str) -> String {
+        text.split('"').nth(1).or_else(|| text.split_whitespace().next()).unwrap_or_default().to_owned()
+    }
+
+    /// The flags in `STORE` and `APPEND`.
+    fn flags(text: &str) -> BTreeSet<String> {
+        let list = text.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map_or("", |(list, _)| list);
+        list.split_whitespace().map(str::to_owned).collect()
+    }
+
+    impl Folder {
+        fn uids(&self, set: &str) -> BTreeSet<u32> {
+            let wanted = |uid: u32| {
+                set.split(',').any(|part| match part.split_once(':') {
+                    Some((low, "*")) => uid >= low.parse().unwrap(),
+                    Some((low, high)) => (low.parse().unwrap()..=high.parse().unwrap()).contains(&uid),
+                    None => uid == part.parse::<u32>().unwrap(),
+                })
+            };
+            self.mail.iter().map(|letter| letter.uid).filter(|uid| wanted(*uid)).collect()
+        }
+    }
+
+    impl Server {
+        fn put(&mut self, folder: &str, raw: Vec<u8>, flags: &[&str]) -> u32 {
+            self.last_id += 1;
+            let flags = flags.iter().map(|flag| flag.to_string()).collect();
+            let letter = Letter { id: self.last_id, uid: 0, flags, raw };
+            if self.gmail && ![GMAIL_TRASH, GMAIL_SPAM].contains(&folder) {
+                self.list(ALL_MAIL, &letter);
+            }
+            self.list(folder, &letter)
+        }
+
+        /// Shows a message in a folder, once.
+        fn list(&mut self, folder: &str, letter: &Letter) -> u32 {
+            let folder = self.folders.get_mut(folder).unwrap();
+            if let Some(there) = folder.mail.iter().find(|other| other.id == letter.id) {
+                return there.uid;
+            }
+            let uid = folder.next;
+            folder.next += 1;
+            folder.mail.push(Letter { uid, ..letter.clone() });
+            uid
+        }
+
+        fn unlist(&mut self, from: Option<&str>, id: u64) {
+            for (name, folder) in &mut self.folders {
+                if from.is_none_or(|from| from == name) {
+                    folder.mail.retain(|letter| letter.id != id);
+                }
+            }
+        }
+
+        fn subjects(&self, folder: &str) -> Vec<String> {
+            self.folders[folder].mail.iter().map(|letter| subject(&letter.raw)).collect()
+        }
+
+        fn sent(&self, command: &str) -> usize {
+            self.log.iter().filter(|line| line.starts_with(command)).count()
+        }
+
+        /// The folders in which each message is listed.
+        fn places(&self) -> BTreeSet<(String, Vec<String>)> {
+            let mut places = BTreeMap::<u64, (String, Vec<String>)>::new();
+            for (name, folder) in &self.folders {
+                for letter in &folder.mail {
+                    let place = places.entry(letter.id).or_insert_with(|| (subject(&letter.raw), Vec::new()));
+                    place.1.push(name.clone());
+                }
+            }
+            places.into_values().collect()
+        }
+
+        /// What `\Deleted` does in Gmail: an ordinary folder only loses its label, a draft goes to
+        /// the trash, and from the trash a message is gone.
+        fn gmail_delete(&mut self, folder: &str, letter: &Letter) {
+            match folder {
+                GMAIL_TRASH | GMAIL_SPAM => self.unlist(None, letter.id),
+                GMAIL_DRAFTS | ALL_MAIL => {
+                    self.unlist(None, letter.id);
+                    self.list(GMAIL_TRASH, letter);
+                }
+                _ => self.unlist(Some(folder), letter.id),
+            }
+        }
+
+        fn store(&mut self, folder: &str, set: &str, change: &str) {
+            let uids = self.folders[folder].uids(set);
+            let letters: Vec<_> = self.folders[folder].mail.iter().filter(|l| uids.contains(&l.uid)).cloned().collect();
+            for letter in letters {
+                for flag in flags(change) {
+                    if self.gmail && flag == "\\Deleted" {
+                        self.gmail_delete(folder, &letter);
+                        continue;
+                    }
+                    for same in self.folders.values_mut().flat_map(|f| &mut f.mail).filter(|l| l.id == letter.id) {
+                        if change.starts_with('+') {
+                            same.flags.insert(flag.clone());
+                        } else {
+                            same.flags.remove(&flag);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// `COPY` or `MOVE`. Returns the old and the new numbers.
+        fn transfer(&mut self, from: &str, set: &str, to: &str, moves: bool) -> Vec<(u32, u32)> {
+            let uids = self.folders[from].uids(set);
+            let letters: Vec<_> = self.folders[from].mail.iter().filter(|l| uids.contains(&l.uid)).cloned().collect();
+            let hidden = [GMAIL_TRASH, GMAIL_SPAM];
+            letters
+                .into_iter()
+                .map(|letter| {
+                    if !self.gmail {
+                        self.last_id += 1;
+                        let new = self.list(to, &Letter { id: self.last_id, ..letter.clone() });
+                        if moves {
+                            self.unlist(Some(from), letter.id);
+                        }
+                        return (letter.uid, new);
+                    }
+                    if hidden.contains(&to) {
+                        self.unlist(None, letter.id);
+                    } else if hidden.contains(&from) {
+                        self.unlist(Some(from), letter.id);
+                        self.list(ALL_MAIL, &letter);
+                    } else if moves && from != ALL_MAIL {
+                        self.unlist(Some(from), letter.id);
+                    }
+                    (letter.uid, self.list(to, &letter))
+                })
+                .collect()
+        }
+
+        fn fetch(&mut self, folder: &str, set: &str, items: &str) -> Vec<u8> {
+            let uids = self.folders[folder].uids(set);
+            let mut out = Vec::new();
+            for (n, letter) in self.folders[folder].mail.iter().enumerate().filter(|(_, l)| uids.contains(&l.uid)) {
+                let flags = letter.flags.iter().cloned().collect::<Vec<_>>().join(" ");
+                let mut row = format!("* {} FETCH (UID {} FLAGS ({flags})", n + 1, letter.uid);
+                if items.contains("X-GM-MSGID") {
+                    row += &format!(" X-GM-MSGID {}", letter.id);
+                }
+                row += " INTERNALDATE \"01-Jan-2026 10:00:00 +0000\"";
+                out.extend(row.bytes());
+                if let Some((_, fields)) = items.split_once("HEADER.FIELDS (") {
+                    let fields = fields.split_once(')').unwrap().0;
+                    let text = String::from_utf8_lossy(&letter.raw).into_owned();
+                    let (mut header, mut wanted) = (String::new(), false);
+                    for line in text.split("\r\n").take_while(|line| !line.is_empty()) {
+                        if !line.starts_with([' ', '\t']) {
+                            let name = line.split(':').next().unwrap();
+                            wanted = fields.split(' ').any(|field| field.eq_ignore_ascii_case(name));
+                        }
+                        if wanted {
+                            header += line;
+                            header += "\r\n";
+                        }
+                    }
+                    header += "\r\n";
+                    out.extend(format!(" BODY[HEADER.FIELDS ({fields})] {{{}}}\r\n{header}", header.len()).bytes());
+                } else if items.contains("BODY.PEEK[]") {
+                    self.read += letter.raw.len();
+                    out.extend(format!(" BODY[] {{{}}}\r\n", letter.raw.len()).bytes());
+                    out.extend(&letter.raw);
+                }
+                out.extend(b")\r\n");
+            }
+            out
+        }
+
+        fn search(&self, folder: &str, criteria: &str) -> Vec<u32> {
+            let mail = &self.folders[folder].mail;
+            if let Some(id) = criteria.strip_prefix("HEADER Message-ID ") {
+                let id = named(id);
+                let id = id.trim_matches(['<', '>']);
+                return mail.iter().filter(|letter| message_id(&letter.raw) == id).map(|letter| letter.uid).collect();
+            }
+            if let Some(set) = criteria.strip_prefix("UID ") {
+                return self.folders[folder].uids(set).into_iter().collect();
+            }
+            let wanted = |letter: &&Letter| match criteria {
+                "ALL" => true,
+                "DELETED" => letter.flags.contains("\\Deleted"),
+                _ => panic!("SEARCH {criteria}"),
+            };
+            mail.iter().filter(wanted).map(|letter| letter.uid).collect()
+        }
+
+        /// Returns what to answer, or `None` when the connection is lost.
+        fn run(&mut self, tag: &str, command: &str, body: Vec<u8>, selected: &mut String) -> Option<Vec<u8>> {
+            self.log.push(command.to_owned());
+            let cut = self.cut.take_if(|(start, _)| command.starts_with(*start)).map(|(_, when)| when);
+            if cut == Some(Cut::Before) {
+                return None;
+            }
+            if self.refuse.is_some_and(|start| command.starts_with(start)) {
+                return Some(format!("{tag} NO refused\r\n").into_bytes());
+            }
+            let (command, by_uid) = command.strip_prefix("UID ").map_or((command, false), |rest| (rest, true));
+            let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+            let (set, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+            let mut done = "OK done".to_owned();
+            let mut out = Vec::new();
+            match verb {
+                "CAPABILITY" => out.extend(format!("* CAPABILITY {}\r\n", self.can).bytes()),
+                "LIST" => {
+                    for (name, folder) in &self.folders {
+                        out.extend(format!("* LIST ({}) \"/\" \"{name}\"\r\n", folder.attr).bytes());
+                    }
+                }
+                "SELECT" | "EXAMINE" | "STATUS" => match self.folders.get(&named(rest)) {
+                    Some(folder) => {
+                        let Folder { epoch, next, mail, .. } = folder;
+                        out.extend(if verb == "STATUS" {
+                            format!("* STATUS \"{}\" (UIDVALIDITY {epoch} UIDNEXT {next})\r\n", named(rest)).into_bytes()
+                        } else {
+                            *selected = named(rest);
+                            let count = mail.len();
+                            format!("* {count} EXISTS\r\n* OK [UIDVALIDITY {epoch}] v\r\n* OK [UIDNEXT {next}] n\r\n")
+                                .into_bytes()
+                        });
+                    }
+                    None => done = "NO no such mailbox".into(),
+                },
+                "APPEND" => {
+                    let flags = flags(rest);
+                    let raw = (self.rewrite)(body);
+                    self.put(&named(rest), raw, &flags.iter().map(String::as_str).collect::<Vec<_>>());
+                }
+                "SEARCH" => {
+                    let hits: String = self.search(selected, rest).iter().map(|uid| format!(" {uid}")).collect();
+                    out.extend(format!("* SEARCH{hits}\r\n").bytes());
+                }
+                "FETCH" => out = self.fetch(selected, set, tail),
+                "STORE" => self.store(selected, set, tail),
+                "EXPUNGE" => {
+                    let folder = self.folders.get_mut(selected.as_str()).unwrap();
+                    let uids = folder.uids(if by_uid { rest } else { "1:*" });
+                    folder.mail.retain(|l| !(uids.contains(&l.uid) && l.flags.contains("\\Deleted")));
+                }
+                "MOVE" | "COPY" if !self.folders.contains_key(&named(tail)) => done = "NO [TRYCREATE] none".into(),
+                "MOVE" | "COPY" => {
+                    let to = named(tail);
+                    let pairs = self.transfer(&selected.clone(), set, &to, verb == "MOVE");
+                    if !pairs.is_empty() && self.can.contains("UIDPLUS") {
+                        let (old, new): (Vec<_>, Vec<_>) =
+                            pairs.iter().map(|(old, new)| (old.to_string(), new.to_string())).unzip();
+                        let epoch = self.folders[&to].epoch;
+                        done = format!("OK [COPYUID {epoch} {} {}] done", old.join(","), new.join(","));
+                    }
+                }
+                _ => {}
+            }
+            if cut == Some(Cut::After) {
+                return None;
+            }
+            out.extend(format!("{tag} {done}\r\n").bytes());
+            Some(out)
+        }
+    }
+
+    async fn serve(server: Shared, wire: DuplexStream) -> std::io::Result<()> {
+        let (read, mut write) = tokio::io::split(wire);
+        let mut read = BufReader::new(read);
+        let mut selected = String::new();
+        loop {
+            let mut line = String::new();
+            if read.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            let (tag, command) = line.trim_end().split_once(' ').unwrap();
+            let mut body = Vec::new();
+            if command.starts_with("APPEND ") {
+                let size: usize = command.rsplit_once('{').unwrap().1.trim_end_matches('}').parse().unwrap();
+                write.write_all(b"+ go\r\n").await?;
+                body = vec![0; size + 2];
+                read.read_exact(&mut body).await?;
+                body.truncate(size);
+            }
+            let answer = server.lock().unwrap().run(tag, command, body, &mut selected);
+            let Some(answer) = answer else { return Ok(()) };
+            write.write_all(&answer).await?;
+        }
+    }
+
+    async fn connect(server: &Shared) -> ImapSession {
+        let (client, wire) = tokio::io::duplex(1 << 22);
+        tokio::spawn(serve(server.clone(), wire));
+        let client = async_imap::Client::new(Box::new(client) as BoxedStream);
+        client.login("me", "fixture").await.map_err(|(error, _)| error).unwrap()
+    }
+
+    /// An account on this computer and its mailbox on the server.
+    struct Mailbox {
+        path: PathBuf,
+        db: Database,
+        a: Account,
+        server: Shared,
+    }
+
+    impl Mailbox {
+        fn new() -> Self {
+            let path = scratch().join("mail.sqlite");
+            let db = Database::open(&path).unwrap();
+            let a = own_account(&db, "rounds", ProviderKind::CustomImap, AuthMethod::Password);
+            Self { path, db, a, server: server(false) }
+        }
+
+        /// A Gmail mailbox that is read over IMAP, with an app password.
+        fn gmail() -> Self {
+            let path = scratch().join("mail.sqlite");
+            let db = Database::open(&path).unwrap();
+            // Port 1: nothing here may reach the real server.
+            let server_config = ServerConfig { imap_host: "imap.gmail.com".into(), imap_port: 1, ..Default::default() };
+            let other = own_account(&db, "other", ProviderKind::Gmail, AuthMethod::Password);
+            let a = Account { id: "rounds".into(), email: "rounds@example.invalid".into(), server_config, ..other };
+            db.delete_account("other").unwrap();
+            db.insert_account(&a).unwrap();
+            db.ensure_default_folders(&a.id).unwrap();
+            Self { path, db, a, server: server(true) }
+        }
+
+        /// One round: what waits here is sent first, then every folder is read.
+        async fn round(&self) -> Result<usize, String> {
+            let (db, a) = (&self.db, &self.a);
+            let mut session = Some(connect(&self.server).await);
+            let sent = crate::mail::sync::drain_pending_ops(db, a, &password_secret(), &mut session, |_| {}).await;
+            let session = match session {
+                Some(session) => session,
+                None => connect(&self.server).await,
+            };
+            let (dir, config) = (std::env::temp_dir(), &a.server_config);
+            let sync = crate::mail::imap::sync_imap_account;
+            let read = sync(Some(session), db, &a.id, &a.email, config, "fixture", false, &dir, |_| {}).await;
+            sent.and(read)
+        }
+
+        /// Skips the wait before the next attempt.
+        fn wait(&self) {
+            let conn = rusqlite::Connection::open(&self.path).unwrap();
+            conn.execute("UPDATE draft_sync_state SET retry_at=0", []).unwrap();
+            conn.execute("UPDATE pending_ops SET next_attempt_at=0 WHERE state IN ('pending','failed')", []).unwrap();
+        }
+
+        async fn settle(&self) {
+            for _ in 0..8 {
+                let _ = self.round().await;
+                self.wait();
+            }
+        }
+
+        fn put(&self, folder: &str, raw: Vec<u8>, flags: &[&str]) -> u32 {
+            self.server.lock().unwrap().put(folder, raw, flags)
+        }
+
+        /// The subjects in a folder of the server.
+        fn there(&self, folder: &str) -> Vec<String> {
+            self.server.lock().unwrap().subjects(folder)
+        }
+
+        /// The same, in the order of the alphabet.
+        fn all_there(&self, folder: &str) -> Vec<String> {
+            let mut subjects = self.there(folder);
+            subjects.sort();
+            subjects
+        }
+
+        fn label(&self) -> String {
+            self.db.list_folders(Some(&self.a.id)).unwrap().into_iter().find(|f| f.name == "Projects").unwrap().id
+        }
+
+        fn rows(&self, role: &str) -> Vec<ThreadSummary> {
+            let label = (role == "label").then(|| self.label());
+            self.db.list_threads(Some(&self.a.id), role, label.as_deref(), false, false, 50, None).unwrap()
+        }
+
+        /// What a list here shows.
+        fn here(&self, role: &str) -> Vec<String> {
+            self.rows(role).into_iter().map(|thread| thread.subject).collect()
+        }
+
+        /// The letters in the one conversation that a list here shows, in the order of the alphabet.
+        fn letters(&self, role: &str) -> Vec<String> {
+            let rows = self.rows(role);
+            assert_eq!(rows.len(), 1, "{role}");
+            let detail = self.db.get_thread_detail(&rows[0].id).unwrap().unwrap();
+            let mut subjects: Vec<_> = detail.messages.into_iter().map(|message| message.subject).collect();
+            subjects.sort();
+            subjects
+        }
+
+        fn count(&self, role: &str) -> i64 {
+            self.db.list_folders(Some(&self.a.id)).unwrap().into_iter().find(|f| f.role == role).unwrap().total_count
+        }
+
+        /// The drafts here with their message ids.
+        fn drafts(&self) -> Vec<(String, String)> {
+            let details = self.rows("drafts").into_iter().map(|t| self.db.get_thread_detail(&t.id).unwrap().unwrap());
+            details.flat_map(|t| t.messages).filter(|m| m.is_draft).map(|m| (m.subject, m.id)).collect()
+        }
+
+        fn letter(&self, subject: &str) -> ComposeRequest {
+            ComposeRequest { subject: subject.into(), draft_id: None, attachments: Vec::new(), ..req(&self.a.id) }
+        }
+
+        /// Saves what the compose window holds.
+        fn save(&self, draft: &mut ComposeRequest, subject: &str) {
+            draft.subject = subject.into();
+            draft.draft_id = Some(persist_draft(&self.db, draft.clone(), None).unwrap());
+        }
+
+        /// Opens a draft in the compose window.
+        fn open(&self, id: &str) -> Result<ComposeRequest, String> {
+            if let Some(draft) = self.db.edit_draft(id, false)? {
+                return Ok(draft);
+            }
+            let message = self.db.get_message_for_security(id)?.ok_or("gone")?;
+            let (edit, ..) = self.db.draft_edit_info(&self.a.id, id)?;
+            Ok(ComposeRequest { draft_id: Some(edit), thread_id: Some(message.thread_id), ..self.letter(&message.subject) })
+        }
+
+        fn change(&self, thread: &str, action: &str, folder: Option<String>) {
+            let request = ThreadMutationRequest {
+                thread_ids: vec![thread.into()],
+                action: action.into(),
+                target_folder_id: folder,
+                snooze_until: None,
+            };
+            self.db.mutate_threads(&request).unwrap();
+        }
+
+        /// Nothing waits for the server, and nothing asks the user.
+        fn assert_settled(&self, what: &str) {
+            assert_eq!(self.db.sync_pending_count(&self.a.id).unwrap(), 0, "{what}");
+            let review: Vec<_> = self.db.sync_review_items().unwrap().into_iter().map(|item| item.reason).collect();
+            assert!(review.is_empty(), "{what}: {review:?}");
+        }
+    }
+
+    // ---- Drafts ----
+
+    #[tokio::test]
+    async fn a_draft_that_was_cut_off_on_its_way_arrives_once() {
+        for cut in [Cut::Before, Cut::After] {
+            let mailbox = Mailbox::new();
+            mailbox.save(&mut mailbox.letter(""), "report");
+            mailbox.server.lock().unwrap().cut = Some(("APPEND", cut));
+            for _ in 0..4 {
+                mailbox.round().await.expect("a lost draft keeps no mail away");
+                mailbox.wait();
+            }
+            assert_eq!(mailbox.there("Drafts"), ["report"], "{cut:?}");
+            assert_eq!(mailbox.here("drafts"), ["report"], "{cut:?}");
+            mailbox.assert_settled("cut off");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_edit_replaces_a_draft_that_was_cut_off() {
+        for cut in [Cut::Before, Cut::After] {
+            let mailbox = Mailbox::new();
+            let mut draft = mailbox.letter("");
+            mailbox.save(&mut draft, "first");
+            mailbox.server.lock().unwrap().cut = Some(("APPEND", cut));
+            mailbox.round().await.unwrap();
+            mailbox.save(&mut draft, "second");
+            mailbox.settle().await;
+            assert_eq!(mailbox.there("Drafts"), ["second"], "{cut:?}");
+            assert_eq!(mailbox.here("drafts"), ["second"], "{cut:?}");
+            // Sent: the server's draft goes too.
+            assert!(mailbox.db.finish_immediate_draft(&draft).unwrap());
+            mailbox.settle().await;
+            assert!(mailbox.there("Drafts").is_empty() && mailbox.here("drafts").is_empty(), "{cut:?}");
+            mailbox.assert_settled("edited and sent");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_changes_what_it_stores_keeps_one_version() {
+        fn with_line_break(mut raw: Vec<u8>) -> Vec<u8> {
+            raw.extend(b"\r\n");
+            raw
+        }
+        fn with_its_own_id(raw: Vec<u8>) -> Vec<u8> {
+            let id = format!("Message-ID: <{}@example.invalid>", uuid::Uuid::new_v4());
+            let text = String::from_utf8(raw).unwrap();
+            let line = text.lines().find(|line| line.starts_with("Message-ID: ")).unwrap();
+            text.replacen(line, &id, 1).into_bytes()
+        }
+        for (what, rewrite) in [("line break", with_line_break as fn(Vec<u8>) -> Vec<u8>), ("id", with_its_own_id)] {
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().rewrite = rewrite;
+            let mut draft = mailbox.letter("");
+            for version in ["one", "two", "three"] {
+                mailbox.save(&mut draft, version);
+                mailbox.round().await.unwrap();
+                assert_eq!(mailbox.there("Drafts"), [version], "{what}");
+                assert_eq!(mailbox.here("drafts"), [version], "{what}");
+            }
+            mailbox.assert_settled(what);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_not_read_back_from_the_server() {
+        let mailbox = Mailbox::new();
+        let read = || mailbox.server.lock().unwrap().read;
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+        }
+        assert_eq!(read(), 0, "saving");
+        // Cut off for a while, and paused after that.
+        mailbox.save(&mut draft, "four");
+        mailbox.server.lock().unwrap().refuse = Some("APPEND");
+        mailbox.settle().await;
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+        assert_eq!((mailbox.there("Drafts"), mailbox.here("drafts")), (vec!["three".into()], vec!["four".into()]));
+        assert_eq!(read(), 0, "paused");
+        // Waiting to go out tomorrow.
+        mailbox.server.lock().unwrap().refuse = None;
+        mailbox.save(&mut draft, "five");
+        mailbox.round().await.unwrap();
+        persist_draft(&mailbox.db, draft, Some(i64::MAX / 2)).unwrap();
+        mailbox.settle().await;
+        assert_eq!(mailbox.there("Drafts"), ["five"]);
+        assert_eq!(read(), 0, "scheduled");
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft_keeps_no_new_mail_away_and_is_reported() {
+        let mailbox = Mailbox::new();
+        let mut draft = mailbox.letter("");
+        mailbox.save(&mut draft, "too large");
+        mailbox.server.lock().unwrap().refuse = Some("APPEND");
+        for n in 1..=8 {
+            mailbox.put("INBOX", letter(&format!("{n}@example.invalid"), "lin@example.invalid", "news", None), &[]);
+            assert_eq!(mailbox.round().await, Ok(1), "round {n}");
+            mailbox.wait();
+        }
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+        assert!(mailbox.server.lock().unwrap().sent("APPEND") <= 3, "it is not sent for ever");
+        // Saved again, it gets another chance.
+        mailbox.server.lock().unwrap().refuse = None;
+        mailbox.save(&mut draft, "smaller");
+        mailbox.round().await.unwrap();
+        assert_eq!(mailbox.there("Drafts"), ["smaller"]);
+        mailbox.assert_settled("saved again");
+    }
+
+    #[tokio::test]
+    async fn a_half_typed_address_stays_here_and_the_draft_goes_up() {
+        let mailbox = Mailbox::new();
+        let mut draft = mailbox.letter("");
+        draft.to = vec!["lin@example.invalid".into(), "ali".into()];
+        mailbox.save(&mut draft, "report");
+        mailbox.round().await.unwrap();
+        mailbox.assert_settled("half typed");
+        let raw = mailbox.server.lock().unwrap().folders["Drafts"].mail[0].raw.clone();
+        let message = MessageParser::default().parse(&raw).unwrap();
+        let to: Vec<_> = message.to().unwrap().iter().map(|one| one.address().unwrap()).collect();
+        assert_eq!(to, ["lin@example.invalid"]);
+        let kept = mailbox.open(draft.draft_id.as_ref().unwrap()).unwrap();
+        assert_eq!(kept.to, ["lin@example.invalid", "ali"]);
+        // A letter that is sent needs every address.
+        assert!(smtp::build_rfc5322_message("me", "me@example.invalid", &kept).is_err());
+    }
+
+    #[tokio::test]
+    async fn drafts_stay_here_when_the_server_has_no_clear_folder_for_them() {
+        let mailbox = Mailbox::new();
+        {
+            let mut server = mailbox.server.lock().unwrap();
+            server.folders.get_mut("Drafts").unwrap().attr = "";
+            server.folders.insert("Draft".into(), folder("", 31));
+        }
+        mailbox.save(&mut mailbox.letter(""), "report");
+        mailbox.put("INBOX", letter("n@example.invalid", "lin@example.invalid", "news", None), &[]);
+        for new in [1, 0, 0, 0] {
+            assert_eq!(mailbox.round().await, Ok(new));
+            mailbox.assert_settled("no folder for drafts");
+        }
+        assert_eq!(mailbox.here("drafts"), ["report"]);
+        assert!(mailbox.there("Drafts").is_empty() && mailbox.there("Draft").is_empty());
+    }
+
+    #[tokio::test]
+    async fn old_versions_leave_a_server_that_cannot_erase_single_messages() {
+        let mailbox = Mailbox::new();
+        mailbox.server.lock().unwrap().can = "IMAP4rev1";
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.there("Drafts"), [version]);
+        }
+        mailbox.assert_settled("plain EXPUNGE");
+        // Another program marked a draft and did not erase it yet. That is its own business.
+        mailbox.put("Drafts", letter("m@example.invalid", "me@example.invalid", "marked", None), &["\\Deleted"]);
+        mailbox.save(&mut draft, "four");
+        mailbox.settle().await;
+        assert_eq!(mailbox.there("Drafts"), ["three", "marked", "four"]);
+        assert_eq!(mailbox.db.sync_review_items().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_draft_begun_elsewhere_is_kept_in_the_trash() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1", "gmail"] {
+            let gmail = can == "gmail";
+            let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+            let (drafts, trash) = if gmail { (GMAIL_DRAFTS, GMAIL_TRASH) } else { ("Drafts", "Trash") };
+            if !gmail {
+                mailbox.server.lock().unwrap().can = can;
+            }
+            let raw = letter("web@example.invalid", "me@example.invalid", "on the web", None);
+            mailbox.put(drafts, raw, &["\\Seen", "\\Draft"]);
+            mailbox.round().await.unwrap();
+            let (_, id) = mailbox.drafts().remove(0);
+            let mut draft = mailbox.open(&id).unwrap();
+            mailbox.save(&mut draft, "changed here");
+            mailbox.settle().await;
+            assert_eq!((mailbox.there(drafts), mailbox.there(trash)), (vec!["changed here".into()], vec!["on the web".into()]), "{can}");
+            assert_eq!((mailbox.here("drafts"), mailbox.here("trash")), (vec!["changed here".into()], vec!["on the web".into()]), "{can}");
+            // The versions after it are Waft's own.
+            mailbox.save(&mut draft, "changed again");
+            mailbox.settle().await;
+            assert_eq!((mailbox.there(drafts), mailbox.there(trash)), (vec!["changed again".into()], vec!["on the web".into()]), "{can}");
+            mailbox.assert_settled(can);
+        }
+    }
+
+    #[tokio::test]
+    async fn writing_a_letter_in_gmail_leaves_nothing_in_the_trash() {
+        let mailbox = Mailbox::gmail();
+        let mut draft = mailbox.letter("");
+        for version in ["one", "two", "three"] {
+            mailbox.save(&mut draft, version);
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.here("drafts"), [version]);
+        }
+        assert_eq!(mailbox.there(ALL_MAIL), ["three"]);
+        assert!(mailbox.there(GMAIL_TRASH).is_empty());
+        assert!(mailbox.db.finish_immediate_draft(&draft).unwrap());
+        mailbox.settle().await;
+        assert!(mailbox.server.lock().unwrap().places().is_empty());
+        mailbox.assert_settled("sent");
+    }
+
+    /// Small, fast and always the same for one seed.
+    struct Dice(u64);
+
+    impl Dice {
+        fn new(seed: u64) -> Self {
+            let mut dice = Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            (0..5).for_each(|_| drop(dice.roll(7)));
+            dice
+        }
+
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+
+        fn pick<T: Clone>(&mut self, of: &[T]) -> T {
+            of[self.roll(of.len())].clone()
+        }
+    }
+
+    /// Drafts are begun, changed, opened, sent and thrown away here while others are changed and
+    /// deleted on the web. In the end both sides hold the newest texts and nothing else. With a
+    /// connection that breaks an old version may stay, but no text is lost.
+    #[tokio::test]
+    async fn drafts_written_here_and_on_the_web_end_up_the_same_on_both_sides() {
+        for seed in 1..=60 {
+            let breaks = seed % 2 == 0;
+            let mut dice = Dice::new(seed);
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().can = dice.pick(&["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1"]);
+            mailbox.put("Drafts", letter("w0@example.invalid", "me@example.invalid", "web 0", None), &["\\Draft"]);
+            mailbox.round().await.unwrap();
+            let mut newest = BTreeSet::from(["web 0".to_owned()]);
+            let mut windows: Vec<ComposeRequest> = Vec::new();
+            for step in 1..=14 {
+                match dice.roll(9) {
+                    0 => {
+                        let mut draft = mailbox.letter("");
+                        mailbox.save(&mut draft, &format!("here {step}"));
+                        newest.insert(draft.subject.clone());
+                        windows.push(draft);
+                    }
+                    1 | 2 if !windows.is_empty() => {
+                        let n = dice.roll(windows.len());
+                        let text = format!("here {step}");
+                        let draft = ComposeRequest { subject: text.clone(), ..windows[n].clone() };
+                        if let Ok(id) = persist_draft(&mailbox.db, draft.clone(), None) {
+                            newest.remove(&windows[n].subject);
+                            newest.insert(text);
+                            windows[n] = ComposeRequest { draft_id: Some(id), ..draft };
+                        }
+                    }
+                    3 if !mailbox.drafts().is_empty() => {
+                        let (_, id) = dice.pick(&mailbox.drafts());
+                        if let Ok(draft) = mailbox.open(&id) {
+                            windows.retain(|open| open.draft_id != draft.draft_id);
+                            windows.push(draft);
+                        }
+                    }
+                    4 | 5 => {
+                        let mut server = mailbox.server.lock().unwrap();
+                        let drafts = &mut server.folders.get_mut("Drafts").unwrap().mail;
+                        drafts.retain(|letter| !letter.flags.contains("\\Deleted"));
+                        if drafts.is_empty() {
+                            continue;
+                        }
+                        let old = drafts.remove(dice.roll(drafts.len()));
+                        newest.remove(&subject(&old.raw));
+                        if dice.roll(3) > 0 {
+                            let id = dice.pick(&[message_id(&old.raw), format!("w{step}@example.invalid")]);
+                            let text = format!("web {step}");
+                            server.put("Drafts", letter(&id, "me@example.invalid", &text, None), &["\\Draft"]);
+                            newest.insert(text);
+                        }
+                    }
+                    6 if !windows.is_empty() => {
+                        let draft = windows.remove(dice.roll(windows.len()));
+                        if mailbox.db.check_immediate_draft(&draft).is_ok() {
+                            mailbox.db.finish_immediate_draft(&draft).unwrap();
+                            newest.remove(&draft.subject);
+                        }
+                    }
+                    _ => {
+                        if breaks && dice.roll(2) == 0 {
+                            let command = dice.pick(&["APPEND", "UID STORE", "UID EXPUNGE", "UID SEARCH", "SELECT"]);
+                            mailbox.server.lock().unwrap().cut = Some((command, dice.pick(&[Cut::Before, Cut::After])));
+                        }
+                        let _ = mailbox.round().await;
+                        mailbox.wait();
+                    }
+                }
+            }
+            mailbox.server.lock().unwrap().cut = None;
+            mailbox.settle().await;
+            let here: Vec<_> = mailbox.drafts().into_iter().map(|(text, _)| text).collect();
+            for side in [mailbox.there("Drafts"), here] {
+                let texts: BTreeSet<_> = side.iter().cloned().collect();
+                assert_eq!(texts.len(), side.len(), "seed {seed}: twice in {side:?}");
+                assert!(texts.is_superset(&newest), "seed {seed}: {side:?} lacks some of {newest:?}");
+                assert!(breaks || texts == newest, "seed {seed}: {side:?} has more than {newest:?}");
+            }
+            if !breaks {
+                mailbox.assert_settled(&format!("seed {seed}"));
+            }
+        }
+    }
+
+    // ---- Mail that is put away ----
+
+    /// The phones' way back after a move, in the same words as the apps.
+    fn way_back(action: &str, was: &ThreadSummary) -> (&'static str, Option<String>) {
+        match action {
+            "archive" => ("unarchive", None),
+            "trash" => ("restore", None),
+            "spam" => ("notSpam", None),
+            _ if was.in_inbox => ("unarchive", None),
+            _ if was.is_archived => ("archive", None),
+            _ => ("move", Some(was.folder_id.clone())),
+        }
+    }
+
+    #[tokio::test]
+    async fn gmail_mail_that_is_taken_back_is_where_it_was() {
+        for (labels, role) in [(&["INBOX"][..], "inbox"), (&["INBOX", "Projects"], "inbox"), (&["Projects"], "label"), (&[], "archive")] {
+            for action in ["archive", "trash", "spam", "move"] {
+                // Nothing to do, or a way back that says nothing about the label.
+                let label_is_lost = match role {
+                    "label" => action == "move",
+                    "archive" => matches!(action, "archive" | "move"),
+                    _ => action == "move" && labels.len() == 2,
+                };
+                if label_is_lost {
+                    continue;
+                }
+                for when in ["at once", "after the move was sent", "after the folders were read"] {
+                    let mailbox = Mailbox::gmail();
+                    {
+                        let mut server = mailbox.server.lock().unwrap();
+                        server.put(ALL_MAIL, letter("g@example.invalid", "lin@example.invalid", "letter", None), &["\\Seen"]);
+                        let listed = server.folders[ALL_MAIL].mail[0].clone();
+                        labels.iter().for_each(|label| drop(server.list(label, &listed)));
+                    }
+                    mailbox.round().await.unwrap();
+                    let was = mailbox.server.lock().unwrap().places();
+                    let thread = mailbox.rows(role).remove(0);
+                    let label = (action == "move").then(|| mailbox.label());
+                    mailbox.change(&thread.id, action, label);
+                    assert!(mailbox.here(role).is_empty());
+                    match when {
+                        "at once" => {}
+                        "after the move was sent" => {
+                            let mut session = Some(connect(&mailbox.server).await);
+                            let drain = crate::mail::sync::drain_pending_ops;
+                            drain(&mailbox.db, &mailbox.a, &password_secret(), &mut session, |_| {}).await.unwrap();
+                        }
+                        _ => drop(mailbox.round().await),
+                    }
+                    let (back, folder) = way_back(action, &thread);
+                    mailbox.change(&thread.id, back, folder);
+                    mailbox.settle().await;
+                    let what = format!("{labels:?}, {action}, taken back {when}");
+                    assert_eq!(mailbox.server.lock().unwrap().places(), was, "{what}");
+                    assert_eq!(mailbox.here(role), ["letter"], "{what}");
+                    mailbox.assert_settled(&what);
+                }
+            }
+        }
+    }
+
+    /// Letters are put away, taken out again and taken back, with and without a round in between.
+    #[tokio::test]
+    async fn mail_that_is_moved_about_is_listed_where_the_server_has_it() {
+        const VIEWS: [(&str, &str); 5] =
+            [("INBOX", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Junk", "spam"), ("Projects", "label")];
+        for seed in 1..=40 {
+            let mut dice = Dice::new(seed);
+            let mailbox = Mailbox::new();
+            mailbox.server.lock().unwrap().can = dice.pick(&["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS"]);
+            for (n, folder) in ["INBOX", "INBOX", "INBOX", "Archive", "Archive", "Projects", "Trash", "Junk"].iter().enumerate() {
+                let id = format!("{n}@example.invalid");
+                mailbox.put(folder, letter(&id, &id, &format!("letter {n}"), None), &["\\Seen"]);
+            }
+            mailbox.round().await.unwrap();
+            let mut wanted = BTreeMap::new();
+            for _ in 0..6 {
+                let (folder, role) = dice.pick(&VIEWS);
+                let rows = mailbox.rows(role);
+                if rows.is_empty() {
+                    continue;
+                }
+                let thread = dice.pick(&rows);
+                let (action, to) = match role {
+                    "trash" => ("restore", None),
+                    "spam" => dice.pick(&[("notSpam", None), ("trash", Some("Trash"))]),
+                    "archive" => dice.pick(&[("unarchive", None), ("trash", Some("Trash")), ("spam", Some("Junk")), ("move", Some("Projects"))]),
+                    "label" => dice.pick(&[("archive", Some("Archive")), ("trash", Some("Trash")), ("spam", Some("Junk"))]),
+                    _ => dice.pick(&[("archive", Some("Archive")), ("trash", Some("Trash")), ("spam", Some("Junk")), ("move", Some("Projects"))]),
+                };
+                mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+                wanted.insert(thread.subject.clone(), to);
+                for _ in 0..dice.roll(3) {
+                    let _ = mailbox.round().await;
+                }
+                if role == "inbox" && dice.roll(2) == 0 {
+                    let (back, folder_id) = way_back(action, &thread);
+                    mailbox.change(&thread.id, back, folder_id);
+                    wanted.insert(thread.subject, Some(folder));
+                }
+            }
+            mailbox.settle().await;
+            for (folder, role) in VIEWS {
+                let (mut here, mut there) = (mailbox.here(role), mailbox.there(folder));
+                here.sort();
+                there.sort();
+                assert_eq!(here, there, "seed {seed}: {folder}");
+                for (subject, _) in wanted.iter().filter(|(_, to)| **to == Some(folder)) {
+                    assert!(there.contains(subject), "seed {seed}: {subject} is not in {folder}");
+                }
+            }
+            mailbox.assert_settled(&format!("seed {seed}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn sent_mail_and_drafts_are_listed_when_their_conversation_is_archived() {
+        for gmail in [false, true] {
+            let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+            let (archive, sent, drafts) =
+                if gmail { (ALL_MAIL, GMAIL_SENT, GMAIL_DRAFTS) } else { ("Archive", "Sent", "Drafts") };
+            mailbox.put(archive, letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+            let answer = letter("a@example.invalid", &mailbox.a.email, "Re: question", Some("q@example.invalid"));
+            mailbox.put(sent, answer, &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            assert_eq!((mailbox.here("sent").len(), mailbox.count("sent")), (1, 1), "gmail {gmail}");
+            assert_eq!(mailbox.here("archive").len(), 1, "gmail {gmail}");
+            let thread = mailbox.rows("archive").remove(0).id;
+            reply_draft(&mailbox.db, &mailbox.a.id, &thread, "<q@example.invalid>");
+            assert_eq!((mailbox.here("drafts").len(), mailbox.count("drafts")), (1, 1), "gmail {gmail}");
+            mailbox.round().await.unwrap();
+            assert_eq!(mailbox.there(drafts), ["report"], "gmail {gmail}");
+            mailbox.assert_settled("answered");
+        }
+    }
+
+    /// 稍后 promises the Inbox. On the server the letter never left its folder, and archiving it
+    /// again changes nothing there.
+    #[tokio::test]
+    async fn mail_put_off_anywhere_comes_back_to_the_inbox_and_can_be_archived_again() {
+        for (folder, role) in [("INBOX", "inbox"), ("Archive", "archive"), ("Projects", "label")] {
+            let mailbox = Mailbox::new();
+            mailbox.put(folder, letter("l@example.invalid", "lin@example.invalid", "later", None), &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            let thread = mailbox.rows(role).remove(0).id;
+            snooze(&mailbox.db, &thread, chrono::Utc::now().timestamp_millis() - 1);
+            assert_eq!(mailbox.db.release_due_snoozes().unwrap(), 1);
+            mailbox.settle().await;
+            assert_eq!(mailbox.here("inbox"), ["later"], "{folder}");
+            assert_eq!(mailbox.there(folder), ["later"]);
+            mailbox.change(&thread, "archive", None);
+            mailbox.settle().await;
+            assert!(mailbox.here("inbox").is_empty(), "{folder}");
+            assert_eq!(mailbox.here("archive"), ["later"], "{folder}");
+            assert_eq!(mailbox.there("Archive"), ["later"], "{folder}");
+            mailbox.assert_settled(folder);
+        }
+    }
+
+    /// A conversation can have letters in several places, and one of them where it is to go. In
+    /// Gmail the same letter is in several places, too, and goes from all of them at once.
+    #[tokio::test]
+    async fn a_conversation_moves_as_a_whole_from_wherever_its_letters_are() {
+        for gmail in [false, true] {
+            let (archive, trash) = if gmail { (ALL_MAIL, GMAIL_TRASH) } else { ("Archive", "Trash") };
+            for elsewhere in [archive, "Projects"] {
+                for (action, folder) in [("trash", trash), ("archive", archive)] {
+                    let what = format!("gmail {gmail}, {elsewhere}, {action}");
+                    let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+                    mailbox.put(elsewhere, letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+                    let answer = letter("a@example.invalid", "lin@example.invalid", "answer", Some("q@example.invalid"));
+                    mailbox.put("INBOX", answer, &[]);
+                    mailbox.settle().await;
+                    mailbox.change(&mailbox.rows("inbox")[0].id, "moveToInbox", None);
+                    mailbox.settle().await;
+                    assert_eq!(mailbox.all_there("INBOX"), ["answer", "question"], "{what}");
+                    mailbox.change(&mailbox.rows("inbox")[0].id, action, None);
+                    mailbox.settle().await;
+                    assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                    assert_eq!(mailbox.all_there(folder), ["answer", "question"], "{what}");
+                    assert_eq!(mailbox.letters(if folder == trash { "trash" } else { "archive" }), ["answer", "question"], "{what}");
+                    mailbox.assert_settled(&what);
+                }
+            }
+        }
+        for (action, folder, role) in [
+            ("archive", ALL_MAIL, "archive"), ("trash", GMAIL_TRASH, "trash"), ("spam", GMAIL_SPAM, "spam"), ("move", "Projects", "label"),
+        ] {
+            let mailbox = Mailbox::gmail();
+            mailbox.put("INBOX", letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+            let answer = letter("a@example.invalid", &mailbox.a.email, "answer", Some("q@example.invalid"));
+            mailbox.put(GMAIL_SENT, answer, &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            mailbox.change(&mailbox.rows("inbox")[0].id, action, (action == "move").then(|| mailbox.label()));
+            mailbox.settle().await;
+            assert!(mailbox.there("INBOX").is_empty(), "{action}");
+            assert_eq!(mailbox.all_there(folder), ["answer", "question"], "{action}");
+            assert_eq!(mailbox.letters(role), ["answer", "question"], "{action}");
+            mailbox.assert_settled(action);
+        }
+    }
+
+    /// Another program erased one of the letters a moment ago. The server moves the others and
+    /// says which ones it had.
+    #[tokio::test]
+    async fn the_rest_of_a_conversation_moves_when_one_letter_is_gone() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1 MOVE"] {
+            for (action, folder, role) in [
+                ("archive", "Archive", "archive"), ("trash", "Trash", "trash"), ("spam", "Junk", "spam"), ("move", "Projects", "label"),
+            ] {
+                let what = format!("{can}, {action}");
+                let mailbox = Mailbox::new();
+                mailbox.server.lock().unwrap().can = can;
+                mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+                for (id, subject) in [("2@example.invalid", "second"), ("3@example.invalid", "third")] {
+                    mailbox.put("INBOX", letter(id, "lin@example.invalid", subject, Some("1@example.invalid")), &["\\Seen"]);
+                }
+                mailbox.round().await.unwrap();
+                mailbox.server.lock().unwrap().folders.get_mut("INBOX").unwrap().mail.retain(|letter| letter.uid != 2);
+                mailbox.change(&mailbox.rows("inbox")[0].id, action, (action == "move").then(|| mailbox.label()));
+                mailbox.settle().await;
+                assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                assert_eq!(mailbox.all_there(folder), ["first", "third"], "{what}");
+                assert_eq!(mailbox.letters(role), ["first", "third"], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+    }
+
+    /// Another program took one letter away, and here the conversation is filed and brought back
+    /// before the server has answered. The way back does not wait for the letter that is gone.
+    #[tokio::test]
+    async fn a_letter_that_is_gone_does_not_hold_up_the_next_change() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS"] {
+            for (action, folder, left) in [
+                ("archive", "INBOX", "second"), ("archive", "Sent", "answer"), ("trash", "INBOX", "second"),
+                ("trash", "Sent", "answer"), ("spam", "INBOX", "second"), ("spam", "Sent", "answer"),
+            ] {
+                let what = format!("{can}, {action}, {left} is gone");
+                let mailbox = Mailbox::new();
+                mailbox.server.lock().unwrap().can = can;
+                mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+                mailbox.put("INBOX", letter("2@example.invalid", "lin@example.invalid", "second", Some("1@example.invalid")), &["\\Seen"]);
+                mailbox.put("Sent", letter("3@example.invalid", "rounds@example.invalid", "answer", Some("1@example.invalid")), &["\\Seen"]);
+                mailbox.settle().await;
+                let thread = mailbox.rows("inbox").remove(0);
+                {
+                    let mut server = mailbox.server.lock().unwrap();
+                    let uid = server.folders[folder].mail.iter().find(|l| subject(&l.raw) == left).unwrap().uid;
+                    server.transfer(folder, &uid.to_string(), "Projects", true);
+                }
+                mailbox.change(&thread.id, action, None);
+                let (back, target) = way_back(action, &thread);
+                mailbox.change(&thread.id, back, target);
+                mailbox.settle().await;
+                let inbox = if left == "second" { vec!["first"] } else { vec!["first", "second"] };
+                assert_eq!(mailbox.all_there("INBOX"), inbox, "{what}");
+                assert_eq!(mailbox.there("Sent"), if left == "answer" { vec![] } else { vec!["answer"] }, "{what}");
+                assert_eq!(mailbox.there("Projects"), [left], "{what}");
+                assert_eq!(mailbox.letters("inbox"), ["answer", "first", "second"], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_reply_stays_in_drafts_when_its_conversation_is_put_away() {
+        for gmail in [false, true] {
+            let drafts = if gmail { GMAIL_DRAFTS } else { "Drafts" };
+            for (action, role) in [("archive", "archive"), ("move", "label"), ("trash", "trash")] {
+                let what = format!("gmail {gmail}, {action}");
+                let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+                mailbox.put("INBOX", letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+                mailbox.round().await.unwrap();
+                let thread = mailbox.rows("inbox").remove(0);
+                let draft = reply_draft(&mailbox.db, &mailbox.a.id, &thread.id, "<q@example.invalid>");
+                mailbox.settle().await;
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+                mailbox.settle().await;
+                assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                assert_eq!(mailbox.rows(role).len(), 1, "{what}");
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                assert_eq!(mailbox.drafts(), [("report".to_owned(), draft.clone())], "{what}");
+                let (back, folder) = way_back(action, &thread);
+                mailbox.change(&thread.id, back, folder);
+                mailbox.settle().await;
+                assert_eq!(mailbox.there("INBOX"), ["question"], "{what}");
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                assert_eq!(mailbox.drafts(), [("report".to_owned(), draft)], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+        // A draft that answers nothing is the whole conversation.
+        let mailbox = Mailbox::new();
+        mailbox.save(&mut mailbox.letter(""), "alone");
+        mailbox.settle().await;
+        mailbox.change(&mailbox.rows("drafts")[0].id, "move", Some(mailbox.label()));
+        mailbox.settle().await;
+        assert_eq!((mailbox.there("Drafts"), mailbox.there("Projects")), (vec![], vec!["alone".to_owned()]));
+        mailbox.assert_settled("alone");
+    }
+
+    #[tokio::test]
+    async fn what_was_thrown_away_before_stays_there_when_the_rest_is_put_away() {
+        for (action, folder, role) in [("archive", "Archive", "archive"), ("move", "Projects", "label"), ("spam", "Junk", "spam")] {
+            let mailbox = Mailbox::new();
+            mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+            for (folder, id, subject) in [("INBOX", "2@example.invalid", "second"), ("Trash", "3@example.invalid", "unwanted")] {
+                mailbox.put(folder, letter(id, "lin@example.invalid", subject, Some("1@example.invalid")), &["\\Seen"]);
+            }
+            mailbox.round().await.unwrap();
+            let thread = mailbox.rows("inbox").remove(0);
+            mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+            mailbox.settle().await;
+            assert_eq!(mailbox.all_there(folder), ["first", "second"], "{action}");
+            assert_eq!(mailbox.there("Trash"), ["unwanted"], "{action}");
+            assert_eq!(mailbox.rows(role).len(), 1, "{action}");
+            // All of it goes when the conversation itself is thrown away.
+            mailbox.change(&mailbox.rows(role)[0].id, "trash", None);
+            mailbox.settle().await;
+            assert_eq!(mailbox.all_there("Trash"), ["first", "second", "unwanted"], "{action}");
+            mailbox.assert_settled(action);
+        }
+    }
+
+    /// Some letters arrive with the mark that the draft had in the mailbox of their sender.
+    #[tokio::test]
+    async fn a_letter_in_the_inbox_or_in_sent_is_no_draft_whatever_its_mark() {
+        let mailbox = Mailbox::new();
+        for (folder, subject) in [("INBOX", "received"), ("Sent", "sent"), ("Projects", "begun"), ("Drafts", "unmarked")] {
+            let id = format!("{subject}@example.invalid");
+            let mark: &[&str] = if folder == "Drafts" { &[] } else { &["\\Draft"] };
+            mailbox.put(folder, letter(&id, &id, subject, None), mark);
+        }
+        for what in ["when it arrives", "and later on"] {
+            mailbox.round().await.unwrap();
+            assert_eq!((mailbox.here("inbox"), mailbox.here("sent")), (vec!["received".to_owned()], vec!["sent".to_owned()]), "{what}");
+            let mut drafts = mailbox.here("drafts");
+            drafts.sort();
+            assert_eq!(drafts, ["begun", "unmarked"], "{what}");
+            // Read somewhere else: the marks come once more.
+            for folder in mailbox.server.lock().unwrap().folders.values_mut() {
+                folder.mail.iter_mut().for_each(|letter| drop(letter.flags.insert("\\Seen".into())));
+            }
+        }
+    }
+
+    /// Not every server says which folder is for drafts, and some name it in another language.
+    #[tokio::test]
+    async fn a_draft_goes_to_the_folder_for_drafts_in_any_language() {
+        for (name, known) in [("Entw&APw-rfe", true), ("&g0l6P1k5-", true), ("Bozze", true), ("Ideas", false)] {
+            let mailbox = Mailbox::new();
+            {
+                let mut server = mailbox.server.lock().unwrap();
+                let drafts = server.folders.remove("Drafts").unwrap();
+                server.folders.insert(name.into(), drafts);
+                server.folders.values_mut().for_each(|folder| folder.attr = "");
+            }
+            mailbox.put(name, letter("w@example.invalid", &mailbox.a.email, "begun elsewhere", None), &[]);
+            mailbox.save(&mut mailbox.letter(""), "begun here");
+            mailbox.settle().await;
+            let (there, here): (&[&str], &[&str]) = if known {
+                (&["begun elsewhere", "begun here"], &["begun elsewhere", "begun here"])
+            } else {
+                (&["begun elsewhere"], &["begun here"])
+            };
+            assert_eq!(mailbox.all_there(name), there, "{name}");
+            let mut drafts = mailbox.here("drafts");
+            drafts.sort();
+            assert_eq!(drafts, here, "{name}");
+            assert_eq!(mailbox.server.lock().unwrap().sent("CREATE") > 0, !known, "{name}");
+        }
     }
 }

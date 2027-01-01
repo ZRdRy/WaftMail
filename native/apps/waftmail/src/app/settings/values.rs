@@ -4,6 +4,7 @@
 
 use waftmail_core::models::AppSettings;
 
+use crate::app::batch_bar::DELETE_KEY;
 use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 
@@ -233,8 +234,6 @@ pub fn system_languages() -> Vec<String> {
 
 /// `PRIMARY_MODIFIER` (KeyCap.tsx): `⌘` on a Mac keyboard, `Ctrl+` elsewhere.
 pub const PRIMARY_MODIFIER: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-/// `DELETE_KEY`: the key that moves mail to the trash, as printed on this keyboard.
-const DELETE_KEY: &str = if cfg!(target_os = "macos") { "⌫" } else { "Del" };
 /// `PRIMARY_MODIFIER + "A"` and `PRIMARY_MODIFIER + "K"`.
 const SELECT_ALL_KEY: &str = if cfg!(target_os = "macos") { "⌘A" } else { "Ctrl+A" };
 const PALETTE_KEY: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
@@ -327,7 +326,7 @@ pub fn shortcut_pairs(preset: &str) -> Vec<(&'static str, &'static str)> {
     let gmail = preset == "gmail";
     let mut pairs = vec![
         ("上一封 / 下一封", if gmail { "K / J" } else { "↑ / ↓" }),
-        ("归档完成", "E"),
+        ("归档", "E"),
         ("稍后处理（↵ 沿用上次时间，数字键直选）", "L"),
         if gmail { ("标为未读", "⇧I") } else { ("切换已读 / 未读", "U") },
         ("星标", "S"),

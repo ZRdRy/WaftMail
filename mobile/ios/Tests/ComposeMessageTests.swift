@@ -90,6 +90,25 @@ import Testing
         #expect(try await drafts(about: "草稿 2").isEmpty)
     }
 
+    /// Every upload carries the whole message with its files.
+    @Test func theMailServerWaitsWhileAMessageIsBeingWritten() async throws {
+        let model = await open(.new(subject: "草稿 3"))
+        for word in ["一", "二"] {
+            model.editor.insert(RichText(plain: word))
+            try await wait("It is kept in a pause") { model.isSaved }
+            #expect(model.isHeldBack)
+        }
+        // Nothing is new when the page closes, and it goes up all the same.
+        #expect(await model.save())
+        #expect(!model.isHeldBack)
+        #expect(try await drafts(about: "草稿 3").map(\.id) == [model.id])
+
+        model.editor.insert(RichText(plain: "三"))
+        #expect(await model.save())
+        #expect(!model.isHeldBack)
+        _ = try await core.discardDrafts(threadIds: [], messageId: model.id)
+    }
+
     /// Written into a draft, kept by itself, and taken back.
     @Test func whatWasTakenBackDoesNotStayInTheDraft() async throws {
         let first = await open(.new(to: ["suli@studio.example"], subject: "草稿 4", text: "说好的话"))

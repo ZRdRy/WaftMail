@@ -29,7 +29,7 @@ nonisolated struct ThreadRef: Hashable, Sendable {
 
 nonisolated enum SettingsPage: Hashable, Sendable {
     case root, general, notifications, swipes, lock, reading, imageSenders, writing, translation
-    case ai, aiReply, todos, contacts, backup, shortcuts, about
+    case ai, aiReply, todos, contacts, backup, shortcuts, about, accountOrder
     case account(id: String)
 }
 

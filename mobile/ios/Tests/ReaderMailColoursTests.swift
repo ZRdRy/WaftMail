@@ -111,6 +111,79 @@ import WebKit
         let seen = "return Array.from(document.querySelectorAll('img')).filter((one) => one.offsetWidth).map((one) => one.src.startsWith('waft-picture:') && one.naturalWidth > 1)"
         #expect(try await comesTrue { await mail.view.run(seen) as? [Bool] == [true, true] })
     }
+
+    /// One behind a box without any height would only tell its sender that the mail was read.
+    @Test func picturesBehindNothingAreNotAskedFor() async throws {
+        let mail = try await Shown("""
+        <style>#seen, #unseen { background: url(https://images.example.test/cold-start.png) } #unseen { background-image: url(https://images.example.test/edge-cache.png) }</style>
+        <div style="background:#ffffff"><div id="seen"><p>Good morning everybody</p></div><div id="unseen"></div></div>
+        """, isDark: false, app: app)
+        defer { mail.close() }
+        mail.mail.showPictures()
+        mail.page.showsRemote = true
+        mail.view.show(mail.page, of: mail.mail)
+        let grounds = "return ['seen', 'unseen'].map((id) => getComputedStyle(document.getElementById(id)).backgroundImage.startsWith('url(\"waft-picture:'))"
+        #expect(try await comesTrue { await mail.view.run(grounds) as? [Bool] == [true, false] })
+        // It would have been there by now.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await mail.view.run(grounds) as? [Bool] == [true, false])
+    }
+
+    /// Nor are those that stand there, until there is something of them to see.
+    @Test func picturesNobodySeesAreNotAskedFor() async throws {
+        let picture = { (id: String, more: String) in "<img id=\"\(id)\" src=\"https://images.example.test/cold-start.png\" \(more)>" }
+        let mail = try await Shown("""
+        <style>.top img { width: 100% !important } .shape { height: 0; padding-bottom: 50%; overflow: hidden }</style>
+        <div class="top" style="background:#ffffff"><div style="display:none">Hello \(picture("preview", "width=\"0\" height=\"0\""))</div>
+        <div style="max-height:0;overflow:hidden">\(picture("closed", ""))</div><div style="opacity:0">\(picture("clear", ""))</div>
+        <p>Good morning everybody \(picture("plain", ""))</p><div class="shape">\(picture("shaped", ""))</div>
+        <div class="gmail_quote"><blockquote>Good evening \(picture("quoted", ""))</blockquote></div></div>
+        <video width="1" height="1" id="film" poster="https://images.example.test/cold-start.png"></video>
+        """, isDark: false, app: app)
+        defer { mail.close() }
+        mail.mail.showPictures()
+        mail.page.showsRemote = true
+        mail.view.show(mail.page, of: mail.mail)
+        let shown = "return [...document.querySelectorAll('img')].filter((one) => one.src.startsWith('waft-picture:')).map((one) => one.id).join(' ')"
+        _ = try await comesTrue { await mail.view.run(shown) as? String == "plain shaped" }
+        try await Task.sleep(for: .milliseconds(300))
+        var found = await mail.view.run(shown) as? String
+        #expect(found == "plain shaped")
+        await mail.view.run("document.querySelector('.waft-more')?.click()")
+        _ = try await comesTrue { await mail.view.run(shown) as? String == "plain shaped quoted" }
+        found = await mail.view.run(shown) as? String
+        #expect(found == "plain shaped quoted")
+    }
+
+    /// The style sheet of a mail may have another picture in place of the one in it, on a page as narrow as that.
+    @Test func aPageThatWasTurnedGetsThePictureForItsWidth() async throws {
+        let mail = try await Shown("""
+        <style>@media (max-width: 600px) { .big { content: url(https://images.example.test/edge-cache.png) } }</style>
+        <div style="background:#ffffff"><img class="big" src="https://images.example.test/cold-start.png" width="300"><p>Good morning everybody</p></div>
+        """, isDark: false, app: app)
+        defer { mail.close() }
+        mail.mail.showPictures()
+        mail.page.showsRemote = true
+        mail.view.show(mail.page, of: mail.mail)
+        for (width, name) in [(335.0, "edge-cache"), (740, "cold-start"), (335, "edge-cache")] {
+            mail.view.frame.size.width = width
+            mail.view.layoutIfNeeded()
+            let isThere = "return (({ src, naturalWidth }) => src.startsWith('waft-picture:') && src.includes('\(name)') && naturalWidth > 1)(document.querySelector('.big'))"
+            #expect(try await comesTrue { await mail.view.run(isThere) as? Bool == true }, "\(width)")
+        }
+    }
+
+    /// The styles of a mail may ask for a picture that only tells its sender that the mail was read.
+    @Test func trackersInTheStylesOfAMailAreNotAskedFor() async throws {
+        let tracker = "https://example.list-manage.com/track/open.php?u=1", picture = "https://images.example.test/cold-start.png"
+        let mail = MailBody(.letter("<div style=\"background:url(\(tracker))\"><p>Hello</p></div>"))
+        await mail.load(app)
+        #expect(await mail.mayLoad(picture) == false, "Not before the reader wants pictures")
+        mail.showPictures()
+        #expect(await mail.mayLoad(picture))
+        #expect(await mail.mayLoad(tracker) == false)
+        #expect(await mail.pageBeside().mayLoad(tracker) == false)
+    }
 }
 
 /// A mail on the screen, as the reader has it there.

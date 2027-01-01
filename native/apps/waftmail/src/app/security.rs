@@ -869,8 +869,8 @@ impl WaftApp {
         let task_id = id.clone();
         let task = cx.background_spawn(crate::app::saves::guarded(async move {
             match core {
-                Some(core) => core.set_message_spam(&task_id, spam).map_err(|e| e.message().to_owned()),
-                None => Ok(()),
+                Some(core) => core.set_message_spam_with_report(&task_id, spam).map_err(|e| e.message().to_owned()),
+                None => Ok(waftmail_core::RestoreReport::default()),
             }
         }));
         cx.spawn_in(window, async move |this, cx| {
@@ -878,14 +878,15 @@ impl WaftApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 let lang = app.lang;
                 match result {
-                    Ok(()) => {
+                    Ok(report) => {
                         app.close_security_modal(Some(window), cx);
                         if spam {
                             let undo = (lang.t("撤销"), MenuAction::Security(SecurityAction::UndoSpam(id.clone())));
                             app.security.calls.spam_toasts.push(Instant::now());
                             app.toast_for(ToastKind::Success, lang.t("已将这封邮件移入垃圾邮件"), Some(undo), text::SPAM_TOAST, cx);
                         } else {
-                            app.toast(ToastKind::Success, lang.t("已移回收件箱"), None, cx);
+                            let title = app.restore_title(&report).unwrap_or_else(|| lang.t("已移出垃圾邮件"));
+                            app.toast(ToastKind::Success, title, None, cx);
                         }
                         app.refresh_all(None, cx);
                     }
@@ -903,21 +904,22 @@ impl WaftApp {
     /// The 移入垃圾邮件 toast's 撤销: back where it was while the move is still held back.
     fn undo_spam(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(core) = self.mailbox.core.clone() else {
-            let done = self.lang.t("已恢复原位置");
+            let done = self.lang.t("已移出垃圾邮件");
             self.toast(ToastKind::Success, done, None, cx);
             return;
         };
-        let task = cx.background_spawn(crate::app::saves::guarded(async move { core.undo_message_spam(&id).map_err(|e| e.message().to_owned()) }));
+        let task = cx.background_spawn(crate::app::saves::guarded(async move { core.undo_message_spam_with_report(&id).map_err(|e| e.message().to_owned()) }));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 let lang = app.lang;
                 match result {
-                    Ok(true) => {
+                    Ok(Some(report)) => {
                         app.refresh_all(None, cx);
-                        app.toast(ToastKind::Success, lang.t("已恢复原位置"), None, cx);
+                        let title = app.restore_title(&report).unwrap_or_else(|| lang.t("已移出垃圾邮件"));
+                        app.toast(ToastKind::Success, title, None, cx);
                     }
-                    Ok(false) => app.toast(ToastKind::Info, lang.t("撤销期已结束，可在垃圾邮件中恢复这封邮件。"), None, cx),
+                    Ok(None) => app.toast(ToastKind::Info, lang.t("撤销期已结束，可在垃圾邮件中恢复这封邮件。"), None, cx),
                     Err(e) => app.toast(ToastKind::Error, lang.diagnostic(&e), None, cx),
                 }
             });

@@ -14,14 +14,18 @@ import { openThread } from "./reader.js";
 import { waftArt } from "./rows.js";
 
 export function openFlow() {
-  const queue = Threads.filter((t) => t.box === "inbox" && inAcct(t))
-    .sort((a, b) => !!b.unread - !!a.unread || b.at - a.at)
-    .map((t) => t.id);
-  const total = queue.length;
+  const inbox = (unread) =>
+    Threads.filter((t) => t.box === "inbox" && inAcct(t) && !!t.unread === unread)
+      .sort((a, b) => b.at - a.at)
+      .map((t) => t.id);
+  // The unread mail. What was read before comes only when it is asked for.
+  const queue = inbox(true);
+  let total = queue.length;
+  let withRead = false;
   const done = [];
   const log = { archive: 0, snooze: 0, trash: 0 };
   const l = el(
-    `<div class="layer flow"><div class="fl-sky">${breeze}</div><header><button class="gbtn glass" data-x aria-label="关闭">${icon("x")}</button><div class="fl-p"><b></b><i><u></u></i></div><button class="gbtn glass" data-undo aria-label="撤销" disabled>${icon("undo-2")}</button></header><div class="deck"></div><footer><button data-k="snooze">${icon("clock")}<span>稍后</span></button><button data-k="trash">${icon("trash-2")}<span>删除</span></button><button data-k="reply">${icon("reply")}<span>回复</span></button><button data-k="archive" class="prom">${icon("check")}<span>完成</span></button></footer></div>`,
+    `<div class="layer flow"><div class="fl-sky">${breeze}</div><header><button class="gbtn glass" data-x aria-label="关闭">${icon("x")}</button><div class="fl-p"><b></b><i><u></u></i></div><button class="gbtn glass" data-undo aria-label="撤销" disabled>${icon("undo-2")}</button></header><div class="deck"></div><footer><button data-k="snooze">${icon("clock")}<span>稍后</span><small>明早 9 点</small></button><button data-k="trash">${icon("trash-2")}<span>删除</span></button><button data-k="reply">${icon("reply")}<span>回复</span></button><button data-k="archive" class="prom">${icon("check")}<span>完成</span><small>移到归档</small></button></footer></div>`,
   );
   $("#over").append(l);
   const deck = $(".deck", l);
@@ -80,12 +84,21 @@ export function openFlow() {
       ]
         .filter(Boolean)
         .join("，");
+      const read = withRead ? [] : inbox(false);
       deck.append(
         el(
-          `<div class="fl-end">${waftArt("float")}<h2>待处理已清空</h2><p>${parts || "收件箱里没有待处理的邮件"}</p><button class="btn" data-x>回到收件箱</button></div>`,
+          `<div class="fl-end">${waftArt("float")}<h2>待处理已清空</h2><p>${parts || (withRead ? "收件箱里没有待处理的邮件" : "收件箱里没有未读邮件")}</p><button class="btn" data-x>回到收件箱</button>${read.length ? `<button class="btn" data-more>继续看已读的</button>` : ""}</div>`,
         ),
       );
       $("[data-x]", deck).onclick = close;
+      const more = $("[data-more]", deck);
+      if (more)
+        more.onclick = () => {
+          withRead = true;
+          queue.push(...read);
+          total += read.length;
+          paint();
+        };
     }
     if (left) $(".fl-end", l)?.remove();
   };

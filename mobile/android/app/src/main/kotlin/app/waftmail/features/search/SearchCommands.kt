@@ -87,6 +87,7 @@ class SearchCommand(val id: String, val title: String, @param:DrawableRes val ic
             )
             settings(SettingsPage.Notifications, text(R.string.notifications), "提醒", "角标", "声音", "notifications", "badge")
             settings(SettingsPage.Swipes, text(R.string.swipe_actions), "左滑", "右滑", "手势", "swipe", "gestures")
+            if (app.accounts.size > 1) settings(SettingsPage.AccountOrder, text(R.string.mailbox_order), "排序", "账号顺序", "mailbox order", "reorder", "sort")
             settings(
                 SettingsPage.Reading, text(R.string.reading), "字号", "文字大小", "字体", "调暗", "隐私", "远程图片", "追踪", "reading", "text size", "font", "privacy", "images", "trackers",
             )

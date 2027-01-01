@@ -315,6 +315,8 @@ export interface ComposeDraft {
   references?: string | null;
   threadId?: string | null;
   draftId?: string | null;
+  /** Continue editing a saved draft with the caret at the end of its body. */
+  startAtEnd?: boolean;
   /** How AI wrote this reply, so the compose window can write it again. */
   aiReply?: AiReplyRequest | null;
 }
@@ -534,6 +536,7 @@ export type FocusArea =
 export type ThreadAction =
   | "archive"
   | "unarchive"
+  | "moveToInbox"
   | "trash"
   | "restore"
   | "spam"
@@ -581,6 +584,13 @@ export interface SecurityAnalysis {
   analyzedAt: number;
 }
 
+export interface AiProviderConfig {
+  baseUrl: string;
+  model: string;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
+}
+
 export interface AiConfig {
   enabled: boolean;
   providerPreset: string;
@@ -588,6 +598,9 @@ export interface AiConfig {
   model: string;
   autoAnalyzePhishing: boolean;
   hasApiKey: boolean;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean;
+  providerConfigs?: Record<string, AiProviderConfig>;
 }
 
 /** The optional decision model: a separate service from the AI model, with its own switch. */
@@ -637,6 +650,8 @@ export interface SaveAiConfigRequest {
   model: string;
   autoAnalyzePhishing: boolean;
   apiKey?: string | null;
+  extraBody?: string | null;
+  thinkingEnabled?: boolean | null;
 }
 
 export interface AiReplyRequest {

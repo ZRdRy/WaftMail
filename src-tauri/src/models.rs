@@ -820,7 +820,7 @@ pub struct AutoconfigResult {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMutationRequest {
     pub thread_ids: Vec<String>,
-    pub action: String, // "archive" | "unarchive" | "trash" | "restore" | "spam" | "notSpam" | "read" | "unread" | "star" | "unstar" | "snooze" | "unsnooze" | "move"
+    pub action: String, // "archive" | "unarchive" | "moveToInbox" | "trash" | "restore" | "spam" | "notSpam" | "read" | "unread" | "star" | "unstar" | "snooze" | "unsnooze" | "move"
     pub target_folder_id: Option<String>,
     pub snooze_until: Option<i64>,
 }
@@ -896,6 +896,17 @@ pub struct SecurityAnalysis {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AiProviderConfig {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub extra_body: Option<String>,
+    #[serde(default)]
+    pub thinking_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AiConfig {
     pub enabled: bool,
     pub provider_preset: String,
@@ -903,6 +914,23 @@ pub struct AiConfig {
     pub model: String,
     pub auto_analyze_phishing: bool,
     pub has_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_body: Option<String>,
+    #[serde(default)]
+    pub thinking_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_configs: std::collections::BTreeMap<String, AiProviderConfig>,
+}
+
+impl AiConfig {
+    pub fn provider_config(&self) -> AiProviderConfig {
+        AiProviderConfig {
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            extra_body: self.extra_body.clone(),
+            thinking_enabled: self.thinking_enabled,
+        }
+    }
 }
 
 impl Default for AiConfig {
@@ -914,6 +942,9 @@ impl Default for AiConfig {
             model: "deepseek-flash".to_string(),
             auto_analyze_phishing: false,
             has_api_key: false,
+            extra_body: None,
+            thinking_enabled: false,
+            provider_configs: Default::default(),
         }
     }
 }
@@ -927,6 +958,10 @@ pub struct SaveAiConfigRequest {
     pub model: String,
     pub auto_analyze_phishing: bool,
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_body: Option<String>,
+    #[serde(default)]
+    pub thinking_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

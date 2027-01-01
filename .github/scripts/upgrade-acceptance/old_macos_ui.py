@@ -387,7 +387,7 @@ def exercise(stack):
                     "WAFT_OFFLINE_UPDATE", "WAFT_EDITOR_ONLY", "WAFT_STAGE_ONLY", "WAFT_DIRECT_ROLLBACK")),
                 "candidate_source")
     else:
-        require(ref == "refs/heads/codex/gpui-acceptance-20261214", "inspection_source")
+        require(ref == "refs/heads/gpui-acceptance", "inspection_source")
     require(sys.platform == "darwin" and os.environ.get("WAFT_LOCAL_ONLY") == "mac"
             and os.environ.get("GITHUB_EVENT_NAME") == "push" and os.getuid() != 0, "guest")
     require(target in ("apple", "intel")

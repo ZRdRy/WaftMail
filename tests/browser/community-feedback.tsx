@@ -12,6 +12,7 @@ import { useFirstRun } from "@/lib/firstRun";
 import { useWaftmailStore } from "@/store/useWaftmailStore";
 import type { Account, AppSettings, Folder, MailTodo, ThreadDetail, WebDavCredentialRow, WebDavCredentialStatus, WebDavPreview, WebDavSetup, WebDavStatus } from "@/types/mail";
 import { open as openComposer, paste, pasteImage, stagedImages } from "./mail-interactions";
+import { trashMutations } from "./trash-mutations";
 
 const work = {
   id: "work", email: "team@example.test", displayName: "林舟", provider: "gmail",
@@ -81,8 +82,11 @@ let settings: AppSettings = {
 let todos: MailTodo[] = [];
 const requests: { accountId?: string; messageId?: string }[] = [];
 const profileUpdates: unknown[] = [];
-const mutations: unknown[] = [];
 const removed = new Set<string>();
+const { mutations, mutate, moveWithUndo, undoMoves } = trashMutations(({ threadIds, action }) => {
+  if (action === "trash") threadIds.forEach((id) => removed.add(id));
+  if (action === "unarchive" || action === "restore") threadIds.forEach((id) => removed.delete(id));
+});
 const webdavCalls: string[] = [];
 const NAS_FINGERPRINT = "7a5b58603c4383e2809344d54554b64a69b221bb1e6d853b516034fa4dac08de";
 const externalUrls: string[] = [];
@@ -158,7 +162,7 @@ export function mount() {
     const args = (raw ?? {}) as {
       accountId?: string; messageId?: string; threadId?: string; completed?: boolean; id?: string; settings?: AppSettings;
       req?: { threadIds: string[]; action: string }; request?: WebDavSetup; token?: string;
-      accountIds?: string[]; recoveryKey?: string; url?: string;
+      accountIds?: string[]; recoveryKey?: string; url?: string; tokens?: string[];
       original?: AccountProfileFields; updated?: AccountProfileFields;
       choices?: Record<string, "local" | "cloud">;
     };
@@ -179,11 +183,9 @@ export function mount() {
       case "list_threads": return !args.accountId || args.accountId === work.id
         ? letters.filter((letter) => !removed.has(letter.summary.id)).map((letter) => letter.summary) : [];
       case "get_thread_detail": return letters.find((letter) => letter.summary.id === args.threadId) ?? null;
-      case "mutate_threads":
-        mutations.push(args.req);
-        if (args.req?.action === "trash") args.req.threadIds.forEach((id) => removed.add(id));
-        if (args.req?.action === "unarchive" || args.req?.action === "restore") args.req.threadIds.forEach((id) => removed.delete(id));
-        return null;
+      case "mutate_threads": return mutate(args.req!);
+      case "move_with_undo": return moveWithUndo(args.req!);
+      case "undo_moves": return undoMoves(args.tokens!);
       case "webdav_status": return webdav;
       case "preview_webdav_sync":
         webdavCalls.push("preview");

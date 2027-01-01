@@ -121,7 +121,11 @@ fn ai_settings_save_test_and_keep_keys_as_the_app_does() {
 
     // The model was asked three times, each the connection probe: the refused key, the pasted
     // key, then 测试连接 with the key saved.
+    let restored = step("siliconflow restored");
+    assert!(restored.contains("preset siliconflow https://api.siliconflow.cn/v1 Qwen/Qwen3.5-27B"), "{restored}");
     let asked = model.asked();
+    let thinking: Vec<_> = asked.iter().map(|a| a.body["enable_thinking"].as_bool()).collect();
+    assert_eq!(thinking, [Some(false), Some(false), Some(true)]);
     let keys: Vec<Option<&str>> = asked.iter().map(|a| a.key()).collect();
     assert_eq!(keys, [Some("sk-e2e-bad-key"), Some("sk-e2e-good-key"), Some("sk-e2e-good-key")], "{asked:#?}");
     for a in &asked {

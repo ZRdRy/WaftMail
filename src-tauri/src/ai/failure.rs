@@ -143,8 +143,11 @@ pub fn classify(status: u16, body: &str, model: &str) -> AiFailure {
     {
         return failure(Key, "AI 服务不认这个密钥，可能填错了或已失效".into());
     }
+    // A model can exist and reject an option ("reasoning_effort is not supported with
+    // this model"). Let the chat request handle that refusal before suggesting a new model.
+    let option_error = mentions(&text, &["thinking", "reasoning", "response_format", "json_object", "unsupported_parameter"]);
     let model_missing = mentions(&text, &["model_not_found", "model not exist", "model does not exist", "unknown model", "invalid model", "not a valid model", "no such model", "模型不存在"])
-        || (text.contains("model")
+        || (!option_error && text.contains("model")
             && mentions(&text, &["does not exist", "not found", "not exist", "is not supported", "not supported", "unavailable", "deprecated", "retired", "decommissioned"]));
     if model_missing {
         return failure(Model, format!("AI 服务找不到模型「{}」，请换一个模型", model.trim()));

@@ -911,6 +911,7 @@ impl WaftApp {
                     model: "deepseek-flash".into(),
                     auto_analyze_phishing: false,
                     has_api_key: true,
+                    ..Default::default()
                 });
             }
             "reader-ask-ai-answer" => self.submit_panel_question(explain, cx),

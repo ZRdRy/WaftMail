@@ -3,7 +3,7 @@ name: GPUI installed upgrade rehearsal
 # Explicit, per-platform requests. No release environment, signing keys, rebuilds or publishing.
 on:
   push:
-    branches: [codex/gpui-acceptance-20261214]
+    branches: [gpui-acceptance]
     paths: [.github/gpui-transition.json]
   workflow_dispatch:
     inputs:
@@ -69,7 +69,7 @@ jobs:
               source = int(source)
               run = api(f"actions/runs/{source}")
               if (run["head_repository"]["full_name"] != repo or run["event"] != "push"
-                      or run["head_branch"] != "codex/gpui-acceptance-20261214"
+                      or run["head_branch"] != "gpui-acceptance"
                       or run["path"] != ".github/workflows/native.yml"):
                   raise SystemExit("Unexpected source workflow")
               sha = run["head_sha"]

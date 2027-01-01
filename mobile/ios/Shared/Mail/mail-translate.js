@@ -48,6 +48,15 @@
     for (const node of nodes) {
       if (node.nodeType === Node.TEXT_NODE) text += escaped(node.data);
       if (!isElement(node) || node.tagName === "WBR") continue;
+      // Words that only had to stay on one line in this language, and what is between those of a menu.
+      if (node.matches("waft-whole")) {
+        text += toText(node.childNodes, parts, joinsLines);
+        continue;
+      }
+      if (node.matches("waft-gap")) {
+        text += "\u00a0".repeat(3);
+        continue;
+      }
       if (isBreak(node) && joinsLines) {
         text += " ";
         continue;
@@ -114,7 +123,8 @@
         frame.className = "waft-tr waiting";
         run[0].before(frame);
         frame.append(...run);
-        paragraphs.push({ frame, run, parts, text, before: /^\s/.test(words) ? " " : "", after: /\s$/.test(words) ? " " : "" });
+        const [before, after] = [/^\s/, /\s$/].map((space) => (space.test(words) ? " " : ""));
+        paragraphs.push({ frame, run, written: run.map(({ data }) => data), parts, text, before, after });
       }
     });
     return paragraphs.map((paragraph) => paragraph.text);
@@ -137,7 +147,13 @@
   /** The mail as it was written. */
   app.original = () => {
     if (!paragraphs.length) return;
-    change(() => paragraphs.reverse().forEach(({ frame, run }) => frame.replaceWith(...run)));
+    change(() =>
+      paragraphs.reverse().forEach(({ frame, run, written }) => {
+        // While it stood there, a text may have been divided to keep its words whole.
+        run.forEach((node, n) => node.nodeType === Node.TEXT_NODE && (node.data = written[n]));
+        frame.replaceWith(...run);
+      }),
+    );
     paragraphs = [];
     copies.clear();
   };

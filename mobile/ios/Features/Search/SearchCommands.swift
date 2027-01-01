@@ -84,7 +84,8 @@ extension SearchCommand {
             }
         }
         all.append(SearchCommand("settings", String(localized: "设置"), icon: "gearshape", keywords: ["偏好设置", "settings", "preferences", "options", "sz"], action: .open(.settings(.root))))
-        all += settings.map { page, name, keywords in
+        let pages = app.accounts.count > 1 ? settings : settings.filter { $0.0 != .accountOrder }
+        all += pages.map { page, name, keywords in
             let name = String(localized: name)
             return SearchCommand("settings.\(page)", String(localized: "设置 › \(name)"), icon: "gearshape", keywords: keywords, action: .open(.settings(page)))
         }
@@ -106,6 +107,7 @@ extension SearchCommand {
         (.general, "通用", ["外观", "主题", "深色", "浅色", "语言", "列表", "密度", "预览", "已读", "归档", "general", "appearance", "theme", "dark", "language", "density", "preview"]),
         (.notifications, "通知", ["提醒", "角标", "声音", "notifications", "badge"]),
         (.swipes, "滑动操作", ["左滑", "右滑", "手势", "swipe", "gestures"]),
+        (.accountOrder, "邮箱顺序", ["排序", "账号顺序", "mailbox order", "reorder", "sort"]),
         (.reading, "阅读", ["字号", "文字大小", "字体", "调暗", "隐私", "远程图片", "追踪", "reading", "text size", "font", "privacy", "images", "trackers"]),
         (.writing, "撰写与签名", ["撤销发送", "模板", "compose", "signature", "templates", "undo send"]),
         (.translation, Words.translation, ["译文", "translation", "translate", "deepl"]),

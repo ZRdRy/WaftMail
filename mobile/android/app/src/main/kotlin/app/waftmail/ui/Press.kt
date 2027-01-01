@@ -26,7 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.node.DelegatableNode
@@ -65,18 +67,21 @@ fun Modifier.takenWhenHeld(key: Any?, canTake: () -> Boolean, take: (Offset) -> 
     return pointerInput(key) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (!may()) return@awaitEachGesture
-            while (true) {
-                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                if (change.changedToUp()) return@awaitEachGesture
-                val way = (change.position - down.position).getDistance()
-                if (change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
-                    if (way > viewConfiguration.touchSlop) return@awaitEachGesture
-                } else if (way > viewConfiguration.touchSlop * 1.5f) {
-                    latest(down.position)
-                    return@awaitEachGesture
-                }
-            }
+            if (may() && movesAfterHold(down)) latest(down.position)
+        }
+    }
+}
+
+/** Whether the finger first stays in one place for long enough, and then moves. */
+internal suspend fun AwaitPointerEventScope.movesAfterHold(down: PointerInputChange): Boolean {
+    while (true) {
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return false
+        if (change.changedToUp()) return false
+        val way = (change.position - down.position).getDistance()
+        if (change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+            if (way > viewConfiguration.touchSlop) return false
+        } else if (way > viewConfiguration.touchSlop * 1.5f) {
+            return true
         }
     }
 }

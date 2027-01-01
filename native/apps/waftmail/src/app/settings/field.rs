@@ -3,8 +3,7 @@
 //! input handler, so input methods (Pinyin, Japanese), dictation and press-and-hold accents
 //! work; editing keys are handled here as WebKit handles them in a text field on macOS.
 //! Written after `compose::input::TextInput`, with wrapped lines, Return and vertical moves
-//! for the multi-line field, and the selection copied on ⌘C (which the window binds to its
-//! own Copy, so the dialog asks the focused field, see `copy_selection`).
+//! for the multi-line field. The focused field handles the window's Copy action directly.
 //!
 //! The native rich-text editor (`crates/rich-text`) isn't used for the signature: it edits an
 //! HTML document at a fixed 14px with the reply body's line height, where this is a 12.5px
@@ -61,8 +60,11 @@ pub struct Field {
     marked: Option<Range<usize>>,
     /// Line breaks are kept (a `<textarea>`), else dropped as an `<input>` drops them.
     multiline: bool,
-    /// A password field (`type="password"`): every character shown as a dot, nothing copied.
+    /// A password field: every character shown as a dot.
     pub secure: bool,
+    /// Only for user-entered replacement keys, never a stored credential.
+    pub allow_secret_copy: bool,
+    history: crate::text_history::History,
     /// `maxLength`, in UTF-16 units as WebKit counts: what is typed, pasted or composed is cut
     /// to the room left before it goes in.
     pub max_len: Option<usize>,
@@ -184,6 +186,8 @@ impl Field {
             marked: None,
             multiline,
             secure: false,
+            allow_secret_copy: false,
+            history: Default::default(),
             max_len: None,
             tab_stop: false,
             style,
@@ -269,6 +273,12 @@ impl Field {
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.history = Default::default();
+        self.normalize_edit(text, cx);
+    }
+
+    /// Adjust the current edit (e.g. a length limit) without losing its undo point.
+    pub(super) fn normalize_edit(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = accepted_text(text, self.multiline);
         self.spelling.clear();
         self.selected = 0..0;
@@ -326,10 +336,20 @@ impl Field {
         if self.secure { password::text_offset(&self.content, offset) } else { offset }
     }
 
-    /// ⌘C while the field has the focus (never from a password field).
-    pub fn copy_selection(&self, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() && !self.secure {
+    fn can_copy_selection(&self) -> bool {
+        !self.selected.is_empty() && (!self.secure || self.allow_secret_copy)
+    }
+
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        if self.can_copy_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected.clone()].to_owned()));
+        }
+    }
+
+    fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self.can_copy_selection() {
+            self.copy_selection(cx);
+            self.replace(self.selected.clone(), "", cx);
         }
     }
 
@@ -419,6 +439,9 @@ impl Field {
             let kept = self.content.encode_utf16().count() - self.content[range.clone()].encode_utf16().count();
             text = fitting(&text, limit.saturating_sub(kept));
         }
+        if self.marked.is_none() && self.content[range.clone()] != text {
+            self.history.record(&self.content, &self.selected, self.reversed);
+        }
         self.spelling.edited(range.clone(), &text);
         self.content.replace_range(range.clone(), &text);
         let at = range.start + text.len();
@@ -479,6 +502,21 @@ impl Field {
             return self.content.len();
         }
         self.offset_at(point(x, y))
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        let Some(edit) = self.history.undo(&self.content) else { return };
+        self.content = edit.text;
+        self.selected = edit.selected;
+        self.reversed = edit.reversed;
+        self.spelling.clear();
+        self.spell_selection = self.selected.clone();
+        self.goal_x = None;
+        self.restart_blink(cx);
+        cx.emit(FieldEvent::Changed);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,18 +598,10 @@ impl Field {
                     }
                 }
             }
-            "a" if primary => {
-                self.selected = 0..self.content.len();
-                self.reversed = false;
-                cx.notify();
-            }
+            "a" if primary => self.select_all(cx),
             "c" if primary => self.copy_selection(cx),
-            "x" if primary => {
-                if !self.selected.is_empty() && !self.secure {
-                    self.copy_selection(cx);
-                    self.replace(self.selected.clone(), "", cx);
-                }
-            }
+            "z" if primary && !m.shift => self.undo(cx),
+            "x" if primary => self.cut_selection(cx),
             "v" if primary => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.replace(self.selected.clone(), &text, cx);
@@ -671,8 +701,7 @@ impl Field {
             font_size: self.style.size,
             marks: [false; 3],
             spellcheck: self.checks_spelling(),
-            // A settings field keeps no undo history.
-            can_undo: false,
+            can_undo: self.history.can_undo(&self.content),
             can_redo: false,
         };
         text_menu::open(request, window, cx, |field, choice, _, cx| field.menu_command(choice, cx));
@@ -715,12 +744,7 @@ impl Field {
                 }
             }
             Command::Copy => self.copy_selection(cx),
-            Command::Cut => {
-                if !self.selected.is_empty() && !self.secure {
-                    self.copy_selection(cx);
-                    self.replace(self.selected.clone(), "", cx);
-                }
-            }
+            Command::Cut => self.cut_selection(cx),
             Command::Delete => {
                 if !self.selected.is_empty() {
                     self.replace(self.selected.clone(), "", cx);
@@ -730,7 +754,8 @@ impl Field {
                 self.selected = 0..self.content.len();
                 self.reversed = false;
             }
-            Command::Undo | Command::Redo => {}
+            Command::Undo => self.undo(cx),
+            Command::Redo => {}
             _ if command.control_char().is_some() => {
                 let c = command.control_char().unwrap_or_default();
                 self.replace(self.selected.clone(), c.encode_utf8(&mut [0; 4]), cx);
@@ -837,6 +862,9 @@ impl EntityInputHandler for Field {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
+        if self.marked.is_none() {
+            self.history.record(&self.content, &self.selected, self.reversed);
+        }
         self.spelling.edited(range.clone(), text);
         self.content.replace_range(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
@@ -1136,6 +1164,7 @@ impl Render for Field {
             .track_focus(&self.focus)
             .key_context("SettingsField")
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(|field, _: &crate::app::Copy, _, cx| field.copy_selection(cx)))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_secondary_down))

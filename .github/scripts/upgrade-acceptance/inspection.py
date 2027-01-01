@@ -50,7 +50,7 @@ def reject_damage(asset, expected):
 def fetch(directory, *, asset_id, digest, package, files):
     check(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
           and os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_EVENT_NAME") == "push"
-          and os.environ.get("GITHUB_REF") == "refs/heads/codex/gpui-acceptance-20261214")
+          and os.environ.get("GITHUB_REF") == "refs/heads/gpui-acceptance")
     route = f"repos/{REPO}/actions/artifacts/{asset_id}"
     meta = json.loads(subprocess.check_output(["gh", "api", route], timeout=20))
     source = meta["workflow_run"]

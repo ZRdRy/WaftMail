@@ -314,6 +314,7 @@
         <item quantity="other">%1$d brouillons supprimés</item>
     </plurals>
     <string name="drafts_replies_polishes_text_extracts_to">Pour rédiger des réponses, affiner vos textes, extraire les tâches et analyser les messages suspects.</string>
+    <string name="drag_a_handle_to_reorder_or">Faites glisser une poignée pour changer l’ordre, ou maintenez le doigt sur une boîte mail de la page « Boîtes mail » et faites-la glisser. Toutes les listes de boîtes mail suivent cet ordre.</string>
     <string name="drop_to_attach">Déposez pour joindre</string>
     <string name="dsm_username">Nom d’utilisateur DSM</string>
     <plurals name="duplicates_will_be_skipped">
@@ -410,6 +411,7 @@
     <string name="get_started">Commencer</string>
     <string name="getting_the_original">Chargement du message d’origine…</string>
     <string name="global_or_your_region">global, ou votre région</string>
+    <string name="go_on_with_read_mail">Continuer avec les lus</string>
     <string name="go_to">Aller à</string>
     <string name="go_to_inbox">Ouvrir la boîte de réception</string>
     <string name="goes_to">Sera envoyé à</string>
@@ -555,6 +557,7 @@
     <string name="mail_provider">Fournisseur : %1$s</string>
     <string name="mail_to_keep">Messages à conserver</string>
     <string name="mailbox_connected">Compte connecté</string>
+    <string name="mailbox_order">Ordre des boîtes mail</string>
     <string name="mailbox_type">Type de compte</string>
     <string name="mailboxes">Boîtes mail</string>
     <plurals name="mailboxes_2">
@@ -625,6 +628,10 @@
         <item quantity="other">%1$d messages à la corbeille</item>
     </plurals>
     <string name="messages_on_this_phone">Messages sur ce téléphone</string>
+    <plurals name="messages_removed_from_spam">
+        <item quantity="one">%1$d retiré des indésirables</item>
+        <item quantity="other">%1$d retirés des indésirables</item>
+    </plurals>
     <plurals name="messages_waiting_to_be_sent_will">
         <item quantity="one">%1$d message en attente d’envoi ne partira pas.</item>
         <item quantity="other">%1$d messages en attente d’envoi ne partiront pas.</item>
@@ -748,6 +755,7 @@
     <string name="no_tracking_pixels_in_this_message">Aucun pixel de suivi dans ce message</string>
     <string name="no_unread_mail">Aucun e-mail non lu</string>
     <string name="no_unread_mail_2">Tout est lu</string>
+    <string name="no_unread_mail_in_the_inbox">Aucun message non lu dans la boîte de réception</string>
     <string name="none">Aucun</string>
     <string name="none_2">Vide</string>
     <string name="none_3">Aucune</string>
@@ -955,6 +963,7 @@
     <string name="remove_this_mailbox">Retirer ce compte</string>
     <string name="removed">%1$s retiré</string>
     <string name="removed_from_needs_reply">Retiré de « À répondre »</string>
+    <string name="removed_from_spam">Retiré des indésirables</string>
     <string name="removed_on_this_device_choose_this">Elle a été retirée de cet appareil. Avec ce choix, elle ne sera plus synchronisée.</string>
     <string name="removes_this_filter">Retire ce filtre</string>
     <string name="removing">Suppression…</string>
@@ -1340,6 +1349,7 @@
         <item quantity="one">À : %1$s… (%2$d personne)</item>
         <item quantity="other">À : %1$s… (%2$d personnes)</item>
     </plurals>
+    <string name="to_archive">Vers Archives</string>
     <string name="to_be_skipped_duplicate_invalid">Seront ignorés : doublons (%1$d), entrées non valides (%2$d).</string>
     <string name="to_do_extraction">Extraction des tâches</string>
     <string name="to_do_removed">Tâche supprimée</string>
@@ -1360,6 +1370,7 @@
     <string name="todays_date">Date du jour</string>
     <string name="tomorrow">Demain</string>
     <string name="tomorrow_2">Demain matin</string>
+    <string name="tomorrow_9_am">Demain, 9 h</string>
     <string name="tomorrow_night">Demain soir</string>
     <string name="tone">Ton</string>
     <string name="tonight">Ce soir</string>
@@ -1414,6 +1425,7 @@
     <string name="turn_on_the_third_party_client">Activez le mot de passe pour client tiers, puis créez-en un nouveau</string>
     <string name="two_step_verification_off_enter_your">Sans validation en deux étapes : saisissez le mot de passe du compte</string>
     <string name="two_step_verification_on_generate_an">Avec la validation en deux étapes : créez un mot de passe d’application et collez-le ici</string>
+    <string name="unarchive">Désarchiver</string>
     <string name="under_connected_apps_api_tokens_create">Dans « Connected apps &amp; API tokens », créez un « App password »</string>
     <string name="under_external_connections_create_an_app">Sous « External connections », créez un « App password » nommé Waft</string>
     <string name="underline">Souligné</string>

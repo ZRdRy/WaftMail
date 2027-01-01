@@ -124,7 +124,7 @@ for (const engine of availableEngines()) {
       await click("[...document.querySelectorAll('[data-sonner-toast] button')].find(button => button.textContent === '撤销')");
       await until(`!!${selector(row(0))} && !!${selector(row(1))} && !!${selector(row(2))}`);
       const undo = await read("community.state().mutations[1]");
-      assert.equal(undo.action, "restore");
+      assert.equal(undo.action, "undo");
       assert.deepEqual(undo.threadIds, mutations[0].threadIds);
     } finally {
       await browser.close();

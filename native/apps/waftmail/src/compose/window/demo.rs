@@ -284,6 +284,10 @@ impl ComposeWindow {
 
     // ------------------------------------------------------------------ end-to-end hooks
 
+    pub(crate) fn dark_theme(&self) -> bool {
+        self.theme().dark
+    }
+
     /// The draft's id (the window's `compose.draftId`).
     pub(crate) fn draft_id(&self) -> &str {
         &self.compose.draft_id
@@ -298,6 +302,22 @@ impl ComposeWindow {
         self.subject.update(cx, |i, cx| i.set_text(subject, cx));
         self.schedule_title(window, cx);
         self.set_body(html, window, cx);
+    }
+
+    /// Replace the To, Cc and Bcc chips through the same controls used for typing.
+    pub(crate) fn replace_recipients(&mut self, addresses: [&str; 3], window: &mut Window, cx: &mut Context<Self>) {
+        for (ix, address) in addresses.into_iter().enumerate() {
+            if (ix == 1 && !self.show_cc) || (ix == 2 && !self.show_bcc) {
+                self.show_field(ix, window, cx);
+            }
+            while !self.fields[ix].list.is_empty() {
+                self.remove_chip(ix, 0, window, cx);
+            }
+            if !address.is_empty() {
+                self.fields[ix].input.update(cx, |input, cx| input.set_text(address, cx));
+                self.finish_input(ix, cx);
+            }
+        }
     }
 
     /// What 发送 or the autosave would store now (`buildRequest`).

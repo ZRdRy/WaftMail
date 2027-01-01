@@ -93,7 +93,10 @@ fn list_threads(core: &Core, p: &Params) -> Answer {
 #[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Change {
     Archive,
+    /// Each message goes back to the folder it was archived from.
     Unarchive,
+    /// To the Inbox, wherever it was.
+    MoveToInbox,
     Trash,
     Restore,
     Spam,
@@ -111,6 +114,7 @@ fn mutate_threads(core: &Core, p: &Params) -> Answer {
     let change = match p.get("change")? {
         Change::Archive => ThreadChange::Archive,
         Change::Unarchive => ThreadChange::Unarchive,
+        Change::MoveToInbox => ThreadChange::MoveToInbox,
         Change::Trash => ThreadChange::Trash,
         Change::Restore => ThreadChange::Restore,
         Change::Spam => ThreadChange::Spam,

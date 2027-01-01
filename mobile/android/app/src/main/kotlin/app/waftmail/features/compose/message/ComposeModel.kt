@@ -140,6 +140,9 @@ class ComposeModel {
     var hasDraft = false
     var kept: ComposeRequest? = null
 
+    /** It was kept in a pause while typing: the mail server gets it later, or when its page closes. */
+    var isHeldBack = false
+
     /** It came with a text that is nowhere else, such as an answer the AI wrote. */
     var cameWithText = false
 

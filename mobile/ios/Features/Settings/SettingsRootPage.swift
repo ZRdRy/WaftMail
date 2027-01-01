@@ -20,6 +20,7 @@ struct SettingsRootPage: View {
                     .background { ScrollFinder(summary.place) }
                 CellGroup {
                     ForEach(app.accounts) { mailboxRow($0) }
+                    if app.accounts.count > 1 { orderRow }
                     Button { app.router.present(.addMailbox(.providers)) } label: {
                         Cell(Text("添加邮箱").foregroundStyle(.brandText)) { CellIcon("plus") } trailing: {}
                     }
@@ -82,6 +83,15 @@ struct SettingsRootPage: View {
         }
         .buttonStyle(.cell)
         .marked(app.router.standsBeside(.settings(.account(id: account.id))))
+        .containerValue(\.cellInset, 58)
+    }
+
+    private var orderRow: some View {
+        Button { app.router.push(.settings(.accountOrder), from: .settings(.root)) } label: {
+            Cell(Text("邮箱顺序")) { CellIcon("arrow.up.arrow.down") } trailing: { CellValue() }
+        }
+        .buttonStyle(.cell)
+        .marked(app.router.standsBeside(.settings(.accountOrder)))
         .containerValue(\.cellInset, 58)
     }
 

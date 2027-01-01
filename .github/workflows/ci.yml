@@ -21,7 +21,7 @@ jobs:
     name: PR fix
     if: >-
       github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
-      github.head_ref == 'codex/gpui-acceptance-20261214' &&
+      github.head_ref == 'gpui-acceptance' &&
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: read

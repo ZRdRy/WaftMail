@@ -10,6 +10,7 @@ mod bridge;
 #[cfg(feature = "demo")]
 mod demo;
 mod events;
+mod head_style;
 mod mail_html;
 mod methods;
 mod params;

@@ -14,7 +14,7 @@ import failed_units
 import mail_ui
 import reader_report
 
-ACCEPTANCE = "codex/gpui-acceptance-20261214"
+ACCEPTANCE = "gpui-acceptance"
 PR_RETRY = "GPUI-PR-Retry:"
 MACS = {
     "macOS (Apple silicon)": ("macos-26", "aarch64-apple-darwin"),
@@ -162,7 +162,7 @@ def outstanding(message):
     These have no failed Cargo target to look up (e.g. Intel skipped the picker).
     Derive every runner and test from this allowlist, never run a commit's text.
     """
-    require(os.environ["GITHUB_REF_NAME"] == "codex/gpui-acceptance-20261214"
+    require(os.environ["GITHUB_REF_NAME"] == "gpui-acceptance"
             and "GPUI-Retry:" not in message and message.count("GPUI-Gaps:") == 1,
             "Unexpected or mixed acceptance request")
     trailer = re.fullmatch(r"GPUI-Gaps: ([a-z-]+(?: [a-z-]+)*)", message.rstrip().splitlines()[-1])
@@ -261,7 +261,7 @@ def selector_only(head, allowed=SELECTOR_FILES):
 
 
 def check_main_parent(source, requested):
-    require(os.environ["GITHUB_REF_NAME"] == "codex/gpui-acceptance-20261214"
+    require(os.environ["GITHUB_REF_NAME"] == "gpui-acceptance"
             and requested and all(item.partition("@")[0] != "fixed" for item in requested)
             and source["event"] == "push" and source["head_branch"] == "main",
             "Expected an explicit regression of a main push")
@@ -322,7 +322,7 @@ def recheck_mail_tap(source, jobs):
     """A count-only correction can reuse the direct parent's complete browser evidence."""
     head = os.environ["GITHUB_SHA"]
     require(source["event"] == "push" and source["path"] == ".github/workflows/native.yml"
-            and source["head_branch"] == "codex/gpui-acceptance-20261214"
+            and source["head_branch"] == "gpui-acceptance"
             and source["status"] == "completed" and source["conclusion"] == "failure"
             and commit_info(head)[1] == [source["head_sha"]] and selector_only(head),
             "Expected a CI-only correction directly on the failed mail check")

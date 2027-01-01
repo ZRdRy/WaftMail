@@ -29,7 +29,7 @@ use super::columns::{SYNTHETIC_PRESSES, WINDOW_DRAGS};
 use super::mail::probe;
 use super::{ThemeChoice, WaftApp, COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
 
-type Step<T> = Result<T, String>;
+pub(super) type Step<T> = Result<T, String>;
 
 macro_rules! say {
     ($($arg:tt)*) => { println!("[layout-e2e] {}", format!($($arg)*)) };
@@ -61,15 +61,15 @@ impl WaftApp {
     }
 }
 
-fn gone(_: anyhow::Error) -> String {
+pub(super) fn gone(_: anyhow::Error) -> String {
     "the window closed".to_owned()
 }
 
-async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
+pub(super) async fn pause(cx: &mut AsyncWindowContext, ms: u64) {
     cx.background_executor().timer(Duration::from_millis(ms)).await;
 }
 
-fn expect<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Step<()> {
+pub(super) fn expect<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Step<()> {
     if got == want { Ok(()) } else { Err(format!("{what}: {got:?}, expected {want:?}")) }
 }
 
@@ -93,22 +93,22 @@ async fn wait_until(this: &WeakEntity<WaftApp>, cx: &mut AsyncWindowContext, wha
     }
 }
 
-fn mouse(cx: &mut AsyncWindowContext, input: PlatformInput) -> Step<()> {
+pub(super) fn mouse(cx: &mut AsyncWindowContext, input: PlatformInput) -> Step<()> {
     cx.update(|window, cx| {
         window.dispatch_event(input, cx);
     })
     .map_err(gone)
 }
 
-fn move_to(at: Point<Pixels>, pressed: Option<MouseButton>) -> PlatformInput {
+pub(super) fn move_to(at: Point<Pixels>, pressed: Option<MouseButton>) -> PlatformInput {
     PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: pressed, modifiers: Modifiers::default() })
 }
 
-fn down(at: Point<Pixels>, clicks: usize) -> PlatformInput {
+pub(super) fn down(at: Point<Pixels>, clicks: usize) -> PlatformInput {
     PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: clicks, first_mouse: false })
 }
 
-fn up(at: Point<Pixels>, clicks: usize) -> PlatformInput {
+pub(super) fn up(at: Point<Pixels>, clicks: usize) -> PlatformInput {
     PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: clicks })
 }
 
@@ -125,7 +125,7 @@ async fn press(cx: &mut AsyncWindowContext, at: Point<Pixels>, clicks: usize) ->
 }
 
 /// A frame drawn, as one comes between a person's press and the pointer's first move.
-fn frame(cx: &mut AsyncWindowContext) -> Step<()> {
+pub(super) fn frame(cx: &mut AsyncWindowContext) -> Step<()> {
     cx.update(|window, cx| window.draw(cx).clear(cx)).map_err(gone)
 }
 

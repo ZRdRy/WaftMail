@@ -2,6 +2,7 @@ package app.waftmail.features.compose.message
 
 import app.waftmail.R
 import app.waftmail.core.Account
+import app.waftmail.core.ThreadChange
 import app.waftmail.features.compose.ComposeDesk
 import app.waftmail.features.compose.message.ComposeModel.Field
 import app.waftmail.features.compose.message.ComposeModel.OriginalState
@@ -129,6 +130,7 @@ suspend fun ComposeModel.deliver() {
     id = queued.deliveryId
     hasDraft = true
     kept = message
+    isHeldBack = false
     failure = null
     dropReplacedDraft()
     archiveAnswered()
@@ -147,7 +149,7 @@ private suspend fun ComposeModel.archiveAnswered() {
 suspend fun ComposeModel.takeBack(deliveryId: String): Boolean {
     lane.withLock { app.core.undoSend(deliveryId) } ?: return false
     stage = Stage.Writing
-    archived?.let { app.mail.moveToInbox(listOf(it), quiet = true) }
+    archived?.let { app.mail.takeBack(ThreadChange.Archive, it) }
     archived = null
     return true
 }

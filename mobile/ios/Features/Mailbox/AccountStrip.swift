@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The mailboxes side by side: a tap shows only that one everywhere, a long press fetches its
-/// mail or opens its settings.
+/// mail or opens its settings. Held and moved, one goes to another place.
 struct AccountStrip: View {
     @Environment(AppModel.self) private var app
 
@@ -18,16 +18,19 @@ struct AccountStrip: View {
                             count: account.unreadCount, needsHelp: app.isLockedOut(account), isOn: app.scope == account.id
                         )
                     }
-                    .contentShape(.contextMenuPreview, .rect(cornerRadius: 22, style: .continuous))
+                    // Round enough, and no more than leaves the badge at the corner whole.
+                    .contentShape([.contextMenuPreview, .dragPreview], .rect(cornerRadius: 14, style: .continuous))
                     .contextMenu { menu(account) }
                     .tint(.ink)
                 }
+                .movable
                 Button { app.router.present(.addMailbox(.providers)) } label: { AddTile() }
             }
             .buttonStyle(.pressable(0.94))
-            .padding(.top, 16)
+            .padding(.top, 16 - AccountTile.margins.top)
             .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+            .padding(.bottom, 10 - AccountTile.margins.bottom)
+            .arranges(app)
         }
         .scrollIndicators(.hidden)
     }
@@ -38,6 +41,9 @@ struct AccountStrip: View {
         }
         Button("立即收信", systemImage: "arrow.clockwise") { fetch(account) }
         Button("账号设置", systemImage: "slider.horizontal.3") { app.router.push(.settings(.account(id: account.id))) }
+        if app.accounts.count > 1 {
+            Button("邮箱顺序", systemImage: "arrow.up.arrow.down") { app.router.push(.settings(.accountOrder)) }
+        }
     }
 
     private func show(_ id: String?) {
@@ -56,6 +62,33 @@ struct AccountStrip: View {
     }
 }
 
+private extension DynamicViewContent {
+    /// On an older system the order is only changed on its page in the settings.
+    @ViewBuilder var movable: some View { if #available(iOS 27, *) { reorderable() } else { self } }
+}
+
+private extension View {
+    @ViewBuilder func arranges(_ app: AppModel) -> some View {
+        if #available(iOS 27, *) {
+            reorderContainer(for: Account.self, isEnabled: app.accounts.count > 1) { change in
+                let next: String? = if case .before(let id) = change.destination.position { id } else { nil }
+                app.arrangeAccounts(app.accounts.map(\.id).moved(change.sources, before: next))
+            }
+        } else {
+            self
+        }
+    }
+}
+
+nonisolated extension [String] {
+    /// With `ids` taken out and put down in front of `next`, or at the end.
+    func moved(_ ids: [String], before next: String?) -> [String] {
+        var rest = filter { !ids.contains($0) }
+        rest.insert(contentsOf: ids, at: next.flatMap(rest.firstIndex) ?? rest.endIndex)
+        return rest
+    }
+}
+
 private struct AccountTile: View {
     var name: Text
     var provider: ProviderKind?
@@ -65,6 +98,9 @@ private struct AccountTile: View {
     var isOn: Bool
 
     private static let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+    /// What the badge stands out above the icon, and a little below the name. Both are part of the
+    /// tile, for the picture of it that follows the finger.
+    static let margins = EdgeInsets(top: 9, leading: 0, bottom: 5, trailing: 0)
 
     var body: some View {
         VStack(spacing: 7) {
@@ -78,6 +114,7 @@ private struct AccountTile: View {
                 .foregroundStyle(isOn ? .ink : .ink2)
                 .lineLimit(1)
         }
+        .padding(Self.margins)
         .frame(width: 72)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
@@ -124,6 +161,7 @@ private struct AddTile: View {
                 .overlay { RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(Color.hairline, lineWidth: 1) }
             Text("添加").font(13).foregroundStyle(.ink2).lineLimit(1)
         }
+        .padding(AccountTile.margins)
         .frame(width: 72)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("添加邮箱")

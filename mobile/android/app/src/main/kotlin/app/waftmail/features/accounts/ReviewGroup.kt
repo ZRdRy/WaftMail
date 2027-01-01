@@ -84,7 +84,8 @@ private val SyncReviewItem.title: Int
         "answered" -> R.string.mark_as_replied
         "saveSentCopy" -> R.string.save_a_copy_in_sent
         "archive" -> R.string.archive_2
-        "unarchive", "notSpam" -> R.string.move_back_to_inbox
+        "unarchive" -> R.string.unarchive
+        "notSpam" -> R.string.not_spam
         "trash" -> R.string.move_to_trash_3
         "spam" -> R.string.mark_as_spam
         "move" -> R.string.move

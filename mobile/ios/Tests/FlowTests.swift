@@ -89,8 +89,34 @@ import Testing
         #expect(try await comesTrue(within: 20) { if case .ready = app.phase { true } else { false } })
     }
 
+    @Test func onlyUnreadMailIsGoneThroughUntilMoreIsWanted() async throws {
+        let inbox = ThreadQuery(accountId: app.scope, folderRole: FolderRole.inbox.rawValue, limit: 200)
+        let all = try await app.core.threads(inbox), unread = all.filter(\.isUnread).map(\.id)
+        try #require(!unread.isEmpty && unread.count < all.count)
+        let pile = FlowPile(step: 3)
+        await pile.update(in: app)
+        for _ in 0..<40 where pile.queue.count < pile.remaining { await pile.readOn(in: app) }
+        #expect(pile.queue.map(\.id) == unread)
+        #expect(pile.remaining == unread.count)
+        await pile.update(in: app)
+        #expect(pile.queue.map(\.id) == unread, "Nothing read is added when mail comes")
+        #expect(pile.hasRead)
+
+        // Read elsewhere, there is nothing to go through, and the rest is offered.
+        app.mail.setRead(all.filter(\.isUnread), true, quiet: true)
+        #expect(try await comesTrue(within: 10) { try await app.core.threads(inbox).allSatisfy { !$0.isUnread } })
+        let empty = FlowPile()
+        await empty.update(in: app)
+        #expect(empty.isFinished && empty.hasRead && empty.remaining == 0)
+        await empty.goOn(in: app)
+        #expect(!empty.isFinished && !empty.hasRead)
+        #expect(Set(empty.queue.map(\.id)) == Set(all.map(\.id)))
+        app.mail.setRead(all.filter(\.isUnread), false, quiet: true)
+        #expect(try await comesTrue(within: 10) { try await app.core.threads(inbox).filter(\.isUnread).count == unread.count })
+    }
+
     @Test func aCardThatWasChosenComesToTheTop() async throws {
-        let pile = FlowPile()
+        let pile = FlowPile(includesRead: true)
         await pile.update(in: app)
         try #require(pile.queue.count > 6)
         let before = pile.queue.map(\.id), count = pile.remaining, card = pile.queue[5]
@@ -114,7 +140,7 @@ import Testing
 
     /// The card that has just gone still has its buttons, and a key may reach those first.
     @Test func whatIsAskedForIsDoneWithTheTopCard() async throws {
-        let pile = FlowPile()
+        let pile = FlowPile(includesRead: true)
         await pile.update(in: app)
         let gone = try #require(pile.queue.first { $0.thread.title.contains("spring issue") })
         pile.bring(gone, flies: false, in: app)
@@ -159,7 +185,7 @@ import Testing
 
     /// The letter opened from a card lies on the cards, and has buttons of its own.
     @Test func aCardGoesWithItsLetter() async throws {
-        let pile = FlowPile()
+        let pile = FlowPile(includesRead: true)
         await pile.update(in: app)
         let card = try #require(pile.top), next = pile.queue[1].id
         app.mail.archive([card.thread], quiet: true)
@@ -174,7 +200,7 @@ import Testing
     }
 
     @Test func anAnswerIsOnlyWrittenWhereOneIsWaitedFor() async throws {
-        let pile = FlowPile()
+        let pile = FlowPile(includesRead: true)
         await pile.update(in: app)
         pile.bring(try #require(pile.queue.first { !$0.thread.needsReply }), flies: false, in: app)
         let before = app.router.presented
@@ -183,7 +209,7 @@ import Testing
     }
 
     @Test func theListOfWhatComesNextGoesOn() async throws {
-        let pile = FlowPile(step: 3)
+        let pile = FlowPile(step: 3, includesRead: true)
         await pile.update(in: app)
         let some = pile.queue.map(\.id)
         #expect(some.count >= 8 && some.count < pile.remaining)

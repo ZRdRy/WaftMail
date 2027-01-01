@@ -146,6 +146,8 @@ pub(super) fn ai_settings(url: &str, key: Option<&str>, enabled: bool) -> SaveAi
         model: "mock-chat".into(),
         auto_analyze_phishing: false,
         api_key: key.map(str::to_owned),
+        extra_body: None,
+        thinking_enabled: Some(false),
     }
 }
 

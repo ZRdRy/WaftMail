@@ -117,6 +117,9 @@ data class Account(
     val createdAt: Long,
 )
 
+/** In the order of [ids]. Mailboxes that are not among them come last, as they stood. */
+fun List<Account>.arranged(ids: List<String>): List<Account> = sortedBy { account -> ids.indexOf(account.id).takeIf { it >= 0 } ?: ids.size }
+
 @Serializable
 data class Folder(
     val id: String,
@@ -567,6 +570,14 @@ data class LinkPreview(val host: String, val site: String, val via: String? = nu
 // AI and translation
 
 @Serializable
+data class AiProviderConfig(
+    val baseUrl: String,
+    val model: String,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
+)
+
+@Serializable
 data class AiConfig(
     val enabled: Boolean,
     val providerPreset: String,
@@ -574,6 +585,9 @@ data class AiConfig(
     val model: String,
     val autoAnalyzePhishing: Boolean,
     val hasApiKey: Boolean,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
+    val providerConfigs: Map<String, AiProviderConfig> = emptyMap(),
 )
 
 @Serializable
@@ -584,6 +598,8 @@ data class SaveAiConfigRequest(
     val model: String,
     val autoAnalyzePhishing: Boolean,
     val apiKey: String? = null,
+    val extraBody: String? = null,
+    val thinkingEnabled: Boolean? = null,
 )
 
 @Serializable

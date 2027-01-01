@@ -48,9 +48,17 @@ struct MoveTargetsTests {
         #expect(MoveTargets.undo(.snooze(until: 9), of: snoozed) == [.snooze(until: 5)])
         #expect(MoveTargets.undo(.unsnooze, of: snoozed) == [.snooze(until: 5)])
         #expect(MoveTargets.undo(.trash, of: snoozed) == [.restore, .snooze(until: 5)])
+        #expect(MoveTargets.undo(.archive, of: snoozed) == [.unarchive, .snooze(until: 5)])
+        #expect(MoveTargets.undo(.spam, of: snoozed) == [.notSpam, .snooze(until: 5)])
 
+        // The mail code knows the folder, and every label the mail had there.
         let filed = ThreadSummary.sample { $0.inInbox = false; $0.folderId = "a" }
-        #expect(MoveTargets.undo(.spam, of: filed) == [.notSpam, .move(folderId: "a")])
+        #expect(MoveTargets.undo(.archive, of: filed) == [.unarchive])
+        #expect(MoveTargets.undo(.spam, of: filed) == [.notSpam])
+        let archived = ThreadSummary.sample { $0.inInbox = false; $0.isArchived = true }
+        #expect(MoveTargets.undo(.archive, of: archived) == [.archive])
+        #expect(MoveTargets.undo(.moveToInbox, of: archived) == [.archive])
+        #expect(MoveTargets.undo(.moveToInbox, of: filed) == [.move(folderId: "a")])
         #expect(MoveTargets.undo(.trash, of: .sample { $0.isSpam = true }) == [.restore, .spam])
         #expect(MoveTargets.undo(.notSpam, of: .sample { $0.isSpam = true }) == [.spam])
     }
@@ -60,6 +68,7 @@ struct MoveTargetsTests {
         #expect(MoveTargets.returnTrip(.sample { $0.isTrash = true }) == [.trash])
         #expect(MoveTargets.returnTrip(.sample { $0.isSpam = true }) == [.spam])
         #expect(MoveTargets.returnTrip(.sample { $0.inInbox = false; $0.snoozeUntil = 9 }) == [.unarchive, .snooze(until: 9)])
+        #expect(MoveTargets.returnTrip(.sample { $0.inInbox = false; $0.isArchived = true; $0.snoozeUntil = 9 }) == [.archive, .snooze(until: 9)])
         #expect(MoveTargets.returnTrip(.sample { $0.inInbox = false; $0.isArchived = true }) == [.archive])
         #expect(MoveTargets.returnTrip(.sample { $0.inInbox = false; $0.folderId = "a" }) == [.move(folderId: "a")])
     }

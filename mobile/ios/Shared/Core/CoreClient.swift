@@ -36,6 +36,8 @@ nonisolated struct CoreClient: Sendable {
     // MARK: Accounts and folders
 
     func accounts() async throws -> [Account] { try await call("list_accounts") }
+    /// Mailboxes left out of `ids` come after them, as they stood.
+    func reorderAccounts(_ ids: [String]) async throws { try await run("reorder_accounts", ["accountIds": ids]) }
     func folders(accountId: String? = nil) async throws -> [Folder] { try await call("list_folders", ["accountId": accountId]) }
     func updateFolder(_ id: String, color: String?, pinned: Bool? = nil) async throws {
         try await run("update_folder_meta", ["folderId": id, "color": color, "isPinned": pinned])
@@ -93,6 +95,8 @@ nonisolated struct CoreClient: Sendable {
     func prepareHTML(_ html: String, showRemoteImages: Bool, blockTrackers: Bool) async throws -> PreparedMail {
         try await call("prepare_mail_html", ["html": html, "showRemoteImages": showRemoteImages, "blockTrackers": blockTrackers])
     }
+    /// Whether a picture at this address is known to only tell its sender that the mail was read.
+    func isTracker(_ url: String) async throws -> Bool { try await call("is_tracker", ["url": url]) }
     /// Why to ask before opening a link of this message, or `nil` to open it.
     func linkWarning(messageId: String, url: String, display: String) async throws -> String? {
         try await call("link_warning", ["messageId": messageId, "url": url, "display": display])
@@ -149,8 +153,11 @@ nonisolated struct CoreClient: Sendable {
 
     // MARK: Writing and sending
 
-    /// Returns the id of the draft.
-    func saveDraft(_ req: ComposeRequest) async throws -> String { try await call("save_draft", ["req": req]) }
+    /// Returns the id of the draft. `isTyping`: the message is still being written, and the mail
+    /// server need not get every pause of it.
+    func saveDraft(_ req: ComposeRequest, isTyping: Bool = false) async throws -> String {
+        try await call("save_draft", ["req": req, "typing": isTyping])
+    }
     /// A draft with its attachments ready to edit. `confirmUncertain`: the reader knows an
     /// earlier attempt to send it may have gone through.
     func editDraft(_ messageId: String, confirmUncertain: Bool = false) async throws -> ComposeRequest? {

@@ -9,17 +9,18 @@ extension ComposeModel {
         pause?.cancel()
         pause = Task {
             try? await Task.sleep(for: delay)
-            if !Task.isCancelled { await save() }
+            if !Task.isCancelled { await save(isTyping: true) }
         }
     }
 
-    /// Keeps what is new in the message. Returns whether everything is safe now.
+    /// Keeps what is new in the message. Returns whether everything is safe now. The mail server
+    /// gets it at once, unless it `isTyping`.
     @discardableResult
-    func save() async -> Bool {
+    func save(isTyping: Bool = false) async -> Bool {
         pause?.cancel()
         guard phase == .ready, !isSending, !isDiscarded else { return true }
         let request = request, changes = changes
-        guard request != kept || !hasDraft else {
+        guard request != kept || !hasDraft || (isHeldBack && !isTyping) else {
             isSaved = true
             return true
         }
@@ -27,8 +28,8 @@ extension ComposeModel {
         // same: what was written meanwhile and taken back must not stay in it.
         guard !isUntouched || (kind == .draft && hasDraft && !isEmpty) else { return true }
         do {
-            let id = try await lane.run { [core] in try await core.saveDraft(request) }
-            (self.id, hasDraft, kept, saveProblem) = (id, true, request, nil)
+            let id = try await lane.run { [core] in try await core.saveDraft(request, isTyping: isTyping) }
+            (self.id, hasDraft, kept, isHeldBack, saveProblem) = (id, true, request, isTyping, nil)
             if changes == self.changes { isSaved = true }
             await dropReplacedDraft()
             return true

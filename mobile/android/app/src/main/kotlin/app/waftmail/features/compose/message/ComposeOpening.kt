@@ -2,6 +2,7 @@ package app.waftmail.features.compose.message
 
 import android.net.Uri
 import app.waftmail.R
+import app.waftmail.core.Account
 import app.waftmail.core.ComposeRequest
 import app.waftmail.core.CoreError
 import app.waftmail.core.CoreText
@@ -107,13 +108,16 @@ private fun ComposeModel.put(words: String) {
     editor.load(body.text)
 }
 
+/** The mailbox a new message goes out from: the wanted one, else the one chosen in the settings, else the one on screen. */
+private fun sender(wanted: String?): String = sender(listOf(wanted, app.prefs.defaultFrom, app.scoped).mapNotNull(app::account), app.accounts)
+
 /**
- * The mailbox a new message goes out from: the wanted one, else the one chosen in the settings, else the one
- * on screen. One that only receives is passed over if another sends.
+ * The first of the [choices], else the one of the [accounts] that was added first, wherever it stands among
+ * them. One that only receives is passed over if another sends.
  */
-private fun sender(wanted: String?): String {
-    val choices = listOf(wanted, app.prefs.defaultFrom, app.scoped).mapNotNull(app::account)
-    val working = app.accounts.filter { !it.needsReauth } + app.accounts
+internal fun sender(choices: List<Account>, accounts: List<Account>): String {
+    val oldest = accounts.sortedBy { it.createdAt }
+    val working = oldest.filter { !it.needsReauth } + oldest
     return (choices.firstOrNull { it.canSend } ?: working.firstOrNull { it.canSend } ?: choices.firstOrNull() ?: working.firstOrNull())?.id.orEmpty()
 }
 

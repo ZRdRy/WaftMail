@@ -20,6 +20,7 @@ pub const RECENT_KEY: &str = "moveTargets.v1";
 pub enum Destination {
     Inbox,
     Archive,
+    Sent { folder_ids: Vec<(String, String)> },
     /// A verified folder for each source mailbox, with that mailbox's own folder id, in the
     /// order the mailboxes first appear among the conversations.
     Folder { name: String, folder_ids: Vec<(String, String)> },
@@ -31,6 +32,7 @@ impl Destination {
         match self {
             Destination::Inbox => vec!["inbox".into()],
             Destination::Archive => vec!["archive".into()],
+            Destination::Sent { .. } => vec!["sent".into()],
             Destination::Folder { folder_ids, .. } => folder_ids.iter().map(|(_, id)| id.clone()).collect(),
         }
     }
@@ -40,13 +42,14 @@ impl Destination {
         match self {
             Destination::Inbox => lang.t("收件箱"),
             Destination::Archive => lang.t("归档邮件"),
+            Destination::Sent { .. } => lang.t("已发送"),
             Destination::Folder { name, .. } => name.clone(),
         }
     }
 
     fn folder_for(&self, account: &str) -> Option<&str> {
         match self {
-            Destination::Folder { folder_ids, .. } => folder_ids.iter().find(|(a, _)| a == account).map(|(_, id)| id.as_str()),
+            Destination::Folder { folder_ids, .. } | Destination::Sent { folder_ids } => folder_ids.iter().find(|(a, _)| a == account).map(|(_, id)| id.as_str()),
             _ => None,
         }
     }
@@ -69,6 +72,7 @@ impl MoveOption {
         match self.destination {
             Destination::Inbox => "inbox",
             Destination::Archive => "archive",
+            Destination::Sent { .. } => "send",
             Destination::Folder { .. } => "tag",
         }
     }
@@ -81,6 +85,8 @@ pub struct Target {
     pub account_id: String,
     pub folder_id: String,
     pub in_inbox: bool,
+    pub in_sent: bool,
+    pub is_draft: bool,
     pub is_archived: bool,
     pub is_trash: bool,
     pub is_spam: bool,
@@ -94,6 +100,8 @@ impl From<&Thread> for Target {
             account_id: t.account_id.clone(),
             folder_id: t.folder_id.clone(),
             in_inbox: t.folder == "inbox",
+            in_sent: t.folder == "sent",
+            is_draft: t.is_draft,
             is_archived: t.archived,
             is_trash: t.folder == "trash",
             is_spam: t.folder == "spam",
@@ -139,6 +147,20 @@ pub fn move_options(
     }
     if targets.iter().any(|t| !t.is_archived || t.is_trash || t.is_spam) {
         options.push(MoveOption { key: "archive".into(), name: lang.t("归档邮件"), mailbox: None, color: None, destination: Destination::Archive });
+    }
+    // Gmail's API reserves SENT for delivery. IMAP accounts use the catalog's
+    // actual Sent folder in preference to the initial placeholder.
+    let can_file_sent = !targets.iter().any(|t| t.is_draft) && targets.iter().any(|t| !t.in_sent)
+        && !mailboxes.iter().any(|a| accounts.contains(&a.id.as_str()) && a.provider == "gmail" && a.auth_method == "oauth");
+    if can_file_sent {
+        let folder_ids: Option<Vec<_>> = accounts.iter().map(|&account| {
+            folders.iter().filter(|f| f.account_id == account && f.role == "sent")
+                .min_by_key(|f| f.id == format!("{account}:sent"))
+                .map(|f| (f.account_id.clone(), f.id.clone()))
+        }).collect();
+        if let Some(folder_ids) = folder_ids {
+            options.push(MoveOption { key: "sent".into(), name: lang.t("已发送"), mailbox: None, color: None, destination: Destination::Sent { folder_ids } });
+        }
     }
     let gmail: HashSet<&str> = mailboxes.iter().filter(|a| a.gmail_labels).map(|a| a.id.as_str()).collect();
     // Paths in the order they first appear, each with its folders per mailbox.
@@ -320,11 +342,15 @@ impl MoveCall {
 /// unarchive / archive for those not there yet. None means they are all there already.
 pub fn move_calls(targets: &[Target], destination: &Destination) -> Vec<MoveCall> {
     match destination {
-        Destination::Folder { .. } => {
+        Destination::Folder { .. } | Destination::Sent { .. } => {
             let mut by_folder: Vec<(String, Vec<String>)> = Vec::new();
             for t in targets {
                 let Some(folder_id) = destination.folder_for(&t.account_id) else { continue };
-                if t.folder_id == folder_id {
+                let already_there = match destination {
+                    Destination::Sent { .. } => t.in_sent,
+                    _ => t.folder_id == folder_id,
+                };
+                if already_there {
                     continue;
                 }
                 match by_folder.iter_mut().find(|(f, _)| f == folder_id) {
@@ -370,7 +396,7 @@ pub fn return_trip(t: &Target) -> Vec<ReturnStep> {
         return vec![ReturnStep::Spam];
     }
     if let Some(until) = t.snooze_until.filter(|&u| u != 0) {
-        return vec![ReturnStep::Unarchive, ReturnStep::Snooze(until)];
+        return vec![if t.is_archived { ReturnStep::Archive } else { ReturnStep::Unarchive }, ReturnStep::Snooze(until)];
     }
     if t.in_inbox {
         return vec![ReturnStep::Unarchive];
@@ -437,11 +463,32 @@ mod tests {
             account_id: account.into(),
             folder_id: format!("{account}:inbox"),
             in_inbox: true,
+            in_sent: false,
+            is_draft: false,
             is_archived: false,
             is_trash: false,
             is_spam: false,
             snooze_until: None,
         }
+    }
+
+    #[test]
+    fn sent_uses_each_mailboxs_real_folder_and_skips_existing_sent_rows() {
+        let boxes = [account("a", "First", false), account("b", "Second", false)];
+        let sent = |id, owner| Folder { role: "sent".into(), ..label(id, owner, "Sent") };
+        let folders = [sent("a:sent", "a"), sent("A", "a"), sent("B", "b")];
+        let mut threads = [inbox_thread("one", "a"), inbox_thread("two", "b")];
+        let options = move_options(&threads, &folders, None, &boxes, Lang::ZhCn);
+        let target = options.iter().find(|o| o.key == "sent").unwrap();
+        assert_eq!(target.name, "已发送");
+        assert_eq!(target.icon(), "send");
+        assert_eq!(move_calls(&threads, &target.destination), [
+            MoveCall::Folder(vec!["one".into()], "A".into()), MoveCall::Folder(vec!["two".into()], "B".into()),
+        ]);
+        threads[0].in_sent = true;
+        assert_eq!(move_calls(&threads, &target.destination), [MoveCall::Folder(vec!["two".into()], "B".into())]);
+        threads[1].in_sent = true;
+        assert!(!move_options(&threads, &folders, None, &boxes, Lang::ZhCn).iter().any(|o| o.key == "sent"));
     }
 
     fn names(options: &[MoveOption]) -> Vec<(String, Option<String>)> {
@@ -730,6 +777,8 @@ mod tests {
         snoozed.in_inbox = false;
         snoozed.snooze_until = Some(1_800_000_000_000);
         assert_eq!(return_trip(&snoozed), [ReturnStep::Unarchive, ReturnStep::Snooze(1_800_000_000_000)]);
+        snoozed.is_archived = true;
+        assert_eq!(return_trip(&snoozed), [ReturnStep::Archive, ReturnStep::Snooze(1_800_000_000_000)]);
         let mut archived = inbox.clone();
         archived.in_inbox = false;
         archived.is_archived = true;

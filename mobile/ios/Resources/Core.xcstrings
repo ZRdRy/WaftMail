@@ -666,6 +666,41 @@
         }
       }
     },
+    "Gmail 不允许手动添加已发送标签" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gmail 不允許手動新增已傳送標籤"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gmail does not allow the Sent label to be added manually"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gmail では送信済みラベルを手動で追加できません"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gmail ne permet pas d’ajouter manuellement le libellé Messages envoyés"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gmail no permite añadir la etiqueta Enviados manualmente"
+          }
+        }
+      }
+    },
     "Google 翻译" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1082,6 +1117,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "QQ Mail / Foxmail"
+          }
+        }
+      }
+    },
+    "QQ 邮箱未返回归档文件夹。请在网页版打开「设置 → 账号与安全 → 安全设置」，在「收取选项」中勾选「收取我的文件夹」，保存后同步。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QQ 郵箱未傳回封存資料夾。請在網頁版開啟「設定 → 帳號與安全 → 安全設定」，在「收取選項」中勾選「收取我的資料夾」，儲存後同步。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QQ Mail did not list the archive folder. In QQ webmail, go to Settings → Account and Security → Security Settings. Under Receive options, enable “Receive my folders”, save and sync again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QQ メールからアーカイブフォルダを取得できません。ウェブ版で「設定 → アカウントとセキュリティ → セキュリティ設定」を開き、「受信オプション」で「マイフォルダを受信」をオンにし、保存してから同期してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QQ Mail n’a pas indiqué le dossier d’archive. Dans le webmail, ouvrez Paramètres → Compte et sécurité → Paramètres de sécurité. Sous « Options de réception », activez « Recevoir mes dossiers ». Enregistrez et synchronisez à nouveau."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QQ Mail no mostró la carpeta de archivo. En el correo web, ve a Ajustes → Cuenta y seguridad → Ajustes de seguridad. En «Opciones de recepción», activa «Recibir mis carpetas». Guarda y sincroniza de nuevo."
           }
         }
       }
@@ -1747,6 +1817,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "macOS no ha permitido que Waft acceda a la red local. Activa Waft en Privacidad y seguridad › Red local."
+          }
+        }
+      }
+    },
+    "reasoning 必须是 JSON 对象" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "reasoning 必須是 JSON 物件"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "reasoning must be a JSON object"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "reasoning には JSON オブジェクトが必要です"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "reasoning doit être un objet JSON"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "reasoning debe ser un objeto JSON"
+          }
+        }
+      }
+    },
+    "thinking 必须是 JSON 对象" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "thinking 必須是 JSON 物件"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "thinking must be a JSON object"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "thinking には JSON オブジェクトが必要です"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "thinking doit être un objet JSON"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "thinking debe ser un objeto JSON"
           }
         }
       }
@@ -4232,6 +4372,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copiar"
+          }
+        }
+      }
+    },
+    "多次同步后仍找不到移动后的邮件，请核对服务器上的邮件位置。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多次同步後仍找不到移動後的郵件，請核對伺服器上的郵件位置。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The moved mail is still missing after several syncs. Check its location on the server."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数回同期しても移動したメールが見つかりません。サーバー上のメールの場所を確認してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le message déplacé reste introuvable après plusieurs synchronisations. Vérifiez son emplacement sur le serveur."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tras varias sincronizaciones, no se encontró el correo movido. Comprueba su ubicación en el servidor."
           }
         }
       }
@@ -7211,6 +7386,41 @@
         }
       }
     },
+    "无法确认服务器上的归档文件夹。请刷新邮箱后重新提交归档。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法確認伺服器上的封存資料夾。請重新整理信箱後重新提交封存。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not identify the archive folder on the server. Refresh the mailbox and retry archiving."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバー上のアーカイブフォルダを確認できません。メールボックスを更新してから、もう一度アーカイブしてください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’identifier le dossier d’archive sur le serveur. Actualisez la boîte mail et réessayez l’archivage."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo identificar la carpeta de archivo en el servidor. Actualiza el buzón y vuelve a intentar archivar."
+          }
+        }
+      }
+    },
     "无法访问系统凭据存储，请解锁后重试" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7662,6 +7872,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pudo verificar el certificado del servidor {0}. Comprueba tu conexión o contacta con el administrador de correo."
+          }
+        }
+      }
+    },
+    "旧草稿未能安全清理，请在网页邮箱核对。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "舊草稿未能安全清理，請在網頁信箱核對。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The old draft could not be safely removed. Check it in webmail."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "古い下書きを安全に削除できませんでした。ウェブメールで確認してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de supprimer en toute sécurité l’ancien brouillon. Vérifiez-le dans votre messagerie en ligne."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo eliminar el borrador anterior de forma segura. Revísalo en el correo web."
           }
         }
       }
@@ -9206,6 +9451,76 @@
         }
       }
     },
+    "正在等待服务器同步移动后的邮件。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待伺服器同步移動後的郵件。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the server to sync the moved mail."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移動したメールがサーバーで同期されるのを待っています。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de la synchronisation du message déplacé sur le serveur."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando a que el servidor sincronice el correo movido."
+          }
+        }
+      }
+    },
+    "正在等待服务器更新归档文件夹列表。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待伺服器更新封存資料夾清單。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the server to update the archive folder listing."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバー上のアーカイブフォルダ一覧の更新を待っています。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente de la mise à jour de la liste des dossiers d’archive sur le serveur."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando a que el servidor actualice la lista de carpetas de archivo."
+          }
+        }
+      }
+    },
     "正文含公网 IP 链接" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9346,6 +9661,111 @@
         }
       }
     },
+    "此前归档时未能确认文件夹。请核对服务器上的邮件位置。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先前封存時無法確認資料夾。請核對伺服器上的郵件位置。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier archive attempt could not identify the folder. Check the message location on the server."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回のアーカイブ時にフォルダを確認できませんでした。サーバー上のメールの場所を確認してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le dossier n’a pas pu être identifié lors d’une précédente tentative d’archivage. Vérifiez l’emplacement du message sur le serveur."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo identificar la carpeta al intentar archivar anteriormente. Comprueba la ubicación del mensaje en el servidor."
+          }
+        }
+      }
+    },
+    "此文件夹不支持子文件夹" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此資料夾不支援子資料夾"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This folder does not support subfolders."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このフォルダーにサブフォルダーを作成することはできません。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce dossier ne peut pas contenir de sous-dossiers."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta carpeta no admite subcarpetas."
+          }
+        }
+      }
+    },
+    "此渠道需要在额外参数中指定思考协议" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在額外參數中指定此服務商的思考欄位"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Specify a thinking field in the extra parameters for this provider."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加パラメータにこのサービスの思考フィールドを指定してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indiquez le champ de raisonnement dans les paramètres supplémentaires."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indica el campo de razonamiento en los parámetros adicionales."
+          }
+        }
+      }
+    },
     "此账号不支持管理服务器标签" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9377,6 +9797,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta cuenta no admite la gestión de etiquetas en el servidor."
+          }
+        }
+      }
+    },
+    "此账号仅收信，请选择其他发件账号" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此帳號僅收信，請選擇其他寄件帳號"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account only receives mail. Choose a different sender."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントは受信専用です。別の送信元を選択してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce compte est réservé à la réception. Choisissez un autre expéditeur."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta cuenta solo recibe correo. Elige otro remitente."
+          }
+        }
+      }
+    },
+    "此邮箱不支持安全地彻底舍弃，请在网页版邮箱操作。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此信箱不支援安全地徹底捨棄，請在網頁版信箱操作。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use webmail to delete these messages permanently. This account does not support safe permanent deletion here."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントでは安全に完全削除できません。ウェブメールで操作してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez le webmail pour supprimer définitivement ces messages en toute sécurité."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa el correo web para eliminar estos mensajes definitivamente de forma segura."
           }
         }
       }
@@ -10606,6 +11096,76 @@
         }
       }
     },
+    "草稿不能移至已发送" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "草稿不能移至已傳送"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drafts cannot be moved to Sent"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下書きを送信済みに移動することはできません"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de déplacer les brouillons vers les messages envoyés"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los borradores no se pueden mover a Enviados"
+          }
+        }
+      }
+    },
+    "草稿同步已暂停。请核对网页端草稿，修改并保存本机草稿后可重新同步。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "草稿同步已暫停。請核對網頁版草稿，修改並儲存本機草稿後可重新同步。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Draft sync paused. Check the web draft, then edit and save the local draft to resume syncing."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下書きの同期を一時停止しました。ウェブメールで下書きを確認し、端末の下書きを編集して保存すると同期が再開します。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Synchronisation du brouillon suspendue. Vérifiez le brouillon en ligne, puis modifiez et enregistrez le brouillon local pour reprendre la synchronisation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se ha pausado la sincronización del borrador. Comprueba la versión web y edita y guarda el borrador local para reanudarla."
+          }
+        }
+      }
+    },
     "草稿箱" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11061,37 +11621,37 @@
         }
       }
     },
-    "请在 QQ 邮箱「设置 → 账户 → POP3/IMAP/SMTP」开启服务并填入 16 位授权码（SSL 端口 993 / 465）。" : {
+    "请在 QQ 邮箱网页版开启 IMAP/SMTP 服务，并填入 16 位授权码（SSL 端口 993 / 465）。" : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在 QQ 信箱「設定 → 帳戶 → POP3/IMAP/SMTP」開啟服務並填入 16 位授權碼（SSL 端口 993 / 465）。"
+            "value" : "請在 QQ 郵箱網頁版開啟 IMAP/SMTP 服務，並填入 16 位授權碼（SSL 連接埠 993 / 465）。"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enable POP3/IMAP/SMTP in QQ Mail’s account settings and enter the 16-character authorization code (SSL ports 993 / 465)."
+            "value" : "Enable IMAP/SMTP in QQ webmail and enter the 16-character authorization code (SSL ports 993 / 465)."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "QQ メールのアカウント設定で POP3/IMAP/SMTP を有効にし、16 文字の認証コードを入力してください（SSL ポート 993 / 465）。"
+            "value" : "QQ メールのウェブ版で IMAP/SMTP を有効にし、16 文字の認証コードを入力してください（SSL ポート 993 / 465）。"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Activez POP3/IMAP/SMTP dans les paramètres de QQ Mail et saisissez le code d’autorisation de 16 caractères (ports SSL 993 / 465)."
+            "value" : "Activez IMAP/SMTP dans le webmail QQ et saisissez le code d’autorisation de 16 caractères (ports SSL 993 / 465)."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Activa POP3/IMAP/SMTP en los ajustes de QQ Mail e introduce el código de autorización de 16 caracteres (puertos SSL 993 / 465)."
+            "value" : "Activa IMAP/SMTP en el correo web de QQ e introduce el código de autorización de 16 caracteres (puertos SSL 993 / 465)."
           }
         }
       }
@@ -12951,6 +13511,41 @@
         }
       }
     },
+    "连接成功，模型拒绝了思考参数，已使用服务默认设置" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連線成功，模型拒絕了思考參數，已使用服務預設值"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected. The model rejected the thinking setting and used its default."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続成功。モデルが思考設定を拒否したため、既定値を使用しました。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion réussie. Le modèle a refusé le réglage et utilise sa valeur par défaut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conexión correcta. El modelo rechazó el ajuste y usó su valor predeterminado."
+          }
+        }
+      }
+    },
     "选中文字或问题太长，请缩短后重试" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13091,6 +13686,41 @@
         }
       }
     },
+    "邮件内容已更新，请刷新后重试" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "郵件內容已更新，請重新整理後重試"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The message has changed. Refresh and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メールが更新されました。再読み込みして再試行してください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le message a été mis à jour. Actualisez puis réessayez."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se actualizó el mensaje. Actualiza y vuelve a intentarlo."
+          }
+        }
+      }
+    },
     "邮件同时包含紧迫措辞和密码或付款相关词语，请结合实际请求核实。" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13122,6 +13752,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "El mensaje combina términos urgentes con referencias a contraseñas o pagos. Verifica la solicitud por otra vía."
+          }
+        }
+      }
+    },
+    "邮件服务尚未启动，暂时无法移除邮箱。请重新打开 Waft 后再试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "郵件服務尚未啟動，暫時無法移除信箱。請重新開啟 Waft 後再試。"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The mail service hasn’t started, so mailboxes can’t be removed yet. Reopen Waft and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メールサービスがまだ起動していないため、メールボックスを削除できません。Waft を開き直してからもう一度お試しください。"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le service de messagerie n’a pas démarré : impossible de retirer les boîtes pour l’instant. Rouvrez Waft et réessayez."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El servicio de correo aún no se ha iniciado y no se pueden quitar los buzones. Vuelve a abrir Waft e inténtalo de nuevo."
           }
         }
       }
@@ -13962,6 +14627,111 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se pudo analizar el adjunto: {0}"
+          }
+        }
+      }
+    },
+    "额外请求参数不是有效的 JSON" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "額外請求參數不是有效的 JSON"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra request parameters are not valid JSON"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加リクエストパラメータが有効な JSON ではありません"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les paramètres supplémentaires ne sont pas du JSON valide"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los parámetros adicionales no son JSON válido"
+          }
+        }
+      }
+    },
+    "额外请求参数不能覆盖保留字段「{0}」" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "額外請求參數不能覆蓋保留欄位「{0}」"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra request parameters cannot override the reserved field “{0}”"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加リクエストパラメータで予約フィールド「{0}」を上書きできません"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les paramètres supplémentaires ne peuvent pas remplacer le champ réservé « {0} »"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los parámetros adicionales no pueden sobrescribir el campo reservado “{0}”"
+          }
+        }
+      }
+    },
+    "额外请求参数必须是 JSON 对象" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "額外請求參數必須是 JSON 物件"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra request parameters must be a JSON object"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加リクエストパラメータは JSON オブジェクトである必要があります"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les paramètres supplémentaires doivent être un objet JSON"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los parámetros adicionales deben ser un objeto JSON"
           }
         }
       }

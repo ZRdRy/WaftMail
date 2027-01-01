@@ -187,6 +187,7 @@ impl Part for Settings<'_> {
 /// How it signs in and its servers.
 const MAILBOX: &str = "mailbox";
 const LOGIN: &str = "login";
+const ORDER: &str = "order";
 /// Microsoft hands out a new sign-in token at every use, and the one before works for 90 days.
 /// So the token in iCloud is only renewed now and then.
 const TOKEN_KEPT_MS: i64 = 14 * DAY_MS;
@@ -304,6 +305,7 @@ impl Mailboxes<'_> {
 impl Part for Mailboxes<'_> {
     fn collect(&mut self, kept: &Kept) -> Result<Values, String> {
         let organization = store::settings(self.conn)?.account_organization;
+        let places = store::account_places(self.conn)?;
         let mut values = Values::new();
         self.here.clear();
         for account in store::real_accounts(self.conn)? {
@@ -325,6 +327,8 @@ impl Part for Mailboxes<'_> {
                 ("signature", Some(json!(account.signature))),
                 ("alias", Some(json!(place.alias))),
                 ("group", Some(json!(place.group))),
+                // Its place among the mailboxes, once the reader moved one.
+                (ORDER, places.get(&account.id).map(|place| json!(place))),
                 (LOGIN, self.login(&address, &account, kept)),
             ];
             for (field, value) in fields {
@@ -374,6 +378,7 @@ impl Part for Mailboxes<'_> {
             }
         }
         let mut places = Vec::new();
+        let mut order = Vec::new();
         for (address, fields) in &mailboxes {
             let text = |name: &str| fields.get(name).and_then(|value| value.as_str()).map(str::to_owned);
             let id = if let Some(account) = self.here.get_mut(*address) {
@@ -392,11 +397,15 @@ impl Part for Mailboxes<'_> {
             } else {
                 continue;
             };
+            if let Some(at) = fields.get(ORDER).and_then(|value| value.as_i64()) {
+                order.push((id.clone(), at));
+            }
             let place = (text("alias"), text("group"));
             if place != (None, None) {
                 places.push((id, place));
             }
         }
+        store::set_account_places(self.conn, order)?;
         if places.is_empty() {
             return Ok(());
         }
@@ -750,6 +759,8 @@ struct Setup {
 fn without_has_key(mut config: Value) -> Value {
     if let Some(config) = config.as_object_mut() {
         config.remove(HAS_KEY);
+        // Inactive AI profiles may contain addresses and options specific to this device.
+        config.remove("providerConfigs");
     }
     config
 }

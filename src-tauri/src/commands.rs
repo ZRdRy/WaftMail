@@ -489,8 +489,8 @@ pub fn dismiss_review_op(state: State<'_, AppState>, op_id: String) -> Result<()
 
 #[tauri::command(async)]
 pub fn retry_review_flag(app: AppHandle, state: State<'_, AppState>, op_id: String) -> Result<(), String> {
-    let account = state.db.retry_review_flag(&op_id)?.ok_or("此操作需要按服务器状态核对")?;
-    sync::schedule_follow_up(&app, &state.db, &account, false);
+    let (account, moved) = state.db.retry_review_op(&op_id)?.ok_or("此操作需要按服务器状态核对")?;
+    sync::schedule_follow_up(&app, &state.db, &account, moved);
     Ok(())
 }
 
@@ -590,10 +590,10 @@ pub fn update_folder_meta(
 
 #[tauri::command]
 pub async fn create_folder(
-    app: AppHandle, state: State<'_, AppState>, account_id: String, name: String,
+    app: AppHandle, state: State<'_, AppState>, account_id: String, name: String, parent_id: Option<String>,
 ) -> Result<String, String> {
     let tracked = state.db.track_sync_changes(&account_id);
-    change_folders(&app, &tracked, &account_id, crate::mail::folders::create_label(&tracked, &account_id, &name)).await
+    change_folders(&app, &tracked, &account_id, crate::mail::folders::create_label(&tracked, &account_id, &name, parent_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -615,7 +615,7 @@ async fn edit_folder(
 ) -> Result<(), String> {
     let account = db.label_target(folder_id)?.account_id;
     let tracked = db.track_sync_changes(&account);
-    change_folders(app, &tracked, &account, crate::mail::folders::edit_label(&tracked, folder_id, name)).await
+    change_folders(app, &tracked, &account, crate::mail::folders::edit_label(&tracked, &account, folder_id, name)).await
 }
 
 /// Runs a change to an account's folders, announces what `db` recorded of it, and syncs.
@@ -900,8 +900,9 @@ pub fn set_message_spam(
     state: State<'_, AppState>,
     message_id: String,
     spam: bool,
-) -> Result<(), String> {
-    if let Some(op) = state.db.set_message_spam(&message_id, spam)? {
+) -> Result<crate::db::RestoreReport, String> {
+    let mut report = crate::db::RestoreReport::default();
+    if let Some(op) = state.db.set_message_spam_with_report(&message_id, spam, &mut report)? {
         let (handle, db) = (app.clone(), state.db.clone());
         tauri::async_runtime::spawn(async move {
             if spam {
@@ -911,16 +912,44 @@ pub fn set_message_spam(
         });
     }
     let _ = app.emit("waftmail://data-changed", ());
-    Ok(())
+    Ok(report)
 }
 
 #[tauri::command(async)]
-pub fn undo_message_spam(app: AppHandle, state: State<'_, AppState>, message_id: String) -> Result<bool, String> {
-    let restored = state.db.undo_message_spam(&message_id)?;
+pub fn undo_message_spam(app: AppHandle, state: State<'_, AppState>, message_id: String) -> Result<Option<crate::db::RestoreReport>, String> {
+    let mut report = crate::db::RestoreReport::default();
+    let restored = state.db.undo_message_spam_with_report(&message_id, &mut report)?;
     if restored {
         let _ = app.emit("waftmail://data-changed", ());
     }
-    Ok(restored)
+    Ok(restored.then_some(report))
+}
+
+#[tauri::command(async)]
+pub fn move_with_undo(
+    app: AppHandle, state: State<'_, AppState>, req: ThreadMutationRequest, spam_scope: bool,
+) -> Result<String, String> {
+    let token = state.db.move_with_undo(&req, spam_scope)?;
+    let _ = app.emit("waftmail://data-changed", ());
+    let db = state.db.clone();
+    let pending = token.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(crate::db::MOVE_UNDO_MS as u64)).await;
+        follow_up_moves(&app, &db, db.finish_move(&pending));
+    });
+    Ok(token)
+}
+
+#[tauri::command(async)]
+pub fn undo_moves(app: AppHandle, state: State<'_, AppState>, tokens: Vec<String>) -> Result<bool, String> {
+    let Some(accounts) = state.db.undo_moves(&tokens)? else { return Ok(false) };
+    let _ = app.emit("waftmail://data-changed", ());
+    // Flags behind a cancelled move can now run. Only a requeued move
+    // needs the folders read again to discover the new UIDs.
+    for (account, moved) in accounts {
+        sync::schedule_follow_up(&app, &state.db, &account, moved);
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -930,8 +959,8 @@ pub async fn mutate_threads(
     req: ThreadMutationRequest,
     spam_scope: Option<bool>,
     expected_message_id: Option<String>,
-) -> Result<(), String> {
-    let ops = state.db.mutate_thread_scope_checked(
+) -> Result<crate::db::RestoreReport, String> {
+    let (ops, report) = state.db.mutate_with_report(
         &req, Some(spam_scope.unwrap_or(false)), expected_message_id.as_deref(),
     )?;
     let _ = app.emit("waftmail://data-changed", ());
@@ -945,7 +974,7 @@ pub async fn mutate_threads(
     {
         sync::schedule_follow_up(&app, &state.db, &account_id, moved_mail);
     }
-    Ok(())
+    Ok(report)
 }
 
 /// Removes drafts and leaves the mail they answer alone; see `Database::discard_drafts`.
@@ -1112,6 +1141,7 @@ pub async fn send_message(
     let _activity = crate::desktop_update::begin_activity()?;
     let _slot = crate::DELIVERY_SLOTS.acquire().await.map_err(|e| e.to_string())?;
     let _sending = sync::outgoing_lock(&req.account_id).await;
+    state.db.check_immediate_draft(&req)?;
     let resp = sync::send_message_now(&app, &state.db, &req).await?;
     let _ = app.emit("waftmail://data-changed", ());
     Ok(resp)
@@ -1295,6 +1325,7 @@ pub fn save_ai_config(
     req: SaveAiConfigRequest,
 ) -> Result<AiConfig, String> {
     crate::credentials::ai_endpoint(&req.base_url)?;
+    let extra_body = ai::normalize_extra_body(req.extra_body.as_deref())?;
     if let Some(key) = req.api_key {
         let trimmed = key.trim();
         if trimmed.is_empty() {
@@ -1311,8 +1342,12 @@ pub fn save_ai_config(
         model: req.model,
         auto_analyze_phishing: req.auto_analyze_phishing,
         has_api_key,
+        extra_body,
+        thinking_enabled: req.thinking_enabled.unwrap_or(false),
+        provider_configs: Default::default(),
     };
     state.db.save_ai_config(&cfg)?;
+    let cfg = state.db.get_ai_config()?;
     crate::todos::wake_auto_scan();
     // A compose window set up from its own AI button tells the main window, and the reverse.
     let _ = app.emit("waftmail://ai-config-changed", &cfg);
@@ -1325,7 +1360,14 @@ pub async fn test_ai_connection(req: SaveAiConfigRequest) -> AiTestResult {
         Some(k) if !k.trim().is_empty() => Some(k),
         _ => load_ai_api_key(&req.provider_preset, &req.base_url),
     };
-    ai::test_connection(&req.base_url, key.as_deref(), &req.model).await
+    ai::test_connection(
+        &req.base_url,
+        key.as_deref(),
+        &req.model,
+        req.extra_body.as_deref(),
+        req.thinking_enabled.unwrap_or(false),
+    )
+    .await
 }
 
 /// Sends what the model writes to the window as it arrives. A window that has gone away
@@ -1520,8 +1562,14 @@ pub fn save_draft(
     state: State<'_, AppState>,
     req: ComposeRequest,
     notify: Option<bool>,
+    autosave: Option<bool>,
 ) -> Result<String, String> {
+    if autosave == Some(true) {
+        return sync::autosave_draft(&app, &state.db, req);
+    }
+    let account = req.account_id.clone();
     let draft_id = persist_draft(&state.db, req, None)?;
+    sync::schedule_follow_up(&app, &state.db, &account, false);
     if notify.unwrap_or(true) {
         let _ = app.emit("waftmail://data-changed", ());
     }
@@ -1572,7 +1620,8 @@ pub fn undo_scheduled_delivery(
     id: String,
 ) -> Result<Option<ComposeRequest>, String> {
     let draft = state.db.undo_scheduled_delivery(&id, Utc::now().timestamp_millis())?;
-    if draft.is_some() {
+    if let Some(request) = &draft {
+        sync::schedule_follow_up(&app, &state.db, &request.account_id, false);
         crate::DELIVERY_CHANGED.notify_one();
         let _ = app.emit("waftmail://data-changed", ());
     }
@@ -1595,6 +1644,7 @@ pub async fn edit_local_draft(
     if !msg.is_draft {
         return Ok(None);
     }
+    let (edit_id, in_reply_to, references) = state.db.draft_edit_info(&msg.account_id, &id)?;
     let attachments = stage_message_files(&attachment_dir(&app)?, &state.db, &msg).await?;
     let addresses = |p: Vec<Participant>| p.into_iter().map(|p| p.email).collect();
     Ok(Some(ComposeRequest {
@@ -1605,14 +1655,10 @@ pub async fn edit_local_draft(
         subject: msg.subject,
         html_body: msg.html_body,
         text_body: msg.text_body,
-        in_reply_to: None,
-        references: None,
+        in_reply_to,
+        references,
         thread_id: Some(msg.thread_id),
-        draft_id: Some(if id.contains(":draft:") {
-            id
-        } else {
-            format!("draft:{}", Uuid::new_v4())
-        }),
+        draft_id: Some(edit_id),
         attachments,
     }))
 }

@@ -5,7 +5,7 @@ import { clearSanitizeCache } from "@/lib/emailSanitizer";
 import { clearDarkHtmlCache } from "@/lib/darkFormatter";
 import { confirmMailAction } from "@/lib/mailConfirmation";
 import { threadsInListOrder } from "@/lib/threadSelection";
-import { destinationName, rememberMoveTarget, type MoveDestination } from "@/lib/moveTargets";
+import { destinationName, inSent, rememberMoveTarget, restoreTitle, type MoveDestination, type RestoreReport } from "@/lib/moveTargets";
 import { jsonEqual } from "@/lib/jsonEqual";
 import { perfMark } from "@/lib/perf";
 import { effectiveTriageFilter } from "@/lib/triage";
@@ -147,7 +147,7 @@ interface WaftmailState {
   mutateThreads: (
     threadIds: string[],
     action: ThreadAction,
-    opts?: { targetFolderId?: string; snoozeUntil?: number; silent?: boolean }
+    opts?: { targetFolderId?: string; snoozeUntil?: number; silent?: boolean; moveTokens?: string[] }
   ) => Promise<boolean>;
   /** Removes one draft and leaves the rest of its conversation alone. Offers an undo. */
   discardDraft: (messageId: string) => Promise<boolean>;
@@ -316,9 +316,10 @@ let composeIntent = 0;
 
 const ACTION_LABELS: Record<ThreadAction, string> = {
   archive: "已归档",
-  unarchive: "已移回收件箱",
+  unarchive: "操作已完成",
+  moveToInbox: "已移回收件箱",
   trash: "已移至废纸篓",
-  restore: "已恢复到原来的位置",
+  restore: "操作已完成",
   spam: "已标记为垃圾邮件",
   notSpam: "已移出垃圾邮件",
   read: "已标记为已读",
@@ -677,6 +678,7 @@ const REMOVING_ACTIONS: ThreadAction[] = [
   "trash",
   "restore",
   "spam",
+  "notSpam",
   "snooze",
   "move",
 ];
@@ -756,6 +758,18 @@ function returnTrip(t: ThreadSummary): ReturnStep[] {
   if (t.inInbox) return [{ action: "unarchive" }];
   if (t.isArchived || !t.folderId) return [{ action: "archive" }];
   return [{ action: "move", targetFolderId: t.folderId }];
+}
+
+async function cancelMoves(tokens: string[]) {
+  try {
+    if (!(await api.undoMoves(tokens))) {
+      toast.error(uiText("邮件位置已变化或撤销时间已过，请刷新邮箱。"));
+    }
+    detailCache.clear();
+    await useWaftmailStore.getState().refreshAll();
+  } catch (error) {
+    toast.error(uiText("操作未完成：{0}", String(error)));
+  }
 }
 
 async function undoMove(trips: Array<{ id: string; steps: ReturnStep[] }>) {
@@ -1344,6 +1358,7 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const discarding = action === "trash" && !opts?.silent
       && discardsDrafts(origin.activeFolderRole, threadIds.map(holdsDraft));
     let discarded: DiscardedDrafts | null = null;
+    const moveTokens = opts?.moveTokens ?? [];
     if (action === "trash" && !opts?.silent && origin.settings.confirmBeforeTrash) {
       const confirmed = await confirmMailAction(discarding
         ? {
@@ -1367,13 +1382,19 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const refreshAfterCommit = () => get().refreshAll().catch(() => {
       toast.error(uiText("操作已保存，刷新邮箱失败"));
     });
+    let report: RestoreReport | undefined;
     const commit = async () => {
       try {
         if (discarding) {
           discarded = await api.discardDrafts(threadIds);
           return true;
         }
-        await api.mutateThreads({
+        if ((!opts?.silent || opts.moveTokens) && ["trash", "archive", "move", "spam"].includes(action)) {
+          const token = await api.moveWithUndo({ threadIds, action, targetFolderId: opts?.targetFolderId ?? null }, origin.activeFolderRole === "spam");
+          moveTokens.push(token);
+          return true;
+        }
+        report = await api.mutateThreads({
           threadIds,
           action,
           targetFolderId: opts?.targetFolderId ?? null,
@@ -1490,13 +1511,14 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const undo = UNDO_ACTION[action];
       const message = action === "snooze" && opts?.snoozeUntil
         ? uiText("将于 {0} 回到收件箱", new Date(opts.snoozeUntil).toLocaleString(getUiLanguage(), { dateStyle: "medium", timeStyle: "short" }))
-        : uiText(ACTION_LABELS[action] || "操作已完成");
+        : restoreTitle(report, get().folders, get().accounts) ?? uiText(ACTION_LABELS[action] || "操作已完成");
       toast.success(message, {
         action: undo
           ? {
               label: uiText("撤销"),
               onClick: () => {
-                void get().mutateThreads(threadIds, undo, { silent: true });
+                if (moveTokens.length) void cancelMoves(moveTokens);
+                else void get().mutateThreads(threadIds, undo, { silent: true });
               },
             }
           : undefined,
@@ -1533,11 +1555,11 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
     const name = destinationName(destination);
 
     const calls: Array<{ ids: string[]; action: ThreadAction; targetFolderId?: string }> = [];
-    if (destination.kind === "folder") {
+    if (destination.kind === "folder" || destination.kind === "sent") {
       const byFolder = new Map<string, string[]>();
       for (const t of targets) {
         const folderId = destination.folderIds[t.accountId];
-        if (!folderId || t.folderId === folderId) continue;
+        if (!folderId || (destination.kind === "sent" ? inSent(t) : t.folderId === folderId)) continue;
         byFolder.set(folderId, [...(byFolder.get(folderId) ?? []), t.id]);
       }
       for (const [folderId, ids] of byFolder) {
@@ -1548,32 +1570,31 @@ export const useWaftmailStore = create<WaftmailState>((set, get) => ({
       const ids = targets
         .filter((t) => t.isTrash || t.isSpam || !(inbox ? t.inInbox : t.isArchived))
         .map((t) => t.id);
-      if (ids.length) calls.push({ ids, action: inbox ? "unarchive" : "archive" });
+      if (ids.length) calls.push({ ids, action: inbox ? "moveToInbox" : "archive" });
     }
     if (!calls.length) {
       toast(uiText("已在「{0}」中", name));
       return false;
     }
 
-    const moving = new Set(calls.flatMap((call) => call.ids));
-    const trips = targets
-      .filter((t) => moving.has(t.id))
-      .map((t) => ({ id: t.id, steps: returnTrip(t) }));
-    let moved = false;
+    const moving = new Set<string>();
+    const moveTokens: string[] = [];
     for (const call of calls) {
       if (
         await get().mutateThreads(call.ids, call.action, {
           targetFolderId: call.targetFolderId,
           silent: true,
+          moveTokens,
         })
       ) {
-        moved = true;
+        for (const id of call.ids) moving.add(id);
       }
     }
-    if (!moved) return false;
+    if (!moving.size) return false;
+    const trips = targets.filter((t) => moving.has(t.id)).map((t) => ({ id: t.id, steps: returnTrip(t) }));
     rememberMoveTarget(destination);
     toast.success(uiText("已移到「{0}」", name), {
-      action: { label: uiText("撤销"), onClick: () => void undoMove(trips) },
+      action: { label: uiText("撤销"), onClick: () => void (moveTokens.length ? cancelMoves(moveTokens) : undoMove(trips)) },
     });
     return true;
   },

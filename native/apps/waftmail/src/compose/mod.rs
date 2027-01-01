@@ -15,7 +15,6 @@ use std::rc::Rc;
 use gpui::{actions, point, px, size, App, AppContext, Bounds, Context, Global, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions};
 use waftmail_core::models::{ComposeAttachment, ComposeRequest};
 
-use crate::app::ThemeChoice;
 use crate::i18n::Lang;
 
 mod checks;
@@ -99,6 +98,7 @@ pub struct ComposeDraft {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: String,
+    pub start_at_end: bool,
     /// The request an AI-written reply came from (`aiReply`), so it can be written again.
     pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
@@ -120,6 +120,7 @@ pub struct ComposePartial {
     pub references: Option<String>,
     pub thread_id: Option<String>,
     pub draft_id: Option<String>,
+    pub start_at_end: bool,
     pub ai_reply: Option<waftmail_core::models::AiReplyRequest>,
 }
 
@@ -142,6 +143,7 @@ impl ComposePartial {
             references: fields.references,
             thread_id: Some(fields.thread_id),
             draft_id: None,
+            start_at_end: false,
             ai_reply: None,
         }
     }
@@ -163,6 +165,7 @@ impl ComposePartial {
             references: req.references,
             thread_id: req.thread_id,
             draft_id: req.draft_id,
+            start_at_end: true,
             ai_reply: None,
         }
     }
@@ -179,19 +182,22 @@ pub struct ComposeAccount {
     pub signature: String,
     /// 仅收信 (`serverConfig.receiveOnly`): the account has no outgoing server, so it can't send.
     pub receive_only: bool,
+    /// When it was added here (`createdAt`).
+    pub created_at: i64,
 }
 
 /// The account a new mail is written from when nothing names one: the mailbox shown, else the
-/// first of the user's own, else the first there is. A 仅收信 mailbox is passed over while
-/// another one can send.
+/// user's own that was added first, else the first sample. Putting the mailboxes in another order
+/// doesn't change it. A 仅收信 mailbox is passed over while another one can send.
 fn default_sender<'a>(accounts: &'a [ComposeAccount], active_account: Option<&'a str>) -> Option<&'a str> {
     let own = |a: &&ComposeAccount| a.provider != "demo";
     let sends = |id: &str| accounts.iter().any(|a| a.id == id && !a.receive_only);
+    let added = |a: &&ComposeAccount| a.created_at;
     active_account
         .filter(|id| sends(id))
-        .or_else(|| accounts.iter().filter(own).find(|a| !a.receive_only).map(|a| a.id.as_str()))
+        .or_else(|| accounts.iter().filter(own).filter(|a| !a.receive_only).min_by_key(added).map(|a| a.id.as_str()))
         .or(active_account)
-        .or_else(|| accounts.iter().find(own).or(accounts.first()).map(|a| a.id.as_str()))
+        .or_else(|| accounts.iter().filter(own).min_by_key(added).or(accounts.iter().min_by_key(added)).map(|a| a.id.as_str()))
 }
 
 /// `openCompose(partial)`: the draft a new compose window gets.
@@ -226,6 +232,7 @@ pub fn open_compose_draft(partial: ComposePartial, accounts: &[ComposeAccount], 
         references: partial.references,
         thread_id: partial.thread_id,
         draft_id: partial.draft_id.unwrap_or_else(|| format!("draft:{}", uuid::Uuid::new_v4())),
+        start_at_end: partial.start_at_end,
         ai_reply: partial.ai_reply,
     }
 }
@@ -265,7 +272,6 @@ pub struct Queued {
 #[derive(Clone)]
 pub struct ComposeEnv {
     pub lang: Lang,
-    pub theme: ThemeChoice,
     pub accounts: Vec<ComposeAccount>,
     pub store: DraftStore,
     pub on_finished: Rc<dyn Fn(Finished, &mut App)>,

@@ -10,6 +10,7 @@ use crate::params::{json, Answer, Failure, Params};
 
 pub const METHODS: Methods = &[
     ("list_accounts", Now(|core, _| json(core.list_accounts()?))),
+    ("reorder_accounts", Now(|core, p| json(core.reorder_accounts(&p.get::<Vec<String>>("accountIds")?)?))),
     ("outlook_addresses", Now(|core, _| json(core.outlook_addresses()?))),
     ("provider_presets", Now(|_, _| json(Core::provider_presets()))),
     ("discover_autoconfig", Later(|core, p| later(core.discover_autoconfig("", &p.text("email")?)))),

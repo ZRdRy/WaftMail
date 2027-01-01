@@ -98,7 +98,7 @@ pub async fn sync_gmail_account(
     .await
 }
 
-const GMAIL_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+pub(super) const GMAIL_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const BASELINE_SCOPE: &str = "gmail_baseline";
 /// The download range the last complete listing covered (see `super::RangeFloor`).
 const FLOOR_SCOPE: &str = "gmail_range_floor";
@@ -113,12 +113,7 @@ pub(crate) async fn edit_label_at(
 ) -> Result<Option<String>, String> {
     let client = crate::http::mail_api(via)?;
     let url = super::folders::resource_url(base, &["labels", id])?;
-    let current: serde_json::Value = client.get(url.clone()).bearer_auth(token).send().await
-        .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
-        .json().await.map_err(|e| e.to_string())?;
-    if current["type"] != "user" {
-        return Err("系统标签只能隐藏".into());
-    }
+    let current = user_label(client, token, &url).await?;
     if let Some(name) = name {
         super::folders::check_leaf_name(name, Some("/"))?;
         let current_name = current["name"].as_str().ok_or("Gmail 标签缺少名称")?;
@@ -135,21 +130,14 @@ pub(crate) async fn edit_label_at(
     }
 }
 
-pub(crate) async fn create_label(
-    via: Via, db: &Database, account_id: &str, token: &str, name: &str,
-) -> Result<String, String> {
-    create_label_at(via, db, account_id, token, name, GMAIL_BASE).await
-}
-
-pub(crate) async fn create_label_at(
-    via: Via, db: &Database, account_id: &str, token: &str, name: &str, base: &str,
-) -> Result<String, String> {
-    super::folders::check_leaf_name(name, Some("/"))?;
-    let answer = crate::http::mail_api(via)?.post(format!("{base}/labels")).bearer_auth(token)
-        .json(&serde_json::json!({ "name": name })).send().await;
-    let label = super::folders::created_folder(answer).await?;
-    let id = label["id"].as_str().ok_or("Gmail 标签缺少编号")?;
-    db.add_label(account_id, label["name"].as_str().ok_or("Gmail 标签缺少名称")?, id, None)
+pub(super) async fn user_label(client: &reqwest::Client, token: &str, url: &url::Url) -> Result<serde_json::Value, String> {
+    let current: serde_json::Value = client.get(url.clone()).bearer_auth(token).send().await
+        .and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    if current["type"] != "user" {
+        return Err("系统标签只能隐藏".into());
+    }
+    Ok(current)
 }
 
 pub(crate) async fn sync_gmail_at(
@@ -578,17 +566,23 @@ pub(crate) async fn apply_gmail_action(
     }
     let client = crate::http::mail_api(via)?;
     let (add_labels, remove_labels): (Vec<&str>, Vec<&str>) = match action {
-        "move" => (vec![target.ok_or("缺少目标标签")?], vec!["INBOX"]),
+        "move" => (vec![target.ok_or("缺少目标标签")?], vec!["INBOX", "TRASH", "SPAM"]),
         "read" => (vec![], vec!["UNREAD"]),
         "unread" => (vec!["UNREAD"], vec![]),
         "star" => (vec!["STARRED"], vec![]),
         "unstar" => (vec![], vec!["STARRED"]),
-        "archive" => (vec![], vec!["INBOX"]),
+        "archive" => (vec![], vec!["INBOX", "TRASH", "SPAM"]),
+        // Gmail keeps Sent, Draft and user labels. Trash and Spam are exclusive.
+        "unarchive" if target == Some("spam") => (vec!["SPAM"], vec!["TRASH", "INBOX"]),
+        "unarchive" if target == Some("trash") => (vec!["TRASH"], vec!["SPAM", "INBOX"]),
+        "unarchive" if matches!(target, Some("sent" | "drafts" | "label")) => return Ok(()),
+        "notSpam" if target == Some("trash") => (vec!["TRASH"], vec!["SPAM"]),
+        "notSpam" if target.is_some() => (vec![], vec!["SPAM"]),
         "unarchive" | "notSpam" => (vec!["INBOX"], vec!["TRASH", "SPAM"]),
-        // Trashed mail keeps its other labels; only the Inbox one was taken away.
+        // Restore the previous Inbox or Spam label if one was removed.
         "restore" => (target.into_iter().collect(), vec!["TRASH"]),
-        "trash" => (vec!["TRASH"], vec!["INBOX"]),
-        "spam" => (vec!["SPAM"], vec!["INBOX"]),
+        "trash" => (vec!["TRASH"], vec!["INBOX", "SPAM"]),
+        "spam" => (vec!["SPAM"], vec!["INBOX", "TRASH"]),
         _ => return Ok(()),
     };
 

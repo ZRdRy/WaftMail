@@ -1,6 +1,6 @@
 # Waft 官网
 
-这里是 [waftmail.app](https://waftmail.app/) 的源码。官网提供中英文产品介绍、可以直接操作的桌面版和手机版演示、隐私政策，以及桌面版和安卓版的安装包。站点由 Vite 构建为静态文件，通过 Cloudflare Workers Static Assets 发布。
+这里是 [waftmail.app](https://waftmail.app/) 的源码。官网提供中英文产品介绍、可以直接操作的桌面版和手机版演示、隐私政策、桌面版和安卓版的安装包，以及 iPhone 版的内测邀请。站点由 Vite 构建为静态文件，通过 Cloudflare Workers Static Assets 发布。
 
 ## 本地开发
 
@@ -27,7 +27,7 @@ pnpm dev
 | 手机版演示：独立页面，以及首页里的那台手机 | `try/index.html`、`src/phone/`、`src/phone-stage.ts` |
 | 演示旁边的按钮：点哪个，窗口或手机就演示哪个 | `index.html` 里的 `data-tries`；动作在 `src/desk/desk.ts` 的 `scenes` 和 `src/phone/show.js` |
 | 下载按钮、平台识别和发行信息 | `src/download.ts`、`vite.config.ts` |
-| iPhone 版的下载地址 | `src/download.ts` 里的 `PHONE_APPS` |
+| iPhone 版的下载地址 | `vite.config.ts` 里的 `IPHONE_APP` |
 | 安卓安装包的版本、大小和文件名 | `public/android/latest.json`，由 `scripts/publish.mjs` 写入 |
 | 首页二维码打开的地址 | `app/index.html`、`src/app-link.ts` |
 | 隐私政策，中英文在同一页 | `privacy.html`、`src/policy.css`、`src/policy.ts` |
@@ -38,13 +38,13 @@ pnpm dev
 
 信封里露出的半截信纸是 `src/scene/envelope.ts` 画的，要和展开后的信完全对得上。改信纸的条纹、横格或折痕时，这里和 `src/styles.css` 要一起改。
 
-iPhone 版通过审核后，把 App Store 里的地址填进 `PHONE_APPS`，页面上的“Apple 审核中”和 iPhone 访客看到的主按钮都会变成下载链接。
+iPhone 版现在是内测，`IPHONE_APP` 是 TestFlight 的公开邀请链接。上架后换成 App Store 的地址，再把 `index.html`、`src/i18n.ts` 和隐私政策里关于 TestFlight 和内测的话改成下载的说法。漏改了，仓库根目录的 `pnpm test:unit` 会指出来。
 
-二维码固定指向 `/app/`，换地址时不用重做。电脑上把鼠标放到安卓的下载按钮上，也会弹出这个二维码。安卓手机打开这一页就开始下载，微信里下载不了，会提示改用浏览器打开。iPhone 转到 App Store，还没有地址时回到首页的手机版一节。
+二维码固定指向 `/app/`，换地址时不用重做。电脑上把鼠标放到 iPhone 或安卓的下载按钮上，也会弹出这个二维码。安卓手机打开这一页就开始下载，iPhone 转到 `IPHONE_APP`。微信里装不了 App，会提示改用浏览器打开。
 
 两个演示只用虚构的邮件，不发出任何网络请求。按钮只演示 App 里真有的功能。App 处理数据的方式有变化时，同时更新隐私政策的中英文和页首日期。
 
-修改下载区时，同时检查 Apple 芯片 Mac、Intel Mac、Windows x64、Linux DEB、Linux AppImage 和安卓六个入口。
+修改下载区时，同时检查 Apple 芯片 Mac、Intel Mac、Windows x64、Linux DEB、Linux AppImage、iPhone 和安卓七个入口。
 
 ## 发布
 

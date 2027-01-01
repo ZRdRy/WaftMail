@@ -8,7 +8,7 @@
 //! stops when told), and setup is kept in memory (settings/ai.rs).
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -21,9 +21,9 @@ use gpui::{
     Focusable, FontWeight, Global, MouseButton, MouseDownEvent, Pixels, Rgba, Subscription, Task, Transformation, WeakEntity, Window,
 };
 use waftmail_core::assistant::{AiFailure, AiFailureKind};
-use waftmail_core::models::{AiConfig, AiTestResult, SaveAiConfigRequest};
+use waftmail_core::models::{AiConfig, AiProviderConfig, AiTestResult, SaveAiConfigRequest};
 
-use crate::app::settings::ai::{key_page, on_this_computer, AI_PRESETS};
+use crate::app::settings::ai::{key_page, on_this_computer, provider_settings, AI_PRESETS};
 use crate::app::settings::field::{Field, FieldEvent, FieldStyle};
 pub(crate) use crate::app::mail::controls::{press_button, Size, Variant};
 use crate::app::WaftApp;
@@ -371,6 +371,9 @@ pub struct QuickSetup<H: 'static = WaftApp> {
     pub preset: String,
     pub base_url: Entity<Field>,
     pub model: Entity<Field>,
+    provider_configs: BTreeMap<String, AiProviderConfig>,
+    extra_body: Option<String>,
+    thinking_enabled: bool,
     pub key: Entity<Field>,
     pub more: bool,
     pub busy: bool,
@@ -398,6 +401,8 @@ pub trait QuickSetupHost: AiHost {
     ) -> QuickSetup<Self> {
         let cfg = self.host_ai_config(cx);
         let t = self.ai_theme();
+        let mut provider_configs = cfg.provider_configs.clone();
+        provider_configs.insert(cfg.provider_preset.clone(), cfg.provider_config());
         let style = field_style(&t, 12., 18., t.ink_3);
         let preset = if cfg.provider_preset.is_empty() { "deepseek".to_owned() } else { cfg.provider_preset.clone() };
         let base = if cfg.base_url.is_empty() { AI_PRESETS[0].2.to_owned() } else { cfg.base_url.clone() };
@@ -452,6 +457,9 @@ pub trait QuickSetupHost: AiHost {
             base_url,
             model,
             key,
+            provider_configs,
+            extra_body: cfg.extra_body,
+            thinking_enabled: cfg.thinking_enabled,
             busy: false,
             result: None,
             last_tried: String::new(),
@@ -482,12 +490,20 @@ pub trait QuickSetupHost: AiHost {
     fn choose_quick_setup_preset(&mut self, slot: SetupSlot<Self>, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(setup) = slot(self) else { return };
         setup.select_open = None;
-        if let Some(preset) = AI_PRESETS.iter().find(|p| p.0 == id && p.0 != "custom") {
-            let (base, model) = (setup.base_url.clone(), setup.model.clone());
-            base.update(cx, |f, cx| f.set_text(preset.2, cx));
-            model.update(cx, |f, cx| f.set_text(preset.3, cx));
-        }
-        let Some(setup) = slot(self) else { return };
+        if setup.busy || setup.preset == id { return; }
+        setup.provider_configs.insert(setup.preset.clone(), AiProviderConfig {
+            base_url: setup.base_url.read(cx).text().trim().to_owned(),
+            model: setup.model.read(cx).text().trim().to_owned(),
+            extra_body: setup.extra_body.clone(),
+            thinking_enabled: setup.thinking_enabled,
+        });
+        let profile = provider_settings(&id, &setup.provider_configs);
+        setup.base_url.update(cx, |f, cx| f.set_text(&profile.base_url, cx));
+        setup.model.update(cx, |f, cx| f.set_text(&profile.model, cx));
+        setup.extra_body = profile.extra_body;
+        setup.thinking_enabled = profile.thinking_enabled;
+        setup.last_tried.clear();
+        setup.key.update(cx, |f, cx| f.set_text("", cx));
         if id == "custom" {
             setup.more = true;
         }
@@ -516,6 +532,8 @@ pub trait QuickSetupHost: AiHost {
             auto_analyze_phishing: auto,
             // Empty would delete a saved key; none keeps it.
             api_key: (!typed.is_empty()).then_some(typed),
+            extra_body: setup.extra_body.clone(),
+            thinking_enabled: Some(setup.thinking_enabled),
         };
         setup.busy = true;
         setup.result = None;

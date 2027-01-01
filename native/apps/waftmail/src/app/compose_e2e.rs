@@ -6,11 +6,9 @@
 //! `[compose-e2e] check <step>` and waits for the test, which looks at what the servers hold,
 //! to answer `ok` on stdin:
 //!
-//! 1. `draft-saved`: a new message (its window 新邮件, then named after the subject) typed,
-//!    edited and saved again by the autosave: one draft, in the database only (the app never
-//!    puts drafts on the server).
+//! 1. `draft-saved`: ten local autosaves of one message leave just the last version on IMAP.
 //! 2. `draft-sent`: closed with ⌘W (saved, no second draft), reopened from Drafts with its
-//!    text (asked for again, its window comes forward), edited and sent: delivered once, the
+//!    recipients, subject, text and attachment, edited and sent: delivered once, the
 //!    draft gone.
 //! 3. `attachments`: a file from the picker's path, one over 20 MB (refused), one removed
 //!    after closing was refused while it was read, and a pasted picture; sent: the bytes
@@ -18,7 +16,8 @@
 //! 4. `lose-reply` / `uncertain`: the server takes a message but its reply is lost: the send
 //!    is unconfirmed; editing it is refused, then asked (`window.confirm`): no keeps it,
 //!    yes opens it, and sending again delivers it once more, nothing on its own.
-//! 5. `archived`: a reply with 回复后归档 on: delivered, the conversation archived.
+//! 5. `forward-saved`: a forward keeps the quoted message without reply headers. Discard it,
+//!    then `archived`: a reply with 回复后归档 on: delivered, the conversation archived.
 //! 6. `reject-next` / `retried`: the server refuses a message: the send failed; 发送 pressed
 //!    again on the reopened draft while the first press is still asking the decision model,
 //!    and once more on its way to the outbox: delivered exactly once.
@@ -48,7 +47,7 @@ use gpui::{
 use waftmail_core::models::{ComposeRequest, MessageDetail};
 use waftmail_core::{Core, ThreadQuery};
 
-use super::super::settings::values::Change;
+use super::super::settings::values::{theme_value, Change};
 use super::super::mail::probe;
 use super::super::WaftApp;
 use super::ComposeAction;
@@ -192,6 +191,23 @@ async fn stored(core: &Core, cx: &mut AsyncWindowContext, draft_id: &str) -> Ste
     cx.background_executor().spawn(async move { core.draft_request(&id).map_err(|e| e.message().to_owned()) }).await
 }
 
+/// Check every persisted field, including empty lists and the token of the exact staged file.
+async fn wait_stored(core: &Core, cx: &mut AsyncWindowContext, expected: &ComposeRequest) -> Step<()> {
+    let id = expected.draft_id.as_deref().ok_or("missing draft id")?;
+    let wanted = serde_json::to_value(expected).map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        let saved = stored(core, cx, id).await?;
+        if serde_json::to_value(&saved).map_err(|e| e.to_string())? == wanted {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("expected {expected:?}, stored {saved:?}"));
+        }
+        pause(cx, 50).await;
+    }
+}
+
 /// The send of the draft `subject` ended: delivered (its draft gone), or the draft says how.
 async fn wait_delivery(core: &Core, cx: &mut AsyncWindowContext, subject: &str, outcome: &str) -> Step<()> {
     let started = Instant::now();
@@ -327,60 +343,92 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if titles && title != "新邮件" {
         return Err(format!("a new message's window is called {title:?}"));
     }
-    let draft_id = with(cx, w, |view, window, cx| {
-        view.type_message(&["dana@example.test"], "Draft lifecycle", "<p>First version.</p>", window, cx);
-        view.draft_id().to_owned()
-    })?;
-    // The window is named after the subject once typing pauses (250 ms).
-    wait_until(cx, "the window took the subject as its title", 5, |cx| {
-        with(cx, w, |_, window, _| !titles || window.window_title() == "Draft lifecycle")
-    })
-    .await?;
-    let mut saved = None;
-    let started = Instant::now();
-    while saved.as_ref().is_none_or(|r: &ComposeRequest| !r.html_body.contains("First version.")) {
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err("the autosave did not store the draft".into());
+    let draft_id = with(cx, w, |view, _, _| view.draft_id().to_owned())?;
+    let png = std::fs::read(test_file(&core, "pasted.png")).map_err(|e| e.to_string())?;
+    // Let each edit reach the database so every revision starts its own upload timer.
+    // Clear the recipients, then the subject and body, then the attachment. Replace a
+    // pasted image with a binary file on the last edit.
+    for revision in 1..=10 {
+        let subject = if revision == 6 { String::new() } else { format!("Draft lifecycle {revision}") };
+        let text = if revision == 6 { String::new() } else { format!("Revision {revision}. 草稿 ✉ & <ok>") };
+        let html = format!("<p>{}</p>", compose::reply::escape_text(&text));
+        let addresses = ["to", "cc", "bcc"].map(|field| {
+            if revision == 4 { String::new() } else { format!("{field}-{revision}@example.test") }
+        });
+        let filename = format!("revision-{revision}.bin");
+        with(cx, w, |view, window, cx| {
+            view.replace_recipients(addresses.each_ref().map(String::as_str), window, cx);
+            view.type_message(&[], &subject, &html, window, cx);
+            if !view.attachment_list().is_empty() {
+                view.remove_attachment(0, cx);
+            }
+            match revision {
+                8 => (),
+                9 => view.attach_pasted(vec![PastedFile::Data(Image::from_bytes(ImageFormat::Png, png.clone()))], cx),
+                _ => view.attach_paths(vec![test_file(&core, &filename)], cx),
+            }
+        })?;
+        wait_until(cx, "draft file reads finished", 10, |cx| with(cx, w, |view, _, _| view.files_being_read() == 0)).await?;
+        let req = with(cx, w, |view, _, cx| view.current_request(cx))?;
+        let recipients = [&req.to, &req.cc, &req.bcc];
+        let addresses_match = recipients.into_iter().zip(&addresses).all(|(list, address)| {
+            if address.is_empty() { list.is_empty() } else { list.as_slice() == [address.as_str()] }
+        });
+        let file_matches = match req.attachments.as_slice() {
+            [] => revision == 8,
+            [file] if file.staged_id.is_some() && file.data_base64.is_empty() => match revision {
+                9 => file.filename == "image.png" && file.mime_type == "image/png" && file.size == Some(png.len() as i64),
+                _ => revision != 8 && file.filename == filename && file.mime_type == "application/octet-stream" && file.size == Some(128),
+            },
+            _ => false,
+        };
+        if req.account_id != account_id || req.draft_id.as_ref() != Some(&draft_id)
+            || req.thread_id.is_some() || req.in_reply_to.is_some() || req.references.is_some()
+            || req.subject != subject || req.text_body != text || req.html_body != html || !addresses_match || !file_matches
+        {
+            return Err(format!("wrong window contents for revision {revision}: {req:?}"));
         }
-        pause(cx, 50).await;
-        saved = stored(&core, cx, &draft_id).await?;
+        wait_stored(&core, cx, &req).await?;
     }
     println!("[compose-e2e] the autosave stored the draft");
-    with(cx, w, |view, window, cx| view.set_body("<p>Second version.</p>", window, cx))?;
-    let started = Instant::now();
-    loop {
-        let saved = stored(&core, cx, &draft_id).await?;
-        if saved.as_ref().is_some_and(|r| r.html_body.contains("Second version.") && r.to == ["dana@example.test"]) {
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err(format!("the edit was not saved: {saved:?}"));
-        }
-        pause(cx, 50).await;
-    }
-    let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
-    if drafts.len() != 1 || drafts[0].id != draft_id {
+    let subject = "Draft lifecycle 10";
+    wait_until(cx, "the window took the subject as its title", 5, |cx| {
+        with(cx, w, |_, window, _| !titles || window.window_title() == subject)
+    })
+    .await?;
+    let drafts = drafts_titled(&core, cx, subject).await?;
+    if subjects_in(&core, cx, "drafts").await? != [subject] || drafts.len() != 1 || drafts[0].id != draft_id {
         return Err(format!("expected one draft {draft_id}, found {:?}", drafts.iter().map(|d| &d.id).collect::<Vec<_>>()));
     }
     checkpoint(cx, "draft-saved").await?;
 
     // 2. ⌘W keeps it (the same draft, not a second one); 继续编辑草稿 brings it back.
-    with(cx, w, |view, window, cx| {
-        view.set_body("<p>Third version.</p>", window, cx);
+    let closing = with(cx, w, |view, window, cx| {
+        view.set_body("<p>Revision 11.</p>", window, cx);
+        let req = view.current_request(cx);
         view.close(window, cx);
+        req
     })?;
     wait_until(cx, "⌘W saved the draft and closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
-    let drafts = drafts_titled(&core, cx, "Draft lifecycle").await?;
-    if drafts.len() != 1 || !stored(&core, cx, &draft_id).await?.is_some_and(|r| r.html_body.contains("Third version.")) {
-        return Err(format!("closing left {} drafts, or not the last text", drafts.len()));
+    let drafts = drafts_titled(&core, cx, subject).await?;
+    if drafts.len() != 1 || closing.text_body != "Revision 11." || closing.html_body != "<p>Revision 11.</p>" {
+        return Err(format!("closing left {} drafts, saved as {closing:?}", drafts.len()));
     }
+    wait_stored(&core, cx, &closing).await?;
     let before = windows(cx)?;
     let id = draft_id.clone();
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
     let w = new_window(cx, &before, "继续编辑草稿 opened the draft").await?;
-    let reopened = with(cx, w, |view, _, cx| (view.draft_id().to_owned(), view.current_request(cx)))?;
-    if reopened.0 != draft_id || !reopened.1.html_body.contains("Third version.") || reopened.1.subject != "Draft lifecycle" {
+    let reopened = with(cx, w, |view, _, cx| view.current_request(cx))?;
+    if serde_json::to_value(&reopened).unwrap() != serde_json::to_value(&closing).unwrap() {
         return Err(format!("the draft came back as {reopened:?}"));
+    }
+    let continued = with(cx, w, |view, window, cx| {
+        view.type_body(" continued", window, cx);
+        view.current_request(cx).text_body
+    })?;
+    if continued.trim_end() != "Revision 11. continued" {
+        return Err(format!("continuing the draft inserted at the wrong caret position: {continued:?}"));
     }
     // The same draft asked for again: its window comes forward, no second one.
     let id = draft_id.clone();
@@ -391,7 +439,7 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     }
     with(cx, w, |view, window, cx| view.set_body("<p>Final version.</p>", window, cx))?;
     send(cx, w).await?;
-    wait_delivery(&core, cx, "Draft lifecycle", "sent").await?;
+    wait_delivery(&core, cx, subject, "sent").await?;
     if stored(&core, cx, &draft_id).await?.is_some() {
         return Err("the sent draft is still stored".into());
     }
@@ -421,7 +469,6 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if names != ["report.bin", "big.bin"] {
         return Err(format!("attached {names:?}"));
     }
-    let png = std::fs::read(test_file(&core, "pasted.png")).map_err(|e| e.to_string())?;
     with(cx, w, |view, _, cx| {
         view.remove_attachment(1, cx);
         view.attach_pasted(vec![PastedFile::Data(Image::from_bytes(ImageFormat::Png, png.clone()))], cx);
@@ -499,12 +546,42 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     pause(cx, 3000).await;
     checkpoint(cx, "uncertain").await?;
 
-    // 5. 回复后归档: the reply is sent and its conversation leaves the Inbox.
+    // 5. Forward and reply to the same original. Only the reply should carry reply headers.
     update(cx, &mut |app, _, cx| app.change_setting(Change::ArchiveAfterReply(true), cx))?;
     let thread = this
         .update(cx, |app, _| app.mailbox.threads.iter().find(|t| t.subject == "Budget question").map(|t| t.id.clone()))
         .map_err(gone)?
         .ok_or("no Budget question in the Inbox")?;
+    let before = windows(cx)?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::Reply(thread.clone(), ReplyMode::Forward), window, cx))?;
+    let w = new_window(cx, &before, "the forward window opened").await?;
+    let forward = with(cx, w, |view, window, cx| {
+        view.type_body("For review.", window, cx);
+        view.current_request(cx)
+    })?;
+    if forward.account_id != account_id || forward.thread_id.as_ref() != Some(&thread)
+        || forward.subject != "Fwd: Budget question" || forward.in_reply_to.is_some() || forward.references.is_some()
+        || !forward.to.is_empty() || !forward.cc.is_empty() || !forward.bcc.is_empty()
+        || !forward.html_body.contains("<blockquote>") || !forward.text_body.contains("Can we go ahead?")
+    {
+        return Err(format!("wrong forward: {forward:?}"));
+    }
+    wait_stored(&core, cx, &forward).await?;
+    with(cx, w, |view, window, cx| view.close(window, cx))?;
+    wait_until(cx, "the forward was saved and closed", 10, |cx| Ok(!is_open(cx, w)?)).await?;
+    checkpoint(cx, "forward-saved").await?;
+    let id = forward.draft_id.as_ref().ok_or("missing forward draft id")?;
+    update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::EditDraft(id.clone()), window, cx))?;
+    let w = new_window(cx, &before, "the forward reopened").await?;
+    let reopened = with(cx, w, |view, _, cx| view.current_request(cx))?;
+    if serde_json::to_value(&reopened).unwrap() != serde_json::to_value(&forward).unwrap() {
+        return Err(format!("the forward changed on reopening: {reopened:?}"));
+    }
+    with(cx, w, |view, window, cx| view.press_discard(window, cx))?;
+    wait_until(cx, "the discarded forward closed", 10, |cx| Ok(!is_open(cx, w)?)).await?;
+    checkpoint(cx, "forward-discarded").await?;
+
+    // 回复后归档: the reply is sent and its conversation leaves the Inbox.
     let before = windows(cx)?;
     let t = thread.clone();
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::Reply(t.clone(), ReplyMode::Reply), window, cx))?;
@@ -513,9 +590,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         view.set_body("<p>Approved, go ahead.</p>", window, cx);
         view.current_request(cx)
     })?;
-    if reply.to != ["owner@example.test"] || reply.in_reply_to.is_none() {
-        return Err(format!("the reply goes to {:?}, in reply to {:?}", reply.to, reply.in_reply_to));
+    if reply.to != ["owner@example.test"] || reply.account_id != account_id || reply.thread_id.as_ref() != Some(&thread)
+        || reply.subject != "Re: Budget question" || reply.in_reply_to.as_deref() != Some("<budget@example.test>")
+        || reply.references != reply.in_reply_to
+    {
+        return Err(format!("wrong reply: {reply:?}"));
     }
+    wait_stored(&core, cx, &reply).await?;
     send(cx, w).await?;
     wait_until(cx, "the replied conversation left the Inbox", 30, |cx| {
         this.update(cx, |app, _| !app.mailbox.threads.iter().any(|t| t.id == thread)).map_err(gone)
@@ -609,14 +690,25 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let a = new_window(cx, &before, "window A opened").await?;
+    with(cx, a, |view, window, cx| view.type_message(&["heidi@example.test"], "Kept on close", "<p>Unsent.</p>", window, cx))?;
+    let original = this.update(cx, |app, _| theme_value(app.theme_choice)).map_err(gone)?;
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme("dark".into()), cx))?;
+    wait_until(cx, "the open draft switched to dark", 5, |cx| with(cx, a, |view, _, _| view.dark_theme())).await?;
     let before = windows(cx)?;
     update(cx, &mut |app, window, cx| app.run_compose_action(ComposeAction::New, window, cx))?;
     let b = new_window(cx, &before, "window B opened").await?;
+    if !with(cx, b, |view, _, _| view.dark_theme())? {
+        return Err("the new compose window opened with the old theme".into());
+    }
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme("light".into()), cx))?;
+    for window in [a, b] {
+        wait_until(cx, "both compose windows switched to light", 5, |cx| with(cx, window, |view, _, _| !view.dark_theme())).await?;
+    }
+    update(cx, &mut |app, _, cx| app.change_setting(Change::Theme(original.into()), cx))?;
     let (id_a, id_b) = (with(cx, a, |v, _, _| v.draft_id().to_owned())?, with(cx, b, |v, _, _| v.draft_id().to_owned())?);
     if id_a == id_b {
         return Err("two windows share a draft".into());
     }
-    with(cx, a, |view, window, cx| view.type_message(&["heidi@example.test"], "Kept on close", "<p>Unsent.</p>", window, cx))?;
     let closing = cx.update(|_, cx| compose::close_all_windows(cx)).map_err(gone)?;
     if !closing.await {
         return Err("the compose windows did not all close".into());
@@ -661,10 +753,13 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
         }
         pause(cx, 50).await;
     }
+    // The notice of the forward discarded above can still be up, because notices wait while the
+    // window is covered. This discard has one of its own.
+    let earlier = this.update(cx, |app, _| app.success_toast_times("已舍弃草稿").map(|(id, ..)| id)).map_err(gone)?;
     with(cx, w, |view, window, cx| view.press_discard(window, cx))?;
     wait_until(cx, "舍弃 closed the window", 10, |cx| Ok(!is_open(cx, w)?)).await?;
     wait_until(cx, "已舍弃草稿 with 撤销 is shown", 10, |cx| {
-        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已舍弃草稿")).map_err(gone)
+        this.update(cx, |app, _| app.success_toast_times("已舍弃草稿").is_some_and(|(id, ..)| Some(id) != earlier)).map_err(gone)
     })
     .await?;
     // A conversation that is only this draft goes to the Trash whole (`discard_drafts`), so
@@ -688,6 +783,49 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     }
     println!("[compose-e2e] 撤销 brought the discarded draft back");
     checkpoint(cx, "saved-and-discarded").await?;
+
+    // The restored draft has the same discard shortcut in the menu and toolbar.
+    update(cx, &mut |app, _, cx| app.select_folder("drafts", None, cx))?;
+    wait_until(cx, "the restored draft in the list", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    let shortcut = this.update(cx, |app, _| {
+        use super::super::menu::{Entry, Hint};
+        let thread = app.mailbox.threads.iter().find(|t| t.subject == "Thrown away")?;
+        app.thread_menu_entries(vec![thread.id.clone()]).into_iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.label == "舍弃草稿" => match item.hint {
+                Some(Hint::Key(key)) => Some(key),
+                _ => None,
+            },
+            _ => None,
+        })
+    }).map_err(gone)?;
+    if shortcut.as_deref() != Some(super::super::batch_bar::DELETE_KEY) {
+        return Err(format!("unexpected discard shortcut {shortcut:?}"));
+    }
+    // A restored draft can be discarded again, then permanently removed from the Trash.
+    let thrown = core.discard_drafts(&[], Some(&discarded_id)).map_err(|e| e.message().to_owned())?;
+    update(cx, &mut |app, _, cx| app.select_folder("trash", None, cx))?;
+    wait_until(cx, "the discarded draft in the Trash", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    update(cx, &mut |app, window, cx| app.confirm_purge(&thrown.trashed_threads, Some(&discarded_id), window, cx))?;
+    let asked = this.update(cx, |app, _| app.confirm.as_ref().is_some_and(|state| state.accept == "彻底舍弃")).map_err(gone)?;
+    if !asked || stored(&core, cx, &discarded_id).await?.is_none() {
+        return Err("the draft should still exist until permanent discard is confirmed".into());
+    }
+    update(cx, &mut |app, window, cx| app.finish_confirm(true, window, cx))?;
+    wait_until(cx, "permanent discard", 10, |cx| {
+        this.update(cx, |app, _| app.toast_titles().iter().any(|t| t == "已彻底舍弃")).map_err(gone)
+    }).await?;
+    if stored(&core, cx, &discarded_id).await?.is_some() || subjects_in(&core, cx, "trash").await?.iter().any(|s| s == "Thrown away") {
+        return Err("permanent discard left the draft in the mailbox".into());
+    }
+
+    wait_until(cx, "the discarded draft leaves the list", 10, |cx| {
+        this.update(cx, |app, _| app.list_settled() && !app.mailbox.threads.iter().any(|t| t.subject == "Thrown away")).map_err(gone)
+    }).await?;
+    update(cx, &mut |app, _, cx| app.select_folder("inbox", None, cx))?;
 
     // 9. 仅收信: the same mailbox added again, receiving only. A window sending from it can't send.
     let receive_only = core
@@ -775,9 +913,22 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if state != (receive_only.clone(), true, true) {
         return Err(format!("the 仅收信 account's window: (sender, 仅收信, 发送 disabled) {state:?}"));
     }
-    // A shortcut while an input method is composing must not even attempt delivery.
     with(cx, w, |view, window, cx| view.focus_subject(window, cx))?;
     pause(cx, 150).await;
+    let (select, cut, undo) = if cfg!(target_os = "macos") { ("cmd-a", "cmd-x", "cmd-z") } else { ("ctrl-a", "ctrl-x", "ctrl-z") };
+    let clipboard = cx.update(|_, cx| cx.read_from_clipboard()).map_err(gone)?;
+    press(cx, w, select)?;
+    press(cx, w, cut)?;
+    let empty = with(cx, w, |view, _, cx| view.current_request(cx).subject.is_empty())?;
+    press(cx, w, undo)?;
+    let restored = with(cx, w, |view, _, cx| view.current_request(cx).subject == "Dropped documents")?;
+    cx.update(|_, cx| cx.write_to_clipboard(clipboard.unwrap_or_else(|| gpui::ClipboardItem::new_string(String::new())))).map_err(gone)?;
+    if !empty || !restored {
+        return Err("cut and undo did not restore the draft subject".into());
+    }
+    // Undo restores the selection. Collapse it before starting a fresh IME candidate.
+    press(cx, w, "right")?;
+    // A shortcut while an input method is composing must not even attempt delivery.
     with(cx, w, |view, window, cx| view.mark_subject_candidate(true, window, cx))?;
     press(cx, w, shortcut)?;
     let attempted = with(cx, w, |view, window, cx| {
@@ -822,6 +973,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     if !drafts_titled(&core, cx, "Dropped documents").await?.iter().all(|d| d.local_state.is_none()) {
         return Err("the refused send went on to the outbox".into());
     }
+    let before_switch = with(cx, w, |view, _, cx| view.current_request(cx))?;
+    wait_stored(&core, cx, &before_switch).await?;
     checkpoint(cx, "receive-only").await?;
     sending_turned_on(this, w, &receive_only, ports[1], cx).await?;
     // A new mail takes the account that can send, whichever mailbox is shown.
@@ -864,6 +1017,10 @@ async fn run(this: &WeakEntity<WaftApp>, core: Core, ports: &[u16], cx: &mut Asy
     // dropped on the To field and on the body. All three attached, none of it in the text.
     let (brief, plan, table) = (test_file(&core, "brief.pdf"), test_file(&core, "plan.docx"), test_file(&core, "table.xlsx"));
     let typed = with(cx, w, |view, _, cx| view.current_request(cx))?;
+    if typed.draft_id != before_switch.draft_id || typed.account_id != account_id || before_switch.account_id != receive_only {
+        return Err("switching senders lost the draft identity or kept the old account".into());
+    }
+    wait_stored(&core, cx, &typed).await?;
     with(cx, w, |view, window, cx| {
         let item = ClipboardItem {
             entries: vec![

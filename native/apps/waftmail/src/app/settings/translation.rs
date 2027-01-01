@@ -71,12 +71,6 @@ pub struct TranslationPage {
     _subscriptions: Vec<Subscription>,
 }
 
-impl TranslationPage {
-    pub fn fields(&self) -> [&Entity<Field>; 5] {
-        [&self.deepl_endpoint, &self.ms_region, &self.custom_url, &self.custom_model, &self.key]
-    }
-}
-
 /// What a save in the queue does.
 enum Write {
     /// A select's change.

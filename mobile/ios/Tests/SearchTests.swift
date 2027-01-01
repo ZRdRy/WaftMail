@@ -112,15 +112,15 @@ struct SearchMarkTests {
 
     // MARK: One by one
 
-    private func pile() async throws -> FlowPile {
-        let pile = FlowPile()
+    private func pile(includesRead: Bool = false) async throws -> FlowPile {
+        let pile = FlowPile(includesRead: includesRead)
         await pile.update(in: app)
         #expect(pile.failure == nil)
         return pile
     }
 
     @Test func thePileIsTheInboxWithUnreadMailOnTop() async throws {
-        let pile = try await pile()
+        let pile = try await pile(includesRead: true)
         let threads = try await inbox()
         #expect(pile.remaining == threads.count)
         let top = pile.queue.prefix { $0.thread.isUnread }.map(\.id)

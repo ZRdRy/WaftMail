@@ -151,7 +151,8 @@ class MailWebView private constructor(private val shell: MutableContextWrapper) 
         settings.textZoom = page.textSize
         // It would only begin to describe its pages once a screen reader asks, and that is too late for the page to tell it of the mail.
         if (readers.isEnabled) getAccessibilityNodeProvider()
-        loadDataWithBaseURL(null, page.document(mail.content.html, mail.content.pageStyle), "text/html", "utf-8", null)
+        val document = mail.content.run { page.document(html, pageStyle, isStandard) }
+        loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
     }
 
     /** The page is told once the web view has passed the new size on to it. */

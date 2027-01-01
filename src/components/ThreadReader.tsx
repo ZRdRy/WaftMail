@@ -49,6 +49,7 @@ import {
   Loader2,
   X,
   Inbox,
+  Send,
   Tag,
   RotateCcw,
 } from "lucide-react";
@@ -1056,7 +1057,7 @@ export const ThreadReader = memo(function ThreadReader({
         return;
       const saved = await api.editLocalDraft(msg.id, confirmUncertain);
       if (saved) {
-        openCompose(saved);
+        openCompose({ ...saved, startAtEnd: true });
         return;
       }
       const withBody = await readMessageBody(msg);
@@ -1070,6 +1071,7 @@ export const ThreadReader = memo(function ThreadReader({
         htmlBody: withBody.htmlBody,
         threadId: msg.threadId,
         draftId: msg.id.includes(":draft:") ? msg.id : null,
+        startAtEnd: true,
       });
     } catch (e) {
       toast.error(uiDiagnostic(e));
@@ -1485,7 +1487,7 @@ export const ThreadReader = memo(function ThreadReader({
                             ? Inbox
                             : option.destination.kind === "archive"
                               ? Archive
-                              : Tag;
+                              : option.destination.kind === "sent" ? Send : Tag;
                         return (
                           <DropdownMenu.Item
                             key={option.key}
@@ -1566,7 +1568,7 @@ export const ThreadReader = memo(function ThreadReader({
                 ) : (
                   <DropdownMenu.Item
                     onSelect={() => void mutateThreads([summary.id], "trash")}
-                    className="flex items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[var(--waftmail-red)] outline-none cursor-default data-[highlighted]:bg-[var(--waftmail-red)] data-[highlighted]:text-white"
+                    className="flex items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[var(--waftmail-red)] outline-none cursor-default data-[highlighted]:bg-[#dc2626] data-[highlighted]:text-white"
                   >
                     <Trash2 className="w-[15px] h-[15px]" />
                     <span className="flex-1">{removal.label}</span>

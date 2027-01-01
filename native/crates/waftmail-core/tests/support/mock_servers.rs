@@ -173,10 +173,16 @@ pub struct ImapState {
     pub fetch_replies: usize,
     /// The next APPEND is stored but the connection drops before its confirmation.
     pub lose_next_append_reply: bool,
+    /// Hold the next draft acknowledgement while the editor saves a newer revision.
+    pub hold_draft_reply: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub draft_appends: Vec<std::time::Instant>,
+    /// Simulate providers that stamp delivery metadata on uploaded drafts.
+    pub stamp_drafts: bool,
     /// The next UID MOVE is carried out but the connection drops before its confirmation.
     pub lose_next_move_reply: bool,
     /// Pause the first UID FETCH in Archive after a MOVE has populated it.
     pub archive_fetch: Option<(usize, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    pub projects_fetch: Option<(usize, std::sync::mpsc::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     /// UID STORE is refused (`NO`) while set, changing nothing.
     pub refuse_store: bool,
     /// The password LOGIN takes from now on, in place of the one the server started with (a
@@ -213,7 +219,7 @@ impl MockImap {
         let (user, password) = (user.to_owned(), password.to_owned());
         let shared = (state.clone(), inbox_changed.clone(), idling.clone());
         let addr = listen(tls, move |stream| {
-            let (state, changed, idling) = (shared.0.clone(), shared.1.subscribe(), shared.2.clone());
+            let (state, changed, idling) = (shared.0.clone(), shared.1.clone(), shared.2.clone());
             let (user, password) = (user.clone(), password.clone());
             async move {
                 let _ = imap_session(stream, state, changed, idling, &user, &password).await;
@@ -350,7 +356,7 @@ const INTERNAL_DATE_FORMAT: &str = "%d-%b-%Y %H:%M:%S +0000";
 async fn imap_session(
     stream: Box<dyn Stream>,
     state: Arc<Mutex<ImapState>>,
-    mut inbox_changed: tokio::sync::watch::Receiver<u64>,
+    inbox_events: tokio::sync::watch::Sender<u64>,
     idling: Arc<std::sync::atomic::AtomicUsize>,
     user: &str,
     password: &str,
@@ -359,6 +365,7 @@ async fn imap_session(
     let mut reader = BufReader::new(reader);
     writer.write_all(b"* OK [CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS] mock IMAP ready\r\n").await?;
     writer.flush().await?;
+    let mut inbox_changed = inbox_events.subscribe();
     let mut selected: Option<String> = None;
     let date = chrono::Utc::now().format(INTERNAL_DATE_FORMAT).to_string();
     loop {
@@ -426,11 +433,12 @@ async fn imap_session(
             }
             "CLOSE" | "UNSELECT" => selected = None,
             "UID FETCH" => {
-                if selected.as_deref() == Some("Archive") {
+                if let Some(name @ ("Archive" | "Projects")) = selected.as_deref() {
                     let pause = {
                         let mut st = state.lock().unwrap();
-                        let count = st.folder("Archive").unwrap().messages.len();
-                        st.archive_fetch.take_if(|(min, _, _)| count >= *min)
+                        let count = st.folder(name).unwrap().messages.len();
+                        let gate = if name == "Archive" { &mut st.archive_fetch } else { &mut st.projects_fetch };
+                        gate.take_if(|(min, _, _)| count >= *min)
                     };
                     if let Some((_, reached, resume)) = pause {
                         let _ = reached.send(());
@@ -453,6 +461,11 @@ async fn imap_session(
                     if items.contains("BODY.PEEK[]") || items.contains("BODY[]") {
                         row.extend(format!(" BODY[] {{{}}}\r\n", message.raw.len()).bytes());
                         row.extend_from_slice(&message.raw);
+                    }
+                    if items.contains("BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]") {
+                        let id = header_value(&message.raw, "Message-ID").unwrap_or_default();
+                        let headers = format!("Message-ID: {id}\r\n\r\n");
+                        row.extend(format!(" BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{headers}", headers.len()).bytes());
                     }
                     row.extend_from_slice(b")\r\n");
                     out.extend(row);
@@ -509,6 +522,11 @@ async fn imap_session(
                     }
                     if verb == "UID MOVE" {
                         st.folder_mut(&source).unwrap().messages = staying;
+                        // IDLE must see the lower count before the next delivery, even when
+                        // no folder edit is still syncing the inbox in the background.
+                        if source.eq_ignore_ascii_case("INBOX") && !moving.is_empty() {
+                            inbox_events.send_modify(|n| *n += 1);
+                        }
                         if std::mem::take(&mut st.lose_next_move_reply) {
                             return Ok(());
                         }
@@ -538,12 +556,24 @@ async fn imap_session(
                     .find(|a| a.starts_with('('))
                     .map(|a| a.trim_matches(['(', ')']).split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default();
-                let lose_reply = {
+                let (lose_reply, hold) = {
                     let mut st = state.lock().unwrap();
+                    let hold = if args[0] == "Drafts" {
+                        st.draft_appends.push(std::time::Instant::now());
+                        if st.stamp_drafts {
+                            raw.splice(..0, b"Received: by imap.example.test\r\nX-Provider-Id: local-id\r\n".iter().copied());
+                        }
+                        st.hold_draft_reply.take()
+                    } else {
+                        None
+                    };
                     let folder = st.folder_mut(&args[0]).unwrap();
                     folder.add(raw, &flags.iter().map(String::as_str).collect::<Vec<_>>());
-                    std::mem::take(&mut st.lose_next_append_reply)
+                    (std::mem::take(&mut st.lose_next_append_reply), hold)
                 };
+                if let Some(resume) = hold {
+                    let _ = resume.await;
+                }
                 if lose_reply {
                     return Ok(());
                 }

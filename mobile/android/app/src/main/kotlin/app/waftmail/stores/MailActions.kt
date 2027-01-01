@@ -27,12 +27,10 @@ class MailActions(private val app: AppModel) {
     fun archive(threads: List<ThreadSummary>, quiet: Boolean = false) =
         relocate(threads, ThreadChange.Archive, if (threads.size > 1) pluralText(R.plurals.messages_archived, threads.size, threads.size) else text(R.string.archived), R.drawable.ic_archive, quiet)
 
-    fun moveToInbox(threads: List<ThreadSummary>, quiet: Boolean = false) {
-        // Only waking a snoozed conversation takes it off that list.
-        fun change(thread: ThreadSummary) =
-            if (thread.snoozeUntil != null && !thread.isTrash && !thread.isSpam) ThreadChange.Unsnooze else ThreadChange.Unarchive
+    /** From wherever they are. What was put off for later is there at once. */
+    fun moveToInbox(threads: List<ThreadSummary>) {
         val note = if (threads.size > 1) pluralText(R.plurals.messages_back_in_inbox, threads.size, threads.size) else text(R.string.moved_back_to_inbox)
-        perform(threads, note.takeIf { !quiet }, R.drawable.ic_inbox, { listOf(change(it)) }, { MoveTargets.undo(change(it), it) })
+        relocate(threads, ThreadChange.MoveToInbox, note, R.drawable.ic_inbox)
     }
 
     /** [asked]: the user already confirmed. */
@@ -65,8 +63,9 @@ class MailActions(private val app: AppModel) {
         }
     }
 
+    /** Back to the folder it was in, which is not always the inbox. */
     fun notSpam(threads: List<ThreadSummary>) {
-        val note = if (threads.size > 1) pluralText(R.plurals.messages_back_in_inbox, threads.size, threads.size) else text(R.string.moved_back_to_inbox)
+        val note = if (threads.size > 1) pluralText(R.plurals.messages_removed_from_spam, threads.size, threads.size) else text(R.string.removed_from_spam)
         relocate(threads, ThreadChange.NotSpam, note, R.drawable.ic_inbox)
     }
 
@@ -75,8 +74,6 @@ class MailActions(private val app: AppModel) {
         relocate(threads, ThreadChange.snooze(until), text(R.string.returns, DateText.future(until)), R.drawable.ic_schedule, undoTitle = undoTitle, onUndo = onUndo)
         app.attempt { app.core.setValue("snooze.last", until.toString()) }
     }
-
-    fun unsnooze(threads: List<ThreadSummary>) = relocate(threads, ThreadChange.Unsnooze, text(R.string.moved_back_to_inbox), R.drawable.ic_inbox)
 
     fun move(threads: List<ThreadSummary>, to: MoveOption) {
         when (val place = to.destination) {
@@ -221,6 +218,14 @@ class MailActions(private val app: AppModel) {
         undoTitle: String = text(R.string.undo), onUndo: (() -> Unit)? = null,
     ) = perform(threads, note.takeIf { !quiet }, icon, { listOf(change) }, { MoveTargets.undo(change, it) }, undoTitle, onUndo)
 
+    /** Takes [change] back from a conversation that was like [thread] before it. Without a note, for a page that has its own way back. */
+    fun takeBack(change: ThreadChange, thread: ThreadSummary) {
+        Haptic.tap()
+        app.scope.launch {
+            apply(listOf(thread), { isSpam(it.isSpam, listOf(change)) }, { MoveTargets.undo(change, it) }).second?.let { app.toasts.show(it) }
+        }
+    }
+
     /** Applies [change] to each conversation, and [undo] when the user takes it back. */
     private fun perform(
         threads: List<ThreadSummary>, note: String?, @DrawableRes icon: Int, change: (ThreadSummary) -> List<ThreadChange>,
@@ -267,7 +272,7 @@ class MailActions(private val app: AppModel) {
     private fun isSpam(spam: Boolean, changes: List<ThreadChange>) = changes.fold(spam) { before, change ->
         when (change) {
             ThreadChange.Spam -> true
-            ThreadChange.NotSpam, ThreadChange.Unarchive, ThreadChange.Trash -> false
+            ThreadChange.NotSpam, ThreadChange.Unarchive, ThreadChange.MoveToInbox, ThreadChange.Trash -> false
             else -> before
         }
     }

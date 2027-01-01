@@ -67,13 +67,16 @@ object MoveTargets {
     }
 
     /** The changes that take [change] back from a conversation that was like [thread] before it. */
-    fun undo(change: ThreadChange, thread: ThreadSummary): List<ThreadChange> = when {
-        // Back to the folder it was in, which the mail code noted: not always the inbox.
-        change == ThreadChange.Trash && !thread.isTrash ->
-            if (thread.isSpam) listOf(ThreadChange.Restore, ThreadChange.Spam) else listOfNotNull(ThreadChange.Restore, thread.snoozeUntil?.let(ThreadChange::snooze))
-        change.action == "snooze" || change == ThreadChange.Unsnooze -> listOf(thread.snoozeUntil?.let(ThreadChange::snooze) ?: ThreadChange.Unsnooze)
-        change == ThreadChange.Spam && !thread.isSpam -> listOf(ThreadChange.NotSpam) + if (thread.inInbox) emptyList() else returnTrip(thread)
-        else -> returnTrip(thread)
+    fun undo(change: ThreadChange, thread: ThreadSummary): List<ThreadChange> {
+        val reminder = thread.snoozeUntil?.let(ThreadChange::snooze)
+        // The mail code noted the folder each message was in, which is not always the inbox.
+        return when {
+            change == ThreadChange.Archive && !thread.isArchived && !thread.isTrash && !thread.isSpam -> listOfNotNull(ThreadChange.Unarchive, reminder)
+            change == ThreadChange.Trash && !thread.isTrash -> listOfNotNull(ThreadChange.Restore, if (thread.isSpam) ThreadChange.Spam else reminder)
+            change == ThreadChange.Spam && !thread.isSpam -> listOfNotNull(ThreadChange.NotSpam, if (thread.isTrash) ThreadChange.Trash else reminder)
+            change.action == "snooze" || change == ThreadChange.Unsnooze -> listOf(reminder ?: ThreadChange.Unsnooze)
+            else -> returnTrip(thread)
+        }
     }
 
     /** The changes that bring a conversation back to where it is now, once it was moved. */
@@ -82,7 +85,7 @@ object MoveTargets {
         return when {
             thread.isTrash -> listOf(ThreadChange.Trash)
             thread.isSpam -> listOf(ThreadChange.Spam)
-            until != null -> listOf(ThreadChange.Unarchive, ThreadChange.snooze(until))
+            until != null -> listOf(if (thread.isArchived) ThreadChange.Archive else ThreadChange.Unarchive, ThreadChange.snooze(until))
             thread.inInbox -> listOf(ThreadChange.Unarchive)
             thread.isArchived || thread.folderId.isEmpty() -> listOf(ThreadChange.Archive)
             else -> listOf(ThreadChange.move(thread.folderId))

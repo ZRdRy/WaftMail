@@ -1,7 +1,6 @@
 package app.waftmail.features.settings
 
 import androidx.annotation.StringRes
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -27,22 +25,21 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import app.waftmail.R
 import app.waftmail.stores.Question
 import app.waftmail.stores.SheetRoute
 import app.waftmail.stores.SheetSize
 import app.waftmail.stores.app
 import app.waftmail.ui.ButtonKind
-import app.waftmail.ui.CardShape
 import app.waftmail.ui.Cell
 import app.waftmail.ui.CellGroup
 import app.waftmail.ui.CellValue
 import app.waftmail.ui.HoldSheet
 import app.waftmail.ui.LocalSheet
 import app.waftmail.ui.Mark
-import app.waftmail.ui.Motion
+import app.waftmail.ui.MovableRow
 import app.waftmail.ui.OnBack
+import app.waftmail.ui.Reordering
 import app.waftmail.ui.RequestSoon
 import app.waftmail.ui.RoundButton
 import app.waftmail.ui.Semibold
@@ -120,37 +117,23 @@ fun LazyListScope.entries(
 private fun LazyItemScope.EntryRow(
     entries: Entries, entry: Entry, key: String, keys: List<String>, isFirst: Boolean, isLast: Boolean, reordering: Reordering, showsText: Boolean, isChosen: Boolean, push: Push?,
 ) {
-    val isMoving = reordering.isMoving(key)
-    val rise by animateFloatAsState(if (reordering.isInHand(key)) 1f else 0f, Motion.quick())
     val delete = Push(R.drawable.ic_delete, colors.danger, str(R.string.delete), leaves = true) { entries.remove(entry) }
     val up = CustomAccessibilityAction(str(R.string.move_up)) { entries.move(entry, -1).let { true } }
     val down = CustomAccessibilityAction(str(R.string.move_down)) { entries.move(entry, 1).let { true } }
     val actions = listOfNotNull(up.takeIf { !isFirst }, down.takeIf { key != keys.last() }, push?.action, delete.action)
-    Box(
-        gliding(!isMoving).zIndex(if (isMoving) 1f else 0f)
-            .then(reordering.handle(key, keys) { order -> entries.arrange(order.map { it.substringAfter('/') }) }),
-    ) {
-        // The card goes on where the row was taken from.
-        if (isMoving) Box(Modifier.matchParentSize().cardRow(isFirst, isLast, 16.dp))
-        Box(Modifier.padding(horizontal = 16.dp).graphicsLayer {
-            translationY = reordering.shift(key)
-            scaleX = 1 + 0.02f * rise
-            scaleY = 1 + 0.02f * rise
-            shadowElevation = 12.dp.toPx() * rise
-            shape = CardShape
-        }.cardRow(isFirst || isMoving, isLast || isMoving, 16.dp, margin = 0.dp)) {
-            PushableRow(delete, push) {
-                Cell(
-                    entry.name, entry.text.takeIf { showsText },
-                    Modifier.semantics {
-                        customActions = actions
-                        if (isChosen) selected = true
-                    },
-                    onClick = { entries.edit(entry) },
-                ) {
-                    if (isChosen) CellValue(mark = Mark.Tick)
-                    CellValue()
-                }
+    val hold = reordering.handle(key, keys) { order -> entries.arrange(order.map { it.substringAfter('/') }) }
+    MovableRow(key, isFirst, isLast, reordering, 16.dp, hold) {
+        PushableRow(delete, push) {
+            Cell(
+                entry.name, entry.text.takeIf { showsText },
+                Modifier.semantics {
+                    customActions = actions
+                    if (isChosen) selected = true
+                },
+                onClick = { entries.edit(entry) },
+            ) {
+                if (isChosen) CellValue(mark = Mark.Tick)
+                CellValue()
             }
         }
     }

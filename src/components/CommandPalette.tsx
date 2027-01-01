@@ -467,7 +467,7 @@ export function CommandPalette() {
         label: uiText("收件箱"),
         terms: ["收件箱", "inbox", "sjx"],
         icon: Inbox,
-        run: move(() => mutateThreads(targetIds, "unarchive")),
+        run: move(() => mutateThreads(targetIds, "moveToInbox")),
       });
     }
     if (!(targetsKnown && targetThreads.every((t) => t.isArchived))) {

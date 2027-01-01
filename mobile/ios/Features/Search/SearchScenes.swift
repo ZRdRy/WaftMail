@@ -12,6 +12,12 @@ enum SearchScenes {
             app.router.push(.todos)
         case "flow":
             app.router.present(.flow)
+        case "flowread":
+            // Everything was read before.
+            let unread = (try? await app.core.threads(ThreadQuery(folderRole: FolderRole.inbox.rawValue, onlyUnread: true))) ?? []
+            try? await app.core.change(unread.map(\.id), .read)
+            app.mailChanged()
+            app.router.present(.flow)
         default:
             return false
         }

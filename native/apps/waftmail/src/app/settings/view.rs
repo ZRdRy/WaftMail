@@ -216,7 +216,7 @@ fn select_width(window: &Window, labels: &[String]) -> f32 {
 }
 
 /// The 0.5px line between a card's rows (`mx-4 h-[0.5px] bg-border`).
-fn hairline(t: &Theme) -> Div {
+pub(super) fn hairline(t: &Theme) -> Div {
     div().mx(px(16.)).bg(t.border).child(exact_box(0., 0.5))
 }
 
@@ -1494,23 +1494,8 @@ impl WaftApp {
                     .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| app.settings_key_down(e, window, cx)))
                     // A click anywhere takes focus from a select (one on a select gives it back).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, _, _| app.settings.tab_select = None))
-                    .on_action(cx.listener(|app, _: &super::super::Copy, window, cx| {
-                        // ⌘C in a field copies its selection, not the mail's.
-                        if let Some(editor) = &app.settings.signature {
-                            for f in [editor.name.clone(), editor.body.clone()] {
-                                if f.read(cx).is_focused(window) {
-                                    f.update(cx, |f, cx| f.copy_selection(cx));
-                                }
-                            }
-                        }
-                        if let Some(page) = &app.settings.translation.page {
-                            for f in page.fields().map(Clone::clone) {
-                                if f.read(cx).is_focused(window) {
-                                    f.update(cx, |f, cx| f.copy_selection(cx));
-                                }
-                            }
-                        }
-                    }))
+                    // Consume Copy outside a field so it cannot copy a background mail selection.
+                    .on_action(|_: &super::super::Copy, _, _| {})
                     // A click beside the dialog closes it (Radix's outside press).
                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _: &MouseDownEvent, window, cx| app.close_settings(window, cx)))
                     .child(gpui::scaled(scale, panel))

@@ -3,6 +3,8 @@
 ; Original SHA-256: c9de2fe1eb581c8a0b23efb1d9eae010a1b8f5b559db19c93de1abd802b6a551
 ; Local change: .onInit must never show the language chooser on an update.
 ; Keep the interactive selector and all other stock pages when updating this file.
+; Local change: EnsureInstallDirWritable asks for elevation when the install folder needs it (#153).
+; Local change: an update closes the app alone, not every program that has its file open.
 
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -97,6 +99,7 @@ ${StrLoc}
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
 Var NoShortcutMode ; /NS
+Var ElevatedLanguage ; /ELEVATED=
 
 ; Start menu folder picked in the start menu page,
 ; also used by the uninstaller to find the shortcut to delete
@@ -135,6 +138,92 @@ Var VersionCompareResult
 
 ; Functions built on top of the macros above
 !include "shortcuts.nsh"
+
+; CheckIfAppIsRunning (process.nsh) hands the app's file to Restart Manager with this macro, and
+; Restart Manager then ends every program that has the file open. That may be one that only reads
+; it at that moment: a virus scanner, a backup, or the agent without which a hosted CI machine is
+; lost (docs/native-rewrite/06-platform-ci.md). One it may not end makes it give up the update.
+; This version hands over the programs that run from the file instead.
+!if ${NSIS_PTR_SIZE} <> 4
+  !error "The structures below are those of a 32-bit installer."
+!endif
+!macroundef RestartManager_RegisterFile
+!macro RestartManager_RegisterFile handle path
+  Push $1 ; a session that is only asked who has the file open
+  Push $2 ; how many programs do
+  Push $3 ; their entries: room for 64 RM_PROCESS_INFO of 668 bytes, each beginning with the id
+  Push $4 ; a snapshot of all processes
+  Push $5 ; one of them, a PROCESSENTRY32W of 556 bytes
+  Push $6 ; its id
+  Push $7 ; its file name, then the entry of $3 that is compared with it
+  Push $8 ; counts those entries
+
+  StrCpy $2 0
+  System::Alloc 42752
+  Pop $3
+  !insertmacro RestartManager_StartSession $1
+  ${If} $1 != ""
+    System::Call 'RSTRTMGR::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)' "${path}"
+    System::Call 'RSTRTMGR::RmGetList(i r1, *i .r4, *i 64 r2, p r3, *i .r4) i .r0'
+    ${IfThen} $0 <> 0 ${|} StrCpy $2 0 ${|}
+    !insertmacro RestartManager_EndSession $1
+  ${EndIf}
+
+  System::Alloc 556
+  Pop $5
+  System::Call '*$5(i 556)'
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p .r4'
+  System::Call 'kernel32::Process32FirstW(p r4, p r5) i .r0'
+  ${DoWhile} $0 <> 0
+    System::Call '*$5(i, i, i .r6, p, i, i, i, i, i, &w260 .r7)'
+    ${If} $7 == "${MAINBINARYNAME}.exe"
+      StrCpy $7 $3
+      ${For} $8 1 $2
+        System::Call '*$7(i .r0)'
+        ${If} $0 = $6
+          System::Call 'RSTRTMGR::RmRegisterResources(i ${handle}, i 0, p 0, i 1, p r7, i 0, p 0)'
+        ${EndIf}
+        IntOp $7 $7 + 668
+      ${Next}
+    ${EndIf}
+    System::Call 'kernel32::Process32NextW(p r4, p r5) i .r0'
+  ${Loop}
+  System::Call 'kernel32::CloseHandle(p r4)'
+  System::Free $5
+  System::Free $3
+
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  StrCpy $0 0
+!macroend
+
+; A program that reads the app's file is soon done with it. Waits for that, at most 20 seconds,
+; before the file is replaced or deleted.
+!macro WaitForAppFile path
+  Push $0
+  Push $1
+  ${For} $1 1 100
+    ${IfNot} ${FileExists} "${path}"
+      ${ExitFor}
+    ${EndIf}
+    ClearErrors
+    FileOpen $0 "${path}" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ${ExitFor}
+    ${EndIf}
+    Sleep 200
+  ${Next}
+  ClearErrors
+  Pop $1
+  Pop $0
+!macroend
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -312,6 +401,12 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+LangString administratorNeeded ${LANG_ENGLISH} "Changing $INSTDIR takes administrator rights.$\n$\nStart the installer again and allow it, or right-click it and choose Run as administrator."
+LangString administratorNeeded ${LANG_SIMPCHINESE} "更改 $INSTDIR 需要管理员权限。$\n$\n请重新打开安装程序并选择允许，或右键点击安装程序，选择“以管理员身份运行”。"
+LangString administratorNeeded ${LANG_TRADCHINESE} "變更 $INSTDIR 需要系統管理員權限。$\n$\n請重新開啟安裝程式並選擇允許，或在安裝程式上按一下滑鼠右鍵，選擇「以系統管理員身分執行」。"
+LangString administratorNeeded ${LANG_JAPANESE} "$INSTDIR を変更するには管理者権限が必要です。$\n$\nインストーラーをもう一度開いて許可するか、右クリックして「管理者として実行」を選んでください。"
+LangString administratorNeeded ${LANG_FRENCH} "La modification de $INSTDIR demande des droits d’administrateur.$\n$\nRelancez l’installateur et acceptez la demande, ou faites un clic droit dessus et choisissez « Exécuter en tant qu’administrateur »."
+LangString administratorNeeded ${LANG_SPANISH} "Para cambiar $INSTDIR se necesitan permisos de administrador.$\n$\nAbra de nuevo el instalador y acepte la petición, o haga clic derecho en él y elija «Ejecutar como administrador»."
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -329,10 +424,15 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; The copy EnsureInstallDirWritable started as administrator, in the language of the first
+  ${GetOptions} $CMDLINE "/ELEVATED=" $ElevatedLanguage
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     ; The shipped 0.4.8 silent installer can leave no MUI language.
     ; In that case the stock macro prompts even in a passive update.
-    ${If} $PassiveMode = 1
+    ${If} $ElevatedLanguage != ""
+      StrCpy $LANGUAGE $ElevatedLanguage
+    ${ElseIf} $PassiveMode = 1
     ${OrIf} $UpdateMode = 1
     ${OrIf} ${Silent}
       Push $0
@@ -406,6 +506,11 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   !endif
+
+  ; #153: an install folder this user cannot write (Program Files, after the folder was changed
+  ; on the first setup) cannot be replaced by a currentUser installer; ask for elevation and
+  ; start over as administrator instead of failing on the first copied file.
+  Call EnsureInstallDirWritable
 FunctionEnd
 
 ; Sections run in the order they are declared,
@@ -426,6 +531,7 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro WaitForAppFile "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -580,6 +686,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro WaitForAppFile "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -736,6 +843,67 @@ Function RestorePreviousInstallLocation
   ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
   StrCmp $PreviousInstallDir "" +2 0
     StrCpy $INSTDIR $PreviousInstallDir
+FunctionEnd
+
+; #153: Windows does not let a standard user replace files in Program Files, and a currentUser
+; installer (asInvoker) never asks for elevation itself: its first File would stop with "could
+; not open file to write". When the target folder (or the folder above a new one) cannot be
+; written here and this process is not elevated, start this installer again as administrator
+; with the same options, and quit this copy. If the UAC prompt is refused, stop with a clear
+; message.
+Function EnsureInstallDirWritable
+  Push $0
+  Push $1
+
+  ; Already elevated: nothing more to ask for.
+  System::Call 'shell32::IsUserAnAdmin() i .r0'
+  IntCmp $0 1 writable_ok
+
+  ; Does the install folder exist already?
+  IfFileExists "$INSTDIR\*.*" 0 dir_missing
+
+  ; Exists: can this user create a file in it?
+  ClearErrors
+  FileOpen $1 "$INSTDIR\.waft-write-test" w
+  IfErrors need_elevation
+  FileClose $1
+  Delete "$INSTDIR\.waft-write-test"
+  Goto writable_ok
+
+dir_missing:
+  ; New folder: the parent has to accept it.
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  IfErrors need_elevation
+  RMDir "$INSTDIR"
+  Goto writable_ok
+
+need_elevation:
+  ; This is the copy started for that already, and Windows gave it no more rights (UAC is off
+  ; for a standard user): another one would fare no better, and start the next.
+  StrCmp $ElevatedLanguage "" 0 need_elevation_failed
+
+  ; ExecShell, not ShellExecuteW through System::Call, whose own quotes end at the quotes of a
+  ; command line. `/D=` comes last and unquoted, as NSIS reads it: with the password of another
+  ; account the new copy sees that account's registry, which knows nothing of this folder.
+  ${GetParameters} $0
+  ClearErrors
+  ExecShell "runas" "$EXEPATH" "$0 /ELEVATED=$LANGUAGE /D=$INSTDIR"
+  IfErrors need_elevation_failed
+
+  ; The elevated copy takes over from here; this one is done.
+  Pop $1
+  Pop $0
+  Quit
+
+need_elevation_failed:
+  ; The UAC prompt was refused (or the elevated copy could not be started).
+  MessageBox MB_ICONSTOP|MB_OK "$(administratorNeeded)" /SD IDOK
+  Abort
+
+writable_ok:
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Function Skip

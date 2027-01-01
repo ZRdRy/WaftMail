@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::account_order::AccountPlaces;
 use super::Database;
 use crate::models::{Account, AppSettings};
 
@@ -131,6 +132,20 @@ pub(crate) fn set_account_names(conn: &Connection, account: &Account) -> Result<
     )
     .map_err(text)?;
     Ok(())
+}
+
+/// The order of the mailboxes, by account id: see `account_order.rs`.
+pub(crate) fn account_places(conn: &Connection) -> Result<AccountPlaces, String> {
+    Database::account_places_in(conn)
+}
+
+pub(crate) fn set_account_places(conn: &Connection, changed: Vec<(String, i64)>) -> Result<(), String> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut places = account_places(conn)?;
+    places.extend(changed);
+    Database::save_account_places_in(conn, &places)
 }
 
 pub(crate) fn stored_json(conn: &Connection, key: &str) -> Result<Option<Value>, String> {
