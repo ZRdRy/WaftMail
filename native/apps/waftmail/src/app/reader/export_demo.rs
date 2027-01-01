@@ -484,7 +484,8 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, downloads: P
     // 6. The PDF: handed over without a question.
     act(this, cx, FileAction::OpenAttachment { attachment: statement.clone(), confirmed: false, from_preview: false })?;
     wait_for(this, cx, "the PDF is handed over without a question", 20, |app, _, _| {
-        (count("open-file:") == 2 && app.confirm.is_none()).then_some(())
+        // The system records the open before the UI callback re-enables 全部保存.
+        (count("open-file:") == 2 && app.confirm.is_none() && !app.attachment_busy(&statement.id)).then_some(())
     })
     .await?;
 

@@ -23,6 +23,7 @@ import {
   Clock,
   Reply,
   AlertOctagon,
+  Ban,
   ChevronRight,
   X,
   ListTodo,
@@ -632,11 +633,15 @@ function ThreadMenuItems({ thread: t, ids, onCustomSnooze }: {
       </ContextMenu.Item>
       <ContextMenu.Separator className="my-1 h-px bg-[var(--waftmail-border-subtle)]" />
       <ContextMenu.Item
-        onSelect={() => void mutateThreads(ids, "spam")}
+        onSelect={() => void mutateThreads(ids, activeFolderRole === "spam" ? "notSpam" : "spam")}
         className={MENU_ITEM}
       >
-        <AlertOctagon className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
-        <span>{uiText("移入垃圾邮件")}</span>
+        {activeFolderRole === "spam" ? (
+          <Ban className="w-3.5 h-3.5 text-[var(--waftmail-ink-2)]" />
+        ) : (
+          <AlertOctagon className="w-3.5 h-3.5 text-[var(--waftmail-amber)]" />
+        )}
+        <span>{activeFolderRole === "spam" ? uiText("不是垃圾邮件") : uiText("移入垃圾邮件")}</span>
       </ContextMenu.Item>
       {removal.action === "restore" ? (
         <ContextMenu.Item onSelect={() => void mutateThreads(ids, "restore")} className={MENU_ITEM}>

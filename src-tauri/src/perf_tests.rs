@@ -958,6 +958,7 @@ async fn a_run_of_flag_changes_selects_each_folder_once_and_moves_always_select(
             "UID STORE 8 +FLAGS.SILENT (\\Seen)",
             "CAPABILITY",
             "SELECT \"INBOX\"",
+            "STATUS \"Projects\" (UIDVALIDITY UIDNEXT)",
             "LOGOUT",
         ]
     );

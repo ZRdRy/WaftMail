@@ -434,11 +434,11 @@ async fn run(this: &WeakEntity<WaftApp>, core: waftmail_core::Core, ports: &[u16
         })
         .map_err(gone)?
     };
-    run_action(cx, ids[5].clone(), None, "归档完成")?;
+    run_action(cx, ids[5].clone(), None, "归档")?;
     run_action(cx, ids[6].clone(), Some("稍后提醒"), "")?;
     run_action(cx, ids[7].clone(), None, "移至废纸篓")?;
     run_action(cx, ids[8].clone(), None, "添加星标")?;
-    run_action(cx, ids[8].clone(), None, "归档完成")?;
+    run_action(cx, ids[8].clone(), None, "归档")?;
     run_action(cx, ids[9].clone(), None, "移到文件夹…")?;
     wait_until(this, cx, "the folder picker for mail 10", |app| app.moves.picker.is_some()).await?;
     pause(cx, 300).await;

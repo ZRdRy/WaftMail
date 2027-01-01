@@ -529,12 +529,12 @@ export function FlowView() {
             variant="primary"
             size="md"
             disabled={flowActionPending}
-            tooltip={uiText("完成")}
+            tooltip={uiText("归档")}
             onClick={() => handleStep("archive")}
             className="rounded-full pr-2"
           >
             <Archive className="w-4 h-4" />
-            <span className="@max-[560px]:hidden">{uiText("完成")}</span>
+            <span className="@max-[560px]:hidden">{uiText("归档")}</span>
             <KeyCap onAccent>E</KeyCap>
           </PressButton>
 

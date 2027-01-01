@@ -6,7 +6,7 @@ use gpui::{
     Styled, Window,
 };
 
-use crate::theme::{avatar_tone, shadows, Theme};
+use crate::theme::{avatar_tone, shadows, Theme, LIGHT};
 
 pub fn hsla(c: Rgba) -> Hsla {
     Hsla::from(c)
@@ -136,13 +136,11 @@ pub fn equal_buttons(count: u16, gap: f32) -> Div {
     div().min_w_0().grid().grid_cols_min_content(count).gap(px(gap))
 }
 
-/// What a dialog's button is: the way out, an answer passed with care (删除, 确认发送), or the
-/// way on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DialogButton {
     Cancel,
-    Accept,
     Main,
+    Danger,
 }
 
 /// A button under a dialog's question, for `equal_buttons`: 34px tall whatever its kind, its
@@ -150,31 +148,32 @@ pub enum DialogButton {
 /// changes no sizes.
 pub fn dialog_button(t: &Theme, id: &'static str, label: String, kind: DialogButton, ring: bool, window: &Window) -> gpui::Stateful<Div> {
     let wash = t.wash;
-    let ring_color = if kind == DialogButton::Main { t.ink } else { t.accent };
+    let ring_color = if kind == DialogButton::Cancel { t.accent } else { t.ink };
     div()
         .id(id)
         .relative()
         .h(px(34.))
-        // Both sides' padding and border around the label.
+        // Reserve the same space for the outlined cancel button and the filled action.
         .min_w(px(labels_width(window, &[&label], 14., FontWeight::NORMAL) + 26.))
         .px(px(12.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(8.))
-        .border_1()
         .text_size(px(14.))
         .line_height(px(20.))
         .whitespace_nowrap()
         .map(|d| match kind {
-            DialogButton::Cancel => d.border_color(t.border).hover(move |s| s.bg(wash)),
-            DialogButton::Accept => d.border_color(gpui::transparent_black()).bg(t.wash),
-            DialogButton::Main => d.border_color(t.accent).bg(t.accent).text_color(gpui::white()),
+            DialogButton::Cancel => d.hover(move |s| s.bg(wash)),
+            // Solid fills behind white labels use the same contrast in both themes.
+            DialogButton::Main => d.bg(LIGHT.accent).text_color(gpui::white()),
+            DialogButton::Danger => d.bg(LIGHT.red).text_color(gpui::white()),
         })
         .child(label)
         .children(crate::app::probe::probe(id))
-        .when(ring, |d| {
-            d.child(div().absolute().top(px(-1.)).left(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(8.)).border_2().border_color(ring_color))
+        .when(ring || kind == DialogButton::Cancel, |d| {
+            let outline = div().absolute().inset_0().rounded(px(8.));
+            d.child(if ring { outline.border_2().border_color(ring_color) } else { outline.border_1().border_color(t.border) })
         })
 }
 

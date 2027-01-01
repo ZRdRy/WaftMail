@@ -128,7 +128,7 @@ impl WaftApp {
                 let text = field.read(cx).text().to_owned();
                 let allowed = if state.busy { state.kept_key.clone() } else { text.chars().take(64).collect() };
                 if allowed != text {
-                    field.update(cx, |f, cx| f.set_text(&allowed, cx));
+                    field.update(cx, |f, cx| f.normalize_edit(&allowed, cx));
                 }
                 state.kept_key = allowed;
                 cx.notify();

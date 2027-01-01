@@ -215,6 +215,9 @@ for (const engine of availableEngines()) {
       await run("open", "account");
       await run("click", "QQ 邮箱");
       await until("!!document.querySelector('[data-address-domain]')");
+      const qqHelp = await read("document.body.innerText");
+      assert.match(qqHelp, /设置 → 账号与安全 → 安全设置/);
+      assert.match(qqHelp, /收取选项.*全部邮件.*收取我的文件夹/);
       const field = "document.querySelector('#waft-account-email')";
       const domainShown = "document.querySelector('[data-address-domain]')?.textContent.trim()";
       const submitted = (index) => read("fixture.accountsSubmitted()[" + index + "].args.email");
@@ -609,6 +612,48 @@ for (const engine of availableEngines()) {
       const withoutQuote = (await read("fixture.deliveries()"))[0];
       assert.equal(withoutQuote.htmlBody.includes("data-waftmail-reply-quote"), false);
       assert.equal(withoutQuote.textBody.includes("请查阅附件中的报价单"), false);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(engine.name + ": continuing a saved draft puts the caret at the end and keeps reply focus at the start", async (t) => {
+    if (!engine.path) {
+      if (process.env.WAFT_REQUIRE_BROWSER === "1") assert.fail(engine.missing);
+      return t.skip(engine.missing);
+    }
+    const browser = await engine.launch();
+    try {
+      const page = await browser.openPage();
+      const read = (expression) => page.evaluate(expression);
+      const run = (method, ...args) => read("fixture." + method + "(" + args.map(arg => JSON.stringify(arg)).join(",") + "); void 0");
+      const until = async (expression) => {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          if (await read(expression)) return;
+          await delay(35);
+        }
+        assert.fail("Expected " + expression);
+      };
+      await read((await (bundle ??= buildTestBundle("mail-interactions.tsx", "fixture"))) + "\n;void 0");
+
+      const caretPosition = "(() => {\n        const editor = document.querySelector('.tiptap');\n        const selection = window.getSelection();\n        if (!editor || !selection?.anchorNode || !editor.contains(selection.anchorNode)) return -1;\n        const range = document.createRange();\n        range.selectNodeContents(editor);\n        range.setEnd(selection.anchorNode, selection.anchorOffset);\n        return range.toString().length;\n      })()";
+      const body = "Saved draft body";
+      await run("open", "compose", "zh-CN", {
+        accountId: "demo", mode: "new", to: [], cc: [], bcc: [],
+        subject: "Continue draft", htmlBody: `<p>${body}</p>`, attachments: [], draftId: "draft:continue",
+        startAtEnd: true,
+      });
+      await until(`${caretPosition} === ${body.length}`);
+
+      await run("open", "compose", "zh-CN", {
+        accountId: "demo", mode: "new", to: ["recipient@example.test"], cc: [], bcc: [],
+        subject: "Continue addressed draft", htmlBody: `<p>${body}</p>`, attachments: [], draftId: "draft:continue-addressed",
+        startAtEnd: true,
+      });
+      await until(`${caretPosition} === ${body.length}`);
+
+      await run("openReplyFixture", "zh-CN");
+      await until(`${caretPosition} === 0`);
     } finally {
       await browser.close();
     }

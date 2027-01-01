@@ -315,6 +315,8 @@ export interface ComposeDraft {
   references?: string | null;
   threadId?: string | null;
   draftId?: string | null;
+  /** Continue editing a saved draft with the caret at the end of its body. */
+  startAtEnd?: boolean;
   /** How AI wrote this reply, so the compose window can write it again. */
   aiReply?: AiReplyRequest | null;
 }
@@ -534,6 +536,7 @@ export type FocusArea =
 export type ThreadAction =
   | "archive"
   | "unarchive"
+  | "moveToInbox"
   | "trash"
   | "restore"
   | "spam"

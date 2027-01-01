@@ -6,19 +6,24 @@ pub(crate) struct FolderTarget {
     pub account_id: String,
     pub remote_name: String,
     pub is_system: bool,
+    pub path: Vec<String>,
 }
 
 impl Database {
     pub(crate) fn label_target(&self, id: &str) -> Result<FolderTarget, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT account_id,remote_name,is_system FROM folders
+            "SELECT account_id,remote_name,is_system,display_path_json,name FROM folders
              WHERE id=?1 AND role='label' AND is_present=1",
             [id],
             |row| Ok(FolderTarget {
                 account_id: row.get(0)?,
                 remote_name: row.get(1)?,
                 is_system: row.get(2)?,
+                path: match row.get::<_, Option<String>>(3)?.and_then(|json| serde_json::from_str(&json).ok()) {
+                    Some(path) => path,
+                    None => vec![row.get(4)?],
+                },
             }),
         )
         .optional()

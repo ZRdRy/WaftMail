@@ -121,6 +121,8 @@ pub(crate) enum MenuAction {
     ConfirmSpam(Vec<String>),
     /// Delete in Drafts, confirmed: the drafts of these conversations go, nothing else.
     DiscardThreads(Vec<String>),
+    ConfirmPurge(Vec<String>),
+    Purge(Vec<waftmail_core::TrashItem>),
     /// 深色模式下调暗邮件, switched and saved.
     ToggleDarken,
     /// 拷贝邮件信息: the subject and sender, put on the clipboard.
@@ -135,6 +137,7 @@ pub(crate) enum MenuAction {
     OpenMovePicker(Vec<String>),
     /// The 移到 toast's 撤销: each conversation back where it was (`undoMove`).
     UndoMove(Vec<move_picker::Trip>),
+    CancelMoves(Vec<String>),
     /// Not built yet in the native client (folder picker, export, AI).
     Pending(&'static str),
     /// New mail, reply, forward, drafts (the compose window, `app/composing.rs`).
@@ -190,6 +193,18 @@ pub enum ThemeChoice {
     System,
     Light,
     Dark,
+}
+
+impl gpui::Global for ThemeChoice {}
+
+impl ThemeChoice {
+    pub(crate) fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -304,6 +319,7 @@ const SYSTEM_FOLDERS: [(&str, &str, &str); 8] = [
 
 impl WaftApp {
     pub fn new(mailbox: Mailbox, options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(options.theme);
         Self::build(mailbox, options, false, window, cx)
     }
 
@@ -782,12 +798,7 @@ impl WaftApp {
     }
 
     fn theme(&self) -> &'static Theme {
-        let dark = match self.theme_choice {
-            ThemeChoice::System => self.system_dark,
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-        };
-        if dark { &DARK } else { &LIGHT }
+        if self.theme_choice.is_dark(self.system_dark) { &DARK } else { &LIGHT }
     }
 
     /// The conversations the list shows: what it has read of its scope (app/list.rs).
@@ -931,9 +942,22 @@ impl WaftApp {
 
     /// The action, then the toast that says what happened, with 撤销 where it can be undone.
     fn apply(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) {
-        if !self.apply_quietly(ids.clone(), action, cx) {
-            return;
-        }
+        use waftmail_core::ThreadChange;
+        let queued = match action {
+            ThreadAction::Trash => Some(ThreadChange::Trash),
+            ThreadAction::Archive => Some(ThreadChange::Archive),
+            ThreadAction::Spam => Some(ThreadChange::Spam),
+            _ => None,
+        };
+        let mut report = waftmail_core::RestoreReport::default();
+        let undo = if let Some(change) = queued.filter(|_| self.can_queue_move()) {
+            let Some(token) = self.queue_move(&ids, change, self.removes_from_list(action), cx) else { return };
+            (action != ThreadAction::Spam).then_some(MenuAction::CancelMoves(vec![token]))
+        } else {
+            let Some(result) = self.apply_reporting(ids.clone(), action, cx) else { return };
+            report = result;
+            action.undo().map(|undo| MenuAction::Undo(ids, undo))
+        };
         let lang = self.lang;
         let title = match action {
             ThreadAction::Snooze(until) => {
@@ -943,34 +967,132 @@ impl WaftApp {
                     None => lang.t("已设稍后提醒"),
                 }
             }
-            _ => lang.t(action.toast_label()),
+            _ => self.restore_title(&report).unwrap_or_else(|| lang.t(action.toast_label())),
         };
-        let undo = action.undo().map(|undo| (lang.t("撤销"), MenuAction::Undo(ids, undo)));
+        let undo = undo.map(|action| (lang.t("撤销"), action));
         self.toast(toast::ToastKind::Success, title, undo, cx);
+    }
+
+    fn restore_title(&self, report: &waftmail_core::RestoreReport) -> Option<String> {
+        let mut lines = Vec::new();
+        for (keys, text) in [
+            (&report.restored, "已恢复原位置「{0}」"),
+            (&report.fallback, "无法确定邮件原位置，已移至「{0}」"),
+        ] {
+            let mut names: Vec<_> = keys.iter().map(|key| {
+                if let Some((_, label, _)) = SYSTEM_FOLDERS.iter().find(|(role, ..)| *role == key) {
+                    return self.lang.t(label);
+                }
+                self.mailbox.folders.iter().find(|f| f.id == *key).map(|f| {
+                    let gmail = self.mailbox.account(&f.account_id).is_some_and(|a| a.gmail_labels);
+                    crate::move_targets::folder_segments(f, gmail).join(" › ")
+                }).unwrap_or_else(|| self.lang.t("文件夹"))
+            }).collect();
+            if !names.is_empty() {
+                names.sort();
+                names.dedup();
+                let separator = if self.lang.is_cjk() { "、" } else { ", " };
+                lines.push(self.lang.tf(text, &[&names.join(separator)]));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// The action without a toast of its own; false (with an error toast) when it failed.
     fn apply_quietly(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> bool {
+        self.apply_reporting(ids, action, cx).is_some()
+    }
+
+    fn apply_reporting(&mut self, ids: Vec<String>, action: ThreadAction, cx: &mut Context<Self>) -> Option<waftmail_core::RestoreReport> {
         // `mutateThreads` clears the ticked conversations as it applies (`resetRange`).
         self.clear_selection();
         let before = self.visible_ids();
         let current = self.selected.clone();
         let removing = self.removes_from_list(action);
-        if let Err(e) = self.mailbox.apply(&ids, action, self.folder) {
-            // `toast.error(uiText("操作未完成：{0}", String(error)))`; nothing changed.
+        let result = self.mailbox.apply_with_report(&ids, action, self.folder);
+        let report = result.map_err(|e| {
             let title = self.lang.tf("操作未完成：{0}", &[&e]);
             self.toast(toast::ToastKind::Error, title, None, cx);
-            return false;
-        }
+        }).ok()?;
         self.list_changed(&ids, removing, &before, current, cx);
         cx.notify();
-        true
+        Some(report)
     }
 
     /// The conversations an action from the keyboard or toolbar applies to (`targetIds`): the
     /// ticked ones, else the open one (app/multiselect.rs).
     fn targets(&self) -> Vec<String> {
         self.selection_or_open()
+    }
+
+    fn archive_action(&self, ids: &[String]) -> ThreadAction {
+        let archived = !ids.is_empty() && ids.iter().all(|id| self.mailbox.thread(id).is_some_and(|t| t.archived));
+        ThreadAction::archive_for(self.folder, archived)
+    }
+
+    fn archive_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.targets();
+        let action = self.archive_action(&ids);
+        self.mutate(ids, action, window, cx);
+    }
+
+    fn all_in_trash(&self, ids: &[String]) -> bool {
+        !ids.is_empty() && ids.iter().all(|id| self.mailbox.thread(id).is_some_and(|thread| thread.folder == "trash"))
+    }
+
+    fn purge_entry(&self, ids: Vec<String>) -> Entry {
+        Entry::Item(Item {
+            icon: Some(("trash2", self.theme().red)),
+            label: self.lang.t("彻底舍弃"),
+            hint: None,
+            danger: true,
+            action: MenuAction::ConfirmPurge(ids),
+            submenu: None,
+        })
+    }
+
+    fn confirm_purge(&mut self, ids: &[String], message: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = &self.mailbox.core else { return };
+        let lang = self.lang;
+        let items = match core.trash_items(ids, message) {
+            Ok(items) => items,
+            Err(e) => return self.toast(toast::ToastKind::Error, lang.diagnostic(e.message()), None, cx),
+        };
+        let state = ConfirmState {
+            title: lang.t("彻底舍弃？"),
+            reason: lang.t(if items.iter().all(waftmail_core::TrashItem::is_local) {
+                "所选邮件将从本机永久删除。此操作无法撤销。"
+            } else {
+                "所选邮件将被永久删除，服务器上的邮件也会一并删除。此操作无法撤销。"
+            }),
+            rows: vec![(lang.t("邮件"), items.len().to_string())],
+            cancel: lang.t("取消"),
+            accept: lang.t("彻底舍弃"),
+            on_accept: MenuAction::Purge(items),
+            focused: 0,
+            keyboard: false,
+            focus: cx.focus_handle(),
+        };
+        self.ask(state, window, cx);
+    }
+
+    fn purge_confirmed(&mut self, items: Vec<waftmail_core::TrashItem>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = &self.mailbox.core else { return };
+        let task = core.purge_trash(items);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.own_window && result.is_ok() {
+                    window.remove_window();
+                    return;
+                }
+                app.refresh_all(None, cx);
+                match result {
+                    Ok(()) => app.toast(toast::ToastKind::Success, app.lang.t("已彻底舍弃"), None, cx),
+                    Err(e) => app.toast(toast::ToastKind::Error, app.lang.diagnostic(e.message()), None, cx),
+                }
+            });
+        }).detach();
     }
 
     fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1005,7 +1127,7 @@ impl WaftApp {
         let members: Vec<&Thread> = ids.iter().filter_map(|id| self.mailbox.thread(id)).collect();
         let any_unread = members.iter().any(|x| x.unread);
         let all_starred = !members.is_empty() && members.iter().all(|x| x.starred);
-        let all_trash = !members.is_empty() && members.iter().all(|x| x.folder == "trash");
+        let all_trash = self.all_in_trash(&ids);
         let mut entries = Vec::new();
         if ids.len() > 1 {
             entries.push(Entry::Label(lang.tf("已选 {0} 个会话", &[&ids.len().to_string()])));
@@ -1016,7 +1138,8 @@ impl WaftApp {
                 entries.push(Entry::item("external-link", t.ink_2, lang.t("在新窗口打开"), None, MenuAction::OpenInWindow(id.clone())));
             }
         }
-        entries.push(Entry::item("archive", t.ink_2, lang.t("归档完成"), Some(Hint::Key("E".into())), MenuAction::Thread(ids.clone(), ThreadAction::Archive)));
+        let archive = self.archive_action(&ids);
+        entries.push(Entry::item("archive", t.ink_2, lang.t(archive.archive_label()), Some(Hint::Key("E".into())), MenuAction::Thread(ids.clone(), archive)));
         entries.push(Entry::item(
             "mail-open",
             t.ink_2,
@@ -1043,16 +1166,21 @@ impl WaftApp {
         entries.extend(self.triage_submenu(&ids));
         entries.push(Entry::item("folder-input", t.ink_2, lang.t("移到文件夹…"), Some(Hint::Key("V".into())), MenuAction::OpenMovePicker(ids.clone())));
         entries.push(Entry::Separator);
-        entries.push(Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone())));
+        entries.push(if self.folder == "spam" {
+            Entry::item("ban", t.ink_2, lang.t("不是垃圾邮件"), None, MenuAction::Thread(ids.clone(), ThreadAction::NotSpam))
+        } else {
+            Entry::item("alert-octagon", t.amber, lang.t("移入垃圾邮件"), None, MenuAction::ConfirmSpam(ids.clone()))
+        });
         if all_trash {
-            entries.push(Entry::item("rotate-ccw", t.ink_2, lang.t("恢复"), None, MenuAction::Thread(ids, ThreadAction::Restore)));
+            entries.push(Entry::item("rotate-ccw", t.ink_2, lang.t("恢复"), None, MenuAction::Thread(ids.clone(), ThreadAction::Restore)));
+            entries.push(self.purge_entry(ids));
         } else {
             // `deleteEntry`: in Drafts it discards the drafts only, and says so.
             let label = if self.discards_drafts(&ids) { "舍弃草稿" } else { "移至废纸篓" };
             entries.push(Entry::Item(Item {
                 icon: Some(("trash2", t.red)),
                 label: lang.t(label),
-                hint: Some(Hint::Key("⌫".into())),
+                hint: Some(Hint::Key(batch_bar::DELETE_KEY.into())),
                 danger: true,
                 action: MenuAction::Thread(ids, ThreadAction::Trash),
                 submenu: None,
@@ -1074,6 +1202,7 @@ impl WaftApp {
             }
             MenuAction::OpenMovePicker(ids) => self.open_move_picker(ids, window, cx),
             MenuAction::UndoMove(trips) => self.undo_move(trips, cx),
+            MenuAction::CancelMoves(tokens) => self.cancel_moves(tokens, cx),
             MenuAction::Apply(ids, a) => self.apply(ids, a, cx),
             MenuAction::Undo(ids, a) => {
                 self.apply_quietly(ids, a, cx);
@@ -1094,6 +1223,8 @@ impl WaftApp {
                 };
                 self.ask(state, window, cx);
             }
+            MenuAction::ConfirmPurge(ids) => self.confirm_purge(&ids, None, window, cx),
+            MenuAction::Purge(items) => self.purge_confirmed(items, window, cx),
             MenuAction::DiscardThreads(ids) => self.discard_threads(ids, cx),
             MenuAction::Compose(action) => self.run_compose_action(action, window, cx),
             MenuAction::OpenInWindow(id) => self.open_in_window(&id, window, cx),
@@ -1183,6 +1314,7 @@ impl WaftApp {
         // `deleteEntry`: 恢复 in the Trash, 舍弃草稿 in Drafts, else 移至废纸篓 (in red).
         if trash {
             entries.push(item("rotate-ccw", "恢复", None, MenuAction::Thread(ids.clone(), ThreadAction::Restore)));
+            entries.push(self.purge_entry(ids.clone()));
         } else {
             let label = if self.discards_drafts(&ids) { "舍弃草稿" } else { "移至废纸篓" };
             entries.push(Entry::Item(Item {
@@ -1544,7 +1676,7 @@ impl WaftApp {
                     .px(px(4.))
                     .py(px(2.))
                     .shadow(shadows(&t.shadow_sm))
-                    .child(pill_button("pill-archive", "archive", t.ink_2, t.wash, ThreadAction::Archive, th.id.clone()))
+                    .child(pill_button("pill-archive", "archive", t.ink_2, t.wash, ThreadAction::archive_for(self.folder, th.archived), th.id.clone()))
                     .child(pill_button(
                         "pill-read",
                         "mail-open",
@@ -1731,10 +1863,10 @@ impl WaftApp {
         let lang = self.lang;
         // The toolbar sits in the window's drag region: its buttons keep the press to themselves.
         let press = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
-        let in_trash = self.selected_thread().is_some_and(|t| t.folder == "trash");
         let starred = self.selected_thread().is_some_and(|t| t.starred);
         let translated = self.translation_target().is_some();
         let targets = self.targets();
+        let in_trash = self.all_in_trash(&targets);
         let remove_label = if in_trash { "恢复" } else if self.discards_drafts(&targets) { "舍弃草稿" } else { "移至废纸篓" };
         let remove_key = (!in_trash).then_some(batch_bar::DELETE_KEY);
         // `waftmail-glass border-b` once the reader has scrolled more than 16px.
@@ -1771,10 +1903,10 @@ impl WaftApp {
                             .px(px(2.))
                             .child(
                                 seg(t, "archive", icon("archive", 15., t.ink_2))
-                                    .tooltip(batch_bar::key_tip(lang.t("归档"), Some("E"), t))
+                                    .tooltip(batch_bar::key_tip(lang.t(self.archive_action(&targets).archive_label()), Some("E"), t))
                                     .tooltip_show_delay(crate::compose::tooltip::DELAY)
                                     .on_mouse_down(MouseButton::Left, press)
-                                    .on_click(_cx.listener(|app, _, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx))),
+                                    .on_click(_cx.listener(|app, _, window, cx| app.archive_targets(window, cx))),
                             )
                             .child(seg_divider(t))
                             .child(
@@ -1795,7 +1927,16 @@ impl WaftApp {
                                         let action = if in_trash { ThreadAction::Restore } else { ThreadAction::Trash };
                                         app.mutate(app.targets(), action, window, cx)
                                     })),
-                            ),
+                            )
+                            .when(in_trash, |d| {
+                                d.child(seg_divider(t)).child(
+                                    seg(t, "purge", icon("trash2", 15., t.red))
+                                        .tooltip(batch_bar::key_tip(lang.t("彻底舍弃"), None, t))
+                                        .tooltip_show_delay(crate::compose::tooltip::DELAY)
+                                        .on_mouse_down(MouseButton::Left, press)
+                                        .on_click(_cx.listener(|app, _, window, cx| app.confirm_purge(&app.targets(), None, window, cx))),
+                                )
+                            }),
                     )
                     // 搜索 and ⌘K as the reader's width allows (app/layout.rs).
                     .child(self.search_pill(t, _cx)),
@@ -2002,12 +2143,12 @@ impl WaftApp {
             .on_action(cx.listener(|app, _: &NextMail, _, cx| app.step(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousMail, _, cx| app.step(-1, cx)))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| app.toggle_sidebar(cx)))
-            .on_action(cx.listener(|app, _: &Archive, window, cx| app.mutate(app.targets(), ThreadAction::Archive, window, cx)))
+            .on_action(cx.listener(|app, _: &Archive, window, cx| app.archive_targets(window, cx)))
             .on_action(cx.listener(|app, _: &Trash, window, cx| {
                 // In the Trash it restores; with conversations ticked, when all are there.
                 let ids = app.targets();
-                let restore = !ids.is_empty() && ids.iter().all(|id| app.mailbox.thread(id).is_some_and(|t| t.folder == "trash"));
-                app.mutate(app.targets(), if restore { ThreadAction::Restore } else { ThreadAction::Trash }, window, cx)
+                let restore = app.all_in_trash(&ids);
+                app.mutate(ids, if restore { ThreadAction::Restore } else { ThreadAction::Trash }, window, cx)
             }))
             .on_action(cx.listener(|app, _: &ToggleRead, window, cx| app.toggle_read(window, cx)))
             .on_action(cx.listener(|app, _: &ToggleStar, window, cx| app.toggle_star(window, cx)))

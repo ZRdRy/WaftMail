@@ -323,6 +323,8 @@ pub fn run() {
                                     });
                                 if let Err(e) = db.finish_delivery(&id, &result) {
                                     tracing::error!("保存投递状态失败: {e}");
+                                } else if result.outcome != models::SendOutcome::Uncertain {
+                                    mail::sync::schedule_follow_up(&app, &db, &req.account_id, false);
                                 }
                                 main_window::announce_delivery(&app, &result);
                                 let _ = app.emit("waftmail://data-changed", ());
@@ -507,6 +509,8 @@ pub fn run() {
             commands::set_message_spam,
             commands::undo_message_spam,
             commands::mutate_threads,
+            commands::move_with_undo,
+            commands::undo_moves,
             commands::discard_drafts,
             commands::restore_messages,
             commands::mark_folder_read,

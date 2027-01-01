@@ -50,7 +50,7 @@ impl ComposeWindow {
     /// `persist(notify)`: `save_draft` with what the window holds now. With `notify` the main
     /// window reads its lists again once it is stored (`data-changed`).
     pub(super) fn persist(&mut self, notify: bool, cx: &mut Context<Self>) -> SaveTask {
-        let save = self.env.store.save(self.build_request(cx));
+        let save = self.env.store.save(self.build_request(cx), !notify);
         let finished = self.env.on_finished.clone();
         cx.spawn(async move |_, cx| {
             let saved = save.await;

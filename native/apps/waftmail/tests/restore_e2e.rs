@@ -51,6 +51,7 @@ fn folders() -> Vec<ImapFolder> {
         folders[0].add(mail(&format!("inbox-{n}"), &format!("inbox {n}"), n), &[r"\Seen"]);
         folders[3].add(mail(&format!("trash-{n}"), &format!("trash {n}"), 10 + n), &[r"\Seen"]);
     }
+    folders[4].add(mail("junk-1", "junk 1", 20), &[r"Seen"]);
     folders
 }
 
@@ -70,14 +71,20 @@ fn places(imap: &MockImap) -> BTreeMap<String, String> {
 
 fn expected(step: &str) -> BTreeMap<String, String> {
     let moved = step != "start";
-    let restored = step == "restore";
+    let filed = matches!(step, "between-folders" | "resume-folder");
+    let restored = match step {
+        "restore" | "not-spam" => "INBOX",
+        "between-folders" | "resume-folder" => "Projects",
+        _ => "Trash",
+    };
     let mut out = BTreeMap::new();
     out.insert("inbox 1".into(), if moved { "Projects" } else { "INBOX" }.into());
     out.insert("inbox 2".into(), "INBOX".into());
     out.insert("inbox 3".into(), "INBOX".into());
-    out.insert("trash 1".into(), if restored { "INBOX" } else { "Trash" }.into());
-    out.insert("trash 2".into(), if restored { "INBOX" } else { "Trash" }.into());
+    out.insert("trash 1".into(), restored.into());
+    out.insert("trash 2".into(), restored.into());
     out.insert("trash 3".into(), "Trash".into());
+    out.insert("junk 1".into(), if step == "not-spam" || filed { "INBOX" } else { "Junk" }.into());
     out
 }
 
@@ -91,6 +98,10 @@ fn ime_guard_snooze_memory_and_restore_reach_the_server() {
 
     let servers = tokio::runtime::Runtime::new().unwrap();
     let imap = servers.block_on(MockImap::start(&tls, USER, PASSWORD, folders()));
+    let (reached, waiting) = std::sync::mpsc::channel();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    let mut resume = Some(resume);
+    imap.state.lock().unwrap().projects_fetch = Some((3, reached, paused));
     let smtp = servers.block_on(MockSmtp::start(&tls, USER, PASSWORD));
     let demo = format!("restore-e2e:{}:{}", imap.addr.port(), smtp.addr.port());
 
@@ -135,13 +146,21 @@ fn ime_guard_snooze_memory_and_restore_reach_the_server() {
             break Err(line);
         }
         let Some(step) = line.strip_prefix("[restore-e2e] check ") else { continue };
+        if step == "between-folders" {
+            waiting.recv_timeout(Duration::from_secs(35)).expect("Projects fetch after both moves");
+        } else if step == "resume-folder" {
+            resume.take().unwrap().send(()).unwrap();
+        }
         let have = places(&imap);
         let want = expected(step);
-        let wrong: Vec<String> = want
+        let mut wrong: Vec<String> = want
             .iter()
             .filter(|(subject, folder)| have.get(*subject) != Some(folder))
             .map(|(subject, folder)| format!("{subject}: in {:?}, expected {folder}", have.get(subject)))
             .collect();
+        if step == "start" && imap.state.lock().unwrap().count("UID MOVE") != 0 {
+            wrong.push("a cancelled move reached the server".into());
+        }
         println!("[restore-e2e test] {step}: {}", if wrong.is_empty() { "server as expected".to_owned() } else { wrong.join("; ") });
         checked.push(step.to_owned());
         writeln!(stdin, "{}", if wrong.is_empty() { "ok".to_owned() } else { wrong.join("; ") }).unwrap();
@@ -154,7 +173,7 @@ fn ime_guard_snooze_memory_and_restore_reach_the_server() {
         panic!("{e}\n{log:#?}");
     }
     assert!(status.success(), "{status}: {log:#?}");
-    assert_eq!(checked, ["start", "ime", "snooze", "restore"]);
+    assert_eq!(checked, ["start", "ime", "snooze", "restore", "not-spam", "between-folders", "resume-folder"]);
     for step in [
         "[restore-e2e] Enter while composing: nothing chosen",
         "[restore-e2e] committed: the list filtered to [\"Projects\"]",

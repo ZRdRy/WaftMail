@@ -223,12 +223,16 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
   // otherwise the recipient field has focus. A new document's selection already sits at the
   // start, so focusing the view is enough: it changes nothing while the editor settles in.
   useEffect(() => {
-    if (!editor || compose.to.length === 0) return;
+    if (!editor || (compose.to.length === 0 && !compose.startAtEnd)) return;
     const frame = window.requestAnimationFrame(() => {
-      if (!editor.isDestroyed) editor.view.focus();
+      if (editor.isDestroyed) return;
+      if (compose.startAtEnd) {
+        editor.commands.setTextSelection(editor.state.doc.content.size);
+      }
+      editor.view.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [editor, compose.to.length]);
+  }, [editor, compose.to.length, compose.startAtEnd]);
 
   const buildRequest = useCallback((): ComposeRequest => ({
     accountId,
@@ -274,7 +278,7 @@ function ComposeWindow({ draft: compose }: { draft: ComposeDraft }) {
     const value = latestBuildRequest.current();
     saves.current = saves.current
       .catch(() => undefined)
-      .then(() => api.saveDraft(value, notify));
+      .then(() => api.saveDraft(value, notify, !notify));
     return saves.current;
   };
 

@@ -131,8 +131,10 @@ fn review_action(action: &str) -> &'static str {
         "unstar" => "取消星标",
         "answered" => "已回复",
         "saveSentCopy" => "保存服务器发件副本",
+        "draftSync" => "草稿箱",
         "archive" => "归档",
-        "unarchive" | "notSpam" => "移回收件箱",
+        "unarchive" => "取消归档",
+        "notSpam" => "不是垃圾邮件",
         "trash" => "移至废纸篓",
         "spam" => "标为垃圾邮件",
         "move" => "移动",
@@ -150,18 +152,20 @@ impl WaftApp {
     /// As the page opens: the accounts read again and the changes waiting for a decision.
     pub(super) fn load_accounts_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_account_details();
-        self.mail.accounts_page.review = match &self.mailbox.core {
-            Some(core) => core.review_sync_ops().unwrap_or_else(|e| {
-                eprintln!("[waftmail-native] could not read the changes to review: {e}");
-                Vec::new()
-            }),
-            None => Vec::new(),
-        };
+        self.refresh_account_reviews();
         if self.mail.accounts_page.storage.open {
             self.load_storage_info(cx);
         }
         self.mount_icloud(window, cx);
         self.mount_webdav(cx);
+    }
+
+    pub(crate) fn refresh_account_reviews(&mut self) {
+        let Some(core) = &self.mailbox.core else { return };
+        match core.review_sync_ops() {
+            Ok(items) => self.mail.accounts_page.review = items,
+            Err(e) => eprintln!("[waftmail-native] could not read the changes to review: {e}"),
+        }
     }
 
     /// Leaving the page or closing the dialog: its open forms go.
@@ -335,7 +339,7 @@ impl WaftApp {
                 let text = field.read(cx).text().to_owned();
                 if text.chars().count() > max {
                     let cut: String = text.chars().take(max).collect();
-                    field.update(cx, |f, cx| f.set_text(&cut, cx));
+                    field.update(cx, |f, cx| f.normalize_edit(&cut, cx));
                 }
                 cx.notify();
             })
@@ -601,6 +605,7 @@ impl WaftApp {
                     Ok(()) => {
                         app.mail.accounts_page.review.retain(|item| item.id != op_id);
                         if !retry {
+                            app.refresh_all(None, cx);
                             app.run_mail_action(MailAction::SyncNow(Some(account_id)), window, cx);
                         }
                     }
@@ -989,7 +994,8 @@ impl WaftApp {
             });
             let dismiss = {
                 let (op_id, account_id) = (op.id.clone(), op.account_id.clone());
-                press_button(t, SharedString::from(format!("review-dismiss-{op_id}")), lang.t("采用服务器状态"), None, Variant::Ghost, Size::Sm, false, None, false)
+                let label = if op.action == "draftSync" { lang.t("关闭这条旧操作") } else { lang.t("采用服务器状态") };
+                press_button(t, SharedString::from(format!("review-dismiss-{op_id}")), label, None, Variant::Ghost, Size::Sm, false, None, false)
                     .children(probe(format!("review-dismiss-{op_id}")))
                     .on_click(cx.listener(move |app, _, window, cx| app.resolve_review(op_id.clone(), account_id.clone(), false, window, cx)))
             };

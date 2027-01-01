@@ -398,7 +398,9 @@ const DEBOUNCE_MS: u64 = 120;
 fn marked_parts(snippet: &str) -> Vec<(String, bool)> {
     // `split(/(\u0001[^\u0002]*\u0002)/g)`: the marked runs, and the text between them.
     let mut parts = Vec::new();
-    let mut rest = snippet;
+    // The result row measures each highlighted run as a single line.
+    let line = snippet.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = line.as_str();
     while let Some(start) = rest.find('\u{1}') {
         let Some(len) = rest[start..].find('\u{2}') else { break };
         if start > 0 {
@@ -600,10 +602,10 @@ impl WaftApp {
                 Command::new(
                     "archive",
                     Group::Actions,
-                    lang.t("归档当前会话"),
+                    lang.t(if self.archive_action(targets) == ThreadAction::Unarchive { "取消归档" } else { "归档当前会话" }),
                     &["归档当前会话", "归档", "完成", "archive", "done", "gd", "gddqhh"],
                     "archive",
-                    Run::Menu(MenuAction::Thread(ids.clone(), ThreadAction::Archive)),
+                    Run::Menu(MenuAction::Thread(ids.clone(), self.archive_action(targets))),
                 )
                 .shortcut("E"),
             );
@@ -756,7 +758,7 @@ impl WaftApp {
                 lang.t("收件箱"),
                 &["收件箱", "inbox", "sjx"],
                 "inbox",
-                Run::Menu(MenuAction::Thread(targets.to_vec(), ThreadAction::Unarchive)),
+                Run::Menu(MenuAction::Thread(targets.to_vec(), ThreadAction::MoveToInbox)),
             ));
         }
         if !(known && threads.iter().all(|t| t.archived)) {
@@ -1820,6 +1822,10 @@ mod tests {
             vec![("Thank you ".into(), false), ("Lumen".into(), true), (" Cloud ".into(), false), ("x".into(), true)]
         );
         assert_eq!(marked_parts("plain"), vec![("plain".into(), false)]);
+        assert_eq!(
+            marked_parts("物流\r\n您的\u{1}包裹\u{2}已\n发货"),
+            vec![("物流 您的".into(), false), ("包裹".into(), true), ("已 发货".into(), false)]
+        );
         // An unclosed mark is left as text.
         assert_eq!(marked_parts("a\u{1}b"), vec![("a\u{1}b".into(), false)]);
     }

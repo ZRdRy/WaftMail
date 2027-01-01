@@ -312,6 +312,15 @@ pub(crate) fn partial_html_text(html: &str) -> String {
 // Setting AI up, through the main window
 
 impl ComposeWindow {
+    pub(super) fn refresh_ai_prompt_theme(&self, t: &Theme, cx: &mut Context<Self>) {
+        if let Some(prompt) = &self.ai.prompt {
+            prompt.update(cx, |field, cx| {
+                field.style = ai_ui::field_style(t, 12., 18., t.ink_3);
+                cx.notify();
+            });
+        }
+    }
+
     /// The mail core this window's drafts go to; none for the sample mailbox.
     fn ai_core(&self) -> Option<waftmail_core::Core> {
         match &self.env.store {

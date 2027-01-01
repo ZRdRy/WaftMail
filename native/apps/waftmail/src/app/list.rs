@@ -518,7 +518,7 @@ fn leaves_list(action: ThreadAction, folder: &str, label_open: bool) -> bool {
         ThreadAction::Spam => Some("spam"),
         ThreadAction::Snooze(_) => Some("snoozed"),
         ThreadAction::Restore => None,
-        ThreadAction::Unarchive | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
+        ThreadAction::Unarchive | ThreadAction::MoveToInbox | ThreadAction::Unsnooze | ThreadAction::NotSpam => {
             return action.removes_from(folder) && folder != "starred";
         }
         ThreadAction::Unstar => return folder == "starred",

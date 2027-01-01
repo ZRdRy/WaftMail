@@ -264,7 +264,7 @@ impl WaftApp {
                     input.update(cx, |i, cx| i.set_text(&kept, cx));
                 } else if text.chars().count() > TITLE_LIMIT {
                     let cut: String = text.chars().take(TITLE_LIMIT).collect();
-                    input.update(cx, |i, cx| i.set_text(&cut, cx));
+                    input.update(cx, |i, cx| i.normalize_edit(&cut, cx));
                 }
             }
             InputEvent::Focused => self.todos.add_focused = true,
@@ -406,7 +406,7 @@ impl WaftApp {
                 let text = input.read(cx).text().to_owned();
                 if text.chars().count() > TITLE_LIMIT {
                     let cut: String = text.chars().take(TITLE_LIMIT).collect();
-                    input.update(cx, |i, cx| i.set_text(&cut, cx));
+                    input.update(cx, |i, cx| i.normalize_edit(&cut, cx));
                 }
             }
             InputEvent::Enter | InputEvent::Blurred => {

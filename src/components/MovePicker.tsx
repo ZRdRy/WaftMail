@@ -1,7 +1,7 @@
 import { uiText, useUiLanguage } from "@/i18n";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Archive, FolderInput, Inbox, Tag } from "lucide-react";
+import { Archive, FolderInput, Inbox, Send, Tag } from "lucide-react";
 import { useWaftmailSelect } from "@/store/useWaftmailStore";
 import { SPRING_GENTLE, TRANSITION_FAST } from "@/lib/motion";
 import {
@@ -132,7 +132,7 @@ function MovePickerPanel({ threadIds }: { threadIds: string[] }) {
         ? Inbox
         : option.destination.kind === "archive"
           ? Archive
-          : Tag;
+          : option.destination.kind === "sent" ? Send : Tag;
     return (
       <div
         key={option.key}

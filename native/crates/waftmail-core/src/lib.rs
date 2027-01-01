@@ -98,6 +98,7 @@ use app::{ai, translate};
 use shim::http;
 
 pub use app::models;
+pub use app::db::{RestoreReport, TrashItem};
 pub use app::db::phone::{FindRequest, FoundAttachment};
 pub use app::security::LinkPreview;
 

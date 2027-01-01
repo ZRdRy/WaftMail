@@ -459,7 +459,38 @@ impl Core {
         let app = self.host().clone();
         let (account_id, name) = (account_id.to_owned(), name.to_owned());
         when_ready(self.mail_ready(), move || async move {
-            commands::create_folder(app.clone(), app.state::<AppState>(), account_id, name).await
+            commands::create_folder(app.clone(), app.state::<AppState>(), account_id, name, None).await
+        })
+    }
+
+    pub fn create_folder_under(
+        &self, account: &str, parent_id: Option<&str>, name: &str,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
+        let app = self.host().clone();
+        let (account, name) = (account.to_owned(), name.to_owned());
+        let parent_id = parent_id.map(str::to_owned);
+        when_ready(self.mail_ready(), move || async move {
+            commands::create_folder(app.clone(), app.state::<AppState>(), account, name, parent_id).await.map(|_| ())
+        })
+    }
+
+    pub fn purge_trash(&self, items: Vec<crate::TrashItem>) -> impl Future<Output = Result<()>> + Send + 'static {
+        let app = self.host().clone();
+        let db = self.database().clone();
+        let ready = if items.iter().all(|item| item.local) { Ok(()) } else { self.mail_ready() };
+        when_ready(ready, move || async move {
+            let _activity = crate::desktop_update::begin_activity()?;
+            for item in items {
+                let _lock = crate::mail::sync::account_lock(&item.account).await;
+                if !item.local {
+                    db.check_trash_item(&item)?;
+                    tokio::time::timeout(std::time::Duration::from_secs(90), crate::mail::folders::purge_remote(&db, &item))
+                        .await.map_err(|_| "邮件内容已更新，请刷新后重试")??;
+                }
+                db.purge_trash_item(&item)?;
+                let _ = tauri::Emitter::emit(&app, crate::events::DATA_CHANGED, ());
+            }
+            Ok(())
         })
     }
 
@@ -494,7 +525,7 @@ impl Core {
         Ok(commands::dismiss_review_op(self.host().state::<AppState>(), op_id.to_owned())?)
     }
 
-    /// `retry_review_flag`: tries a stopped read/star change again.
+    /// Retry a recoverable operation selected in account settings.
     pub fn retry_review_flag(&self, op_id: &str) -> Result<()> {
         self.mail_ready()?;
         let app = self.host().clone();

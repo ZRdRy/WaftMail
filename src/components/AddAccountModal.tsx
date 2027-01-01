@@ -725,6 +725,9 @@ export function AddAccountModal() {
                       <Shield className="w-4 h-4 text-[var(--waftmail-accent)] shrink-0 mt-0.5" />
                       <div className="flex-1 space-y-1">
                         <div>{uiText(selectedPreset.authHint)}</div>
+                        {selectedPreset.id === "qq" && (
+                          <div>{uiText("如需同步历史邮件和自定义文件夹，请在网页版打开「设置 → 账号与安全 → 安全设置」，在「收取选项」中选择「全部邮件」，并勾选「收取我的文件夹」。")}</div>
+                        )}
                         {PROVIDER_HELP_URLS[selectedPreset.id] && (
                           <button
                             type="button"
