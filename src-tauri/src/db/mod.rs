@@ -1,4 +1,5 @@
 pub mod schema;
+mod account_order;
 mod account_sync;
 mod contacts;
 pub(crate) use contacts::ContactImportSummary;
@@ -926,15 +927,10 @@ impl Database {
         Ok(())
     }
 
+    /// In the order the reader gave them (account_order.rs).
     pub fn list_accounts(&self) -> Result<Vec<Account>, String> {
-        self.read_accounts(None)
-    }
-
-    /// Every account, or just the one asked for. Sync, sending and each draft save look up
-    /// a single account; they no longer pay for the unread counts of all the others.
-    fn read_accounts(&self, only: Option<&str>) -> Result<Vec<Account>, String> {
         let conn = self.read.lock().map_err(|e| e.to_string())?;
-        Self::read_accounts_in(&conn, ACCOUNTS, only)
+        Self::accounts_in_order(&conn)
     }
 
     fn read_accounts_in(conn: &Connection, sql: &str, only: Option<&str>) -> Result<Vec<Account>, String> {
@@ -976,8 +972,11 @@ impl Database {
         Ok(result)
     }
 
+    /// Just this one. Sync, sending and each draft save look up a single account; they no longer
+    /// pay for the unread counts of all the others.
     pub fn get_account(&self, account_id: &str) -> Result<Option<Account>, String> {
-        Ok(self.read_accounts(Some(account_id))?.pop())
+        let conn = self.read.lock().map_err(|e| e.to_string())?;
+        Ok(Self::read_accounts_in(&conn, ACCOUNTS, Some(account_id))?.pop())
     }
 
     // Local UI metadata only. Changing accounts.email or server_config_json would
@@ -1324,6 +1323,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM kv_settings WHERE key='outlook_primary:'||?1", [account_id])
             .map_err(|e| e.to_string())?;
+        Self::forget_account_place(&tx, account_id)?;
         // Settings that can't be read are left as they are; the mailbox goes all the same.
         if let Ok(mut settings) = Self::get_settings_in(&tx) {
             if settings.account_network.remove(account_id).is_some() {

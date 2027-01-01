@@ -263,9 +263,16 @@ impl Core {
         Ok(())
     }
 
-    /// `list_accounts`: every account, oldest first, with its unread inbox count.
+    /// `list_accounts`: every account in the reader's order, new ones last, with its unread inbox
+    /// count.
     pub fn list_accounts(&self) -> Result<Vec<Account>> {
         Ok(self.db.list_accounts()?)
+    }
+
+    /// Puts the mailboxes in this order, here and, with iCloud sync, on the reader's other devices.
+    /// Accounts that aren't named stay behind the others.
+    pub fn reorder_accounts(&self, account_ids: &[String]) -> Result<()> {
+        Ok(self.db.reorder_accounts(account_ids)?)
     }
 
     /// Verified primary addresses for the account picker only. Never use as credentials.

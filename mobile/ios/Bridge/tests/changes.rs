@@ -71,6 +71,18 @@ fn conversations_are_changed_and_changed_back() {
 }
 
 #[test]
+fn mailboxes_are_put_in_another_order() {
+    let _turn = mailbox();
+    let ids = || -> Vec<String> { call("list_accounts", json!({})).as_array().unwrap().iter().map(|account| text(&account["id"])).collect() };
+    let before = ids();
+    assert_eq!(before.len(), 3);
+    call("reorder_accounts", json!({ "accountIds": [before[2], before[0]] }));
+    assert_eq!(ids(), [&before[2], &before[0], &before[1]].map(String::from));
+    call("reorder_accounts", json!({ "accountIds": before }));
+    assert_eq!(ids(), before);
+}
+
+#[test]
 fn settings_are_saved_but_not_the_mailbox_names() {
     let _turn = mailbox();
     let mut settings = call("settings", json!({}));

@@ -599,6 +599,77 @@ fn the_later_change_wins_on_every_device() {
 }
 
 #[test]
+fn the_mailboxes_stand_in_the_same_order_on_every_device() {
+    let icloud = Dir::new();
+    let (mac, phone) = (Computer::new("mac", &icloud), Computer::new("iphone", &icloud));
+    let order = |device: &Computer| -> Vec<String> {
+        let all = device.db.list_accounts().unwrap();
+        all.iter().map(|account| account.email.split_once('@').unwrap().0.to_owned()).collect()
+    };
+    let reorder = |device: &Computer, names: &[&str]| {
+        let ids: Vec<_> = names.iter().map(|name| device.account(&format!("{name}@example.test")).id).collect();
+        device.db.reorder_accounts(&ids).unwrap();
+    };
+    // Each later than the one before.
+    let add = |device: &Computer, name: &str| {
+        let account = device.add_mailbox(&format!("{name}@example.test"), "p");
+        let at = START - DAY + device.accounts().len() as i64;
+        device.db.with_writer(|conn| {
+            conn.execute("UPDATE accounts SET created_at = ?2 WHERE id = ?1", rusqlite::params![account.id, at]).map_err(|e| e.to_string())
+        }).unwrap();
+    };
+    for name in ["home", "work", "shop"] {
+        add(&mac, name);
+    }
+    mac.join();
+    assert!(icloud.shelf("mailboxes").keys().all(|key| !key.ends_with(" order")), "nobody moved one");
+
+    // A new device takes the order along with the mailboxes.
+    reorder(&mac, &["shop", "home", "work"]);
+    mac.sync();
+    assert!(phone.join().applied.mailboxes);
+    assert_eq!(order(&phone), ["shop", "home", "work"]);
+
+    reorder(&phone.after(HOUR), &["work", "shop", "home"]);
+    phone.sync();
+    let taken = mac.after(HOUR).sync().applied;
+    assert_eq!(taken, Applied { mailboxes: true, ..Applied::default() }, "the list is shown again");
+    assert_eq!(order(&mac), ["work", "shop", "home"]);
+
+    // A new mailbox is the last one everywhere, until one is moved.
+    add(&mac, "club");
+    mac.sync();
+    phone.sync();
+    assert_eq!((order(&mac), order(&phone)), (order(&phone), ["work", "shop", "home", "club"].map(String::from).to_vec()));
+    reorder(&phone, &["club", "work", "shop", "home"]);
+    phone.sync();
+    mac.sync();
+    assert_eq!(order(&mac), ["club", "work", "shop", "home"]);
+
+    // Both moved some while they were apart: in the end they agree.
+    reorder(&mac.after(HOUR), &["work", "club", "shop", "home"]);
+    reorder(&phone.after(2 * HOUR), &["club", "work", "home", "shop"]);
+    for device in [&mac, &phone, &mac] {
+        device.sync();
+    }
+    assert_eq!(order(&mac), order(&phone));
+    assert_settled(&icloud, &[&mac, &phone]);
+
+    // One that comes back later stands where it stood elsewhere.
+    reorder(&mac, &["home", "shop", "work", "club"]);
+    mac.sync();
+    phone.sync();
+    phone.db.delete_account(&phone.account("home@example.test").id).unwrap();
+    phone.sync();
+    assert_eq!((order(&mac).len(), order(&phone)), (4, ["shop", "work", "club"].map(String::from).to_vec()));
+    add(&phone, "home");
+    phone.sync();
+    assert_eq!(order(&phone), ["home", "shop", "work", "club"]);
+    mac.sync();
+    assert_settled(&icloud, &[&mac, &phone]);
+}
+
+#[test]
 fn a_device_that_joins_adds_what_is_new_and_takes_the_rest() {
     let icloud = Dir::new();
     let mac = Computer::new("mac", &icloud);
