@@ -181,7 +181,11 @@ fn native_window_syncs_and_sends_against_loopback_servers() {
     let copies = |id: &str| state.folder("Sent").unwrap().messages.iter().filter(|m| String::from_utf8_lossy(&m.raw).contains(id)).count();
     assert_eq!(copies(&message_id), 1);
     assert_eq!(copies(&forward_id), 1);
-    assert_eq!(state.count("APPEND"), 2);
+    assert_eq!(state.folder("Sent").unwrap().messages.len(), 2);
+    // The withdrawn reply is a draft again until it is sent, long enough at times for a round
+    // to store it on the server. Nothing of it stays there.
+    let drafts = &state.folder("Drafts").unwrap().messages;
+    assert!(drafts.is_empty(), "{:?}", state.log);
     // The wrong passwords were refused and the new one taken: the dialog's test and the
     // update both tried their password before anything was saved.
     assert!(state.log.iter().any(|c| c.starts_with("LOGIN") && c.contains("not-the-password")), "{:?}", state.log);
