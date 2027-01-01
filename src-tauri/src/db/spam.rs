@@ -373,8 +373,8 @@ fn confirmed_return(
 // A message's physical folder still names the old UID until the next IMAP pull.
 // Prefer local Trash/Archive decisions over that stale folder. Starred and Snoozed
 // are views, so keep the underlying folder and the reminder separately.
-pub(super) fn remember(conn: &Connection, thread: &str, only: Option<&str>) -> Result<(), String> {
-    super::mailbox_returns::push(conn, thread, only, None, "spam")?;
+pub(super) fn remember(conn: &Connection, letters: &str) -> Result<(), String> {
+    super::mailbox_returns::push(conn, letters, "spam")?;
     let now = Utc::now().timestamp_millis();
     conn.execute(
         "DELETE FROM spam_origins WHERE moved_at < ?1",
@@ -391,12 +391,11 @@ pub(super) fn remember(conn: &Connection, thread: &str, only: Option<&str>) -> R
                  WHEN f.role IN ('archive','all','inbox') THEN 'archive'
                  WHEN f.role='label' THEN 'label'
                  ELSE 'inbox' END,
-            m.is_draft,m.is_sent,t.snooze_until,?3
+            m.is_draft,m.is_sent,t.snooze_until,?2
          FROM messages m JOIN threads t ON t.id=m.thread_id LEFT JOIN folders f ON f.id=m.folder_id
-         WHERE m.thread_id=?1 AND m.is_spam=0 AND NOT m.is_trash AND (NOT t.is_archived OR {labelled})
-           AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='spam')
-           AND ((?2 IS NULL AND m.is_trash=t.is_trash) OR m.id=?2)", labelled = super::LABELLED_COPY),
-        params![thread, only, now],
+         WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.is_spam=0 AND NOT m.is_trash AND (NOT t.is_archived OR {labelled})
+           AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='spam')", labelled = super::LABELLED_COPY),
+        params![letters, now],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }

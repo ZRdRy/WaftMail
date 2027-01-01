@@ -66,7 +66,7 @@ impl MoveHistory {
 
     fn restore(&self, conn: &Connection, thread: &str) -> Result<(), String> {
         super::forget_archive_origins(conn, thread)?;
-        super::mailbox_returns::clear(conn, thread, None, None)?;
+        super::mailbox_returns::clear(conn, thread, None)?;
         // Reinsert in stack order. Another conversation may now own a freed seq.
         for (rows, sql) in [
             (&self.origins, "INSERT INTO archive_origins(thread_id,folder_id,remote_uid,uid_validity,account_id,rfc_message_id,archived_at,
@@ -259,6 +259,8 @@ pub(super) fn remember_confirmed_move(
         }
         None => false,
     };
+    // Nothing waits for a new number of theirs.
+    let unmoved = serde_json::to_string(&receipt.in_place.union(&receipt.gone).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
     // Capture the pre-move UID boundary once. The next pull advances the
     // folder checkpoint, even if the moved copy is not searchable yet.
     conn.prepare_cached(
@@ -277,9 +279,11 @@ pub(super) fn remember_confirmed_move(
                     WHERE h.message_id=m.id AND h.target_folder_id!=d.id)
                 OR (p.state='review' AND json_extract(p.payload_json,'$.action') IN ('notSpam','restore','unarchive')))
            AND NOT (?5 AND s.role='archive')
+           AND NOT EXISTS(SELECT 1 FROM json_each(?6) k WHERE json_extract(k.value,'$[0]')=s.remote_name
+               AND json_extract(k.value,'$[1]')=m.remote_uid)
            AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id AND h.target_folder_id=d.id)",
     )
-    .and_then(|mut stmt| stmt.execute(params![op_id, destination, receipt.epoch, receipt.next, stays_listed]))
+    .and_then(|mut stmt| stmt.execute(params![op_id, destination, receipt.epoch, receipt.next, stays_listed, unmoved]))
     .map_err(|e| e.to_string())?;
     for ((source, uid), (epoch, target_uid)) in &receipt.mapped {
         // A UID below the pre-MOVE boundary cannot be the new copy in that
@@ -329,7 +333,61 @@ pub(super) fn remember_confirmed_move(
             received = super::RECEIVED_COPY,
         )).and_then(|mut stmt| stmt.execute(params![op_id, destination, role])).map_err(|e| e.to_string())?;
     }
+    leave_out_gone(conn, op_id, &receipt.gone)?;
     clear_superseded_reviews(conn, &account, op_id)
+}
+
+/// Takes letters that another program took away out of the changes that wait behind this one.
+/// Looking for them would hold up the rest of the conversation.
+fn leave_out_gone(conn: &Connection, op_id: &str, gone: &HashSet<(String, i64)>) -> Result<(), String> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT later.op_id,later.payload_json,done.payload_json FROM pending_ops done
+         JOIN pending_ops later ON later.account_id=done.account_id AND later.slot_key=done.slot_key AND later.seq>done.seq
+         WHERE done.op_id=?1 AND later.queue='mutation' AND later.state IN ('pending','failed')",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([op_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+        .map_err(|e| e.to_string())?;
+    for (id, json, done) in rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())? {
+        let mut later: super::MutationOpPayload = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let done: super::MutationOpPayload = serde_json::from_str(&done).map_err(|e| e.to_string())?;
+        let keep: Vec<_> = later.remote_uids.iter().enumerate().filter_map(|(i, letter)| {
+            let same_version = later.uid_validities.get(&letter.0) == done.uid_validities.get(&letter.0);
+            (!same_version || !gone.contains(letter)).then_some(i)
+        }).collect();
+        if keep.len() < later.remote_uids.len() {
+            narrow(&mut later, &keep);
+            let updated = serde_json::to_string(&later).map_err(|e| e.to_string())?;
+            conn.execute("UPDATE pending_ops SET payload_json=?2 WHERE op_id=?1", params![id, updated])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Leaves only the letters at these places in a queued change.
+fn narrow(payload: &mut super::MutationOpPayload, keep: &[usize]) {
+    // Every per-copy field must keep the same index as its UID after a restart.
+    let count = payload.remote_uids.len();
+    payload.remote_uids = keep.iter().map(|&i| payload.remote_uids[i].clone()).collect();
+    payload.uid_validities.retain(|folder, _| payload.remote_uids.iter().any(|(name, _)| name == folder));
+    for values in [&mut payload.rfc_message_ids, &mut payload.provider_msg_ids] {
+        if values.len() == count {
+            *values = keep.iter().map(|&i| values[i].clone()).collect();
+        } else {
+            values.clear();
+        }
+    }
+    payload.rebound_uids = keep.iter().enumerate().filter_map(|(new, i)| {
+        payload.rebound_uids.get(i).map(|&uid| (new, uid))
+    }).collect();
+    if let Some(serde_json::Value::Object(history)) = &mut payload.filing_history {
+        *history = keep.iter().enumerate().filter_map(|(new, i)| {
+            history.remove(&i.to_string()).map(|value| (new.to_string(), value))
+        }).collect();
+    }
 }
 
 pub(super) fn clear_superseded_reviews(conn: &Connection, account: &str, op_id: &str) -> Result<(), String> {
@@ -359,30 +417,12 @@ pub(super) fn clear_superseded_reviews(conn: &Connection, account: &str, op_id: 
         }).collect();
         let keep: Vec<_> = old.remote_uids.iter().enumerate()
             .filter_map(|(i, uid)| (!covered.contains(uid)).then_some(i)).collect();
-        let count = old.remote_uids.len();
-        if keep.len() == count { continue; }
+        if keep.len() == old.remote_uids.len() { continue; }
         if keep.is_empty() {
             conn.execute("DELETE FROM pending_ops WHERE op_id=?1", [id]).map_err(|e| e.to_string())?;
             continue;
         }
-        // Every per-copy field must keep the same index as its UID after a restart.
-        old.remote_uids = keep.iter().map(|&i| old.remote_uids[i].clone()).collect();
-        old.uid_validities.retain(|folder, _| old.remote_uids.iter().any(|(name, _)| name == folder));
-        for values in [&mut old.rfc_message_ids, &mut old.provider_msg_ids] {
-            if values.len() == count {
-                *values = keep.iter().map(|&i| values[i].clone()).collect();
-            } else {
-                values.clear();
-            }
-        }
-        old.rebound_uids = keep.iter().enumerate().filter_map(|(new, i)| {
-            old.rebound_uids.get(i).map(|&uid| (new, uid))
-        }).collect();
-        if let Some(serde_json::Value::Object(history)) = &mut old.filing_history {
-            *history = keep.iter().enumerate().filter_map(|(new, i)| {
-                history.remove(&i.to_string()).map(|value| (new.to_string(), value))
-            }).collect();
-        }
+        narrow(&mut old, &keep);
         let updated = serde_json::to_string(&old).map_err(|e| e.to_string())?;
         conn.execute("UPDATE pending_ops SET payload_json=?2 WHERE op_id=?1", params![id, updated])
             .map_err(|e| e.to_string())?;

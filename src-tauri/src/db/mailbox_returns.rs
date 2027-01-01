@@ -7,19 +7,13 @@ use super::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
 
-pub(super) fn push(
-    conn: &Connection,
-    thread: &str,
-    only: Option<&str>,
-    spam: Option<bool>,
-    destination: &str,
-) -> Result<(), String> {
+pub(super) fn push(conn: &Connection, letters: &str, destination: &str) -> Result<(), String> {
     conn.execute(
         &format!("INSERT INTO mailbox_returns(account_id,message_id,rfc_message_id,thread_id,source,source_folder,destination,snooze_until)
          SELECT m.account_id,m.id,CASE WHEN m.remote_uid IS NOT NULL THEN NULLIF(m.rfc_message_id,'') END,
                 m.thread_id,CASE WHEN m.is_spam THEN 'spam' WHEN m.is_trash THEN 'trash'
                                  WHEN t.is_archived THEN 'archive' ELSE moved.role END,
-                moved.id,?4,t.snooze_until
+                moved.id,?2,t.snooze_until
          FROM messages m JOIN threads t ON t.id=m.thread_id
          -- A sibling can already be in the target. Follow only this UID's
          -- newest queued choice, then its acknowledged MOVE awaiting FETCH.
@@ -38,12 +32,12 @@ pub(super) fn push(
                    AND p.state IN ('pending','failed') AND json_extract(r.value,'$[1]')=m.remote_uid
                    AND json_extract(p.payload_json,'$.action') IN ('move','restore','unarchive','notSpam')
                  ORDER BY p.seq DESC LIMIT 1), h.target_folder_id)
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)
+         WHERE m.id IN (SELECT value FROM json_each(?1))
            AND (m.is_spam OR m.is_trash OR (t.is_archived AND NOT {labelled}) OR moved.id IS NOT NULL)
-           AND CASE ?4 WHEN 'spam' THEN NOT m.is_spam AND (?2 IS NOT NULL OR m.is_trash=t.is_trash)
+           AND CASE ?2 WHEN 'spam' THEN NOT m.is_spam
                         WHEN 'trash' THEN NOT m.is_trash
                         WHEN 'archive' THEN m.is_spam OR m.is_trash OR moved.id IS NOT NULL END", labelled = super::LABELLED_COPY),
-        params![thread, only, spam, destination],
+        params![letters, destination],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -226,18 +220,13 @@ pub(super) fn restore_filing(conn: &Connection, message: &str, history: &str) ->
     Ok(())
 }
 
-pub(super) fn clear(
-    conn: &Connection,
-    thread: &str,
-    only: Option<&str>,
-    spam: Option<bool>,
-) -> Result<(), String> {
+pub(super) fn clear(conn: &Connection, thread: &str, letters: Option<&str>) -> Result<(), String> {
     conn.prepare_cached(&format!(
         "DELETE FROM mailbox_returns WHERE seq IN (SELECT h.seq FROM messages m
-         JOIN mailbox_returns h ON {history} WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2)
-         AND (?3 IS NULL OR m.is_spam=?3))", history=match_sql()
+         JOIN mailbox_returns h ON {history} WHERE m.thread_id=?1
+         AND (?2 IS NULL OR m.id IN (SELECT value FROM json_each(?2))))", history=match_sql()
     ))
-    .and_then(|mut stmt| stmt.execute(params![thread, only, spam]))
+    .and_then(|mut stmt| stmt.execute(params![thread, letters]))
     .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -302,6 +291,20 @@ pub(super) fn unarchive(
     Ok(Some(ops))
 }
 
+/// Whether the server has this letter in the folder already and nothing is about to move it.
+fn in_place(conn: &Connection, id: &str, folder: &str) -> Result<bool, String> {
+    conn.prepare_cached(
+        "SELECT m.folder_id=?2 AND NOT EXISTS(SELECT 1 FROM imap_folder_moves h WHERE h.message_id=m.id)
+             AND NOT EXISTS(SELECT 1 FROM pending_ops p WHERE p.account_id=m.account_id
+                 AND p.slot_key='thread:'||m.thread_id AND p.state!='settled'
+                 AND json_extract(p.payload_json,'$.action') IN
+                     ('move','archive','unarchive','spam','notSpam','trash','restore'))
+         FROM messages m WHERE m.id=?1",
+    )
+    .and_then(|mut stmt| stmt.query_row(params![id, folder], |row| row.get(0)))
+    .map_err(|e| e.to_string())
+}
+
 // Legacy archives and mail archived on another device have no return note.
 // Resolve each copy separately so a reply and its received parent can split.
 pub(super) fn unarchive_without_origin(
@@ -348,11 +351,17 @@ pub(super) fn unarchive_without_origin(
                 params![id, role == "inbox", folder]).map_err(|e| e.to_string())?;
         }
         if !local_only {
+            let mut away = Vec::new();
+            for id in ids {
+                if role == "inbox" || !in_place(conn, &id, &folder)? {
+                    away.push(id);
+                }
+            }
             ops.extend(enqueue_restore(conn, account, MutationOpPayload {
                 thread_id: thread.to_owned(), action: "unarchive".into(),
                 target_folder_id: (role != "inbox").then_some(folder),
                 ..Default::default()
-            }, &ids)?);
+            }, &away)?);
         }
     }
     conn.execute("UPDATE threads SET is_archived=0 WHERE id=?1", [thread]).map_err(|e| e.to_string())?;

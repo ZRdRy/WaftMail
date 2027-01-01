@@ -943,6 +943,13 @@ impl Database {
                     params![id, role == "archive"],
                 ).map_err(|e| e.to_string())?;
             }
+            if old_role != role && [old_role.as_str(), role].contains(&"drafts") {
+                // What is in it counts as a draft now, or no longer: have the whole folder read again.
+                tx.execute(
+                    "DELETE FROM sync_state WHERE account_id=?1 AND scope=?2",
+                    params![account_id, format!("imap_snapshot:{id}")],
+                ).map_err(|e| e.to_string())?;
+            }
             tx.commit().map_err(|e| e.to_string())?;
             if updated > 0 {
                 self.record_sync_change(|changes| {
@@ -2534,7 +2541,7 @@ impl Database {
                 action: SAVE_SENT_COPY.into(),
                 message_id: Some(id),
                 ..Default::default()
-            }, None)?;
+            })?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -3427,7 +3434,6 @@ impl Database {
                         message_id: Some(id.clone()),
                         ..Default::default()
                     },
-                    None,
                 )?);
             }
             threads.insert(thread_id);
@@ -3517,14 +3523,14 @@ impl Database {
                     }
                     continue;
                 }
-                remember_trash_origins(&tx, tid, Some(&id), None, now)?;
+                remember_trash_origins(&tx, &one_letter(&id), now)?;
                 if !local_only {
                     done.ops.push(enqueue_mutation(&tx, &account_id, MutationOpPayload {
                         thread_id: tid.clone(),
                         action: "trash".into(),
                         message_id: Some(id.clone()),
                         ..Default::default()
-                    }, None)?);
+                    })?);
                 }
                 tx.execute("UPDATE messages SET is_trash=1, in_inbox=0 WHERE id=?1", [&id])
                     .map_err(|e| e.to_string())?;
@@ -3555,7 +3561,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         check_trash_item(&tx, item)?;
-        mailbox_returns::clear(&tx, &item.thread, Some(&item.id), None)?;
+        mailbox_returns::clear(&tx, &item.thread, Some(&one_letter(&item.id)))?;
         tx.execute("DELETE FROM trash_origins WHERE account_id=?1 AND thread_id=?2
             AND rfc_message_id=(SELECT rfc_message_id FROM messages WHERE id=?3)",
             params![item.account, item.thread, item.id]).map_err(|e| e.to_string())?;
@@ -3626,7 +3632,7 @@ impl Database {
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(op);
         }
-        spam::remember(&tx, &thread_id, Some(id))?;
+        spam::remember(&tx, &one_letter(id))?;
         tx.execute("UPDATE messages SET is_spam=1,is_trash=0,in_inbox=0 WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
         recompute_thread_aggregates(&tx, &thread_id, &[])?;
@@ -3641,7 +3647,6 @@ impl Database {
                     message_id: Some(id.to_string()),
                     ..Default::default()
                 },
-                None,
             )?)
         };
         let until = Utc::now().timestamp_millis() + SPAM_UNDO_MS;
@@ -3850,6 +3855,13 @@ impl Database {
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM message_spam_undo WHERE op_id=?1", [op_id]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn queued_payload(&self, op_id: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT payload_json FROM pending_ops WHERE op_id=?1", [op_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn mark_op_for_review(&self, id: &str, reason: &str) -> Result<bool, String> {
@@ -4498,7 +4510,7 @@ impl Database {
                     action: "answered".into(),
                     message_id: Some(id),
                     ..Default::default()
-                }, None)?;
+                })?;
                 queued = true;
             }
         }
@@ -5283,13 +5295,14 @@ fn mutate_threads_in(
             created_ops.extend(spam::restore(conn, &account_id, tid, local_only, None, report)?);
             continue;
         }
+        let letters = letters_to_change(conn, tid, action, spam)?;
         if action == "spam" {
             if spam == Some(true) { continue; }
-            spam::remember(conn, tid, None)?;
+            spam::remember(conn, &letters)?;
         }
 
         if action == "archive" {
-            remember_archive_origins(conn, tid, spam, now)?;
+            remember_archive_origins(conn, &letters, now)?;
         }
         if action == "unarchive" {
             if let Some(ops) = mailbox_returns::unarchive(conn, tid, &account_id, local_only, report)? {
@@ -5317,7 +5330,7 @@ fn mutate_threads_in(
                     snooze_until: req.snooze_until,
                     ..Default::default()
                 },
-                spam,
+                &letters,
             )?;
             if !payload.remote_uids.is_empty() {
                 if matches!(action, "archive" | "spam" | "trash" | "move") {
@@ -5328,7 +5341,7 @@ fn mutate_threads_in(
                     payload.filing_history = mailbox_returns::capture_filing(conn, &payload)?;
                 }
             }
-            let canceled = action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, spam)?;
+            let canceled = action == "unarchive" && cancel_unsent_inbox_archive(conn, &account_id, &payload, &letters)?;
             if action == "unarchive" && !canceled {
                 let ops = undo_sent_archive(conn, tid, report)?;
                 if !ops.is_empty() {
@@ -5364,13 +5377,11 @@ fn mutate_threads_in(
 
         if matches!(action, "move" | "moveToInbox") {
             forget_archive_origins(conn, tid)?;
-            mailbox_returns::clear(conn, tid, None, spam)?;
+            mailbox_returns::clear(conn, tid, Some(&letters))?;
         }
         let update_messages = |assignment: &str| -> Result<(), String> {
-            let scope = flag_copy_scope(action);
-            conn.prepare_cached(
-                &format!("UPDATE messages AS m SET {assignment} WHERE thread_id=?1 AND (?2 IS NULL OR is_spam=?2) {scope}"),
-            ).and_then(|mut stmt| stmt.execute(params![tid, spam])).map(|_| ()).map_err(|e| e.to_string())
+            conn.prepare_cached(&format!("UPDATE messages SET {assignment} WHERE id IN (SELECT value FROM json_each(?1))"))
+                .and_then(|mut stmt| stmt.execute([&letters])).map(|_| ()).map_err(|e| e.to_string())
         };
         // A later local reminder choice supersedes every outstanding rollback.
         if matches!(action, "snooze" | "unsnooze") {
@@ -5405,7 +5416,7 @@ fn mutate_threads_in(
                 }
             }
             "trash" => {
-                remember_trash_origins(conn, tid, None, spam, now)?;
+                remember_trash_origins(conn, &letters, now)?;
                 conn.execute(
                     "UPDATE threads SET is_trash = 1, in_inbox = 0, is_archived = 0, snooze_until = NULL WHERE id = ?1",
                     params![tid],
@@ -5419,11 +5430,7 @@ fn mutate_threads_in(
                     params![tid],
                 )
                 .map_err(|e| e.to_string())?;
-                conn.execute(
-                    "UPDATE messages SET is_spam=1,is_trash=0,in_inbox=0 WHERE thread_id=?1 AND is_spam=0
-                     AND is_trash=(SELECT is_trash FROM threads WHERE id=?1)",
-                    [tid],
-                ).map_err(|e| e.to_string())?;
+                update_messages("is_spam = 1, is_trash = 0, in_inbox = 0")?;
             }
             "read" => {
                 conn.prepare_cached("UPDATE threads SET is_unread = 0 WHERE id = ?1")
@@ -5479,16 +5486,16 @@ fn mutate_threads_in(
                             return Err("Gmail 不允许手动添加已发送标签".into());
                         }
                         if conn.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND is_draft=1 AND (?2 IS NULL OR is_spam=?2))",
-                            params![tid, spam], |r| r.get::<_, bool>(0),
+                            "SELECT EXISTS(SELECT 1 FROM messages WHERE is_draft=1 AND id IN (SELECT value FROM json_each(?1)))",
+                            [&letters], |r| r.get::<_, bool>(0),
                         ).map_err(|e| e.to_string())? {
                             return Err("草稿不能移至已发送".into());
                         }
                         update_messages("is_sent = 1")?;
                     }
                     conn.execute(
-                        "UPDATE messages SET folder_id = ?1 WHERE thread_id = ?2 AND (?3 IS NULL OR is_spam=?3) AND remote_uid IS NULL",
-                        params![target_fid, tid, spam],
+                        "UPDATE messages SET folder_id = ?1 WHERE id IN (SELECT value FROM json_each(?2)) AND remote_uid IS NULL",
+                        params![target_fid, letters],
                     )
                     .map_err(|e| e.to_string())?;
                     update_messages("in_inbox = 0, is_trash = 0, is_spam = 0")?;
@@ -5521,28 +5528,28 @@ fn mutate_threads_in(
 
 /// Keep each origin until the move is reversed or superseded. A user may open
 /// Archive long after the short undo window has expired.
-fn remember_archive_origins(conn: &Connection, thread_id: &str, spam: Option<bool>, now: i64) -> Result<(), String> {
-    mailbox_returns::push(conn, thread_id, None, spam, "archive")?;
+fn remember_archive_origins(conn: &Connection, letters: &str, now: i64) -> Result<(), String> {
+    mailbox_returns::push(conn, letters, "archive")?;
     conn.execute(
         "INSERT OR IGNORE INTO archive_positions(message_id,folder_id,was_sent,was_draft)
          SELECT m.id,m.folder_id,m.is_sent,m.is_draft
          FROM messages m JOIN folders f ON f.id=m.folder_id
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND m.remote_uid IS NULL
+         WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.remote_uid IS NULL
            AND NOT m.is_spam AND NOT m.is_trash AND f.account_id=m.account_id AND f.role<>'archive' AND f.is_present IS NOT 0",
-        params![thread_id, spam],
+        [letters],
     ).map_err(|e| e.to_string())?;
     conn.prepare_cached(
         "INSERT OR REPLACE INTO archive_origins
             (thread_id, folder_id, remote_uid, uid_validity, account_id, rfc_message_id, archived_at)
-         SELECT m.thread_id, m.folder_id, m.remote_uid, m.uid_validity, m.account_id, m.rfc_message_id, ?3
+         SELECT m.thread_id, m.folder_id, m.remote_uid, m.uid_validity, m.account_id, m.rfc_message_id, ?2
          FROM messages m JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2) AND f.role<>'archive' AND f.is_present IS NOT 0
+         WHERE m.id IN (SELECT value FROM json_each(?1)) AND f.role<>'archive' AND f.is_present IS NOT 0
            AND NOT m.is_spam AND NOT m.is_trash
            AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='archive')
            AND m.remote_uid IS NOT NULL AND COALESCE(m.uid_validity,0)>0 AND trim(m.rfc_message_id)<>''
            AND NOT (a.provider IN ('gmail','outlook') AND a.auth_method='oauth')",
     )
-    .and_then(|mut stmt| stmt.execute(params![thread_id, spam, now]))
+    .and_then(|mut stmt| stmt.execute(params![letters, now]))
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
@@ -5777,15 +5784,9 @@ fn undo_sent_archive_except(
 
 /// Record the visible location, even when a draft or an IMAP UID still names
 /// the folder it belonged to before the last Archive or Junk action.
-fn remember_trash_origins(
-    conn: &Connection,
-    thread_id: &str,
-    message_id: Option<&str>,
-    spam: Option<bool>,
-    now: i64,
-) -> Result<(), String> {
+fn remember_trash_origins(conn: &Connection, letters: &str, now: i64) -> Result<(), String> {
     const KEPT_FOR: i64 = 180 * 24 * 3_600_000;
-    mailbox_returns::push(conn, thread_id, message_id, spam, "trash")?;
+    mailbox_returns::push(conn, letters, "trash")?;
     conn.execute("DELETE FROM trash_origins WHERE trashed_at < ?1", [now - KEPT_FOR])
         .map_err(|e| e.to_string())?;
     // The same mail can sit in several folders: a message sent to oneself is in Sent and in
@@ -5793,13 +5794,13 @@ fn remember_trash_origins(
     conn.execute(
         &format!("INSERT OR REPLACE INTO trash_origins
             (account_id, rfc_message_id, thread_id, folder_id, in_inbox, was_archived, trashed_at)
-         SELECT m.account_id, m.rfc_message_id, m.thread_id, m.folder_id, m.in_inbox, 0, ?3
+         SELECT m.account_id, m.rfc_message_id, m.thread_id, m.folder_id, m.in_inbox, 0, ?2
          FROM messages m JOIN threads t ON t.id=m.thread_id
-         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND m.is_trash=0 AND m.is_spam=0
+         WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.is_trash=0 AND m.is_spam=0
            AND (NOT t.is_archived OR {LABELLED_COPY})
            AND NOT EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='trash')
-           AND (?4 IS NULL OR m.is_spam=?4) AND m.folder_id IS NOT NULL AND trim(m.rfc_message_id)<>''"),
-        params![thread_id, message_id, now, spam],
+           AND m.folder_id IS NOT NULL AND trim(m.rfc_message_id)<>''"),
+        params![letters, now],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -5838,7 +5839,13 @@ fn trash_restore_targets(conn: &Connection, thread_ids: &[String]) -> Result<BTr
     // Resolving an old thread to a new one must never widen the selection
     // to every message in the new conversation.
     let mut stmt = conn.prepare_cached(&format!(
-        "WITH direct AS (SELECT thread_id,id FROM messages WHERE thread_id=?1 AND is_trash=1),
+        "WITH direct AS (SELECT thread_id,id FROM messages m WHERE thread_id=?1 AND is_trash=1
+             -- A server can keep old versions of a draft there, which nobody threw away.
+             AND (NOT is_draft OR NOT EXISTS(SELECT 1 FROM messages other WHERE other.thread_id=m.thread_id
+                      AND other.is_trash=1 AND NOT other.is_draft)
+                  OR EXISTS(SELECT 1 FROM trash_origins o WHERE o.account_id=m.account_id AND o.thread_id=m.thread_id
+                      AND o.rfc_message_id=m.rfc_message_id)
+                  OR EXISTS(SELECT 1 FROM mailbox_returns h WHERE h.message_id=m.id AND h.destination='trash'))),
          scoped AS (SELECT 1 FROM trash_origins WHERE thread_id=?1 AND target_folder_id IS NOT NULL
                     UNION ALL SELECT 1 FROM mailbox_returns WHERE thread_id=?1 AND destination='trash' AND target_folder_id IS NOT NULL
                     UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM direct))
@@ -6263,13 +6270,50 @@ fn queued_message_flags(conn: &Connection, message_id: &str) -> Result<QueuedFla
     Ok(held)
 }
 
+/// Queues a change to the one letter that `payload.message_id` names.
 fn enqueue_mutation(
     conn: &Connection,
     account_id: &str,
     payload: MutationOpPayload,
-    spam: Option<bool>,
 ) -> Result<PendingOp, String> {
-    queue_mutation(conn, account_id, mutation_targets(conn, payload, spam)?)
+    let letter = one_letter(payload.message_id.as_deref().unwrap_or_default());
+    queue_mutation(conn, account_id, mutation_targets(conn, payload, &letter)?)
+}
+
+/// Lists of letters go into the queries below as JSON arrays of message ids.
+fn one_letter(id: &str) -> String {
+    serde_json::json!([id]).to_string()
+}
+
+/// The letters that a change to a whole conversation is about, for this computer and for the
+/// server alike.
+///
+/// A reply that is still being written stays in Drafts, and what was thrown away before stays in
+/// the Trash: neither comes along when the rest is put somewhere else. Only junk takes its
+/// drafts with it, and a conversation of nothing but drafts goes as a whole. A draft is not
+/// marked without need either, since every mark makes another version of it on some servers.
+fn letters_to_change(
+    conn: &Connection, thread: &str, action: &str, spam: Option<bool>,
+) -> Result<String, String> {
+    let marks = matches!(action, "read" | "unread" | "star" | "unstar");
+    let draft = match action {
+        "read" => "m.is_unread",
+        "unstar" => "m.is_starred",
+        // Before mail is deleted, `separate_reply_drafts` takes out those that stay.
+        "trash" | "spam" => "1",
+        _ => "0",
+    };
+    conn.prepare_cached(&format!(
+        "SELECT json_group_array(m.id) FROM messages m JOIN threads t ON t.id=m.thread_id
+         WHERE m.thread_id=?1 AND (?2 IS NULL OR m.is_spam=?2)
+           AND (?3 OR m.is_trash=t.is_trash) AND NOT (?4 AND m.is_spam)
+           AND (NOT m.is_draft OR {draft} OR NOT EXISTS(SELECT 1 FROM messages other
+               WHERE other.thread_id=m.thread_id AND NOT other.is_draft
+                 AND other.is_trash=m.is_trash AND other.is_spam=m.is_spam)) {scope}",
+        scope = flag_copy_scope(action),
+    ))
+    .and_then(|mut stmt| stmt.query_row(params![thread, spam, marks, action == "spam"], |row| row.get(0)))
+    .map_err(|e| e.to_string())
 }
 
 // A thread can already contain an older copy of a just-filed message.
@@ -6286,14 +6330,12 @@ fn flag_copy_scope(action: &str) -> &'static str {
 fn mutation_targets(
     conn: &Connection,
     mut payload: MutationOpPayload,
-    spam: Option<bool>,
+    letters: &str,
 ) -> Result<MutationOpPayload, String> {
-    let scope = if payload.message_id.is_some() { "" } else { flag_copy_scope(&payload.action) };
     let mut stmt = conn.prepare_cached(&format!(
-        "{REMOTE_TARGET} WHERE m.thread_id=?1 AND (?2 IS NULL OR m.id=?2) AND (?3 IS NULL OR m.is_spam=?3)
-         AND (?4=0 OR (m.is_spam=0 AND m.is_trash=(SELECT is_trash FROM threads WHERE id=?1))) {scope}"
+        "{REMOTE_TARGET} WHERE m.id IN (SELECT value FROM json_each(?1)) ORDER BY m.rowid"
     )).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![payload.thread_id, payload.message_id, spam, payload.action == "spam" && payload.message_id.is_none()], remote_target)
+    let rows = stmt.query_map([letters], remote_target)
         .map_err(|e| e.to_string())?;
     let keep_identity = payload.action == "spam";
     for row in rows {
@@ -6310,7 +6352,7 @@ fn cancel_unsent_inbox_archive(
     conn: &Connection,
     account_id: &str,
     undo: &MutationOpPayload,
-    spam: Option<bool>,
+    letters: &str,
 ) -> Result<bool, String> {
     let Some((folder, _)) = undo.remote_uids.first() else { return Ok(false) };
     let Some(&epoch) = undo.uid_validities.get(folder) else { return Ok(false) };
@@ -6339,12 +6381,12 @@ fn cancel_unsent_inbox_archive(
            AND EXISTS (SELECT 1 FROM accounts WHERE id=?1 AND NOT (provider IN ('gmail','outlook') AND auth_method='oauth'))
            AND NOT EXISTS (
              SELECT 1 FROM messages m LEFT JOIN folders f ON f.id=m.folder_id
-             WHERE m.thread_id=?4 AND (?5 IS NULL OR m.is_spam=?5)
+             WHERE m.id IN (SELECT value FROM json_each(?4))
                AND (m.account_id IS NOT ?1 OR f.account_id IS NOT ?1 OR f.is_present IS NOT 1
-                 OR f.remote_name IS NOT ?6 OR f.uid_validity IS NOT ?7
-                 OR m.uid_validity IS NOT ?7 OR m.remote_uid IS NULL
+                 OR f.remote_name IS NOT ?5 OR f.uid_validity IS NOT ?6
+                 OR m.uid_validity IS NOT ?6 OR m.remote_uid IS NULL
                  OR m.is_spam<>0 OR m.is_trash<>0))",
-        params![account_id, format!("thread:{}", undo.thread_id), expected, undo.thread_id, spam, folder, epoch],
+        params![account_id, format!("thread:{}", undo.thread_id), expected, letters, folder, epoch],
     ).map_err(|e| e.to_string())?;
     Ok(removed == 1)
 }
@@ -6816,6 +6858,8 @@ fn recompute_thread_aggregates(
     }
     let first = &msgs[0];
     let last = &msgs[msgs.len() - 1];
+    // A reply in Drafts and a letter that was thrown away do not take the conversation with them.
+    let placed = msgs.iter().rev().find(|m| !m.is_draft && m.is_trash == all_trash).unwrap_or(last);
     let mut participants = Vec::new();
     let mut seen_emails = HashMap::<String, usize>::new();
     let mut any_unread = false;
@@ -6828,7 +6872,7 @@ fn recompute_thread_aggregates(
     // IMAP can remove the Inbox UID before reading the new Archive UID. If a reply
     // recreated the thread in that gap, its Sent/Drafts folder hides the original's
     // location. Recover the archive flag when the original arrives, unless in Inbox.
-    let replied_folder = if last.is_sent || last.is_draft {
+    let replied_folder = if placed.is_sent || last.is_draft {
         last_received.map(|m| m.folder_id.as_str())
     } else {
         None
@@ -6912,7 +6956,7 @@ fn recompute_thread_aggregates(
     // IMAP UIDs stay paired with the physical source until the server moves them.
     // Recomputing a star or read flag must not put the row back in that folder.
     // The Inbox flag can return before FETCH replaces the UID in a custom folder.
-    let pending_folder: Option<String> = if last.in_inbox && !all_spam && !all_trash {
+    let pending_folder: Option<String> = if placed.in_inbox && !all_spam && !all_trash {
         conn.prepare_cached(
             "SELECT f.id FROM folders old JOIN folders f ON f.account_id=old.account_id
              WHERE old.id=?1 AND old.role='label' AND f.role='inbox' AND f.is_present=1
@@ -6923,7 +6967,7 @@ fn recompute_thread_aggregates(
                     WHERE m.id=?2 AND p.state IN ('pending','failed')
                       AND json_extract(p.payload_json,'$.action') IN ('unarchive','restore','notSpam')
                       AND json_extract(p.payload_json,'$.target_folder_id') IS NULL)"
-        ).and_then(|mut stmt| stmt.query_row(params![last.folder_id, last.id], |r| r.get(0)).optional())
+        ).and_then(|mut stmt| stmt.query_row(params![placed.folder_id, placed.id], |r| r.get(0)).optional())
             .map_err(|e| e.to_string())?
     } else if any_inbox || all_spam || all_trash {
         None
@@ -6985,7 +7029,7 @@ fn recompute_thread_aggregates(
             total_trackers,
             latest_otp,
             labels_json,
-            pending_folder.as_ref().unwrap_or(&last.folder_id),
+            pending_folder.as_ref().unwrap_or(&placed.folder_id),
             thread_id,
             last_sent.map(|m| m.id.as_str()),
             last_sent.map(|m| m.date),

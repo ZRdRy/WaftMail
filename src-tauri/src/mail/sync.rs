@@ -978,10 +978,16 @@ async fn drain_batch(
 ) -> Result<(), String> {
     let mut first_error = None;
     let mut failed_slots = std::collections::HashSet::new();
+    let mut narrowed_slots = std::collections::HashSet::new();
     let mut ops = ops.into_iter().peekable();
-    while let Some(op) = ops.next() {
+    while let Some(mut op) = ops.next() {
         if failed_slots.contains(&op.slot_key) {
             continue;
+        }
+        // Letters that turned out to be gone were taken out of it after this batch was read.
+        if narrowed_slots.contains(&op.slot_key) {
+            let Some(payload) = db.queued_payload(&op.op_id)? else { continue };
+            op.payload_json = payload;
         }
         let mut payload = serde_json::from_str::<MutationOpPayload>(&op.payload_json).map_err(|e| e.to_string());
         let changes_flag = payload.as_ref().is_ok_and(|p| matches!(p.action.as_str(), "read" | "unread" | "star" | "unstar" | "answered"));
@@ -1064,6 +1070,9 @@ async fn drain_batch(
                 let receipt = std::mem::take(&mut moves.receipt);
                 for op in group {
                     db.complete_with_receipt(&op.op_id, &receipt)?;
+                    if !receipt.gone.is_empty() {
+                        narrowed_slots.insert(op.slot_key);
+                    }
                 }
                 progress(db.count_pending_ops(Some(&account.id))?);
             }

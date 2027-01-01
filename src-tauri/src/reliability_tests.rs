@@ -10939,6 +10939,133 @@ fn gmail_and_outlook_syncs_keep_read_and_star_changes_that_still_wait_to_be_sent
     }
 }
 
+/// A server can name fewer letters than it was asked to move, when another program erased one of
+/// them. What contradicts the request proves nothing about where the letters are.
+#[tokio::test]
+async fn a_receipt_may_leave_letters_out_but_not_contradict_the_request() {
+    for (receipt, letters) in [
+        ("10 7:8 31:32", Some(2)),
+        ("10 7 31", Some(1)),
+        ("10 7:8 31", None),
+        ("10 7,9 31,32", None),
+        ("10 7,8 31,31", None),
+        ("10 7,8 31,0", None),
+        ("0 7:8 31:32", None),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "receipt", ProviderKind::CustomImap, AuthMethod::Password);
+        let a = &account.id;
+        let thread = inbox_message(&db, a, 7, "question");
+        let mut answer = source(a, &format!("{a}:inbox"), 10, "answer");
+        answer.id = format!("{a}:inbox:10:8");
+        answer.provider_msg_id = Some(answer.id.clone());
+        answer.remote_uid = Some(8);
+        answer.in_reply_to = "<question-7@example.invalid>".into();
+        assert_eq!(db.upsert_message(answer).unwrap(), thread);
+        act(&db, &thread, "archive");
+        let receipts: &'static [&'static str] = Box::leak(Box::new([receipt]));
+        let (stream, server) = restore_server_with_receipts(&[], receipts, Some(30));
+        let mut session = Some(archive_session(stream).await);
+        let _ = crate::mail::sync::drain_pending_ops(&db, &account, &password_secret(), &mut session, |_| {}).await;
+        drop(session);
+        assert!(server.await.unwrap().iter().any(|command| command.starts_with("UID MOVE 7,8 ")), "{receipt}");
+        let review: Vec<_> = db.sync_review_items().unwrap().into_iter().map(|item| item.reason).collect();
+        let Some(letters) = letters else {
+            assert_eq!(review.len(), 1, "{receipt}: {review:?}");
+            continue;
+        };
+        assert!(review.is_empty(), "{receipt}: {review:?}");
+        // The Inbox is read before the Archive: what was moved is still here, what was erased is not.
+        db.finish_imap_folder(&format!("{a}:inbox"), 10, 9, &[7, 8], &[], &[]).unwrap();
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().messages.len(), letters, "{receipt}");
+    }
+}
+
+/// A letter as the Gmail or Outlook sync stores it: no number, its id on the server instead.
+fn cloud_letter(a: &str, role: &str, name: &str, answers: Option<&str>) -> UpsertMessageInput {
+    let mut letter = source(a, &format!("{a}:{role}"), 0, name);
+    letter.id = format!("{a}:api:{name}");
+    (letter.remote_uid, letter.uid_validity) = (None, None);
+    letter.provider_msg_id = Some(name.into());
+    letter.in_reply_to = answers.map(|name| format!("<{name}@example.invalid>")).unwrap_or_default();
+    (letter.in_inbox, letter.is_draft, letter.is_unread) = (role == "inbox", role == "drafts", role == "inbox");
+    letter
+}
+
+/// Every change to a draft on the server makes another version of it, which the next save does
+/// not know, and a draft that was moved is no longer where it is looked for.
+#[test]
+fn a_change_to_a_conversation_leaves_the_draft_in_it_alone() {
+    for provider in [ProviderKind::Gmail, ProviderKind::Outlook] {
+        let db = Database::open_in_memory().unwrap();
+        let account = own_account(&db, "cloud", provider.clone(), AuthMethod::Oauth);
+        let a = &account.id;
+        let projects = db.upsert_folder(a, "Projects", "projects", "label", None, 20).unwrap();
+        let thread = db.upsert_message(cloud_letter(a, "inbox", "question", None)).unwrap();
+        assert_eq!(db.upsert_message(cloud_letter(a, "drafts", "reply", Some("question"))).unwrap(), thread);
+        let named = |ops: Vec<PendingOp>| ops.iter().flat_map(|op| payload_of(op).provider_msg_ids).collect::<Vec<_>>();
+        for action in ["read", "star", "unstar", "archive", "unarchive"] {
+            assert_eq!(named(act(&db, &thread, action)), ["question"], "{provider:?}: {action}");
+        }
+        let moved = ThreadMutationRequest {
+            thread_ids: vec![thread.clone()], action: "move".into(), target_folder_id: Some(projects.clone()), snooze_until: None,
+        };
+        assert_eq!(named(db.mutate_threads(&moved).unwrap()), ["question"], "{provider:?}");
+        assert!(listed(&db, a, "inbox", None).is_empty(), "{provider:?}");
+        assert_eq!(listed(&db, a, "label", Some(&projects)), [thread.clone()], "{provider:?}");
+        assert_eq!(listed(&db, a, "drafts", None), [thread.clone()], "{provider:?}");
+        assert_eq!(db.get_thread_detail(&thread).unwrap().unwrap().summary.folder_id, projects, "{provider:?}");
+
+        // Where the draft itself is unread or starred, and where it is all there is, it is meant too.
+        let mut unread = cloud_letter(a, "drafts", "unread", Some("question"));
+        (unread.is_unread, unread.is_starred) = (true, true);
+        assert_eq!(db.upsert_message(unread).unwrap(), thread);
+        for action in ["read", "unstar"] {
+            assert!(named(act(&db, &thread, action)).contains(&"unread".to_owned()), "{provider:?}: {action}");
+        }
+        let alone = db.upsert_message(cloud_letter(a, "drafts", "alone", None)).unwrap();
+        assert_eq!(named(act(&db, &alone, "star")), ["alone"], "{provider:?}");
+    }
+}
+
+/// Gmail keeps every earlier version of a draft in the Trash, where nobody put it.
+#[test]
+fn earlier_versions_of_a_draft_do_not_come_back_with_their_conversation() {
+    let db = Database::open_in_memory().unwrap();
+    let account = own_account(&db, "cloud", ProviderKind::Gmail, AuthMethod::Oauth);
+    let a = &account.id;
+    let named = |ops: Vec<PendingOp>| ops.iter().flat_map(|op| payload_of(op).provider_msg_ids).collect::<Vec<_>>();
+    let thread = db.upsert_message(cloud_letter(a, "inbox", "question", None)).unwrap();
+    let mut earlier = cloud_letter(a, "drafts", "earlier", Some("question"));
+    earlier.is_trash = true;
+    assert_eq!(db.upsert_message(earlier).unwrap(), thread);
+    act(&db, &thread, "trash");
+    assert_eq!(named(act(&db, &thread, "restore")), ["question"]);
+    assert_eq!(listed(&db, a, "inbox", None), [thread]);
+    assert!(listed(&db, a, "drafts", None).is_empty());
+
+    // One that was thrown away comes back like any other letter.
+    let alone = db.upsert_message(cloud_letter(a, "drafts", "alone", None)).unwrap();
+    act(&db, &alone, "trash");
+    assert_eq!(named(act(&db, &alone, "restore")), ["alone"]);
+    assert_eq!(listed(&db, a, "drafts", None), [alone]);
+}
+
+/// What is in a folder for drafts is a draft even without a mark, so it matters what a folder is
+/// taken for.
+#[test]
+fn a_folder_is_read_again_when_it_turns_out_to_be_for_drafts() {
+    let db = Database::open_in_memory().unwrap();
+    let a = own_account(&db, "named", ProviderKind::CustomImap, AuthMethod::Password).id;
+    let folder = db.upsert_folder(&a, "Entwürfe", "Entw&APw-rfe", "label", None, 12).unwrap();
+    let snapshot = format!("imap_snapshot:{folder}");
+    for (role, kept) in [("label", true), ("drafts", false), ("drafts", true), ("label", false)] {
+        db.set_sync_cursor(&a, &snapshot, "read").unwrap();
+        db.upsert_folder(&a, "Entwürfe", "Entw&APw-rfe", role, None, 12).unwrap();
+        assert_eq!(db.get_sync_cursor(&a, &snapshot).unwrap().is_some(), kept, "{role}");
+    }
+}
+
 /// Whole sync rounds against a small IMAP server in memory. Like a real one it keeps folders,
 /// numbers and flags. It can keep mail the way Gmail does, and it can lose the connection at any
 /// command.
@@ -11415,6 +11542,13 @@ mod imap_rounds {
             self.server.lock().unwrap().subjects(folder)
         }
 
+        /// The same, in the order of the alphabet.
+        fn all_there(&self, folder: &str) -> Vec<String> {
+            let mut subjects = self.there(folder);
+            subjects.sort();
+            subjects
+        }
+
         fn label(&self) -> String {
             self.db.list_folders(Some(&self.a.id)).unwrap().into_iter().find(|f| f.name == "Projects").unwrap().id
         }
@@ -11427,6 +11561,16 @@ mod imap_rounds {
         /// What a list here shows.
         fn here(&self, role: &str) -> Vec<String> {
             self.rows(role).into_iter().map(|thread| thread.subject).collect()
+        }
+
+        /// The letters in the one conversation that a list here shows, in the order of the alphabet.
+        fn letters(&self, role: &str) -> Vec<String> {
+            let rows = self.rows(role);
+            assert_eq!(rows.len(), 1, "{role}");
+            let detail = self.db.get_thread_detail(&rows[0].id).unwrap().unwrap();
+            let mut subjects: Vec<_> = detail.messages.into_iter().map(|message| message.subject).collect();
+            subjects.sort();
+            subjects
         }
 
         fn count(&self, role: &str) -> i64 {
@@ -11953,6 +12097,222 @@ mod imap_rounds {
             assert_eq!(mailbox.here("archive"), ["later"], "{folder}");
             assert_eq!(mailbox.there("Archive"), ["later"], "{folder}");
             mailbox.assert_settled(folder);
+        }
+    }
+
+    /// A conversation can have letters in several places, and one of them where it is to go. In
+    /// Gmail the same letter is in several places, too, and goes from all of them at once.
+    #[tokio::test]
+    async fn a_conversation_moves_as_a_whole_from_wherever_its_letters_are() {
+        for gmail in [false, true] {
+            let (archive, trash) = if gmail { (ALL_MAIL, GMAIL_TRASH) } else { ("Archive", "Trash") };
+            for elsewhere in [archive, "Projects"] {
+                for (action, folder) in [("trash", trash), ("archive", archive)] {
+                    let what = format!("gmail {gmail}, {elsewhere}, {action}");
+                    let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+                    mailbox.put(elsewhere, letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+                    let answer = letter("a@example.invalid", "lin@example.invalid", "answer", Some("q@example.invalid"));
+                    mailbox.put("INBOX", answer, &[]);
+                    mailbox.settle().await;
+                    mailbox.change(&mailbox.rows("inbox")[0].id, "moveToInbox", None);
+                    mailbox.settle().await;
+                    assert_eq!(mailbox.all_there("INBOX"), ["answer", "question"], "{what}");
+                    mailbox.change(&mailbox.rows("inbox")[0].id, action, None);
+                    mailbox.settle().await;
+                    assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                    assert_eq!(mailbox.all_there(folder), ["answer", "question"], "{what}");
+                    assert_eq!(mailbox.letters(if folder == trash { "trash" } else { "archive" }), ["answer", "question"], "{what}");
+                    mailbox.assert_settled(&what);
+                }
+            }
+        }
+        for (action, folder, role) in [
+            ("archive", ALL_MAIL, "archive"), ("trash", GMAIL_TRASH, "trash"), ("spam", GMAIL_SPAM, "spam"), ("move", "Projects", "label"),
+        ] {
+            let mailbox = Mailbox::gmail();
+            mailbox.put("INBOX", letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+            let answer = letter("a@example.invalid", &mailbox.a.email, "answer", Some("q@example.invalid"));
+            mailbox.put(GMAIL_SENT, answer, &["\\Seen"]);
+            mailbox.round().await.unwrap();
+            mailbox.change(&mailbox.rows("inbox")[0].id, action, (action == "move").then(|| mailbox.label()));
+            mailbox.settle().await;
+            assert!(mailbox.there("INBOX").is_empty(), "{action}");
+            assert_eq!(mailbox.all_there(folder), ["answer", "question"], "{action}");
+            assert_eq!(mailbox.letters(role), ["answer", "question"], "{action}");
+            mailbox.assert_settled(action);
+        }
+    }
+
+    /// Another program erased one of the letters a moment ago. The server moves the others and
+    /// says which ones it had.
+    #[tokio::test]
+    async fn the_rest_of_a_conversation_moves_when_one_letter_is_gone() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1 MOVE"] {
+            for (action, folder, role) in [
+                ("archive", "Archive", "archive"), ("trash", "Trash", "trash"), ("spam", "Junk", "spam"), ("move", "Projects", "label"),
+            ] {
+                let what = format!("{can}, {action}");
+                let mailbox = Mailbox::new();
+                mailbox.server.lock().unwrap().can = can;
+                mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+                for (id, subject) in [("2@example.invalid", "second"), ("3@example.invalid", "third")] {
+                    mailbox.put("INBOX", letter(id, "lin@example.invalid", subject, Some("1@example.invalid")), &["\\Seen"]);
+                }
+                mailbox.round().await.unwrap();
+                mailbox.server.lock().unwrap().folders.get_mut("INBOX").unwrap().mail.retain(|letter| letter.uid != 2);
+                mailbox.change(&mailbox.rows("inbox")[0].id, action, (action == "move").then(|| mailbox.label()));
+                mailbox.settle().await;
+                assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                assert_eq!(mailbox.all_there(folder), ["first", "third"], "{what}");
+                assert_eq!(mailbox.letters(role), ["first", "third"], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+    }
+
+    /// Another program took one letter away, and here the conversation is filed and brought back
+    /// before the server has answered. The way back does not wait for the letter that is gone.
+    #[tokio::test]
+    async fn a_letter_that_is_gone_does_not_hold_up_the_next_change() {
+        for can in ["IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS"] {
+            for (action, folder, left) in [
+                ("archive", "INBOX", "second"), ("archive", "Sent", "answer"), ("trash", "INBOX", "second"),
+                ("trash", "Sent", "answer"), ("spam", "INBOX", "second"), ("spam", "Sent", "answer"),
+            ] {
+                let what = format!("{can}, {action}, {left} is gone");
+                let mailbox = Mailbox::new();
+                mailbox.server.lock().unwrap().can = can;
+                mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+                mailbox.put("INBOX", letter("2@example.invalid", "lin@example.invalid", "second", Some("1@example.invalid")), &["\\Seen"]);
+                mailbox.put("Sent", letter("3@example.invalid", "rounds@example.invalid", "answer", Some("1@example.invalid")), &["\\Seen"]);
+                mailbox.settle().await;
+                let thread = mailbox.rows("inbox").remove(0);
+                {
+                    let mut server = mailbox.server.lock().unwrap();
+                    let uid = server.folders[folder].mail.iter().find(|l| subject(&l.raw) == left).unwrap().uid;
+                    server.transfer(folder, &uid.to_string(), "Projects", true);
+                }
+                mailbox.change(&thread.id, action, None);
+                let (back, target) = way_back(action, &thread);
+                mailbox.change(&thread.id, back, target);
+                mailbox.settle().await;
+                let inbox = if left == "second" { vec!["first"] } else { vec!["first", "second"] };
+                assert_eq!(mailbox.all_there("INBOX"), inbox, "{what}");
+                assert_eq!(mailbox.there("Sent"), if left == "answer" { vec![] } else { vec!["answer"] }, "{what}");
+                assert_eq!(mailbox.there("Projects"), [left], "{what}");
+                assert_eq!(mailbox.letters("inbox"), ["answer", "first", "second"], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_reply_stays_in_drafts_when_its_conversation_is_put_away() {
+        for gmail in [false, true] {
+            let drafts = if gmail { GMAIL_DRAFTS } else { "Drafts" };
+            for (action, role) in [("archive", "archive"), ("move", "label"), ("trash", "trash")] {
+                let what = format!("gmail {gmail}, {action}");
+                let mailbox = if gmail { Mailbox::gmail() } else { Mailbox::new() };
+                mailbox.put("INBOX", letter("q@example.invalid", "lin@example.invalid", "question", None), &["\\Seen"]);
+                mailbox.round().await.unwrap();
+                let thread = mailbox.rows("inbox").remove(0);
+                let draft = reply_draft(&mailbox.db, &mailbox.a.id, &thread.id, "<q@example.invalid>");
+                mailbox.settle().await;
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+                mailbox.settle().await;
+                assert!(mailbox.there("INBOX").is_empty(), "{what}");
+                assert_eq!(mailbox.rows(role).len(), 1, "{what}");
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                assert_eq!(mailbox.drafts(), [("report".to_owned(), draft.clone())], "{what}");
+                let (back, folder) = way_back(action, &thread);
+                mailbox.change(&thread.id, back, folder);
+                mailbox.settle().await;
+                assert_eq!(mailbox.there("INBOX"), ["question"], "{what}");
+                assert_eq!(mailbox.there(drafts), ["report"], "{what}");
+                assert_eq!(mailbox.drafts(), [("report".to_owned(), draft)], "{what}");
+                mailbox.assert_settled(&what);
+            }
+        }
+        // A draft that answers nothing is the whole conversation.
+        let mailbox = Mailbox::new();
+        mailbox.save(&mut mailbox.letter(""), "alone");
+        mailbox.settle().await;
+        mailbox.change(&mailbox.rows("drafts")[0].id, "move", Some(mailbox.label()));
+        mailbox.settle().await;
+        assert_eq!((mailbox.there("Drafts"), mailbox.there("Projects")), (vec![], vec!["alone".to_owned()]));
+        mailbox.assert_settled("alone");
+    }
+
+    #[tokio::test]
+    async fn what_was_thrown_away_before_stays_there_when_the_rest_is_put_away() {
+        for (action, folder, role) in [("archive", "Archive", "archive"), ("move", "Projects", "label"), ("spam", "Junk", "spam")] {
+            let mailbox = Mailbox::new();
+            mailbox.put("INBOX", letter("1@example.invalid", "lin@example.invalid", "first", None), &["\\Seen"]);
+            for (folder, id, subject) in [("INBOX", "2@example.invalid", "second"), ("Trash", "3@example.invalid", "unwanted")] {
+                mailbox.put(folder, letter(id, "lin@example.invalid", subject, Some("1@example.invalid")), &["\\Seen"]);
+            }
+            mailbox.round().await.unwrap();
+            let thread = mailbox.rows("inbox").remove(0);
+            mailbox.change(&thread.id, action, (action == "move").then(|| mailbox.label()));
+            mailbox.settle().await;
+            assert_eq!(mailbox.all_there(folder), ["first", "second"], "{action}");
+            assert_eq!(mailbox.there("Trash"), ["unwanted"], "{action}");
+            assert_eq!(mailbox.rows(role).len(), 1, "{action}");
+            // All of it goes when the conversation itself is thrown away.
+            mailbox.change(&mailbox.rows(role)[0].id, "trash", None);
+            mailbox.settle().await;
+            assert_eq!(mailbox.all_there("Trash"), ["first", "second", "unwanted"], "{action}");
+            mailbox.assert_settled(action);
+        }
+    }
+
+    /// Some letters arrive with the mark that the draft had in the mailbox of their sender.
+    #[tokio::test]
+    async fn a_letter_in_the_inbox_or_in_sent_is_no_draft_whatever_its_mark() {
+        let mailbox = Mailbox::new();
+        for (folder, subject) in [("INBOX", "received"), ("Sent", "sent"), ("Projects", "begun"), ("Drafts", "unmarked")] {
+            let id = format!("{subject}@example.invalid");
+            let mark: &[&str] = if folder == "Drafts" { &[] } else { &["\\Draft"] };
+            mailbox.put(folder, letter(&id, &id, subject, None), mark);
+        }
+        for what in ["when it arrives", "and later on"] {
+            mailbox.round().await.unwrap();
+            assert_eq!((mailbox.here("inbox"), mailbox.here("sent")), (vec!["received".to_owned()], vec!["sent".to_owned()]), "{what}");
+            let mut drafts = mailbox.here("drafts");
+            drafts.sort();
+            assert_eq!(drafts, ["begun", "unmarked"], "{what}");
+            // Read somewhere else: the marks come once more.
+            for folder in mailbox.server.lock().unwrap().folders.values_mut() {
+                folder.mail.iter_mut().for_each(|letter| drop(letter.flags.insert("\\Seen".into())));
+            }
+        }
+    }
+
+    /// Not every server says which folder is for drafts, and some name it in another language.
+    #[tokio::test]
+    async fn a_draft_goes_to_the_folder_for_drafts_in_any_language() {
+        for (name, known) in [("Entw&APw-rfe", true), ("&g0l6P1k5-", true), ("Bozze", true), ("Ideas", false)] {
+            let mailbox = Mailbox::new();
+            {
+                let mut server = mailbox.server.lock().unwrap();
+                let drafts = server.folders.remove("Drafts").unwrap();
+                server.folders.insert(name.into(), drafts);
+                server.folders.values_mut().for_each(|folder| folder.attr = "");
+            }
+            mailbox.put(name, letter("w@example.invalid", &mailbox.a.email, "begun elsewhere", None), &[]);
+            mailbox.save(&mut mailbox.letter(""), "begun here");
+            mailbox.settle().await;
+            let (there, here): (&[&str], &[&str]) = if known {
+                (&["begun elsewhere", "begun here"], &["begun elsewhere", "begun here"])
+            } else {
+                (&["begun elsewhere"], &["begun here"])
+            };
+            assert_eq!(mailbox.all_there(name), there, "{name}");
+            let mut drafts = mailbox.here("drafts");
+            drafts.sort();
+            assert_eq!(drafts, here, "{name}");
+            assert_eq!(mailbox.server.lock().unwrap().sent("CREATE") > 0, !known, "{name}");
         }
     }
 }

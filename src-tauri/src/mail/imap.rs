@@ -651,7 +651,7 @@ async fn sync_folder(
                 continue;
             }
             let mut status = row.status;
-            status.2 |= folder.role == "drafts";
+            status.2 = is_draft_in(folder.role, status.2);
             if window.is_some_and(|window| !window.includes(row.arrival)) {
                 outside.insert(uid);
             }
@@ -871,11 +871,21 @@ async fn fetch_and_store_sequence(
     Ok(reused + stored.len())
 }
 
+/// Whether a letter in a folder of this role is a draft. What is in the Inbox or in Sent is a
+/// letter, even when it still carries the mark of the draft it once was.
+fn is_draft_in(role: &str, marked: bool) -> bool {
+    match role {
+        "drafts" => true,
+        "inbox" | "sent" => false,
+        _ => marked,
+    }
+}
+
 fn apply_imap_location_flags(input: &mut crate::db::UpsertMessageInput, role: &str, status: FlagState) {
     input.is_unread = status.0;
     input.is_starred = status.1;
     input.is_answered = status.3;
-    input.is_draft = status.2 || role == "drafts";
+    input.is_draft = is_draft_in(role, status.2);
     input.is_sent = role == "sent";
     input.is_trash = role == "trash";
     input.is_spam = role == "spam";
@@ -1038,6 +1048,11 @@ pub(crate) struct MoveReceipt {
     pub next: u32,
     // Original queue coordinates -> server-assigned UIDVALIDITY and UID.
     pub mapped: std::collections::HashMap<(String, i64), (u32, u32)>,
+    /// Original queue coordinates of letters that were where they belong already.
+    pub in_place: std::collections::HashSet<(String, i64)>,
+    /// Original queue coordinates of letters that the server had no more: another program took
+    /// them away.
+    pub gone: std::collections::HashSet<(String, i64)>,
 }
 
 pub(crate) struct MovedCopy {
@@ -1088,8 +1103,9 @@ async fn destination_boundary(
     Ok(receipt)
 }
 
-// COPYUID can be tagged (COPY) or untagged (MOVE). Bound range expansion by
-// the request size and reject partial, duplicate or unrelated mappings.
+// COPYUID can be tagged (COPY) or untagged (MOVE). It names what was really there to move, which
+// may be less than was asked for. Bound range expansion by the request size and reject
+// contradictory or unrelated mappings.
 fn expand_uids(set: &[imap_proto::rfc4315::UidSetMember], limit: usize) -> Option<Vec<u32>> {
     use imap_proto::rfc4315::UidSetMember::{Uid, UidRange};
     let mut result = Vec::new();
@@ -1100,7 +1116,7 @@ fn expand_uids(set: &[imap_proto::rfc4315::UidSetMember], limit: usize) -> Optio
         }
         if result.len() > limit { return None; }
     }
-    (result.len() == limit && !result.contains(&0)).then_some(result)
+    (!result.contains(&0)).then_some(result)
 }
 
 type CopyUids = std::collections::HashMap<u32, (u32, u32)>;
@@ -1115,6 +1131,7 @@ async fn move_uids(
     let query = format!("UID {command} {uid_set} {}", quoted_mailbox(destination)?);
     let requested: std::collections::HashSet<u32> = uid_set.split(',').filter_map(|uid| uid.parse().ok()).collect();
     let mut mapped = CopyUids::new();
+    let mut taken = std::collections::HashSet::new();
     let mut invalid = false;
     let ok = checked_mail_command(session, &query, |response| {
         let outcome = match response {
@@ -1127,18 +1144,32 @@ async fn move_uids(
             invalid = true;
             return;
         };
-        let mut seen = std::collections::HashSet::new();
+        if *epoch == 0 || from.len() != to.len() {
+            invalid = true;
+            return;
+        }
         for (src, dst) in from.into_iter().zip(to) {
-            if *epoch == 0 || !requested.contains(&src) || !seen.insert(dst) || mapped.insert(src, (*epoch, dst)).is_some() {
+            // The same answer twice, untagged and tagged, says nothing new.
+            if mapped.get(&src) == Some(&(*epoch, dst)) {
+                continue;
+            }
+            if !requested.contains(&src) || !taken.insert(dst) || mapped.insert(src, (*epoch, dst)).is_some() {
                 invalid = true;
             }
         }
     }).await?;
     if !ok || invalid { return Err(MOVE_OUTCOME_UNKNOWN.into()); }
     if matches!(mode, MoveMode::CopyWithUidPlus) {
-        session.run_command_and_check_ok(&format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)"))
+        // Only what has its copy may go here.
+        let copied = if mapped.is_empty() {
+            uid_set.to_owned()
+        } else {
+            let copied: std::collections::BTreeSet<_> = mapped.keys().collect();
+            copied.into_iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+        };
+        session.run_command_and_check_ok(&format!("UID STORE {copied} +FLAGS.SILENT (\\Deleted)"))
             .await.map_err(|e| e.to_string())?;
-        session.run_command_and_check_ok(&format!("UID EXPUNGE {uid_set}"))
+        session.run_command_and_check_ok(&format!("UID EXPUNGE {copied}"))
             .await.map_err(|e| e.to_string())?;
     }
     Ok(mapped)
@@ -1340,7 +1371,9 @@ pub(crate) async fn apply_imap_action(
     // Mail restored before a sync has read it in the Trash (or taken back out of the archive
     // before it was read there) is still listed in the folder it came from, under a number the
     // server no longer uses.
-    let mut not_yet_read_there = false;
+    let mut not_yet_read_there = Vec::new();
+    let mut in_place = std::collections::HashSet::new();
+    let mut unmoved = Vec::new();
     for (folder, uids) in by_folder {
         // Marking a run of messages read (or starred) queues one operation per conversation,
         // usually all in the same folder. The folder selected for the previous flag change
@@ -1382,13 +1415,16 @@ pub(crate) async fn apply_imap_action(
                         return Err(MOVED_UID_PENDING.into());
                     }
                 }
+                let mut elsewhere = Vec::new();
                 // Without Message-IDs there is nothing to look for (operations queued before
                 // they were noted). Mail that never left the folder is where it should be.
                 if matches!(action, "unarchive" | "notSpam") && !payload.rfc_message_ids.is_empty() {
                     let missing = if action == "notSpam" { "无法确认邮件是否已移入垃圾邮件" } else { ARCHIVED_NOT_FOUND };
                     let here = checked_uid_search(session, &format!("UID {uid_set}")).await?.ok_or(missing)?;
-                    not_yet_read_there |= !uids.iter().all(|uid| u32::try_from(*uid).is_ok_and(|uid| here.contains(&uid)));
+                    elsewhere.extend(uids.iter().copied().filter(|uid| !u32::try_from(*uid).is_ok_and(|uid| here.contains(&uid))));
                 }
+                in_place.extend(uids.iter().filter(|uid| !elsewhere.contains(uid)).map(|uid| (folder.clone(), *uid)));
+                not_yet_read_there.extend(elsewhere.into_iter().map(|uid| (folder.clone(), uid)));
                 continue;
             }
             // A disconnect or restart after the first write cannot safely be replayed.
@@ -1399,15 +1435,29 @@ pub(crate) async fn apply_imap_action(
                 }
             }
             *move_started = true;
-            for (uid, mapped) in move_uids(session, &uid_set, destination, mode).await? {
-                let key = (folder.clone(), i64::from(uid));
-                moves.receipt.mapped.insert(originals.remove(&key).unwrap_or(key), mapped);
+            let mapped = move_uids(session, &uid_set, destination, mode).await?;
+            // In Gmail a message that is missing under one label was moved with another one.
+            let shared = db.lists_moved_mail_already(account_id, &folder)?;
+            for uid in uids {
+                let key = (folder.clone(), uid);
+                let target = u32::try_from(uid).ok().and_then(|uid| mapped.get(&uid));
+                let original = originals.remove(&key).unwrap_or(key);
+                if let Some(target) = target {
+                    moves.receipt.mapped.insert(original, *target);
+                } else if !shared {
+                    unmoved.push(original);
+                }
             }
         }
     }
     // An owned name: the folder list the search reads next is part of the same context.
-    if let (true, Some(destination), Some(mode)) = (not_yet_read_there, destination.map(str::to_owned), mode) {
-        restore_by_message_id(session, db, account_id, op_id, payload, &destination, mode, moves, move_started).await?;
+    if let (false, Some(destination), Some(mode)) = (not_yet_read_there.is_empty(), destination.map(str::to_owned), mode) {
+        restore_by_message_id(session, db, account_id, op_id, payload, &not_yet_read_there, &destination, mode, moves, move_started).await?;
+    }
+    moves.receipt.in_place = in_place;
+    // A server that tells new numbers tells one for every letter it had.
+    if !moves.receipt.mapped.is_empty() {
+        moves.receipt.gone.extend(unmoved);
     }
     Ok(())
 }
@@ -1428,7 +1478,8 @@ fn same_mailbox(a: &str, b: &str) -> bool {
 }
 
 /// Finds mail in the Trash (or, taken back out of the archive, there) by its Message-ID and
-/// moves it to the destination only when there is a unique match.
+/// moves it to the destination only when there is a unique match. `wanted` are the letters that
+/// are not at the destination yet.
 #[allow(clippy::too_many_arguments)]
 async fn restore_by_message_id(
     session: &mut ImapSession,
@@ -1436,6 +1487,7 @@ async fn restore_by_message_id(
     account_id: &str,
     op_id: &str,
     payload: &MutationOpPayload,
+    wanted: &[(String, i64)],
     destination: &str,
     mode: MoveMode,
     moves: &mut ImapMoveContext,
@@ -1467,8 +1519,15 @@ async fn restore_by_message_id(
     }
     let min_uid = u32::try_from(next).map_err(|_| CHANGED_FOLDER)?;
     let shared = db.lists_moved_mail_already(account_id, destination)?;
-    let copies = payload.rfc_message_ids.iter().map(|id| MovedCopy {
-        id: id.clone(), epoch, min_uid, uid: 0, handoff: None, ambiguous: false, shared,
+    // Letters without a Message-ID have no place in that list, and then nobody can tell which
+    // of the others is which.
+    let named = payload.rfc_message_ids.len() == payload.remote_uids.len();
+    let letters = payload.rfc_message_ids.iter().enumerate()
+        .map(|(n, id)| (id, if named { payload.remote_uids.get(n) } else { None }))
+        .filter(|(_, letter)| letter.is_none_or(|letter| wanted.contains(letter)))
+        .collect::<Vec<_>>();
+    let copies = letters.iter().map(|(id, _)| MovedCopy {
+        id: (*id).clone(), epoch, min_uid, uid: 0, handoff: None, ambiguous: false, shared,
     }).collect::<Vec<_>>();
     let found = find_moved_uids(session, db, &copies.iter().collect::<Vec<_>>(), epoch, missing).await?;
     if found.is_empty() {
@@ -1485,9 +1544,9 @@ async fn restore_by_message_id(
     let uid_set = found.iter().collect::<std::collections::BTreeSet<_>>().into_iter()
         .map(u32::to_string).collect::<Vec<_>>().join(",");
     let mapped = move_uids(session, &uid_set, destination, mode).await?;
-    for (original, uid) in payload.remote_uids.iter().zip(found) {
-        if let Some(target) = mapped.get(&uid) {
-            moves.receipt.mapped.insert(original.clone(), *target);
+    for ((_, letter), uid) in letters.iter().zip(found) {
+        if let (Some(letter), Some(target)) = (letter, mapped.get(&uid)) {
+            moves.receipt.mapped.insert((*letter).clone(), *target);
         }
     }
     Ok(())
@@ -1757,6 +1816,18 @@ impl RemoteFolder {
         parts.map_or((None, name), |(parent, leaf)| (Some(parent), leaf))
     }
 
+    /// Whether mail software in some language gives the folder for drafts this name.
+    fn is_named_for_drafts(&self) -> bool {
+        let (parent, leaf) = self.archive_parts();
+        infer_folder_role(&self.decoded_name, &[]) == "drafts"
+            || parent.is_none_or(|parent| parent.eq_ignore_ascii_case("INBOX"))
+                && matches!(leaf.to_lowercase().as_str(),
+                    "草稿夹" | "草稿夾" | "下書き" | "임시보관함" | "임시 보관함" | "entwürfe" | "brouillons" | "borradores"
+                    | "bozze" | "rascunhos" | "concepten" | "kladder" | "utkast" | "luonnokset" | "kopie robocze"
+                    | "wersje robocze" | "robocze" | "koncepty" | "rozepsané" | "piszkozatok" | "ciorne" | "taslaklar"
+                    | "πρόχειρα" | "черновики" | "чернетки" | "thư nháp")
+    }
+
     fn qq_root(name: &str) -> bool {
         matches!(name.to_ascii_lowercase().as_str(),
             "其他文件夹" | "其它文件夹" | "我的文件夹" | "其他資料夾" | "其它資料夾" | "我的資料夾"
@@ -1941,7 +2012,7 @@ pub(super) struct DraftsFolder {
 /// `None` when the server lists no folder for drafts, or several of which none is marked.
 pub(super) async fn drafts_folder(session: &mut ImapSession, db: &Database, account: &str) -> Result<Option<DraftsFolder>, String> {
     let mut folders = list_remote_folders(session).await?;
-    if !folders.iter().any(|f| f.role == "drafts" || infer_folder_role(&f.decoded_name, &[]) == "drafts") {
+    if !folders.iter().any(|f| f.role == "drafts" || f.is_named_for_drafts()) {
         // New IMAP mailboxes may contain only INBOX. Re-list even if a second
         // client raced CREATE, and only use a confirmed Drafts folder.
         let _ = session.create("Drafts").await;
@@ -2442,6 +2513,13 @@ fn resolve_folder_roles(folders: &mut [RemoteFolder]) {
             }
         }
     }
+    // A server that does not say which folder is for drafts can name it in its own language.
+    if !folders.iter().any(|folder| folder.role == "drafts") {
+        let mut named = folders.iter_mut().filter(|folder| folder.role == "label" && folder.is_named_for_drafts());
+        if let (Some(folder), None) = (named.next(), named.next()) {
+            folder.role = "drafts";
+        }
+    }
 }
 
 fn server_folder_role(remote_name: &str, attrs: &[NameAttribute<'_>]) -> Option<&'static str> {
@@ -2578,6 +2656,20 @@ mod tests {
         ];
         resolve_folder_roles(&mut folders);
         assert_eq!(folders.map(|folder| folder.role), ["label", "trash", "label", "label"]);
+        // The folder for drafts, where nothing says which one it is.
+        for (names, roles) in [
+            (["INBOX", "Entwürfe"], ["inbox", "drafts"]),
+            (["INBOX/Brouillons", "Projects/Bozze"], ["drafts", "label"]),
+            (["Drafts", "Entwürfe"], ["drafts", "label"]),
+            (["Borradores", "Rascunhos"], ["label", "label"]),
+        ] {
+            let mut folders = names.map(|name| remote_folder(name, &[]));
+            resolve_folder_roles(&mut folders);
+            assert_eq!(folders.map(|folder| folder.role), roles, "{names:?}");
+        }
+        let mut folders = [remote_folder("Entwürfe", &[]), remote_folder("Unsent", &[NameAttribute::Drafts])];
+        resolve_folder_roles(&mut folders);
+        assert_eq!(folders.map(|folder| folder.role), ["label", "drafts"]);
     }
 
     async fn folder_session(
