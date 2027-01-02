@@ -69,7 +69,7 @@ Signing in on Linux requires a desktop Secret Service such as GNOME Keyring.
 
 ## Data and privacy
 
-Waftmail stores its mail index and drafts in a local database. The operating system protects account credentials and service keys. Mail sync connects directly to your email provider. When you enable translation or AI features, those requests go to the service you configured.
+Waftmail stores its mail index and drafts in a local database. The operating system protects account credentials and service keys. Mail and drafts sync directly with your email provider. When you enable translation or AI features, those requests go to the service you configured.
 
 ## Run from source
 

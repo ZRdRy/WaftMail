@@ -42,7 +42,7 @@ struct AboutPage: View {
 
     private var privacy: Text {
         Text("""
-            下载的邮件和草稿只存在这台手机上。密码和密钥也一样，打开 iCloud 同步后，它们会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。
+            下载的邮件、密码和密钥只存在这台手机上，草稿还会同步到你的邮箱。打开 iCloud 同步后，密码和密钥会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。
             你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。
             """)
     }

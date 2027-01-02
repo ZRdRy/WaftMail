@@ -6113,7 +6113,7 @@
         }
       }
     },
-    "下载的邮件和草稿只存在这台手机上。密码和密钥也一样，打开 iCloud 同步后，它们会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。" : {
+    "下载的邮件、密码和密钥只存在这台手机上，草稿还会同步到你的邮箱。打开 iCloud 同步后，密码和密钥会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。" : {
       "localizations" : {
         "zh-Hans" : {
           "variations" : {
@@ -6121,13 +6121,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "下载的邮件和草稿只存在这台 iPad 上。密码和密钥也一样，打开 iCloud 同步后，它们会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。"
+                  "value" : "下载的邮件、密码和密钥只存在这台 iPad 上，草稿还会同步到你的邮箱。打开 iCloud 同步后，密码和密钥会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "下载的邮件和草稿只存在这台手机上。密码和密钥也一样，打开 iCloud 同步后，它们会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。"
+                  "value" : "下载的邮件、密码和密钥只存在这台手机上，草稿还会同步到你的邮箱。打开 iCloud 同步后，密码和密钥会加密存进你自己的 iCloud。Waft 没有自己的服务器，也不收集使用数据。更新通过 App Store 进行。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。"
                 }
               }
             }
@@ -6139,13 +6139,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Downloaded mail and drafts stay on this iPad. So do passwords and keys: only if you turn on iCloud sync are they also stored in your own iCloud, encrypted. Waft has no servers and collects no usage data. Updates come through the App Store.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose."
+                  "value" : "Downloaded mail, passwords and keys stay on this iPad. Drafts also sync with your mailbox. If you turn on iCloud sync, passwords and keys are also stored in your own iCloud, encrypted. Waft has no servers and collects no usage data. Updates come through the App Store.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Downloaded mail and drafts stay on this iPhone. So do passwords and keys: only if you turn on iCloud sync are they also stored in your own iCloud, encrypted. Waft has no servers and collects no usage data. Updates come through the App Store.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose."
+                  "value" : "Downloaded mail, passwords and keys stay on this iPhone. Drafts also sync with your mailbox. If you turn on iCloud sync, passwords and keys are also stored in your own iCloud, encrypted. Waft has no servers and collects no usage data. Updates come through the App Store.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose."
                 }
               }
             }
@@ -6157,13 +6157,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "下載的郵件和草稿只存在這台 iPad 上。密碼和金鑰也一樣，開啟 iCloud 同步後，它們會加密存進你自己的 iCloud。Waft 沒有伺服器，也不收集使用資料。更新透過 App Store 進行。\n你開啟的 AI、翻譯和自動分類，會把要處理的內容傳給你選的那家服務。"
+                  "value" : "下載的郵件、密碼和金鑰只存在這台 iPad 上，草稿還會同步到你的信箱。開啟 iCloud 同步後，密碼和金鑰會加密存進你自己的 iCloud。Waft 沒有伺服器，也不收集使用資料。更新透過 App Store 進行。\n你開啟的 AI、翻譯和自動分類，會把要處理的內容傳給你選的那家服務。"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "下載的郵件和草稿只存在這支 iPhone 上。密碼和金鑰也一樣，開啟 iCloud 同步後，它們會加密存進你自己的 iCloud。Waft 沒有伺服器，也不收集使用資料。更新透過 App Store 進行。\n你開啟的 AI、翻譯和自動分類，會把要處理的內容傳給你選的那家服務。"
+                  "value" : "下載的郵件、密碼和金鑰只存在這支 iPhone 上，草稿還會同步到你的信箱。開啟 iCloud 同步後，密碼和金鑰會加密存進你自己的 iCloud。Waft 沒有伺服器，也不收集使用資料。更新透過 App Store 進行。\n你開啟的 AI、翻譯和自動分類，會把要處理的內容傳給你選的那家服務。"
                 }
               }
             }
@@ -6175,13 +6175,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "ダウンロードしたメールと下書きは、この iPad にのみ保存されます。パスワードとキーも同じですが、iCloud 同期をオンにすると、暗号化して自分の iCloud にも保存されます。Waft には独自のサーバーがなく、利用データも収集しません。アップデートは App Store から行います。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。"
+                  "value" : "ダウンロードしたメール、パスワード、キーは、この iPad にのみ保存されます。下書きはメールボックスとも同期されます。iCloud 同期をオンにすると、パスワードとキーは暗号化して自分の iCloud にも保存されます。Waft には独自のサーバーがなく、利用データも収集しません。アップデートは App Store から行います。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "ダウンロードしたメールと下書きは、この iPhone にのみ保存されます。パスワードとキーも同じですが、iCloud 同期をオンにすると、暗号化して自分の iCloud にも保存されます。Waft には独自のサーバーがなく、利用データも収集しません。アップデートは App Store から行います。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。"
+                  "value" : "ダウンロードしたメール、パスワード、キーは、この iPhone にのみ保存されます。下書きはメールボックスとも同期されます。iCloud 同期をオンにすると、パスワードとキーは暗号化して自分の iCloud にも保存されます。Waft には独自のサーバーがなく、利用データも収集しません。アップデートは App Store から行います。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。"
                 }
               }
             }
@@ -6193,13 +6193,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Les messages téléchargés et les brouillons restent sur cet iPad. Les mots de passe et les clés aussi : si vous activez la synchronisation iCloud, ils sont également enregistrés, chiffrés, dans votre propre iCloud. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation. Les mises à jour passent par l’App Store.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi."
+                  "value" : "Les messages téléchargés, les mots de passe et les clés restent sur cet iPad. Les brouillons sont aussi synchronisés avec votre boîte mail. Si vous activez la synchronisation iCloud, les mots de passe et les clés sont également enregistrés, chiffrés, dans votre propre iCloud. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation. Les mises à jour passent par l’App Store.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Les messages téléchargés et les brouillons restent sur cet iPhone. Les mots de passe et les clés aussi : si vous activez la synchronisation iCloud, ils sont également enregistrés, chiffrés, dans votre propre iCloud. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation. Les mises à jour passent par l’App Store.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi."
+                  "value" : "Les messages téléchargés, les mots de passe et les clés restent sur cet iPhone. Les brouillons sont aussi synchronisés avec votre boîte mail. Si vous activez la synchronisation iCloud, les mots de passe et les clés sont également enregistrés, chiffrés, dans votre propre iCloud. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation. Les mises à jour passent par l’App Store.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi."
                 }
               }
             }
@@ -6211,13 +6211,13 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Los mensajes descargados y los borradores se guardan solo en este iPad. Las contraseñas y las claves también: si activas la sincronización con iCloud, se guardan además, cifradas, en tu propio iCloud. Waft no tiene servidor ni recopila datos de uso. Las actualizaciones llegan por el App Store.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido."
+                  "value" : "Los mensajes descargados, las contraseñas y las claves se guardan solo en este iPad. Los borradores también se sincronizan con tu buzón. Si activas la sincronización con iCloud, las contraseñas y las claves se guardan además, cifradas, en tu propio iCloud. Waft no tiene servidor ni recopila datos de uso. Las actualizaciones llegan por el App Store.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Los mensajes descargados y los borradores se guardan solo en este iPhone. Las contraseñas y las claves también: si activas la sincronización con iCloud, se guardan además, cifradas, en tu propio iCloud. Waft no tiene servidor ni recopila datos de uso. Las actualizaciones llegan por el App Store.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido."
+                  "value" : "Los mensajes descargados, las contraseñas y las claves se guardan solo en este iPhone. Los borradores también se sincronizan con tu buzón. Si activas la sincronización con iCloud, las contraseñas y las claves se guardan además, cifradas, en tu propio iCloud. Waft no tiene servidor ni recopila datos de uso. Las actualizaciones llegan por el App Store.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido."
                 }
               }
             }

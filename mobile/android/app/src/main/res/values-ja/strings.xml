@@ -291,7 +291,7 @@
     <string name="dont_open_links_or_enter_passwords">リンクを開いたり、パスワードや支払い情報を入力したりしないでください。迷惑メールへの移動をおすすめします。</string>
     <string name="dont_open_links_or_enter_passwords_2">リンクを開いたり、パスワードを入力したりしないでください。</string>
     <string name="download_eml">.eml をダウンロード</string>
-    <string name="downloaded_mail_drafts_and_keys_stay">ダウンロードしたメール、下書き、キーはこのスマートフォンにのみ保存されます。Waft には独自のサーバーがなく、利用データも収集しません。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。</string>
+    <string name="downloaded_mail_and_keys_stay_on">ダウンロードしたメールとキーはこのスマートフォンにのみ保存されます。下書きはメールボックスとも同期されます。Waft には独自のサーバーがなく、利用データも収集しません。\nAI、翻訳、自動仕分けをオンにすると、処理する内容が、選んだサービスに送信されます。</string>
     <string name="downloaded_mail_is_kept_and_you">ダウンロード済みのメールは残ります。いつでも変更できます。</string>
     <string name="draft">下書き</string>
     <string name="draft_discarded">下書きを破棄しました</string>

@@ -296,7 +296,7 @@
     <string name="dont_open_links_or_enter_passwords">Don’t open links or enter passwords or payment details. It’s best to move this message to Spam.</string>
     <string name="dont_open_links_or_enter_passwords_2">Don’t open links or enter passwords.</string>
     <string name="download_eml">Download .eml</string>
-    <string name="downloaded_mail_drafts_and_keys_stay">Downloaded mail, drafts and keys stay on this phone. Waft has no servers and collects no usage data.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose.</string>
+    <string name="downloaded_mail_and_keys_stay_on">Downloaded mail and keys stay on this phone. Drafts also sync with your mailbox. Waft has no servers and collects no usage data.\nIf you turn on AI, translation or automatic sorting, the content they need is sent to the service you choose.</string>
     <string name="downloaded_mail_is_kept_and_you">Downloaded mail is kept, and you can change this at any time.</string>
     <string name="draft">Draft</string>
     <string name="draft_discarded">Draft discarded</string>
