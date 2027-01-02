@@ -299,7 +299,7 @@
     <string name="dont_open_links_or_enter_passwords">No abras ningún enlace ni escribas contraseñas o datos de pago. Es mejor mover este mensaje a correo no deseado.</string>
     <string name="dont_open_links_or_enter_passwords_2">No abras ningún enlace ni escribas contraseñas.</string>
     <string name="download_eml">Descargar original .eml</string>
-    <string name="downloaded_mail_drafts_and_keys_stay">Los mensajes descargados, los borradores y las claves se guardan solo en este teléfono. Waft no tiene servidor ni recopila datos de uso.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido.</string>
+    <string name="downloaded_mail_and_keys_stay_on">Los mensajes descargados y las claves se guardan solo en este teléfono. Los borradores también se sincronizan con tu buzón. Waft no tiene servidor ni recopila datos de uso.\nSi activas la IA, la traducción o la clasificación automática, el contenido necesario se envía al servicio que hayas elegido.</string>
     <string name="downloaded_mail_is_kept_and_you">Los mensajes descargados se conservan. Puedes cambiarlo cuando quieras.</string>
     <string name="draft">Borrador</string>
     <string name="draft_discarded">Borrador descartado</string>

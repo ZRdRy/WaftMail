@@ -299,7 +299,7 @@
     <string name="dont_open_links_or_enter_passwords">N’ouvrez aucun lien et ne saisissez ni mot de passe ni données de paiement. Mieux vaut placer ce message dans les indésirables.</string>
     <string name="dont_open_links_or_enter_passwords_2">N’ouvrez aucun lien et ne saisissez aucun mot de passe.</string>
     <string name="download_eml">Télécharger l’original .eml</string>
-    <string name="downloaded_mail_drafts_and_keys_stay">Les messages téléchargés, les brouillons et les clés restent sur ce téléphone. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi.</string>
+    <string name="downloaded_mail_and_keys_stay_on">Les messages téléchargés et les clés restent sur ce téléphone. Les brouillons sont aussi synchronisés avec votre boîte mail. Waft n’a pas de serveur et ne collecte aucune donnée d’utilisation.\nSi vous activez l’IA, la traduction ou le tri automatique, le contenu à traiter est envoyé au service que vous avez choisi.</string>
     <string name="downloaded_mail_is_kept_and_you">Les messages téléchargés sont conservés. Vous pouvez changer d’avis à tout moment.</string>
     <string name="draft">Brouillon</string>
     <string name="draft_discarded">Brouillon supprimé</string>

@@ -291,7 +291,7 @@
     <string name="dont_open_links_or_enter_passwords">切勿点击链接，或输入密码与付款信息。建议直接移入垃圾邮件。</string>
     <string name="dont_open_links_or_enter_passwords_2">不要点链接，也不要填密码。</string>
     <string name="download_eml">下载 .eml 原件</string>
-    <string name="downloaded_mail_drafts_and_keys_stay">下载的邮件、草稿和密钥只存在这台手机上。Waft 没有自己的服务器，也不收集使用数据。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。</string>
+    <string name="downloaded_mail_and_keys_stay_on">下载的邮件和密钥只存在这台手机上，草稿还会同步到你的邮箱。Waft 没有自己的服务器，也不收集使用数据。\n你开启的 AI、翻译和自动分拣，会把要处理的内容发给你选的那家服务。</string>
     <string name="downloaded_mail_is_kept_and_you">已下载的邮件会保留，随时能改。</string>
     <string name="draft">草稿</string>
     <string name="draft_discarded">已舍弃草稿</string>

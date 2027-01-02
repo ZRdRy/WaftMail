@@ -43,7 +43,7 @@ fun AboutPage() {
     val storage = app.router.memory(Route.Settings(SettingsPage.About)) { Storage() }
     LaunchedEffect(app.mailRevision) { storage.load() }
     CellPage(str(R.string.about), beside = {
-        CellGroup(footer = str(R.string.downloaded_mail_drafts_and_keys_stay)) {
+        CellGroup(footer = str(R.string.downloaded_mail_and_keys_stay_on)) {
             val kept = storage.kept
             Cell(str(R.string.messages_on_this_phone), kept?.let { str(R.string.text_2, it.messages) } ?: " ", Modifier.semantics(mergeDescendants = true) {}) { CellValue(kept?.let { size(it.bytes) }, Mark.None) }
             ActionCell(str(R.string.clear_attachment_cache), !storage.isClearing && kept?.clearable?.isNotEmpty() == true, storage::clear) { if (storage.isClearing) Spinner() }

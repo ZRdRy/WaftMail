@@ -65,7 +65,7 @@ const en: Record<string, string> = {
   "privacy.kicker": "Data and privacy",
   "privacy.title": "Your mail stays between you and your mailbox.",
   "fact.0.t": "Kept on your devices",
-  "fact.0.d": "Waft keeps its mail index and drafts on your own computer and phone.",
+  "fact.0.d": "Waft keeps its mail index on your own computer and phone. Drafts sync with your mailbox.",
   "fact.1.t": "Protected by the system",
   "fact.1.d": "The operating system protects account credentials and service keys.",
   "fact.2.t": "Straight to your provider",
@@ -93,7 +93,7 @@ const en: Record<string, string> = {
   "letter.p2":
     "Waft would like to float some of that joy back to you. With your accounts in one place, you can find, read, and answer mail without hopping around.",
   "letter.p3":
-    "Your mail is still yours. The index and drafts stay on your device, sync goes straight to your provider, and whether to use translation or AI, and whose, is your call.",
+    "Your mail is still yours. The index stays on your device, mail and drafts sync straight with your provider, and whether to use translation or AI, and whose, is your call.",
   "letter.p4": "It is open source and still getting better. If something gets in your way, write back to the address below.",
   "letter.bye": "May your inbox feel a little lighter.",
   "letter.from": "Write back to",
