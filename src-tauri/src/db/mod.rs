@@ -1872,6 +1872,15 @@ impl Database {
             .unwrap_or_else(|| input.id.clone());
         if input.is_draft {
             input.in_inbox = false;
+            // A web edit can replace an IMAP draft without changing its UID. An editor
+            // opened on the old version must save separately instead of deleting the new one.
+            if previous.is_some() && input.remote_uid.is_some() {
+                conn.execute(
+                    "DELETE FROM draft_edits WHERE source_id=?1 AND EXISTS (
+                        SELECT 1 FROM messages WHERE id=?1 AND (rfc_message_id<>?2 OR subject<>?3 OR date<>?4))",
+                    params![message_id, input.rfc_message_id, input.subject, input.date],
+                ).map_err(|e| e.to_string())?;
+            }
         }
         if input.is_trash {
             input.is_spam = false;

@@ -552,7 +552,9 @@ async fn sync_folder(
     let epoch = i64::from(mailbox.uid_validity.ok_or("服务器未返回 UIDVALIDITY")?);
     let (previous_epoch, previous_next) = db.get_folder_sync_info(account_id, &folder.remote_name)?;
     let snapshot_key = format!("imap_snapshot:{folder_id}");
-    let fingerprint = mailbox.highest_modseq.filter(|modseq| *modseq > 0).zip(mailbox.uid_next)
+    // QQ can replace a draft in place. Folder counts and UIDNEXT won't reveal that edit.
+    let qq_drafts = folder.role == "drafts" && is_qq_account(db, account_id)?;
+    let fingerprint = mailbox.highest_modseq.filter(|modseq| !qq_drafts && *modseq > 0).zip(mailbox.uid_next)
         .map(|(modseq, next)| {
             let suffix = if gmail_ids { ":gmail-ids" } else { "" };
             let range = window.map(|window| format!(":last-{}-days", window.days)).unwrap_or_default();
@@ -673,6 +675,18 @@ async fn sync_folder(
         // Otherwise every round downloads them again, and the queue turns them away again.
         outside.extend(db.held_drafts(account_id, &folder.remote_name, epoch)?);
     }
+    let mut edited = Vec::new();
+    if qq_drafts && !known.is_empty() {
+        let mut cached = db.imap_draft_headers(folder_id, epoch)?;
+        cached.retain(|uid, _| present.contains(uid) && !outside.contains(uid) && !legacy.contains(uid));
+        if !cached.is_empty() {
+            for (uid, label) in draft_labels(session, 1).await? {
+                if cached.get(&uid).is_some_and(|old| draft_header_changed(old, &label)) {
+                    edited.push(uid);
+                }
+            }
+        }
+    }
     let missing: Vec<u32> = present.iter().rev().copied()
         .filter(|id| legacy.contains(id) || (!known.contains_key(id) && !outside.contains(id))).collect();
     let mut stored = 0;
@@ -692,7 +706,16 @@ async fn sync_folder(
         ).await?;
         announce(stored);
     }
-    let unreadable = missing.len() - stored;
+    let mut unreadable = missing.len() - stored;
+    // Keep edits out of the new-mail count. A failed download leaves the old
+    // headers in place, so the next round will try that UID again.
+    for batch in edited.chunks(32) {
+        let refreshed = fetch_and_store_sequence(
+            session, db, account_id, email, folder_id, folder.role, epoch,
+            batch, &ids, attachments_dir, sent_name, fallback_name,
+        ).await?;
+        unreadable += batch.len() - refreshed;
+    }
     // During UIDVALIDITY recovery, don't discard the old epoch until the replacement is complete.
     if unreadable == 0 || previous_epoch == epoch {
         let vanished: Vec<u32> = known.keys().copied().filter(|uid| !present.contains(uid)).collect();
@@ -2036,6 +2059,15 @@ pub(super) async fn drafts_folder(session: &mut ImapSession, db: &Database, acco
 
 /// What the header of a message says: its Message-ID, its subject and its date.
 type DraftLabel = (Option<String>, Option<String>, Option<String>);
+
+fn draft_header_changed(cached: &(String, String, i64), remote: &DraftLabel) -> bool {
+    let (old_id, old_subject, old_date) = cached;
+    let (id, subject, date) = remote;
+    let date = date.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    id.as_ref().is_some_and(|value| value != old_id)
+        || subject.as_deref().unwrap_or("(无主题)") != old_subject
+        || date.is_some_and(|value| value.timestamp_millis() != *old_date)
+}
 
 fn draft_label(raw: &[u8]) -> DraftLabel {
     let Some(message) = MessageParser::default().parse_headers(raw) else { return Default::default() };
@@ -3650,6 +3682,66 @@ mod tests {
             assert_eq!(archives, [&expected], "{commands:?}");
             assert_eq!(db.get_sync_cursor(&account, CREATED_ARCHIVE_SCOPE).unwrap(), Some(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn qq_draft_changed_in_place_refreshes_the_body_once() {
+        let db = Database::open_in_memory().unwrap();
+        let account = crate::perf_tests::add_account(&db, "qq-draft");
+        let mut config = db.get_account(&account).unwrap().unwrap();
+        config.server_config.imap_host = "imap.qq.com".into();
+        db.insert_account(&config).unwrap();
+
+        let pull = async |version: &'static str, fail_download: bool| {
+            let (session, server) = folder_session(move |command| {
+                let headers = format!("Message-ID: <{version}@example.invalid>\r\nSubject: Same subject\r\n\r\n");
+                let data = match command {
+                    "LIST \"\" *" => "* LIST (\\Drafts) \"/\" Drafts\r\n* LIST (\\Archive) \"/\" Archive\r\n".into(),
+                    "EXAMINE \"Drafts\"" => "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] epoch\r\n* OK [UIDNEXT 2] next\r\n* OK [HIGHESTMODSEQ 5] seq\r\n".into(),
+                    "EXAMINE \"Archive\"" => "* 0 EXISTS\r\n* OK [UIDVALIDITY 8] epoch\r\n".into(),
+                    _ if command.contains("BODY.PEEK[HEADER.FIELDS") => {
+                        format!("* 1 FETCH (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT DATE)] {{{}}}\r\n{headers})\r\n", headers.len())
+                    }
+                    _ if command.contains("BODY.PEEK[]") && fail_download => return (String::new(), "NO"),
+                    _ if command.contains("BODY.PEEK[]") => {
+                        let body = format!("{headers}Body {version}\r\n");
+                        format!("* 1 FETCH (UID 1 FLAGS (\\Seen) BODY[] {{{}}}\r\n{body})\r\n", body.len())
+                    }
+                    "UID FETCH 1:* (UID FLAGS)" => "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n".into(),
+                    "LOGOUT" => "* BYE bye\r\n".into(),
+                    _ => return (String::new(), "NO"),
+                };
+                (data, "OK")
+            }).await;
+            let count = sync_session(session, &db, &account, "self@example.invalid", Path::new("."), false,
+                || async { Err("unexpected reconnect".into()) }, |_| {}).await;
+            let commands = server.await.unwrap();
+            let bodies = commands.iter().filter(|c| c.contains("BODY.PEEK[]")).count();
+            count.map(|n| (n, bodies))
+        };
+        let draft = || {
+            let threads = db.list_threads(Some(&account), "drafts", None, false, false, 50, None).unwrap();
+            assert_eq!(threads.len(), 1);
+            let mut detail = db.get_thread_view(&threads[0].id, false).unwrap().unwrap();
+            assert_eq!(detail.messages.len(), 1);
+            detail.messages.remove(0)
+        };
+        assert_eq!(pull("original", false).await.unwrap(), (1, 1));
+        let before = draft();
+        let open_edit = db.draft_edit_info(&account, &before.id).unwrap().0;
+        assert!(pull("edited", true).await.is_err());
+        assert_eq!(draft().snippet, "Body original");
+        assert_eq!(db.draft_edit_info(&account, &before.id).unwrap().0, open_edit);
+        assert_eq!(pull("edited", false).await.unwrap(), (0, 1));
+        let after = draft();
+        assert_eq!(after.id, before.id);
+        let version = after.body_version.unwrap();
+        assert!(version > before.body_version.unwrap());
+        let body = db.get_message_body(&after.id, version).unwrap().unwrap();
+        assert_eq!(body.text_body.trim(), "Body edited");
+        assert_eq!(after.snippet, "Body edited");
+        assert_ne!(db.draft_edit_info(&account, &after.id).unwrap().0, open_edit);
+        assert_eq!(pull("edited", false).await.unwrap(), (0, 0));
     }
 
     #[tokio::test]

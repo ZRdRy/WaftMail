@@ -689,6 +689,23 @@ impl Database {
         Ok(())
     }
 
+    /// Only server drafts: locally composed copies have their own upload and conflict handling.
+    pub(crate) fn imap_draft_headers(
+        &self, folder: &str, epoch: i64,
+    ) -> Result<HashMap<u32, (String, String, i64)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT remote_uid, trim(rfc_message_id,'<>'), subject, date FROM messages m
+             WHERE folder_id=?1 AND uid_validity=?2 AND remote_uid IS NOT NULL
+             AND is_draft=1 AND is_trash=0 AND is_spam=0
+             AND NOT EXISTS (SELECT 1 FROM draft_payloads WHERE message_id=m.id)",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![folder, epoch], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        }).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+    }
+
     /// Messages in a folder for drafts that a round must leave alone: their text is here, in a
     /// letter that waits to go out or to be stored again, or they are about to be removed.
     pub(crate) fn held_drafts(&self, account: &str, folder: &str, epoch: i64) -> Result<std::collections::HashSet<u32>, String> {
