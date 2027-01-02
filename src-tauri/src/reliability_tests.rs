@@ -1259,12 +1259,13 @@ async fn provider_server(
                     name.eq_ignore_ascii_case("authorization").then(|| value.trim())
                 });
                 assert_eq!(authorization, expected_authorization);
-                let content_length = request
+                let content_length_header = request
                     .lines()
                     .filter_map(|line| line.split_once(':'))
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                    .map(|(_, value)| value.trim().parse::<usize>().unwrap())
-                    .unwrap_or(0);
+                    .map(|(_, value)| value.trim().parse::<usize>().unwrap());
+                let requires_content_length = path.ends_with("/permanentDelete");
+                let content_length = content_length_header.unwrap_or(0);
                 // Closing a socket with an unread request body can reset the response on Windows.
                 let mut body = header[header_end..].to_vec();
                 let buffered = body.len();
@@ -1272,7 +1273,11 @@ async fn provider_server(
                     body.resize(content_length, 0);
                     c.read_exact(&mut body[buffered..]).await.unwrap();
                 }
-                let (status, data) = h(method, path, &body[..content_length], &root);
+                let (status, data) = if requires_content_length && content_length_header != Some(0) {
+                    (411, serde_json::json!({"error":"Content-Length must be zero"}))
+                } else {
+                    h(method, path, &body[..content_length], &root)
+                };
                 let body = if path.ends_with("/$value") && data.is_string() {
                     data.as_str().unwrap().to_owned()
                 } else { data.to_string() };

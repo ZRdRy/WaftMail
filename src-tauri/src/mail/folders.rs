@@ -202,7 +202,10 @@ pub(crate) async fn purge_api_message(account: &str, token: &str, id: &str, gmai
         let url = resource_url(base, &["me", "mailFolders", "deleteditems", "messages", id])?;
         client.get(url).query(&[("$select", "id")]).bearer_auth(token).send().await
             .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
-        client.post(resource_url(base, &["me", "messages", id, "permanentDelete"])?)
+        let url = resource_url(base, &["me", "messages", id, "permanentDelete"])?;
+        client.post(url)
+            .header(reqwest::header::CONTENT_LENGTH, "0")
+            .body("")
     };
     let response = action.bearer_auth(token).send().await.map_err(|e| e.to_string())?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
